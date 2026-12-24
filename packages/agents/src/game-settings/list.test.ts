@@ -1,0 +1,188 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
+import {
+  GAME_CONFIG_LIMITS,
+  type GameConfigFormat,
+  GameServerTypedConfigSchema,
+  gameConfigPointerIssue,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import {
+  type GameSettingsList,
+  gameConfigFormatsOf,
+  gameSettingsPathIssue,
+  isGameSettingsIssue,
+  listGameSettings,
+} from "./list";
+
+const list = (path: string, text: string, format?: GameConfigFormat) =>
+  listGameSettings({
+    path,
+    bytes: new TextEncoder().encode(text),
+    ...(format === undefined ? {} : { format }),
+  });
+
+function settings(path: string, text: string, format?: GameConfigFormat): GameSettingsList {
+  const result = list(path, text, format);
+  if (isGameSettingsIssue(result)) throw new Error(result.message);
+  return result;
+}
+
+const access = (result: GameSettingsList) =>
+  Object.fromEntries(result.settings.map((one) => [one.pointer, one.access]));
+
+describe("listGameSettings", () => {
+  it("gives each setting its type, limits and the most access the plan allows", () => {
+    const text = JSON.stringify({ name: "x", bindPort: 1, rate: 1.5, open: true, mods: [1] });
+    expect(list("config.json", text)).toEqual({
+      format: "json",
+      settings: [
+        { pointer: "/name", access: "read-write", type: "string", maxLength: 256 },
+        {
+          pointer: "/bindPort",
+          access: "read",
+          type: "integer",
+          min: Number.MIN_SAFE_INTEGER,
+          max: Number.MAX_SAFE_INTEGER,
+        },
+        {
+          pointer: "/rate",
+          access: "read-write",
+          type: "number",
+          min: Number.MIN_SAFE_INTEGER,
+          max: Number.MAX_SAFE_INTEGER,
+        },
+        { pointer: "/open", access: "read-write", type: "boolean" },
+      ],
+      hidden: 0,
+      unplaced: 1,
+    });
+  });
+
+  it("gives a boolean written as text its two spellings", () => {
+    expect(settings("a.ini", "[S]\nbPvp=True\n").settings).toEqual([
+      { pointer: "/S/bPvp", access: "read-write", type: "boolean", text: ["True", "False"] },
+    ]);
+  });
+
+  it("leaves out and counts secrets: by name, by the file's own name for them, and by their look", () => {
+    const token = fakeSecret("generic-password", "settings");
+    const result = settings(
+      "a.json",
+      JSON.stringify({
+        ServerPassword: "a",
+        passwords: ["a"],
+        Note: `x; password=${token}`,
+        Harmless: token,
+        Players2: { [`${token}00`]: "x" },
+        MaxPlayers: 8,
+        SessionName: "My server",
+      }),
+    );
+    expect(result).toMatchObject({ hidden: 5, unplaced: 0 });
+    expect(Object.keys(access(result))).toEqual(["/MaxPlayers", "/SessionName"]);
+    const xml = '<s><p name="AdminPassword" value="a"/><p name="Slots" value="1"/></s>';
+    expect(settings("a.xml", xml)).toMatchObject({ hidden: 1, settings: [{ type: "integer" }] });
+  });
+
+  it("holds no value of the file, whatever its name", () => {
+    const values = ["Zanzibar", "4711.25", "987654", "Kilimanjaro"];
+    const result = list(
+      "a.ini",
+      `[S]\nOwner=${values[0]}\nRate=${values[1]}\nSeed=${values[2]}\n!bad=${values[3]}\n`,
+    );
+    for (const value of values) expect(JSON.stringify(result)).not.toContain(value);
+  });
+
+  it("counts what no grant can name, and lists only one of two names where one is in the other", () => {
+    const result = settings("a.ini", "Section=1\n[Section]\n+List=a\nB[0]=1\nC=1\n");
+    expect(access(result)).toEqual({ "/Section/C": "read-write" });
+    expect(result.unplaced).toBe(3);
+    const properties = settings("a.properties", "motd=a\\\n b\nslots=1\n");
+    expect(access(properties)).toEqual({ "/motd": "read", "/slots": "read-write" });
+  });
+
+  it("finds the format from the extension and by reading the content", () => {
+    expect(settings("a.cfg", 'hostname = "x";\nmotd[] = {\n"a"\n};\n').format).toBe("armacfg");
+    expect(settings("a.cfg", 'hostname "x"\nsv_maxrate 0\n').format).toBe("cvars");
+    expect(settings("a.cfg", "[S]\na=1\n").format).toBe("ini");
+    expect(settings("a.txt", "motd=x\n").format).toBe("keyvalue");
+    expect(settings("a.txt", "motd: x\n").format).toBe("yaml");
+    expect(settings("a.conf", "<config><slots>1</slots></config>").format).toBe("xml");
+  });
+
+  it("names the formats when several read the file with different settings", () => {
+    // The same name in each, but only one of them takes the quotes and the `;` off its value.
+    expect(list("a.cfg", 'hostname = "x";\n')).toMatchObject({ code: "several-formats" });
+    const text = 'slots="8"\n';
+    const result = list("a.cfg", text);
+    if (!isGameSettingsIssue(result) || result.code !== "several-formats") {
+      throw new Error("one format");
+    }
+    expect(result.formats.length).toBeGreaterThan(1);
+    for (const format of result.formats) {
+      expect(result.message).toContain(format);
+      expect(settings("a.cfg", text, format).format).toBe(format);
+    }
+    expect(result.message).toContain("--format");
+  });
+
+  it("says why no format reads the file, with the line and never its text", () => {
+    expect(list("a.json", '{\n"a": 1,\n// Kilimanjaro\n}')).toEqual({
+      code: "no-format",
+      line: 3,
+      message: "OpsCrew can't read this file: line 3 isn't something the json format reads.",
+    });
+    const several = list("a.cfg", "[S]\na=1\nKilimanjaro ((\n");
+    expect(several).toMatchObject({ code: "no-format", line: 3 });
+    expect(JSON.stringify(several)).not.toContain("Kilimanjaro");
+    expect(list("a.json", `{"a": "${"x".repeat(1024 * 1024)}"}`)).toEqual({
+      code: "no-format",
+      message: "OpsCrew can't read this file: it is too large for the json format.",
+    });
+  });
+
+  it("refuses a path no plan takes, before its content counts", () => {
+    for (const path of [
+      "../a.json",
+      "/a.json",
+      "lgsm/a.cfg",
+      "a.exe",
+      "secrets-x.cfg",
+      ".a.json",
+    ]) {
+      expect(gameSettingsPathIssue(path, "data"), path).toMatchObject({ code: "path-refused" });
+      expect(list(path, "{}"), path).toMatchObject({ code: "path-refused" });
+    }
+    expect(gameSettingsPathIssue("a.json", "data", "ini")).toMatchObject({ code: "path-refused" });
+    expect(gameSettingsPathIssue("My Game/a.json", "data")).toMatchObject({ code: "path-refused" });
+    expect(gameSettingsPathIssue("My Game/a.json", "home")).toBeUndefined();
+  });
+});
+
+/** The adapters' own fixtures, in the shape of real games' files. */
+const FOLDER = new URL("../../../server-agent/src/game-config/__fixtures__/", import.meta.url);
+const FIXTURES = readdirSync(FOLDER, { recursive: true })
+  .map((name) => String(name).replaceAll("\\", "/"))
+  .filter((name) => /^[^/]+\/[^/]+$/.test(name) && gameConfigFormatsOf(name).length > 0);
+
+describe("the list and the plan's checks", () => {
+  it.each(FIXTURES)("agree on every setting of %s", (name) => {
+    const text = expandFakeSecrets(readFileSync(new URL(name, FOLDER), "utf8"));
+    const path = name.split("/")[1] ?? "";
+    for (const format of gameConfigFormatsOf(path)) {
+      const result = list(path, text, format);
+      if (isGameSettingsIssue(result)) continue;
+      for (let at = 0; at < result.settings.length; at += GAME_CONFIG_LIMITS.fieldsPerFile) {
+        const fields = result.settings.slice(at, at + GAME_CONFIG_LIMITS.fieldsPerFile);
+        const entry = GameServerTypedConfigSchema.safeParse({ path, format, fields });
+        expect(entry.error?.issues ?? [], format).toEqual([]);
+        expect(entry.data?.fields).toEqual(fields);
+      }
+      for (const { pointer, access } of result.settings) {
+        if (access === "read-write" || format === "properties") continue;
+        expect(gameConfigPointerIssue(pointer, format, "read-write"), pointer).toBeDefined();
+      }
+    }
+  });
+});
