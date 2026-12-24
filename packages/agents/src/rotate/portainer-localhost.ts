@@ -113,8 +113,16 @@ export interface DockerRotationTarget {
    * `restart` step has no unit of its own and changes with the app's switch (Portainer).
    */
   restart?(step: ServiceStep, values: RotationValues): Promise<void>;
-  /** The values `which` in place where the app and its services read them. */
+  /**
+   * The values `which` in place where the app and its services read them; the new ones also in the
+   * services created again for them.
+   */
   writeValues(which: keyof ValuePair, values: RotationValues): Promise<void>;
+  /**
+   * An undo's: those services created again from the old values in place (this computer); without
+   * it they change with the app's switch (Portainer).
+   */
+  recreate?(values: RotationValues): Promise<void>;
   /**
    * Records `generation` as the one of `service`'s values that its snapshots name (T2514, as
    * `rotate.sh` does on a server): the new one once its data logs in with the new value, the old
@@ -292,6 +300,8 @@ interface Unit {
 /** A unit of the undo, run once the rotation's units done reached `after`. */
 interface UndoUnit extends Unit {
   after: number;
+  /** Only while they are fewer than this: the rotation stopped at its service. */
+  before?: number;
   /** The service whose data it changes back, if one. */
   service?: string;
 }
@@ -384,47 +394,88 @@ function rotationUnits(
   }
 
   const reversed = [...runs].reverse();
+  /** How many units are done once each service's changes before the new values' write all are. */
+  const changed = new Map<string, number>();
+  for (const step of runs) {
+    const unit = restarted.get(step) ?? begun.get(step)?.at(-1);
+    if (unit !== undefined) changed.set(step.service.name, unit + 1);
+  }
+  type ServiceUndo = UndoUnit & { service: string };
+  // As rotate.sh, each service's part of the undo twice: for one whose changes were all done, and
+  // after those for the one the rotation stopped at, which may be down.
+  const whole = (each: ServiceUndo): UndoUnit => ({
+    ...each,
+    after: changed.get(each.service) ?? each.after,
+  });
+  const stopped = (each: ServiceUndo): UndoUnit => ({
+    ...each,
+    before: changed.get(each.service) ?? each.after,
+  });
+  // Each `begin` command that may have run, again with the values swapped, the last first.
+  const begins = reversed.flatMap((step): ServiceUndo[] =>
+    step.undo !== undefined
+      ? []
+      : (begun.get(step) ?? [])
+          .map((unit, i) => ({
+            what: `changing ${step.service.name} back to its old value`,
+            after: unit,
+            run: () => runCommand(target, step, step.begin[i] as RotationStep, true),
+            service: step.service.name,
+          }))
+          .reverse(),
+  );
+  // Once the app runs on the old values: each begun step's `finish` swapped, or its own undo.
+  const finishes = reversed.flatMap((step): ServiceUndo[] => {
+    const start = begun.get(step)?.[0];
+    if (start === undefined) return [];
+    return (step.undo ?? step.finish).map((command) => ({
+      what:
+        step.undo === undefined
+          ? `dropping the new value of ${step.service.name}`
+          : `undoing the change of ${step.service.name}`,
+      after: start,
+      run: () => runCommand(target, step, command, step.undo === undefined),
+      service: step.service.name,
+    }));
+  });
+  const restart: UndoUnit[] =
+    target.recreate === undefined
+      ? []
+      : [
+          {
+            what: "restarting the services that need it with the old values",
+            after: 0,
+            run: async () => target.recreate?.(values),
+          },
+        ];
   const undo: UndoUnit[] = [
     {
       what: "putting the old values back",
       after: 0,
       run: () => target.writeValues("old", values),
     },
-    // Each `begin` command that may have run, again with the values swapped, the last first.
-    ...reversed.flatMap((step): UndoUnit[] =>
-      step.undo !== undefined
-        ? []
-        : (begun.get(step) ?? [])
-            .map((unit, i) => ({
-              what: `changing ${step.service.name} back to its old value`,
-              after: unit,
-              run: () => runCommand(target, step, step.begin[i] as RotationStep, true),
-              service: step.service.name,
-            }))
-            .reverse(),
-    ),
+    ...begins.map(whole),
+    // After the services that need no restart: one of these may not start again.
+    ...restart,
+    ...begins.map(stopped),
     {
       what: "switching the app back to the old values",
       after: Math.min(firstChange ?? switching, switching),
       run: () => target.switchApp("old"),
     },
-    // Once the app runs on the old values: each begun step's `finish` swapped, or its own undo.
-    ...reversed.flatMap((step): UndoUnit[] => {
-      const start = begun.get(step)?.[0];
-      if (start === undefined) return [];
-      return (step.undo ?? step.finish).map((command) => ({
-        what:
-          step.undo === undefined
-            ? `dropping the new value of ${step.service.name}`
-            : `undoing the change of ${step.service.name}`,
-        after: start,
-        run: () => runCommand(target, step, command, step.undo === undefined),
-        service: step.service.name,
-      }));
-    }),
+    ...finishes.map(whole),
+    ...finishes.map(stopped),
   ];
   if (target.generation !== undefined && generations !== undefined) {
-    recordGenerations(target, runs, generations, { units, undo, begun, restarted, written });
+    const restored = restart[0] ?? undo[0];
+    recordGenerations(target, runs, generations, {
+      units,
+      undo,
+      restored,
+      begun,
+      restarted,
+      written,
+    });
   }
   return { units, undo, limit, switching };
 }
@@ -443,6 +494,8 @@ function recordGenerations(
   at: {
     units: Unit[];
     undo: UndoUnit[];
+    /** The undo's unit after which a service with no command of its own has its old value. */
+    restored: UndoUnit | undefined;
     begun: ReadonlyMap<ServiceStep, number[]>;
     restarted: ReadonlyMap<ServiceStep, number>;
     written: number;
@@ -472,8 +525,13 @@ function recordGenerations(
     const next = generations.get(service);
     if (next === undefined) continue;
     then(at.units[unit], service, next);
-    const back = at.undo.findLast((each) => each.service === service) ?? at.undo[0];
-    then(back, service, next - 1);
+    // Its last unit in each of the undo's two forms, of which one runs.
+    const own = at.undo.filter((each) => each.service === service);
+    const backs = [
+      own.findLast((each) => each.before === undefined),
+      own.findLast((each) => each.before !== undefined),
+    ].filter((each) => each !== undefined);
+    for (const back of backs.length > 0 ? backs : [at.restored]) then(back, service, next - 1);
   }
 }
 
@@ -844,7 +902,7 @@ async function undoRotation(
       await keepPendingRotation(deps, { ...pending, undone });
       for (const unit of undo.slice(undone)) {
         // A unit of the rotation may have run (in part) once the units before it were done.
-        if (done >= unit.after) {
+        if (done >= unit.after && done < (unit.before ?? Number.POSITIVE_INFINITY)) {
           deps.reporter.step(`${upperFirst(unit.what)} ${target.where}`);
           try {
             await unit.run();
