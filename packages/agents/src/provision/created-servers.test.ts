@@ -4,10 +4,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   type AutoscaleFacts,
+  type CreatedServer,
+  createdBootId,
+  createdSlotsText,
   type DesiredPool,
   HostApplyError,
   type HostPlan,
+  type HostStep,
   type HostStepId,
+  poolDropInPath,
+  poolDropInText,
+  poolRecipePath,
   poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, PoolResource, RemoteExec } from "@opscrew/contracts";
@@ -143,6 +150,44 @@ describe("installing the pool", () => {
   };
   const NAMES = (plan: DeployPlan) => poolServers(plan).map((server) => server.name);
 
+  /** The files of the pool's program, as its step leaves them on `app` with these private network keys. */
+  function programFiles(step: HostStep, keys: Record<string, string>) {
+    const p = (name: string) => String(step.params[name]);
+    const servers: CreatedServer[] = JSON.parse(p("servers"));
+    const file = (mode: string, sha256: string) => ({ mode, owner: "root", sha256 });
+    const dropIn = poolDropInText({
+      app: "shop",
+      recipeSha256: p("recipeSha256"),
+      programSha256: p("programSha256"),
+      nodeImage: p("nodeImage"),
+      servers: servers.map((server) => server.name),
+    });
+    const table = createdSlotsText(
+      servers.map(({ name, address, service }) => ({
+        name,
+        address,
+        service,
+        boot: createdBootId({
+          templateSha256: p("firstBootSha256"),
+          address,
+          service,
+          publicKey: keys[name] ?? "",
+        }),
+      })),
+    );
+    return {
+      "/usr/local/lib/opscrew/pool.sh": file("755", p("scriptSha256")),
+      "/usr/local/lib/opscrew/pool.mjs": file("644", p("programSha256")),
+      "/usr/local/lib/opscrew/created-copies.sh": file("755", p("copiesSha256")),
+      "/etc/systemd/system/opscrew-pool@.service": file("644", p("serviceSha256")),
+      "/etc/systemd/system/opscrew-pool@.timer": file("644", p("timerSha256")),
+      "/etc/opscrew/controllers/shop/first-boot.template": file("600", p("firstBootSha256")),
+      "/srv/apps/shop/.controllers/created.slots": file("644", sha256Hex(table)),
+      [poolDropInPath("shop")]: file("644", sha256Hex(dropIn)),
+      [poolRecipePath("shop")]: file("644", p("recipeSha256")),
+    };
+  }
+
   /**
    * An app whose servers stand, for one `provision` after the other: each applied step changes `on`,
    * what `app` has by now.
@@ -175,6 +220,8 @@ describe("installing the pool", () => {
     const on = {
       token: false,
       program: undefined as DeployPlan | undefined,
+      /** Its files, once its step ran. */
+      files: {} as ReturnType<typeof programFiles> | Record<string, never>,
       keys: undefined as Record<string, string> | undefined,
       /** A deploy ran with the pool in the plan. */
       release: false,
@@ -196,8 +243,8 @@ describe("installing the pool", () => {
         timer: null,
         instances: [],
         pool: {
-          files: {},
-          timers: {},
+          files: on.files,
+          timers: { shop: on.program !== undefined },
           ...(on.keys === undefined ? {} : { keys: { shop: on.keys } }),
           tokens: on.token ? ["shop"] : [],
           releases: on.release ? ["shop"] : [],
@@ -324,6 +371,7 @@ describe("installing the pool", () => {
               if (step.id === "pool") {
                 on.program = plan;
                 on.keys ??= run.keys ?? KEYS;
+                on.files = programFiles(step, on.keys);
               }
               if (step.id === "pool-rehearsal") {
                 options.onProgress?.("Asking your provider for the server web-9.");
@@ -391,10 +439,7 @@ describe("installing the pool", () => {
       w.on.release = true;
       const second = await w.install(first.plan);
       expect(second.error).toBeUndefined();
-      expect(second.trail.filter((line) => line !== "app: pool")).toEqual([
-        "app: pool-rehearsal",
-        "app: autoscale",
-      ]);
+      expect(second.trail).toEqual(["app: pool-rehearsal", "app: autoscale"]);
       expect(second.requests).toHaveLength(1);
       expect(second.next).toEqual([]);
       expect((await readApprovedControllerHashes(w.deps.paths)).autoscale).toMatch(
@@ -416,7 +461,6 @@ describe("installing the pool", () => {
       "app: pool",
       "saved web-9 job-9",
       ...LINKED,
-      "app: pool",
       "app: pool-rehearsal",
       "app: autoscale",
     ]);
@@ -602,14 +646,13 @@ describe("installing the pool", () => {
     const first = await w.install(poolPlan(), { planOnly: true });
     expect(first.error).toBeUndefined();
     expect(first.said).toContain("follow once this one is applied");
-    const linked = withSlotKeys(poolPlan(), KEYS);
-    Object.assign(w.on, { token: true, program: linked, keys: KEYS });
-    const waits = await w.install(linked, { planOnly: true });
+    expect(await readPoolRecord(w.deps.paths)).toBeUndefined();
+    const { plan } = await w.install(poolPlan());
+    const waits = await w.install(plan, { planOnly: true });
     expect(waits.said).toMatch(/let it deploy/);
     w.on.release = true;
-    const last = await w.install(linked, { planOnly: true });
+    const last = await w.install(plan, { planOnly: true });
     expect(last.said).toContain("Try one server on demand");
     for (const run of [first, waits, last]) expect([run.trail, run.requests]).toEqual([[], []]);
-    expect(await readPoolRecord(w.deps.paths)).toBeUndefined();
   });
 });
