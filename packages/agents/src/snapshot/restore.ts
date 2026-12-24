@@ -73,7 +73,7 @@ import {
   startNativeGame,
   stopNativeGame,
 } from "./native-game";
-import { readHold, refuseOtherHold, requireNoOtherHold, restoreMayResume } from "./other-hold";
+import { readHoldFile, refuseOtherHold, requireNoOtherHold, restoreMayResume } from "./other-hold";
 import {
   approveRestore,
   checkImages,
@@ -104,6 +104,7 @@ import {
   earlierUnfinished,
   type Listed,
   stillUnfinished,
+  takeHoldLines,
   unfinishedWay,
   unfinishedWords,
   withUnfinished,
@@ -249,8 +250,8 @@ async function restoreOnHosts(
   const guarded = { what: "restore a snapshot", environment, flags };
   await requireUnlockedHost(plan, app, guarded);
   await requireNoUnfinishedMove(plan, app, guarded);
-  const hold = await readHold(run, app);
-  refuseOtherHold(hold, flags);
+  const hold = await readHoldFile(run, app);
+  refuseOtherHold(hold?.text, flags);
   await requireNoFinishingCopies(run, app);
   const partsOf = (server: string): SnapshotPart[] =>
     local ? snapshotParts(plan) : snapshotParts(plan, server);
@@ -331,7 +332,9 @@ async function restoreOnHosts(
     relogins,
     ...(cold ? { coldPostgres: cold } : {}),
     ...(game === undefined ? {} : { game }),
-    ...(left.length === 0 ? {} : { left: { services: left, text: leftText(run, app, left) } }),
+    ...(left.length === 0
+      ? {}
+      : { left: { services: left, text: leftText(run, app, left, native?.commands.start) } }),
   };
   await approveRestore(run, approval);
   // Again after the wait for an answer: a provision may have taken a copy off meanwhile.
@@ -415,7 +418,8 @@ async function restoreOnHosts(
           : ` The game is still stopped: start it on its server with \`${game.commands.start}\`.`
     }`,
   );
-  if (unfinished.length > 0) deps.reporter.warn(leftText(run, app, unfinished));
+  if (unfinished.length > 0)
+    deps.reporter.warn(leftText(run, app, unfinished, native?.commands.start));
   return { id, where, services: restored, saved };
 }
 
@@ -575,11 +579,19 @@ function markerOnly(run: SnapshotRun): boolean {
   return linuxGsmOf(run.plan) !== undefined && !dataServers(run.plan).includes(APP_SERVER);
 }
 
-/** What an earlier restore left (`left`), which stays so: what stays stopped, and how to end it. */
-function leftText(run: SnapshotRun, app: ScriptHost, left: readonly UnfinishedService[]): string {
+/**
+ * What an earlier restore left (`left`), which stays so: what stays stopped, and how to end it.
+ * `start` starts a native game by hand.
+ */
+function leftText(
+  run: SnapshotRun,
+  app: ScriptHost,
+  left: readonly UnfinishedService[],
+  start?: string,
+): string {
   const native = linuxGsmOf(run.plan) !== undefined;
   const one = left.length === 1;
-  return `An earlier restore didn't finish: ${unfinishedWords(run, left)} may still be partly changed, and this restore doesn't put ${one ? "it" : "them"} back (a snapshot taken since then may hold partly changed data too). So ${native ? "the game stays stopped and deploys stay held" : "the app stays stopped"} until ${one ? "it is" : "each of them is"} back: ${unfinishedWay(run, app, left, { resume: resumeCommand(run) })}`;
+  return `An earlier restore didn't finish: ${unfinishedWords(run, left)} may still be partly changed, and this restore doesn't put ${one ? "it" : "them"} back (a snapshot taken since then may hold partly changed data too). So ${native ? "the game stays stopped and deploys stay held" : "the app stays stopped"} until ${one ? "it is" : "each of them is"} back: ${unfinishedWay(run, app, left, { resume: resumeCommand(run), ...(start === undefined ? {} : { start }) })}`;
 }
 
 /**
@@ -599,11 +611,15 @@ function stuckError(
   const where = app.local
     ? app.where
     : listText(servers.map((server) => `on ${serverWords(server)}`));
+  const then =
+    game === undefined
+      ? "That starts the app again."
+      : `That lets deploys through again${game.starts ? " and starts the game" : `; then start the game on its server with \`${game.start}\``}.`;
   return new OpsCrewError(
     "COMMAND_FAILED",
     `${cause} So the data ${where} may be partly changed, and ${game !== undefined ? "deploys stay held and the game stays stopped until that data is back." : "the app stays stopped: no version runs on data that doesn't match."}`,
     {
-      hint: `Once the cause is fixed, put the data from just before the restore back: ${unfinishedWay(run, app, unfinished, { resume: resumeCommand(run), since: o.since })} ${game !== undefined ? `That lets deploys through again${game.starts ? " and starts the game" : `; then start the game on its server with \`${game.start}\``}.` : "That starts the app again."}`,
+      hint: `Once the cause is fixed, put the data from just before the restore back: ${unfinishedWay(run, app, unfinished, { resume: resumeCommand(run), ...(game === undefined ? {} : { start: game.start }), then, since: o.since })}`,
     },
   );
 }
@@ -747,9 +763,9 @@ async function restoreEach(
     marker ? MARKER_COMMANDS[command] : scriptCommand([command]);
   const appRun = (command: string) => app.run(command, READ_TIMEOUT_MS).catch(unanswered);
   // Again right before the hold: something else may have taken one since the approval.
-  const before = await readHold(run, app);
-  refuseOtherHold(before, flags);
-  const hold = parseHold(before ?? "");
+  const before = await readHoldFile(run, app);
+  refuseOtherHold(before?.text, flags);
+  const hold = parseHold(before?.text ?? "");
   let starts = hold.by === "restore" && hold.game === true;
   // What an unfinished restore left stays held, unless this one puts it back.
   const earlier = earlierUnfinished(run, before, listed, holders);
@@ -777,16 +793,7 @@ async function restoreEach(
       ? `Holding the deploys ${app.where}`
       : `Holding the app's requests and stopping it ${app.where}`,
   );
-  // In one command, so no cut leaves a hold that lost what it said: an older snapshot.sh empties it.
-  const held = await appRun(
-    [
-      `( ${script("hold")} )`,
-      `rc=$?; if [ "$rc" -ne 0 ]; then`,
-      ...(earlier.length === 0 ? [] : [`[ ! -f ${HOLD_FILE} ] || {`, write(earlier), "}"]),
-      'exit "$rc"; fi',
-      write(all),
-    ].join("\n"),
-  );
+  const held = await appRun(takeHoldLines(script("hold"), earlier, all, { game: starts }));
   if (held.exitCode !== 0) {
     // A hold that stopped part-way lets the app go again, best effort; never another's hold.
     if (before === undefined && (await restoreMayResume(run, app))) await release([]);
@@ -798,15 +805,17 @@ async function restoreEach(
     );
   }
   if (game !== undefined) {
-    const ran = starts;
+    const note = async () => {
+      starts = true;
+      const noted = await appRun(write(all));
+      if (noted.exitCode !== 0) throw hostFailure(run, app, noted, "note that the game ran");
+    };
+    const words =
+      earlier.length === 0 ? undefined : leftText(run, app, earlier, game.commands.start);
     try {
-      starts = await stopNativeGame(run, game, async () => {
-        starts = true;
-        const noted = await appRun(write(all));
-        if (noted.exitCode !== 0) throw hostFailure(run, app, noted, "note that the game ran");
-      });
+      starts = await stopNativeGame(run, game, note, words);
     } catch (error) {
-      starts = ran;
+      // What the hold says of the game stays true: `game` when OpsCrew has tried to stop it.
       await release(earlier);
       throw error;
     }
@@ -863,7 +872,7 @@ async function restoreEach(
     throw new OpsCrewError(
       error instanceof OpsCrewError ? error.code : "COMMAND_FAILED",
       deps.redactor.redact(errorMessage(error)),
-      { hint: leftText(run, app, left), cause: error },
+      { hint: leftText(run, app, left, game?.commands.start), cause: error },
     );
   }
   // Its data is whole again: the game first, while the hold still keeps a deploy out.

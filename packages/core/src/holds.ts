@@ -167,7 +167,7 @@ app_waits() {
  * `mark`:
  * - `copy`: the id of the snapshot that restore took just before it changed the data;
  * - `began`: when that restore began, its copy not known (it was cut off, or the server was silent);
- * - `found`: when OpsCrew first saw a hold that names no service, as versions before this one wrote.
+ * - `found`: when a hold that names no service was taken, as versions before this one wrote it.
  */
 export interface UnfinishedService {
   server: string;
@@ -285,6 +285,16 @@ export function unfinishedCommands(
   });
 }
 
+/** What `opscrew restore` needs for a native game, of which no version is known. */
+export const RESTORE_ANY_VERSION = " --allow-other-version";
+
+/** The other way back for each of `unfinished` whose copy is named; empty when none is. */
+export function olderCopies(unfinished: readonly UnfinishedService[]): string {
+  return unfinished.some((each) => each.mark === "copy")
+    ? " If a copy named here is gone, a snapshot of the same service from before that one works too."
+    : "";
+}
+
 /**
  * The hold that `text`, the contents of {@link HOLD_FILE}, says. An empty file is a restore's that
  * names no service, and so is a bare `restore`.
@@ -355,15 +365,31 @@ export function holdLine(by: "move" | "promotion" | "encryption", id: string): s
 
 /**
  * What `hold` means for the user: who holds the app (the start of a sentence) and the way to end
- * it, with `flags` (` --env staging`) on every command it names. Every hold has one.
+ * it, with `flags` (` --env staging`) on every command it names. Every hold has one. `o.unit` is a
+ * native game's systemd unit.
  */
-export function describeHold(hold: AppHold, flags = ""): { who: string; end: string } {
+export function describeHold(
+  hold: AppHold,
+  flags = "",
+  o: { unit?: string } = {},
+): { who: string; end: string } {
   switch (hold.by) {
-    case "restore":
+    case "restore": {
+      // No version of a native game is known, so its copies go back only with this flag (093).
+      const extra = o.unit !== undefined || hold.game === true ? RESTORE_ANY_VERSION : "";
+      const start =
+        hold.game !== true
+          ? ""
+          : `, then start the game${o.unit === undefined ? "" : ` with \`systemctl restart ${o.unit}\` as root there`}`;
+      const first =
+        hold.unfinished === undefined
+          ? `Finish it with \`opscrew restore <id>${flags}${extra}\`, or run`
+          : `Its data still has to go back: ${unfinishedCommands(hold.unfinished, { flags, extra }).join("; ")}.${olderCopies(hold.unfinished)} Or, once you know that the data is whole, run`;
       return {
         who: "A restore",
-        end: `${hold.unfinished === undefined ? `Finish it with \`opscrew restore <id>${flags}\`, or run` : `Its data still has to go back: ${unfinishedCommands(hold.unfinished, { flags }).join("; ")}. Or, once you know that the data is whole, run`} \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead), then try again.`,
+        end: `${first} \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead)${start}, then try again.`,
       };
+    }
     case "rotation":
       return {
         who: "A credential rotation",

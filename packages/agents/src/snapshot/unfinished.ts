@@ -8,7 +8,9 @@
 import {
   HOLD_FILE,
   listText,
+  olderCopies,
   parseHold,
+  RESTORE_ANY_VERSION,
   restoreHoldText,
   type UnfinishedService,
   unfinishedCommands,
@@ -17,6 +19,7 @@ import { type SnapshotPart, snapshotParts } from "@opscrew/iac-templates";
 import { linuxGsmOf } from "@opscrew/plan-schema";
 import { serverWords } from "../shared";
 import type { ScriptHost } from "./hosts";
+import type { ReadHold } from "./other-hold";
 import type { Holder } from "./restore-checks";
 import type { SnapshotRun } from "./run";
 import type { About } from "./store";
@@ -41,20 +44,21 @@ const copied = (about: About, service: string): boolean =>
   about.services.some((entry) => entry.name === service && "file" in entry);
 
 /**
- * The services that an earlier restore left unfinished, from what its hold says (`text`, `undefined`
- * without one). A hold that names
- * none (an earlier version's) may mean any part that a snapshot in `listed` or this restore holds a
- * copy of. Where that restore's own copy isn't known, it is the first snapshot by hand taken since
- * it began, as nothing changed before that one was complete.
+ * The services that an earlier restore left unfinished, from the hold `read` (`undefined` without
+ * one). A hold that names none (an earlier version's) may mean any part that a snapshot in `listed`
+ * or this restore holds a copy of, as it was before that hold was taken: a copy taken since, by a
+ * schedule for example, may hold partly changed data. Where that restore's own copy isn't known, it
+ * is the first snapshot by hand taken since it began, as nothing changed before that one was
+ * complete.
  */
 export function earlierUnfinished(
   run: SnapshotRun,
-  text: string | undefined,
+  read: ReadHold | undefined,
   listed: ReadonlyMap<string, Listed>,
   holders: readonly Restored[],
 ): UnfinishedService[] {
-  if (text === undefined) return [];
-  const hold = parseHold(text);
+  if (read === undefined) return [];
+  const hold = parseHold(read.text);
   const named = hold.by === "restore" ? hold.unfinished : undefined;
   if (named === undefined) {
     return [...listed].flatMap(([server, { abouts, now }]) => {
@@ -65,7 +69,12 @@ export function earlierUnfinished(
             going.some((each) => each.name === part.name) ||
             abouts.some((about) => copied(about, part.name)),
         )
-        .map((part) => ({ server, service: part.name, mark: "found" as const, at: now }));
+        .map((part) => ({
+          server,
+          service: part.name,
+          mark: "found" as const,
+          at: read.since ?? now,
+        }));
     });
   }
   return named.map((each) => {
@@ -139,6 +148,39 @@ export function writeHoldLines(
   ].join("\n");
 }
 
+/**
+ * The sh lines that take a restore's hold with the script `hold` and write `all` in it, in one
+ * command. An older `snapshot.sh hold` empties the file and then stops the app, which takes a while:
+ * whatever ends the command before `all` is written, short of a kill -9 or a power cut, `earlier`
+ * goes back into the hold.
+ */
+export function takeHoldLines(
+  hold: string,
+  earlier: readonly UnfinishedService[],
+  all: readonly UnfinishedService[],
+  o: { game: boolean },
+): string {
+  const names =
+    earlier.length === 0
+      ? []
+      : [
+          "names_back() {",
+          `if [ -f ${HOLD_FILE} ]; then (`,
+          writeHoldLines(earlier, o),
+          ") || true; fi",
+          "}",
+          "trap names_back EXIT",
+          "trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
+        ];
+  return [
+    ...names,
+    `( ${hold} )`,
+    'rc=$?; if [ "$rc" -ne 0 ]; then exit "$rc"; fi',
+    writeHoldLines(all, o),
+    ...(names.length === 0 ? [] : ["trap - EXIT HUP INT TERM"]),
+  ].join("\n");
+}
+
 /** The names of `unfinished`'s services with their servers: `db on server data`. */
 export function unfinishedWords(run: SnapshotRun, unfinished: readonly UnfinishedService[]) {
   const one = (run.plan.servers ?? []).length === 0;
@@ -150,17 +192,17 @@ export function unfinishedWords(run: SnapshotRun, unfinished: readonly Unfinishe
 }
 
 /**
- * How `unfinished` goes back, with the way out for a hold of which nothing says what it left.
+ * How `unfinished` goes back, what that does (`then`), and the other ways out: an older snapshot
+ * when a named copy is gone, and ending the hold by hand (`resume`, then `start` for a native game).
  * `since` says that no other restore ran since the services whose copy isn't known began theirs.
  */
 export function unfinishedWay(
   run: SnapshotRun,
   app: ScriptHost,
   unfinished: readonly UnfinishedService[],
-  o: { resume: string; since?: readonly UnfinishedService[] },
+  o: { resume: string; start?: string; then?: string; since?: readonly UnfinishedService[] },
 ): string {
-  // No version of a native game is known, so its copies go back only with this flag (093).
-  const extra = linuxGsmOf(run.plan) === undefined ? "" : " --allow-other-version";
+  const extra = linuxGsmOf(run.plan) === undefined ? "" : RESTORE_ANY_VERSION;
   const { flags } = run;
   const where = (server: string) => (app.local ? app.where : `on ${serverWords(server)}`);
   const newest = unfinished.filter((each) => each.mark === "began" && o.since?.includes(each));
@@ -175,7 +217,10 @@ export function unfinishedWay(
     ),
   ]);
   const unknown = unfinished.some((each) => each.mark === "found")
-    ? ` The hold doesn't say which services that restore left unfinished. If you know that their data is whole, end the hold instead: \`${o.resume}\` as the deploy user in the app's folder ${app.where}.`
+    ? " The hold doesn't say which services that restore left unfinished, so only a snapshot from before it counts."
     : "";
-  return `${commands}.${unknown}`;
+  const start =
+    o.start === undefined ? "" : `, then start the game on its server with \`${o.start}\``;
+  const byHand = ` If you know that ${unfinished.length === 1 ? "its" : "their"} data is whole, for example because you put back the copy that restore named, you can end the hold instead: run \`${o.resume}\` as the deploy user in the app's folder ${app.where}${start}.`;
+  return `${commands}.${o.then === undefined ? "" : ` ${o.then}`}${olderCopies(unfinished)}${unknown}${byHand}`;
 }

@@ -110,9 +110,9 @@ export function requireGameStopped(game: NativeGame | undefined): void {
 export function nativeGameLines(game: NativeGame, left: boolean): string[] {
   const { unit, plan, commands } = game;
   const partly =
-    "If the restore fails and the data may be partly changed, the game stays stopped until that data is put back, and OpsCrew says how.";
+    "If the restore fails and the data may be partly changed, the game stays stopped until that data is put back, also when that server reboots, and OpsCrew says how.";
   const stays = {
-    restart: `The game stops: OpsCrew stops ${unit} before the restore, which disconnects its players. It stays stopped afterwards.`,
+    restart: `The game stops: OpsCrew stops ${unit} before the restore, which disconnects its players. It stays stopped afterwards, also when that server reboots.`,
     start: `The game (${unit}) is stopped since an earlier restore that didn't finish, and stays stopped.`,
     leave: `The game (${unit}) is stopped, and stays stopped.`,
   }[plan];
@@ -162,13 +162,15 @@ async function setGame(run: SnapshotRun, game: NativeGame, action: "stop" | "sta
 /**
  * Stops the game under the restore's hold as the approval said, after `note` recorded in that hold
  * that it ran. Returns whether the restore starts it at its end.
- * @throws OpsCrewError when it changed since the approval or did not stop (then started again):
- * no data was changed yet.
+ * @throws OpsCrewError when it changed since the approval or did not stop: no data was changed yet.
+ * One that did not stop is started again, unless an earlier restore's data must still go back
+ * (`left`, in words).
  */
 export async function stopNativeGame(
   run: SnapshotRun,
   game: NativeGame,
   note: () => Promise<void>,
+  left?: string,
 ): Promise<boolean> {
   const state = await readNativeGame(game.remote, run.plan.app.name);
   if (state === "changing" || state === "updating") throw busy(game.unit, state);
@@ -184,6 +186,13 @@ export async function stopNativeGame(
   try {
     await setGame(run, game, "stop");
   } catch (error) {
+    if (left !== undefined) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `${errorMessage(error)} So nothing was restored and no data was changed. OpsCrew did not start the game again: an earlier restore didn't finish, and its data must go back first. If the game still runs, stop it on its server with \`${game.commands.stop}\`.`,
+        { hint: `Fix what it names, then finish the earlier restore. ${left}`, cause: error },
+      );
+    }
     const again = await setGame(run, game, "start").then(
       () => "The game runs.",
       () => `The game may be stopped now: start it on its server with \`${game.commands.start}\`.`,
