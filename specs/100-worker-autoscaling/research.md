@@ -282,7 +282,7 @@ This replaces the verdicts above where they differ. Nothing was run at a real pr
   on scopes, teams, firewalls and prices. No page says outright that a token is bound to one team, so the
   probe requires a Droplet in another team.
 - **UpCloud: out.** "A subaccount can only query and modify its own details", which include
-  `server_access` and `password` (https://developers.upcloud.com/1.3/3-accounts/), so a stolen token could
+  rights such as `server_access` and `allow_api` (https://developers.upcloud.com/1.3/3-accounts/), so a stolen token could
   widen itself, and a probe can't find out without changing the account. Workspaces are in open beta, "not
   yet recommended for production environments"
   (https://upcloud.com/docs/changelog/2026-06-24-workspaces-open-beta/). To look at again: whether a
