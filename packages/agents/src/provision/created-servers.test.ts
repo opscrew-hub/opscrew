@@ -227,7 +227,8 @@ describe("installing the pool", () => {
       release: false,
       rehearsed: false,
       scaling: false,
-      /** What the program there knows of its servers. */
+      /** Whether it was ever asked for a server, and what it listed at the provider. */
+      asked: false,
       slots: "",
     };
     const pool = new FakeServerPool(o.resources ?? []);
@@ -257,7 +258,7 @@ describe("installing the pool", () => {
         const { slots, ...at } = on.program === undefined ? { slots: [] } : place(on.program);
         const recipe = JSON.stringify({ ...at, slots: slots.map((name) => ({ name })) });
         const said = on.program === undefined ? ["", ""] : ["yes", recipe];
-        return `==opscrew-pool:program\n${said[0]}\n==opscrew-pool:recipe\n${said[1]}\n==opscrew-pool:end\n`;
+        return `==opscrew-pool:program\n${said[0]}\n==opscrew-pool:recipe\n${said[1]}\n==opscrew-pool:asked\n${on.asked ? "yes" : ""}\n==opscrew-pool:slots\n${on.slots}==opscrew-pool:end\n`;
       }
       if (command.includes("pool.slots")) return on.slots;
       const name = /# opscrew-host: ([a-z.-]+)/.exec(command)?.[1];
@@ -517,6 +518,18 @@ describe("installing the pool", () => {
   it("refuses servers of another project with the same names, and touches nothing", async () => {
     const w = await world({ resources: createdServer("web-9", 41) });
     const { error, trail, requests } = await w.install(poolPlan());
+    expect(error?.message).toContain("server web-9 (cx23, nbg1, id 41)");
+    expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
+  });
+
+  // The first run puts the names on record, and the program lists the project from then on.
+  it("refuses one that turns up between the two runs, before it asks for the try", async () => {
+    const w = await world();
+    const first = await w.install(poolPlan());
+    w.pool.resources = createdServer("web-9", 41);
+    w.on.slots = "slots 1 2 - 1766484000\nweb-9 ready 41 used 1766484000 1766484000 - 0\nend\n";
+    w.on.release = true;
+    const { error, trail, requests } = await w.install(first.plan);
     expect(error?.message).toContain("server web-9 (cx23, nbg1, id 41)");
     expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
   });

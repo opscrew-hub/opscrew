@@ -143,6 +143,27 @@ describe("rotateAutoscaleControllerToken", () => {
     }
   });
 
+  it("refuses a token whose project has servers that the program on app never made", async () => {
+    const slots = (...lines: string[]) =>
+      ["slots 1 2 - 1766484000", ...lines, "end", ""].join("\n");
+    const own = "web-9 ready 1 used 1766484000 1766484000 - 0";
+    // Before the first server too, when there is nothing to compare with.
+    for (const app of [
+      { slots: slots(), resources: createdServer("job-9", 51) },
+      {
+        slots: slots(own),
+        resources: [...createdServer("web-9", 1), ...createdServer("job-9", 51)],
+      },
+    ]) {
+      const { outcome, requests, applies } = await rotate({ ok: true }, ENV, app);
+      await expect(outcome).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("server job-9 (cx23, nbg1, id 51)"),
+      });
+      expect([requests, applies]).toEqual([[], []]);
+    }
+  });
+
   it("names the variable that is missing", async () => {
     const { outcome, probed } = await rotate({ ok: true }, { HCLOUD_TOKEN: OWN_TOKEN });
     await expect(outcome).rejects.toMatchObject({

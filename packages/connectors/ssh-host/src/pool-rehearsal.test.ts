@@ -429,6 +429,45 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
   );
 
   it(
+    "deletes nothing that it didn't make, and names what is there",
+    () => {
+      const { app, step } = web();
+      app.foreign("web-9", 41);
+      // The program lists it by itself, long before the try.
+      app.minutes(1);
+      const calls = app.calls(() => {
+        const result = app.run(step);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toMatch(/web-9 \(id 41\).*Nothing was deleted/);
+      });
+      expect(calls).toEqual([]);
+      const untouched = { ...NOTHING, provider: ["shop-web-9", "shop-web-9"] };
+      expect(rest(app)).toEqual(untouched);
+      app.minutes(2);
+      expect(rest(app)).toEqual(untouched);
+    },
+    SLOW,
+  );
+
+  it(
+    "leaves a server that it never made to its owner when the pool goes",
+    () => {
+      const { app } = web();
+      app.foreign("web-9", 41);
+      app.minutes(1);
+      const calls = app.calls(() => {
+        const result = app.run(poolRemovalStep(app.facts, "shop") as HostStep);
+        expect([result.stderr, result.status]).toEqual(["", 0]);
+        expect(notes(result.stdout).join("\n")).toMatch(/web-9 \(id 41\)/);
+      });
+      expect(calls).toEqual([]);
+      expect(app.left).toHaveLength(2);
+      expect(poolRemovalStep(app.facts, "shop")).toBeUndefined();
+    },
+    SLOW,
+  );
+
+  it(
     "makes none where the scaling controller already has servers from that credential",
     () => {
       const { app, step } = web();

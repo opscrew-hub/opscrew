@@ -15,8 +15,23 @@ const ENV = { OPSCREW_CONTROLLER_HCLOUD_TOKEN: TOKEN };
 const PLAN = withCreatedCopies(testPlan());
 const COMMAND = "opscrew provision";
 
-/** What `app` says of the program there: its recipe, as `pool.json` has it. */
-function program(place: { provider?: string; location?: string; names?: string[] } = {}): string {
+/** A line of `pool.slots` with the server the program listed there. */
+const slot = (name: string, id: number, state = "ready") =>
+  `${name} ${state} ${id} used 1766484000 1766484000 - 0`;
+
+/**
+ * What `app` says of the program there: its recipe, as `pool.json` has it, whether it was ever asked for
+ * a server, and what it has listed.
+ */
+function program(
+  place: {
+    provider?: string;
+    location?: string;
+    names?: string[];
+    asked?: boolean;
+    slots?: string[];
+  } = {},
+): string {
   const recipe = {
     schemaVersion: 1,
     controller: "pool",
@@ -32,9 +47,22 @@ function program(place: { provider?: string; location?: string; names?: string[]
       hourlyPrice: { amount: 0.01, currency: "EUR" },
     })),
   };
-  return `==opscrew-pool:program\nyes\n==opscrew-pool:recipe\n${JSON.stringify(recipe)}\n==opscrew-pool:end\n`;
+  const slots = ["slots 1 2 - 1766484000", ...(place.slots ?? [slot("web-9", 41)]), "end"];
+  return [
+    "==opscrew-pool:program",
+    "yes",
+    "==opscrew-pool:recipe",
+    JSON.stringify(recipe),
+    "==opscrew-pool:asked",
+    place.asked === false ? "" : "yes",
+    "==opscrew-pool:slots",
+    ...slots,
+    "==opscrew-pool:end",
+    "",
+  ].join("\n");
 }
-const NOTHING = "==opscrew-pool:program\n==opscrew-pool:recipe\n==opscrew-pool:end\n";
+const NOTHING =
+  "==opscrew-pool:program\n==opscrew-pool:recipe\n==opscrew-pool:asked\n==opscrew-pool:slots\n==opscrew-pool:end\n";
 
 async function prepare(
   o: {
@@ -164,15 +192,33 @@ describe("preparing an app's pool", () => {
     }
   });
 
-  it("goes on with the servers this computer's record names, or the program on app has", async () => {
+  // The names are on record, and the program lists the project every minute, long before the first server
+  // is asked for: a server that turns up in between is another project's.
+  it("never takes a server for this app's because the plan has its name", async () => {
     const resources = createdServer("web-9", 41);
-    expect((await prepare({ resources, record: true })).error).toBeUndefined();
-    expect((await prepare({ resources, app: program() })).error).toBeUndefined();
-    // Not when that program is for another place, or the record doesn't have the name.
-    const elsewhere = await prepare({ resources, app: program({ provider: "contabo" }) });
+    for (const app of [undefined, NOTHING, program({ asked: false })]) {
+      const { error, pool } = await prepare({ app, resources, record: true });
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("server web-9 (cx23, nbg1, id 41)"),
+      });
+      expect(pool.deleted).toEqual([]);
+    }
+  });
+
+  it("goes on with the servers that the program on app made, and names any other by its id", async () => {
+    const own = createdServer("web-9", 41);
+    expect((await prepare({ resources: own, app: program() })).error).toBeUndefined();
+    const resources = [...own, ...createdServer("job-9", 51)];
+    const { error } = await prepare({ resources, app: program(), record: true });
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("server job-9 (cx23, nbg1, id 51)"),
+    });
+    expect(error?.message).not.toContain("web-9");
+    // Not when that program is for another place.
+    const elsewhere = await prepare({ resources: own, app: program({ provider: "contabo" }) });
     expect(elsewhere.error?.code).toBe("PHASE_PRECONDITION");
-    const other = await prepare({ resources: createdServer("web-7", 41), record: true });
-    expect(other.error?.message).toContain("web-7");
   });
 
   it("says that app couldn't be asked rather than call its servers another project's", async () => {

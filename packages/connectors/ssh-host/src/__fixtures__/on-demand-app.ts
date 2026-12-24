@@ -266,6 +266,24 @@ esac`,
   get left(): string[] {
     return [...this.cloud.servers, ...this.cloud.ips].map((item) => item.name);
   }
+  /**
+   * A server with its address that the program here never made, in the pool's project: another project of
+   * the user has the same names for its app and environment, so the same labels.
+   */
+  foreign(name: string, id: number): void {
+    const labels = {
+      "managed-by": "opscrew",
+      "opscrew-pool": "shop",
+      "opscrew-environment": "prod",
+      "opscrew-copy": name,
+    };
+    const { servers, ips, ...cloud } = this.cloud;
+    this.cloud = {
+      ...cloud,
+      servers: [...servers, { id, name: `shop-${name}`, labels, created: this.now - 600 }],
+      ips: [...ips, { id: id + 1, name: `shop-${name}`, labels, assignee: id }],
+    };
+  }
   /** The provider refuses every request of a method from now on, or none any more. */
   refuse(method: "GET" | "POST" | "DELETE", code?: string, message = ""): void {
     const { refuses, ...cloud } = this.cloud;
