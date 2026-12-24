@@ -759,7 +759,7 @@ runs:
   never changed.
 - **`requireStopped: true`** marks a file the game writes back while it runs or when it stops (see
   [Restarts and files the game rewrites](#restarts-and-files-the-game-rewrites)).
-- **Limits:** at most 8 typed files per plan and 50 fields per file, and all of `writableConfigs`
+- **Limits:** at most 8 typed files per plan and 200 fields per file, and all of `writableConfigs`
   under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above).
 
 ### Files in the home folder
@@ -964,6 +964,18 @@ The reply lists every granted field of that file, in the plan's order, and nothi
 [Formats](#formats)), and `"root": "home"` only for a file in the [home
 folder](#files-in-the-home-folder), whose requests name it too.
 
+A file with more than 50 granted fields doesn't fit one reply, so its reads name the fields they want in
+`pointers`, 1 to 50 different ones:
+
+```json
+{ "requestId": "r-1", "action": "config-edit", "op": "read", "file": "armarserver_config.json",
+  "pointers": ["/game/maxPlayers", "/bindPort"] }
+```
+
+The reply has those fields in the order asked. The revision covers the whole file, so it is the same in
+every part of an unchanged file. Without `pointers`, such a file answers `too-many-fields`. A smaller file
+takes the list too.
+
 A field's `state` is one of:
 
 - `set`: the value is there and fits its type and limits. Only this state carries a `value`.
@@ -1036,14 +1048,15 @@ rollback changed.
 error concerns a line. The `error` is plain English and names the next step. It never holds any of
 the file's content.
 
-**Strict shapes.** A typed request carries only `requestId`, `action`, `op`, `file`, and the
-`revision` and `set` its `op` needs. A request with `op` and also `path` or `updates`, or with
+**Strict shapes.** A typed request carries only `requestId`, `action`, `op`, `file`, `root`, and the
+`pointers`, `revision` and `set` its `op` takes. A request with `op` and also `path` or `updates`, or with
 `file` or `set` but no `op`, is a `bad-request`. A legacy request (`path` and `updates`) works only
 on legacy entries, and a typed request only on typed entries.
 
 **The hello.** An agent serving typed grants announces them when it connects:
-`config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1, cvars: 1, … } }`,
-with every format above. The numbers are each format reader's version, which every reply names too
+`config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1, cvars: 1, … }, readPointers: 50 }`,
+with every format above. `readPointers` is the most fields a read may name; an agent that leaves it out
+takes no `pointers`. The numbers are each format reader's version, which every reply names too
 (`"adapter": "json@1"`). A caller sends typed requests only to an agent that announces them, and
 only for files whose format is in the list.
 
@@ -1069,6 +1082,7 @@ restart is needed. It never holds a value.
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
 | `too-large` | The file is over 1 MiB, or has more than about 8,000 settings, 16,000 lines or 16,000 escapes such as `\n`. | Make it smaller by hand, then try again. |
+| `too-many-fields` | The plan grants more than 50 fields of this file, and the read named none. | Name up to 50 of them in `pointers`, then read again. |
 | `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
 | `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
 | `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |

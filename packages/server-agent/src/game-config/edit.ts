@@ -439,7 +439,7 @@ export interface GameConfigAudit {
   /** Only `home`, for a file there. */
   readonly root?: "home";
   readonly adapter?: string;
-  /** A patch's granted pointers, or the pointers a rollback changed; none for a read. */
+  /** A patch's or a read's named and granted pointers, or the ones a rollback changed. */
   readonly pointers?: readonly string[];
   readonly outcome: "ok" | "refused";
   readonly code?: RefusalCode;
@@ -465,19 +465,22 @@ export function isTypedConfigRequest(request: unknown): boolean {
 
 const OPS: readonly GameConfigOp[] = ["read", "patch", "rollback"];
 const KEYS: Record<GameConfigOp, readonly string[]> = {
-  read: ["requestId", "action", "op", "file", "root"],
+  read: ["requestId", "action", "op", "file", "root", "pointers"],
   patch: ["requestId", "action", "op", "file", "root", "revision", "set"],
   rollback: ["requestId", "action", "op", "file", "root", "revision"],
 };
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-/** The most fields one patch may set (spec FR-8923). */
-const MAX_PATCH_FIELDS = 50;
+/**
+ * The most fields one patch may set and one read may answer for (spec FR-8923, FR-8985). The agents
+ * and the plan's schema hold the same number (`GAME_CONFIG_LIMITS.fieldsPerRequest`).
+ */
+const MAX_REQUEST_FIELDS = 50;
 
 /** The folder a granted file's path starts from. */
 type EntryRoot = "data" | "home";
 
 type Request = { readonly file: string; readonly root: EntryRoot } & (
-  | { readonly op: "read" }
+  | { readonly op: "read"; readonly pointers?: readonly string[] }
   | {
       readonly op: "patch";
       readonly revision: string;
@@ -499,6 +502,17 @@ function headOf(raw: unknown): { requestId?: string; op?: GameConfigOp } {
   };
 }
 
+/** A read's named fields: 1 to 50 different pointers. */
+function isPointerList(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_REQUEST_FIELDS &&
+    value.every((pointer) => typeof pointer === "string") &&
+    new Set(value).size === value.length
+  );
+}
+
 /** The request, checked for its shape (spec FR-8921), or a `bad-request` refusal. */
 function parseRequest(raw: unknown): Request {
   if (!isRecord(raw)) throw new Refused("bad-request");
@@ -514,11 +528,15 @@ function parseRequest(raw: unknown): Request {
     (root === "data" || root === "home") &&
     (op === "read" || typeof revision === "string");
   if (!wellFormed) throw new Refused("bad-request");
-  if (op === "read") return { op, file, root };
+  if (op === "read") {
+    if (raw.pointers === undefined) return { op, file, root };
+    if (!isPointerList(raw.pointers)) throw new Refused("bad-request");
+    return { op, file, root, pointers: raw.pointers };
+  }
   if (op === "rollback") return { op, file, root, revision: revision as string };
   if (!isRecord(set)) throw new Refused("bad-request");
   const entries = Object.entries(set);
-  if (entries.length === 0 || entries.length > MAX_PATCH_FIELDS) throw new Refused("bad-request");
+  if (entries.length === 0 || entries.length > MAX_REQUEST_FIELDS) throw new Refused("bad-request");
   return { op, file, root, revision: revision as string, set: new Map(entries) };
 }
 
@@ -556,13 +574,15 @@ const MESSAGES: Record<RefusalCode, string> = {
   "stale-revision":
     "The file changed since you read it, or the agent restarted. Read it again, then repeat the change.",
   "bad-request":
-    "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
+    "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a read may name 1 to 50 different fields in pointers, a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
   "missing-file":
     "The file doesn't exist. Start the game once so it writes its config, then try again.",
   "path-escape":
     "The file's path leaves the folder it starts in or passes through a link, so the agent leaves it alone. Make every folder on the way a real folder, then try again.",
   "not-regular-file":
     "The file isn't a plain file with a single link (it is a link, a folder, a pipe, or has another hard link), so the agent leaves it alone. Make it a plain file, then try again.",
+  "too-many-fields":
+    "The plan grants more than 50 fields of this file, too many for one reply. Name up to 50 of them in pointers, then read again.",
   "owner-mismatch":
     "The agent may not read or write this file as its owner. Make the file belong to the user the agent writes as, then try again.",
   "too-large":
@@ -889,13 +909,22 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
   async function read(
     entry: GameConfigEntry,
     adapter: GameConfigAdapter<ParsedConfig>,
+    pointers: readonly string[] | undefined,
     requestId: string | undefined,
     state: GameConfigState,
   ): Promise<GameConfigReadReply> {
+    if (pointers === undefined && entry.fields.length > MAX_REQUEST_FIELDS) {
+      throw new Refused("too-many-fields");
+    }
+    const asked = (pointers ?? entry.fields.map((field) => field.pointer)).map((pointer) => {
+      const field = entry.fields.find((granted) => granted.pointer === pointer);
+      if (field === undefined) throw new Refused("not-granted");
+      return field;
+    });
     const current = await readFile(rootOf(entry), entry.path, "missing-file");
     const doc = parseDoc(adapter, current.bytes);
-    const reads = adapter.read(doc, entry.fields);
-    const fields = entry.fields.map((field): GameConfigReadField => {
+    const reads = adapter.read(doc, asked);
+    const fields = asked.map((field): GameConfigReadField => {
       const checked = checkRead(field, readOf(reads, field.pointer), checks);
       const { pointer, type, access } = field;
       return checked.state === "set"
@@ -1082,9 +1111,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const base = { requestId, action: "config-edit" as const, op };
       try {
         const request = parseRequest(raw);
-        if (request.op === "patch") {
-          audit.pointers = [...request.set.keys()];
-        }
+        if (request.op === "patch") audit.pointers = [...request.set.keys()];
+        else if (request.op === "read") audit.pointers = request.pointers;
         const entry = entries.find(
           (candidate) => candidate.path === request.file && rootOf(candidate) === request.root,
         );
@@ -1104,7 +1132,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
         if (adapter === undefined) throw new Refused("unsupported-format");
         audit.adapter = `${adapter.id}@${adapter.version}`;
         let reply: GameConfigReadReply | GameConfigChangeReply;
-        if (request.op === "read") reply = await read(entry, adapter, requestId, state);
+        if (request.op === "read")
+          reply = await read(entry, adapter, request.pointers, requestId, state);
         else if (request.op === "patch")
           reply = await patch(entry, adapter, request, requestId, state);
         else reply = await rollback(entry, adapter, request, requestId, state, audit);

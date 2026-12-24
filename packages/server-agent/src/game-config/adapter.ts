@@ -61,6 +61,7 @@ export type RefusalCode =
   | "not-regular-file"
   | "owner-mismatch"
   | "too-large"
+  | "too-many-fields"
   | "game-running"
   | "busy"
   | "changed-during-write"

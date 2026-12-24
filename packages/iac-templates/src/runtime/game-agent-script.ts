@@ -1,4 +1,5 @@
 import {
+  GAME_CONFIG_LIMITS,
   GAME_RCON_PASSWORD_MIN_LENGTH,
   type GameConfigFormat,
   type GameServerAgent,
@@ -238,7 +239,7 @@ export const GAME_CONFIG_PATCH = `
 /**
  * What a typed-mode agent announces in its hello (spec FR-8931): the protocol of typed
  * `config-edit` requests and the version of the fragment's adapter for each format, which its
- * replies name too (`json@1`).
+ * replies name too (`json@1`). `readPointers` is the most fields a read may name in `pointers`.
  */
 export const GAME_CONFIG_CAPABILITY = {
   protocol: 1,
@@ -255,6 +256,7 @@ export const GAME_CONFIG_CAPABILITY = {
     toml: 1,
     lua: 1,
   } satisfies Record<GameConfigFormat, number>,
+  readPointers: GAME_CONFIG_LIMITS.fieldsPerRequest,
 } as const;
 
 /** Typed mode's modules: the fragment loads Node's built-ins with `require`. */
@@ -283,7 +285,7 @@ const TYPED_ROUTES = `
 const CONFIG_REVISION_KEY = randomBytes(32);
 // A config-edit request's own keys: the typed ones, and the legacy path and updates, which the
 // edit core refuses beside op. Any other key of the message (its envelope) stays here.
-const CONFIG_REQUEST_KEYS = ["action", "op", "file", "root", "revision", "set", "path", "updates"];
+const CONFIG_REQUEST_KEYS = ["action", "op", "file", "root", "pointers", "revision", "set", "path", "updates"];
 const TYPED_OPS = ["read", "patch", "rollback"];
 const configEditors = new WeakMap();
 

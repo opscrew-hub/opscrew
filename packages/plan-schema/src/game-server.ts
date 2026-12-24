@@ -586,14 +586,16 @@ export function comparedGameConfigTokens(
 
 /**
  * The typed grants' limits (spec FR-8903, FR-8904, FR-8908; research.md R9). They keep the bounds
- * manifest under about 48 KiB and the largest read reply about 31 KiB, under both agents' 64 KiB
+ * manifest under about 48 KiB and the largest read reply about 31 KiB (its fields are capped per request), under both agents' 64 KiB
  * limits. Read by the plan's schema here; the agents get the checked grants in the manifest.
  */
 export const GAME_CONFIG_LIMITS = {
   /** Typed files per plan. */
   typedFiles: 8,
   /** Fields per typed file. */
-  fieldsPerFile: 50,
+  fieldsPerFile: 200,
+  /** Fields one patch sets or one read names (FR-8923, FR-8985); a read without names answers as many. */
+  fieldsPerRequest: 50,
   /** Characters (printable ASCII, so also bytes) per pointer. */
   pointerLength: 256,
   /** Tokens per pointer into nested members, elements or blocks. */
@@ -1782,7 +1784,7 @@ export const GameServerTypedConfigSchema = z
     /** How the agents parse and patch the file. */
     format: z.enum(GAME_CONFIG_FORMATS, { error: formatError(GAME_CONFIG_FORMATS) }),
     /**
-     * The granted fields: 1 to 50, no two the same or one inside another. Read by both agents'
+     * The granted fields: 1 to 200, no two the same or one inside another. Read by both agents'
      * config adapters, which read and patch only these.
      */
     fields: z
@@ -1790,7 +1792,7 @@ export const GameServerTypedConfigSchema = z
       .min(1, "must list at least one field")
       .max(
         GAME_CONFIG_LIMITS.fieldsPerFile,
-        "may list at most 50 fields in one file; grant fewer fields",
+        "may list at most 200 fields in one file; grant fewer fields",
       ),
     /**
      * True for a file the game writes back while it runs or as it stops (ARK's

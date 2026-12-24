@@ -1,4 +1,9 @@
-import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  GAME_CONFIG_LIMITS,
+  type GameServerAction,
+  gameServerAgentOf,
+} from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT, GAME_CONTROLS_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import {
   GAME_CONFIG_CAPABILITY,
@@ -40,21 +45,24 @@ const require = createRequire(import.meta.url);
 ${GAME_CONFIG_SCRIPT}
 ${STALE_BOUNDS}
 const CONFIG_HELLO = ${JSON.stringify(GAME_CONFIG_CAPABILITY)};
-const CONFIG_REQUEST = ["requestId", "action", "op", "file", "root", "revision", "set"];
+const CONFIG_REQUEST = ["requestId", "action", "op", "file", "root", "pointers", "revision", "set"];
+// The most fields one patch sets or one read answers for.
+const MAX_CONFIG_FIELDS = ${GAME_CONFIG_LIMITS.fieldsPerRequest};
 const CONFIG_STATES = new Set(["set", "missing", "invalid", "ambiguous", "sensitive", "redacted"]);
 const CONFIG_REVISION = /^r1\.[0-9a-f]{64}$/;
 const CONFIG_CODES = new Set([
   "unsupported-format", "unsupported-content", "ambiguous", "not-granted", "read-only", "sensitive",
   "invalid-value", "stale-revision", "bad-request", "missing-file", "path-escape", "not-regular-file",
-  "owner-mismatch", "too-large", "game-running", "busy", "changed-during-write", "changed-after-write",
+  "owner-mismatch", "too-large", "too-many-fields", "game-running", "busy", "changed-during-write", "changed-after-write",
   "write-failed", "no-recovery",
 ]);
 const CONFIG_REFUSALS = {
-  "bad-request": "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
+  "bad-request": "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a read may name 1 to 50 different fields in pointers, a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
   "not-granted": "The approved plan doesn't grant this file or field. Use a granted one, or grant it in the plan's writableConfigs and apply the plan.",
   "read-only": "The plan grants this field read-only. Change it by hand, or grant it read-write in a new plan.",
   "invalid-value": "A value doesn't fit its field: the wrong type, outside the limits the plan grants, or with a control character or a line break. Send a value within the field's limits.",
   sensitive: "The value holds a secret-shaped setting or a known secret, so the agent neither shows nor changes it. Change it by hand, or with a new plan.",
+  "too-many-fields": "The plan grants more than 50 fields of this file, too many for one reply. Name up to 50 of them in pointers, then read again.",
   busy: "Another change to the game's files is in progress. Try again when it ends.",
 };
 const CONFIG_FAILED = "The game config edit failed. Check the game's files and the server audit, then try again.";
@@ -100,9 +108,13 @@ function typedResult(cfg, request, running, response, token) {
       !CONFIG_REVISION.test(reply.revision)) return failed;
   if (op === "read") {
     if (reply.file !== cfg.path || reply.root !== homeOf(cfg).root || reply.format !== cfg.format || reply.adapter !== adapter ||
-        !Array.isArray(reply.fields) || reply.fields.length !== cfg.fields.length) return failed;
+        !Array.isArray(reply.fields)) return failed;
+    // The fields the request named, in its order, or all of them.
+    const asked = request.pointers === undefined ? cfg.fields
+      : request.pointers.map((pointer) => cfg.fields.find((f) => f.pointer === pointer));
+    if (reply.fields.length !== asked.length) return failed;
     const fields = [];
-    for (const [index, f] of cfg.fields.entries()) {
+    for (const [index, f] of asked.entries()) {
       const got = reply.fields[index];
       if (got?.pointer !== f.pointer || !CONFIG_STATES.has(got.state) ||
           (got.state === "set" && !fitsConfigField(f, got.value))) return failed;
@@ -152,13 +164,15 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
     // Only the request's own keys go on: an envelope field never makes it a bad request.
     const request = {};
     for (const key of CONFIG_REQUEST) if (Object.hasOwn(raw, key)) request[key] = raw[key];
-    const { op, file, root = "data", revision, set } = request;
+    const { op, file, root = "data", pointers, revision, set } = request;
     const cfg = bounds.writableConfigs.find((c) => typedEntry(c) && c.path === file && configRoot(c) === root);
-    const keys = op === "patch" && set && typeof set === "object" && !Array.isArray(set) ? Object.keys(set) : undefined;
+    // The fields the request names: a patch's in set, a read's in pointers.
+    const keys = op === "patch" && set && typeof set === "object" && !Array.isArray(set) ? Object.keys(set)
+      : op === "read" && Array.isArray(pointers) ? pointers : undefined;
     const entry = { requestId: request.requestId, action: "config-edit" };
     if (["read", "patch", "rollback"].includes(op)) entry.op = op;
     if (cfg) Object.assign(entry, { file: cfg.path }, homeOf(cfg));
-    if (cfg && keys) entry.pointers = keys.filter((pointer) => cfg.fields.some((f) => f.pointer === pointer));
+    if (cfg && keys) entry.pointers = [...new Set(keys)].filter((pointer) => cfg.fields.some((f) => f.pointer === pointer));
     const done = (reply, extra) => {
       record({ ...entry, ...extra });
       return reply;
@@ -167,11 +181,14 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
     if (!entry.op || Object.hasOwn(raw, "path") || Object.hasOwn(raw, "updates") || request.action !== "config-edit" ||
         typeof file !== "string" || !file || (root !== "data" && root !== "home") || (op === "read") !== (revision === undefined) ||
         (revision !== undefined && typeof revision !== "string") || (op === "patch") !== (set !== undefined) ||
-        (op === "patch" && (!keys || keys.length < 1 || keys.length > 50))) return refuse("bad-request");
+        (op !== "read" && pointers !== undefined) || ((op === "patch" || pointers !== undefined) && (!keys || keys.length < 1 || keys.length > MAX_CONFIG_FIELDS ||
+          new Set(keys).size !== keys.length || keys.some((pointer) => typeof pointer !== "string")))) return refuse("bad-request");
     if (!cfg) return refuse("not-granted");
+    if (op === "read" && !keys && cfg.fields.length > MAX_CONFIG_FIELDS) return refuse("too-many-fields");
     for (const pointer of keys ?? []) {
       const field = cfg.fields.find((f) => f.pointer === pointer);
       if (!field) return refuse("not-granted");
+      if (op === "read") continue;
       if (field.access !== "read-write") return refuse("read-only");
       if (!fitsConfigField(field, set[pointer])) return refuse("invalid-value");
       if (holdsToken(set[pointer], token)) return refuse("sensitive");

@@ -1378,7 +1378,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         properties: {
           format: { enum: [...GAME_CONFIG_FORMATS] },
           requireStopped: { type: "boolean" },
-          fields: { minItems: 1, maxItems: 50, items: { oneOf: expect.any(Array) } },
+          fields: { minItems: 1, maxItems: 200, items: { oneOf: expect.any(Array) } },
         },
       });
       // #559: only the declared app's game gains the list on its own, with the agent's entries.

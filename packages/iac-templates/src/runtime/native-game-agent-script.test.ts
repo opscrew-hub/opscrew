@@ -1906,10 +1906,10 @@ describe("native typed config-edit (feature 089)", () => {
       const named = pointers.slice(at, at + 50).reverse();
       const reply = await ask({ pointers: named });
       revisions.add(reply?.revision);
-      expect((reply?.fields as object[]).map((field) => Object.values(field))).toEqual(
+      expect(((reply?.fields ?? []) as object[]).map((field) => Object.values(field))).toEqual(
         named.map((p) => [p, "integer", "read-write", "set", Number(p.slice(2))]),
       );
-      expect(a.audit.mock.calls.at(-1)?.[0]).toMatchObject({ op: "read", pointers: named });
+      expect(a.audit.mock.calls.at(-1)?.[1]).toMatchObject({ op: "read", pointers: named });
     }
     expect(revisions.size).toBe(1);
     // The agent refuses these itself, before its helper runs.
