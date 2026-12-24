@@ -1573,7 +1573,8 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     const refused = calls.findLastIndex((call) => call.includes("kamal-proxy stop shop"));
     expect(checked).toBeGreaterThan(-1);
     expect(refused).toBeGreaterThan(checked);
-    expect(calls.lastIndexOf("docker compose stop app")).toBeGreaterThan(refused);
+    const stopped = calls.findLastIndex((call) => call.startsWith("docker compose stop app"));
+    expect(stopped).toBeGreaterThan(refused);
     // No request came in, and the worker has its new container, not started.
     expect(calls.filter((call) => /kamal-proxy (pause|resume)/.test(call))).toEqual([]);
     expect(calls).toContain("docker compose up --no-start --no-deps worker");

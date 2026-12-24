@@ -16,7 +16,7 @@ import {
   splitStagingPlan,
   stagingPlan,
 } from "../snapshot/__fixtures__/world";
-import { portainerPlan, SERVER_IPV4 } from "../testing";
+import { portainerPlan, SERVER_IPV4, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
 import { type FakeServerState, makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
 import {
@@ -50,10 +50,19 @@ function twoServers(): DeployPlan {
 }
 
 /** {@link twoServers} behind the provider's load balancer. */
-const balancedPlan = (): DeployPlan => ({
-  ...twoServers(),
-  scaling: { loadBalancer: { kind: "provider" } },
-});
+function balancedPlan(): DeployPlan {
+  const plan = twoServers();
+  return DeployPlanSchema.parse({
+    ...plan,
+    dns: {
+      ...testPlan({ domain: "shop.example.com" }).dns,
+      provider: "cloudflare",
+      proxied: true,
+    },
+    security: { ...plan.security, httpAllowedFrom: "any" },
+    scaling: { loadBalancer: { kind: "provider" } },
+  });
+}
 
 async function world(
   o: {
@@ -621,7 +630,10 @@ describe("opscrew maintenance off (107)", () => {
     const details = w.handler.requests.at(-1)?.details ?? "";
     expect(details).toContain("1. The web copies start on app,");
     expect(details).toContain("2. The workers and cron start: mailer and cron on app.");
-    expect(result.servers).toEqual([{ name: "app", services: ["app", "mailer", "cron"] }]);
+    expect(result.servers).toEqual([
+      { name: "app", services: ["app", "mailer", "cron"] },
+      { name: "data", services: [] },
+    ]);
   });
 
   it("opens an app with no other server", async () => {

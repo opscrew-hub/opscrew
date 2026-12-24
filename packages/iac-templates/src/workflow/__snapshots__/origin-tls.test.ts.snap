@@ -27,6 +27,16 @@ if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback
   flock 7
 fi
 if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+if [ -f .maintenance ]; then
+  trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 141' PIPE
+  trap 'exit 143' TERM
+  sed 's/"services":\\[[^]]*\\]}$/"services":["app"]}/' .maintenance > .maintenance.new
+  chmod 644 .maintenance.new
+  mv -f .maintenance.new .maintenance
+fi
 if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
   echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
   printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -275,7 +285,7 @@ if [ "$database" != keep ]; then
   saved=""
   before="$(sed -n 's/^APP_IMAGE=//p' .env)"
   (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-  trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+  trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
   if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
   docker compose stop app
   parts=""
@@ -329,7 +339,6 @@ if [ "$database" = keep ]; then
     keep_failed app "$new" health
     echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
     docker rm -f "$new" > /dev/null
-    if [ -f .maintenance ]; then docker compose stop app; fi
     exit 1
   fi
   _switch_mode=rolling
@@ -349,7 +358,7 @@ else
     install_edge
     _edge_installed=1
   fi
-  trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+  trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
   if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
   printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
   docker compose up -d --no-deps --remove-orphans app
@@ -359,7 +368,6 @@ else
     keep_failed app "$new" health
     echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
     docker rm -f "$new" > /dev/null
-    if [ -f .maintenance ]; then docker compose stop app; fi
     exit 1
   fi
   if [ -z "$_edge_installed" ]; then
@@ -425,6 +433,16 @@ fi
 if [ -f .maintenance ]; then
   docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
   docker compose stop app
+  if [ -d .closed-page ]; then
+    if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+      cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+      chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+      mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+    fi
+    docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+    docker rm -f shop-closed-page > /dev/null 2>&1 || true
+    rm -rf .closed-page
+  fi
   echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
 fi
 echo finished > .start.outcome

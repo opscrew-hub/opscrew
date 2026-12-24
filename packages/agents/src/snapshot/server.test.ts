@@ -647,8 +647,17 @@ describe("opscrew restore --server", () => {
           headers: { "X-OpsCrew-Maintenance": "on" },
         });
       };
+      let clock = 0;
       const restore = () =>
-        restoreServerSnapshot(world.deps, "770011", { services: services(world, provider.api) });
+        restoreServerSnapshot(world.deps, "770011", {
+          services: {
+            ...services(world, provider.api),
+            now: () => {
+              clock += 1_000;
+              return clock;
+            },
+          },
+        });
       return { world, did, restore };
     };
 

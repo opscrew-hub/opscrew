@@ -954,6 +954,16 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             flock 7
           fi
           if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .maintenance ]; then
+            trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 141' PIPE
+            trap 'exit 143' TERM
+            sed 's/"services":\\[[^]]*\\]}$/"services":["app"]}/' .maintenance > .maintenance.new
+            chmod 644 .maintenance.new
+            mv -f .maintenance.new .maintenance
+          fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -1179,7 +1189,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
             (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app
             parts=""
@@ -1226,7 +1236,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             install_edge
             _edge_installed=1
           fi
-          trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+          trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
           if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
           printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
@@ -1236,7 +1246,6 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             keep_failed app "$new" health
             echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).'
             docker rm -f "$new" > /dev/null
-            if [ -f .maintenance ]; then docker compose stop app; fi
             exit 1
           fi
           if [ -z "$_edge_installed" ]; then
@@ -1301,6 +1310,16 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           if [ -f .maintenance ]; then
             docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
+            if [ -d .closed-page ]; then
+              if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+              fi
+              docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+              docker rm -f shop-closed-page > /dev/null 2>&1 || true
+              rm -rf .closed-page
+            fi
             echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
           fi
           echo finished > .start.outcome
@@ -1407,6 +1426,16 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           exec 7> .start.lock
           flock -w 900 7 || { echo '::error::The start script of this run is still running on the server after 15 minutes, so the rollback step changed nothing. Check the app on the server (opscrew/RUNBOOK.md has the SSH command), then run the deploy or opscrew rollback again.' >&2; exit 1; }
           if [ -f .snapshots/.held ]; then echo held $(cat .snapshots/.held); exit 0; fi
+          if [ -f .maintenance ]; then
+            trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 141' PIPE
+            trap 'exit 143' TERM
+            sed 's/"services":\\[[^]]*\\]}$/"services":["app"]}/' .maintenance > .maintenance.new
+            chmod 644 .maintenance.new
+            mv -f .maintenance.new .maintenance
+          fi
           RUN_IMAGE="$1"
           keep_failed() {
             (
@@ -1450,7 +1479,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             APP_IMAGE="$before"
             export APP_IMAGE
             {
-              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               docker compose stop app
               if [ "$changed" = 1 ]; then
@@ -1467,7 +1496,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
-              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
               docker compose up -d --no-deps --remove-orphans app
@@ -1476,13 +1505,22 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
                 echo '::error::The previous version did not pass its health check either.'
                 docker rm -f "$new" > /dev/null
-                if [ -f .maintenance ]; then docker compose stop app; fi
                 exit 1
               fi
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
               if [ -f .maintenance ]; then
                 docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
                 docker compose stop app
+                if [ -d .closed-page ]; then
+                  if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                    cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                    chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                    mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+                  fi
+                  docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+                  docker rm -f shop-closed-page > /dev/null 2>&1 || true
+                  rm -rf .closed-page
+                fi
                 echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
               fi
             } >&2
@@ -1506,7 +1544,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           {
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
             docker compose up -d --no-deps app-proxy
-            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
@@ -1515,13 +1553,22 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               echo '::error::The previous version did not pass its health check either.'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
             if [ -f .maintenance ]; then
               docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
               docker compose stop app
+              if [ -d .closed-page ]; then
+                if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                  cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                  chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                  mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+                fi
+                docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+                docker rm -f shop-closed-page > /dev/null 2>&1 || true
+                rm -rf .closed-page
+              fi
               echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
             fi
           } >&2
@@ -2507,6 +2554,16 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             flock 7
           fi
           if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .maintenance ]; then
+            trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 141' PIPE
+            trap 'exit 143' TERM
+            sed 's/"services":\\[[^]]*\\]}$/"services":["app"]}/' .maintenance > .maintenance.new
+            chmod 644 .maintenance.new
+            mv -f .maintenance.new .maintenance
+          fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -2732,7 +2789,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
             (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app
             parts=""
@@ -2786,7 +2843,6 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               keep_failed app "$new" health
               echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             _switch_mode=rolling
@@ -2806,7 +2862,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               install_edge
               _edge_installed=1
             fi
-            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
             docker compose up -d --no-deps --remove-orphans app
@@ -2816,7 +2872,6 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               keep_failed app "$new" health
               echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built with Buildpacks (app.build.builder: buildpacks in opscrew/plan.yaml).'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             if [ -z "$_edge_installed" ]; then
@@ -2882,6 +2937,16 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           if [ -f .maintenance ]; then
             docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
+            if [ -d .closed-page ]; then
+              if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+              fi
+              docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+              docker rm -f shop-closed-page > /dev/null 2>&1 || true
+              rm -rf .closed-page
+            fi
             echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
           fi
           echo finished > .start.outcome
@@ -2988,6 +3053,16 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           exec 7> .start.lock
           flock -w 900 7 || { echo '::error::The start script of this run is still running on the server after 15 minutes, so the rollback step changed nothing. Check the app on the server (opscrew/RUNBOOK.md has the SSH command), then run the deploy or opscrew rollback again.' >&2; exit 1; }
           if [ -f .snapshots/.held ]; then echo held $(cat .snapshots/.held); exit 0; fi
+          if [ -f .maintenance ]; then
+            trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 141' PIPE
+            trap 'exit 143' TERM
+            sed 's/"services":\\[[^]]*\\]}$/"services":["app"]}/' .maintenance > .maintenance.new
+            chmod 644 .maintenance.new
+            mv -f .maintenance.new .maintenance
+          fi
           RUN_IMAGE="$1"
           keep_failed() {
             (
@@ -3031,7 +3106,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             APP_IMAGE="$before"
             export APP_IMAGE
             {
-              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               docker compose stop app
               if [ "$changed" = 1 ]; then
@@ -3048,7 +3123,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
-              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
               docker compose up -d --no-deps --remove-orphans app
@@ -3057,13 +3132,22 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
                 echo '::error::The previous version did not pass its health check either.'
                 docker rm -f "$new" > /dev/null
-                if [ -f .maintenance ]; then docker compose stop app; fi
                 exit 1
               fi
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
               if [ -f .maintenance ]; then
                 docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
                 docker compose stop app
+                if [ -d .closed-page ]; then
+                  if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                    cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                    chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                    mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+                  fi
+                  docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+                  docker rm -f shop-closed-page > /dev/null 2>&1 || true
+                  rm -rf .closed-page
+                fi
                 echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
               fi
             } >&2
@@ -3097,7 +3181,6 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               echo '::error::The previous version did not pass its health check either.'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
@@ -3108,6 +3191,16 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             if [ -f .maintenance ]; then
               docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
               docker compose stop app
+              if [ -d .closed-page ]; then
+                if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                  cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                  chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                  mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+                fi
+                docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+                docker rm -f shop-closed-page > /dev/null 2>&1 || true
+                rm -rf .closed-page
+              fi
               echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
             fi
           } >&2
@@ -4133,6 +4226,16 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             flock 7
           fi
           if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .maintenance ]; then
+            trap 'if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 141' PIPE
+            trap 'exit 143' TERM
+            sed 's/"services":\\[[^]]*\\]}$/"services":["app","worker","beat","cron"]}/' .maintenance > .maintenance.new
+            chmod 644 .maintenance.new
+            mv -f .maintenance.new .maintenance
+          fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -4371,7 +4474,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
             (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app worker beat cron
             parts=""
@@ -4425,7 +4528,6 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               keep_failed app "$new" health
               echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             _switch_mode=rolling
@@ -4445,7 +4547,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               install_edge
               _edge_installed=1
             fi
-            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+            trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
             docker compose up -d --no-deps --remove-orphans app
@@ -4455,7 +4557,6 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               keep_failed app "$new" health
               echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             if [ -z "$_edge_installed" ]; then
@@ -4541,7 +4642,17 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           fi
           if [ -f .maintenance ]; then
             docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
-            docker compose stop app
+            docker compose stop app worker beat cron
+            if [ -d .closed-page ]; then
+              if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+              fi
+              docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+              docker rm -f shop-closed-page > /dev/null 2>&1 || true
+              rm -rf .closed-page
+            fi
             echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
           fi
           echo finished > .start.outcome
@@ -4648,6 +4759,16 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           exec 7> .start.lock
           flock -w 900 7 || { echo '::error::The start script of this run is still running on the server after 15 minutes, so the rollback step changed nothing. Check the app on the server (opscrew/RUNBOOK.md has the SSH command), then run the deploy or opscrew rollback again.' >&2; exit 1; }
           if [ -f .snapshots/.held ]; then echo held $(cat .snapshots/.held); exit 0; fi
+          if [ -f .maintenance ]; then
+            trap 'if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 141' PIPE
+            trap 'exit 143' TERM
+            sed 's/"services":\\[[^]]*\\]}$/"services":["app","worker","beat","cron"]}/' .maintenance > .maintenance.new
+            chmod 644 .maintenance.new
+            mv -f .maintenance.new .maintenance
+          fi
           RUN_IMAGE="$1"
           keep_failed() {
             (
@@ -4691,7 +4812,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             APP_IMAGE="$before"
             export APP_IMAGE
             {
-              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               docker compose stop app worker beat cron
               if [ "$changed" = 1 ]; then
@@ -4708,7 +4829,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
-              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
               docker compose up -d --no-deps --remove-orphans app
@@ -4717,20 +4838,33 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
                 echo '::error::The previous version did not pass its health check either.'
                 docker rm -f "$new" > /dev/null
-                if [ -f .maintenance ]; then docker compose stop app; fi
                 exit 1
               fi
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
-              up=""
-              stop=""
-              for service in worker beat cron; do
-                if grep -qxF "$service" .processes.previous 2> /dev/null; then up="$up $service"; else stop="$stop $service"; fi
-              done
-              if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi
-              if [ -n "$stop" ]; then docker compose stop $stop; fi
+              if [ -f .maintenance ]; then
+                docker compose up --no-start --no-deps worker beat cron
+              else
+                up=""
+                stop=""
+                for service in worker beat cron; do
+                  if grep -qxF "$service" .processes.previous 2> /dev/null; then up="$up $service"; else stop="$stop $service"; fi
+                done
+                if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi
+                if [ -n "$stop" ]; then docker compose stop $stop; fi
+              fi
               if [ -f .maintenance ]; then
                 docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
-                docker compose stop app
+                docker compose stop app worker beat cron
+                if [ -d .closed-page ]; then
+                  if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                    cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                    chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                    mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+                  fi
+                  docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+                  docker rm -f shop-closed-page > /dev/null 2>&1 || true
+                  rm -rf .closed-page
+                fi
                 echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
               fi
             } >&2
@@ -4764,7 +4898,6 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               echo '::error::The previous version did not pass its health check either.'
               docker rm -f "$new" > /dev/null
-              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
@@ -4772,16 +4905,30 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
             done
-            up=""
-            stop=""
-            for service in worker beat cron; do
-              if grep -qxF "$service" .processes.previous 2> /dev/null; then up="$up $service"; else stop="$stop $service"; fi
-            done
-            if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi
-            if [ -n "$stop" ]; then docker compose stop $stop; fi
+            if [ -f .maintenance ]; then
+              docker compose up --no-start --no-deps worker beat cron
+            else
+              up=""
+              stop=""
+              for service in worker beat cron; do
+                if grep -qxF "$service" .processes.previous 2> /dev/null; then up="$up $service"; else stop="$stop $service"; fi
+              done
+              if [ -n "$up" ]; then docker compose up -d --no-deps $up; fi
+              if [ -n "$stop" ]; then docker compose stop $stop; fi
+            fi
             if [ -f .maintenance ]; then
               docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
-              docker compose stop app
+              docker compose stop app worker beat cron
+              if [ -d .closed-page ]; then
+                if [ ! -f "$EDGE_DIR"/sites/shop.closed ] && [ -s .closed-page/page.html ]; then
+                  cat .closed-page/page.html > "$EDGE_DIR"/sites/shop.closed.new
+                  chmod 644 "$EDGE_DIR"/sites/shop.closed.new
+                  mv -f "$EDGE_DIR"/sites/shop.closed.new "$EDGE_DIR"/sites/shop.closed
+                fi
+                docker compose exec -T app-proxy kamal-proxy remove shop-closed < /dev/null > /dev/null 2>&1 || true
+                docker rm -f shop-closed-page > /dev/null 2>&1 || true
+                rm -rf .closed-page
+              fi
               echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
             fi
           } >&2

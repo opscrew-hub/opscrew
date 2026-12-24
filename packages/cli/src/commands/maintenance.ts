@@ -57,7 +57,7 @@ function registerVerb(maintenance: Command, ctx: CliContext, verb: MaintenanceVe
   if (verb === "on") {
     command.option(
       "--reason <text>",
-      "Why, in one line of at most 200 characters: `opscrew status` shows it, visitors never see it",
+      'Why, in one line of at most 200 characters: `opscrew status` shows it, visitors never see it. Closing again keeps it; "" removes it',
     );
   }
   command

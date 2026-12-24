@@ -145,8 +145,11 @@ describe("runMove", () => {
     // The order on the servers: stop the app, copy, switch, start, stop the old copy.
     const app = w.servers.app.calls.filter((c) => !c.includes("ps --status"));
     expect(app.map((c) => c.replace(/^cd \S+ && /, ""))).toEqual([
+      // Whether it is closed for maintenance (107), asked again right before it stops.
+      expect.stringContaining(".maintenance"),
       "cat /srv/apps/shop/app.env",
       expect.stringContaining("pg_database_size"),
+      expect.stringContaining(".maintenance"),
       "docker compose stop app",
       expect.stringContaining("pg_dump"),
       expect.stringContaining("pg_restore --list"),
@@ -648,7 +651,10 @@ describe("runMove", () => {
         "The app's settings (app.env) on the app's server don't hold db's address as OpsCrew writes it, so OpsCrew can't point the app at its copy on server data. Nothing was changed.",
     });
     expect(w.handler.requests).toEqual([]);
-    expect(w.servers.app.calls).toEqual(["cat /srv/apps/shop/app.env"]);
+    expect(w.servers.app.calls).toEqual([
+      expect.stringContaining(".maintenance"),
+      "cat /srv/apps/shop/app.env",
+    ]);
     expect(w.servers.data.calls).toEqual([]);
   });
 

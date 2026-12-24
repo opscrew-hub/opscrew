@@ -62,6 +62,7 @@ if [ -n "\${FAKE_KILL:-}" ]; then case "$*" in *"$FAKE_KILL"*) kill -TERM "$PPID
 if [ -n "\${FAKE_UNHEALTHY:-}" ]; then case "$*" in *"kamal-proxy deploy"*) exit 1 ;; esac; fi
 running() { [ -f "$D/$1" ] && grep -q '^running ' "$D/$1"; }
 if [ "$1" = ps ]; then
+  case "$*" in *name=*) exit 0 ;; esac
   for word in "$@"; do case "$word" in label=com.docker.compose.service=*) s="\${word##*=}" ;; esac; done
   case "$*" in *label=com.docker.compose.oneoff=False*) ;; *) echo "$s-oneoff" ;; esac
   if [ -f "$D/$s" ]; then echo "$s"; fi

@@ -49,7 +49,9 @@ export function registerMaintenanceTool(
         reason: z
           .string()
           .optional()
-          .describe("on: why, one line up to 200 characters; visitors never see it."),
+          .describe(
+            "on: why, one line up to 200 characters; visitors never see it. Closing again keeps it; an empty one removes it.",
+          ),
       }),
       annotations: {
         readOnlyHint: false,

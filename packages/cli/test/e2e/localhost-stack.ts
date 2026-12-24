@@ -107,6 +107,7 @@ function withoutMaintenance(text: string): string {
       // On one line: what an open app does.
       .replace(new RegExp(`if ! ${closed}; then (.*?); fi`, "g"), "$1")
       .replace(new RegExp(`if ${closed}; then :; else (.*?); fi`, "g"), "$1")
+      .replace(new RegExp(`; if ${closed}; then docker compose stop .*?; fi`, "g"), "")
       .replace(new RegExp(`^ *if ${closed}; then .*; fi\\n`, "gm"), "")
       // On several lines: the part after `else`, when there is one.
       .replace(

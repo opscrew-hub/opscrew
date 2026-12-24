@@ -1,6 +1,8 @@
 // Feature 100 (T10005): a deploy, a canary and a rollback keep a worker the controller stopped
 // stopped, and on the right release. The scripts run in a real shell against a fake `docker`.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { COPY_CONTROL_BUSY_EXIT } from "@opscrew/connector-ssh-host";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -208,6 +210,7 @@ describe.skipIf(!SH_OK)("deploys and the workers the controller stopped", () => 
         NEW,
         "canary",
         "mailer:app",
+        "open",
         "10",
       ]);
       expect(res.status).toBe(0);
@@ -235,10 +238,12 @@ describe("the workflow", () => {
     expect(all).toContain('echo "active_workers=${_aw_line#opscrew-active-workers:}"');
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template
     expect(all).toContain("COPY_WORKERS: ${{ steps.start.outputs.active_workers }}");
-    expect(all).toContain(`sh -s -- "$IMAGE" "$COPY_WORKERS" <<'REMOTE'`);
-    expect(all).toContain(`sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" <<'REMOTE'`);
+    expect(all).toContain(`sh -s -- "$IMAGE" "$COPY_WORKERS" "$COPY_MARKER" <<'REMOTE'`);
+    expect(all).toContain(
+      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" <<'REMOTE'`,
+    );
     expect(text(plan({ canary: true }))).toContain(
-      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$CANARY_PERCENT" <<'REMOTE'`,
+      `sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_WORKERS" "$COPY_MARKER" "$CANARY_PERCENT" <<'REMOTE'`,
     );
   });
 
@@ -265,7 +270,10 @@ describe("the workflow", () => {
   });
 
   it("keeps the outcome in a canary's rollback script while that has room", () => {
-    const all = text(plan({ scaled: false, canary: true }));
+    const all = text({
+      ...plan({ scaled: false, canary: true }),
+      processes: { workers: [], cron: [] },
+    });
     expect(all).not.toContain("COPY_OUTCOME_");
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template
     expect(all).toContain('if [[ "${{ steps.copy_web_2.outcome }}" != skipped ]]; then');

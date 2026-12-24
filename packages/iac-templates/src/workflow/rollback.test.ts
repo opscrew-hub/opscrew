@@ -541,7 +541,8 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       );
       for (const script of [plain.start, plain.rollback]) {
         expect(script).not.toMatch(/kamal-proxy (pause|resume)/);
-        expect(script.match(/\btrap /g) ?? []).toHaveLength(script === plain.start ? 1 : 0);
+        // Besides those of a closed app, which are set only while it is closed.
+        expect(script.match(/^trap /gm) ?? []).toHaveLength(script === plain.start ? 1 : 0);
       }
     });
 
@@ -653,7 +654,9 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(refused).toBeGreaterThan(
         calls.findLastIndex((call) => call.includes("kamal-proxy deploy shop")),
       );
-      expect(calls.lastIndexOf("shop stop app")).toBeGreaterThan(refused);
+      expect(calls.findLastIndex((call) => /^shop stop app( |$)/.test(call))).toBeGreaterThan(
+        refused,
+      );
       expect(file("projects.log")).not.toMatch(/kamal-proxy (pause|resume)/);
       expect(read(".maintenance")).toBe("{}");
     };
@@ -685,7 +688,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         const start = run(steps.start, { UNHEALTHY: NEW });
         expect(start.status).toBe(1);
         expect(start.output).toContain("::error::The new version did not pass its health check");
-        expect(file("projects.log")).toMatch(/^shop stop app$/m);
+        expect(file("projects.log")).toMatch(/^shop stop app( |$)/m);
         expect(file("projects.log")).not.toMatch(/kamal-proxy (pause|resume)/);
         expect(read(".maintenance")).toBe("{}");
       },
@@ -722,6 +725,9 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     const RESUME = "shop exec -T app-proxy kamal-proxy resume shop";
     const RESUME_TRAP =
       "if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi";
+    /** Then a closed app's web stops again, however the script ends. */
+    const CLOSED_TRAP =
+      "if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi";
     /** Whether kamal-proxy holds the app's requests (the fake's mark). */
     const paused = () => existsSync(join(work, "paused", "shop"));
     /** The running version of the app, with its service on kamal-proxy. */
@@ -759,7 +765,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(paused()).toBe(false);
       // The EXIT trap resumes once more and keeps the registry logout.
       expect(recreate.start).toContain(
-        `trap '${RESUME_TRAP}; docker logout ghcr.io > /dev/null 2>&1' EXIT`,
+        `trap '${RESUME_TRAP}; ${CLOSED_TRAP}; docker logout ghcr.io > /dev/null 2>&1' EXIT`,
       );
       expect(dockerCalls().split("\n").slice(-2)).toEqual([
         expect.stringMatching(/ exec -T (app-proxy|kamal-proxy) kamal-proxy resume shop$/),
@@ -832,7 +838,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(at(PAUSE)).toBeLessThan(at("shop up -d --no-deps --remove-orphans app"));
       expect(at("shop exec -T app-proxy kamal-proxy deploy shop ")).toBeLessThan(at(RESUME));
       expect(paused()).toBe(false);
-      expect(recreate.rollback).toContain(`trap '${RESUME_TRAP}' EXIT`);
+      expect(recreate.rollback).toContain(`trap '${RESUME_TRAP}; ${CLOSED_TRAP}' EXIT`);
     });
 
     it("lifts the pause when the rollback's previous version fails its health check too", () => {

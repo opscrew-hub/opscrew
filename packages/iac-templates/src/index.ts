@@ -353,4 +353,5 @@ export {
   ROTATION_HOLDER,
   START_LOCK,
   STOPPED_MARKER,
+  wakeStoppedLines,
 } from "./workflow/switch";

@@ -23,7 +23,10 @@ const recreate = (): DeployPlan => ({
   ...plan(),
   deploy: { ...plan().deploy, strategy: "recreate" },
 });
-const balanced = (): DeployPlan => ({ ...plan(), scaling: { loadBalancer: { kind: "provider" } } });
+const balanced = (): DeployPlan => ({
+  ...plan(),
+  scaling: { loadBalancer: { kind: "provider", policy: "round_robin" } },
+});
 
 const CLOSED = { closedAt: "2026-12-24T10:00:00Z", runId: "local-0123456789ab" };
 /** How the deploy names the app server's marker to the copy servers. */
@@ -140,6 +143,7 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
 
     it("an open app's deploy leaves no page server either", () => {
       const host = new Host({ app: exited() });
+      host.withoutReading();
       expect(host.run(switchCommands(balanced(), []), [NEW, "deploy"]).status).toBe(0);
       expect(host.calls().some((call) => call.includes("closed-page"))).toBe(false);
     });
@@ -190,6 +194,7 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
 
     it("runs the app as before while it is open", () => {
       const host = new Host({});
+      host.withoutReading();
       expect(host.run(copyServerSwitchCommands(plan(), "w-2"), [NEW, "open"]).status).toBe(0);
       expect(host.container("mailer")).toBe("running new");
     });
