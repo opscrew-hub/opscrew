@@ -26,6 +26,7 @@ import { previousBucketKeyFile } from "../provision/storage";
 import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
+import { moveProvider } from "../shared/vps-target";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
@@ -42,6 +43,7 @@ import {
 import { dropKeptState } from "./lost-state";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
+import { planBounded, planThenApply } from "./plans";
 import { endMoveServers } from "./servers";
 import {
   auditStep,
@@ -51,14 +53,25 @@ import {
   newServer,
   openSession,
   planFilePath,
+  recordApply,
   savePlan,
+  useLayout,
   warnUnusedApproval,
   writeFinalFiles,
 } from "./session";
+import { keptShared } from "./shared-key";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { finishSiteMove } from "./site-end";
+import { pendingStop } from "./steps";
 import { requireSwitchSettled } from "./switch";
-import { ABORT_COMMAND, FINISH_ABORT_HINT, FINISH_COMMAND, noMove, RUN_COMMAND } from "./texts";
+import {
+  ABORT_COMMAND,
+  FINISH_ABORT_HINT,
+  FINISH_COMMAND,
+  noMove,
+  providerWords,
+  RUN_COMMAND,
+} from "./texts";
 import type { FinishRetargetOptions, RetargetResult } from "./types";
 
 /** Paths among `paths` that git tracks (a deleted tracked file is staged with `git add`). */
@@ -154,6 +167,34 @@ function lostLeft(provider: DeployTarget["provider"], app: string): string[] {
   ];
 }
 
+/**
+ * The deploy key that extra servers at the new server's provider shared in the root, once they were
+ * all given up: the old side's removal moves it into the new server's module, and where that plans
+ * nothing (the old side was no cloud server, or is gone) a plan of its own does. Without it the next
+ * provision would delete the key and make the same one again, which a provider refuses.
+ */
+async function giveSharedKey(session: MoveSession): Promise<RetargetResult | undefined> {
+  if ((await keptShared(session)) === undefined) return undefined;
+  const { deps, plan } = session;
+  const { name, noun } = providerWords(moveProvider(plan.target));
+  deps.reporter.step(`Giving the deploy key at ${name} to the new ${noun} in OpsCrew's records`);
+  const outcome = await planThenApply(session, {
+    action: "finish-key",
+    files: await useLayout(session, "finish"),
+    check: planBounded({
+      lead: "The plan would do more than rename resources in the infrastructure state, so OpsCrew stopped. Nothing was changed by it.",
+      hint: `The infrastructure no longer matches what OpsCrew applied. Look at the changes above in ${destroyTexts(moveProvider(plan.target)).console}, put back what someone changed there, then run \`${session.command}\` again.`,
+    }),
+    notes: [
+      `This only renames the app's deploy key at ${name} (and its tag, where there is one) in OpsCrew's infrastructure state: servers you gave up shared it, and now it is the new ${noun}'s alone. Nothing changes in your cloud.`,
+    ],
+    costDelta: null,
+  });
+  if (outcome.kind === "pending") return pendingStop(session, outcome);
+  if (outcome.kind === "applied") await recordApply(session, outcome);
+  return undefined;
+}
+
 async function finish(
   session: MoveSession,
   options: FinishRetargetOptions,
@@ -229,6 +270,10 @@ async function finish(
     : cloud
       ? `${old} is ${cancelTerm(from.provider) === undefined ? "deleted" : "cancelled"}`
       : `the app is removed from ${from.provider === "own" ? old : "your Portainer"}`;
+
+  // 1a. The key that servers given up at the new server's provider shared goes to that server.
+  const key = await giveSharedKey(session);
+  if (key !== undefined) return key;
 
   // 1b. The bucket the move took along: the one being left, after its own typed name (FR-2311).
   const bucket = keys === undefined ? { remaining: [] } : await deleteOldBucket(session, keys);

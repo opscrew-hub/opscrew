@@ -9,7 +9,13 @@ import { otherActiveApps } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ApprovalRequest, IacEngine, PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, orText, readTextIfExists, tfstateFile } from "@opscrew/core";
 import { sharedResources } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, linuxGsmOf, serverOfService } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type CloudProvider,
+  type DeployPlan,
+  linuxGsmOf,
+  serverOfService,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
@@ -165,9 +171,14 @@ export function removedCloudServers(
 
 /**
  * The root's own resources an extra server at another provider shares (each provider's
- * `extraShared`: its deploy key, and DigitalOcean's app tag), by address; they go with the last.
+ * `extraShared`: its deploy key, and DigitalOcean's app tag), by address, with that provider; they
+ * go with the last.
  */
-const SHARED_EXTRA: ReadonlySet<string> = new Set(VPS_PROVIDERS.flatMap(sharedResources));
+export const SHARED_EXTRA: ReadonlyMap<string, CloudProvider> = new Map(
+  VPS_PROVIDERS.flatMap((provider) =>
+    sharedResources(provider).map((address) => [address, provider] as const),
+  ),
+);
 
 /** The extra server whose module holds the resource at `address`: `module.server_<name>.…`. */
 export function extraServerOf(address: string): string | undefined {

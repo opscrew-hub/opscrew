@@ -25,10 +25,10 @@ import {
   type SavedPlan,
 } from "../provision";
 import { savedPlanOf, writePlanSidecar } from "../provision/plan-apply";
-import { planStop } from "../shared";
+import { planStop, serverWords } from "../shared";
 import { syncFirewalls } from "../shared/firewalls";
 import { applyServerFirewallUpdates, type ServerFirewallRun } from "../shared/server-firewall";
-import { forgetGivenUp, givenUpServers, leftBy } from "./lost-provider";
+import { forgetGivenUp, leftBy } from "./lost-provider";
 import {
   clearPending,
   type MoveAction,
@@ -37,6 +37,7 @@ import {
   writePending,
 } from "./pending";
 import type { MoveSession } from "./session";
+import { givenUpServers, isSharedMove, sharedUnused } from "./shared-key";
 
 /** What a plan step needs of a run: a server move's session, or a site move's. */
 export type PlanSession = Pick<
@@ -165,29 +166,55 @@ function serverFirewallRun(session: PlanSession, input: InfraPlanInput): ServerF
 
 /**
  * `input` of a move whose app gave other servers up (`names`): the plan may also delete what those
- * left, which its check doesn't see and its approval names. Without such a server it stays as it is.
+ * left, with the key only they shared at a provider, or give that key to the new server. Its check
+ * doesn't see any of it, and its approval names what goes. Without such a server it stays as it is.
  */
-function withGivenUp(input: InfraPlanInput, names: readonly string[]): InfraPlanInput {
+function withGivenUp(
+  input: InfraPlanInput,
+  plan: DeployPlan,
+  names: readonly string[],
+): InfraPlanInput {
   if (names.length === 0) return input;
+  const unused = sharedUnused(plan);
   return {
     ...input,
     check: (saved) =>
       input.check({
         ...saved,
-        changes: saved.changes.filter((change) => leftBy(names, change) === undefined),
+        changes: saved.changes.filter(
+          (change) => leftBy(names, change) === undefined && !isUnused(unused, change),
+        ),
+        ...(saved.moves === undefined
+          ? {}
+          : { moves: saved.moves.filter((move) => !isSharedMove(plan, move)) }),
       }),
   };
 }
 
-/** The approval's line for each server given up whose rest `saved` deletes. */
-function givenUpNotes(saved: Pick<SavedPlan, "changes">, names: readonly string[]): string[] {
-  return names.flatMap((name) => {
+const isUnused = (unused: ReadonlySet<string>, change: ResourceChange): boolean =>
+  change.action === "delete" && unused.has(change.address);
+
+/** The approval's line for each server given up whose rest `saved` deletes, and for their key. */
+function givenUpNotes(
+  saved: Pick<SavedPlan, "changes">,
+  plan: DeployPlan,
+  names: readonly string[],
+): string[] {
+  if (names.length === 0) return [];
+  const unused = sharedUnused(plan);
+  const shared = saved.changes.filter((change) => isUnused(unused, change));
+  const rest = names.flatMap((name) => {
     const left = saved.changes.filter((change) => leftBy([name], change) !== undefined);
     if (left.length === 0) return [];
     return [
       `It also deletes what server ${name} left when you gave it up: ${listText(left.map(({ address }) => address))}. None of that holds data.`,
     ];
   });
+  if (shared.length === 0) return rest;
+  return [
+    ...rest,
+    `It also deletes ${listText(shared.map(({ address }) => address))}, which no server of the app uses there since you gave ${listText(names.map(serverWords))} up. None of that holds data.`,
+  ];
 }
 
 function planAndApplyOptions(
@@ -207,7 +234,12 @@ function planAndApplyOptions(
     firewalls: session.services.firewalls,
     serverFirewall: serverFirewallRun(session, input),
     ...(names.length > 0
-      ? { approvalNotes: (saved: SavedPlan) => [...notes, ...givenUpNotes(saved, names)] }
+      ? {
+          approvalNotes: (saved: SavedPlan) => [
+            ...notes,
+            ...givenUpNotes(saved, session.plan, names),
+          ],
+        }
       : notes.length > 0
         ? { approvalNotes: notes }
         : {}),
@@ -295,7 +327,7 @@ export async function prepareInfraPlan(
 ): Promise<PreparedPlan> {
   const { deps } = session;
   const names = await givenUpServers(session);
-  const input = withGivenUp(given, names);
+  const input = withGivenUp(given, session.plan, names);
   const approved = await approvedPending(session, input.action, input.check);
   if (approved !== undefined) return { kind: "ready", planHash: approved.planHash };
   await forgetGivenUp(session, true);
@@ -342,7 +374,7 @@ export async function prepareInfraPlan(
   }
   await writePending(deps, input.action, saved.planHash);
   if (deps.interactive) return { kind: "ready", planHash: saved.planHash };
-  const notes = givenUpNotes(saved, names);
+  const notes = givenUpNotes(saved, session.plan, names);
   for (const note of notes) deps.reporter.info(note);
   return {
     kind: "pending",

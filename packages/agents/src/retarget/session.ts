@@ -80,6 +80,7 @@ import {
   recordMoveServers,
   unknownNewServer,
 } from "./servers";
+import { keptShared } from "./shared-key";
 import { managedDns, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetServices } from "./types";
 
@@ -128,7 +129,12 @@ export interface MoveSession {
   /** `--key-file` in this run: the age key that opens a lost server's copies. Never logged. */
   identity?: string;
   /** Set when this run gave up the old side of an ordinary move (`gave-up.ts`): it is never asked. */
-  gaveUp?: { proof: "deleted" | "silent"; confirmedAt: string };
+  gaveUp?: {
+    proof: "deleted" | "silent";
+    confirmedAt: string;
+    /** The new side is gone as well (`both-lost.ts`): nothing asks it either. */
+    both?: true;
+  };
   /** The version a lost server's copy was made with, and when, before the move is recorded. */
   copyVersion?: { version: string; taken: string };
 }
@@ -583,7 +589,11 @@ export async function useLayout(
   name: MoveLayoutName,
 ): Promise<RenderedFile[]> {
   const { deps } = session;
-  const layout = layoutOf(session, name);
+  const kept = await keptShared(session);
+  const layout: InfraLayout = {
+    ...layoutOf(session, name),
+    ...(kept === undefined ? {} : { keptShared: kept }),
+  };
   addressVariables(session, layout);
   const files = (await renderFiles(session, layout)).filter((file) => file.kind === "infra");
   const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });

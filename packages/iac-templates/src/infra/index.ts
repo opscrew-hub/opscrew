@@ -53,6 +53,7 @@ import {
   extraServerModules,
   extraServersOutput,
   httpAllowedCidrs,
+  keptInRoot,
   keyTfvars,
   keyVariables,
   meshSshArgument,
@@ -244,6 +245,7 @@ function rootShape(plan: DeployPlan, ctx: RenderContext): RootShape {
       // Every layout of a move renders the old cloud side's provider.
       leaving: finishing ? layout.providers.find((provider) => provider !== server) : undefined,
       ...(layout.lost !== undefined ? { leavingFrom: "server" as const } : {}),
+      kept: layout.keptShared,
     },
   };
 }
@@ -525,8 +527,15 @@ function mainTf(
   return lines.join("\n");
 }
 
+/** The provider whose key the root still holds for no server's sake (`InfraLayout.keptShared`). */
+const keptProvider = (shape: RootShape): { provider: CloudProviderDefinition }[] => {
+  const kept = keptInRoot(shape.shared);
+  return kept === undefined ? [] : [{ provider: cloudProvider(kept) }];
+};
+
 /** Whether the root holds servers OpsCrew creates: the deploy key and SSH networks are theirs. */
-const hasModules = (shape: RootShape) => shape.servers.length + shape.extras.length > 0;
+const hasModules = (shape: RootShape) =>
+  shape.servers.length + shape.extras.length + keptProvider(shape).length > 0;
 
 function variables(
   plan: DeployPlan,
@@ -549,7 +558,7 @@ function variables(
     ...(cryptVol?.variables ?? []),
     ...shape.extras.flatMap((extra) => serverVariables(extra, extra.name)),
     ...(storage?.variables ?? []),
-    ...rootVariables([...shape.servers, ...shape.extras]),
+    ...rootVariables([...shape.servers, ...shape.extras, ...keptProvider(shape)]),
     ...(hasModules(shape) ? keyVariables(checkKey) : []),
     ...(shape.servers.length > 0
       ? [

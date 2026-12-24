@@ -223,6 +223,13 @@ export interface InfraLayout {
    * too.
    */
   lost?: CloudProvider;
+  /**
+   * The new side's provider, while the root module still holds the deploy key (and app tag) that
+   * only servers the user gave up shared there (feature 105). The new server takes them from the
+   * root, and they move into its module once the old side leaves it: a provider refuses the same
+   * key twice.
+   */
+  keptShared?: CloudProvider;
 }
 
 /**

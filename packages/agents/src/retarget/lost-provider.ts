@@ -12,15 +12,19 @@ import type { PhaseDeps } from "../context";
 import { cancelTerm, destroyTexts, snapshotsOutlive } from "../destroy/texts";
 import { vpsConnector } from "../providers";
 import { checkProvider } from "../provision";
+import { SHARED_EXTRA } from "../provision/servers";
 import { readServerAddresses, serverWords } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { type MoveSession, moveOf, useLayout } from "./session";
+import { givenUpServers, sharedInRoot, sharedUnused } from "./shared-key";
 import { providerWords } from "./texts";
 import type { RetargetServices } from "./types";
 
 /** The lost server's id at its provider, as the move recorded it when it started. */
 export const lostServerId = async (deps: Pick<PhaseDeps, "paths">): Promise<string | undefined> =>
   (await readServerAddresses(deps.paths)).retarget?.fromId;
+
+export { givenUpServers, sharedUnused } from "./shared-key";
 
 /** What the provider says about the app's own server. */
 export type ProviderAnswer =
@@ -51,6 +55,8 @@ export async function askProvider(
     byName?: boolean | undefined;
     /** Another server of the app than its own: its name at the provider. */
     server?: string | undefined;
+    /** Which side of the move it is, in words. */
+    side?: "old" | "new";
   },
 ): Promise<ProviderAnswer> {
   const { name, noun } = providerWords(provider);
@@ -72,7 +78,7 @@ export async function askProvider(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       deps.redactor.redact(
-        `OpsCrew could not ask ${name} whether your old ${noun} still exists, so it goes no further. ${reasonOf(error)} Nothing was changed.`,
+        `OpsCrew could not ask ${name} whether your ${lost.side ?? "old"} ${noun} still exists, so it goes no further. ${reasonOf(error)} Nothing was changed.`,
       ),
       {
         hint: deps.redactor.redact(
@@ -188,15 +194,6 @@ export async function forgetServers(
 
 type GivenUpSession = Pick<MoveSession, "deps" | "plan" | "engine" | "env" | "dir">;
 
-/** The app's other servers that the user gave up (`provision --server-lost <name>`). */
-export async function givenUpServers(
-  session: Pick<GivenUpSession, "deps" | "plan">,
-): Promise<string[]> {
-  const { lostServers = [] } = await readServerAddresses(session.deps.paths);
-  const planned = new Set((session.plan.servers ?? []).map(({ name }) => name));
-  return lostServers.filter((name) => !planned.has(name));
-}
-
 /** The server among `names` whose rest `change` deletes, none of which holds data. */
 export const leftBy = (
   names: readonly string[],
@@ -231,14 +228,16 @@ function hasToken({ env }: Pick<GivenUpSession, "env">, provider: CloudProvider)
  * lost, so the move's plans meet it. With `keepLeftovers` its key, firewall and address stay, for
  * such a plan to delete by its own approval. Anything else, the server itself first of all, only
  * leaves the state: nobody may have proven that it is gone, and it may hold data. Without
- * `keepLeftovers`, or without its provider's token, all of it does. The user reads what to delete.
+ * `keepLeftovers`, or without its provider's token, all of it does, and so does the key such
+ * servers shared in the root ({@link sharedUnused}). The user reads what to delete.
  */
 export async function forgetGivenUp(
   session: GivenUpSession,
   keepLeftovers: boolean,
 ): Promise<void> {
   const { deps } = session;
-  for (const name of await givenUpServers(session)) {
+  const names = await givenUpServers(session);
+  for (const name of names) {
     const held = await moduleResources(session, `module.server_${name}.`);
     const provider = providerOf(held);
     const token = provider === undefined || hasToken(session, provider);
@@ -250,11 +249,11 @@ export async function forgetGivenUp(
       { env: session.env },
     );
     // Some providers' servers are a built-in resource, whose type says nothing.
-    const names = rest.flatMap((each) =>
+    const types = rest.flatMap((each) =>
       each.type !== "terraform_data" ? [each.type] : isServerResource(each) ? ["server"] : [],
     );
-    if (names.length === 0) continue;
-    const what = listText([...new Set(names)]);
+    if (types.length === 0) continue;
+    const what = listText([...new Set(types)]);
     await deps.audit.append({
       kind: "phase",
       actor: "opscrew",
@@ -267,6 +266,35 @@ export async function forgetGivenUp(
       provider === undefined ? "its provider's console" : destroyTexts(provider).console;
     deps.reporter.warn(
       `You gave server ${name} up, so its ${what} left OpsCrew's records, and OpsCrew deleted nothing of it. Look in ${where}: if any of it is still there and you don't need it, delete it there, as it can cost money.`,
+    );
+  }
+  if (names.length > 0) await forgetShared(session, keepLeftovers, names);
+}
+
+/** The same for the key the servers `names` shared in the root ({@link sharedUnused}). */
+async function forgetShared(
+  session: GivenUpSession,
+  keepLeftovers: boolean,
+  names: readonly string[],
+): Promise<void> {
+  const { deps } = session;
+  const unused = sharedUnused(session.plan);
+  const held = (await sharedInRoot(session)).filter((address) => unused.has(address));
+  for (const provider of new Set(held.map((address) => SHARED_EXTRA.get(address)))) {
+    if (provider === undefined || (keepLeftovers && hasToken(session, provider))) continue;
+    const rest = held.filter((address) => SHARED_EXTRA.get(address) === provider);
+    await session.engine.stateRemove(session.dir, rest, { env: session.env });
+    const what = listText(rest.map((address) => address.split(".")[0] as string));
+    await deps.audit.append({
+      kind: "phase",
+      actor: "opscrew",
+      phase: "retarget",
+      action: "forget the key of servers given up",
+      target: `${session.plan.app.name} ${listText(names.map(serverWords))}`,
+      detail: `left OpsCrew's infrastructure state, deleted nowhere: ${what}`,
+    });
+    deps.reporter.warn(
+      `Only servers you gave up (${listText(names)}) used the app's ${what} at ${providerWords(provider).name}, so ${rest.length === 1 ? "it" : "they"} left OpsCrew's records, and OpsCrew deleted nothing there. Look in ${destroyTexts(provider).console}, and if you don't need ${rest.length === 1 ? "it, delete it there" : "them, delete them there"}. A server OpsCrew makes there later can't have the same key while it stays.`,
     );
   }
 }
