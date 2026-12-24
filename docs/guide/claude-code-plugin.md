@@ -93,7 +93,7 @@ Every target works from the chat: a cloud server, [a server you already have](ow
   64 KiB, and it never follows. For more, or `--follow`, run `npx opscrew logs` in your terminal.
 - **`opscrew_game_settings`** lists the settings files of a [game server](game-server-agent.md) and the
   settings in one, by name and type and never with a value. Letting the dashboard edit some stays in your
-  terminal: `npx opscrew game settings <file> --allow <setting>`.
+  terminal, with `--allow` on `npx opscrew game settings`.
 - **`opscrew_addon_status`, `opscrew_addon_enable` and `opscrew_addon_disable`** show, turn on and
   turn off [Beszel](beszel.md) and [Grafana Cloud](grafana-cloud.md), each plan approved by you in
   a dialog. Their tokens come only from `OPSCREW_BESZEL_TOKEN` and `OPSCREW_GRAFANA_CLOUD_TOKEN` in

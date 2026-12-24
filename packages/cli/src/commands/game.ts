@@ -468,6 +468,9 @@ const SETTINGS_HELP = [
 function settingsProblem(file: string | undefined, flags: GameSettingsFlags): string | undefined {
   const allow = flags.allow !== undefined;
   if (allow && flags.allowAll === true) return "Use --allow or --allow-all, not both.";
+  if (flags.allow?.some((name) => /^[A-Za-z]:/.test(name))) {
+    return "A setting after --allow starts with a drive letter: Git Bash on Windows makes a folder of a leading /. Write the setting without the /, such as --allow ServerSettings/ServerPVE.";
+  }
   const named = [
     ...(flags.root === undefined ? [] : ["--root"]),
     ...(flags.format === undefined ? [] : ["--format"]),
@@ -475,7 +478,7 @@ function settingsProblem(file: string | undefined, flags: GameSettingsFlags): st
     ...(flags.allowAll === true ? ["--allow-all"] : []),
   ];
   return file === undefined && named.length > 0
-    ? `${named[0]} is about one file. Name the file too: \`opscrew game settings <file>\`.`
+    ? `${named[0]} is about one file. Name the file too, right after \`opscrew game settings\`.`
     : undefined;
 }
 
@@ -499,7 +502,7 @@ function registerSettings(game: Command, ctx: CliContext): void {
     )
     .option(
       "--allow <setting>",
-      "Let the dashboard edit this setting, named as the list names it; repeat it for more",
+      "Let the dashboard edit this setting, named as the list names it (such as ServerSettings/ServerPVE); repeat it for more",
       collect,
     )
     .option("--allow-all", "Let the dashboard edit every listed setting with a value")

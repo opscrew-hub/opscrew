@@ -864,7 +864,7 @@ template describes:
 npx opscrew game settings
 npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini
 npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini \
-  --allow /ServerSettings/DifficultyOffset --allow /ServerSettings/ServerPVE
+  --allow ServerSettings/DifficultyOffset --allow ServerSettings/ServerPVE
 ```
 
 1. **Without a file** it lists the files that could hold settings: at most 500, up to eight folders deep.
@@ -874,10 +874,11 @@ npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.
    owners change it or only see it. It never shows a value. Settings that are named or shaped like a
    secret are only counted, and so are lists and blocks. **A name without a value is only counted too**,
    because any stray word in a file, such as a password, looks the same. This is about `unturned`,
-   `miniyaml` and `properties` files. To grant one you know, name it: `--allow /Server/Use_FakeIP`. It
+   `miniyaml` and `properties` files. To grant one you know, name it: `--allow Server/Use_FakeIP`. It
    is granted as text, and `--allow-all` never picks it.
 3. **`--allow <setting>`** (repeat it for more) or **`--allow-all`** adds the chosen settings to your
-   configuration by name, with their types. There is no grant for a whole file: a setting that a game's
+   configuration by name, with their types. Write a setting as the list does, without the pointer's leading
+   `/`: Git Bash on Windows makes a folder of the `/`. The form with it works in other shells. There is no grant for a whole file: a setting that a game's
    update adds needs a new grant.
 
 Nothing changes on the server until the next plan, which lists each setting for you to approve:
@@ -886,6 +887,10 @@ Nothing changes on the server until the next plan, which lists each setting for 
   `opscrew provision`.
 - **Docker:** it goes into `opscrew/plan.yaml`. Run `opscrew provision`. The game needs the agent
   (`gameServer.agent`) first, because its `dataDir` says where the files are.
+
+**Names that aren't safe in a command.** A file or a setting can have a name that a shell would run, such
+as `$(id)`. The command never prints one in a command to copy. Write such a setting into
+`writableConfigs` by hand.
 
 **What it does on the server.** It reads the file once, as the game's own user, in a small container that
 has no network, can't write, and is removed at once. Nothing of the app or the game changes. The first time,

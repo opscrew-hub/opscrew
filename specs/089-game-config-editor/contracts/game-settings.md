@@ -60,9 +60,13 @@ format or a new error code doesn't. A reader ignores fields it doesn't know.
   looks like one.
 - `withoutValue`: names that stand in the file without a value, as many of Unturned's do. They aren't in
   `settings`, because a stray word, a password too, looks the same. A person grants one by naming it:
-  `opscrew game settings <file> --allow /<block>/<name>`, and it counts as text.
+  `--allow` takes it, and it counts as text.
 - `unplaced`: lists, blocks and values that no grant can name or the format can't place.
 - `file.path`, `file.root` and `format` are the typed entry's `path`, `root` and `format`.
+
+`--allow` takes a pointer with its leading `/` or without it, since Git Bash on Windows rewrites an
+argument that starts with `/`. A program that shows a command to copy leaves the `/` out, and shows none
+for a name that isn't safe in a shell, such as `$(id)`. The pointers here always have the `/`.
 
 With `--allow` or `--allow-all`, the same shape has `granted` too. The MCP tool never grants, so it
 never has it.

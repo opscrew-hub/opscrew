@@ -6,8 +6,9 @@
 import { errorText, isUserFacingError, orText, plural } from "@opscrew/core";
 import type { GameConfigFormat, GameConfigRoot } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandWord, settingName } from "./command";
 import { type GameSettingsGrant, type GameSettingsGrantRefusal, grantGameSettings } from "./grant";
-import type { GameSetting } from "./list";
+import { type GameSetting, gameConfigFormatsOf } from "./list";
 import {
   type GameSettingsFile,
   type GameSettingsRefusal,
@@ -145,15 +146,65 @@ function table(rows: readonly (readonly [string, string])[]): string[] {
   return rows.map(([first, second]) => `  ${first.padEnd(width)}  ${second}`);
 }
 
+const BY_HAND =
+  "write it under `writableConfigs` in opscrew/declared.yaml, or in opscrew/plan.yaml for a game in Docker";
+
+/** The command for `file`, or `undefined` when its name isn't safe in one. */
+function fileCommand(
+  { root, path }: Pick<GameSettingsFile, "root" | "path">,
+  flag: string,
+): string | undefined {
+  const word = commandWord(path);
+  if (word === undefined) return undefined;
+  return `opscrew game settings${flag} ${word}${root === "home" ? " --root home" : ""}`;
+}
+
+/** What to run to grant some of a file's settings, or how to do it without a command. */
+function grantText(report: GameSettingsFileReport, flag: string): string[] {
+  const { file, format, settings, withoutValue } = report;
+  const base = fileCommand(file, flag);
+  if (base === undefined) {
+    return [
+      `OpsCrew prints no command for this file, because its name isn't safe in one. To let the dashboard edit a setting, ${BY_HAND}.`,
+    ];
+  }
+  // Read again without it, the file could be another format's.
+  const command = gameConfigFormatsOf(file.path).length > 1 ? `${base} --format ${format}` : base;
+  const lines: string[] = [];
+  if (withoutValue > 0) {
+    lines.push(
+      "To grant a name without a value, add --allow with the name you know, written as block/name.",
+    );
+  }
+  if (settings.length === 0) return lines;
+  const words = settings.flatMap(({ pointer, access }) => {
+    const word = commandWord(settingName(pointer));
+    return word === undefined ? [] : [{ word, access }];
+  });
+  const example = words.find(({ access }) => access === "read-write") ?? words[0];
+  if (example !== undefined) {
+    lines.push(
+      `Let the dashboard edit one of them with \`${command} --allow ${example.word}\` (repeat --allow for more), or all with \`${command} --allow-all\`.`,
+    );
+  } else lines.push(`Let the dashboard edit all of them with \`${command} --allow-all\`.`);
+  const unsafe = settings.length - words.length;
+  if (unsafe > 0) {
+    lines.push(
+      `${plural(unsafe, "setting")} ${unsafe === 1 ? "has" : "have"} a name that isn't safe in a command. Never paste it into a terminal. To grant only such a setting, ${BY_HAND}.`,
+    );
+  }
+  return lines;
+}
+
 /** The report for people; an error is its message. `flag` is for the commands it names. */
 export function renderGameSettings(report: GameSettingsReport, flag = ""): string {
   if ("error" in report) return report.error.message;
-  const command = `opscrew game settings${flag}`;
   if ("files" in report) {
     const { files, more, hidden } = report;
     if (files.length === 0) {
       return "OpsCrew found no file that could hold settings. Start the game once so it writes its config, then run this again.";
     }
+    const [command] = files.flatMap((file) => fileCommand(file, flag) ?? []);
     return [
       `Files that could hold settings (${files.length}):`,
       ...table(
@@ -165,22 +216,23 @@ export function renderGameSettings(report: GameSettingsReport, flag = ""): strin
       ...(more ? ["There are more: OpsCrew stopped looking at its limit."] : []),
       ...(hidden > 0 ? [`${plural(hidden, "file")} with an unsafe name left out.`] : []),
       "",
-      `See a file's settings with \`${command} <file>\`.`,
+      command === undefined
+        ? `OpsCrew prints no command for these files, because their names aren't safe in one. To let the dashboard edit a setting, ${BY_HAND}.`
+        : `See a file's settings by naming it, such as \`${command}\`.`,
     ].join("\n");
   }
   const { file, format, settings, hidden, withoutValue, unplaced, granted } = report;
-  const home = file.root === "home" ? " --root home" : "";
   const lines = [
     settings.length === 0
       ? `${file.path} (${format}) has no setting ${withoutValue > 0 ? "with a value " : ""}that a plan can grant.`
       : `Settings in ${file.path} (${format}), ${settings.length}:`,
-    ...table(settings.map((one) => [one.pointer, typeText(one)])),
+    ...table(settings.map((one) => [settingName(one.pointer), typeText(one)])),
     ...(hidden > 0
       ? [`${plural(hidden, "setting")} hidden: a secret, or named or shaped like one.`]
       : []),
     ...(withoutValue > 0
       ? [
-          `${plural(withoutValue, "name")} without a value not shown, as a stray word looks the same. To grant one you know, name it: \`${command} <file>${home} --allow /<block>/<name>\`.`,
+          `${plural(withoutValue, "name")} without a value not shown: any stray word looks the same.`,
         ]
       : []),
     ...(unplaced > 0
@@ -195,11 +247,9 @@ export function renderGameSettings(report: GameSettingsReport, flag = ""): strin
         ? `${granted.file} already grants ${kept.length === 1 ? "it" : "them"}. Nothing was changed.`
         : `Added ${plural(added.length, "setting")} to ${granted.file}${kept.length > 0 ? `; ${kept.length} were already there` : ""}.`,
     );
-  } else if (settings.length > 0) {
-    lines.push(
-      "",
-      `Let the dashboard edit some of them with \`${command} <file>${home} --allow <setting>\` (repeat --allow), or all with --allow-all.`,
-    );
+  } else {
+    const how = grantText(report, flag);
+    if (how.length > 0 && settings.length + withoutValue > 0) lines.push("", ...how);
   }
   return lines.join("\n");
 }

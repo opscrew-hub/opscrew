@@ -54,6 +54,14 @@ describe("the commands in the text", () => {
     expect(text).toContain("writableConfigs");
   });
 
+  it("name the format of a file that several could read", () => {
+    const more = { file: { root: "data", path: "settings.yaml" }, format: "miniyaml" };
+    expect(commands(renderGameSettings(report([one("/Server/Name")], more)))).toEqual([
+      "opscrew game settings settings.yaml --format miniyaml --allow Server/Name",
+      "opscrew game settings settings.yaml --format miniyaml --allow-all",
+    ]);
+  });
+
   it("name the first safe file of the list", () => {
     const files = (paths: string[]) =>
       renderGameSettings({
