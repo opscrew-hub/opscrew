@@ -753,6 +753,9 @@ describe("opscrew rollback on a server", () => {
         `Once the run ended (https://github.com/acme/shop/actions/runs/777), run \`${COMMAND}\`: it records the rollback, or puts the pause back if the run failed.`,
       );
       expect(await readPendingRollback(world.deps.paths)).toMatchObject({ runId: 777, lost: true });
+      const early = await failure(world.run({ resume: true }));
+      expect(early.message).toContain("OpsCrew lost track of a rollback of prod in GitHub");
+      expect(early.hint).toContain(`Let that run end, then run \`${COMMAND}\` again to record it`);
       world.github.jobsError = undefined;
       expect(await world.run()).toMatchObject({ status: "deployed" });
       expect(world.github.dispatches).toHaveLength(1);

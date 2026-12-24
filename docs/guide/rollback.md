@@ -438,7 +438,8 @@ npx opscrew rollback --resume --deploy   # also deploys the branch's latest comm
 covers clearing that pause. With
 `--deploy` it also starts the deploy workflow on the branch: it builds the latest commit and
 deploys it, with the release command, and the approval names that commit. When somebody pushes
-again before the run starts, OpsCrew says which commit it builds instead. When that run waits in
+while you decide, OpsCrew changes nothing and asks you to run it again; when it happens in the seconds
+before the run starts, OpsCrew says which commit it builds instead. When that run waits in
 GitHub for a required reviewer, OpsCrew says so with the run's link: it deploys once the reviewer
 approves it. When deploys aren't paused, `--resume` alone says so and changes nothing. A promoted
 environment takes no `--deploy`: run `--resume`, then `opscrew promote --to <env>`.

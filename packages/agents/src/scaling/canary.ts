@@ -567,6 +567,7 @@ export async function runCanary(
       waits: "the canary's version was not deployed, and the canary is stopped",
       unknown: "OpsCrew doesn't count the canary's version as deployed",
       next: `Then start the canary again with \`opscrew canary start${flag}\`, and promote it.`,
+      unknownNext: `Then look at \`opscrew status${flag}\`: if the canary's version runs, its promotion is done. If it doesn't, start the canary again with \`opscrew canary start${flag}\`, and promote it.`,
       sleep: services.sleep,
       verifies: plan.supplyChain.sign
         ? "the image's provenance and signature"

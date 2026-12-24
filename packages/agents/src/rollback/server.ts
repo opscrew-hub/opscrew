@@ -43,7 +43,9 @@ import {
   auditFinishedRun,
   deployJobResult,
   deployRunFailure,
+  endedLongAgo,
   followDeploy,
+  neverTold,
   noDeployJob,
 } from "../shared/deploy-run";
 import { codeOf } from "../shared/errors";
@@ -209,6 +211,7 @@ export async function pausedWhile<T>(
   github: RollbackRepository,
   pinned: PinnedVersion,
   change: (beforeChange: () => Promise<void>) => Promise<T>,
+  unsure?: { mayRun(error: unknown): boolean; hint: string },
 ): Promise<T> {
   const { deps, plan, environment } = run;
   const pause: { set: boolean; replaced?: DeployPause } = { set: false };
@@ -226,6 +229,16 @@ export async function pausedWhile<T>(
     });
   } catch (error) {
     if (!pause.set) throw error;
+    // Without the pause, the next push would deploy the version rolled back from over this one.
+    if (unsure?.mayRun(error) === true) {
+      throw new OpsCrewError(
+        codeOf(error),
+        deps.redactor.redact(
+          `${errorMessage(error).replace(/\.?$/, ".")} ${environment}'s deploys stay paused, pinned to ${pinned.image}: \`${run.command} --resume\` ends the pause.`,
+        ),
+        { hint: unsure.hint },
+      );
+    }
     await restoreDeployPause(deps, github, plan, pause.replaced);
     if (!(error instanceof OpsCrewError)) throw error;
     throw new OpsCrewError(
@@ -267,9 +280,10 @@ async function recordRollback(
  * The environment's pending rollback, whose run was left waiting for a reviewer: recorded once
  * that run succeeded (the result, with no new dispatch), reported again while it has not finished
  * (`waiting`), and forgotten when it failed or was cancelled, with the pause entry it replaced put
- * back, so a new rollback goes ahead (`undefined`, as without one). A run that has no deploy job
- * says neither: it is forgotten, the pause and the data left as they are.
- * @throws OpsCrewError `PHASE_PRECONDITION` for a run that has no deploy job, naming each way on.
+ * back, so a new rollback goes ahead (`undefined`, as without one). A run that has no deploy job, or
+ * that GitHub never says the end of (`endedLongAgo`), says neither: it is forgotten, the pause and
+ * the data left as they are.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for such a run, naming each way on.
  */
 async function checkPending(
   run: RollbackRun,
@@ -304,7 +318,9 @@ async function checkPending(
           run.services.sleep,
         )
       : undefined;
-  if (last.status !== "completed" || last.conclusion === null || job?.job === "unfinished") {
+  const untold = last.conclusion === null || job?.job === "unfinished";
+  const never = untold && endedLongAgo(deps, last);
+  if (last.status !== "completed" || (untold && !never)) {
     deps.reporter.warn(
       last.status === "waiting"
         ? stillWaiting(run, last.htmlUrl, shortText(target))
@@ -315,11 +331,12 @@ async function checkPending(
   await auditFinishedRun(deps, last);
   if (job?.job === "failed") await auditFailedJob(deps, last, job.conclusion);
   const { database } = pending;
-  if (job?.job === "missing") {
+  if (never || job?.job === "missing") {
+    const named = `${environment}'s ${which}`;
     throw await forgetUntold(
       run,
       pending,
-      noDeployJob(plan, `${environment}'s ${which}`, last.htmlUrl),
+      never ? neverTold(named, last.htmlUrl) : noDeployJob(plan, named, last.htmlUrl),
     );
   }
   // The pending file goes only once what it holds is put back or recorded.
@@ -351,7 +368,7 @@ async function checkPending(
     await restoreDeployPause(deps, github, plan, pending.pauseBefore ?? undefined);
     await clearPendingPromotion(deps.paths, PENDING_ROLLBACK_FILE);
     deps.reporter.warn(
-      `${environment}'s ${which} did not succeed (${job?.conclusion ?? last.conclusion}): ${last.htmlUrl}.${data} OpsCrew put ${environment}'s deploy pause back as it was, and goes on with a new rollback.`,
+      `${environment}'s ${which} did not succeed (${job?.job === "failed" ? job.conclusion : last.conclusion}): ${last.htmlUrl}.${data} OpsCrew put ${environment}'s deploy pause back as it was, and goes on with a new rollback.`,
     );
     return undefined;
   }
@@ -376,8 +393,8 @@ async function checkPending(
 }
 
 /**
- * Forgets the pending rollback of a run that has no deploy job (`said`), which no later read finds
- * either: while its record stays, neither `--resume` nor another rollback goes ahead. The pause
+ * Forgets the pending rollback of a run that doesn't tell whether it deployed (`said`), nor will at
+ * a later read: while its record stays, neither `--resume` nor another rollback goes ahead. The pause
  * and, in the user's Portainer, the restored data stay, since the earlier version may run.
  * Returns the error that says so, with the way on for each case.
  */
@@ -606,7 +623,22 @@ async function dispatchRollback(
         hint !== undefined ? { hint } : {},
       );
     }
+    // A run that is known is followed by the next rollback, which records it or puts the pause back.
+    const runId = failure.kind === "unknown" ? failure.runId : undefined;
+    if (runId !== undefined) {
+      await writePendingRollback(deps.paths, { ...input.pendingOf(runId), lost: true });
+    }
+    const link = `https://github.com/${github.owner}/${github.repo}/actions/runs/${runId}`;
     const saved = database.portainer?.saved;
+    if (saved === undefined && runId !== undefined) {
+      throw new OpsCrewError(
+        codeOf(error),
+        `${errorMessage(error)} ${environment}'s deploys stay paused, pinned to ${shortText(target)}.`,
+        {
+          hint: `Once the run ended (${link}), run \`${command}\`: it records the rollback, or puts the pause back if the run failed.`,
+        },
+      );
+    }
     if (saved === undefined) {
       throw new OpsCrewError(
         codeOf(error),
@@ -614,13 +646,9 @@ async function dispatchRollback(
         hint !== undefined ? { hint } : {},
       );
     }
-    // In Portainer the data stays restored and marked: the next rollback follows the run.
-    const runId = failure.kind === "unknown" ? failure.runId : undefined;
-    if (runId !== undefined) {
-      await writePendingRollback(deps.paths, { ...input.pendingOf(runId), lost: true });
-      // The rollback that follows the run is now the way out, whatever the run does.
-      await database.portainer?.followedBy(command);
-    }
+    // In Portainer the data stays restored and marked: the rollback that follows the run is now the
+    // way out, whatever the run does.
+    if (runId !== undefined) await database.portainer?.followedBy(command);
     const kept = `The snapshot of ${shortText(target)} stays restored in your Portainer, marked so that no other version starts on it, with the app stopped until the run starts ${shortText(target)}; the copy from just before is the snapshot ${saved}. ${environment}'s deploys stay paused.`;
     if (runId !== undefined) {
       throw new OpsCrewError(codeOf(error), `${errorMessage(error)} ${kept}`, {

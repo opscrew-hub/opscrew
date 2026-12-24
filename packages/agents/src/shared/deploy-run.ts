@@ -53,8 +53,8 @@ export type DeployRunFailure =
   /** `runId` once GitHub accepted the dispatch and named its run. */
   | { kind: "unknown"; runId?: number };
 
-/** An error of {@link dispatchAndFollow}, with what it tells of the run. */
-class DeployRunError extends OpsCrewError {
+/** An error that says what it tells of a deploy run ({@link deployRunFailure}). */
+export class DeployRunError extends OpsCrewError {
   readonly failure: DeployRunFailure;
 
   constructor(
@@ -69,7 +69,7 @@ class DeployRunError extends OpsCrewError {
   }
 }
 
-/** What the error `dispatchAndFollow` threw tells of the run; `unknown` for any other error. */
+/** What an error of a deploy run tells of it; `unknown` for any other error. */
 export function deployRunFailure(error: unknown): DeployRunFailure {
   return error instanceof DeployRunError ? error.failure : { kind: "unknown" };
 }
@@ -298,6 +298,26 @@ export function noDeployJob(plan: DeployPlan, run: string, url: string): string 
   return `${run} has no job "${deployJobName(plan)}" (${url}), so OpsCrew can't tell whether it deployed`;
 }
 
+/** How long after its end GitHub may still say how a run, or its deploy job, ended. */
+const UNTOLD_MS = 60 * 60_000;
+
+/**
+ * Whether GitHub calls the run completed for over an hour already: what it doesn't say by then of
+ * how it ended, no later read finds either. False when GitHub doesn't say when it ended.
+ */
+export function endedLongAgo(
+  deps: Pick<PhaseDeps, "clock">,
+  run: { status: string; updatedAt?: string },
+): boolean {
+  if (run.status !== "completed" || run.updatedAt === undefined) return false;
+  return deps.clock.now().getTime() - Date.parse(run.updatedAt) > UNTOLD_MS;
+}
+
+/** That GitHub never said how the run named `run` (its link `url`), or its deploy job, ended. */
+export function neverTold(run: string, url: string): string {
+  return `${run} ended over an hour ago (${url}), but GitHub never said how, so OpsCrew can't tell whether it deployed`;
+}
+
 /** What {@link requireDeployed} says of a run. */
 export interface DeployedTexts extends Pick<DispatchInput, "workflowFile" | "ref" | "target"> {
   /** Ends the message after "so": what isn't true, and what still works. */
@@ -306,6 +326,8 @@ export interface DeployedTexts extends Pick<DispatchInput, "workflowFile" | "ref
   unknown?: string;
   /** Ends the hint. */
   next?: string;
+  /** The same while OpsCrew can't tell whether the run deployed; `next` by default. */
+  unknownNext?: string;
   /** The wait between two reads of a deploy job without a conclusion. */
   sleep?: ((ms: number) => Promise<void>) | undefined;
 }
@@ -327,7 +349,9 @@ export async function requireDeployed(
   const { target, waits } = texts;
   const unknown = texts.unknown ?? waits;
   const { runId, runUrl } = run;
-  const next = texts.next === undefined ? "" : ` ${texts.next}`;
+  const ending = (text: string | undefined) => (text === undefined ? "" : ` ${text}`);
+  const next = ending(texts.next);
+  const unknownNext = ending(texts.unknownNext ?? texts.next);
   const result = await deployJobResult(github, plan, run, texts.sleep).catch((error: unknown) => {
     throw new DeployRunError(
       { kind: "unknown", runId },
@@ -335,7 +359,7 @@ export async function requireDeployed(
       deps.redactor.redact(
         `${target}'s deploy run succeeded (${runUrl}), but OpsCrew could not read whether its deploy job ran: ${reasonOf(error)}. Until it can, ${unknown}.`,
       ),
-      `${hintOf(error)}Open the run to see it.${next}`,
+      `${hintOf(error)}Open the run to see it.${unknownNext}`,
       error,
     );
   });
@@ -346,7 +370,7 @@ export async function requireDeployed(
       { kind: "unknown", runId },
       "PHASE_PRECONDITION",
       `${noDeployJob(plan, `${target}'s deploy run`, runUrl)}: ${unknown}.`,
-      `${texts.workflowFile} on ${texts.ref} isn't as OpsCrew writes it: run \`opscrew provision${await commandFlags(root, environment, app)}\` and merge its pull request.${next}`,
+      `${texts.workflowFile} on ${texts.ref} isn't as OpsCrew writes it: run \`opscrew provision${await commandFlags(root, environment, app)}\` and merge its pull request.${unknownNext}`,
     );
   }
   if (result.job === "unfinished") {
@@ -354,7 +378,7 @@ export async function requireDeployed(
       { kind: "unknown", runId },
       "PHASE_PRECONDITION",
       `${target}'s deploy run succeeded (${runUrl}), but GitHub doesn't say yet how its deploy job ended: ${unknown}.`,
-      `Open the run to see it.${next}`,
+      `Open the run to see it.${unknownNext}`,
     );
   }
   await auditFailedJob(deps, { id: runId, htmlUrl: runUrl }, result.conclusion);

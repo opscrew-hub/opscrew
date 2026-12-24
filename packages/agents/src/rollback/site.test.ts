@@ -138,7 +138,7 @@ async function siteWorld(
     const text = github.variables.get(DEPLOY_PAUSED_VARIABLE);
     return text === undefined ? undefined : JSON.parse(text);
   };
-  return { deps, handler, github, zone, events, plan, run, serving, paused };
+  return { deps, handler, github: api, zone, events, plan, run, serving, paused };
 }
 
 describe("opscrew rollback on Cloudflare's hosting", () => {
@@ -440,14 +440,11 @@ describe("opscrew rollback on Cloudflare's hosting", () => {
   ] as const)("keeps the pause when %s: the version may run", async (_case, method, reply) => {
     const world = await siteWorld();
     const path = `/accounts/${FAKE_ACCOUNT_ID}/workers/scripts/example-app/deployments`;
-    const send = world.zone.fetch;
-    let sent = false;
-    world.zone.fetch = async (...args: Parameters<typeof send>) => {
-      if (args[1]?.method === "POST" && String(args[0]).includes("/deployments")) sent = true;
-      if (sent && world.zone.faults.length === 0) {
-        world.zone.faults.push({ match: `${method} ${path}`, reply });
-      }
-      return send.apply(world.zone, args);
+    // The pause is set just before the activation, so the next read is the one that confirms it.
+    const pause = world.github.setRepoVariable;
+    world.github.setRepoVariable = async (...args) => {
+      await pause(...args);
+      world.zone.faults.push({ match: `${method} ${path}`, reply });
     };
     const error = await failure(world.run());
     expect(error.code).toBe("PROVIDER_ERROR");

@@ -26,6 +26,7 @@ export {
   type RulesetRule,
   type TailSocket,
   type TunnelConnectionState,
+  UnconfirmedWriteError,
   type WebSocketFactory,
   WORKER_SECRET_NAME,
   type WorkerCustomDomain,

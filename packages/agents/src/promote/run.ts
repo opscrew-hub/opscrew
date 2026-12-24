@@ -23,8 +23,10 @@ import {
   auditFailedJob,
   auditFinishedRun,
   deployJobResult,
+  endedLongAgo,
   followDeploy,
   NOT_RECORDED,
+  neverTold,
   noDeployJob,
 } from "../shared/deploy-run";
 import { refuseMailServer } from "../shared/mail-server";
@@ -144,8 +146,8 @@ function stillWaiting(target: string, url: string, command: string): string {
 /**
  * The target's pending promotion, whose run was left waiting for a reviewer: recorded once that
  * run succeeded (the result, with no new dispatch), reported again while it has not finished
- * (`waiting`), and cleared when it failed or was cancelled, so a new promotion goes ahead
- * (`undefined`, as without one).
+ * (`waiting`), and cleared when it failed or was cancelled, or when GitHub never says how it ended
+ * (`endedLongAgo`), so a new promotion goes ahead (`undefined`, as without one).
  */
 async function checkPending(
   deps: PhaseDeps,
@@ -175,7 +177,9 @@ async function checkPending(
           run.sleep,
         )
       : undefined;
-  if (last.status !== "completed" || last.conclusion === null || result?.job === "unfinished") {
+  const untold = last.conclusion === null || result?.job === "unfinished";
+  const never = untold && endedLongAgo(deps, last);
+  if (last.status !== "completed" || (untold && !never)) {
     deps.reporter.warn(
       last.status === "waiting"
         ? stillWaiting(target, last.htmlUrl, command)
@@ -188,11 +192,12 @@ async function checkPending(
   await clearPendingPromotion(paths, PENDING_PROMOTION_FILE);
   if (result?.job !== "deployed") {
     const waited = `${target}'s deploy run that waited for a reviewer`;
-    // No later read finds a job the run doesn't have, so this record goes too.
-    const why =
-      result?.job === "missing"
+    // No later read finds what GitHub doesn't have, so this record goes too.
+    const why = never
+      ? neverTold(waited, last.htmlUrl)
+      : result?.job === "missing"
         ? noDeployJob(plan, waited, last.htmlUrl)
-        : `${waited} did not succeed (${result?.conclusion ?? last.conclusion}): ${last.htmlUrl}`;
+        : `${waited} did not succeed (${result?.job === "failed" ? result.conclusion : last.conclusion}): ${last.htmlUrl}`;
     deps.reporter.warn(`${why}. OpsCrew forgot it and goes on with a new promotion.`);
     return undefined;
   }

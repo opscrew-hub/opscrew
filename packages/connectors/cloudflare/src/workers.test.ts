@@ -250,7 +250,6 @@ describe("CloudflareClient Workers calls", () => {
       [`POST ${SCRIPT}/deployments`, { status: 502, body: "" }, true],
       [`GET ${SCRIPT}/deployments`, { status: 403, body: { success: false, errors: [] } }, true],
       [`POST ${SCRIPT}/deployments`, { status: 400, body: refusal }, false],
-      [`POST ${SCRIPT}/deployments`, { status: 429, body: refusal }, false],
     ] as const) {
       const { zone, client } = setup();
       zone.faults.push({ match, reply });

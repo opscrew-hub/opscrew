@@ -224,7 +224,8 @@ function deploysOn(run: RollbackRun): string {
  * Clears the pause of the server's crash-loop controller and re-arms it, then removes the
  * environment's `rollback` entry from `OPSCREW_DEPLOY_PAUSED` (both audited), after one approval of
  * all of it by its hash; other environments' entries stay. With `deploy`, the approval also
- * names the commit at its branch's head, and the workflow is then
+ * names the commit at its branch's head (read again once approved: a push meanwhile refuses), and
+ * the workflow is then
  * started there with no inputs (it builds and deploys, with its release command) and followed;
  * that works whether or not the deploys were paused. Refusals, before any change: a rollback
  * run left waiting for a reviewer (the next `opscrew rollback` records it first), a move's window
@@ -244,11 +245,12 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
   const { owner, repo } = github;
   const pending = await readPendingRollback(deps.paths);
   if (pending !== undefined) {
+    const lost = pending.lost === true;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `A rollback of ${environment} was left waiting for a required reviewer in GitHub: https://github.com/${owner}/${repo}/actions/runs/${pending.runId}. OpsCrew resumes the deploys only once that rollback is recorded. ${NOTHING_CHANGED}`,
+      `${lost ? `OpsCrew lost track of a rollback of ${environment} in GitHub` : `A rollback of ${environment} was left waiting for a required reviewer in GitHub`}: https://github.com/${owner}/${repo}/actions/runs/${pending.runId}. OpsCrew resumes the deploys only once that rollback is recorded. ${NOTHING_CHANGED}`,
       {
-        hint: `Approve or reject that run in GitHub, then run \`${command}\` again to record it; after that, \`${command} --resume${deploy ? " --deploy" : ""}\` resumes the deploys.`,
+        hint: `${lost ? "Let that run end" : "Approve or reject that run in GitHub"}, then run \`${command}\` again to record it; after that, \`${command} --resume${deploy ? " --deploy" : ""}\` resumes the deploys.`,
       },
     );
   }
@@ -412,6 +414,18 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     });
   }
 
+  // Somebody may have pushed while the user decided: that commit has no approval.
+  if (head !== undefined) {
+    const now = await github.api.branchHead(owner, repo, branch);
+    if (now !== head) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Somebody pushed to ${branch} while you decided: --deploy would deploy ${now?.slice(0, 7) ?? "nothing"}, not the commit you approved (${head.slice(0, 7)}). ${NOTHING_CHANGED}`,
+        { hint: `Run \`${again}\` again to see what it deploys now.` },
+      );
+    }
+  }
+
   // Until it is done, the same hash finishes it, whatever step it stopped at.
   if (hash === current) await writePendingResume(deps.paths, parts);
   const done = () => clearPendingPromotion(deps.paths, PENDING_RESUME_FILE);
@@ -454,6 +468,13 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     };
   }
 
+  // A push in the seconds between that read and the run's start.
+  const sayOther = (built: string) => {
+    if (head === undefined || built === head) return;
+    deps.reporter.warn(
+      `The run builds ${built.slice(0, 7)}, not the commit you approved (${head.slice(0, 7)}): somebody pushed to ${branch} before it started.`,
+    );
+  };
   deps.reporter.step(`Starting ${workflowFile} on ${branch}`);
   const { status, runUrl, headSha } = await followDeploy(deps, plan, github, {
     workflowFile,
@@ -468,15 +489,19 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     sleep: services.sleep,
   }).catch(async (error: unknown) => {
     // Only a start GitHub refused surely deployed nothing: any other needs a new approval.
-    if (deployRunFailure(error).kind !== "refused") await done();
+    const failure = deployRunFailure(error);
+    if (failure.kind === "refused") throw error;
+    await done();
+    if (failure.runId !== undefined) {
+      const ran = await github.api
+        .getWorkflowRun(owner, repo, failure.runId)
+        .catch(() => undefined);
+      if (ran !== undefined) sayOther(ran.headSha);
+    }
     throw error;
   });
   await done();
-  if (head !== undefined && headSha !== head) {
-    deps.reporter.warn(
-      `The run builds ${headSha.slice(0, 7)}, not the commit you approved (${head.slice(0, 7)}): somebody pushed to ${branch} before it started.`,
-    );
-  }
+  sayOther(headSha);
   if (status === "waiting") {
     deps.reporter.warn(
       `${environment}'s deploy run waits in GitHub for a required reviewer: ${runUrl}. Once they approve it, it deploys ${headSha.slice(0, 7)}.`,

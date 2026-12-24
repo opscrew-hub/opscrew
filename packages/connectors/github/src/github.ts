@@ -300,6 +300,8 @@ export interface WorkflowRun {
   htmlUrl: string;
   headSha: string;
   createdAt: string;
+  /** When GitHub last changed the run (when it says, as it does): for a completed one, its end. */
+  updatedAt?: string;
   /** 1 for the first attempt, then one more for each re-run (when GitHub says, as it does). */
   attempt?: number;
   /** The head commit's message and time, when GitHub gives them. */
@@ -372,6 +374,7 @@ const RunSchema = z.looseObject({
   html_url: z.string(),
   head_sha: z.string(),
   created_at: z.string(),
+  updated_at: z.string().optional(),
   run_attempt: z.number().int().positive().optional(),
   head_commit: HeadCommitSchema,
 });
@@ -717,6 +720,7 @@ function toWorkflowRun(run: z.infer<typeof RunSchema>): WorkflowRun {
     htmlUrl: run.html_url,
     headSha: run.head_sha,
     createdAt: run.created_at,
+    ...(run.updated_at !== undefined ? { updatedAt: run.updated_at } : {}),
     ...(run.run_attempt !== undefined ? { attempt: run.run_attempt } : {}),
     ...headCommitOf(run.head_commit),
   };

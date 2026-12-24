@@ -13,6 +13,7 @@ import {
 import type { PagesRun } from "@opscrew/connector-github";
 import {
   canonicalJson,
+  errorMessage,
   listText,
   OpsCrewError,
   type ProjectPaths,
@@ -42,7 +43,7 @@ import { PAGES_ENVIRONMENT } from "../serverless/pages/plan";
 import { hasDeployment, PlanRefusedError, serverlessName } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import { readableDeployPause } from "../shared/deploy-pause";
-import { auditFinishedRun, requireDeployed } from "../shared/deploy-run";
+import { auditFinishedRun, DeployRunError, requireDeployed } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { pagesMarks, runningVersions, versionBuild } from "../status/site";
 import {
@@ -254,12 +255,14 @@ async function followRun(
   }
   await auditFinishedRun(deps, done);
   if (done.conclusion !== "success") {
-    throw new OpsCrewError(
+    const { id: runId, htmlUrl: runUrl, conclusion } = done;
+    throw new DeployRunError(
+      conclusion === null
+        ? { kind: "unknown", runId }
+        : { kind: "failed", conclusion, runUrl, runId },
       "COMMAND_FAILED",
       `${target}'s deploy run did not succeed (${done.conclusion ?? "no result"}): ${done.htmlUrl}.`,
-      {
-        hint: `Open the run to see which step failed, fix what it says, then run \`${command}\` again.`,
-      },
+      `Open the run to see which step failed, fix what it says, then run \`${command}\` again.`,
     );
   }
   await requireDeployed(
@@ -684,7 +687,8 @@ async function waitForRerun(
  * workflow, other than the one that published the site now (`pagesMarks`, with a rollback's pin
  * when the token may read the deploy pause), re-run after the `promote` approval,
  * bound to {@link rollbackHash} of the target, the run and its plan's hash, and followed to its
- * end. GitHub builds the site again from that run's commit and publishes it. `run.beforeChange`
+ * end. GitHub builds the site again from that run's commit and publishes it. An error says whether
+ * the re-run may still publish it (`deployRunFailure`: `unknown`). `run.beforeChange`
  * runs once it is approved, before the re-run. `known`: the site's runs and the one running, when
  * the caller read them already (`opscrew rollback`).
  */
@@ -748,7 +752,12 @@ export async function rollBackPages(
   });
   await run.beforeChange?.();
   deps.reporter.step(`Re-running the GitHub Pages run ${chosen.runId}`);
-  await github.api.rerunWorkflowRun(owner, repo, chosen.runId);
+  await github.api.rerunWorkflowRun(owner, repo, chosen.runId).catch((error: unknown) => {
+    const code = codeOf(error);
+    // A definite refusal re-runs nothing; after a lost answer the run may have started.
+    if (code !== "PHASE_PRECONDITION" && !code.startsWith("CREDENTIALS_")) throw error;
+    throw new DeployRunError({ kind: "refused" }, code, errorMessage(error), hintOf(error).trim());
+  });
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",
