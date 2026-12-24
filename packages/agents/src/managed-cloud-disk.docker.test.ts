@@ -197,8 +197,8 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
           ],
         };
         await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
-        const { before, after, after_unknown } = await change();
-        return differing(before, after, after_unknown);
+        const next = await change();
+        return differing(next.before, next.after, next.after_unknown);
       };
       const [settings] = Array.isArray(after.settings) ? after.settings : [];
       const larger = id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64 }] };
