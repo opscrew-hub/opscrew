@@ -117,14 +117,18 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     const s = server();
     s.state.busy = true;
     s.state.benchmark = "running 0123456789ab 1798113600\n";
-    const error = await takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" }).catch(
-      (caught: unknown) => caught,
-    );
+    const error = await takeHold(deps, s.shell, plan, promotion, {
+      since: AT,
+      flags: " --env staging",
+    }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ServerBusyError);
     expect((error as ServerBusyError).message).toBe(
       "Could not hold the app on the app's server: a benchmark is at work there",
     );
     expect((error as ServerBusyError).running).toMatchObject({ runId: "0123456789ab" });
+    expect((error as ServerBusyError).hint).toContain(
+      "`opscrew benchmark --stop 0123456789ab --env staging`",
+    );
     s.state.benchmark = "";
     await expect(
       takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" }),
