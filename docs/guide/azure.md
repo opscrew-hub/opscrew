@@ -13,8 +13,16 @@ If you use Claude Code, you can also install the guidance plugin `opscrew-azure@
 Set your Azure subscription and either a short-lived access token or service principal credentials in your environment:
 
 - `AZURE_SUBSCRIPTION_ID`
-- `AZURE_ACCESS_TOKEN` (from `az account get-access-token --query accessToken -o tsv`), **or**
-- `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`
+- `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` of a service principal, **or**
+- while you are signed in with `az login`, two short-lived tokens:
+  - `AZURE_ACCESS_TOKEN`, from `az account get-access-token --query accessToken -o tsv`
+  - `AZURE_KEY_VAULT_ACCESS_TOKEN`, from `az account get-access-token --resource https://vault.azure.net --query accessToken -o tsv`
+
+A service principal is enough for all of OpsCrew. The tokens are for OpsCrew's own calls to Azure:
+OpenTofu then uses your `az login`. If you set OpenTofu's own `ARM_*` variables, it uses those.
+Whichever you use needs the role Owner, or Contributor with Role Based Access Control Administrator,
+on the subscription: the infrastructure gives the app and its deploys their roles. It also turns on
+the Azure services it uses in the subscription.
 
 Deployments from GitHub Actions never use static Azure secrets: OpsCrew configures **keyless GitHub OIDC** (`azure/login` pinned at `v3.1.0` with a User-Assigned Managed Identity and `azurerm_federated_identity_credential` pinned to `repo:<owner>/<repo>:environment:<env>`).
 
@@ -33,6 +41,13 @@ opscrew design --option azure-lean --set compute=app-service
 opscrew design --option azure-balanced --set pins.noNat=true --set observability.logsRetentionDays=60
 ```
 
+Each plan also has a container registry of the app's own (Azure Container Registry Basic, about $5 a
+month with 10 GB). A deploy pushes the image there and the app reads it with its managed identity, so
+the image is private and there is no registry password. A plan from before OpsCrew did that stays on
+GitHub's registry, where Azure can read only a public package: run `opscrew design` again to change it.
+
+An app with a database needs OpenTofu or Terraform 1.11 or newer on your computer.
+
 Supported compute kinds: `container-apps` (default), `app-service` (Linux B1/P0v3), and `vm-compose` (`Standard_B2ats_v2` bridge for VPS/Compose apps moving to Azure).
 
 ### The app's settings
@@ -49,14 +64,26 @@ never into the infrastructure's plan or state, and the next run writes only what
 stopped in between is finished by the next one. On a computer that has none of the values, those
 Azure already has stay as they are.
 
+Each deploy then gives the app its settings. For every value in the Key Vault, the deploy workflow has
+only a reference, as an environment variable of the same name: the app's managed identity reads the
+value, and the workflow's own identity can't read the vault. This works on Container Apps and App
+Service. On VM + Compose, OpsCrew doesn't give the app its values yet.
+
+- **Database:** OpsCrew makes a database `app` and a login `opscrew`, sets that login's password after
+  the apply, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
+  managed identity can sign in without a password too, as before.
+- **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis, over TLS. The
+  cache has one endpoint without sharding, so any Redis client works.
+- Both are reachable only from inside the app's network.
+
 ## 4. Guardrails & security checks
 
 Every Azure plan is checked deterministically by `@opscrew/secops` before you are asked to approve it:
 
 - **Strict GitHub OIDC:** Fails closed if `azurerm_federated_identity_credential` omits `https://token.actions.githubusercontent.com`, `api://AzureADTokenExchange`, or uses a wildcard `subject`.
 - **Resource-group RBAC:** Refuses `Owner`, `User Access Administrator`, and subscription-wide `Contributor`.
-- **No retiring Redis:** Blocks `azurerm_redis_cache` and provisions `azurerm_managed_redis`.
-- **Private databases & storage:** Enforces `public_network_access_enabled = false` on Flexible Server and TLS 1.2+ / private blobs / `shared_access_key_enabled = false` on Storage Accounts.
+- **No retiring Redis:** Blocks `azurerm_redis_cache` and provisions Azure Managed Redis.
+- **Private databases & storage:** Enforces no public network access on Flexible Server and TLS 1.2+ / private blobs / `shared_access_key_enabled = false` on Storage Accounts.
 - **No secrets in Terraform state:** Terraform creates only the `azurerm_key_vault` shell; OpsCrew writes the values to it after you approve the plan's hash.
 - **Explicit log retention:** Blocks Log Analytics workspaces without `retention_in_days` between `30` and `730`.
 - **NSG checks:** Refuses inbound rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `Internet`, `*`, `0.0.0.0/0`, or `::/0`.
@@ -119,7 +146,7 @@ that address when there's no domain.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. Restore, delete, schedule and test them in the Azure portal (the database's Backup and restore page): OpsCrew doesn't do that on Azure yet, and refuses those commands.
-- `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. The app reads its secrets from the vault itself: OpsCrew doesn't pass them to it as environment variables. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
+- `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. `opscrew rotate database` gives the database a new password first, then writes it to the vault. The running app may keep the old value for up to 30 minutes on Container Apps and a day on App Service; a deploy gives it the new one at once. After a new database password, start that deploy right away: the old one no longer works. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - Not on Azure: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Azure, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Azure runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).

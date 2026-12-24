@@ -405,7 +405,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       githubRepo: "acme/shop",
       connector,
       allowWorkspaceFallback: true,
-      secrets: [{ store: "key-vault", name: "APP-SECRET", value: "super-secret-azure-xyz" }],
+      secrets: [{ store: "key-vault", name: "APP_SECRET", value: "super-secret-azure-xyz" }],
       cloudflare: cloudflare.managed,
     });
 
@@ -413,7 +413,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(result.renderedFiles.some((f) => f.endsWith("versions.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("iam.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("opscrew-deploy.yml"))).toBe(true);
-    expect(result.writtenSecretNames).toEqual(["APP-SECRET"]);
+    expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
     // Both kinds of records, DNS only, and nothing else.
     expect(designed.plan.dns.proxied).toBe(false);
     expect(cloudflare.records()).toEqual([
@@ -710,12 +710,12 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       connector,
       allowWorkspaceFallback: true,
       cloudflare: fakeManagedZone().managed,
-      secrets: [{ store: "key-vault", name: "APP-SECRET", value: "changed-value-azure" }],
+      secrets: [{ store: "key-vault", name: "APP_SECRET", value: "changed-value-azure" }],
     });
 
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
-    expect(result.writtenSecretNames).toEqual(["APP-SECRET"]);
+    expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
   });
 
   it("keeps the binding in every later run's first plan on hand-made records with the right content", async () => {
@@ -1046,7 +1046,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
         githubRepo: "acme/shop",
         connector,
         allowWorkspaceFallback: true,
-        secrets: [{ store: "key-vault", name: "APP-SECRET", value: FAKE_SECRET_VALUE }],
+        secrets: [{ store: "key-vault", name: "APP_SECRET", value: FAKE_SECRET_VALUE }],
         cloudflare: cloudflare.managed,
       }),
     );
