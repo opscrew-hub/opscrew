@@ -78,7 +78,12 @@ function answerOf(url: URL, origin: string): object | undefined {
   const subnet = (name: string, addressPrefix = subnets[name]) => ({
     id: `${NETWORK}/subnets/${name}`,
     name,
-    properties: { addressPrefix, addressPrefixes: [addressPrefix] },
+    // Azure always says both policies, and the provider crashes without the second.
+    properties: {
+      addressPrefix,
+      privateEndpointNetworkPolicies: "Disabled",
+      privateLinkServiceNetworkPolicies: "Enabled",
+    },
   });
   if (url.pathname === NETWORK) {
     return {

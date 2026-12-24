@@ -91,7 +91,7 @@ describe("the infrastructure of an app on Azure (#540)", () => {
       monthlyCostUsd: AZURE_UNIT_RATES_USD.containerRegistryBasicMonthly,
     });
     const { "main.tf": main, "iam.tf": iam, "compute.tf": compute } = files(target);
-    expect(main).toMatch(/"azurerm_container_registry" "app" \{[^}]+admin_enabled\s+= false/);
+    expect(main).toMatch(/"azurerm_container_registry" "app" \{\n(?: .+\n)+? +admin_enabled\s+= false/);
     expect(iam).toMatch(/"AcrPush"\s+principal_id\s+= azurerm_user_assigned_identity\.deploy\./);
     expect(iam).toMatch(/"AcrPull"\s+principal_id\s+= azurerm_user_assigned_identity\.runtime\./);
     expect(compute).toMatch(/registry \{\s+server\s+= azurerm_container_registry\.app\./);
