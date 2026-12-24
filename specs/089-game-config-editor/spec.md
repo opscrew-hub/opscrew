@@ -215,16 +215,21 @@ Some games write their settings file back while running or at shutdown. The plan
   - The catalog audit records such cases. The rule doesn't change for them.
 - **FR-8906:** A `read-write` field is refused when its own key (the pointer's last segment, never
   a section or parent name) has one of these name parts, split at punctuation and camelCase, or a
-  lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd`
-  (so `serverport` is caught, `hostname` is not). Such a field may still be granted `read`. ARK's
+  lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`,
+  `exe`, `dll`, `args` or `filename`, each in the singular or the plural (so `serverport` is caught, `hostname` is not). Such a field may still be granted `read`. ARK's
   `/Script/ShooterGame.ShooterGameMode` section holds editable keys (lead, 2026-12-16).
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT` |
-  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
-  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
+  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` |
+  | Other services | `PROXY`, `DATABASE`, `CONNECTIONSTRING` |
+  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP`, `ADDON`, `MODULE` |
+  | Who the admins are | `ADMIN` as the last word, before a word for a list (`admin_ids`), or as a collection; not in the middle of a sentence (`only_admins_can_pause`) |
+
+  Ordinary words that only end alike stay editable (`support`, `ghosts`, `profile`); the code holds
+  their list.
 
   This name check backs up the owner's review of the plan. It is not the security boundary: a
   location field such as `level-name` passes it. Ports and addresses stay plan-bound (firewall,
