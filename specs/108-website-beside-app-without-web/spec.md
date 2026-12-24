@@ -39,21 +39,25 @@ is missing is small: who decides how the web ports are guarded when the first ap
   for byte.
 - **FR-10805:** The site's `provision` ends with that step (`opscrew design`, then `opscrew provision` in the
   first app's folder) and says to take it before the site's first deploy. Until it is taken, `status`, `verify`
-  and `secure` in the site's folder say that the site can also be reached past Cloudflare. A DNS-only site
-  gets no such line.
+  and `secure` in the site's folder say that the site can also be reached past Cloudflare. Taken means
+  provisioned: after `design` alone the lines stay, and name the `opscrew provision` that is left. A DNS-only
+  site gets no such line.
 - **FR-10806:** The first app's `provision` refuses, before any change, a plan that disagrees with the records:
   it lacks `sharedWeb` while a site there is behind Cloudflare, or has it while one is DNS only. The error names
   the site and `opscrew design`. When the server can't be looked at, or a record can't be read, FR-9427's rules
   hold.
 - **FR-10807:** Removing or moving the last such site says that the first app's plan still limits the web ports,
-  with the two commands. Nothing breaks when they aren't run.
+  with the two commands. The first app works on when they aren't run, but a later site that isn't behind
+  Cloudflare can't be reached until they are: its `design`, `provision`, `status`, `verify` and `secure` say so,
+  with the commands.
 - **FR-10808:** The first app isn't touched: no container or game restarts, and its deploys, snapshots and
   updates go on as before. The memory check counts the reverse proxy the first website brings.
 - **FR-10809:** When the first app gets a website of its own later, design holds it to the way of serving and
   the reverse proxy the server has.
 - **FR-10810 The user's own server:** an app without a website and without public ports neither blocks nor
   changes how the websites there are guarded. Its provision keeps the filter, the tunnel's closed ports and the
-  web rules another active app needs.
+  web rules another active app needs. While a program that isn't OpsCrew's listens on 80 or 443, it keeps the
+  web rules and says so; otherwise the step that removes unused ones names that in its title.
 - **FR-10811:** The guide pages that call this impossible say how it works, with the DNS-only rule next to a
   game and the last step. They also say that a server OpsCrew creates has 80 and 443 open from the start, with
   nothing answering there until a website runs.
