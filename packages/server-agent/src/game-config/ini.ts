@@ -13,6 +13,7 @@ import {
   type GameConfigAdapter,
   isConfigRefusal,
   MAX_CONFIG_SETTINGS,
+  patchOfEmpty,
   TooManyItems,
 } from "./adapter";
 import {
@@ -41,9 +42,13 @@ export interface IniDoc extends LineDoc {
    * is one the agent leaves as it is.
    */
   ends: Map<string, number | undefined>;
+  /** Whether a new section can go after the last line: not after one that the next may continue. */
+  open: boolean;
 }
 
 export const SECTION = /^\[([^\]]+)\]$/;
+/** A section's name that a new header can hold: no space at its ends, and nothing that ends it. */
+const NEW_SECTION = /^(?! )[ !#-Z^-z~]{1,256}(?<! )$/;
 /** The longest section name: every setting in the section carries it, in a small heap. */
 const MAX_SECTION = 1024;
 // A value stays on its line and keeps its meaning: no control characters or line separators, no
@@ -109,12 +114,15 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
         return { code: "unsupported-content", line: index + 1 };
       }
       const key = part.slice(0, part.indexOf("=")).trim();
-      if (section !== undefined) other = section.toLowerCase();
-      else add({ key, line: index, valueStart: 0, valueEnd: 0, quoted: false }, false);
+      if (section !== undefined) {
+        other = section.toLowerCase();
+        // Neither there for sure nor missing.
+        if (!ends.has(other)) ends.set(other, undefined);
+      } else add({ key, line: index, valueStart: 0, valueEnd: 0, quoted: false }, false);
       ends.set(scope, undefined);
     }
   }
-  return { format: "ini", file, entries, ends };
+  return { format: "ini", file, entries, ends, open: joined[joined.length - 1] === true };
 }
 
 /** The line a one-member pointer is on, its value's members, and the raw text they are in. */
@@ -188,7 +196,10 @@ function locate(doc: IniDoc, pointer: string): LineSpot {
   }
   const spot = second === undefined ? locateKey(doc, "", first) : locateKey(doc, first, second);
   if (member === undefined || typeof spot === "string") return spot;
-  return "line" in spot ? locateMember(doc, spot, member) : { ...spot, at: undefined };
+  // The packed value itself is missing, and a member alone can't stand for it.
+  return "line" in spot
+    ? locateMember(doc, spot, member)
+    : { scope: spot.scope, key: member, at: undefined };
 }
 
 function locateKey(doc: IniDoc, section: string, key: string): LineSpot {
@@ -198,7 +209,12 @@ function locateKey(doc: IniDoc, section: string, key: string): LineSpot {
     (entry) => entry.scope === scope && entry.key.toLowerCase() === wanted,
   );
   const [only] = matches;
-  if (!only) return { scope, key, at: doc.ends.get(scope) };
+  if (!only) {
+    // A section that isn't there goes at the end of the file.
+    return doc.ends.has(scope) || doc.open || !NEW_SECTION.test(section)
+      ? { scope, key, at: doc.ends.get(scope) }
+      : { scope, key, at: doc.file.lines.length, section };
+  }
   if (matches.length > 1 || only.key !== key) return "ambiguous";
   return only.joined ? "opaque" : only;
 }
@@ -220,12 +236,13 @@ const lineRules: LineFormat<IniDoc> = {
 /**
  * Reads and patches INI files. A patch keeps the key, the spacing around `=`, the line ending and
  * double quotes around an old value; a missing key goes at the end of its section's last block,
- * and a missing section is refused.
+ * and a missing section goes, with its new keys, at the end of the file (spec FR-8987).
  */
 export const iniAdapter: GameConfigAdapter<IniDoc> = {
   id: "ini",
-  version: 1,
+  version: 2,
   parse,
+  create: (set, fields) => patchOfEmpty(iniAdapter, set, fields),
   read: (doc, fields) => readLines(lineRules, doc, fields),
   patch(doc, set, fields) {
     const bytes = patchLines(lineRules, doc, set, fields);

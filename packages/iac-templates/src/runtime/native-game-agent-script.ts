@@ -52,7 +52,7 @@ const CONFIG_STATES = new Set(["set", "missing", "invalid", "ambiguous", "sensit
 const CONFIG_REVISION = /^r1\.[0-9a-f]{64}$/;
 const CONFIG_CODES = new Set([
   "unsupported-format", "unsupported-content", "ambiguous", "not-granted", "read-only", "sensitive",
-  "invalid-value", "stale-revision", "bad-request", "missing-file", "path-escape", "not-regular-file",
+  "invalid-value", "stale-revision", "bad-request", "missing-file", "missing-folder", "path-escape", "not-regular-file",
   "owner-mismatch", "too-large", "too-many-fields", "game-running", "busy", "changed-during-write", "changed-after-write",
   "write-failed", "no-recovery",
 ]);
@@ -121,10 +121,12 @@ function typedResult(cfg, request, running, response, token) {
       const state = got.state === "set" && holdsToken(got.value, token) ? "sensitive" : got.state;
       fields.push({ pointer: f.pointer, type: f.type, access: f.access, state, ...(state === "set" ? { value: got.value } : {}) });
     }
+    const fileMissing = reply.fileMissing === true;
+    if (fileMissing && !(CONFIG_HELLO.newFiles.includes(cfg.format) && fields.every((f) => f.state === "missing"))) return failed;
     return {
       reply: {
         ok: true, op, file: cfg.path, ...homeOf(cfg), format: cfg.format, adapter, revision: reply.revision,
-        requireStopped: cfg.requireStopped === true, running,
+        requireStopped: cfg.requireStopped === true, running, ...(fileMissing ? { fileMissing } : {}),
         ...(cfg.format === "cvars" && reply.runsOtherFiles === true ? { runsOtherFiles: true } : {}), fields,
       },
       audit: { ...base, outcome: "ok" },

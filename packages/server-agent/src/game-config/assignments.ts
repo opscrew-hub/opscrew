@@ -23,6 +23,7 @@ import {
   eolOf,
   type Insertion,
   type Mark,
+  type NewFile,
   refuseAt,
   type Scan,
   type SpanDoc,
@@ -76,6 +77,8 @@ interface Dialect {
   readonly bareText: (word: string) => boolean;
   /** The line of a new setting, without its indentation. */
   readonly added: (name: string, encoded: string, inBlock: boolean) => string | undefined;
+  /** How a new file's blocks look; absent for a dialect whose files need more (spec FR-8988). */
+  readonly newFile?: Pick<NewFile, "indent" | "open" | "close">;
 }
 
 /** Why a scan stops: something at `offset` that isn't in the dialect. */
@@ -768,6 +771,7 @@ const DIALECTS: Record<DialectId, Dialect> = {
     encode: (plain) => (UNSURE.test(plain) ? undefined : plain.replace(/"/g, '""')),
     bareText: () => false,
     added: (name, encoded) => `${name} = ${encoded};`,
+    newFile: { indent: "\t", open: (path) => [`class ${path[path.length - 1]}`, "{"], close: "};" },
   },
   sii: {
     comments: ["#", "//"],
@@ -808,10 +812,15 @@ const DIALECTS: Record<DialectId, Dialect> = {
     decode: tomlText,
     encode: (plain, quote) => (quote === "'" ? plain : escaped(plain, quote)),
     bareText: () => false,
-    added: (name, encoded) =>
-      `${/^[A-Za-z0-9_-]+$/.test(name) ? name : `"${escaped(name, '"')}"`} = ${encoded}`,
+    added: (name, encoded) => `${tomlName(name)} = ${encoded}`,
+    newFile: { indent: "", open: (path) => [`[${path.map(tomlName).join(".")}]`] },
   },
 };
+
+/** A key of a toml file, in quotes when it needs them. */
+function tomlName(name: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(name) ? name : `"${escaped(name, '"')}"`;
+}
 
 /** Where a line for a missing `name` of `block` goes: after its last value alone on a line. */
 function addTo(text: string, dialect: Dialect, block: Block, name: string, inBlock: boolean) {
@@ -890,6 +899,9 @@ function assignmentsAdapter(id: DialectId): GameConfigAdapter<SpanDoc<Assignment
   return spanAdapter<AssignmentScan, Value>({
     id,
     version: 1,
+    ...(dialect.newFile === undefined
+      ? {}
+      : { newFile: { ...dialect.newFile, caseless: dialect.caseless, line: dialect.added } }),
     scan,
     locate,
     read,

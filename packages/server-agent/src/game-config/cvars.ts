@@ -14,6 +14,7 @@ import {
   type GameConfigAdapter,
   ItemList,
   MAX_CONFIG_ITEMS,
+  patchOfEmpty,
   TooManyItems,
 } from "./adapter";
 import { valueFromText } from "./lines";
@@ -259,5 +260,6 @@ export const cvarsAdapter: GameConfigAdapter<SpanDoc<CvarScan>> = {
       return found.quotes ? `"${plain}"` : undefined;
     },
   }),
+  create: (set, fields) => patchOfEmpty(cvarsAdapter, set, fields),
   runsOtherFiles: (doc) => doc.scan.runsOtherFiles,
 };

@@ -42,7 +42,7 @@ import type { RenderedFile } from "../types";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
-import { renderGameAgentScript, usesControls } from "./game-agent-script";
+import { GAME_CONFIG_CAPABILITY, renderGameAgentScript, usesControls } from "./game-agent-script";
 import { linuxGsmService } from "./linuxgsm";
 import { NATIVE_CONFIG_KEY } from "./native-game-data";
 import { hardened } from "./services";
@@ -577,10 +577,19 @@ export function gameAgentTypedConfigLine(
     const path = entry.root === "home" ? `/srv/gamesrv/${plan.app.name}/${entry.path}` : entry.path;
     return `${path} (${entry.format})${stopped}: ${grant}`;
   });
+  const creates = typed.some(
+    (entry) =>
+      (GAME_CONFIG_CAPABILITY.newFiles as readonly string[]).includes(entry.format) &&
+      entry.fields.some((field) => field.access !== "read"),
+  );
   return (
     `Typed game config grants (ADR 0043, 2026-12-16 and 2026-12-24 amendments): config-edit reads the granted fields ` +
     `of these files and changes only the read-write ones, within their types and limits, and can ` +
-    `undo its last change to each: ${files.join("; ")}.`
+    `undo its last change to each: ${files.join("; ")}.${
+      creates
+        ? " Where one of these files (other than json, xml, lua and sii) isn't there, a change creates it with only the settings it sets; where an ini file has no section for a setting, a change adds it."
+        : ""
+    }`
   );
 }
 

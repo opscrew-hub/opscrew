@@ -57,6 +57,7 @@ export type RefusalCode =
   | "stale-revision"
   | "bad-request"
   | "missing-file"
+  | "missing-folder"
   | "path-escape"
   | "not-regular-file"
   | "owner-mismatch"
@@ -115,8 +116,26 @@ export interface GameConfigAdapter<Doc extends ParsedConfig = ParsedConfig> {
     set: ReadonlyMap<string, FieldValue>,
     fields: readonly GameConfigField[],
   ): Uint8Array | ConfigRefusal;
+  /**
+   * A new file with only the settings of `set` and the blocks they are in (spec FR-8988), checked as
+   * a patch's output is. Absent for a format that needs more than that around a setting.
+   */
+  create?(
+    set: ReadonlyMap<string, FieldValue>,
+    fields: readonly GameConfigField[],
+  ): Uint8Array | ConfigRefusal;
   /** True when the file runs other files, which can override its settings (spec FR-8970). */
   runsOtherFiles?(doc: Doc): boolean;
+}
+
+/** {@link GameConfigAdapter.create} for a format whose patch can add a setting to an empty file. */
+export function patchOfEmpty<Doc extends ParsedConfig>(
+  adapter: GameConfigAdapter<Doc>,
+  set: ReadonlyMap<string, FieldValue>,
+  fields: readonly GameConfigField[],
+): Uint8Array | ConfigRefusal {
+  const doc = adapter.parse(new Uint8Array());
+  return isConfigRefusal(doc) ? doc : adapter.patch(doc, set, fields);
 }
 
 /** True when an adapter's result is a refusal rather than a document or bytes. */

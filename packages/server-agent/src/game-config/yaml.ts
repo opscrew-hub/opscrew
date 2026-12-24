@@ -652,6 +652,11 @@ function read(text: string, value: YamlValue, field: GameConfigField) {
 export const yamlAdapter: GameConfigAdapter<SpanDoc<YamlScan>> = spanAdapter<YamlScan, YamlValue>({
   id: "yaml",
   version: 1,
+  newFile: {
+    indent: "  ",
+    line: (name, encoded) => `${writtenText(name)}: ${encoded}`,
+    open: (path) => [`${writtenText(path[path.length - 1] ?? "")}:`],
+  },
   scan,
   locate,
   read,

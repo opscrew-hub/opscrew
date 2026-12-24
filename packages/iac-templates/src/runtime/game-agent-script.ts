@@ -239,13 +239,14 @@ export const GAME_CONFIG_PATCH = `
 /**
  * What a typed-mode agent announces in its hello (spec FR-8931): the protocol of typed
  * `config-edit` requests and the version of the fragment's adapter for each format, which its
- * replies name too (`json@1`). `readPointers` is the most fields a read may name in `pointers`.
+ * replies name too (`json@1`). `readPointers` is the most fields a read may name in `pointers`,
+ * and `newFiles` has the formats whose missing file a patch creates (spec FR-8988).
  */
 export const GAME_CONFIG_CAPABILITY = {
   protocol: 1,
   formats: {
     json: 1,
-    ini: 1,
+    ini: 2,
     properties: 1,
     keyvalue: 1,
     cvars: 1,
@@ -257,6 +258,7 @@ export const GAME_CONFIG_CAPABILITY = {
     lua: 1,
   } satisfies Record<GameConfigFormat, number>,
   readPointers: GAME_CONFIG_LIMITS.fieldsPerRequest,
+  newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
 } as const;
 
 /** Typed mode's modules: the fragment loads Node's built-ins with `require`. */
