@@ -6,8 +6,8 @@ import {
   OpsCrewError,
   sha256Hex,
 } from "@opscrew/core";
-import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
-import { postgresGenerationFolder } from "@opscrew/plan-schema";
+import { appDir, IMAGES, maintenanceServers, shellQuote } from "@opscrew/iac-templates";
+import { APP_SERVER, postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
 import { inspectStockConfig, privateConfigFence } from "./postgres-rebuild-config";
 import { privateWorkingCopy } from "./postgres-rebuild-copy";
@@ -22,6 +22,28 @@ import {
   windowCapacity,
   writerInventory,
 } from "./postgres-rebuild-window";
+
+type Writer = Pick<PostgresWindow["writers"][number], "service" | "id" | "policy" | "retries">;
+
+const policy = (w: Writer) =>
+  w.policy === "on-failure" && w.retries > 0 ? `on-failure:${w.retries}` : w.policy;
+
+/**
+ * The sh function `resume_writers`: each writer gets its restart policy back and starts. Not one of
+ * `closes`, the web and workers, once `opscrew maintenance on` closed the app (107): a run that goes on
+ * with an interrupted cutover may come after that.
+ */
+export function resumeWriters(writers: readonly Writer[], closes: readonly string[]): string[] {
+  return [
+    "resume_writers() {",
+    ...writers.map((w) => {
+      const start = `docker start ${w.id} >/dev/null || return 1`;
+      return `docker update --restart ${shellQuote(policy(w))} ${w.id} >/dev/null || return 1; ${closes.includes(w.service) ? `${closedTest()} || ` : ""}${start}`;
+    }),
+    " return 0;",
+    "}",
+  ];
+}
 
 /** Durable phases. The forward marker is written and flushed before the first networked database start. */
 export function cutoverScript(
@@ -55,8 +77,6 @@ export function cutoverScript(
   );
   const journal = `${paths.candidate}/window-${window.hash}`;
   const work = `${paths.candidate}/cutover-${window.hash}`;
-  const policy = (w: PostgresWindow["writers"][number]) =>
-    w.policy === "on-failure" && w.retries > 0 ? `on-failure:${w.retries}` : w.policy;
   const db = window.writers.find(
     (w) => w.service === service && (w.id === facts.container || window.previous !== undefined),
   );
@@ -64,10 +84,8 @@ export function cutoverScript(
   const writers = window.writers.filter((w) => w !== db);
   const wait =
     'wait_db() { n=0; until docker exec "$1" pg_isready -q -h 127.0.0.1 -U app -d app; do n=$((n+1)); [ "$n" -lt 120 ] || return 1; sleep 1; done; }';
-  const resumeWriters = writers.map(
-    (w) =>
-      `docker update --restart ${shellQuote(policy(w))} ${w.id} >/dev/null && docker start ${w.id} >/dev/null || return 1`,
-  );
+  const own = maintenanceServers(plan).find(({ name }) => name === APP_SERVER);
+  const closes = [...(own?.web ? ["app"] : []), ...(own?.workers ?? [])];
   const active = { ...input, facts: { ...facts, container: db.id } };
   const freeze = finalCopyScript(active, pending.rehearsal, window.hash, config);
   const undo = config
@@ -93,10 +111,7 @@ export function cutoverScript(
     `control_digest() { docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$result,target=/cluster,readonly" --entrypoint sha256sum ${shellQuote(IMAGES.pgvector.ref)} /cluster/global/pg_control; }`,
     'state() { cat "$journal/state"; }',
     'advance() { printf "%s\\n" "$1" > "$journal/state.next"; mv "$journal/state.next" "$journal/state"; sync -f "$journal"; }',
-    "resume_writers() {",
-    ...resumeWriters,
-    " return 0;",
-    "}",
+    ...resumeWriters(writers, closes),
     // Before this marker no new networked PostgreSQL has started. Restoring the old one loses no writes.
     ...(config ? [privateWorkingCopy(window.hash).cleanup] : []),
     "recover() {",
