@@ -23,17 +23,18 @@ import {
   appContainers,
   box,
   failed,
+  noteChange,
   type PortainerPlace,
+  partlyChanged,
   portainerPlace,
   readStopped,
+  saveStopped,
   stackContainers,
-  writeStopped,
 } from "../snapshot/portainer";
 import {
   deployBranchNames,
   heldText,
   markScript,
-  partlyChanged,
   probeFree,
   putBack,
   type RestoredMark,
@@ -235,17 +236,17 @@ export function portainerRestore(
       const stopped = await readStopped(place, containers);
       if (stopped.parts.size > 0) {
         // The copy from just before would hold partly changed data, and the undo needs it whole.
-        const { what, commands } = partlyChanged(snap, stopped.parts);
+        const { what, commands, older } = partlyChanged(snap, stopped.parts);
         throw new OpsCrewError(
           "PHASE_PRECONDITION",
           `${what} in your Portainer, so OpsCrew does not restore another snapshot for a rollback on top of it.`,
-          { hint: `Run ${commands} first, then roll back again.` },
+          { hint: `Run ${commands} first, then roll back again. ${older}` },
         );
       }
       run.deps.reporter.step(
         `Restoring the snapshot of ${words} in your Portainer: the app stops until the rollback starts ${words}`,
       );
-      const { ran, before, change, startApp } = await stopAndSave(snap, place, {
+      const { ran, before, startApp } = await stopAndSave(snap, place, {
         containers,
         stopped,
         saved,
@@ -264,7 +265,6 @@ export function portainerRestore(
       });
       restore.saved = saved;
       try {
-        await change();
         await putBack(snap, place, parts, hex, ran, stopped);
         // Whole now: the keep rollback to the target may go ahead on it, whatever the run does.
         const whole = await box(
@@ -297,7 +297,7 @@ export function portainerRestore(
       // The data is whole; the app stays noted as stopped, for the undo or the mark's way out. Left
       // as it was, the note is out of date once the run starts the app's new containers.
       stopped.parts.clear();
-      await writeStopped(place, stopped).catch(() => undefined);
+      await saveStopped(place, stopped).catch(() => undefined);
       await audit(run, `${hex}: ${names}: restored for the rollback to ${images.target}`);
     },
     async undo() {
@@ -429,8 +429,7 @@ export async function undoPortainerRestore(
     const stopped = await readStopped(place, containers);
     const ran = new Set([...running, ...stopped.containers.keys()]);
     const parts = partsOf(run, read.about);
-    // Noted with the first service that stops: until its files are back, a snapshot leaves it so.
-    for (const part of parts) stopped.parts.set(part.name, saved);
+    await noteChange(place, stopped, containers, parts, saved);
     await putBack(snap, place, parts, saved, ran, stopped);
     const unmarked = await box(
       place,
@@ -439,6 +438,9 @@ export async function undoPortainerRestore(
     if (unmarked.exitCode !== 0) {
       throw failed(`${onBranch ? "remove" : "rewrite"} ${RESTORED_IMAGE_FILE}`, unmarked.exitCode);
     }
+    // Whole again, and noted so before the app starts.
+    stopped.parts.clear();
+    await saveStopped(place, stopped).catch(() => undefined);
   } catch (error) {
     await audit(run, `the put-back of ${saved} failed`);
     throw putBackFailed(run, "The rollback", errorMessage(error), saved);

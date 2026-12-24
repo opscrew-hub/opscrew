@@ -36,23 +36,27 @@ import {
   box,
   DIR,
   failed,
+  isUp,
+  noteChange,
   ofService,
   type PortainerPlace,
   type PortainerProbe,
+  partlyChanged,
   portainerPlace,
   portainerProbe,
   portainerTake,
   readStopped,
   rememberStop,
   type StoppedByUs,
+  saveStopped,
   secretsFile,
   serviceOneOff,
   stackContainers,
   stackValues,
   startAgain,
+  stopAgain,
   stopCleanly,
   volumesOf,
-  writeStopped,
 } from "./portainer";
 import {
   approveRestore,
@@ -214,7 +218,7 @@ export async function putBack(
         : volumesOf(containers).map((mount) => ({ ...mount, readOnly: false }));
     const started = containers.filter((container) => ran.has(container.id));
     if (restore.stop) {
-      const running = containers.filter((container) => container.state === "running");
+      const running = containers.filter(isUp);
       await rememberStop(place, stopped, running);
       await stopCleanly(place, part, running, "restore its files");
     }
@@ -255,34 +259,9 @@ export async function putBack(
   }
 }
 
-/** The ids of the containers among `containers` that run. */
+/** The ids of the containers among `containers` that run, or that Docker keeps restarting. */
 export function runningIds(containers: readonly DockerContainer[]): Set<string> {
-  return new Set(
-    containers
-      .filter((container) => container.state === "running")
-      .map((container) => container.id),
-  );
-}
-
-/**
- * The parts an earlier restore left partly changed (`parts`, each with the snapshot of its data
- * from just before): what is wrong, and the commands that put that data back. All of the plan's
- * parts from one snapshot take one restore of it; otherwise each takes its own.
- */
-export function partlyChanged(
-  run: SnapshotRun,
-  parts: ReadonlyMap<string, string>,
-): { what: string; commands: string } {
-  const [first, ...others] = new Set(parts.values());
-  const whole =
-    others.length === 0 && snapshotParts(run.plan).every((part) => parts.has(part.name));
-  const commands = whole
-    ? [`\`opscrew restore ${first}${run.flags}\``]
-    : [...parts].map(([name, saved]) => `\`opscrew restore ${saved}${run.flags} --only ${name}\``);
-  return {
-    what: `An earlier restore left ${listText([...parts.keys()])} partly changed`,
-    commands: listText(commands),
-  };
+  return new Set(containers.filter(isUp).map((container) => container.id));
 }
 
 /** How the app is once a restore ends. */
@@ -304,21 +283,30 @@ export interface Stopping {
    * stopped because an earlier restore left its files, and so that copy, partly changed.
    */
   before: Set<string>;
+  /** The parts without a copy from just before: listed already, and OpsCrew could not copy them. */
+  left: SnapshotPart[];
   /**
-   * Notes that the data of `parts` is partly changed from here on, until the caller takes them out
-   * of `stopped.parts` again.
+   * Once the data is back: saves the note as `stopped` says it now, then starts the app and what
+   * else OpsCrew stopped, unless data is still partly changed.
    */
-  change(): Promise<void>;
-  /** Starts the app and what else OpsCrew stopped, unless its data is still partly changed. */
   startApp(): Promise<AppAgain>;
+}
+
+/** Why the app stays stopped on what `stopped` lists, and the way back; `ours`: OpsCrew stopped it. */
+function keptOn(run: SnapshotRun, stopped: StoppedByUs, ours: boolean): string {
+  const { what, commands, older } = partlyChanged(run, stopped.parts);
+  const then = ours
+    ? "the app starts once all of it is back."
+    : `OpsCrew has no record of stopping the app itself, so once all of it is back, start it with \`opscrew restart${run.flags}\`.`;
+  return `${what}, so OpsCrew does not start the app on it. To put back the data from just before that restore, run ${commands}: ${then} ${older}`;
 }
 
 /**
  * Before a restore in the user's Portainer: the app's running containers among `containers` stop
  * (noted in `stopped` first), `parts` are copied as they are now into the snapshot `saved`
- * ({@link portainerTake}), and `mark` runs (the rollback's mark). When one of them fails, the app
- * starts again and the error adds `failure`, which gets how the app is. With `hold`, an app that
- * OpsCrew stopped earlier stays stopped, for that reason.
+ * ({@link portainerTake}), what is about to change is noted, and `mark` runs (the rollback's mark).
+ * When one of them fails, nothing was changed: the app starts again and the error adds `failure`,
+ * which gets how the app is. With `hold`, an app that did not run stays stopped, for that reason.
  */
 export async function stopAndSave(
   run: SnapshotRun,
@@ -338,27 +326,28 @@ export async function stopAndSave(
   const running = runningIds(containers);
   const app = appContainers(run.plan, containers);
   const appRan = app.filter((container) => running.has(container.id));
+  const earlier = new Map(stopped.parts);
   const ran = new Set([...running, ...stopped.containers.keys()]);
-  const partly = [...stopped.parts.keys()].flatMap((name) => ofService(containers, name));
+  const partly = [...earlier.keys()].flatMap((name) => ofService(containers, name));
   const before = new Set(ran);
   for (const { id } of partly) if (!running.has(id)) before.delete(id);
-  const change = async () => {
-    for (const { name } of parts) if (!stopped.parts.has(name)) stopped.parts.set(name, saved);
-    await writeStopped(place, stopped);
-  };
   const startApp = async (): Promise<AppAgain> => {
-    const left = stopped.parts.size === 0 ? undefined : partlyChanged(run, stopped.parts);
-    // An app that ran when this restore began runs again: its user had started it on that data.
-    const held =
-      appRan.length > 0
-        ? undefined
-        : (input.hold ??
-          (left === undefined
-            ? undefined
-            : `${left.what}, so OpsCrew does not start the app on it. To put back the data from just before that restore, run ${left.commands}: the app starts once all of it is back.`));
-    if (held !== undefined) {
-      await writeStopped(place, stopped).catch(() => undefined);
-      return { app: "the app stays stopped", started: false, held };
+    // Before anything starts: a cut from here on leaves whole data noted as whole.
+    await saveStopped(place, stopped).catch((error: unknown) => {
+      run.deps.reporter.warn(
+        `${errorMessage(error)} So its note may still call data partly changed that is back. Run the same restore again to correct it.`,
+      );
+    });
+    // An app that ran when this restore began runs again: somebody had started it on that data.
+    if (appRan.length === 0) {
+      const ours = app.some(({ id }) => stopped.containers.has(id));
+      const held = [
+        ...(input.hold === undefined ? [] : [input.hold]),
+        ...(stopped.parts.size === 0 ? [] : [keptOn(run, stopped, ours)]),
+      ];
+      if (held.length > 0) {
+        return { app: "the app stays stopped", started: false, held: held.join(" ") };
+      }
     }
     const whole = (container: DockerContainer) =>
       stopped.containers.has(container.id) &&
@@ -370,7 +359,7 @@ export async function stopAndSave(
       stopped.containers.delete(container.id);
     }
     // Left as it was, it names containers started since, which the next read leaves out.
-    await writeStopped(place, stopped).catch(() => undefined);
+    await saveStopped(place, stopped).catch(() => undefined);
     return own.length > 0
       ? { app: "the app runs again", started: true }
       : { app: "the app stays stopped, as it was", started: false };
@@ -378,9 +367,13 @@ export async function stopAndSave(
   try {
     await rememberStop(place, stopped, appRan);
     for (const container of appRan) await place.docker.stopContainer(container.id);
-    await portainerTake(run, place, { id: saved, version: input.version, parts, stopped });
+    const take = { id: saved, version: input.version, parts, stopped };
+    const { left } = await portainerTake(run, place, take);
+    await noteChange(place, stopped, containers, parts, saved);
     await input.mark?.();
+    return { ran, before, left, startApp };
   } catch (error) {
+    stopped.parts = earlier;
     const again = await startApp();
     throw new OpsCrewError(
       error instanceof OpsCrewError ? error.code : "COMMAND_FAILED",
@@ -388,7 +381,6 @@ export async function stopAndSave(
       error instanceof OpsCrewError && error.hint !== undefined ? { hint: error.hint } : {},
     );
   }
-  return { ran, before, change, startApp };
 }
 
 /** {@link AppAgain.held} after another sentence. */
@@ -547,11 +539,7 @@ export async function restoreInPortainer(
   });
   const app = appContainers(plan, containers);
   // A rollback that did not end keeps its app stopped, until the restore that is its way out.
-  const mark =
-    app.some((container) => stopped.containers.has(container.id)) &&
-    !app.some((container) => container.state === "running")
-      ? await readMarkIn(place)
-      : undefined;
+  const mark = app.some(isUp) ? undefined : await readMarkIn(place);
   const hold =
     mark === undefined || (whole && leadsOut(mark, id))
       ? undefined
@@ -559,10 +547,9 @@ export async function restoreInPortainer(
   // What was stopped before, by somebody else as far as OpsCrew can tell: it stays so.
   const stops = parts.filter((part) => partRestore(part).stop).map((part) => part.name);
   const others = [...app, ...stops.flatMap((name) => ofService(containers, name))].filter(
-    ({ id: container, state }) =>
-      state !== "running" && state !== "restarting" && !stopped.containers.has(container),
+    (each) => !isUp(each) && !stopped.containers.has(each.id),
   );
-  const { ran, before, change, startApp } = await stopAndSave(run, place, {
+  const { ran, before, left, startApp } = await stopAndSave(run, place, {
     containers,
     stopped,
     saved,
@@ -581,23 +568,34 @@ export async function restoreInPortainer(
       decision: "approved",
       detail: `${id}: ${parts.map((part) => part.name).join(", ")}: ${outcome}`,
     });
+  /** The copy from just before holds data that an earlier restore left partly changed. */
+  const partly = parts.some((part) => earlier.has(part.name));
+  const without = listText(left.map((part) => part.name));
   try {
-    await change();
     await putBack(run, place, parts, id, unmended.length > 0 ? before : ran, stopped);
   } catch (error) {
     const said = error instanceof Error ? error.message : String(error);
     try {
-      await putBack(run, place, parts, saved, before, stopped);
+      const copied = parts.filter((part) => !left.includes(part));
+      await putBack(run, place, copied, saved, before, stopped);
+      // Without a copy from just before, a service stays as listed, and stopped.
+      const now = (await stackContainers(place)).filter(isUp);
+      const still = left.filter((part) => partRestore(part).stop);
+      await stopAgain(
+        place,
+        stopped,
+        still.flatMap((part) => ofService(now, part.name)),
+      );
     } catch {
       await audit("failed, and its put-back failed too");
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `Restoring the snapshot ${id} failed (${said}), and putting the data back as it was before the restore failed too, so it may be partly changed, and the app was not started. The copy from just before the restore is the snapshot ${saved} in your Portainer${earlier.size === 0 ? "" : ", which holds what an earlier restore left partly changed"}.`,
+        `Restoring the snapshot ${id} failed (${said}), and putting the data back as it was before the restore failed too, so it may be partly changed, and the app was not started. The copy from just before the restore is the snapshot ${saved} in your Portainer${!partly ? "" : ", which holds what an earlier restore left partly changed"}.`,
         {
           hint:
             earlier.size === 0
               ? `Once the cause is fixed, restore it with \`opscrew restore ${saved}${flags}\`, then run \`opscrew status${flags}\`.`
-              : `Once the cause is fixed, put back the data from before the first of them with ${partlyChanged(run, stopped.parts).commands}, then run \`opscrew status${flags}\`.`,
+              : `Once the cause is fixed, put back the data from before the first of them with ${partlyChanged(run, stopped.parts).commands}, then run \`opscrew status${flags}\`. ${partlyChanged(run, stopped.parts).older}`,
         },
       );
     }
@@ -606,7 +604,7 @@ export async function restoreInPortainer(
     await audit(`failed, put back as it was (${saved})`);
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Restoring the snapshot ${id} failed (${said}), so OpsCrew put the data back as it was before the restore (the snapshot ${saved}), and ${again.app}: nothing changed.${heldText(again)}`,
+      `Restoring the snapshot ${id} failed (${said}), so OpsCrew put the data back as it was before the restore (the snapshot ${saved})${left.length === 0 ? `, and ${again.app}: nothing changed.` : `, except ${without}, which it could not copy first, and ${again.app}.`}${heldText(again)}`,
       { hint: "Fix what it names, then try again." },
     );
   }
@@ -616,11 +614,10 @@ export async function restoreInPortainer(
   // The whole snapshot of the version that runs is back: a stuck rollback's mark goes (D19).
   const settled =
     whole && (await settleMark(run, place, { id, version: record.about.version, started }));
-  const partly = parts.some((part) => earlier.has(part.name));
   deps.reporter.success(
     `Restored the snapshot ${id} of ${environment} ${where} (${listText(parts.map((part) => part.name))}). ${
       partly
-        ? `The data from just before, which an earlier restore left partly changed, is the snapshot ${saved}.`
+        ? `The data from just before, which an earlier restore left partly changed, is the snapshot ${saved}${left.length === 0 ? "" : `, without ${without}`}.`
         : `The data from just before is the snapshot ${saved}: \`opscrew restore ${saved}${flags}\` puts it back.`
     }`,
   );
@@ -630,6 +627,9 @@ export async function restoreInPortainer(
         ? ""
         : ` The snapshot ${id} was taken after an earlier restore failed, so it may hold partly changed data too.`;
     deps.reporter.warn(`The app stays stopped.${since} ${held}`);
+  } else if (stopped.parts.size > 0) {
+    const { what, commands, older } = partlyChanged(run, stopped.parts);
+    deps.reporter.warn(`${what}. To put that data back, run ${commands}. ${older}`);
   } else if (others.length > 0 && !settled) {
     const names = [...imagesOf(others).keys()];
     const one = names.length === 1;

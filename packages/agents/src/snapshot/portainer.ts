@@ -17,7 +17,7 @@ import {
   tarStream,
 } from "@opscrew/connector-docker";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
-import { OpsCrewError } from "@opscrew/core";
+import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
   IMAGES,
   PORTAINER_STACK_VARIABLES,
@@ -41,7 +41,7 @@ import { pollUntil, portainerClientFor, readValidJson } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { type Disk, diskCommand, readDisk } from "./disk";
 import type { SnapshotRun } from "./run";
-import { type Listing, offsiteLines, readListing, versionLine } from "./store";
+import { type Listing, offsiteLines, readListing, SNAPSHOT_ID, versionLine } from "./store";
 
 /** Where every container of a snapshot mounts the snapshots volume. */
 export const DIR = "/snapshots";
@@ -289,78 +289,138 @@ export function appContainers(plan: DeployPlan, containers: readonly DockerConta
   );
 }
 
+/** True for a container that runs, or that Docker keeps restarting: it can write its data. */
+export function isUp(container: DockerContainer): boolean {
+  return container.state === "running" || container.state === "restarting";
+}
+
 /**
- * What OpsCrew itself stopped in the stack and did not start again (#571), in
- * {@link STOPPED_FILE}: written before each stop, so it is there after a restore that failed or a
- * computer that went away, and a later run can tell its own stops from the user's.
+ * What OpsCrew keeps in {@link STOPPED_FILE} about the stack (#571): the containers it stopped and
+ * did not start again, written before each stop, and what a restore left partly changed. So it is
+ * there after a restore that failed or a computer that went away, and a later run can tell its own
+ * stops from the user's, and whole data from partly changed data.
  */
 export interface StoppedByUs {
   /**
-   * Each container by its id, with when it had started: once somebody started it since, Docker's
-   * time differs, and the container is no longer OpsCrew's to start.
+   * Each container OpsCrew stopped, by its id, with when it had started: once somebody started it
+   * since, Docker's time differs, and the container is no longer OpsCrew's to start.
    */
   containers: Map<string, string>;
   /** Each part a restore left partly changed, with the snapshot of its data from just before. */
   parts: Map<string, string>;
+  /**
+   * The app's containers when the parts changed, whoever stopped them, with when each had started:
+   * they tell whether somebody ran the app on that data since. They never cause a start.
+   */
+  app: Map<string, string>;
+  /** The file's lines as this run last read or wrote them: a save changes only what differs. */
+  lines: Set<string>;
 }
 
-/** {@link StoppedByUs} in the snapshots volume: a `container` or `part` line for each. */
+/** {@link StoppedByUs} in the snapshots volume: a `container`, `app` or `part` line for each. */
 const STOPPED_FILE = `${DIR}/.stopped-by-opscrew`;
+
+/** The lines {@link STOPPED_FILE} should hold for `stopped`. */
+function stoppedLines(stopped: StoppedByUs): Set<string> {
+  return new Set([
+    ...[...stopped.containers].map(([id, startedAt]) => `container ${id} ${startedAt}`),
+    ...[...stopped.parts].map(([name, saved]) => `part ${name} ${saved}`),
+    ...(stopped.parts.size === 0
+      ? []
+      : [...stopped.app].map(([id, startedAt]) => `app ${id} ${startedAt}`)),
+  ]);
+}
 
 /**
  * Reads {@link StoppedByUs} for the stack's `containers`, leaving out what no longer holds: a
- * container that runs, is gone or was started since, and a part once the app, or the part's own
- * service, is no longer stopped by OpsCrew. Nothing is read while everything it stops runs.
+ * container that runs, is gone or was started since; and the parts once a container of the app runs
+ * or was started since, as somebody then took that data as it is. A part whose own service OpsCrew
+ * keeps stopped stays all the same. Without any container of the app, the parts stay.
  */
 export async function readStopped(
   place: PortainerPlace,
   containers: readonly DockerContainer[],
 ): Promise<StoppedByUs> {
   const { docker, plan } = place;
-  const stopped: StoppedByUs = { containers: new Map(), parts: new Map() };
-  const app = appContainers(plan, containers);
-  const services = snapshotParts(plan).flatMap((part) => ofService(containers, part.name));
-  const still = new Set(
-    [...app, ...services]
-      .filter((container) => container.state !== "running")
-      .map((container) => container.id),
-  );
-  if (still.size === 0) return stopped;
+  const stopped: StoppedByUs = {
+    containers: new Map(),
+    parts: new Map(),
+    app: new Map(),
+    lines: new Set(),
+  };
+  // Mounting the volume would create it.
+  if (!(await docker.volumeExists(place.volume))) return stopped;
   const read = await box(place, `if [ -f ${STOPPED_FILE} ]; then cat ${STOPPED_FILE}; fi`, {
     readOnly: true,
   });
   if (read.exitCode !== 0) {
-    throw failed("read which containers it stopped before", read.exitCode);
+    throw failed("read what an earlier restore or snapshot left stopped", read.exitCode);
   }
-  for (const line of read.stdout.split(/\r?\n/)) {
-    const [, kind, name = "", value = ""] =
-      /^(container|part) ([A-Za-z0-9_.-]+) ([A-Za-z0-9:.+-]+)$/.exec(line) ?? [];
-    if (kind === "part") stopped.parts.set(name, value);
-    if (kind === "container" && still.has(name) && (await docker.startedAt(name)) === value) {
+  stopped.lines = new Set(read.stdout.split(/\r?\n/).filter((line) => line !== ""));
+  const down = new Set(containers.filter((each) => !isUp(each)).map((each) => each.id));
+  const names = new Set(snapshotParts(plan).map((part) => part.name));
+  const noted = new Map<string, string>();
+  for (const line of stopped.lines) {
+    const [kind, name = "", value = "", ...more] = line.split(" ");
+    if (value === "" || more.length > 0) continue;
+    // Printed in commands, so only what OpsCrew itself writes there; the first copy is the good one.
+    if (kind === "part" && names.has(name) && SNAPSHOT_ID.test(value) && !stopped.parts.has(name)) {
+      stopped.parts.set(name, value);
+    }
+    if (kind === "app") noted.set(name, value);
+    if (kind === "container" && down.has(name) && (await docker.startedAt(name)) === value) {
       stopped.containers.set(name, value);
     }
   }
-  const ours = (container: DockerContainer) => stopped.containers.has(container.id);
-  const appHeld = app.some(ours) && !app.some((container) => container.state === "running");
+  if (stopped.parts.size === 0) return stopped;
+  const app = appContainers(plan, containers);
+  let ranSince = app.some(isUp);
+  for (const { id } of ranSince ? [] : app) {
+    const startedAt = await docker.startedAt(id);
+    stopped.app.set(id, startedAt);
+    // One that is not noted replaced those that are; Docker dates one that never ran to the year 1.
+    if (startedAt !== noted.get(id) && !startedAt.startsWith("0001-")) ranSince = true;
+  }
+  if (app.length === 0) stopped.app = noted;
+  if (!ranSince) return stopped;
   for (const name of [...stopped.parts.keys()]) {
-    if (!appHeld && !ofService(containers, name).some(ours)) stopped.parts.delete(name);
+    const own = ofService(containers, name);
+    if (!own.some(({ id }) => stopped.containers.has(id))) stopped.parts.delete(name);
   }
   return stopped;
 }
 
-/** Writes `stopped` as {@link STOPPED_FILE}, whole or not at all; removes it when it is empty. */
-export async function writeStopped(place: PortainerPlace, stopped: StoppedByUs): Promise<void> {
-  const lines = [
-    ...[...stopped.containers].map(([id, startedAt]) => `container ${id} ${startedAt}`),
-    ...[...stopped.parts].map(([name, saved]) => `part ${name} ${saved}`),
-  ];
+/**
+ * Brings {@link STOPPED_FILE} to what `stopped` says, whole or not at all: only the lines that
+ * differ from what this run last read or wrote, so what another command wrote meanwhile stays. The
+ * file goes once it is empty.
+ */
+export async function saveStopped(place: PortainerPlace, stopped: StoppedByUs): Promise<void> {
+  const lines = stoppedLines(stopped);
+  const gone = [...stopped.lines].filter((line) => !lines.has(line));
+  const added = [...lines].filter((line) => !stopped.lines.has(line));
+  if (gone.length === 0 && added.length === 0) return;
+  const keep =
+    gone.length === 0
+      ? `cat ${STOPPED_FILE}`
+      : `grep -vxF ${gone.map((line) => `-e ${shellQuote(line)}`).join(" ")} ${STOPPED_FILE}`;
   const written = await box(
     place,
-    lines.length === 0
-      ? `rm -f ${STOPPED_FILE}`
-      : `umask 077 && printf '%s\\n' ${lines.map(shellQuote).join(" ")} > ${STOPPED_FILE}.tmp && mv ${STOPPED_FILE}.tmp ${STOPPED_FILE}`,
+    [
+      `t=$(mktemp ${STOPPED_FILE}.XXXXXX) || exit 1`,
+      // grep answers 1 when no line is left.
+      `if [ -f ${STOPPED_FILE} ]; then ${keep} > "$t"; [ $? -le 1 ] || exit 1; fi`,
+      ...(added.length === 0
+        ? []
+        : [`printf '%s\\n' ${added.map(shellQuote).join(" ")} >> "$t" || exit 1`]),
+      `mv "$t" ${STOPPED_FILE} || exit 1`,
+      `[ -s ${STOPPED_FILE} ] || rm -f ${STOPPED_FILE}`,
+    ].join("\n"),
   );
-  if (written.exitCode !== 0) throw failed("note what it stops", written.exitCode);
+  if (written.exitCode !== 0) {
+    throw failed("write down what it stops and changes", written.exitCode);
+  }
+  stopped.lines = lines;
 }
 
 /** Notes in `stopped` and its file that OpsCrew is about to stop `containers`, which run. */
@@ -369,9 +429,63 @@ export async function rememberStop(
   stopped: StoppedByUs,
   containers: readonly DockerContainer[],
 ): Promise<void> {
-  if (containers.length === 0) return;
   for (const { id } of containers) stopped.containers.set(id, await place.docker.startedAt(id));
-  await writeStopped(place, stopped);
+  await saveStopped(place, stopped);
+}
+
+/**
+ * Notes in `stopped` and its file that the data of `parts` is about to change, with `saved`, its
+ * copy from just before. A part that is listed already keeps its first copy: a later one holds what
+ * the restore before left. `containers` are the stack's, the app stopped.
+ */
+export async function noteChange(
+  place: PortainerPlace,
+  stopped: StoppedByUs,
+  containers: readonly DockerContainer[],
+  parts: readonly SnapshotPart[],
+  saved: string,
+): Promise<void> {
+  for (const { name } of parts) if (!stopped.parts.has(name)) stopped.parts.set(name, saved);
+  for (const { id } of appContainers(place.plan, containers)) {
+    stopped.app.set(id, await place.docker.startedAt(id));
+  }
+  await saveStopped(place, stopped);
+}
+
+/** Stops `containers` again after a start, noted with the start that was. */
+export async function stopAgain(
+  place: PortainerPlace,
+  stopped: StoppedByUs,
+  containers: readonly DockerContainer[],
+): Promise<void> {
+  await rememberStop(place, stopped, containers);
+  for (const { id } of containers) await place.docker.stopContainer(id, STOP_SECONDS);
+  // One that Docker kept restarting may have started once more in between.
+  await rememberStop(place, stopped, containers);
+}
+
+/**
+ * The parts an earlier restore left partly changed (`parts`, each with the snapshot of its data
+ * from just before): what is wrong, the commands that put that data back, and the other way when a
+ * copy is gone. All of the plan's parts from one snapshot take one restore of it; otherwise each
+ * takes its own.
+ */
+export function partlyChanged(
+  run: Pick<SnapshotRun, "plan" | "flags">,
+  parts: ReadonlyMap<string, string>,
+): { what: string; commands: string; older: string } {
+  const [first, ...others] = new Set(parts.values());
+  const whole =
+    others.length === 0 && snapshotParts(run.plan).every((part) => parts.has(part.name));
+  const commands = whole
+    ? [`\`opscrew restore ${first}${run.flags}\``]
+    : [...parts].map(([name, saved]) => `\`opscrew restore ${saved}${run.flags} --only ${name}\``);
+  return {
+    what: `An earlier restore left ${listText([...parts.keys()])} partly changed`,
+    commands: listText(commands),
+    older:
+      "If a copy named here is gone, a snapshot of the same service from before that one works too.",
+  };
 }
 
 /** What a snapshot by hand in the user's Portainer copies. */
@@ -385,18 +499,28 @@ export interface PortainerTake {
   stopped?: StoppedByUs;
 }
 
+/** What {@link portainerTake} could not copy as it should be. */
+export interface PortainerTaken {
+  /** The listed parts it left out, as they could not be copied: their good copy is in the note. */
+  left: SnapshotPart[];
+  /** Of the parts it copied, those an earlier restore left partly changed, with their good copy. */
+  partly: Map<string, string>;
+}
+
 /**
  * Takes the snapshot `take.id` in the snapshots volume (plan.md 1.): into `<id>.taking`, an online
  * part at a time by a one-off of its own image ({@link portainerSnapshotParts}) and a stop-only one
  * by stopping it cleanly alone, tarring its volumes and starting it again; then `about.json`,
  * last, and the folder renamed `<id>`. A failure removes the partial folder and stops, with every
- * stopped service started again, one that an earlier run stopped and never started included.
+ * stopped service started again, one that an earlier run stopped and never started included. A part
+ * that an earlier restore left partly changed may fail its start or its copy: the snapshot goes on
+ * without it.
  */
 export async function portainerTake(
   run: SnapshotRun,
   place: PortainerPlace,
   take: PortainerTake,
-): Promise<void> {
+): Promise<PortainerTaken> {
   const { plan } = place;
   const folder = `${DIR}/${take.id}.taking`;
   // Each online part's copy and secrets file, before anything changes.
@@ -418,19 +542,19 @@ export async function portainerTake(
     `rm -rf ${DIR}/*.taking && mkdir ${folder} && chmod 1777 ${folder}`,
   );
   if (begun.exitCode !== 0) throw failed("start the snapshot", begun.exitCode);
-  /** What this snapshot keeps itself, and so writes once it ends. */
+  /** What this snapshot keeps itself, and so saves once it ends. */
   let own: StoppedByUs | undefined;
-  const stops = take.parts.some((part) => !part.online);
+  const left: SnapshotPart[] = [];
   try {
     const containers = await stackContainers(place);
-    if (take.stopped === undefined) own = await readStopped(place, containers);
-    const stopped = take.stopped ?? own ?? { containers: new Map(), parts: new Map() };
+    const stopped = take.stopped ?? (await readStopped(place, containers));
+    if (take.stopped === undefined) own = stopped;
     const copied = new Map<string, boolean>();
-    for (const part of take.parts) {
+    const copyPart = async (part: SnapshotPart): Promise<boolean> => {
+      const of = ofService(containers, part.name);
       if (!part.online) {
-        await stopAndTar(run, place, part, ofService(containers, part.name), folder, stopped);
-        copied.set(part.name, true);
-        continue;
+        await stopAndTar(run, place, part, of, folder, stopped);
+        return true;
       }
       const copy = copies.get(part.name);
       if (copy === undefined) {
@@ -439,23 +563,33 @@ export async function portainerTake(
         });
       }
       // Its copy needs it running: one that a restore stopped and never started starts first.
-      const asleep = ofService(containers, part.name).filter(({ id }) =>
-        stopped.containers.has(id),
-      );
+      const asleep = of.filter(({ id }) => stopped.containers.has(id));
       await startAgain(run, place, part, asleep, stopped);
-      copied.set(part.name, await copyOnline(place, copy.part, copy.secrets, folder));
+      return copyOnline(place, copy.part, copy.secrets, folder);
+    };
+    for (const part of take.parts) {
+      try {
+        copied.set(part.name, await copyPart(part));
+      } catch (error) {
+        const good = stopped.parts.get(part.name);
+        if (good === undefined) throw error;
+        left.push(part);
+        run.deps.reporter.warn(
+          `OpsCrew could not copy ${part.name} as it is now, which an earlier restore left partly changed: ${errorMessage(error)} Its good copy is the snapshot ${good}, so OpsCrew goes on without this one.`,
+        );
+      }
     }
     const all = snapshotParts(plan).map((part) => ({ ...part, copied: copied.get(part.name) }));
     const finished = await box(place, finishScript(take.id, take.version, all));
     if (finished.exitCode !== 0) throw failed("finish the snapshot", finished.exitCode);
+    const partly = [...stopped.parts].filter(([name]) => copied.get(name) === true);
+    return { left, partly: new Map(partly) };
   } catch (error) {
     await box(place, `rm -rf ${folder}`).catch(() => undefined);
     throw error;
   } finally {
     // Left as it was, it names containers started since, which the next read leaves out.
-    if (own !== undefined && (stops || own.containers.size > 0)) {
-      await writeStopped(place, own).catch(() => undefined);
-    }
+    if (own !== undefined) await saveStopped(place, own).catch(() => undefined);
   }
 }
 
@@ -604,7 +738,6 @@ async function stopAndTar(
   folder: string,
   stopped: StoppedByUs,
 ): Promise<void> {
-  const { docker } = place;
   const volumes = volumesOf(containers);
   if (volumes.length === 0) {
     throw new OpsCrewError(
@@ -613,11 +746,10 @@ async function stopAndTar(
       { hint: "Run `opscrew status` to see what runs there, then try again." },
     );
   }
-  const ran = containers.filter((container) => container.state === "running");
+  const ran = containers.filter(isUp);
   const again = containers.filter(
     (container) =>
-      container.state === "running" ||
-      (stopped.containers.has(container.id) && !stopped.parts.has(part.name)),
+      isUp(container) || (stopped.containers.has(container.id) && !stopped.parts.has(part.name)),
   );
   let copyError: unknown;
   try {
@@ -631,23 +763,15 @@ async function stopAndTar(
   } catch (error) {
     copyError = error;
   }
-  try {
-    for (const container of again) {
-      await docker.startContainer(container.id);
-      stopped.containers.delete(container.id);
-    }
-  } catch {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `${part.name} did not start again after its copy in your Portainer.`,
-      { hint: `Start it in Portainer (the stack ${place.stack}), then run \`opscrew status\`.` },
-    );
-  }
-  await waitReady(run, place, part, again);
+  await startAgain(run, place, part, again, stopped);
   if (copyError !== undefined) throw copyError;
 }
 
-/** Starts a part's `containers`, which leave `stopped`, and waits until they serve. */
+/**
+ * Starts a part's `containers` and waits until they serve: only then do they leave `stopped`. When
+ * they don't, a part that is listed as partly changed stops again; another goes on as it is.
+ * @throws OpsCrewError `COMMAND_FAILED` when one does not start or serve.
+ */
 export async function startAgain(
   run: SnapshotRun,
   place: PortainerPlace,
@@ -655,11 +779,24 @@ export async function startAgain(
   containers: readonly DockerContainer[],
   stopped: StoppedByUs,
 ): Promise<void> {
-  for (const container of containers) {
-    await place.docker.startContainer(container.id);
-    stopped.containers.delete(container.id);
+  if (containers.length === 0) return;
+  try {
+    try {
+      for (const { id } of containers) await place.docker.startContainer(id);
+    } catch {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `${part.name} did not start again in your Portainer.`,
+        { hint: `Start it in Portainer (the stack ${place.stack}), then run \`opscrew status\`.` },
+      );
+    }
+    await waitReady(run, place, part, containers);
+  } catch (error) {
+    const note = stopped.parts.has(part.name) ? stopAgain : rememberStop;
+    await note(place, stopped, containers).catch(() => undefined);
+    throw error;
   }
-  await waitReady(run, place, part, containers);
+  for (const { id } of containers) stopped.containers.delete(id);
 }
 
 /** How long a stop-only service has to run again after its copy, healthy where it has a check. */

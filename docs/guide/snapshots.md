@@ -195,9 +195,17 @@ Data is restored under the version it was taken with:
     `sh snapshot.sh resume` as the deploy user in the app's folder on its server.
 - **In your Portainer** the same rules hold: OpsCrew keeps the list in the app's snapshots volume,
   with the containers it stopped itself. A later restore that succeeds starts those, and a later
-  snapshot starts a service that an earlier one left stopped. What you stopped yourself stays
-  stopped, and OpsCrew says so: `opscrew restart` starts everything in the app's stack again.
+  snapshot starts a service it copies that an earlier one left stopped. What you stopped yourself
+  stays stopped, and OpsCrew says so: `opscrew restart` starts everything in the app's stack again.
   (`opscrew start` doesn't: the stack itself still counts as running.)
+  - **While a service is on the list,** `opscrew restart` and `opscrew start` refuse, and so does
+    deleting the copy it goes back from. Put the data back before you run `opscrew stop`: Portainer
+    then removes the databases' containers too, and a restore needs them.
+  - **A service that can't read its partly changed files** is left out of the copy a restore takes
+    first, so the restore still works. Its good copy is the one the list names.
+  - **Snapshots taken meanwhile** hold partly changed data. One by hand says so; the scheduled ones
+    run inside the stack and can't.
+  - **Starting the app in Portainer ends the list:** OpsCrew then takes the data as you left it.
 
 ## What a release snapshot gives you
 

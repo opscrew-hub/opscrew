@@ -9,10 +9,15 @@ import {
   type PortainerClient,
 } from "@opscrew/connector-portainer";
 import { durationText, errorText, OpsCrewError, realSleep } from "@opscrew/core";
-import { portainerStackName, portainerTarget } from "@opscrew/iac-templates";
+import {
+  portainerSnapshotsVolume,
+  portainerStackName,
+  portainerTarget,
+} from "@opscrew/iac-templates";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { portainerClientFor } from "../shared";
+import { partlyChanged, readStopped } from "../snapshot/portainer";
 import type { SnapshotRun } from "../snapshot/run";
 import {
   type AppControlVerb,
@@ -196,6 +201,38 @@ export async function controlPortainerApp(
     startedAt: "",
     image: c.image,
   }));
+
+  // Data that a restore left partly changed (#571): the app must not start on it.
+  const { parts } = await readStopped(
+    {
+      docker,
+      plan,
+      stack: stack.name,
+      volume: portainerSnapshotsVolume(plan),
+      recorded: connection.created.volumes,
+    },
+    rawContainers,
+  );
+  if (parts.size > 0) {
+    const { what, commands, older } = partlyChanged(run, parts);
+    // Portainer removes a stopped stack's containers, and starts them only all together.
+    const needs =
+      "A restore needs the stack's databases, which Portainer removes when it stops the stack and starts only together with the app";
+    if (verb !== "stop") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${what} in your Portainer, so OpsCrew does not ${verb} the app on it. ${NOTHING_CHANGED}`,
+        {
+          hint: `${stack.status === 2 ? `${needs}. So start the stack in Portainer yourself, stop the app's own containers there at once, and put` : "Put"} the data from just before that restore back: run ${commands}. ${older}`,
+        },
+      );
+    }
+    if (stack.status !== 2) {
+      deps.reporter.warn(
+        `${what} in your Portainer. ${needs}, so put that data back before you stop the stack: run ${commands}. ${older}`,
+      );
+    }
+  }
 
   const runId = makeAppControlRunId(deps.env, services.randomHex);
   const planHash = appControlHash({
