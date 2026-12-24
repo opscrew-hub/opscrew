@@ -37,6 +37,7 @@ import {
   renderLinuxGsmJournalSudoers,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
+import { nativeGameUnitScripts } from "./native-game-unit";
 import type { HostStep } from "./types";
 
 // The bootstrapper only creates the launcher. Like LinuxGSM, the launcher creates
@@ -676,6 +677,70 @@ esac`,
     expect(run(removal.verify).status).toBe(0);
     // The game's files stay without purgeData.
     expect(h.exists(`${home}/serverfiles/game`)).toBe(true);
+  });
+
+  describe("with the drop-in a restore left beside the unit (093)", () => {
+    const folder = `${linuxGsmUnitPath("arma")}.d`;
+    const guard = `${folder}/opscrew-restore.conf`;
+    const hold = "/srv/apps/arma/.snapshots/.held";
+    const leave = () => expect(run(nativeGameUnitScripts("arma").guard).status).toBe(0);
+
+    it("removes it with the unit, so an install under the same name has none", () => {
+      expect(run(scripts.apply).status).toBe(0);
+      leave();
+      const [remove] = planLinuxGsm({ app: "arma", enabled: false }).steps;
+      if (!remove) throw new Error("Expected a removal step");
+      const removal = linuxGsmStepScripts(remove);
+      const text = h.read(guard) ?? "";
+      const removed = run(removal.apply);
+      expect(removed.status, removed.stderr).toBe(0);
+      expect(h.exists(folder)).toBe(false);
+      expect(run(removal.verify).status).toBe(0);
+      expect(run(removal.check).stdout).toContain("state=in-place");
+      // Left alone, it is something to remove, and the check at the end names it.
+      h.write(guard, text);
+      expect(run(removal.check).stdout).toContain("state=change");
+      expect(run(removal.verify).stderr).toContain("opscrew-restore.conf still exists");
+      // Another drop-in there is its owner's.
+      h.write(`${folder}/mine.conf`, "[Service]\n");
+      expect(run(removal.apply).status).toBe(0);
+      expect(h.exists(guard)).toBe(false);
+      expect(h.exists(`${folder}/mine.conf`)).toBe(true);
+      expect(run(removal.verify).status).toBe(0);
+    });
+
+    it("removes a stale one when it installs, and keeps it while a restore holds the app", () => {
+      expect(run(scripts.apply).status).toBe(0);
+      for (const held of ["restore\ndata:db=20261107T120000Z\n", ""]) {
+        leave();
+        h.write(hold, held);
+        expect(run(scripts.apply).status).toBe(0);
+        expect(h.exists(guard), JSON.stringify(held)).toBe(true);
+      }
+      // Another change's hold is no restore's.
+      h.write(hold, "move 1\n");
+      h.clearCalls();
+      expect(run(scripts.apply).status).toBe(0);
+      expect(h.exists(folder)).toBe(false);
+      expect(h.calls().indexOf("systemctl daemon-reload")).toBeLessThan(h.calls().indexOf(start));
+      expect(run(scripts.verify).status).toBe(0);
+    });
+
+    it("names the restore that keeps the game stopped", () => {
+      expect(run(scripts.apply).status).toBe(0);
+      unlinkSync(h.native("/state/active"));
+      const plain = run(scripts.verify).stderr;
+      expect(plain).toContain("is not running. Check its journal and retry.");
+      h.write(hold, "restore\ngame\ndata:db=20261107T120000Z\n");
+      const held = run(scripts.verify);
+      expect(held.status).toBe(5);
+      expect(held.stderr).toContain(
+        "opscrew-gamesrv-arma.service is not running: a restore holds the app",
+      );
+      expect(held.stderr).toContain("opscrew restore <id> --allow-other-version");
+      expect(held.stderr).toContain(hold);
+      expect(held.stderr).not.toContain("journal");
+    });
   });
 
   it("says a disk mounted in the game folder stops its deletion, before the user goes (#398)", () => {

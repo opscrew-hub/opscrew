@@ -23,6 +23,7 @@ import {
   type GameConfigAdapter,
   type GameConfigField,
   isConfigRefusal,
+  MAX_CONFIG_ITEMS,
   type ParsedConfig,
 } from "./adapter";
 import {
@@ -73,29 +74,18 @@ function continues(text: string): boolean {
   return count % 2 === 1;
 }
 
+const ESCAPES: Record<string, string> = { t: "\t", r: "\r", n: "\n", f: "\f" };
+
 /** `Properties.loadConvert`: resolves escapes, or `undefined` for a malformed `\u`. */
 function loadConvert(raw: string): string | undefined {
-  let out = "";
-  for (let at = 0; at < raw.length; at++) {
-    const char = raw[at] as string;
-    if (char !== "\\") {
-      out += char;
-      continue;
-    }
-    const next = raw[++at];
-    if (next === undefined) break;
-    if (next === "u") {
-      const hex = raw.slice(at + 1, at + 5);
-      if (!/^[0-9a-fA-F]{4}$/.test(hex)) return undefined;
-      out += String.fromCharCode(Number.parseInt(hex, 16));
-      at += 4;
-    } else if (next === "t") out += "\t";
-    else if (next === "r") out += "\r";
-    else if (next === "n") out += "\n";
-    else if (next === "f") out += "\f";
-    else out += next;
-  }
-  return out;
+  let known = true;
+  // One pass that builds the text whole: one character at a time would fill the agent's heap.
+  const out = raw.replace(/\\(?:u([0-9a-fA-F]{4})|([\s\S]?))/g, (_all, hex, char = "") => {
+    if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+    if (char === "u") known = false;
+    return ESCAPES[char] ?? char;
+  });
+  return known ? out : undefined;
 }
 
 /** Splits a logical line into its raw key, where its raw value starts and whether it's separated. */
@@ -143,6 +133,8 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
   if (isConfigRefusal(file)) return file;
   const { lines } = file;
   const entries: PropertiesEntry[] = [];
+  // Names and values, and the escapes in them.
+  let items = 0;
   for (let index = 0; index < lines.length; index++) {
     const first = (lines[index] as Line).text;
     const lead = skipWhitespace(first, 0);
@@ -155,6 +147,13 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
       content = content.slice(0, -1) + next.slice(skipWhitespace(next, 0));
     }
     if (continues(content)) content = content.slice(0, -1);
+    items += 2;
+    for (let at = 0; at < content.length; at++) {
+      if (content[at] !== "\\") continue;
+      items++;
+      at++;
+    }
+    if (items > MAX_CONFIG_ITEMS) return { code: "too-large" };
     const { rawKey, valueStart, separated } = splitEntry(content);
     const key = loadConvert(rawKey);
     const value = loadConvert(content.slice(valueStart));

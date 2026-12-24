@@ -365,6 +365,21 @@ describe("opscrew maintenance off (107)", () => {
     expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
   });
 
+  it("opens nothing on data an unfinished restore left, and says how that goes back", async () => {
+    const w = await world();
+    await w.run("on");
+    w.executed.length = 0;
+    w.app.held = "restore data:db=20261107T120000Z";
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("A restore holds the app on server app.");
+    expect(error.hint).toContain("`opscrew restore 20261107T120000Z --env staging` (db)");
+    expect(w.steps()).toEqual([]);
+    expect(w.app.closed).toBeDefined();
+
+    w.app.held = undefined;
+    expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+  });
+
   it("goes on after it was cut while it opened: only the page was left", async () => {
     const w = await world({ app: { closedPage: "a".repeat(64) } });
     expect(await w.run("off")).toMatchObject({ closed: false, changed: true });

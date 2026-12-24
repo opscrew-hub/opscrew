@@ -186,6 +186,13 @@ describe("propertiesAdapter", () => {
       });
     });
 
+    it("counts a value's escapes towards the most a file may hold", () => {
+      expect(refusal(encode(`a=${"\\:".repeat(15_000)}\n`))).not.toHaveProperty("code");
+      expect(refusal(encode(`a=${"\\:".repeat(16_000)}\n`))).toEqual({ code: "too-large" });
+      const lines = `a=${"\\u0041".repeat(100)}\n`.repeat(160);
+      expect(refusal(encode(lines))).toEqual({ code: "too-large" });
+    });
+
     it("refuses more than 1 MiB", () => {
       const big = new Uint8Array(1024 * 1024 + 1).fill(0x61);
       expect(refusal(big)).toEqual({ code: "too-large" });

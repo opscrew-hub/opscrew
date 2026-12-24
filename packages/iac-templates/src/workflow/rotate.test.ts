@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderContext, SERVICE_SPECS, serviceRotation } from "../catalog";
 import { withPooler, withServices } from "../catalog/__fixtures__/plans";
 import { renderCompose } from "../runtime";
+import { nativePlan, nativeServersPlan } from "./__fixtures__/native-servers";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
 import { poolPlan } from "./__fixtures__/scaling";
 import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
@@ -28,6 +29,7 @@ import {
   ROTATE_LOG,
   type RotateAction,
   type RotateStep,
+  renderRotateCheck,
   renderRotateScript,
   rotateApprovalLine,
   rotateEnvFiles,
@@ -338,6 +340,19 @@ const FAKE_CP = [
   "#!/bin/sh",
   'case "$*" in *.previous) echo "cp: No space left on device" >&2; exit 1 ;; esac',
   `exec ${REAL_CP} "$@"`,
+].join("\n");
+
+/**
+ * This system's `mv`, which the fake one runs for every move but the CUT_MVth, or the first onto
+ * CUT_MV_TO: there the script is cut off before it.
+ */
+const REAL_MV = spawnSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).stdout?.trim();
+const FAKE_MV = [
+  "#!/bin/sh",
+  'echo >> "$WORK/mv.count"',
+  'for last in "$@"; do :; done',
+  'if [ "$(wc -l < "$WORK/mv.count")" -eq "${CUT_MV:-0}" ] || [ "$last" = "${CUT_MV_TO:-}" ]; then exit 137; fi',
+  `exec ${REAL_MV} "$@"`,
 ].join("\n");
 
 let work = "";
@@ -2071,6 +2086,227 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       );
       expect(read(`${work}/exec.log`)).toBeUndefined();
       expect(held()).toBe(false);
+    });
+  });
+
+  describe("of a native LinuxGSM game (093)", () => {
+    const [DB, CACHE] = STEPS as [RotateStep, RotateStep];
+    /** `plan` under the name of the folder these tests rotate in. */
+    const asShop = (plan: DeployPlan): DeployPlan => ({
+      ...plan,
+      app: { ...plan.app, name: "shop" },
+    });
+    /** PostgreSQL `db` on the game host itself. */
+    const ONE_HOST = asShop(nativePlan("own", { postgres: true }));
+    /** `db` behind a pooler on the server `data`, and Valkey `cache` on the game host. */
+    const TWO_HOSTS = asShop(
+      nativeServersPlan({
+        host: "own",
+        game: "armarserver",
+        pooler: true,
+        serviceOnGameHost: true,
+      }),
+    );
+    /** The same with nothing in Compose on the game host, which has only `app.env`. */
+    const LOGIN_ONLY = asShop(
+      nativeServersPlan({ host: "own", game: "armarserver", pooler: true }),
+    );
+    const HOSTS: [string, DeployPlan, RotateStep[], string[]][] = [
+      ["its database on the game host", ONE_HOST, [DB], ["app.env", "db.env"]],
+      [
+        "its database on another server and a cache on the game host",
+        TWO_HOSTS,
+        [CACHE],
+        ["app.env", "worker.db.env", "cache.env"],
+      ],
+      ["its services on another server only", LOGIN_ONLY, [], ["app.env"]],
+    ];
+
+    /** The game host as the native deploy leaves it: only its `files`, and no `.env`. */
+    function gameHost(files: readonly string[]): void {
+      for (const file of [".env", ...Object.keys(envFiles("old"))]) {
+        if (!files.includes(file)) rmSync(at(file));
+      }
+    }
+
+    /** `files` and the values of `steps`' services hold `which`; nothing is held or kept. */
+    function expectOn(
+      files: readonly string[],
+      steps: readonly RotateStep[],
+      which: "old" | "new",
+    ): void {
+      for (const file of files) expect(read(at(file)), file).toBe(envFiles(which)[file]);
+      for (const { service } of steps) expect(valid(service)).toEqual([value(service)[which]]);
+      expect(held()).toBe(false);
+      expect(existsSync(at(".rotate/state"))).toBe(false);
+      for (const file of files) expect(existsSync(at(`.rotate/${file}.previous`))).toBe(false);
+      expect(existsSync(at(".env"))).toBe(false);
+    }
+
+    it.each(HOSTS)(
+      "rotates with %s, no image there and no app to switch",
+      (_n, plan, steps, files) => {
+        expect(rotateEnvFiles(plan, steps)).toEqual(files);
+        gameHost(files);
+        approve();
+        const result = run([HASH], {}, { plan, steps });
+        expect(result.status, result.output).toBe(0);
+        expectOn(files, steps, "new");
+        expect(result.stdout).toContain(
+          "OpsCrew rotated the credentials on the app's server: app.env there has the new values for the game, the old values no longer work, and deploys are no longer held.",
+        );
+        const calls = lines(`${work}/docker.log`);
+        expect(calls.some((call) => /kamal-proxy|--scale| up /.test(call))).toBe(false);
+        expect(lines(`${work}/apps/list`)).toEqual(["a0"]);
+      },
+    );
+
+    it.each(HOSTS)("undoes the unfinished rotation with %s", (_n, plan, steps, files) => {
+      gameHost(files);
+      // The last write before the old values are dropped is cut off.
+      fakeBin(work, { mv: FAKE_MV });
+      approve();
+      expect(run([HASH], { CUT_MV_TO: "app.env" }, { plan, steps }).status).not.toBe(0);
+      expect(held()).toBe(true);
+      approve("undo");
+      const undone = run(["--undo", HASH], {}, { plan, steps });
+      expect(undone.status, undone.output).toBe(0);
+      expectOn(files, steps, "old");
+      expect(undone.stdout).toContain(
+        "OpsCrew put the old values back on the app's server: app.env there has them again, and deploys are no longer held.",
+      );
+    });
+
+    it.each(HOSTS)(
+      "goes on, or undoes, after a cut at any step with %s",
+      (_n, plan, steps, files) => {
+        fakeBin(work, { mv: FAKE_MV });
+        const all = envFiles("old");
+        let cuts = 0;
+        for (let at_ = 1; ; at_ += 1) {
+          for (const then of ["go on", "undo"] as const) {
+            rmSync(`${work}/srv`, { recursive: true });
+            rmSync(`${work}/mv.count`, { force: true });
+            for (const file of files) write(at(file), all[file] ?? "");
+            for (const { service } of steps) {
+              write(`${work}/values/${service}`, `${value(service).old}\n`);
+            }
+            approve();
+            const cut = run([HASH], { CUT_MV: String(at_) }, { plan, steps });
+            if (cut.status === 0) {
+              expect(cuts).toBeGreaterThan(5);
+              return;
+            }
+            cuts += 1;
+            if (then === "undo") {
+              approve("undo");
+              const undone = run(["--undo", HASH], {}, { plan, steps });
+              if (undone.status === 0) {
+                expectOn(files, steps, "old");
+                continue;
+              }
+              expect(undone.stderr, `cut ${at_}`).toContain("it can't be undone");
+            }
+            approve();
+            const again = run([HASH], {}, { plan, steps });
+            expect(again.status, `cut ${at_}: ${again.output}`).toBe(0);
+            expectOn(files, steps, "new");
+          }
+        }
+      },
+    );
+
+    it("rotates the database on its own server between the game host's halves", () => {
+      const env = { OPSCREW_APPS_DIR: `${work}/data/apps` };
+      const there = (name: string) => `${work}/data/apps/shop/${name}`;
+      const allow = (action: RotateAction) =>
+        write(
+          there(ROTATE_APPROVAL_FILE),
+          `${rotateApprovalLine(HASH, action, Math.floor(Date.now() / 1000) + 1800)}\n`,
+        );
+      write(there("db.env"), envFiles("old")["db.env"] ?? "");
+      gameHost(["app.env"]);
+      const onData = { plan: LOGIN_ONLY, steps: [DB], server: "data" };
+      allow("begin");
+      const begun = run(["begin", HASH], env, onData);
+      expect(begun.status, begun.output).toBe(0);
+      approve();
+      const game = run([HASH], {}, { plan: LOGIN_ONLY, steps: [] });
+      expect(game.status, game.output).toBe(0);
+      allow("finish");
+      const finished = run(["finish", HASH], env, onData);
+      expect(finished.status, finished.output).toBe(0);
+      expect(read(there("db.env"))).toBe(envFiles("new")["db.env"]);
+      expect(existsSync(there(".snapshots/.held"))).toBe(false);
+      expectOn(["app.env"], [DB], "new");
+    });
+
+    it("gives a companion that reads the game's login its new values", () => {
+      const plan: DeployPlan = {
+        ...ONE_HOST,
+        companions: [
+          {
+            name: "bot",
+            enabled: true,
+            image: IMAGE,
+            memoryMb: 128,
+            envFrom: ["DB_SECRET"],
+          } as unknown as NonNullable<DeployPlan["companions"]>[number],
+        ],
+      };
+      gameHost(["app.env", "db.env"]);
+      approve();
+      const result = run([HASH], {}, { plan, steps: [DB] });
+      expect(result.status, result.output).toBe(0);
+      expect(read(at("companion-bot.env"))).toBe(`DB_SECRET=${value("db").new}\n`);
+      expect(recreatedList()).toEqual(["bot"]);
+    });
+  });
+
+  describe("renderRotateCheck", () => {
+    /** What the read-only check says of this server, one line each. */
+    function check(
+      o: { plan?: DeployPlan; steps?: readonly RotateStep[]; server?: string } = {},
+      env: Record<string, string> = {},
+    ): string[] {
+      const result = runSh(
+        [`cd "${appDir()}"`, ...renderRotateCheck(o.plan ?? PLAN, o.steps ?? STEPS, o.server)],
+        [],
+        { WORK: work, ...env },
+      );
+      expect(result.status, result.output).toBe(0);
+      outputs.push(result.output);
+      return result.stdout.split("\n").filter(Boolean);
+    }
+
+    it("says nothing of a server that is ready, and changes nothing there", () => {
+      const before = readdirSync(appDir()).sort();
+      expect(check()).toEqual([]);
+      expect(readdirSync(appDir()).sort()).toEqual(before);
+      expectUnchanged();
+    });
+
+    it("names each thing that would stop the rotation there", () => {
+      rmSync(at("jobs.env"));
+      write(at(".env"), "OTHER=1\n");
+      write(at(".rotate/state"), `${OTHER} 3 0\n`);
+      write(at(".snapshots/.held"), `rotation ${OTHER}\n`);
+      write(at(".start.lock"), "");
+      expect(check({}, { FLOCK_BUSY: "1" })).toEqual([
+        "unfinished",
+        `held rotation ${OTHER}`,
+        "busy",
+        "missing jobs.env",
+        "no-image",
+      ]);
+    });
+
+    it("asks for no image where none runs: a service's server, and a native game's host", () => {
+      rmSync(at(".env"));
+      expect(check({ plan: SPLIT, steps: EXTRA, server: "data" })).toEqual([]);
+      const plan = nativePlan("own", { postgres: true });
+      expect(check({ plan, steps: [STEPS[0] as RotateStep] })).toEqual([]);
+      expect(check()).toEqual(["no-image"]);
     });
   });
 });

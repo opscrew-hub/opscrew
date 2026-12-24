@@ -185,6 +185,14 @@ Data is restored under the version it was taken with:
   app stays stopped and no version runs on data that doesn't match. The message names each
   server's copy from just before (`opscrew restore <id>`). Once the cause is fixed, restore it:
   that starts the app again.
+  - **OpsCrew keeps the list of services left like that** on the app's server. The app starts once
+    each of them is back, from the named copy or from a snapshot older than the failed restore. A
+    copy taken since then may hold partly changed data, so it doesn't count.
+  - **Another restore in between** (one that fails, or `--only <another service>`) leaves the app
+    stopped. It says which services still have to go back, and with which command.
+  - **After a restore by an older OpsCrew version** the list is missing. Restore a snapshot of
+    everything from before that restore, or, if you know the data is whole, run
+    `sh snapshot.sh resume` as the deploy user in the app's folder on its server.
 
 ## What a release snapshot gives you
 

@@ -21,6 +21,7 @@ import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
 import {
+  GAME_CONFIG_FORMATS,
   GAME_CONTROL_HANDLERS,
   GAME_QUERY_PROTOCOLS,
   GAME_RCON_DIALECTS,
@@ -899,6 +900,9 @@ describe("the game-server agent's config-edit", () => {
     ".config/systemd/user/game.conf",
     ".config/pip/pip.conf",
     ".pip/pip.conf",
+    ".config/pip.conf",
+    ".config/containers/a.conf",
+    ".config/user-tmpfiles.d/a.conf",
     ".gnupg/gpg.conf",
   ])(
     "refuses an edit of LinuxGSM's own config file %j even when the bounds grant it",
@@ -933,6 +937,42 @@ describe("the game-server agent's config-edit", () => {
     expect(reply.ok).toBe(false);
     expect(reply.error).toContain("Config key not allowlisted: motd");
     expect(read(file)).toBe(original);
+  });
+
+  describe("in an .ini file, by the rules of INI values", () => {
+    const ini = "serverfiles/Game.ini";
+    const send = async (text: string, value: string) => {
+      writeFileSync(at(`game-data/${ini}`), text);
+      const agent = await loadAgent();
+      return agent.handleAction(
+        { ...CONFIG, writableConfigs: [{ path: ini, allowedKeys: ["Name"] }] },
+        { requestId: "cfg-20", action: "config-edit", path: ini, updates: { Name: value } },
+      );
+    };
+
+    it.each(["{", "}", "a{b}", "x\\", "a|[S]", "a|b=c"])("refuses the value %j", async (value) => {
+      const text = "[S]\nName=old\nOther=1\n";
+      const reply = await send(text, value);
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("in an .ini file also without { or }");
+      expect(read(`game-data/${ini}`)).toBe(text);
+    });
+
+    it.each([
+      "[S]\nName=old\nX={\nOther=1\n}\n",
+      "[S]\n; {\nName=old\n",
+      "[S]\nX={ // }\nName=old\n",
+    ])("applies the value rules of .ini files to %j", async (text) => {
+      const reply = await send(text, "new");
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("has continued lines");
+      expect(read(`game-data/${ini}`)).toBe(text);
+    });
+
+    it("still sets a plain value beside braces that close on their line", async () => {
+      expect(await send('[S]\nName=old\nX={1}\nY="{"\n', "[EU] A | B")).toMatchObject({ ok: true });
+      expect(read(`game-data/${ini}`)).toBe('[S]\nName=[EU] A | B\nX={1}\nY="{"\n');
+    });
   });
 
   it("leaves a file of another user as it is, since the agent's copy would change its owner", async () => {
@@ -1332,6 +1372,26 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     }
   });
 
+  it("sets a setting in an object named with digits, and nothing in an array", async () => {
+    const file = "serverfiles/GameXishu.json";
+    const text =
+      '{\n  "10": { "ExpRatio": 1, "b": [ 1 ] },\n  "1": { "ExpRatio" : 2 },\n  "list": [ 5, 6 ],\n  "0": {}\n}\n';
+    writeFileSync(at(`game-data/${file}`), text);
+    const fields = ["/1/ExpRatio", "/list/0"].map((pointer) => ({
+      ...{ pointer, access: "read-write", type: "integer", min: 0, max: 9 },
+    }));
+    const bounds = { ...TYPED, writableConfigs: [{ path: file, format: "json", fields }] };
+    const agent = await loadTyped();
+    const read1 = await agent.handleAction(bounds, configRequest("read", { file }));
+    expect(read1.fields).toMatchObject([{ state: "set", value: 2 }, { state: "invalid" }]);
+    const patch = (set: object) =>
+      agent.handleAction(bounds, configRequest("patch", { file, revision: read1.revision, set }));
+    expect(await patch({ "/list/0": 7 })).toMatchObject({ ok: false, code: "unsupported-content" });
+    expect(read(`game-data/${file}`)).toBe(text);
+    expect(await patch({ "/1/ExpRatio": 7 })).toMatchObject({ ok: true });
+    expect(read(`game-data/${file}`)).toBe(text.replace('" : 2', '" : 7'));
+  });
+
   it("patches two fields, changing only their bytes, keeps a recovery copy, and rolls back once", async () => {
     const agent = await loadTyped();
     const revision = await revisionOf(agent);
@@ -1408,6 +1468,23 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     // Its own keys stay strict: op with path or updates is a bad request.
     const mixed = await agent.handleAction(TYPED, configRequest("read", { path: ARMA_FILE }));
     expect(mixed).toMatchObject({ ok: false, code: "bad-request" });
+  });
+
+  it("never answers a request for the home folder with the data's file (Docker has no home)", async () => {
+    const agent = await loadTyped();
+    const revision = await revisionOf(agent);
+    for (const request of [
+      configRequest("read", { root: "home" }),
+      configRequest("patch", { root: "home", revision, set: ARMA_PATCH }),
+      configRequest("rollback", { root: "home", revision }),
+    ]) {
+      const reply = await agent.handleAction(TYPED, request);
+      expect(reply).toMatchObject({ ok: false, code: "not-granted" });
+      expect(audit().at(-1)).not.toHaveProperty("file");
+    }
+    expect(arma()).toBe(ARMA_TEXT);
+    const data = await agent.handleAction(TYPED, configRequest("read", { root: "data" }));
+    expect(data).toMatchObject({ ok: true, file: ARMA_FILE });
   });
 
   it("refuses a second change while one runs (busy), still serving a read, and writes once", async () => {
@@ -1702,7 +1779,7 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     expect(agent.CONFIG_CAPABILITY).toEqual(GAME_CONFIG_CAPABILITY);
     expect(GAME_CONFIG_CAPABILITY).toEqual({
       protocol: 1,
-      formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 },
+      formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
     });
   });
 
@@ -1715,6 +1792,13 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
       return (found ?? "").replaceAll("\\/", "/");
     };
     expect(literal(GAME_CONFIG_EDIT_CHECKS)).toBe(literal(GAME_CONFIG_SCRIPT));
+  });
+
+  it("refuses the same INI values as server-agent's edit core", () => {
+    const own = /\bINI_VALUE_REFUSED = (\/.+\/);/.exec(GAME_CONFIG_EDIT_CHECKS)?.[1];
+    const core = /\bINI_NOT_WRITABLE = (\/.+\/);/.exec(GAME_CONFIG_SCRIPT)?.[1];
+    expect(own).toBeDefined();
+    expect(own).toBe(core);
   });
 });
 

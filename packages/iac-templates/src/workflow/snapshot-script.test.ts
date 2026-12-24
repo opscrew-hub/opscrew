@@ -925,6 +925,26 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(existsSync(at(".maintenance"))).toBe(true);
     });
 
+    it("ends an unfinished restore's hold and leaves an app closed for maintenance closed (107)", () => {
+      server();
+      writeFileSync(at(".maintenance"), "{}\n");
+      for (const service of ["app", "worker"])
+        rmSync(`${work}/running/${service}`, { force: true });
+      const names = "restore\ndata:db=20261107T120000Z\n";
+      write(at(".snapshots/.held"), names);
+      const held = snap(["hold"]);
+      expect(held.status, held.output).toBe(0);
+      expect(read(at(".snapshots/.held"))).toBe(names);
+      const resumed = snap(["resume"]);
+      expect(resumed.status, resumed.output).toBe(0);
+      expect(existsSync(at(".snapshots/.held"))).toBe(false);
+      expect(callAt("docker compose start app")).toBe(-1);
+      expect(callAt("kamal-proxy resume")).toBe(-1);
+      expect(running("app")).toBe(false);
+      expect(running("worker")).toBe(false);
+      expect(existsSync(at(".maintenance"))).toBe(true);
+    });
+
     it("starts no app on data it could not put back", () => {
       const id = taken();
       approve(id);
@@ -969,44 +989,65 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(snap(["hold", "now"]).stderr).toContain("Usage:");
     });
 
-    it("refuses a deploy, a rollback dispatch and the rollback step while a restore holds the app, and runs them once resumed", () => {
+    it("keeps what an unfinished restore's hold says when it holds again", () => {
+      const names = "restore\ndata:db=20261107T120000Z\n";
       server();
-      expect(snap(["hold"]).status).toBe(0);
-      rmSync(`${work}/docker.log`);
-      const env = {
-        WORK: work,
-        OPSCREW_APPS_DIR: appsDir(),
-        OPSCREW_EDGE_DIR: `${work}/srv/edge`,
-      };
-      const next = image("b".repeat(64));
-      const start = switchCommands(BASE, []);
-      for (const mode of ["deploy", "rollback"]) {
-        const refused = runSh(start, [next, mode], env);
-        expect(refused.status).toBe(1);
-        expect(refused.output).toContain(
-          "OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder)",
-        );
-      }
-      const back = runSh(rollbackCommands(BASE), [next], env);
-      expect(back.status, back.output).toBe(0);
-      expect(back.stdout).toBe("held");
-      // The workflow's own hold of the app, for its other servers' data, neither.
-      for (const step of [["hold", "1.1"], ["stop"], ["resume"]]) {
-        const others = runSh(appHoldCommands(BASE), step, env);
-        expect(others.status).toBe(1);
-        expect(others.output).toContain("a restore holds the app");
-      }
-      expect(runSh(appHoldCommands(BASE), ["held", "1.1"], env).stdout).toBe("none");
-      // Nothing ran but the locks and the start script's registry logout.
-      expect(calls().filter((call) => !/^flock |^docker logout /.test(call))).toEqual([]);
-      expect(read(at(".env"))).toBe(`APP_IMAGE=${image(A)}\n`);
-
+      write(at(".snapshots/.held"), names);
+      const held = snap(["hold"]);
+      expect(held.status, held.output).toBe(0);
+      expect(read(at(".snapshots/.held"))).toBe(names);
+      expect(running("app")).toBe(false);
       expect(snap(["resume"]).status).toBe(0);
-      const resumed = runSh(start, [next, "deploy"], env);
-      expect(resumed.output).not.toContain("a restore holds the app");
-      expect(callAt("docker compose pull")).toBeGreaterThan(-1);
-      expect(runSh(rollbackCommands(BASE), [next], env).stdout).not.toBe("held");
+      expect(existsSync(at(".snapshots/.held"))).toBe(false);
     });
+
+    it.each([
+      ["names no service", ""],
+      ["names what is unfinished", "restore\ngame\ndata:db=20261107T120000Z\n"],
+    ])(
+      "refuses a deploy, a rollback dispatch and the rollback step while a restore's hold %s, and runs them once resumed",
+      (_what, text) => {
+        server();
+        expect(snap(["hold"]).status).toBe(0);
+        write(at(".snapshots/.held"), text);
+        rmSync(`${work}/docker.log`);
+        const env = {
+          WORK: work,
+          OPSCREW_APPS_DIR: appsDir(),
+          OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+        };
+        const next = image("b".repeat(64));
+        const start = switchCommands(BASE, []);
+        for (const mode of ["deploy", "rollback"]) {
+          const refused = runSh(start, [next, mode], env);
+          expect(refused.status).toBe(1);
+          expect(refused.output).toContain(
+            "OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder)",
+          );
+        }
+        const back = runSh(rollbackCommands(BASE), [next], env);
+        expect(back.status, back.output).toBe(0);
+        expect(back.stdout.trim()).toBe(
+          `held ${text.split("\n").join(" ")}`.replace(/ +/g, " ").trim(),
+        );
+        // The workflow's own hold of the app, for its other servers' data, neither.
+        for (const step of [["hold", "1.1"], ["stop"], ["resume"]]) {
+          const others = runSh(appHoldCommands(BASE), step, env);
+          expect(others.status).toBe(1);
+          expect(others.output).toContain("a restore holds the app");
+        }
+        expect(runSh(appHoldCommands(BASE), ["held", "1.1"], env).stdout).toBe("none");
+        // Nothing ran but the locks and the start script's registry logout.
+        expect(calls().filter((call) => !/^flock |^docker logout /.test(call))).toEqual([]);
+        expect(read(at(".env"))).toBe(`APP_IMAGE=${image(A)}\n`);
+
+        expect(snap(["resume"]).status).toBe(0);
+        const resumed = runSh(start, [next, "deploy"], env);
+        expect(resumed.output).not.toContain("a restore holds the app");
+        expect(callAt("docker compose pull")).toBeGreaterThan(-1);
+        expect(runSh(rollbackCommands(BASE), [next], env).stdout).not.toBe("held");
+      },
+    );
 
     it("lets no request through and starts no app while held, when a restore fails and its data goes back", () => {
       const id = taken();

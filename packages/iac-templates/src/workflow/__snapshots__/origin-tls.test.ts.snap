@@ -915,7 +915,7 @@ snapshot_cmd_restore() {
 }
 snapshot_cmd_hold() {
   if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-  (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+  if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
   if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
   docker compose stop app
 }

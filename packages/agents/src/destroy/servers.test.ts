@@ -9,23 +9,32 @@ import type {
 } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, networkInterface, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  networkInterface,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readStorageServers, recordStorageServer } from "../design/storage-server";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { removalNotes } from "../provision/servers";
-import { ensureStatePassphrase } from "../shared";
+import { ensureStatePassphrase, type HostAdapterApi, recordOwnServer } from "../shared";
 import { readServerAddresses, updateServerAddresses } from "../shared/server-record";
 import {
   createProject,
   createTestPhaseDeps,
   deployedResources,
+  ED25519_FINGERPRINT,
   FakeDestroyGitHub,
   FakeHostServer,
   FakeServers,
   fakeCloudflare,
   HOST_KEY,
+  OwnEngine,
+  ownRunner,
   preparedServerFacts,
   projectRunner,
   ScriptedApprovalHandler,
@@ -51,6 +60,8 @@ import {
 import type { DestroyPreview, DestroyServices } from "./types";
 
 const DATA_HOST = "203.0.113.20";
+/** The user's own game host. */
+const GAME_HOST = "203.0.113.50";
 const DATA_ADDRESS = "module.server_data.hcloud_server.this";
 
 /** A deployed app whose Postgres runs on `data` (a Hetzner server, or the user's own). */
@@ -257,7 +268,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
     );
     expect(asked[0]?.servers).toEqual([
       "Server app: the Hetzner Cloud server shop is deleted; OpsCrew takes no snapshot of it.",
-      "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it; OpsCrew takes no snapshot of it.",
+      "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it and any snapshots of it there; OpsCrew takes no snapshot of it.",
     ]);
     // Every plan passes both servers' delete protection off.
     const vars = { delete_protection: "false", data_delete_protection: "false" };
@@ -477,7 +488,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
       ["shop-data", "data"],
     ]);
     expect(asked[0]?.servers).toEqual([
-      "Server app: the Hetzner Cloud server shop is deleted with the PostgreSQL database on it; a snapshot of it is taken first.",
+      "Server app: the Hetzner Cloud server shop is deleted with the PostgreSQL database on it and any snapshots of it there; a snapshot of it is taken first.",
       "Server data (removed from plan.yaml, still in the state): the Hetzner Cloud server shop-data is deleted; a snapshot of it is taken first.",
     ]);
     expect(findCalls).toContainEqual({ app: "shop", names: ["shop-data"] });
@@ -1059,5 +1070,235 @@ describe("storage server destroy and removal (T7614)", () => {
     );
     expect(unknownNotes[0]).toContain("off-site copy unknown (server files couldn't be read)");
     expect(unknownNotes[0]).not.toContain("no off-site copy");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))(
+  "runDestroy of a native game with its database on another server (093, SC-9305)",
+  () => {
+    /** The native game with its database on `data`, deployed. */
+    function deployedNative(host: "hetzner" | "own"): DeployPlan {
+      const { plan } = nativeServersPlan({
+        host,
+        game: host === "own" ? "mcserver" : "armarserver",
+      });
+      return DeployPlanSchema.parse({
+        ...plan,
+        deployment: {
+          ...plan.deployment,
+          lastPlanHash: "a".repeat(64),
+          lastApplyAt: "2026-12-10T09:00:00.000Z",
+          firstDeployAt: "2026-12-10T09:30:00.000Z",
+        },
+      });
+    }
+
+    it("lists both Hetzner servers, and deletes data only with its own name typed", async () => {
+      const s = await setup(deployedNative("hetzner"));
+      const asked: DestroyPreview[] = [];
+      await runDestroy(s.deps, {
+        services: s.services,
+        snapshot: false,
+        confirm: async (preview) => {
+          asked.push(preview);
+          return true;
+        },
+      });
+      expect(asked.map((p) => [p.name, p.server])).toEqual([
+        ["shop", undefined],
+        ["shop-data", "data"],
+      ]);
+      expect(asked[0]?.servers).toEqual([
+        "Server app: the Hetzner Cloud server shop is deleted; OpsCrew takes no snapshot of it.",
+        "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it and any snapshots of it there; OpsCrew takes no snapshot of it.",
+      ]);
+
+      const kept = await setup(deployedNative("hetzner"));
+      await expect(
+        runDestroy(kept.deps, {
+          services: kept.services,
+          snapshot: false,
+          confirm: async (preview) => preview.server === undefined,
+        }),
+      ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+      expect(kept.engine.applied).toEqual([]);
+    });
+
+    /**
+     * Two servers the user owns, the game on one and MariaDB on the other, each with a second
+     * game's app `survival` (094). `home`: the game's files are still there.
+     */
+    async function ownServers(o: { home?: boolean } = {}) {
+      const plan = deployedNative("own");
+      const s = await setup(plan);
+      const { projectId } = s.deps.paths;
+      const survival = (facts: HostFacts): HostFacts => {
+        const shop = facts.apps[0]?.record;
+        if (shop === undefined || shop === null || facts.record === null) throw new Error("no app");
+        const record = {
+          ...shop,
+          app: "survival",
+          projectId: "survival-project",
+          folders: appDirs("survival"),
+          composeProject: "survival",
+        };
+        return HostFactsSchema.parse({
+          ...facts,
+          apps: [...facts.apps, { name: "survival", record }],
+          record: { ...facts.record, apps: ["shop", "survival"] },
+        }) as HostFacts;
+      };
+      const game = new FakeHostServer(
+        HostFactsSchema.parse({
+          ...survival(preparedServerFacts(projectId)),
+          linuxGsm: [
+            ...(o.home === false ? [] : [{ app: "shop", unit: true, home: true }]),
+            { app: "survival", unit: true, home: true },
+          ],
+          linuxGsmUsers: [...(o.home === false ? [] : ["gamesrv-shop"]), "gamesrv-survival"],
+        }) as HostFacts,
+      );
+      const data = new FakeHostServer(survival(preparedServerFacts(projectId)));
+      const on = (host: string) => (host === GAME_HOST ? game : data);
+      const adapter: HostAdapterApi = {
+        inspect: (remote) => on(remote.host).inspect(remote),
+        apply: (remote, hostPlan, options) => on(remote.host).apply(remote, hostPlan, options),
+      };
+      await recordOwnServer(s.deps.paths, {
+        host: GAME_HOST,
+        port: 22,
+        user: "root",
+        agent: true,
+        reachable: true,
+      });
+      const deps = { ...s.deps, runner: ownRunner() };
+      const services: DestroyServices = {
+        ...s.services,
+        engine: async () => new OwnEngine([], {}),
+        remote: rootShell,
+        own: {
+          host: adapter,
+          remote: ({ host }) => rootShell(host),
+          verifyLogin: async () => true,
+        },
+      };
+      const asked: DestroyPreview[] = [];
+      const run = (deleteData: boolean, confirmed = true) =>
+        runDestroy(deps, {
+          services,
+          hostKey: ED25519_FINGERPRINT,
+          deleteData,
+          confirm: async (preview) => {
+            asked.push(preview);
+            return confirmed;
+          },
+        });
+      // What this computer keeps of the app, and what its servers' env files hold.
+      const secrets = [fakeSecret("stripe-live-key", "db"), deps.env.HCLOUD_TOKEN ?? ""];
+      await writeFile(join(deps.paths.root, ".env"), `DB_SECRET=${secrets[0]}\n`);
+      expect(secrets.every((secret) => secret.length > 8)).toBe(true);
+      return { ...s, deps, game, data, asked, run, secrets };
+    }
+
+    /** Each step a server's host plans changed, with whether its plan deletes data. */
+    const changed = (server: FakeHostServer) =>
+      server.applies.map((a) => [
+        a.plan.purpose,
+        a.plan.deleteData === true,
+        a.plan.steps.filter((step) => step.state === "change").map((step) => step.id),
+      ]);
+
+    it("removes only OpsCrew's parts of this game from the user's own servers, keeping its files, user and data", async () => {
+      const s = await ownServers();
+      const result = await s.run(false);
+      expect(s.asked[0]?.servers).toEqual([
+        "Server app: the app, its private network and OpsCrew's records of them are removed; your server stays.",
+        "Server data: OpsCrew's services, the private network and OpsCrew's setup are removed; your server stays.",
+      ]);
+      expect(s.asked[0]?.dataWarning).toBeUndefined();
+      expect(s.game.facts.linuxGsm).toEqual([
+        { app: "shop", unit: false, home: true },
+        { app: "survival", unit: true, home: true },
+      ]);
+      expect(s.game.facts.linuxGsmUsers).toContain("gamesrv-shop");
+      expect(result.remaining.join("\n")).toContain(
+        "the game server's files in /srv/gamesrv/shop and its user gamesrv-shop",
+      );
+      expect(changed(s.game).every(([, deletes]) => deletes === false)).toBe(true);
+      expect(changed(s.data).every(([, deletes]) => deletes === false)).toBe(true);
+      // The second game keeps its app and OpsCrew's setup on both servers (094).
+      for (const server of [s.game, s.data]) {
+        expect(server.applies.some((a) => a.plan.purpose === "undo")).toBe(false);
+        expect(server.facts.apps.map((app) => app.name)).toContain("survival");
+      }
+      expect(s.deps.reporter.text()).toContain("OpsCrew's setup stays on server data");
+    });
+
+    it("with --delete-data names the game's files and the database on data before anything goes", async () => {
+      const s = await ownServers();
+      await expect(s.run(true, false)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+      const warning = s.asked[0]?.dataWarning ?? "";
+      expect(warning).toContain(
+        "its game server's files in /srv/gamesrv/shop with its user gamesrv-shop",
+      );
+      expect(warning).toContain(
+        "the MariaDB database on server data with any snapshots of it there",
+      );
+      expect(warning).not.toContain("survival");
+      expect(s.deps.reporter.text()).toContain("the MariaDB database on server data");
+      expect([...s.game.applies, ...s.data.applies]).toEqual([]);
+
+      const done = await ownServers();
+      await done.run(true);
+      expect(done.game.facts.linuxGsm).toEqual([{ app: "survival", unit: true, home: true }]);
+      expect(done.game.facts.linuxGsmUsers).toEqual(["gamesrv-survival"]);
+      expect(changed(done.data)[0]?.slice(0, 2)).toEqual(["teardown", true]);
+      const shown = JSON.stringify([
+        done.asked,
+        done.handler.requests,
+        done.deps.audit.entries,
+        done.deps.reporter.text(),
+      ]);
+      for (const secret of done.secrets) expect(shown).not.toContain(secret);
+    });
+
+    it("with --delete-data names the database on data even when the game host has no data left", async () => {
+      const s = await ownServers({ home: false });
+      s.game.facts = {
+        ...s.game.facts,
+        dirs: s.game.facts.dirs.map((dir) => ({ ...dir, entries: 0 })),
+      };
+      await expect(s.run(true, false)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+      expect(s.asked[0]?.dataWarning).toContain("the MariaDB database on server data");
+      expect([...s.game.applies, ...s.data.applies]).toEqual([]);
+    });
+  },
+);
+
+describe.skipIf(!findExecutable("git"))("--delete-data with the user's own extra server", () => {
+  it("names the database on it beside the cloud server's own warning", async () => {
+    const plan = deployedSplit("own");
+    const s = await setup(plan);
+    const host = ownDataServer(plan, s.deps.paths.projectId);
+    const asked = async (deleteData: boolean) => {
+      let warning: string | undefined;
+      await runDestroy(s.deps, {
+        services: {
+          ...s.services,
+          remote: rootShell,
+          own: { host, verifyLogin: async () => true },
+        },
+        snapshot: false,
+        deleteData,
+        confirm: async (preview) => {
+          warning = preview.dataWarning;
+          return false;
+        },
+      }).catch(() => undefined);
+      return warning ?? "";
+    };
+    expect(await asked(false)).not.toContain("server data");
+    expect(await asked(true)).toContain("the PostgreSQL database on server data");
+    expect(host.applies).toEqual([]);
   });
 });

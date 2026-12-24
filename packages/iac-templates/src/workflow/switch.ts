@@ -9,6 +9,7 @@ import {
   gameServerAgentOf,
   hasRemoteAppCopies,
   type ImageBuilder,
+  linuxGsmOf,
   poolerName,
   postgresPooler,
   requireWebProcess,
@@ -1385,7 +1386,8 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
  * The marker in the app's folder while the app is held, so nothing deploys, starts the app or
  * changes its data ({@link heldRefusal}). It says who holds it: empty while `opscrew restore` holds
  * the app (`snapshot.sh hold` leaves it and `resume` removes it), as its data may be partly
- * restored; `rotation <hash>` while a credential rotation does ({@link ROTATION_HOLDER},
+ * restored, or `restore` and the services whose data must still go back (core's `restoreHoldText`);
+ * `rotation <hash>` while a credential rotation does ({@link ROTATION_HOLDER},
  * `rotate.sh`), as its services may have new values the app does not use yet; `promotion <time>`
  * while `opscrew db promote` switches the app to its database's standby; `encryption <time>` after
  * the data was moved into its encrypted volume, until the encrypted plan's first deploy
@@ -1430,7 +1432,13 @@ export function endEncryptionHold(plan: DeployPlan): string[] {
  * app with data on one of its servers can have ({@link holdsData}).
  */
 export function heldSaid(plan: DeployPlan, variable: string, prefix: string): string {
-  const restore = `${prefix}a restore holds the app (${RESTORE_HELD} in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app's folder as the deploy user, then try again.`;
+  // A native game's host with its data on other servers has no snapshot.sh, and its copies record
+  // no version (093).
+  const native = linuxGsmOf(plan) !== undefined && snapshotParts(plan, APP_SERVER).length === 0;
+  const end = native
+    ? `finish the restore with opscrew restore <copy> --allow-other-version, or, once you know the data is whole, remove ${RESTORE_HELD} in the app's folder as the deploy user and start the game`
+    : "finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app's folder as the deploy user";
+  const restore = `${prefix}a restore holds the app (${RESTORE_HELD} in its folder), so its data may be partly restored: ${end}, then try again.`;
   const byRotation = rotationSaid(plan, variable, prefix);
   const byMove = moveSaid(plan, prefix, "");
   if (!holdsData(plan)) {
