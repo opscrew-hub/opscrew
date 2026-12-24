@@ -425,7 +425,7 @@ describe.skipIf(!runDocker)("a closed app's page in Docker (107)", () => {
     const moved = await get("/old");
     expect([moved.status, moved.headers.location, moved.body]).toEqual([302, "/new", ""]);
     const asked = await get("/admin");
-    expect([asked.status, asked.body]).toEqual([401, ""]);
+    expect([asked.status, asked.body]).toEqual([401, "401 Unauthorized"]);
   }, 120_000);
 
   it.each(["/", "/up"])(
