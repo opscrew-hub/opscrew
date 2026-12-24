@@ -268,7 +268,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
     );
     expect(asked[0]?.servers).toEqual([
       "Server app: the Hetzner Cloud server shop is deleted; OpsCrew takes no snapshot of it.",
-      "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it; OpsCrew takes no snapshot of it.",
+      "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it and any snapshots of it there; OpsCrew takes no snapshot of it.",
     ]);
     // Every plan passes both servers' delete protection off.
     const vars = { delete_protection: "false", data_delete_protection: "false" };
@@ -488,7 +488,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
       ["shop-data", "data"],
     ]);
     expect(asked[0]?.servers).toEqual([
-      "Server app: the Hetzner Cloud server shop is deleted with the PostgreSQL database on it; a snapshot of it is taken first.",
+      "Server app: the Hetzner Cloud server shop is deleted with the PostgreSQL database on it and any snapshots of it there; a snapshot of it is taken first.",
       "Server data (removed from plan.yaml, still in the state): the Hetzner Cloud server shop-data is deleted; a snapshot of it is taken first.",
     ]);
     expect(findCalls).toContainEqual({ app: "shop", names: ["shop-data"] });
@@ -1110,7 +1110,7 @@ describe.skipIf(!findExecutable("git"))(
       ]);
       expect(asked[0]?.servers).toEqual([
         "Server app: the Hetzner Cloud server shop is deleted; OpsCrew takes no snapshot of it.",
-        "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it; OpsCrew takes no snapshot of it.",
+        "Server data: the Hetzner Cloud server shop-data is deleted with the PostgreSQL database on it and any snapshots of it there; OpsCrew takes no snapshot of it.",
       ]);
 
       const kept = await setup(deployedNative("hetzner"));
@@ -1193,7 +1193,11 @@ describe.skipIf(!findExecutable("git"))(
             return confirmed;
           },
         });
-      return { ...s, deps, game, data, asked, run };
+      // What this computer keeps of the app, and what its servers' env files hold.
+      const secrets = [fakeSecret("stripe-live-key", "db"), deps.env.HCLOUD_TOKEN ?? ""];
+      await writeFile(join(deps.paths.root, ".env"), `DB_SECRET=${secrets[0]}\n`);
+      expect(secrets.every((secret) => secret.length > 8)).toBe(true);
+      return { ...s, deps, game, data, asked, run, secrets };
     }
 
     /** Each step a server's host plans changed, with whether its plan deletes data. */
@@ -1237,7 +1241,9 @@ describe.skipIf(!findExecutable("git"))(
       expect(warning).toContain(
         "its game server's files in /srv/gamesrv/shop with its user gamesrv-shop",
       );
-      expect(warning).toContain("the MariaDB database on server data");
+      expect(warning).toContain(
+        "the MariaDB database on server data with any snapshots of it there",
+      );
       expect(warning).not.toContain("survival");
       expect(s.deps.reporter.text()).toContain("the MariaDB database on server data");
       expect([...s.game.applies, ...s.data.applies]).toEqual([]);
@@ -1247,6 +1253,13 @@ describe.skipIf(!findExecutable("git"))(
       expect(done.game.facts.linuxGsm).toEqual([{ app: "survival", unit: true, home: true }]);
       expect(done.game.facts.linuxGsmUsers).toEqual(["gamesrv-survival"]);
       expect(changed(done.data)[0]?.slice(0, 2)).toEqual(["teardown", true]);
+      const shown = JSON.stringify([
+        done.asked,
+        done.handler.requests,
+        done.deps.audit.entries,
+        done.deps.reporter.text(),
+      ]);
+      for (const secret of done.secrets) expect(shown).not.toContain(secret);
     });
 
     it("with --delete-data names the database on data even when the game host has no data left", async () => {

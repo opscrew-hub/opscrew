@@ -1,9 +1,15 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
+import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../promote/__fixtures__/world";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
+import { SERVER_IPV4 } from "../testing";
+import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY, snapshotsDocker } from "./__fixtures__/bucket";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import {
   DATA_IPV4,
@@ -11,20 +17,100 @@ import {
   type SnapshotWorld,
   snapshotWorld,
 } from "./__fixtures__/world";
+import { drillSnapshot } from "./drill";
 import { listSnapshots } from "./list";
 import { restoreSnapshot } from "./restore";
 import { takeSnapshot } from "./take";
 
 const ID = "20261106T190000Z";
 const HELD = ".snapshots/.held";
+/** The copy the fake `snapshot.sh` takes just before a restore. */
+const SAVED = "20261107T120000Z";
+const DUMP_PARTS = [
+  { name: "db", kind: "postgres", file: "db.dump", size: 100, image: IMAGES.postgres.ref },
+];
+const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
+
+/** The error `promise` rejects with. */
+async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
+  const error = await promise.then(
+    () => undefined,
+    (caught: unknown) => caught,
+  );
+  if (!(error instanceof OpsCrewError)) throw new Error(`expected an OpsCrewError, got ${error}`);
+  return error;
+}
+
+/**
+ * The game's systemd unit on the game host, reached as `privilege` says: OpsCrew's host scripts are
+ * answered here, everything else by the world's fake server. `log` has the stops and starts beside
+ * each restore on any server.
+ */
+class FakeGame {
+  unit = "active";
+  tasks = "24";
+  update = "inactive";
+  privilege = "docker";
+  readonly log: string[] = [];
+  /** The next stop or start fails this way. */
+  readonly fail = new Map<string, CommandResult>();
+  /** Runs right before each read of the unit. */
+  onRead: (() => void) | undefined;
+
+  constructor(readonly world: SnapshotWorld) {
+    const connect = world.services.remote;
+    world.services.remote = (host) => {
+      const shell = connect?.(host);
+      if (shell === undefined) throw new Error(`no fake server at ${host}`);
+      return {
+        host,
+        run: async (command, options) => {
+          const answer = host === SERVER_IPV4 ? this.answer(command, options) : undefined;
+          if (answer !== undefined) return answer;
+          if (/snapshot\.sh .*restore/.test(command)) {
+            this.log.push(
+              `restore on ${host === SERVER_IPV4 ? "app" : "data"} (game ${this.unit})`,
+            );
+          }
+          return shell.run(command, options);
+        },
+      };
+    };
+  }
+
+  private answer(command: string, options?: RemoteRunOptions): CommandResult | undefined {
+    const script = `${command}\n${options?.input ?? ""}`;
+    const name = /# opscrew-host: (\S+)/.exec(script)?.[1];
+    if (name === "privilege") return ok(`${this.privilege}\n`);
+    if (name === "native-game-state") {
+      this.onRead?.();
+      return ok(`update ${this.update}\nunit ${this.unit}\ntasks ${this.tasks}\n`);
+    }
+    if (name !== "native-game-stop" && name !== "native-game-start") return undefined;
+    // On a server OpsCrew created, deploy becomes root through Docker only: never through sudo.
+    expect(command.startsWith("docker run --rm -i --privileged")).toBe(this.privilege === "docker");
+    expect(command.startsWith("sudo -n ")).toBe(this.privilege === "sudo");
+    expect(script).toContain(`opscrew-gamesrv-${this.world.plan.app.name}.service`);
+    const action = name.slice("native-game-".length);
+    this.log.push(action);
+    const failed = this.fail.get(action);
+    this.fail.delete(action);
+    if (failed !== undefined) return failed;
+    this.unit = action === "stop" ? "inactive" : "active";
+    this.tasks = action === "stop" ? "[not set]" : "24";
+    return ok();
+  }
+}
 
 /**
  * Arma Reforger in staging with PostgreSQL `db` on `data` (feature 093): the game host has only the
  * game's login in the app's folder, so neither `snapshot.sh` nor the image's `.env`.
  */
-async function nativeSnapshots(): Promise<SnapshotWorld> {
+async function nativeSnapshots(
+  change: (plan: DeployPlan) => DeployPlan = (plan) => plan,
+): Promise<SnapshotWorld> {
   const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
-  const world = await snapshotWorld(inEnvironment(plan, "staging"));
+  const world = await snapshotWorld(inEnvironment(change(plan), "staging"));
   const app = world.servers.app;
   if (app === undefined) throw new Error("no game host");
   await rm(join(app.dir, "snapshot.sh"));
@@ -33,18 +119,33 @@ async function nativeSnapshots(): Promise<SnapshotWorld> {
   return world;
 }
 
+/** The same game with `db` beside it on the game host, which then has `snapshot.sh`. */
+async function oneHost(): Promise<SnapshotWorld> {
+  const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+  const { servers: _servers, network: _network, ...rest } = plan;
+  const world = await snapshotWorld(
+    inEnvironment(
+      DeployPlanSchema.parse({
+        ...rest,
+        services: plan.services.map(({ server: _server, ...service }) => service),
+      }),
+      "staging",
+    ),
+  );
+  await rm(join(world.servers.app?.dir ?? "", ".env"));
+  return world;
+}
+
 /** Stores a snapshot of `db` on server data, which records no version: a game has none. */
-async function storeDb(world: SnapshotWorld): Promise<void> {
+async function storeDb(world: SnapshotWorld, server = "data", id = ID): Promise<void> {
   const about = {
-    id: ID,
+    id,
     kind: "manual",
     taken: "2026-11-06T19:00:00Z",
     version: "",
-    services: [
-      { name: "db", kind: "postgres", file: "db.dump", size: 100, image: IMAGES.postgres.ref },
-    ],
+    services: DUMP_PARTS,
   };
-  await world.servers.data?.write(`.snapshots/${ID}/about.json`, `${JSON.stringify(about)}\n`);
+  await world.servers[server]?.write(`.snapshots/${id}/about.json`, `${JSON.stringify(about)}\n`);
 }
 
 describe.skipIf(!SH_AVAILABLE)(
@@ -75,6 +176,7 @@ describe.skipIf(!SH_AVAILABLE)(
       await storeDb(world);
       const data = world.servers.data;
       const heldDuring: (string | undefined)[] = [];
+      new FakeGame(world);
       const connect = world.services.remote;
       world.services.remote = (host) => {
         const shell = connect?.(host);
@@ -99,37 +201,280 @@ describe.skipIf(!SH_AVAILABLE)(
       });
       expect(restored.services).toEqual([{ name: "db", server: "data" }]);
       expect(await data?.calls()).toContain(`restore ${ID}`);
-      // The empty hold a restore leaves, which the deploy workflow stops on, gone afterwards.
-      expect(heldDuring).toEqual([""]);
+      // A restore's hold, which the deploy workflow stops on, gone afterwards.
+      expect(heldDuring).toEqual(["restore\n"]);
       expect(await world.servers.app?.read(HELD)).toBeUndefined();
       expect(await world.servers.app?.read("app.env")).toBe("# the game's login\n");
     });
 
-    it("says before the approval that the game isn't stopped, and how to stop it", async () => {
+    const restore = (world: SnapshotWorld, id = ID) =>
+      restoreSnapshot(world.deps, id, { services: world.services, allowOtherVersion: true });
+    const layouts = [
+      ["on another server", nativeSnapshots, "data"],
+      ["on the game host", oneHost, "app"],
+    ] as const;
+
+    it.each(layouts)(
+      "stops the running game for the restore of db %s, then starts it",
+      async (_where, make, server) => {
+        const world = await make();
+        const game = new FakeGame(world);
+        await storeDb(world, server);
+        await restore(world);
+        expect(game.log).toEqual(["stop", `restore on ${server} (game inactive)`, "start"]);
+        expect(await world.servers.app?.read(HELD)).toBeUndefined();
+        const details = world.handler.requests.at(-1)?.details ?? "";
+        const unit = `opscrew-gamesrv-${world.plan.app.name}.service`;
+        expect(details).toContain(`The game stops: OpsCrew stops ${unit} before the restore`);
+        expect(details).toContain("starts it again once the data is back");
+        expect(details).toContain("usually a few minutes, longer for a large database");
+        expect(details).toContain("a deploy that starts stops with an error and changes nothing");
+        expect(details).not.toContain("deploys wait");
+        expect(world.deps.reporter.text()).toContain("The game runs again.");
+        const audited = world.deps.audit.entries.map((entry) => entry.action);
+        expect(audited).toContain("stop the game for a restore");
+        expect(audited).toContain("start the game for a restore");
+      },
+    );
+
+    it("leaves a stopped game stopped, and says how to start it", async () => {
       const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      game.unit = "inactive";
       await storeDb(world);
-      await restoreSnapshot(world.deps, ID, {
-        services: world.services,
-        allowOtherVersion: true,
-      });
-      const details = world.handler.requests.at(-1)?.details ?? "";
-      expect(details).toContain("OpsCrew doesn't stop the game");
-      expect(details).toContain(
-        `sudo systemctl stop opscrew-gamesrv-${world.plan.app.name}.service`,
-      );
-      expect(details).not.toContain("the app stops until its data is back");
-      expect(everythingShown(world)).not.toContain("stopping it");
+      await restore(world);
+      expect(game.log).toEqual(["restore on data (game inactive)"]);
+      expect(world.handler.requests.at(-1)?.details).toContain("OpsCrew leaves it stopped");
+      const said = world.deps.reporter.text();
+      expect(said).toContain("The game is still stopped: start it on its server with `docker run");
+      expect(said).toContain(`systemctl start opscrew-gamesrv-${world.plan.app.name}.service`);
     });
 
-    it("keeps the hold when the data may be partly changed", async () => {
+    it("starts the game again when the restore failed and the data was put back", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      await storeDb(world);
+      await world.servers.data?.write("restore.exit", "1");
+      await world.servers.data?.write("restore.stderr", "nothing changed\n");
+      await failure(restore(world));
+      expect(game.log.at(-1)).toBe("start");
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+    });
+
+    it.each(layouts)(
+      "keeps the game stopped and the hold when the data %s may be partly changed, until its copy is back",
+      async (_where, make, server) => {
+        const world = await make();
+        const game = new FakeGame(world);
+        await storeDb(world, server);
+        await world.servers[server]?.write("restore.exit", "5");
+        await world.servers[server]?.write("restore.stderr", "the put-back failed\n");
+        const error = await failure(restore(world));
+        expect(error.message).toContain(
+          "may be partly changed, and deploys stay held and the game stays stopped until that data is back",
+        );
+        expect(error.hint).toContain(
+          `opscrew restore ${SAVED} --env staging --allow-other-version`,
+        );
+        expect(error.hint).toContain("starts the game");
+        expect(game.log).toEqual(["stop", `restore on ${server} (game inactive)`]);
+        expect(await world.servers.app?.read(HELD)).toBe("restore\n");
+
+        // The command it names puts the data back and starts the game that ran.
+        await storeDb(world, server, SAVED);
+        await rm(join(world.servers[server]?.dir ?? "", "restore.exit"));
+        await restore(world, SAVED);
+        expect(world.handler.requests.at(-1)?.details).toContain(
+          "is stopped since an earlier restore that didn't finish",
+        );
+        expect(game.log.slice(2)).toEqual([`restore on ${server} (game inactive)`, "start"]);
+        expect(await world.servers.app?.read(HELD)).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ["none", "root"],
+      ["sudo-password", "sudo"],
+    ])("refuses while the game runs and the login has no way to root (%s)", async (privilege) => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      game.privilege = privilege;
+      await storeDb(world);
+      const error = await failure(restore(world));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain(
+        `sudo systemctl stop opscrew-gamesrv-${world.plan.app.name}.service`,
+      );
+      expect(world.handler.requests).toEqual([]);
+      // Stopped by the user, it is restored and stays stopped.
+      game.unit = "inactive";
+      await restore(world);
+      expect(game.log).toEqual(["restore on data (game inactive)"]);
+    });
+
+    it("refuses while the game starts, stops or updates", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      await storeDb(world);
+      game.unit = "activating";
+      expect((await failure(restore(world))).message).toContain("is starting or stopping");
+      game.unit = "active";
+      game.update = "active";
+      expect((await failure(restore(world))).message).toContain("The game's update runs");
+      expect(world.handler.requests).toEqual([]);
+      expect(game.log).toEqual([]);
+    });
+
+    it("changes nothing when the game doesn't stop, or started after the approval", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      await storeDb(world);
+      game.fail.set("stop", {
+        exitCode: 3,
+        stdout: "",
+        stderr: "opscrew: systemd could not stop it.\n",
+      });
+      const error = await failure(restore(world));
+      expect(error.message).toContain("systemd could not stop it.");
+      expect(error.message).toContain("no data was changed. The game runs.");
+      expect(game.log).toEqual(["stop", "start"]);
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+
+      const late = await nativeSnapshots();
+      const started = new FakeGame(late);
+      await storeDb(late);
+      started.unit = "inactive";
+      let reads = 0;
+      started.onRead = () => {
+        reads += 1;
+        if (reads === 2) started.unit = "active";
+      };
+      expect((await failure(restore(late))).message).toContain(
+        "started after the restore was planned",
+      );
+      expect(started.log).toEqual([]);
+      expect(await late.servers.app?.read(HELD)).toBeUndefined();
+    });
+
+    it("names the start command when the game doesn't start again, with the deploys let through", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      await storeDb(world);
+      game.fail.set("start", { exitCode: 3, stdout: "", stderr: "opscrew: no tmux.\n" });
+      const error = await failure(restore(world));
+      expect(error.message).toContain(`OpsCrew restored the snapshot ${ID}`);
+      expect(error.message).toContain("The game did not start again");
+      expect(error.hint).toContain("systemctl start opscrew-gamesrv-");
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+    });
+
+    it("takes the hold only under the app's start lock, and keeps an unfinished restore's", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      game.unit = "inactive";
+      await storeDb(world);
+      await world.servers.app?.write(HELD, "restore\n");
+      await world.servers.app?.write("lock.held", "");
+      const error = await failure(restore(world));
+      expect(error.message).toContain("A deploy or another change of the app is running there.");
+      expect(game.log).toEqual([]);
+      expect(await world.servers.app?.read(HELD)).toBe("restore\n");
+    });
+
+    it("never removes a hold that another change took meanwhile", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      await storeDb(world);
+      const rotation = `rotation ${"a".repeat(64)}\n`;
+      const connect = world.services.remote;
+      world.services.remote = (host) => {
+        const shell = connect?.(host);
+        if (shell === undefined) throw new Error("no shell");
+        return {
+          host,
+          run: async (command, options) => {
+            const result = await shell.run(command, options);
+            if (game.log.at(-1) === "start") await world.servers.app?.write(HELD, rotation);
+            return result;
+          },
+        };
+      };
+      await restore(world);
+      expect(await world.servers.app?.read(HELD)).toBe(rotation);
+    });
+
+    it("restores the copy from the bucket with --from offsite", async () => {
+      const world = await nativeSnapshots((plan) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          snapshots: {
+            offsite: { provider: "hetzner", bucket: "shop-backups", region: "fsn1" },
+          },
+        }),
+      );
+      const game = new FakeGame(world);
+      const key = generateAgeIdentity();
+      const bucket = new FakeBucket("shop-backups");
+      const about = {
+        id: ID,
+        kind: "manual",
+        taken: "2026-11-06T19:00:00Z",
+        version: "",
+        services: DUMP_PARTS.map((part) => ({ ...part, size: 4 })),
+      };
+      bucket.put(`${ID}/data/db.dump.age`, "dump", key.recipient);
+      bucket.put(`${ID}/data/about.json.age`, JSON.stringify(about), key.recipient);
+      world.deps.env = { ...world.deps.env, ...OFFSITE_ENV };
+      world.deps.runner = bucket.runner(world.deps.runner);
+      world.deps.streams = bucket.streams();
+      const folder = `/srv/apps/${world.plan.app.name}/.snapshots`;
+      const docker = snapshotsDocker(folder);
+      const reached: string[] = [];
+      await restoreSnapshot(world.deps, ID, {
+        services: {
+          ...world.services,
+          docker: (server: string) => {
+            reached.push(server);
+            return docker;
+          },
+        },
+        from: "offsite",
+        identity: key.identity,
+        allowOtherVersion: true,
+      });
+      expect(reached).toEqual(["data"]);
+      expect(docker.folders.get(folder)?.files.get(`${ID}/db.dump`)?.data?.toString()).toBe("dump");
+      expect(game.log).toEqual(["stop", "restore on data (game inactive)", "start"]);
+      const shown = everythingShown(world);
+      for (const secret of [OFFSITE_KEY.secretAccessKey, OFFSITE_KEY.accessKeyId, key.identity]) {
+        expect(shown).not.toContain(secret);
+      }
+    });
+
+    it("refuses a restore drill, as the game host keeps no data", async () => {
       const world = await nativeSnapshots();
       await storeDb(world);
-      await world.servers.data?.write("restore.exit", "5");
-      await world.servers.data?.write("restore.stderr", "the put-back failed\n");
-      await expect(
-        restoreSnapshot(world.deps, ID, { services: world.services, allowOtherVersion: true }),
-      ).rejects.toThrow("may be partly changed, and deploys stay held");
-      expect(await world.servers.app?.read(HELD)).toBe("");
+      const error = await failure(
+        drillSnapshot(world.deps, undefined, { services: world.services }),
+      );
+      expect(error.message).toContain("keeps no data on the app's server");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(world.handler.requests).toEqual([]);
+    });
+
+    it("shows no secret or address in a snapshot, a list or a restore", async () => {
+      const world = await nativeSnapshots();
+      new FakeGame(world);
+      await storeDb(world);
+      const secret = fakeSecret("stripe-live-key", "native-restore");
+      await world.servers.app?.write("app.env", `DB_SECRET=${secret}\n`);
+      await world.servers.data?.write("db.env", `POSTGRES_PASSWORD=${secret}\n`);
+      const taken = await takeSnapshot(world.deps, { services: world.services });
+      const listed = await listSnapshots(world.deps, { services: world.services });
+      await restore(world);
+      const shown = `${everythingShown(world)}${JSON.stringify([taken, listed])}`;
+      for (const hidden of [secret, DATA_IPV4, SERVER_IPV4]) expect(shown).not.toContain(hidden);
     });
 
     it("never takes over another's hold", async () => {

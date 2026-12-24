@@ -116,8 +116,9 @@ describe("the runbook of a native LinuxGSM game", () => {
         "The workflow deploys each of them with Docker Compose on its server, then checks that the game server reaches it.",
       );
       expect(text).toContain("`/srv/apps/bot/app.env` on the game server");
-      expect(text).toContain("After `opscrew rotate <name>`, the next deploy updates `app.env`.");
-      expect(text).toContain("Update the game's config by hand with the new values.");
+      expect(text).toContain(
+        "`opscrew rotate <name>` writes the new values to `app.env` and stops the old ones: copy them into that config, then restart the game.",
+      );
       // Only the services on the game host get the Compose line about this host.
       expect(text).not.toContain("The workflow also deploys the supporting services");
       expect(
