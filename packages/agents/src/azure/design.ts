@@ -26,8 +26,8 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
-import { cronName, workerName } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
+import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
@@ -242,45 +242,6 @@ function withDeployedSizes(
     ...kept.flatMap((path) => CHANGES[path] ?? []),
   ].join(" ");
   return { target: result, line };
-}
-
-/** The app's workers and cron jobs, found or declared: nothing runs them on Azure. */
-function idleProcesses(
-  { workers, cronJobs }: ProjectFacts,
-  declared: DeclaredApp | undefined,
-): string | undefined {
-  const named = (
-    found: readonly string[],
-    own: readonly { readonly name: string; readonly enabled?: boolean | undefined }[] = [],
-  ) => {
-    const names = new Set(found);
-    for (const { name, enabled } of own) {
-      if (enabled === false) names.delete(name);
-      else names.add(name);
-    }
-    return [...names];
-  };
-  const kinds = [
-    [
-      "worker",
-      named(
-        (workers ?? []).map(({ name }) => workerName(name)),
-        declared?.processes?.workers,
-      ),
-    ],
-    [
-      "cron job",
-      named(
-        (cronJobs ?? []).map((job) => (job.source === "cron.php" ? "cron" : cronName(job.route))),
-        declared?.processes?.cron,
-      ),
-    ],
-  ] as const;
-  const idle = kinds.flatMap(([kind, names]) =>
-    names.length === 0 ? [] : [`the ${kind}${names.length === 1 ? "" : "s"} ${listText(names)}`],
-  );
-  if (idle.length === 0) return undefined;
-  return `On Azure, OpsCrew runs only the web process of an app: ${idle.join(" and ")} won't run there. Run them somewhere else, or choose a server, where OpsCrew runs them too.`;
 }
 
 /**
@@ -527,7 +488,7 @@ export async function runAzureDesign(
       `The app is deployed, and this azure-${finalTarget.preset} design changes it. ${changes.join(" ")}`,
     );
   }
-  const idle = idleProcesses(rawFacts, rawDeclared);
+  const idle = idleProcesses("azure", rawFacts, rawDeclared);
   if (idle !== undefined) warnings.push(idle);
   const php = managedPhpNotes({
     cloud: "azure",

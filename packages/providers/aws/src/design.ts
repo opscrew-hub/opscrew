@@ -444,7 +444,8 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   // drops no job. A compute that runs workers for them, or for the plan's own (runsWorkers).
   const workerTasks = input.facts.workers?.length ?? 0;
   const runsWorkers = workerTasks > 0 || input.runsWorkers === true;
-  const hasCron = (input.facts.cronJobs?.length ?? 0) > 0 || detectedServices.includes("cron");
+  // A scheduling library in the app's code. Design names the app's own cron jobs (`idleProcesses`).
+  const hasCron = detectedServices.includes("cron") && !input.facts.cronJobs?.length;
   const hasWebsockets = detectedServices.includes("websocket");
   const hasQueue = detectedServices.includes("queue") || workerTasks > 0;
   // Network: lean & balanced avoid NAT Gateway ($36.50/mo) by default; production-ha uses one + a free S3 Gateway Endpoint unless pins.noNat.

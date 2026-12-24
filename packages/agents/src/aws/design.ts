@@ -29,6 +29,7 @@ import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } fro
 import { applyCloudChoices } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
+import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
@@ -404,6 +405,8 @@ export async function runAwsDesign(
       },
     );
   }
+  const idle = idleProcesses("aws", rawFacts, rawDeclared);
+  if (idle !== undefined) warnings.push(idle);
   const php = managedPhpNotes({
     cloud: "aws",
     compute: finalTarget.compute,

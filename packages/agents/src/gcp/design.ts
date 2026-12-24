@@ -23,6 +23,7 @@ import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
 import { withDatabaseTls } from "../design/database-tls";
+import { idleProcesses } from "../design/idle-processes";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
@@ -283,6 +284,8 @@ export async function runGcpDesign(
       );
     }
   }
+  const idle = idleProcesses("gcp", rawFacts, rawDeclared);
+  if (idle !== undefined) warnings.push(idle);
   const php = managedPhpNotes({
     cloud: "gcp",
     compute: finalTarget.compute,
