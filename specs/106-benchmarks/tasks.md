@@ -50,7 +50,7 @@ T10608), which stands on its own if the first is late. Paths without a package a
   - **Owns:** `docs/guide/tuning.md`, links from the game, radio and bot guides
   - **Accept:** each setting, why, its source, and how to undo it.
   - **Effort:** low.
-- [ ] T10610 `--no-wait` (asked for by the hosted dashboard on #566; after T10605)
+- [x] T10610 `--no-wait` (asked for by the hosted dashboard on #566; after T10605)
   - **Owns:** the command in `packages/cli`, `packages/agents/src/benchmark/`, `docs/guide/benchmark.md`
   - **Accept:** `contracts/commands.md`, `--no-wait` and `opscrew-benchmark-started`; refused without `--approve`
     and with the other modes. A run whose server part didn't start is an error, never "started".
