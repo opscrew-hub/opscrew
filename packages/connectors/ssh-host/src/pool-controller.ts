@@ -840,7 +840,7 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   goes=no
   id=$(sed -n 's/^  "poolId": "\\([^"]*\\)",$/\\1/p' "$RECIPE_FILE")
   if [ -n "$id" ] && [ "$id" != "$POOL_ID" ]; then
-    fail "The pool on app has the id $id, and this plan has $POOL_ID: another computer installed that one. With this one's id nobody would find its servers at your provider. Nothing was changed. Run the command again."
+    fail "The pool on app has the id $id, and this plan has $POOL_ID: another computer installed that one. With this one's id nobody would find its servers at your provider, so the program there stays as it is."
   fi
   was=$(sed -n -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$RECIPE_FILE" | tr '\\n' ' ')
   if [ "\${was% }" != "$PLACE" ]; then goes=yes; fi

@@ -6,6 +6,7 @@
  *
  * It holds no credential and no address.
  */
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { PoolIdSchema } from "@opscrew/controllers";
 import {
@@ -162,6 +163,15 @@ export async function writePoolRecord(
  */
 export async function clearPoolRecord(paths: Pick<ProjectPaths, "stateDir">): Promise<void> {
   await writeFileAtomic(poolRecordFile(paths), `${JSON.stringify({ version: 1, gone: true })}\n`);
+}
+
+/** Keeps this computer's record as it is now: what it returns puts it back. */
+export async function keepPoolRecord(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<() => Promise<void>> {
+  const file = poolRecordFile(paths);
+  const text = await readTextIfExists(file);
+  return () => (text === undefined ? rm(file, { force: true }) : writeFileAtomic(file, text));
 }
 
 /**

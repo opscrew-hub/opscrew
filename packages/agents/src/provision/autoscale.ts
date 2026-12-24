@@ -71,7 +71,12 @@ import {
   type HostPlanStep,
 } from "../shared";
 import { poolIdOf, recordPool } from "../shared/pool-id";
-import { poolRecordOf, requireNoLeftPool } from "../shared/pool-record";
+import {
+  keepPoolRecord,
+  poolRecordOf,
+  readPoolRecord,
+  requireNoLeftPool,
+} from "../shared/pool-record";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -91,11 +96,13 @@ import {
 } from "./created-servers";
 import { readDeployWorkflow } from "./deploy-workflow";
 import { follows } from "./plan-steps";
+import { resourceText } from "./pool-from-here";
 import {
   missingPoolCredential,
   type PreparedPool,
   preparePool,
   rehearsalError,
+  unlistedServersText,
 } from "./pool-install";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
@@ -1022,6 +1029,40 @@ function poolApprovalDetails(
   ];
 }
 
+/**
+ * Runs `install`, which puts the pool's program on `app`. It has the new pool on record before the
+ * apply, but `app` refuses the program when another computer installed a pool there meanwhile, with an
+ * id of its own. Then this computer's record is what it was: with the new one every later run would stop.
+ */
+async function keepingRecord<T>(
+  deps: Pick<PhaseDeps, "paths">,
+  command: string,
+  install: () => Promise<T>,
+): Promise<T> {
+  const before = await readPoolRecord(deps.paths);
+  const putBack = await keepPoolRecord(deps.paths);
+  try {
+    return await install();
+  } catch (error) {
+    if (!(error instanceof HostApplyError) || !/The pool on app has the id /.test(error.message)) {
+      throw error;
+    }
+    await putBack();
+    const hint = [
+      before?.poolId === undefined
+        ? `Run \`${command}\` again: it takes the pool's id from app.`
+        : `Run \`${command}\` again: it says how to go on, as this computer has another pool on record.`,
+      ...(error.applied.includes("autoscale-pool")
+        ? [
+            "This run's token is on app already. If it isn't one for the project of the pool there, set the right one and run `opscrew rotate controller-token` for this app and environment on the computer that set that pool up.",
+          ]
+        : []),
+    ].join(" ");
+    const { code, message, applied, notes } = error;
+    throw new HostApplyError(code, message, applied, { hint, cause: error, notes });
+  }
+}
+
 /** `error` of the controller's host plan, with what may be left when it stopped in the rehearsal. */
 function stoppedInRehearsal(
   error: unknown,
@@ -1104,7 +1145,9 @@ export async function renewCreatedServerKeys(
   });
   const approval = await approveHostPlan(deps, step);
   await input.stop(remote);
-  const outcome = await applyApprovedHostPlan(deps, step, approval);
+  const outcome = await keepingRecord(deps, command, () =>
+    applyApprovedHostPlan(deps, step, approval),
+  );
   const keys = (await read())?.pool?.keys?.[name] ?? {};
   requireCreatedServerKeys(plan, keys, command);
   return { keys, outcome };
@@ -1511,25 +1554,32 @@ export async function applyAutoscaleController(
     const changes = poolPlan.steps.some(({ state }) => state === "change");
     const released = hasPoolRelease(facts, plan.app.name);
     const tried = poolRehearsed(facts, plan.app.name, desired.pool);
+    const unlisted =
+      prepared === undefined || hasPoolProgram(facts, plan.app.name)
+        ? undefined
+        : await unlistedServersText(deps, input, prepared);
     outcomes.push(
-      await approveAndApplyHostPlan(deps, {
-        ...step,
-        plan: poolPlan,
-        ...(changes
-          ? {
-              intro: [
-                ...intro,
-                ...poolApprovalDetails(plan, {
-                  credentialChanges,
-                  released,
-                  tried,
-                  command: input.command,
-                }),
-              ],
-            }
-          : {}),
-        ...(input.planOnly === true ? { planOnly: true } : {}),
-      }),
+      await keepingRecord(deps, input.command, () =>
+        approveAndApplyHostPlan(deps, {
+          ...step,
+          plan: poolPlan,
+          ...(changes
+            ? {
+                intro: [
+                  ...(unlisted === undefined ? [] : [unlisted]),
+                  ...intro,
+                  ...poolApprovalDetails(plan, {
+                    credentialChanges,
+                    released,
+                    tried,
+                    command: input.command,
+                  }),
+                ],
+              }
+            : {}),
+          ...(input.planOnly === true ? { planOnly: true } : {}),
+        }),
+      ),
     );
     if (input.planOnly === true && changes) {
       follows(
@@ -1560,9 +1610,9 @@ export async function applyAutoscaleController(
     if (!hasPoolRelease(facts, plan.app.name)) {
       // Without a release nothing asked this `app` for a server, so what is there is older than it.
       const before =
-        prepared?.listed === undefined
+        prepared?.listed === undefined || prepared.listed.length === 0
           ? ""
-          : ` ${prepared.access.provider.displayName} still has ${prepared.listed} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
+          : ` ${prepared.access.provider.displayName} still has ${listText(prepared.listed.map(resourceText))} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
       const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling is off.${before}`;
       if (input.planOnly === true) follows(deps, input.later, waits);
       else if (input.next !== undefined) input.next.push(waits);
@@ -1571,7 +1621,12 @@ export async function applyAutoscaleController(
     }
   }
 
-  const hostPlan = planAutoscale({ app: plan.app.name, desired, facts });
+  const hostPlan = planAutoscale({
+    app: plan.app.name,
+    desired,
+    facts,
+    listed: prepared?.listed,
+  });
   const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: appRemote,

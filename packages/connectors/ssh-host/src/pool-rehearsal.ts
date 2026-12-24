@@ -16,6 +16,7 @@
  * there is `pool.rehearsal` in `.controllers`: the step holds a lock on it for as long as it runs, and
  * the program, which runs every minute, takes the server away once nobody does.
  */
+import type { PoolResource } from "@opscrew/contracts";
 import { APP_WAITS_FNS, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { poolSecretsDir } from "./autoscale-pool";
@@ -85,17 +86,33 @@ function tryCostText(
 }
 
 /**
- * What the provider had of the pool at the program's last look, for people. The try deletes it first:
- * while nothing scales yet, no copy of the app that serves is on it.
+ * What the provider has of the pool, for people: what this computer read there (`resources`) and what
+ * the program on `app` had at its last look, as neither has to know of all of it yet. The try deletes it
+ * first: while nothing scales yet, no copy of the app that serves is on it.
  */
-function leftBeforeText(facts: AutoscaleFacts | undefined, app: string): string {
-  const scales = facts?.instances.some((one) => one.app === app && one.timer.active) === true;
-  const listed = scales ? [] : (facts?.pool?.listed?.[app] ?? []);
-  if (listed.length === 0) return "";
-  const names = listed.map(({ name, id }) =>
-    id === undefined ? `what is left of ${name}` : `${name} (id ${id})`,
-  );
-  return `First it deletes what your provider still has of this pool, with addresses and disks, as that costs money: ${names.join(", ")}. `;
+function leftBeforeText(
+  facts: AutoscaleFacts | undefined,
+  app: string,
+  resources: readonly PoolResource[],
+): string {
+  if (facts?.instances.some((one) => one.app === app && one.timer.active) === true) return "";
+  const listed = facts?.pool?.listed?.[app] ?? [];
+  // `app` has the ids as they are in its file.
+  const servers = new Map([
+    ...listed.flatMap(({ name, id }) => (id === undefined ? [] : [[id, { name, id }] as const])),
+    ...resources
+      .filter(({ kind }) => kind === "server")
+      .map(({ name, id }) => [encodeURIComponent(id), { name, id }] as const),
+  ]);
+  const named = new Set([...servers.values()].map(({ name }) => name));
+  const rest = [...resources, ...listed].map(({ name }) => name).filter((name) => !named.has(name));
+  const texts = [
+    ...[...servers.values()].map(({ name, id }) => `${name} (id ${id})`),
+    ...[...new Set(rest)].map((name) => `what is left of ${name}`),
+  ];
+  if (texts.length === 0) return "";
+  // Sorted, so that the plan has the same hash in whatever order they were listed.
+  return `First it deletes what your provider still has of this pool, with addresses and disks, as that costs money: ${texts.sort().join(", ")}. `;
 }
 
 /** The start of a line that says how far the step is ({@link ApplyOptions.onProgress}). */
@@ -155,11 +172,15 @@ export function rehearsalOf(desired: DesiredAutoscale):
   };
 }
 
-/** The step that tries one server; undefined for copies on servers that stay. */
+/**
+ * The step that tries one server; undefined for copies on servers that stay. `listed`: what the provider
+ * has of the pool, when this computer could ask it.
+ */
 export function poolRehearsalStep(
   facts: AutoscaleFacts | undefined,
   app: string,
   desired: DesiredAutoscale,
+  listed: readonly PoolResource[] = [],
 ): HostStep | undefined {
   const tries = rehearsalOf(desired);
   const { pool } = desired;
@@ -174,7 +195,7 @@ export function poolRehearsalStep(
     state: inPlace ? "in-place" : "change",
     reason: inPlace
       ? "A server was made there, ran the app and was deleted."
-      : `${leftBeforeText(facts, app)}${tryCostText(hourlyPrice, pool.startedHours)} This shows that the pool's credential can make and delete servers, that a new one reaches app over the private network, and that this release starts there. ${service === "app" ? "It gets no request of a visitor." : `The worker may do a few of its jobs there, and ends them before the server is deleted.`} Scaling is only turned on when all of it worked. The server is deleted however the try ends, also if this computer loses its connection to app.`,
+      : `${leftBeforeText(facts, app, listed)}${tryCostText(hourlyPrice, pool.startedHours)} This shows that the pool's credential can make and delete servers, that a new one reaches app over the private network, and that this release starts there. ${service === "app" ? "It gets no request of a visitor." : `The worker may do a few of its jobs there, and ends them before the server is deleted.`} Scaling is only turned on when all of it worked. The server is deleted however the try ends, also if this computer loses its connection to app.`,
     params: {
       app,
       provider: pool.provider,
@@ -198,6 +219,7 @@ const FAIL_FN = `fail() { echo "\${1%.}" >&2; exit "\${2:-1}"; }\n`;
  * - `in_the_way`: whether no copy may start now, and why in WAY.
  * - `taken_over`: whether another run takes the whole pool away meanwhile, which deletes the server too.
  * - `slot <name>`: its state, until when, and how many creates in a row failed.
+ * - `slot_id <name>`: the id of its server, or of its last one; `-` when it never had one.
  */
 const LOOK_FNS = `say() { printf '${HOST_PROGRESS_PREFIX}%s\\n' "$1" 2>/dev/null || true; }
 note() { printf 'opscrew.note=%s\\n' "$1" 2>/dev/null || true; }
@@ -216,6 +238,7 @@ taken_over() {
 slot() {
   awk -v name="$1" '$1 == name && NF == 8 { print $2 " " $7 " " $8; found = 1; exit } END { if (!found) print "none - 0" }' "$SLOTS_FILE" 2>/dev/null || echo "none - 0"
 }
+slot_id() { awk -v name="$1" '$1 == name && NF == 8 { print $3; exit }' "$SLOTS_FILE" 2>/dev/null || true; }
 hour_of() { # seconds; as people read it, or nothing
   case "$1" in "" | *[!0-9]*) ;; *) date -u -d "@$1" '+%H:%M UTC' 2>/dev/null || true ;; esac
 }
@@ -239,9 +262,16 @@ give_up() { # why
     rm -f "$MARK_FILE"
     fail "Another run takes the servers on demand away, so this one stopped trying them. That run deletes what is there"
   fi
+  # A create that failed at the provider may still make the server there, long after this.
+  _gu_id=''
+  case "$(slot "$NAME")" in "unsure "* | "asked "*) _gu_id=$(slot_id "$NAME"); _gu_id=\${_gu_id:--} ;; esac
   say "It didn't work, so what was made is deleted now."
   if ! clean_up; then still_there "$1"; fi
   rm -f "$MARK_FILE"
+  if [ -n "$_gu_id" ]; then
+    # With an id of its own it came meanwhile, and is deleted.
+    case "$(slot_id "$NAME")" in "" | - | "$_gu_id") fail "The try of a server on demand failed, so scaling isn't on. Your provider lists nothing of it now, and app looks again every minute. $1" ;; esac
+  fi
   fail "The try of a server on demand failed, so scaling isn't on. Nothing of it is left at your provider. $1"
 }
 done_with() {

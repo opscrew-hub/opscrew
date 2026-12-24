@@ -15,7 +15,7 @@
  * `.controllers/active-copies`, and runs `.controllers/start.sh upstreams` so all copies return to
  * ADR 0039's manual copies with no change in cost.
  */
-import type { RemoteExec } from "@opscrew/contracts";
+import type { PoolResource, RemoteExec } from "@opscrew/contracts";
 import {
   CONTROLLER_DECISION_SCRIPT,
   CONTROLLER_DECISION_SHA256,
@@ -1760,6 +1760,11 @@ export interface PlanAutoscaleOptions {
    * before the first server is made.
    */
   only?: "pool" | undefined;
+  /**
+   * What the provider has of the pool, when this computer could ask it: the program on `app` may not have
+   * listed it yet, and what is there before the first server is tried is deleted.
+   */
+  listed?: readonly PoolResource[] | undefined;
   /** The pool's credential, when this plan puts it on `app` too: its step comes before the pool's. */
   credential?: string | undefined;
 }
@@ -1777,7 +1782,7 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
     // Then one server is made and deleted again, before the controller can ask for any.
     options.only === "pool" || desired === undefined
       ? undefined
-      : poolRehearsalStep(options.facts, options.app, desired),
+      : poolRehearsalStep(options.facts, options.app, desired, options.listed),
     options.only === "pool"
       ? undefined
       : autoscaleStep(options.facts, options.app, desired, options.planCopies),

@@ -711,6 +711,9 @@ and workers on demand, the try is a web copy.
 
 - **If the try fails,** scaling stays off and your app runs as before. The message says what went
   wrong, for example that the token can only read, and which server may still be there, with its price.
+  When your provider didn't say whether it made the server, it can still turn up later. The program on
+  `app` looks every minute and raises an alert if one is there, and the next `npx opscrew provision`
+  deletes it first.
 - **If your computer or its connection goes off meanwhile,** the program on `app` deletes the server by
   itself. Run `npx opscrew provision` again to go on.
 - **A later change** isn't tried again, unless you move the servers to another provider or location.
@@ -779,7 +782,9 @@ In another shell, store the token before the run with `npx opscrew credentials s
   named `<app>-<copy>`, such as `shop-auto-1`. After `npx opscrew provision` made `app` anew, the run
   that tries a server (step 6 above) deletes the old ones first, and its approval names each with its id.
   Run these on the computer that set the pool up: only its record still has the
-  [pool's own id](#the-pools-own-id).
+  [pool's own id](#the-pools-own-id). Set the token of the same project as before: with one of another
+  project nothing finds the old servers. So when that computer has servers on record and the provider
+  lists none, the first approval names them, says where to look and leaves it to you to go on.
 
 ### Things to know before you turn it on
 

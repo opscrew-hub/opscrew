@@ -7,13 +7,13 @@
  * (`../shared/pool-id`), and does the credential reach what carries it and nothing else.
  */
 import { poolCredentialText } from "@opscrew/connector-ssh-host";
-import type { RemoteExec, ServerPoolApi } from "@opscrew/contracts";
+import type { PoolResource, RemoteExec, ServerPoolApi } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { poolIdOf } from "../shared/pool-id";
-import { poolCostText, poolLeavesPlan, poolRecordOf } from "../shared/pool-record";
+import { poolCostText, poolLeavesPlan, poolRecordOf, readPoolRecord } from "../shared/pool-record";
 import {
   askPoolProgram,
   outsidePoolHint,
@@ -23,7 +23,6 @@ import {
   poolTokenVariables,
   probePool,
 } from "./autoscale-pool";
-import { resourceText } from "./pool-from-here";
 import type { ProvisionServices } from "./types";
 
 /** An app's pool whose credential and project were looked at. */
@@ -35,8 +34,8 @@ export interface PreparedPool {
   credential: string | undefined;
   /** The pool's calls with that credential. */
   api: ServerPoolApi | undefined;
-  /** What the provider has of the pool, for people; undefined for nothing, or without `api`. */
-  listed?: string | undefined;
+  /** What the provider has of the pool; undefined without `api`. */
+  listed?: readonly PoolResource[] | undefined;
 }
 
 export interface PreparePoolInput {
@@ -137,12 +136,32 @@ export async function preparePool(
     poolId,
     credential: poolCredentialText(credential),
     api,
-    ...(resources.length === 0 ? {} : { listed: listText(resources.map(resourceText)) }),
+    listed: resources,
   };
+}
+
+/**
+ * For the approval that puts the program on an `app` without one: the servers this computer has on
+ * record while the provider lists none. A token of another project lists none either, and nothing would
+ * ever delete them. Undefined when nothing says that one may run.
+ */
+export async function unlistedServersText(
+  deps: Pick<PhaseDeps, "paths">,
+  { plan, command }: Pick<PreparePoolInput, "plan" | "command">,
+  { access, poolId, listed }: PreparedPool,
+): Promise<string | undefined> {
+  if (listed === undefined || listed.length > 0) return undefined;
+  const record = await readPoolRecord(deps.paths);
+  if (record === undefined || record.emptied === true) return undefined;
+  const names = record.servers.map((server) => server.name);
+  const { displayName, consoleUrl } = access.provider;
+  return `This computer has ${listText(names)} on record from an earlier setup, and app doesn't have the program that deletes them. They may still run and cost money${poolCostText(record, names)}. ${displayName} lists none of them for this token, and it says the same to a token of another project. So look through your projects at ${displayName} (${consoleUrl}) for these names with ${plan.app.name} in front, or for the pool's id ${poolId}. If one is there, don't approve this: set ${listText(access.envVars)} to a token of its project and run \`${command}\` again.`;
 }
 
 /** What the step says when no server of the try can be left. */
 const NOTHING_LEFT = /Nothing of it is left at your provider|No server was tried/;
+/** What it says when the provider may still make one, as its create had no known end. */
+const NONE_LISTED = /Your provider lists nothing of it now/;
 
 /**
  * `error` of the one server that an install tries, with a hint that names what may be left: `names`
@@ -159,13 +178,20 @@ export function rehearsalError(
   const [first] = names;
   const one = names.length === 1 ? `${first}` : `one of ${listText(names)}`;
   const cost = first === undefined ? "" : poolCostText(poolRecordOf(plan), [first]);
+  const forbidden = /\bHTTP 403\b/.test(error.message);
+  const none = NONE_LISTED.test(error.message);
   const hint = [
-    ...(/\bHTTP 403\b/.test(error.message)
+    ...(forbidden
       ? [
           `Unless ${displayName} names a limit of your account there, the token can only read: make one in the same project that can create and delete servers, and set ${listText(poolTokenVariables(at))} to it.`,
         ]
       : []),
-    ...(NOTHING_LEFT.test(error.message)
+    ...(none && !forbidden
+      ? [
+          `If ${displayName} still makes ${one}, it costs money${cost}: app raises an alert then, and \`${command}\` deletes it before the next try.`,
+        ]
+      : []),
+    ...(none || NOTHING_LEFT.test(error.message)
       ? []
       : [
           `A server it made may still be there: ${one}${cost}. The program on app deletes it by itself and tries that every minute. If app is off or it stays, open the pool's project at ${displayName} (${consoleUrl}) and delete the server and its address there.`,
