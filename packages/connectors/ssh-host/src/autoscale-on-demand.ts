@@ -367,8 +367,15 @@ fi
 
 `;
 
-/** Which copies can start now, or can have a server made: what is there and costs nothing more first. */
-export const POOL_WEB_AVAILABLE = `if [ "$POOL" = yes ]; then _last_scale_field="$_last_scale_field,\\"available\\":$(names_to_json_array "$WEB_LEFT$WEB_READY$WEB_SPARE$WEB_NONE")"; fi
+/**
+ * Which copies can start now, or can have a server made: what is there and costs nothing more first.
+ * None without a release, so that the load asks for nothing and the workers get their turn.
+ */
+export const POOL_WEB_AVAILABLE = `if [ "$POOL" = yes ]; then
+  _wa_names=""
+  if has_release; then _wa_names="$WEB_LEFT$WEB_READY$WEB_SPARE$WEB_NONE"; fi
+  _last_scale_field="$_last_scale_field,\\"available\\":$(names_to_json_array "$_wa_names")"
+fi
 `;
 
 /** Before the web copies' decision is carried out. */
@@ -464,6 +471,7 @@ export const POOL_WORKER_LOOK = `  POOL_BUSY=no LEFT_SERVERS="" _ow_gone=no _ow_
     fi
   done
   if [ -n "$LEFT_SERVERS" ]; then WORKER_LEFT="$WORKER_LEFT $W "; fi
+  if [ "$POOL" = yes ] && ! has_release; then _ow_ready="" _ow_spare="" _ow_none=""; fi
   WORKER_FREE="$WORKER_FREE$W:$_ow_free$_ow_ready$_ow_spare$_ow_none
 "
   WORKER_NONE="$WORKER_NONE$W:$_ow_none

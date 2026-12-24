@@ -630,15 +630,20 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
       rmSync(join(pool.fleet.ctrl, "created"), { recursive: true });
       pool.says("web-2 new");
       pool.cpu(95);
+      pool.fleet.set("app", "mailer", 0);
       pool.fleet.backlog("mailer", "echo 500");
-      for (const at of [0, 300, 600]) {
-        expect(pool.fleet.run(at).filter((event) => event.startsWith("start"))).toEqual([]);
-        expect([pool.wanted, pool.said]).toEqual([[], []]);
-      }
+      const starts = [0, 300, 600].map((at) => {
+        const events = pool.fleet.run(at);
+        expect(pool.wanted).toEqual([]);
+        return events.filter((event) => event.startsWith("start"));
+      });
+      // The load doesn't take the turn of a worker's copy on app, which needs no server.
+      expect(starts).toEqual([["start app mailer"], [], []]);
+      expect(pool.said).toEqual(["scale-out"]);
       // A deploy gave app one.
       pool.fleet.write("apps/shop/.controllers/created/image", `${IMAGE}\n`);
       expect(pool.fleet.run(900)).toContain("start web-3");
-      expect(pool.wanted).toEqual(["web-3 used"]);
+      expect(pool.wanted).toContain("web-3 used");
     },
     SLOW,
   );

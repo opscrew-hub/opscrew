@@ -863,7 +863,8 @@ written to the audit log:
 
 1. **The app's deploys pause**, so a deploy from the old files can't point the app back at the old
    primary. The app is also held on its servers until the end, so no restore, `opscrew start` or
-   autoscaler touches it meanwhile; it counts as stopped on purpose in that time.
+   autoscaler touches it meanwhile. In that time `opscrew status` says that a promotion holds it, and
+   the scheduled check doesn't look at the site.
 2. **The old primary is stopped** (fenced): its database and pooler stop, and Docker won't start
    them again after a reboot. Two primaries never take writes at once.
 3. **The standby is promoted**, and OpsCrew checks that it takes a write.
