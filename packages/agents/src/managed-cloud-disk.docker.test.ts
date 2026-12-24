@@ -1,6 +1,6 @@
 /**
  * What the clouds change of a database by themselves, or its user in the cloud's console (issue
- * #540): a larger disk, another zone after the standby took over, a newer minor version. A later
+ * #540): a larger disk, its automatic growth, another zone after the standby took over, a newer minor version. A later
  * plan of the real AWS and Google providers must leave the database alone.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and OpenTofu (`OPSCREW_TOFU_BIN` or `tofu` on PATH), which
@@ -40,6 +40,8 @@ const DATABASES = {
     now: (mysql: boolean) => ({
       id: "db-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
       allocated_storage: 64,
+      // Automatic growth, turned on in the RDS console.
+      max_allocated_storage: 100,
       availability_zone: "eu-central-1c",
       engine_version: mysql ? "8.4.9" : "17.9",
       engine_version_actual: mysql ? "8.4.9" : "17.9",
@@ -204,7 +206,9 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
         return differing(next.before, next.after, next.after_unknown);
       };
       const [settings] = Array.isArray(made.settings) ? made.settings : [];
-      const larger = id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64 }] };
+      // Enlarged at Google Cloud, with its automatic growth turned off there.
+      const larger =
+        id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64, disk_autoresize: false }] };
       expect(await changedBy(larger)).toEqual([]);
       // The plan does compare: something else that differs is a change.
       expect(await changedBy({ ...larger, ...resized })).toHaveLength(1);

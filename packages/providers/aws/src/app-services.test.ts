@@ -52,7 +52,8 @@ describe("the database and cache OpsCrew makes on AWS (#540)", () => {
     const larger = applyAwsOverrides(target, ["database.storageGb=64"]).target;
     const file = render(larger)("database.tf") ?? "";
     expect(file).toMatch(/allocated_storage\s+= 64\n/);
-    expect(file).toMatch(/ignore_changes = \[[^\]]*allocated_storage/);
+    expect(file).toMatch(/ignore_changes = \[[^\]]*\ballocated_storage/);
+    expect(file).toMatch(/ignore_changes = \[[^\]]*\bmax_allocated_storage/);
     expect(render(target)("database.tf")).toMatch(/allocated_storage\s+= 20\n/);
     for (const gb of ["19", "20.5", "70000", "big"]) {
       expect(() => applyAwsOverrides(target, [`database.storageGb=${gb}`])).toThrow(

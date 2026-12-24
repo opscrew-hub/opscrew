@@ -336,6 +336,29 @@ describe("a design that changes what is deployed (#540)", () => {
     await runDesign(deps, { setFlags: ["database.service=rds-mysql", "database.storageGb=30"] });
   });
 
+  it("gives a new database on Google Cloud the disk asked for, and refuses another for one that is there", async () => {
+    const flag = "database.diskGb=64";
+    const { deps, plan } = await deployed("gcp", { setFlags: [flag] });
+    const file = join(deps.paths.root, plan.infra.dir, "database.tf");
+    expect(await readFile(file, "utf8")).toMatch(/disk_size\s+= 64\n/);
+    const holds = (gb: number) =>
+      writeManagedState(deps, plan, {
+        resources: [
+          held(DATABASE.gcp, { database_version: "POSTGRES_16", settings: [{ disk_size: gb }] }),
+          held(SERVICE.gcp),
+        ],
+      });
+    await holds(64);
+    await expect(runDesign(deps, { setFlags: ["database.diskGb=100"] })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/disk of 64 GB.*--set database\.diskGb/),
+      hint: expect.stringMatching(/Google Cloud console.*later plans leave/s),
+    });
+    await holds(200);
+    expect((await runDesign(deps, {})).plan.target).toMatchObject({ choices: [flag] });
+    await runDesign(deps, { setFlags: ["database.diskGb=200"] });
+  });
+
   it("says that a server goes with its disk", async () => {
     const { deps, plan } = await deployed("aws", { setFlags: ["compute=ec2-compose"] });
     await writeManagedState(deps, plan, { resources: [POSTGRES.aws, held(SERVER.aws)] });
