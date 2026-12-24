@@ -6,6 +6,7 @@ import type { PhaseName } from "@opscrew/contracts";
 import {
   exists,
   isUserFacingError,
+  listText,
   OpsCrewError,
   officialPluginSpec,
   sha256Hex,
@@ -15,6 +16,7 @@ import {
 } from "@opscrew/core";
 import {
   CHECK_WORKFLOW_FILE,
+  deploySecretName,
   homeMode,
   OUTSIDE_CHECK_WORKFLOW_FILE,
   pagesVerificationRootDir,
@@ -277,35 +279,118 @@ export function deploySetupPullRequestBody(
   ].join("\n");
 }
 
+/** The names a managed cloud's `renderWorkflow` takes for the variables it signs in with. */
+type ManagedCloudVariableInput =
+  | "roleArnVar"
+  | "clientIdVar"
+  | "tenantIdVar"
+  | "subscriptionIdVar"
+  | "wifProviderVar"
+  | "deployServiceAccountVar"
+  | "projectIdVar";
+
+interface ManagedCloudVariable {
+  /** The field of `renderWorkflow`'s input that takes the name. */
+  readonly input: ManagedCloudVariableInput;
+  readonly name: string;
+  /** Where its value comes from. */
+  readonly source: string;
+}
+
 /**
  * GitHub Actions repository variables each managed-cloud deploy workflow reads for OIDC sign-in,
- * and where each value comes from. OpsCrew does not write them to GitHub automatically yet, so
- * managed-cloud pull requests tell the user to add them before merging.
+ * as the first app's prod names them, and where each value comes from. OpsCrew does not write them
+ * to GitHub automatically yet, so managed-cloud pull requests tell the user to add them before
+ * merging.
  */
-const MANAGED_CLOUD_VARIABLES: Record<
-  ManagedCloudProvider,
-  readonly { readonly name: string; readonly source: string }[]
-> = {
-  aws: [{ name: "OPSCREW_AWS_DEPLOY_ROLE_ARN", source: "infrastructure output `deploy_role_arn`" }],
+const MANAGED_CLOUD_VARIABLES: Record<ManagedCloudProvider, readonly ManagedCloudVariable[]> = {
+  aws: [
+    {
+      input: "roleArnVar",
+      name: "OPSCREW_AWS_DEPLOY_ROLE_ARN",
+      source: "infrastructure output `deploy_role_arn`",
+    },
+  ],
   azure: [
-    { name: "AZURE_CLIENT_ID", source: "infrastructure output `deploy_client_id`" },
-    { name: "AZURE_TENANT_ID", source: "your Azure tenant ID" },
-    { name: "AZURE_SUBSCRIPTION_ID", source: "your Azure subscription ID" },
+    {
+      input: "clientIdVar",
+      name: "AZURE_CLIENT_ID",
+      source: "infrastructure output `deploy_client_id`",
+    },
+    { input: "tenantIdVar", name: "AZURE_TENANT_ID", source: "your Azure tenant ID" },
+    {
+      input: "subscriptionIdVar",
+      name: "AZURE_SUBSCRIPTION_ID",
+      source: "your Azure subscription ID",
+    },
   ],
   gcp: [
-    { name: "GCP_WIF_PROVIDER", source: "infrastructure output `wif_provider`" },
     {
+      input: "wifProviderVar",
+      name: "GCP_WIF_PROVIDER",
+      source: "infrastructure output `wif_provider`",
+    },
+    {
+      input: "deployServiceAccountVar",
       name: "GCP_DEPLOY_SERVICE_ACCOUNT",
       source: "infrastructure output `deploy_service_account`",
     },
-    { name: "GCP_PROJECT_ID", source: "your Google Cloud project ID" },
+    { input: "projectIdVar", name: "GCP_PROJECT_ID", source: "your Google Cloud project ID" },
   ],
 };
 
-function managedCloudVariableLines(provider: ManagedCloudProvider): string[] {
+/**
+ * The variables `plan`'s deploy workflow signs in with: under their usual names for the first
+ * app's prod, and named as the deploy secrets are ({@link deploySecretName}) for every other
+ * environment and app, so none of them reads or overwrites another's.
+ */
+export function managedCloudVariables(plan: DeployPlan): readonly ManagedCloudVariable[] {
+  if (!isManagedCloudTarget(plan.target)) return [];
+  return MANAGED_CLOUD_VARIABLES[plan.target.provider].map((variable) => {
+    const own = deploySecretName(plan, variable.name);
+    const first = own === `OPSCREW_${variable.name.replace(/^OPSCREW_/, "")}`;
+    return first ? variable : { ...variable, name: own };
+  });
+}
+
+/** {@link managedCloudVariables}' names, as a managed cloud's `renderWorkflow` takes them. */
+export function managedCloudVariableInputs(
+  plan: DeployPlan,
+): Partial<Record<ManagedCloudVariableInput, string>> {
+  return Object.fromEntries(managedCloudVariables(plan).map(({ input, name }) => [input, name]));
+}
+
+/** The variables with their sources; for any but the first app's prod, also whose the usual are. */
+function managedCloudVariableLines(plan: DeployPlan, provider: ManagedCloudProvider): string[] {
+  const variables = managedCloudVariables(plan);
+  const usual = MANAGED_CLOUD_VARIABLES[provider]
+    .filter(({ name }) => !variables.some((variable) => variable.name === name))
+    .map(({ name }) => `\`${name}\``);
+  const one = usual.length === 1;
   return [
-    "**Before merging, add these GitHub Actions repository variables** (Settings → Secrets and variables → Actions → Variables) so the deploy workflow can sign in with OIDC:",
-    ...MANAGED_CLOUD_VARIABLES[provider].map((v) => `- \`${v.name}\`: from ${v.source}.`),
+    "**Before merging, add these GitHub Actions repository variables** (Settings → Secrets and variables → Actions → Variables) so the deploy workflow can sign in with OIDC (skip any that is there already):",
+    ...variables.map((v) => `- \`${v.name}\`: from ${v.source}.`),
+    ...(usual.length === 0
+      ? []
+      : [
+          "",
+          `Leave ${listText(usual)} as ${one ? "it is: that name is" : "they are: those names are"} for the first app's prod. If you once set ${one ? "it" : "them"} for this environment, set ${one ? "it" : "them"} to prod's ${one ? "value" : "values"} again.`,
+        ]),
+  ];
+}
+
+/**
+ * What a later pull request says of the variables: the first app's prod has them already, and any
+ * other environment deployed by an older OpsCrew reads new ones from this pull request on.
+ */
+function managedCloudVariableCheck(plan: DeployPlan, provider: ManagedCloudProvider): string[] {
+  const variables = managedCloudVariables(plan);
+  const usual = MANAGED_CLOUD_VARIABLES[provider].map(({ name }) => name);
+  if (variables.some(({ name }) => !usual.includes(name))) {
+    return managedCloudVariableLines(plan, provider);
+  }
+  return [
+    `Before merging, confirm that the GitHub Actions OIDC repository variables (${usual.map((name) => `\`${name}\``).join(", ")}) are set in this repository (Settings → Secrets and variables → Actions → Variables).`,
   ];
 }
 
@@ -379,7 +464,7 @@ function managedCloudPullRequestBody(
     "",
     `The ${providerName} infrastructure is set up.`,
     "",
-    ...managedCloudVariableLines(provider),
+    ...managedCloudVariableLines(plan, provider),
     "",
     `Once those repository variables are set, merging this pull request deploys the app on every push to \`${plan.cicd.branch}\`. After the first deploy finishes, run \`opscrew verify${flag}\`.`,
     ...deployReviewLines(
@@ -1255,11 +1340,13 @@ function deploymentUpdate(
     "",
     ...router,
     ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
-    isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
-      ? `Before merging, confirm that the GitHub Actions OIDC repository variables (${MANAGED_CLOUD_VARIABLES[plan.target.provider].map((v) => `\`${v.name}\``).join(", ")}) are set in this repository (Settings → Secrets and variables → Actions → Variables).`
-      : options.secretsStored
-        ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
-        : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
+    ...(isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
+      ? managedCloudVariableCheck(plan, plan.target.provider)
+      : [
+          options.secretsStored
+            ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
+            : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
+        ]),
     ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
     "",
     `Opened by OpsCrew ${version}.`,

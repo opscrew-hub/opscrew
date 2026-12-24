@@ -52,6 +52,8 @@ export interface RenderAwsWorkflowInput {
   readonly appName: string;
   readonly environment: string;
   readonly workflowPath: string;
+  /** The GitHub variable with the deploy role's ARN (default: `OPSCREW_AWS_DEPLOY_ROLE_ARN`). */
+  readonly roleArnVar?: string;
   readonly branch: string;
   readonly target: AwsTarget;
   readonly healthUrl?: string;
@@ -116,6 +118,17 @@ function secretsEnv(secrets: AwsAppSecrets): string {
   return `
           SECRET_NAMES: ${yamlString(secrets.names.join(" "))}
           ${where}`;
+}
+
+/** `name`, once it can only be a GitHub variable's: anything else could end the expression. */
+function variableName(name: string): string {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name)) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `${JSON.stringify(name)} can't be the name of a GitHub variable.`,
+    );
+  }
+  return name;
 }
 
 /** The app's health route, for a workflow's `env:`. */
@@ -350,6 +363,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
       "ec2-compose has no AWS deploy workflow: OpsCrew's server deploy workflow deploys it over SSH, as on OpsCrew's servers (#87).",
     );
   }
+  const roleArnVar = variableName(input.roleArnVar ?? "OPSCREW_AWS_DEPLOY_ROLE_ARN");
   // Refused on a compute that can't take them, as the HCL refuses them.
   checkedEnvironment(target, input.appEnv, input.secretNames);
   // The image is built for the CPU the compute runs, on GitHub's standard (amd64) runner: an arm64
@@ -437,7 +451,7 @@ jobs:
       - name: Configure short-lived AWS credentials via GitHub OIDC
         uses: ${CONFIGURE_AWS_CREDENTIALS}
         with:
-          role-to-assume: \${{ vars.OPSCREW_AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: \${{ vars.${roleArnVar} }}
           aws-region: ${yamlString(target.region)}
 
       - name: Log in to Amazon ECR

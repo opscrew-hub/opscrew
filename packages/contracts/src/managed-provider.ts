@@ -476,10 +476,17 @@ export interface ManagedCloudProviderDefinition {
     /** The web container's stop grace, as `renderHcl`'s `stopGraceSeconds`. */
     readonly stopGraceSeconds?: number;
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
+    /**
+     * The GitHub variables the workflow signs in with, by name, where they aren't the usual ones:
+     * every environment but the first app's prod has names of its own.
+     */
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;
     readonly tenantIdVar?: string;
     readonly subscriptionIdVar?: string;
+    readonly wifProviderVar?: string;
+    readonly deployServiceAccountVar?: string;
+    readonly projectIdVar?: string;
   }) => ManagedCloudRenderedFile;
   /**
    * The deploy workflow's template id and revision, written into its OpsCrew marker line

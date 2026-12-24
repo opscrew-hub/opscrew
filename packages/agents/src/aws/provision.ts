@@ -61,6 +61,7 @@ import {
   requireDatabasePassword,
   storeManagedValues,
 } from "../provision/managed-values";
+import { managedCloudVariableInputs } from "../provision/publish";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
@@ -1084,6 +1085,7 @@ export async function runAwsProvision(
         ...managedBuildInputs(plan, values),
         workers: awsWorkers(plan),
         ...managedRenderInputs(plan),
+        ...managedCloudVariableInputs(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
       });
 

@@ -42,6 +42,7 @@ import {
   managedValuesText,
   storeManagedValues,
 } from "../provision/managed-values";
+import { managedCloudVariableInputs } from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -305,6 +306,7 @@ export async function runAzureProvision(
     branch: plan.cicd.branch,
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...managedBuildInputs(plan, values),
+    ...managedCloudVariableInputs(plan),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
   });
   safeRepoPath(deps.paths.root, plan.cicd.workflowPath);

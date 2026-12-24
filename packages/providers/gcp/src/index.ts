@@ -171,6 +171,11 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.wifProviderVar === undefined ? {} : { wifProviderVar: input.wifProviderVar }),
+      ...(input.deployServiceAccountVar === undefined
+        ? {}
+        : { deployServiceAccountVar: input.deployServiceAccountVar }),
+      ...(input.projectIdVar === undefined ? {} : { projectIdVar: input.projectIdVar }),
     }),
   workflowTemplate: { id: "gcp-deploy", revision: 2 },
 };
