@@ -19,6 +19,7 @@ import {
 import {
   type DeployPlan,
   EnvVarNameSchema,
+  ghcrImageFor,
   hasRemoteAppCopies,
   isClientExposedEnvName,
   isHostingTarget,
@@ -28,6 +29,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
@@ -53,9 +55,11 @@ import {
   storageLoginValue,
   storageVariableKind,
 } from "../shared/app-env";
+import { ghcrPackage } from "../shared/github";
 import { refuseMailServer } from "../shared/mail-server";
 import { isCloudHost, managedCloudName, refuseOnCloud } from "../shared/managed-cloud";
 import { writePlanIfChanged } from "../shared/plan-file";
+import { mayGoBack, releaseText, runningRelease } from "../shared/running-release";
 import { hasDeployment } from "../shared/server-address";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
 
@@ -397,6 +401,39 @@ function changedPlan(plan: DeployPlan, names: ValueNames): DeployPlan {
   return { ...plan, app: { ...plan.app, env } };
 }
 
+/**
+ * Refuses `--redeploy` when its values-only rollout would deploy another release than the server
+ * runs: the workflow takes the image `opscrew-<env>` names.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+async function requireLabelledRelease(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  github: { owner: string; repo: string; api: Pick<GitHubSetup["api"], "taggedDigest"> },
+  services: Pick<ProvisionServices, "remote">,
+): Promise<void> {
+  if (!(await mayGoBack(deps.paths, plan))) return;
+  const { environment } = deps.paths;
+  const { owner, repo, api } = github;
+  const label = await api.taggedDigest(
+    owner,
+    ghcrPackage(repo, plan.app.key),
+    `opscrew-${environment}`,
+    ghcrReadCredential(deps, owner),
+  );
+  // Without a label the workflow builds the branch's latest commit.
+  if (label === undefined) return;
+  const release = await runningRelease(deps, plan, services, {
+    label,
+    repository: ghcrImageFor(`${owner}/${repo}`, plan.app.key),
+  });
+  if (release.state === "labelled") return;
+  throw stop(
+    `${releaseText(environment, label, release)}. --redeploy would roll out the values with ${label}, the image the label opscrew-${environment} names, so OpsCrew doesn't start it.`,
+    "Leave --redeploy out: the next deploy applies the values, for example the one of a fixed release.",
+  );
+}
+
 /** What {@link changeAppValues} did. */
 export interface ChangedValues {
   /** The plan, with `app.env` changed when names were added or removed. */
@@ -435,7 +472,9 @@ const SEALED = "(names only; values are encrypted on this computer before upload
  * record and the plan. With `redeploy` it starts the deploy workflow on its branch, otherwise it
  * says the next deploy applies them. On a server, unless a set or removed name is a build value,
  * the start asks for the values-only rollout (`values_only`), and again without it when GitHub
- * refuses the input of an older workflow. A refusal changes nothing.
+ * refuses the input of an older workflow. That rollout deploys the image `opscrew-<env>` names, so
+ * it is refused first while the server's crash-loop rollback went back from that one, or nobody can
+ * tell (#557). A refusal changes nothing.
  * @throws OpsCrewError `INVALID_INPUT` for a multi-line build value, `APPROVAL_REFUSED`.
  */
 export async function changeAppValues(
@@ -451,8 +490,10 @@ export async function changeAppValues(
       | "deleteActionsSecret"
       | "deleteEnvironmentSecret"
       | "dispatchWorkflow"
+      | "taggedDigest"
     >;
   },
+  services: Pick<ProvisionServices, "remote"> = {},
 ): Promise<ChangedValues> {
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
@@ -494,6 +535,9 @@ export async function changeAppValues(
     ![...names.set, ...names.unset].some((name) =>
       isBuildValue(variableOf(plan, name) ?? { name }),
     );
+  if (valuesOnly && names.redeploy === true) {
+    await requireLabelledRelease(deps, plan, github, services);
+  }
   const deploys = valuesOnly
     ? "rolls out the new values with the image the server runs, or builds a new one if the code changed since"
     : "deploys the app with them";

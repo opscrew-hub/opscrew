@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { canonicalJson, type ProjectPaths, sha256Hex, writeFileAtomic } from "@opscrew/core";
 import { z } from "zod";
 import { readValidJson } from "../shared";
+import type { RunningRelease } from "../shared/running-release";
 
 /** What the `promote` approval binds: both environments, the image and the target's plan. */
 export interface PromotionParts {
@@ -12,14 +13,19 @@ export interface PromotionParts {
   digest: string;
   /** SHA-256 of the target plan's canonical JSON. */
   targetPlanHash: string;
+  /**
+   * What makes the image more than the labelled one the source runs (#557): what the source's
+   * server said (`RunningRelease`'s state), and whether the image crashed there.
+   */
+  sourceRelease?: { state: RunningRelease["state"]; crashed: boolean };
   /** Required check-run names explicitly overridden via `--override-check` (sorted). */
   overriddenChecks?: string[];
 }
 
 /**
  * The `promote` approval's hash: SHA-256 of the canonical `{ target, source, digest,
- * targetPlanHash }` (plus sorted `overriddenChecks` when a check gate was overridden), so a change
- * of any part needs a new approval.
+ * targetPlanHash }` (plus `sourceRelease` when there is one, and sorted `overriddenChecks` when a check
+ * gate was overridden), so a change of any part needs a new approval.
  */
 export function promotionHash(parts: PromotionParts): string {
   const { target, source, digest, targetPlanHash, overriddenChecks } = parts;
@@ -33,6 +39,7 @@ export function promotionHash(parts: PromotionParts): string {
       source,
       digest,
       targetPlanHash,
+      ...(parts.sourceRelease === undefined ? {} : { sourceRelease: parts.sourceRelease }),
       ...(checks !== undefined ? { overriddenChecks: checks } : {}),
     }),
   );

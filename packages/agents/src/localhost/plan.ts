@@ -293,7 +293,7 @@ export async function planLocal(
           kind: "image",
           name: image.ref,
           action: imageChanges ? "change" : "keep",
-          detail: `the image ${image.environment} runs${image.emulated ? ", under emulation" : ""}`,
+          detail: `${image.unread ? `the image labelled opscrew-${image.environment}` : `the image ${image.environment} runs`}${image.emulated ? ", under emulation" : ""}`,
         },
   );
 

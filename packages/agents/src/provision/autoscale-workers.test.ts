@@ -35,9 +35,9 @@ import { appMemoryLimits } from "../shared/memory";
 import { readPoolRecord } from "../shared/pool-record";
 import {
   CONTROLLERS_MARK,
-  controllerStatusLines,
   parseControllersOutput,
 } from "../status/controllers";
+import { controllerStatusLines } from "../status/controllers-report";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
 import {

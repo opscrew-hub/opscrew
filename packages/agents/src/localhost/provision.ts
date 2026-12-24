@@ -170,7 +170,12 @@ export async function provisionLocalhost(
   if (target.image === "registry") {
     deps.reporter.step("Reading the image from GitHub Container Registry");
   }
-  const image: LocalImage = await resolveLocalImage(deps, plan, registry);
+  const image: LocalImage = await resolveLocalImage(
+    deps,
+    plan,
+    registry,
+    services.remote === undefined ? {} : { remote: services.remote },
+  );
 
   const site = await localSite(deps.paths, plan);
   const ctx = await localRenderContext(deps, plan, site);
