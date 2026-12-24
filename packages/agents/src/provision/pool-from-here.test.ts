@@ -1,8 +1,11 @@
 // Feature 100, T10021 (ADR 0042, amendment of 2026-12-23, point 16): deleting the servers on demand
 // from this computer.
-import type { CommandResult, PoolResource } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { CommandResult, PoolResource, RemoteExec } from "@opscrew/contracts";
+import { exists, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readPoolFile, readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
@@ -10,6 +13,7 @@ import {
   createdServer,
   FakeServerPool,
   NO_ANSWER,
+  NO_PROGRAM,
   POOL_RECORD,
   recordedApp,
 } from "../testing/created-servers";
@@ -17,6 +21,7 @@ import {
   deleteCreatedServersFromHere,
   type PoolFromHereInput,
   planPoolDeletion,
+  poolDeletionFile,
   readPoolHost,
   runPoolDeletion,
 } from "./pool-from-here";
@@ -32,6 +37,7 @@ async function world(
     approve?: boolean;
     /** Use the provider's own client, built from the environment. */
     ownClient?: boolean;
+    appDeleted?: boolean;
   } = {},
 ) {
   const handler = new ScriptedApprovalHandler(() => options.approve ?? true);
@@ -49,6 +55,7 @@ async function world(
     plan: testPlan({ deployed: true }),
     record: POOL_RECORD,
     command: COMMAND,
+    appDeleted: options.appDeleted,
     services: {
       remote: app.remote,
       sleep: async (ms) => {
@@ -68,20 +75,24 @@ const caught = (promise: Promise<unknown>) =>
     (error: unknown) => error as OpsCrewError,
   );
 
+/** The record while the program on a silent `app` may still make servers. */
+const EMPTIED = { ...POOL_RECORD, emptied: true };
+
 describe("deleteCreatedServersFromHere", () => {
-  it("deletes what the approval named, then forgets the pool", async () => {
+  it("deletes what the approval named, and says that a silent app may make others", async () => {
     const w = await world();
     const approval = await deleteCreatedServersFromHere(w.deps, w.input);
-    expect(approval?.approved).toBe(true);
+    expect(approval.approved).toBe(true);
     expect(w.pool.deleted.sort()).toEqual(["job-9", "web-9"]);
-    expect(await readPoolFile(w.deps.paths)).toBe("gone");
+    expect(await readPoolFile(w.deps.paths)).toEqual(EMPTIED);
+    expect(w.deps.reporter.text()).toContain("mention them until app was seen without");
 
     const [request] = w.handler.requests;
     expect(request).toMatchObject({
       kind: "iac-apply",
       allowDestroy: true,
       confirmPhrase: "shop-prod",
-      planHash: approval?.planHash,
+      planHash: approval.planHash,
     });
     for (const text of [
       "server web-9 (cx23, nbg1, id 1)",
@@ -96,8 +107,27 @@ describe("deleteCreatedServersFromHere", () => {
     expect(said).not.toContain(POOL_TOKEN);
   });
 
-  it("deletes nothing when it isn't approved, and keeps the record", async () => {
+  it("forgets the pool once app was seen without the program, or was deleted", async () => {
+    for (const options of [{ app: NO_PROGRAM }, { appDeleted: true }]) {
+      const w = await world(options);
+      await deleteCreatedServersFromHere(w.deps, w.input);
+      expect(w.pool.deleted.sort()).toEqual(["job-9", "web-9"]);
+      expect(await readPoolFile(w.deps.paths)).toBe("gone");
+      expect(w.app.commands.length > 0).toBe(options.appDeleted !== true);
+    }
+  });
+
+  it("deletes nothing when it isn't approved, and prints what a script runs", async () => {
     const w = await world({ approve: false });
+    w.input.scriptCommand = "opscrew destroy --confirm shop";
+    const refused = await caught(deleteCreatedServersFromHere(w.deps, w.input));
+    const [, hash] = /destroy --confirm shop --approve ([0-9a-f]{64}) --confirm shop-prod$/.exec(
+      refused.hint ?? "",
+    ) ?? [];
+    expect(hash).toBe(w.handler.requests[0]?.planHash);
+    // Saved under its hash, so `--approve` isn't taken for the infrastructure's plan.
+    expect(await exists(poolDeletionFile(w.deps.paths, hash ?? ""))).toBe(true);
+    w.input.scriptCommand = undefined;
     expect(await caught(deleteCreatedServersFromHere(w.deps, w.input))).toMatchObject({
       code: "APPROVAL_REFUSED",
       message: expect.stringContaining("they go on costing money"),
@@ -107,15 +137,46 @@ describe("deleteCreatedServersFromHere", () => {
     expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
   });
 
-  it("asks for nothing when the provider has nothing of the pool", async () => {
-    const w = await world({ resources: [] });
-    expect(await deleteCreatedServersFromHere(w.deps, w.input)).toBeUndefined();
-    expect(w.handler.requests).toEqual([]);
+  it("doesn't take an empty first list for all gone: the user confirms it, typed", async () => {
+    const refused = await world({ resources: [], app: NO_PROGRAM, approve: false });
+    expect(await caught(deleteCreatedServersFromHere(refused.deps, refused.input))).toMatchObject({
+      code: "APPROVAL_REFUSED",
+      message: expect.stringContaining("OpsCrew keeps its record of the servers on demand"),
+    });
+    expect(await readPoolRecord(refused.deps.paths)).toEqual(POOL_RECORD);
+
+    const w = await world({ resources: [], app: NO_PROGRAM });
+    await deleteCreatedServersFromHere(w.deps, w.input);
+    const [request] = w.handler.requests;
+    expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "shop-prod" });
+    for (const text of [
+      "Hetzner Cloud lists no server, address or disk",
+      "covers only the project of the token",
+      "Look in Hetzner Cloud's console (https://",
+      "no server named web-9 and job-9",
+    ]) {
+      expect(request?.details).toContain(text);
+    }
+    expect(w.pool.deleted).toEqual([]);
     expect(await readPoolFile(w.deps.paths)).toBe("gone");
   });
 
+  it("refuses an empty list from a token that isn't the pool's alone", async () => {
+    const w = await world({ resources: [], app: NO_PROGRAM });
+    w.pool.probed = { ok: false, reason: `Token ${POOL_TOKEN} reads the server db.` };
+    const error = await caught(deleteCreatedServersFromHere(w.deps, w.input));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/reads the server db.*web-9 and job-9 may still exist/),
+      hint: expect.stringContaining("OPSCREW_CONTROLLER_HCLOUD_TOKEN"),
+    });
+    expect(error.message).not.toContain(POOL_TOKEN);
+    expect(w.handler.requests).toEqual([]);
+    expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
+  });
+
   it("names what stays, what it costs and the command that goes on", async () => {
-    const w = await world({ resources: createdServer("web-9", 1) });
+    const w = await world({ resources: createdServer("web-9", 1), app: NO_PROGRAM });
     w.pool.keeps.add("2");
     expect(await caught(deleteCreatedServersFromHere(w.deps, w.input))).toMatchObject({
       code: "COMMAND_FAILED",
@@ -179,7 +240,6 @@ describe("runPoolDeletion", () => {
   it("needs an approval of the hash it is given", async () => {
     const w = await world();
     const deletion = await planPoolDeletion(w.deps, w.input);
-    if (deletion === undefined) throw new Error("nothing to delete");
     await expect(runPoolDeletion(w.deps, w.input, deletion)).rejects.toMatchObject({
       code: "PLAN_NOT_APPROVED",
     });
@@ -187,9 +247,8 @@ describe("runPoolDeletion", () => {
   });
 
   it("goes by a larger plan's approval, as retarget's first (105)", async () => {
-    const w = await world();
+    const w = await world({ appDeleted: true });
     const deletion = await planPoolDeletion(w.deps, w.input);
-    if (deletion === undefined) throw new Error("nothing to delete");
     const planHash = "e".repeat(64);
     await w.deps.approvals.request({
       kind: "iac-apply",
@@ -206,7 +265,7 @@ describe("runPoolDeletion", () => {
   it("binds the hash to each server, and not to the order of the list", async () => {
     const hash = async (resources: readonly PoolResource[]) => {
       const w = await world({ resources });
-      return (await planPoolDeletion(w.deps, w.input))?.hash;
+      return (await planPoolDeletion(w.deps, w.input)).hash;
     };
     const both = [...createdServer("web-9", 1), ...createdServer("job-9", 11)];
     expect(await hash([...both].reverse())).toBe(await hash(both));
@@ -218,7 +277,7 @@ describe("runPoolDeletion", () => {
 describe("readPoolHost", () => {
   const state = async (app: Partial<CommandResult>) => {
     const { deps, input } = await world({ app });
-    return readPoolHost(deps, input.plan, input.services);
+    return readPoolHost(deps, input);
   };
   const ssh = (stderr: string) => ({ exitCode: 255, stderr });
 
@@ -226,27 +285,74 @@ describe("readPoolHost", () => {
     expect(await state({ stdout: "pool_program:yes\n" })).toMatchObject({ state: "program" });
     expect(await state({ stdout: "pool_program:no\n" })).toMatchObject({ state: "no-program" });
     expect(await state(NO_ANSWER)).toMatchObject({ state: "silent" });
-    expect(await state(ssh("Host key verification failed."))).toMatchObject({
+    expect(await state({ stdout: "pool_program:no\npool_gone:yes\n" })).toMatchObject({
+      state: "no-program",
+      emptied: true,
+    });
+    const changed = "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification";
+    expect(await state(ssh(`${changed} failed.`))).toMatchObject({
       state: "silent",
       why: "another server answers at its address",
     });
   });
 
   it("stops for any other answer: the program may be at work there", async () => {
-    for (const answer of [
-      ssh("deploy@203.0.113.10: Permission denied (publickey)."),
-      ssh("ssh: connect to host 203.0.113.10 port 22: Connection refused"),
-      { exitCode: 0, stdout: "" },
-    ]) {
-      await expect(state(answer)).rejects.toMatchObject({
-        code: "COMMAND_FAILED",
-        message: expect.stringContaining("nothing was deleted"),
-      });
+    const cases: [Partial<CommandResult>, string][] = [
+      [ssh("deploy@203.0.113.10: Permission denied (publickey)."), "Permission denied"],
+      [ssh("ssh: connect to host 203.0.113.10 port 22: Connection refused"), "refused"],
+      [ssh("ssh: connect to host 203.0.113.10 port 22: Network is unreachable"), "unreachable"],
+      [ssh("Host key verification failed."), "no host key of it on record"],
+      [{ exitCode: 1, timedOut: true }, "took too long"],
+      [{ exitCode: 0, stdout: "" }, "not what OpsCrew asked for"],
+    ];
+    for (const [answer, why] of cases) {
+      const error = await caught(state(answer));
+      expect(error, why).toMatchObject({ code: "COMMAND_FAILED" });
+      expect(error.message).toContain(why);
+      expect(error.message).toContain("nothing was deleted");
+      // The way out by hand, for an app that is lost all the same.
+      expect(error.hint).toContain("delete the servers web-9 and job-9");
+      expect(error.hint).toContain("delete .opscrew/pool.json");
     }
   });
 
-  it("counts a server this computer has no address of as gone", async () => {
-    const deps = await createTestPhaseDeps();
-    expect(await readPoolHost(deps, testPlan())).toMatchObject({ state: "silent" });
+  it("says what this computer lacks, never that the server is gone", async () => {
+    const input = { plan: testPlan(), record: POOL_RECORD };
+    const none = await createTestPhaseDeps();
+    expect((await caught(readPoolHost(none, input))).message).toContain("the app's deploy key");
+
+    const key = await createTestPhaseDeps();
+    await mkdir(dirname(key.paths.files.deployKey), { recursive: true });
+    await writeFile(key.paths.files.deployKey, "a placeholder for the deploy key\n");
+    expect((await caught(readPoolHost(key, input))).message).toContain("no address of it");
+  });
+
+  it("doesn't take a private address, or a server without public access, for silence", async () => {
+    const w = await world();
+    const vpn = (): RemoteExec => ({
+      host: "10.44.0.1",
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "", ...NO_ANSWER }),
+    });
+    expect(
+      await caught(readPoolHost(w.deps, { ...w.input, services: { remote: vpn } })),
+    ).toMatchObject({
+      message: expect.stringContaining("doesn't answer at its private address"),
+      hint: expect.stringContaining("(VPN)"),
+    });
+    const plan = {
+      ...w.input.plan,
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+    } as DeployPlan;
+    const asked = w.app.commands.length;
+    expect((await caught(readPoolHost(w.deps, { ...w.input, plan }))).message).toContain(
+      "its access isn't public",
+    );
+    expect(w.app.commands).toHaveLength(asked);
+  });
+
+  it("asks nothing of an app OpsCrew deleted", async () => {
+    const w = await world({ appDeleted: true });
+    expect(await readPoolHost(w.deps, w.input)).toEqual({ state: "deleted" });
+    expect(w.app.commands).toEqual([]);
   });
 });

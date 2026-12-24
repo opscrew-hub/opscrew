@@ -579,13 +579,15 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
   );
 
   it(
-    "says nothing more once the pool is being taken away",
+    "starts no copy, says nothing and opens no alert once the pool is being taken away",
     async () => {
       const pool = await Pool.create(web(), { "web-2": "spare 12" });
       pool.fleet.write("apps/shop/.controllers/pool.wanted", "remove 1\nend\n");
       pool.cpu(95);
-      expect(pool.fleet.run(0)).toEqual([]);
+      for (const at of [0, 60, 7200]) expect(pool.fleet.run(at)).toEqual([]);
       expect(pool.file("pool.wanted")).toBe("remove 1\nend\n");
+      // `refused-state` counts as an alert, also when nobody is told.
+      expect([pool.said, pool.mark]).toEqual([[], "ok"]);
     },
     SLOW,
   );

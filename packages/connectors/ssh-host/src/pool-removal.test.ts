@@ -1,6 +1,6 @@
 // Feature 100 (T10021): taking the servers on demand away, with a fake systemd and program.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NEW_POOL_SLOTS } from "@opscrew/controllers";
 import { tempDir } from "@opscrew/core/testing";
@@ -124,7 +124,8 @@ class Host {
     host.shim(
       "systemctl",
       `case "$*" in
-  "is-active --quiet opscrew-autoscale@shop.timer") exit 0 ;;
+  "is-active --quiet opscrew-autoscale@shop.timer") [ ! -f "$R/scaling-stopped" ] ;;
+  "is-enabled --quiet opscrew-autoscale@shop.timer") exit 0 ;;
   is-*) exit 1 ;;
   "start opscrew-pool@shop.service")
     n=$(($(cat "$R/n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$R/n"
@@ -298,6 +299,8 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     // The paid hour of web-2 isn't over, and the scaling controller asks for nothing until it goes.
     expect(host.get("pool.slots")).toBe(GONE);
     expect(host.get("pool.wanted")).toBe("remove 1\nend\n");
+    // Another computer whose record still names the pool sees that its list was empty.
+    expect(host.has("/srv/apps/shop/.controllers/pool.gone")).toBe(true);
     const last = JSON.parse(host.get("actions.log").trimEnd().split("\n").at(-1) ?? "{}");
     expect(last).toMatchObject({ controller: "pool", action: "resolved", alertOwner: false });
     expect(host.run(removal(), "verify").status).toBe(0);
@@ -309,7 +312,10 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     host.put("pool.trouble", "1 delete:web-2 refused-state The token can only read.\n");
     const res = host.run(removal());
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain("aren't all gone: web-2. The token can only read. Their program");
+    // The provider's reason is last: OpsCrew cuts a long message at its end.
+    expect(res.stderr).toContain("aren't all gone: web-2. Their program and credential stay on app");
+    expect(res.stderr.trimEnd()).toMatch(/every minute\. The token can only read$/);
+    expect(host.has("/srv/apps/shop/.controllers/pool.gone")).toBe(false);
     for (const path of [...SHARED, poolDropInPath("shop"), poolRecipePath("shop")]) {
       expect([path, host.has(path)]).toEqual([path, true]);
     }
@@ -346,6 +352,41 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("opscrew.note=The web copy on web-2 couldn't be stopped first");
     expect(res.stdout).toContain("opscrew.note=The copy of worker mailer on job-9 couldn't");
+  });
+
+  it.each([
+    ["no record", undefined],
+    ["a damaged record", "slots 1 2\nweb-2 none - new - 2 - 0\n"],
+  ])("stops every copy first with %s of the slots", async (_what, slots) => {
+    const host = await Host.create([GONE]);
+    if (slots === undefined) rmSync(join(host.root, "fs/srv/apps/shop/.controllers/pool.slots"));
+    else host.put("pool.slots", slots);
+    expect(host.run(removal()).status).toBe(0);
+    const stops = host.log.filter((line) => line.startsWith("ssh"));
+    expect(stops).toEqual([
+      "ssh deploy@10.99.0.12 stop",
+      "ssh deploy@10.99.0.20 worker-stop mailer",
+      "ssh deploy@10.99.0.20 worker-status mailer",
+    ]);
+  });
+
+  it("asks no copy whose slot has no server, and starts none", async () => {
+    const host = await Host.create([GONE]);
+    host.put("pool.slots", GONE);
+    expect(host.run(removal()).status).toBe(0);
+    expect(host.log.filter((line) => line.startsWith("ssh"))).toEqual([]);
+  });
+
+  it("starts the scaling timer again after an earlier run was cut while it was stopped", async () => {
+    const host = await Host.create([GONE]);
+    host.write("scaling-stopped", "");
+    expect(host.run(removal()).status).toBe(0);
+    expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
+  });
+
+  it("has time for every copy's calls, the longest job and its margin, and the empty list", () => {
+    const calls = 50 * 2 * 30;
+    expect(scriptsOf(removal()).timeoutMs).toBeGreaterThanOrEqual((calls + 600 + 30 + 600) * 1000);
   });
 
   it("changes nothing while a deploy is at work", async () => {
@@ -402,8 +443,10 @@ describe.runIf(SH_AVAILABLE)("the install over another pool", () => {
   it("takes more slots as they come, and clears an earlier removal", async () => {
     const host = await Host.create([]);
     host.put("pool.wanted", "remove 1\nend\n");
+    host.put("pool.gone", "gone\n");
     const res = host.run(install(pool(["web-2", "web-3", "job-9"])));
     expect(res.stderr).not.toContain(refused);
     expect(host.get("pool.wanted")).toBe("");
+    expect(host.has("/srv/apps/shop/.controllers/pool.gone")).toBe(false);
   });
 });

@@ -28,6 +28,7 @@ import {
 } from "../secrets/__fixtures__/world";
 import { recordPortainerConnection, stateNotHere } from "../shared";
 import { buildPhaseDeps } from "../shared/phase-deps";
+import { clearPoolRecord, writePoolRecord } from "../shared/pool-record";
 import {
   createTestPhaseDeps,
   forbiddenFetch,
@@ -39,6 +40,7 @@ import {
   type TestPhaseDeps,
   testPlan,
 } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { requireOwnHostnames } from "./hostnames";
 import {
   environmentPaths,
@@ -611,6 +613,22 @@ describe("listEnvironments and removeEnvironment", () => {
       testPlan({ domain: "shop.example.com", deployed: true }),
     );
     expect(await listEnvironments(deps.paths)).toMatchObject([{ name: "prod" }]);
+  });
+
+  it("keeps an environment's files while they alone name its servers on demand (100, T10021)", async () => {
+    const { paths, staging } = await withStaging();
+    await writePoolRecord(paths, { ...POOL_RECORD, environment: "staging" });
+    await expect(removeEnvironment(staging)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /^The staging environment may still have servers OpsCrew made on demand at hetzner \(web-9 and job-9\), at most /,
+      ),
+      hint: "Run `opscrew destroy --env staging` first: it deletes them. Then run `opscrew env remove staging` again.",
+    });
+    expect(await exists(paths.files.plan)).toBe(true);
+    await clearPoolRecord(paths);
+    await removeEnvironment(staging);
+    expect(await exists(paths.files.plan)).toBe(false);
   });
 
   it("removes a GitLab environment's own pipeline file, never .gitlab-ci.yml", async () => {

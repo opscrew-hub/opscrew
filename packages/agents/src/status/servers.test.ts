@@ -169,6 +169,16 @@ describe("status while the app's server can't be read, with servers on demand (1
     );
   });
 
+  it("names them also when nothing is deployed (any more)", async () => {
+    const line = (lines: readonly string[]) =>
+      lines.find((each) => each.startsWith("Servers on demand"));
+    expect(line((await silent(testPlan(), true)).lines)).toContain("may still exist at hetzner");
+    expect(line((await silent(withCreatedCopies(testPlan()), true)).lines)).toContain(
+      "This computer's record names web-9 and job-9",
+    );
+    expect(line((await silent(testPlan(), false)).lines)).toBeUndefined();
+  });
+
   it("says nothing more without a record", async () => {
     const report = await silent(deployed(testPlan({ deployed: true })), false);
     expect(report.lines.join("\n")).not.toMatch(/on demand|Pool token/);

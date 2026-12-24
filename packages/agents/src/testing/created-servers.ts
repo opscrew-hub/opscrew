@@ -16,6 +16,8 @@ import type { PoolRecord } from "../shared/pool-record";
 /** The record of the pool `withCreatedCopies` gives a plan (100, T10021). */
 export const POOL_RECORD: PoolRecord = {
   version: 1,
+  app: "shop",
+  environment: "prod",
   provider: "hetzner",
   location: "nbg1",
   servers: [
@@ -45,6 +47,8 @@ export class FakeServerPool implements ServerPoolApi {
   readonly deleted: string[] = [];
   readonly keeps = new Set<string>();
   lists = 0;
+  /** What the provider says of the credential. */
+  probed: PoolProbeResult = { ok: true };
   /** Runs before each list, given how many there were: it may change `resources` or throw. */
   onList: (count: number) => void = () => undefined;
 
@@ -71,7 +75,7 @@ export class FakeServerPool implements ServerPoolApi {
   }
 
   async probe(): Promise<PoolProbeResult> {
-    return { ok: true };
+    return this.probed;
   }
 }
 
@@ -123,7 +127,7 @@ export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
       events.push("pool: something is left");
       return {
         exitCode: 1,
-        stderr: `The servers on demand aren't all gone: ${left.join(", ")}. The provider said no. Their program and credential stay on app, and it goes on deleting them every minute\n`,
+        stderr: `The servers on demand aren't all gone: ${left.join(", ")}. Their program and credential stay on app, and it goes on deleting them every minute. The provider said no.\n`,
       };
     }
     events.push("pool: empty");
@@ -136,7 +140,10 @@ export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
     run: async (command, options) => {
       const done = { exitCode: 0, stdout: "", stderr: "" };
       if (command.includes("echo pool_program:")) {
-        return { ...done, stdout: `pool_program:${app.program ? "yes" : "no"}\n` };
+        const lines = app.program
+          ? ["pool_program:yes", "pool_token:unknown"]
+          : ["pool_program:no", "pool_gone:yes"];
+        return { ...done, stdout: `${lines.join("\n")}\n` };
       }
       const script = /# opscrew-host: ([a-z.-]+)/.exec(`${command}\n${options?.input ?? ""}`);
       const name = script?.[1] ?? "";
@@ -146,6 +153,9 @@ export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
   });
   return { app, remote };
 }
+
+/** What `app` answers without the program, made anew. */
+export const NO_PROGRAM: Partial<CommandResult> = { stdout: "pool_program:no\n" };
 
 /** What `ssh` gives for a server that is gone. */
 export const NO_ANSWER: Partial<CommandResult> = {

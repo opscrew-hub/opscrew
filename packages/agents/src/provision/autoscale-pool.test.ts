@@ -2,6 +2,7 @@ import { type ApplyOptions, type HostPlan, hostPlanHash } from "@opscrew/connect
 import type {
   ApprovalRequest,
   PoolProbeResult,
+  PoolResource,
   RemoteExec,
   ServerPoolApi,
 } from "@opscrew/contracts";
@@ -11,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { writePoolRecord } from "../shared/pool-record";
 import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
-import { POOL_RECORD } from "../testing/created-servers";
+import { createdServer, POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { reprobeAutoscalePoolToken, rotateAutoscaleControllerToken } from "./autoscale-pool";
 
@@ -26,13 +27,13 @@ function planWithPool() {
 }
 
 /** A pool whose probe answers `result`, or fails with it. */
-function fakePool(result: PoolProbeResult | Error) {
+function fakePool(result: PoolProbeResult | Error, resources: readonly PoolResource[] = []) {
   const probed: Readonly<Record<string, string | undefined>>[] = [];
   const unused = async () => {
     throw new Error("not called here");
   };
   const pool: ServerPoolApi = {
-    list: unused,
+    list: async () => ({ resources }),
     create: unused,
     delete: unused,
     hourlyPrice: unused,
@@ -45,13 +46,23 @@ function fakePool(result: PoolProbeResult | Error) {
   return { pool, probed };
 }
 
-const remote: RemoteExec = {
+/** `app`, with `slots` as what the program there knows of its servers. */
+const remoteWith = (slots: string): RemoteExec => ({
   host: "203.0.113.10",
-  run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-};
+  run: async (command) => ({
+    exitCode: 0,
+    stdout: command.includes("pool.slots") ? slots : "",
+    stderr: "",
+  }),
+});
+const remote = remoteWith("");
 
 describe("rotateAutoscaleControllerToken", () => {
-  async function rotate(result: PoolProbeResult | Error, env: Record<string, string> = ENV) {
+  async function rotate(
+    result: PoolProbeResult | Error,
+    env: Record<string, string> = ENV,
+    app: { slots?: string; resources?: readonly PoolResource[] } = {},
+  ) {
     const requests: ApprovalRequest[] = [];
     const applies: { plan: HostPlan; options: ApplyOptions }[] = [];
     const deps = await createTestPhaseDeps({
@@ -61,11 +72,11 @@ describe("rotateAutoscaleControllerToken", () => {
         return true;
       }),
     });
-    const { pool, probed } = fakePool(result);
+    const { pool, probed } = fakePool(result, app.resources);
     const outcome = rotateAutoscaleControllerToken(deps, planWithPool(), {
       command: "opscrew rotate controller-token",
       phase: "provision",
-      remote,
+      remote: remoteWith(app.slots ?? ""),
       pool,
       apply: async (_remote, plan, options) => {
         applies.push({ plan, options });
@@ -104,6 +115,30 @@ describe("rotateAutoscaleControllerToken", () => {
     const unknown = await rotate(new OpsCrewError("PROVIDER_ERROR", "HTTP 503"));
     await expect(unknown.outcome).rejects.toThrow("HTTP 503");
     expect(unknown.applies).toEqual([]);
+  });
+
+  it("refuses a token whose project has none of the servers on record on app", async () => {
+    const slot = (name: string, state: string, id: string) =>
+      `${name} ${state} ${id} used 1766484000 1766484000 - 0`;
+    const slots = (...lines: string[]) => ["slots 1 1766484000", ...lines, "end", ""].join("\n");
+    const two = slots(slot("web-9", "ready", "1"), slot("job-9", "deleting", "11"));
+
+    const other = await rotate({ ok: true }, ENV, { slots: two });
+    await expect(other.outcome).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/lists none of shop's servers on demand \(web-9 and job-9\)/),
+      hint: expect.stringMatching(/OPSCREW_CONTROLLER_HCLOUD_TOKEN.*If you deleted them/),
+    });
+    expect([other.requests, other.applies]).toEqual([[], []]);
+
+    // One of them is enough; and without a listed one, or a whole record, there is nothing to compare.
+    for (const app of [
+      { slots: two, resources: createdServer("job-9", 11) },
+      { slots: slots(slot("web-9", "unsure", "1")) },
+      { slots: two.replace("end\n", "") },
+    ]) {
+      expect((await (await rotate({ ok: true }, ENV, app)).outcome).applied).toBe(true);
+    }
   });
 
   it("names the variable that is missing", async () => {

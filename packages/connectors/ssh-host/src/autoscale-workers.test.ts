@@ -928,6 +928,24 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
   );
 
   it(
+    "starts no copy on a server that the plan doesn't have when the controller goes",
+    async () => {
+      const fleet = await Fleet.create({ ...WEB, workers: workersOf([{}]) });
+      fleet.set("app", "mailer", 0);
+      fleet.write("apps/shop/.controllers/active-workers/mailer", "");
+      fleet.write("apps/shop/.controllers/active-copies", "");
+      const until = 'if [ "$SHARED" = yes ]; then';
+      // web-2 and w-2 were made on demand and are gone: the plan names only the servers that stay.
+      const { events } = applyPart(fleet, undefined, until, 0, {
+        servers: [],
+        workers: { mailer: [] },
+      });
+      expect(events).toEqual(["start app mailer", "edge upstreams"]);
+    },
+    SLOW,
+  );
+
+  it(
     "runs every copy again when the controller goes, and when a new recipe has no workers",
     async () => {
       const fleet = await Fleet.create({

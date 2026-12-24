@@ -3,7 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FAKE_ZONE_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { HostPlanSchema, hostPlanHash } from "@opscrew/connector-ssh-host";
-import type { FetchLike } from "@opscrew/contracts";
+import type { FetchLike, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE, renderDependabot, renderRunbook } from "@opscrew/iac-templates";
@@ -16,6 +16,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
+import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { hasDeployment } from "../shared/server-address";
 import {
   createProject,
@@ -41,6 +42,7 @@ import {
   writeArchitecture,
   writeFakeState,
 } from "../testing";
+import { createdServer, FakeServerPool, NO_ANSWER, POOL_RECORD } from "../testing/created-servers";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
 import { findSavedPlan } from "./plan-apply";
@@ -1235,6 +1237,96 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     const right = await setup({ engine: new FakeEngine({ changes: [replace] }) });
     await runProvision(right.deps, { services: right.services });
     expect(right.engine.applied[0]?.approval).toMatchObject({ allowDestroy: true });
+  });
+
+  describe("servers on demand that left the plan (100, T10021)", () => {
+    /** A deployed app whose server doesn't answer the question about the pool; the rest goes on. */
+    async function leftBehind(changes: FakeEngineScenario["changes"]) {
+      const pool = new FakeServerPool(createdServer("web-9", 1));
+      const remote = (host: string): RemoteExec => {
+        const ready = readyRemote(host);
+        return {
+          ...ready,
+          run: async (command, options) =>
+            command.includes("echo pool_program:")
+              ? { exitCode: 255, stdout: "", stderr: "", ...NO_ANSWER }
+              : ready.run(command, options),
+        };
+      };
+      let approve = true;
+      const s = await setup({
+        plan: testPlan({ deployed: true }),
+        engine: new FakeEngine({ changes }),
+        services: { remote, serverPool: pool },
+        answer: (request) => approve || !request.title.includes("servers on demand"),
+      });
+      await writePoolRecord(s.deps.paths, POOL_RECORD);
+      const asked = () =>
+        s.handler.requests.findLast((request) => request.title.includes("servers on demand"));
+      const refuse = (no: boolean) => {
+        approve = !no;
+      };
+      return { ...s, pool, asked, refuse };
+    }
+
+    it("go before an apply that replaces app's server, whose program would delete them", async () => {
+      const s = await leftBehind([
+        {
+          address: "module.server.hcloud_server.this",
+          type: "hcloud_server",
+          name: "this",
+          provider: "registry.opentofu.org/hetznercloud/hcloud",
+          action: "replace",
+        },
+      ]);
+      s.refuse(true);
+      await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+        code: "APPROVAL_REFUSED",
+        // Both plans' flags: pasted, it goes through.
+        hint: expect.stringMatching(
+          /opscrew provision --approve [0-9a-f]{64} --confirm shop --approve [0-9a-f]{64} --confirm shop-prod/,
+        ),
+      });
+      expect(s.engine.calls).not.toContain("apply");
+      expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+
+      s.refuse(false);
+      await runProvision(s.deps, { services: s.services });
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      expect(s.engine.calls).toContain("apply");
+    });
+
+    it("are named by --plan-only, with a hash that isn't taken for the infrastructure's", async () => {
+      const s = await leftBehind([]);
+      const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+      expect(planned.poolApproval).toMatchObject({ confirm: "shop-prod" });
+      expect([s.pool.deleted, s.handler.requests]).toEqual([[], []]);
+      const hash = planned.poolApproval?.hash as string;
+      await runProvision(s.deps, { services: s.services, approveHashes: [hash] });
+      expect(s.asked()?.planHash).toBe(hash);
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      const { approvals } = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(approvals.map((approval) => approval.planHash)).toContain(hash);
+    });
+
+    it("go before the wait for an app that is off", async () => {
+      const s = await leftBehind([]);
+      let clock = 0;
+      const services: ProvisionServices = {
+        ...s.services,
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 255, stdout: "", stderr: "", ...NO_ANSWER }),
+        }),
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      };
+      await expect(runProvision(s.deps, { services })).rejects.toBeInstanceOf(OpsCrewError);
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      expect(await readPoolRecord(s.deps.paths)).toMatchObject({ emptied: true });
+    });
   });
 
   it("explains which token is missing and where to create it", async () => {

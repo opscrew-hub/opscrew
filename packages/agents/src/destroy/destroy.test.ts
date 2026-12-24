@@ -800,7 +800,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       await expect(runDestroy(s.deps, { services: s.services })).rejects.toMatchObject({
         code: "COMMAND_FAILED",
         message: expect.stringMatching(
-          /aren't all gone: web-9\. The provider said no\..*web-9 may still cost money, at most .*7\.\d+/,
+          /aren't all gone: web-9\..* The provider said no\..*web-9 may still cost money, at most .*7\.\d+/,
         ),
         hint: expect.stringMatching(/^Run `opscrew destroy` again: it goes on with what is left\./),
       });
@@ -829,9 +829,59 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       await runDestroy(s.deps, { services: s.services });
       expect(s.pool.deleted).toEqual(["web-9"]);
       expect(s.engine.applied).toEqual([]);
+      // No state says that OpsCrew deleted app, so the user's word ends it.
+      expect(await readPoolRecord(s.deps.paths)).toMatchObject({ emptied: true });
+      await runDestroy(s.deps, { services: s.services });
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
       await expect(runDestroy(s.deps, { services: s.services })).rejects.toThrow(
         "Nothing is deployed",
       );
+    });
+
+    it("doesn't wait for an app that an earlier run deleted", async () => {
+      const plan = testPlan();
+      const s = await withPool({
+        plan: {
+          ...plan,
+          deployment: { ...plan.deployment, destroyedAt: "2026-12-23T12:00:00.000Z" },
+        },
+        state: false,
+      });
+      const services = {
+        ...s.services,
+        remote: () => {
+          throw new Error("asked app");
+        },
+      };
+      await runDestroy(s.deps, { services });
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+    });
+
+    it("shows with --plan-only what a script gives for them, and deletes nothing", async () => {
+      for (const s of [await withPool(), await withProgram()]) {
+        let script = "";
+        const planOnly = runDestroy(s.deps, {
+          services: s.services,
+          planOnly: true,
+          snapshot: false,
+          confirm: async (preview) => {
+            script = preview.pool?.script ?? "";
+            return false;
+          },
+        });
+        await expect(planOnly).rejects.toBeInstanceOf(OpsCrewError);
+        const [, hash] =
+          /`opscrew destroy --no-snapshot --confirm shop --approve ([0-9a-f]{64}) --confirm shop-prod`/.exec(
+            script,
+          ) ?? [];
+        expect(changes(s.events)).toEqual([]);
+        expect([s.pool.deleted, s.handler.requests]).toEqual([[], []]);
+        expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+
+        await runDestroy(s.deps, { services: s.services, snapshot: false });
+        expect(s.handler.requests[0]?.planHash).toBe(hash);
+      }
     });
   });
 

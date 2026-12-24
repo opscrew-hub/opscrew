@@ -463,6 +463,18 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     expect((await runDrift(deps, { services })).notes).toBeUndefined();
   });
 
+  it("warns of the servers on demand on record when it stops before it comes to them (100, T10021)", async () => {
+    const { deps, services } = await setup();
+    // Nothing is deployed any more.
+    await writeArtifact("plan", deps.paths.files.plan, testPlan());
+    await rm(deps.paths.files.tfstateDir, { recursive: true, force: true });
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    await expect(runDrift(deps, { services })).rejects.toBeInstanceOf(OpsCrewError);
+    expect(deps.reporter.text()).toContain(
+      "Servers on demand that the plan doesn't have any more may still exist at hetzner",
+    );
+  });
+
   it("names the changed setting of a load balancer (100)", async () => {
     const engine = new DriftEngine({
       drift: [

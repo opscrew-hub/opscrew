@@ -309,7 +309,7 @@ describe("opscrew rotate", () => {
       [["db", "--approve", "not-a-hash"], "--approve expects the 64-character SHA-256 hash"],
       [
         ["network", "--confirm", "shop"],
-        "--confirm goes only with the app's secrets, access-token and deploy-key",
+        "--confirm goes only with the app's secrets, access-token, deploy-key and controller-token",
       ],
       // --yes publishes a rotation's record, so it needs a rotation.
       [["--yes"], "--yes goes with a rotation: name the credential to rotate."],
@@ -333,6 +333,9 @@ describe("opscrew rotate", () => {
         [["access-token"], "prod has no Cloudflare Access service token"],
         [["tunnel-token"], "prod has no Cloudflare Tunnel, so it has no tunnel token."],
         [["portainer"], "OpsCrew did not install Portainer for prod"],
+        // Its plan asks for the app and the environment (100), so the app's name alone is refused.
+        [["controller-token", "--confirm", "shop"], "Give --confirm shop-prod."],
+        [["controller-token", "--confirm", "shop-prod"], "no pool of servers on demand"],
         [["beszel"], "Beszel is off in prod, so it has no credentials to rotate."],
         [["hetzner"], "HCLOUD_TOKEN is not set, so there is no new"],
         [["app:STRIPE_SECRET_KEY"], "STRIPE_SECRET_KEY is no secret OpsCrew generated for shop"],
@@ -344,6 +347,32 @@ describe("opscrew rotate", () => {
       }
     },
   );
+
+  it("takes the controller token's printed --approve and --confirm in a script (100, T10021)", async () => {
+    const { ctx } = context(await setup(), new FakeSops());
+    const base: ApprovalHandler = {
+      request: async () => ({
+        approved: false,
+        approver: "test",
+        decidedAt: "2026-11-09T12:00:00.000Z",
+      }),
+    };
+    const clock = { now: () => new Date("2026-11-09T12:00:00.000Z") };
+    const request: ApprovalRequest = {
+      kind: "host-apply",
+      title: "Install the controller token",
+      details: "",
+      planHash: HASH,
+      confirmPhrase: "shop-prod",
+    };
+    for (const [confirm, approved] of [
+      ["shop-prod", true],
+      ["shop", false],
+    ] as const) {
+      const handler = rotationApprovals(ctx, { hashes: [HASH], confirm, yes: false })(base, clock);
+      expect((await handler.request(request)).approved, confirm).toBe(approved);
+    }
+  });
 
   it("--yes approves only the record's push and pull request, never a rotation's plan", async () => {
     const p = await setup();

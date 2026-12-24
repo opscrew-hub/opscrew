@@ -72,6 +72,47 @@ describe("the record of a pool", () => {
   });
 });
 
+describe("a pool whose servers carry another name, or whose end isn't sure", () => {
+  const renamed = () => {
+    const plan = testPlan();
+    return { ...plan, app: { ...plan.app, name: "store" } };
+  };
+
+  it("stops for a renamed app or environment, also with the pool in the plan", async () => {
+    const { paths } = await createTestPhaseDeps();
+    await writePoolRecord(paths, POOL_RECORD);
+    for (const plan of [renamed(), withCreatedCopies(renamed())]) {
+      expect(await caught(leftPool({ paths }, plan))).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(/web-9 and job-9.* carry the name shop \(prod\) at hetzner/),
+        hint: expect.stringMatching(/^Put shop back as app\.name.*take scaling\.pool out/),
+      });
+      expect(await leftPoolLine({ paths }, plan)).toContain("carry the name shop (prod)");
+    }
+    await clearPoolRecord(paths);
+    expect(await leftPool({ paths }, renamed())).toBeUndefined();
+  });
+
+  it("is still named after its list was empty while app never answered", async () => {
+    const { paths } = await createTestPhaseDeps();
+    await writePoolRecord(paths, { ...POOL_RECORD, emptied: true });
+    for (const plan of [testPlan(), withCreatedCopies(testPlan())]) {
+      const line = await leftPoolLine({ paths }, plan);
+      expect(line).toMatch(/hetzner listed none.*may make web-9 and job-9 again, at most .*22\.32/);
+      expect(line).toContain("`opscrew destroy` asks");
+    }
+  });
+
+  it("doesn't send a stopped `provision` to `provision` and back", async () => {
+    const deps = await createTestPhaseDeps();
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const words = { why: "it does nothing", again: "opscrew provision" };
+    expect(await caught(requireNoLeftPool(deps, testPlan(), words))).toMatchObject({
+      hint: "Run `opscrew provision` again: it deletes them at the provider first.",
+    });
+  });
+});
+
 describe("the commands that would miss servers the plan doesn't have any more", () => {
   const left = (paths: ProjectPaths) => writePoolRecord(paths, POOL_RECORD);
 
