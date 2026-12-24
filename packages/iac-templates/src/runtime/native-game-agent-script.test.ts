@@ -16,9 +16,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { nativeAgentFiles } from "@opscrew/connector-ssh-host";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  GAME_CONFIG_FORMAT_EXTENSIONS,
+  GAME_CONFIG_FORMATS,
+  gameConfigTakesBooleanText,
+} from "@opscrew/plan-schema";
 import {
   GAME_CONFIG_SCRIPT,
   GAME_QUERY_SCRIPT,
@@ -27,6 +34,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { keyInConsole } from "../__fixtures__/key-in-console";
 import { noWebProcessPlan } from "../__fixtures__/plans";
+import { FORMAT_FILES, FORMAT_SECRETS } from "./__fixtures__/game-config-formats";
 import { checkGameServerAgent, renderGameAgentBounds } from "./game-agent";
 import { renderNativeGameAgentScript } from "./native-game-agent-script";
 
@@ -860,7 +868,7 @@ const KEY = "ab".repeat(32);
 const FAILED =
   "The game config edit failed. Check the game's files and the server audit, then try again.";
 
-function typedPlan(entry: Record<string, unknown> = {}) {
+function typedPlan(entry: Record<string, unknown> = {}, more: readonly object[] = []) {
   return DeployPlanSchema.parse({
     ...noWebProcessPlan({ provider: "own" }),
     gameServer: {
@@ -873,6 +881,7 @@ function typedPlan(entry: Record<string, unknown> = {}) {
         writableConfigs: [
           ...dataBounds.writableConfigs,
           { path: ARMA, format: "json", fields: ARMA_FIELDS, ...entry },
+          ...more,
         ],
       },
     },
@@ -980,8 +989,8 @@ describe("native typed config-edit (feature 089)", () => {
       `const require = createRequire(import.meta.url);\n${GAME_CONFIG_SCRIPT}`,
     );
     expect(script).toContain("error?.message === STALE_BOUNDS ? STALE_BOUNDS :");
-    // The host step installs a script of at most 256 KiB.
-    expect(Buffer.byteLength(script)).toBeLessThan(262144);
+    // The host step installs a script of at most 512 KiB.
+    expect(Buffer.byteLength(script)).toBeLessThan(524288);
     expect(script).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
     // The running state needs no sudo: every sudo call is one that was there before.
     const sudo = (text: string) => text.match(/execute\(SUDO, /g)?.length;
@@ -1091,6 +1100,89 @@ describe("native typed config-edit (feature 089)", () => {
     expect(JSON.stringify([read, patched, rollback])).not.toMatch(
       new RegExp([RCON, GAME, ADMIN].join("|")),
     );
+  });
+
+  it("reads, patches and rolls back a file of each format #565 added, end to end", async () => {
+    const plan = typedPlan(
+      {},
+      FORMAT_FILES.map(({ grant }) => grant),
+    );
+    const a = agent(plan);
+    mkdirSync(join(a.data, "formats"));
+    for (const { grant, text } of FORMAT_FILES) writeFileSync(join(a.data, grant.path), text);
+    for (const { grant, text, set, patched, runsOtherFiles } of FORMAT_FILES) {
+      const file = grant.path;
+      const read = await a.ask({ op: "read", file });
+      expect(read, file).toMatchObject({
+        ok: true,
+        format: grant.format,
+        adapter: `${grant.format}@1`,
+        fields: grant.fields.map(({ pointer }) => ({ pointer, state: "set" })),
+      });
+      expect(read?.runsOtherFiles, file).toBe(runsOtherFiles ? true : undefined);
+      const patch = await a.ask({ op: "patch", file, revision: read?.revision, set });
+      expect(patch, file).toMatchObject({ ok: true, changed: Object.keys(set) });
+      expect(a.text(file), file).toBe(patched);
+      const rollback = await a.ask({ op: "rollback", file, revision: patch?.revision });
+      expect(rollback, file).toMatchObject({ ok: true, op: "rollback" });
+      expect(a.text(file), file).toBe(text);
+    }
+    expect(FORMAT_FILES.some(({ runsOtherFiles }) => runsOtherFiles)).toBe(true);
+    const said = JSON.stringify([a.socket.frames, a.audit.mock.calls]);
+    for (const secret of FORMAT_SECRETS) {
+      expect(FORMAT_FILES.some(({ text }) => text.includes(secret))).toBe(true);
+      expect(said).not.toContain(secret);
+    }
+  });
+
+  it("accepts each format with exactly plan-schema's extensions and boolean spellings, as the host step does", async () => {
+    const f = folders();
+    const extensions = new Set(Object.values(GAME_CONFIG_FORMAT_EXTENSIONS).flat());
+    const bounds = typedBounds();
+    const legacy = (bounds.writableConfigs as object[])[0];
+    const accepts = async (path: string, format: string, field: object) => {
+      const grant = { path, format, fields: [{ pointer: "/a", access: "read", ...field }] };
+      const own = { ...bounds, writableConfigs: [legacy, grant] };
+      const native = await helper(f.env, { op: "read", file: path }, { bounds: own }).then(
+        ({ reply }) => reply.code,
+        (error: Error) => error.message,
+      );
+      expect(["missing-file", "Invalid game data or action bounds."]).toContain(native);
+      return native === "missing-file";
+    };
+    for (const format of GAME_CONFIG_FORMATS) {
+      const own = GAME_CONFIG_FORMAT_EXTENSIONS[format];
+      for (const extension of extensions) {
+        for (const path of [`x${extension}`, `x${extension.toUpperCase()}`]) {
+          expect(await accepts(path, format, { type: "boolean" }), `${format} ${path}`).toBe(
+            own.includes(extension),
+          );
+        }
+      }
+      const spelled = { type: "boolean", text: ["On", "Off"] };
+      expect(await accepts(`x${own[0]}`, format, spelled), format).toBe(
+        gameConfigTakesBooleanText(format),
+      );
+      // The host step's own copy of the names takes each of them, and no other.
+      const install = (name: string) => () =>
+        nativeAgentFiles("bot", "armarserver", {
+          script: "x",
+          boundsJson: JSON.stringify({
+            ...bounds,
+            writableConfigs: [
+              {
+                path: "x",
+                format: name,
+                fields: [{ pointer: "/a", type: "boolean", access: "read" }],
+              },
+            ],
+          }),
+        });
+      expect(install(format), format).not.toThrow();
+      expect(install(`${format}x`), format).toThrow(/writableConfigs/);
+    }
+    expect(await accepts("x.json", "csv", { type: "boolean" })).toBe(false);
+    expect(await accepts("x.json", "constructor", { type: "boolean" })).toBe(false);
   });
 
   it("loads the bounds again and refuses any request or bounds outside them", async () => {
@@ -1264,7 +1356,10 @@ describe("native typed config-edit (feature 089)", () => {
     const a = agent();
     expect(a.socket.frames[0]).toMatchObject({
       type: "hello",
-      config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } },
+      config: {
+        protocol: 1,
+        formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+      },
     });
     // An envelope field doesn't make it a bad request.
     const read = await a.ask({ op: "read", file: ARMA, type: "request", sentAt: 1 });
@@ -1385,6 +1480,7 @@ describe("native typed config-edit (feature 089)", () => {
       [patch({ "/game/maxPlayers": "10" }), "invalid-value"],
       [patch({ "/game/maxPlayers": 0 }), "invalid-value"],
       [patch({ "/game/name": "a\nb" }), "invalid-value"],
+      [patch({ "/game/name": "a\ud800b" }), "invalid-value"],
       [patch({ "/game/name": "x".repeat(65) }), "invalid-value"],
       [patch({ "/game/name": `x ${a.agentToken}` }), "sensitive"],
     ] as const) {
@@ -1513,6 +1609,9 @@ describe("native typed config-edit (feature 089)", () => {
       access: "read-write",
       state: "sensitive",
     });
+    // Only a cvars file says that it runs others, and only as a plain yes.
+    answer(line({ ...good, reply: { ...good.reply, runsOtherFiles: true } }));
+    expect(await a.ask({ op: "read", file: ARMA })).not.toHaveProperty("runsOtherFiles");
     // Types and access come from the bounds, never from the helper.
     answer(line(withField(4, { access: "read-write", type: "string" })));
     expect(await a.ask({ op: "read", file: ARMA })).toMatchObject({
@@ -2073,10 +2172,10 @@ describe("native game query in status (feature 090)", () => {
       for (const text of ["node:dgram", "OpsCrewGameQuery", "QUERY_HOST", "query"]) {
         expect(without, text).not.toContain(text);
       }
-      // No new sudo call, no shell, under the host step's 256 KiB.
+      // No new sudo call, no shell, under the host step's 512 KiB.
       expect(sudo(query)).toBe(sudo(without));
       expect(query).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
-      expect(Buffer.byteLength(query)).toBeLessThan(262144);
+      expect(Buffer.byteLength(query)).toBeLessThan(524288);
       // Query mode only adds: without its parts, the script is the one without a query.
       const stripped = query
         .replace('import dgram from "node:dgram";\n', "")

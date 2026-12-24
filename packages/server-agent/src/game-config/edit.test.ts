@@ -556,6 +556,23 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       });
     });
 
+    it("say that a file runs others, which can override its settings (FR-8970)", async () => {
+      const setup = await makeSetup();
+      const entry = (path: string): GameConfigEntry => ({
+        path,
+        format: "cvars",
+        fields: [str("/sv_hostname")],
+      });
+      const editor = editorFor(setup.files, { entries: [entry("server.cfg"), entry("plain.cfg")] });
+      setup.put("server.cfg", encode('sv_hostname "One"\nexec banned_user.cfg\n'));
+      setup.put("plain.cfg", encode('sv_hostname "Two"\n// exec banned_user.cfg\n'));
+      const runs = await editor.handle(readRequest("server.cfg"), STOPPED);
+      expect(ok(runs).runsOtherFiles).toBe(true);
+      expect(JSON.stringify(runs)).not.toContain("banned_user");
+      const plain = ok(await editor.handle(readRequest("plain.cfg"), STOPPED));
+      expect(plain).not.toHaveProperty("runsOtherFiles");
+    });
+
     it("read Palworld's aggregate value as sensitive, with no value", async () => {
       const setup = await makeSetup();
       setup.put(PALWORLD.path, fixture("ini/aggregate.ini"));
@@ -910,6 +927,21 @@ describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_nam
       expect(errorOf(result)).toMatch(/parent/);
       expect(errorOf(result)).toMatch(/section/);
       expect(errorOf(result)).toMatch(/array/);
+    });
+
+    it("names no single format's reader in unsupported-content", async () => {
+      const setup = await makeSetup();
+      const entry: GameConfigEntry = { path: "x.yml", format: "yaml", fields: [str("/a")] };
+      setup.put(entry.path, encode("a: &anchor text\nb: *anchor\n"));
+      const result = await editorFor(setup.files, { entries: [entry] }).handle(
+        readRequest(entry.path),
+        STOPPED,
+      );
+      expect(code(result)).toBe("unsupported-content");
+      expect(errorOf(result)).toMatch(/one block per name|anchor/);
+      expect(errorOf(result)).toMatch(/by hand, then read it again/);
+      // Both agents pass on only a printable line of at most 1024 characters.
+      expect(errorOf(result)).toMatch(/^[ -~]{1,1024}$/);
     });
 
     it("gives too-large a next step", async () => {

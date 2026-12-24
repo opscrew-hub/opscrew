@@ -21,6 +21,7 @@ import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
 import {
+  GAME_CONFIG_FORMATS,
   GAME_CONTROL_HANDLERS,
   GAME_QUERY_PROTOCOLS,
   GAME_RCON_DIALECTS,
@@ -1702,7 +1703,7 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     expect(agent.CONFIG_CAPABILITY).toEqual(GAME_CONFIG_CAPABILITY);
     expect(GAME_CONFIG_CAPABILITY).toEqual({
       protocol: 1,
-      formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 },
+      formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
     });
   });
 

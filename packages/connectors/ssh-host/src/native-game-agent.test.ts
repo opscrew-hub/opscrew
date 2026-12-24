@@ -619,6 +619,22 @@ describe("typed config bounds (feature 089, T8909)", () => {
     ]);
   });
 
+  it("accepts every format of the config editor (feature 089, #565)", () => {
+    for (const format of [
+      ...["json", "ini", "properties", "keyvalue", "cvars", "xml", "yaml"],
+      ...["armacfg", "sii", "toml", "lua"],
+    ]) {
+      const agent = configAgent([{ ...typed, path: "config.any", format }]);
+      expect(() => planLinuxGsm({ ...base, nativeAgent: agent }), format).not.toThrow();
+    }
+  });
+
+  it("installs a script of up to 512 KiB, and none above", () => {
+    const sized = (bytes: number) => ({ ...configAgent([typed]), script: "x".repeat(bytes) });
+    expect(() => planLinuxGsm({ ...base, nativeAgent: sized(524288) })).not.toThrow();
+    expect(() => planLinuxGsm({ ...base, nativeAgent: sized(524289) })).toThrow();
+  });
+
   it("refuses typed bounds that don't fit, with a plain message", () => {
     const { access: _access, ...noAccess } = typed.fields[0] ?? {};
     for (const [writableConfigs, schemaVersion, message] of [
@@ -629,7 +645,7 @@ describe("typed config bounds (feature 089, T8909)", () => {
       ],
       [[legacy], 2, "schemaVersion must be 2 with a typed writableConfigs entry and 1 without"],
       [[{ ...typed, fields: [noAccess] }], 2, "writableConfigs.0"],
-      [[{ ...typed, format: "yaml" }], 2, "writableConfigs.0"],
+      [[{ ...typed, format: "csv" }], 2, "writableConfigs.0"],
       [[{ ...typed, allowedKeys: ["Motd"] }], 2, "writableConfigs.0"],
       [[{ ...legacy, format: "ini" }], 1, "writableConfigs.0"],
     ] as const) {

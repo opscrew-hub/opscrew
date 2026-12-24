@@ -16,7 +16,8 @@
  * In each, the runner (`__fixtures__/game-config-runner.mjs`) calls the agent's handler for a
  * read, a patch, a stale patch, a rollback, and a patch onto a file another uid owns. After each
  * step the test checks the file's bytes (so every byte outside the patched spans), its owner and
- * mode, that no temp file is left, and that no fixture secret is in any reply or audit line.
+ * mode, that no temp file is left, and that no fixture secret is in any reply or audit line. Then it
+ * reads, patches and rolls back one file of each format #565 added (T8917).
  *
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1. It removes its
  * containers and temp folders, pass or fail, and the images it pulled.
@@ -34,11 +35,12 @@ import {
   nativeAgentFiles,
 } from "@opscrew/connector-ssh-host";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, GAME_CONFIG_FORMATS } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { noWebProcessPlan, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
+import { FORMAT_FILES, FORMAT_SECRETS } from "./__fixtures__/game-config-formats";
 import { renderGameAgentBounds, renderGameAgentFiles } from "./game-agent";
 import { renderNativeGameAgentScript } from "./native-game-agent-script";
 
@@ -84,6 +86,9 @@ const ARMA = "armar-server.json";
 const PATCH = { "/game/maxPlayers": 48, "/game/gameProperties/disableThirdPerson": true };
 const CHANGED = Object.keys(PATCH);
 
+/** The files of `formats/` beside the fixture, sorted as `ls` lists them. */
+const FORMAT_NAMES = FORMAT_FILES.map(({ grant }) => grant.path.replace("formats/", "")).sort();
+
 /** `text` with `from` replaced once, checking it is there exactly once. */
 function once(text: string, from: string, to: string): string {
   expect(text.split(from)).toHaveLength(2);
@@ -107,6 +112,8 @@ const GRANT = {
     { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
   ],
 };
+/** The fixture's grant and one of each format #565 added: the 8 typed files a plan may grant. */
+const GRANTS = [GRANT, ...FORMAT_FILES.map(({ grant }) => grant)];
 const READ_FIELDS = [
   {
     pointer: "/game/name",
@@ -138,7 +145,7 @@ function dockerPlan(): DeployPlan {
         enabled: true,
         dataDir: "data",
         allowedActions: ["status", "config-edit"],
-        writableConfigs: [GRANT],
+        writableConfigs: GRANTS,
       },
     },
   });
@@ -157,7 +164,7 @@ function nativePlan(): DeployPlan {
         enabled: true,
         console: "linuxgsm",
         allowedActions: ["status", "config-edit"],
-        writableConfigs: [GRANT],
+        writableConfigs: GRANTS,
       },
     },
   });
@@ -304,7 +311,7 @@ function scenario(
     const expectFile = (text: string, owner = rt.owner) => {
       expect(bytesOf(rt.container, rt.file)).toBe(text);
       expect(ownerOf(rt.container, rt.file)).toBe(`${owner}:644`);
-      expect(namesIn(rt.container, rt.folder)).toEqual([ARMA]);
+      expect(namesIn(rt.container, rt.folder)).toEqual([ARMA, "formats"]);
     };
 
     beforeAll(async () => {
@@ -314,7 +321,10 @@ function scenario(
       replies.push(JSON.stringify(hello));
       expect(hello).toMatchObject({
         type: "hello",
-        config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } },
+        config: {
+          protocol: 1,
+          formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+        },
       });
     }, 600_000);
 
@@ -393,6 +403,35 @@ function scenario(
       expect(namesIn(rt.container, rt.recovery)).toEqual([]);
     });
 
+    it.each(FORMAT_FILES)(
+      "reads, patches and rolls back a $grant.format file, changing only the granted values",
+      async ({ grant, text, set, patched, runsOtherFiles }) => {
+        const file = grant.path;
+        const own = `${rt.folder}/${file}`;
+        const expectBytes = (bytes: string) => {
+          expect(bytesOf(rt.container, own)).toBe(bytes);
+          expect(ownerOf(rt.container, own)).toBe(`${rt.owner}:644`);
+          expect(namesIn(rt.container, `${rt.folder}/formats`)).toEqual(FORMAT_NAMES);
+        };
+        const read = await ask("read", { file });
+        expect(read).toMatchObject({
+          ok: true,
+          file,
+          format: grant.format,
+          adapter: `${grant.format}@1`,
+          fields: grant.fields.map(({ pointer }) => ({ pointer, state: "set" })),
+        });
+        expect(read.runsOtherFiles).toBe(runsOtherFiles ? true : undefined);
+        const patch = await ask("patch", { file, revision: read.revision, set });
+        expect(patch).toMatchObject({ ok: true, changed: Object.keys(set) });
+        expectBytes(patched);
+        const rollback = await ask("rollback", { file, revision: patch.revision });
+        expect(rollback).toMatchObject({ ok: true, revision: read.revision });
+        expectBytes(text);
+        expect(namesIn(rt.container, rt.recovery)).toEqual([]);
+      },
+    );
+
     it("puts no fixture secret and no value in any reply, audit line or log line", () => {
       const audit = sh(rt.container, "0", `cat ${rt.audit}`);
       const entries = audit
@@ -410,7 +449,10 @@ function scenario(
       }
       // The check means something only when the fixture holds every secret it looks for.
       for (const secret of SECRETS) expect(ARMA_TEXT).toContain(secret);
-      for (const secret of [...SECRETS, ...rt.secrets]) {
+      for (const secret of FORMAT_SECRETS) {
+        expect(FORMAT_FILES.some(({ text }) => text.includes(secret))).toBe(true);
+      }
+      for (const secret of [...SECRETS, ...FORMAT_SECRETS, ...rt.secrets]) {
         for (const text of [...replies, audit, runner.stdout, runner.stderr]) {
           expect(text).not.toContain(secret);
         }
@@ -419,6 +461,12 @@ function scenario(
 
     if (extra) it(extra[0], () => extra[1](rt));
   });
+}
+
+/** Writes the files of `formats/` under `folder`. */
+function writeFormats(folder: string): void {
+  mkdirSync(`${folder}/formats`);
+  for (const { grant, text } of FORMAT_FILES) writeFileSync(`${folder}/${grant.path}`, text);
 }
 
 /** Containers and folders to remove, and images this test pulled. */
@@ -473,6 +521,7 @@ scenario("typed config-edit in the Docker agent's container (089, T8912)", () =>
     mkdirSync(`${dir}/${folder}`);
   }
   writeFileSync(`${dir}/game-data/${ARMA}`, ARMA_TEXT);
+  writeFormats(`${dir}/game-data`);
   writeFileSync(`${dir}/bounds.json`, bounds);
   writeFileSync(
     `${dir}/opt/agent.mjs`,
@@ -520,8 +569,8 @@ scenario("typed config-edit in the Docker agent's container (089, T8912)", () =>
     "0",
     [
       "chown -R 1000:1000 /game-data /game-config-recovery /var/log/opscrew",
-      "chmod 0755 /game-data /var/log/opscrew",
-      `chmod 0644 /game-data/${ARMA}`,
+      "chmod 0755 /game-data /game-data/formats /var/log/opscrew",
+      `chmod 0644 /game-data/${ARMA} /game-data/formats/*`,
       "chmod 0700 /game-config-recovery",
     ].join(" && "),
   );
@@ -585,6 +634,7 @@ scenario("typed config-edit through the native agent and its data helper (089, T
     systemctl: `#!/bin/sh\necho "$(id -u) $*" >> /tmp/systemctl.calls\ncase "$1" in is-active) echo active ;; show) echo 1 ;; *) exit 1 ;; esac\n`,
   };
   for (const [name, content] of Object.entries(files)) writeFileSync(`${dir}/${name}`, content);
+  writeFormats(dir);
   const container = `opscrew-t8912-native-${RUN}`;
   containers.push(container);
   docker([
@@ -614,6 +664,8 @@ useradd --system --create-home --home-dir ${home} --shell /bin/bash ${user}
 chmod 0750 ${home}
 install -d -m 0755 -o ${user} -g ${user} ${home}/serverfiles
 install -m 0644 -o ${user} -g ${user} /t/${ARMA} ${home}/serverfiles/${ARMA}
+install -d -m 0755 -o ${user} -g ${user} ${home}/serverfiles/formats
+install -m 0644 -o ${user} -g ${user} /t/formats/* ${home}/serverfiles/formats/
 install -d -m 0755 -o root -g root /etc/opscrew /etc/opscrew/game-agent ${agentDir} /usr/local/libexec /opt/t8912
 install -m 0644 -o root -g root /t/agent.mjs ${agentDir}/agent.mjs
 install -m 0644 -o root -g root /t/bounds.json ${agentDir}/bounds.json
