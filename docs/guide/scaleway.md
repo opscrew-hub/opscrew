@@ -123,14 +123,19 @@ app that runs somewhere else: see
     balancers, secrets and DNS zones. OpsCrew asks for each without a project, for the pool's project, and
     for each project where your own key sees a server. An empty list isn't enough: a key that gets one could
     use that product later.
-  - Scaleway refuses it the organization's users, policies, API keys and projects.
+  - Scaleway refuses it the organization's users, policies, API keys, projects, billing and audit trail.
+    That is the organization of your own servers there. When the new project is in another one, OpsCrew
+    doesn't check the key's rights on that other one.
   - It is refused a real server of yours in another project. OpsCrew finds that server with your own
     `SCW_*` key, so you need one at Scaleway, such as the one your app runs on. Without one it can't show
     that the key is held to the pool, and stops.
 - **What OpsCrew can't see,** so keep to the one rule above:
   - a right on Object Storage, which needs another kind of request;
-  - a right on a product that Scaleway's documentation has no permission set for, and one that lists
-    nothing, such as the right to call a private container;
+  - a right on the organization's support tickets, abuse tickets or notifications;
+  - a right on a product that Scaleway's documentation has no permission set for;
+  - a right that lists nothing, such as the one to read the value of a secret, to decrypt with an
+    encryption key, to use the data in a serverless database, to use Generative APIs or to call a private
+    container;
   - a right with a condition, such as one that holds only from another address or at another time.
 - **A policy needs up to a minute** to work after you change it. When OpsCrew says that Scaleway refused
   a new key, wait and run the command again.
