@@ -68,8 +68,6 @@ and `target.choices` in `opscrew/plan.yaml`:
 - Another preset (`--option`) or another `compute` comes with a compute of its own, so the settings of the
   old one don't count any more. The rest stay.
 - When a kept setting doesn't fit any more, `design` stops and names it.
-- A deployed app also stays in its region until you give `--set region=...`. That makes everything anew in
-  the new region, and doesn't copy the data.
 - A deployed app keeps its compute with its sizes, and its database's size, also when OpsCrew's own
   choice is another now, or it would pick another preset. `design` says so and names the `--set` that
   changes it. Another compute deletes the service that runs now, with its address at Azure, and the app is
@@ -82,6 +80,15 @@ and `target.choices` in `opscrew/plan.yaml`:
   they are.
 - A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
   there.
+
+**A deployed app stays in its region, its Azure subscription and its resource group,** where its network
+and data are. OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>`, and
+`provision` (also with `--plan-only`), `rotate`, `snapshot` and `destroy` stop before anything else when
+the plan or `AZURE_SUBSCRIPTION_ID` in your terminal names another place than the one the state on this
+computer does. The resource group has the app's name (`rg-opscrew-<app>-<environment>`), so they also stop
+when you change `app.name`. OpsCrew gives OpenTofu the plan's region itself, so `TF_VAR_location` or a
+tfvars file doesn't change it. To start anew elsewhere, copy the data out yourself and run
+`npx opscrew destroy` first.
 
 The estimate is for the list prices of the parts OpsCrew makes, before traffic and what your app stores:
 
@@ -167,7 +174,9 @@ leaves the web app's other settings and its connection strings as they are.
 Each `provision` compares the running app's variables with the plan and the Key Vault, and names what
 differs, never a value:
 
-- **In the plan, with no value in the Key Vault:** `provision` copies the value there.
+- **In the plan, with no value in the Key Vault:** `provision` copies the value there. Before the approved
+  apply, which can delete the old service, it also keeps the value on this computer, with the app's other
+  secrets: if the apply stops halfway, run `provision` again on the same computer.
 - **In the plan, with another value in the Key Vault:** the vault's stays, and the next deploy puts it
   back. The approval names the variable, and says how to use the value on the app instead: for a secret of
   yours, set the variable to it in your terminal and run `npx opscrew provision` again.
@@ -183,9 +192,6 @@ differs, never a value:
   terminal and disconnect the service.
 - **A connection string of App Service** counts as the variable Azure makes of it, such as
   `SQLAZURECONNSTR_main`.
-
-When the apply deletes the app that has such a value, `provision` first keeps the value on this computer,
-beside OpsCrew's other secrets, so that a run that stops halfway can be finished.
 
 For this, the identity in your terminal needs `Microsoft.App/containerApps/read` and
 `Microsoft.App/containerApps/listSecrets/action`, or `Microsoft.Web/sites/config/list/action`, and the role
