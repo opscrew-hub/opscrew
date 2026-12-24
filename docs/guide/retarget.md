@@ -420,11 +420,10 @@ Until DNS switches, you can go back:
 npx opscrew retarget --abort
 ```
 
-OpsCrew starts the app on the old side again if it was stopped, removes the new side after you type
-the app's name (a new cloud server is deleted; on your own server, your Portainer or another app's
-server only the app goes),
-deletes a new bucket after its own name, points the deploy secrets back to the old side and restores
-your plan. Once you have typed the name, the move can only be aborted, not continued.
+OpsCrew starts the app on the old side again if it was stopped. After you type the app's name it
+points the deploy secrets back to the old side, removes the new side (a new cloud server is deleted;
+on your own server, your Portainer or another app's server only the app goes), deletes a new bucket
+after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
 
 After the switch, `--abort` refuses: finish the move, then move back with
 `npx opscrew retarget --to <the previous target>`.

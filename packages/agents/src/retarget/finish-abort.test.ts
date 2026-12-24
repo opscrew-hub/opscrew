@@ -638,11 +638,12 @@ describe.skipIf(!findExecutable("git"))("abortRetarget", () => {
     await abort(h);
     expect(trail(since(h, mark))).toEqual([
       `confirm ${APP}`,
+      // Before anything of the new side goes: a push deploys to the old one from here on.
+      "approve github-secrets",
       "approve iac-apply",
       "apply updates=1",
       "approve iac-apply",
       "apply deletes=3",
-      "approve github-secrets",
       "approve iac-apply",
       "apply moves=4",
     ]);

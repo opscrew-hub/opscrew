@@ -110,16 +110,20 @@ async function previousCost(
  * stacks and volumes in their Portainer. Never the user's server, Portainer or its environment
  * (SC-2304). The typed name commits to the abort, so `retarget.abort` is recorded as soon as it is
  * confirmed, before the side changes anything; without a `confirm` hook nothing is confirmed, so
- * nothing is deleted. Where the provider cancelled a cloud server at the end of its term,
+ * nothing is deleted. `beforeRemoval` runs right after that record. Where the provider cancelled a cloud server at the end of its term,
  * `onCancelled` receives when its contract ends. Returns a script's stop.
  */
 export async function removeNewSide(
   session: MoveSession,
-  options: Pick<AbortRetargetOptions, "confirm"> & Pick<MoveSideOptions, "onCancelled">,
+  options: Pick<AbortRetargetOptions, "confirm"> &
+    Pick<MoveSideOptions, "onCancelled"> & { beforeRemoval?: () => Promise<void> },
 ): Promise<RetargetResult | undefined> {
   const confirm = async (preview: DestroyPreview) => {
     const confirmed = (await options.confirm?.(preview)) === true;
-    if (confirmed) await recordAbort(session);
+    if (confirmed) {
+      await recordAbort(session);
+      await options.beforeRemoval?.();
+    }
     return confirmed;
   };
   const side = moveSide(
@@ -345,6 +349,16 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   const to = session.plan.target;
   // Both buckets' keys when the move takes the bucket along, before anything is changed.
   const keys = await movingBucketKeys(session);
+  // The deploy secrets may point to the new side from the deploy step on. They go back before it is
+  // removed: a push deploys to the old side then, and never puts the app on the new one again,
+  // wherever the abort stops. Every run stores them until that step is on record.
+  let secretsBack = stepBefore(move.step, "created");
+  const pointSecretsBack = async () => {
+    if (secretsBack) return;
+    await recordAbort(session);
+    await storeDeploySecrets(session, "old");
+    secretsBack = true;
+  };
   // When the new server's contract ends, where its provider cancels it at the end of its term.
   let cancelled: readonly string[] = [];
 
@@ -362,6 +376,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     if (move.step !== "started") {
       const stop = await removeNewSide(session, {
         ...options,
+        beforeRemoval: pointSecretsBack,
         onCancelled: (lines) => {
           cancelled = lines;
         },
@@ -372,20 +387,17 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     await recordAbortStep(session, "new-removed", "the new side is removed");
   }
 
-  // 1b. The new bucket of a move that takes the bucket along, after its own typed name (its plan
+  // 2. The deploy secrets, when nothing of the new side was left to remove.
+  if (abortProgress(session) < ABORT_PROGRESS["secrets-restored"]) {
+    await pointSecretsBack();
+    await recordAbortStep(session, "secrets-restored", "the deploy secrets point to the old side");
+  }
+
+  // 2b. The new bucket of a move that takes the bucket along, after its own typed name (its plan
   // finds nothing to delete once it is gone).
   if (keys !== undefined) {
     const bucketStop = await removeNewBucket(session, keys, () => recordAbort(session));
     if (bucketStop !== undefined) return bucketStop;
-  }
-
-  // 2. The deploy secrets (they may point to the new side from the deploy step on).
-  if (abortProgress(session) < ABORT_PROGRESS["secrets-restored"]) {
-    if (!stepBefore(move.step, "created")) {
-      await recordAbort(session);
-      await storeDeploySecrets(session, "old");
-    }
-    await recordAbortStep(session, "secrets-restored", "the deploy secrets point to the old side");
   }
 
   // 3. A cloud old server's rename back to `module.server`.
