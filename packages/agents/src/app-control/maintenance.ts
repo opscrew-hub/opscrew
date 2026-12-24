@@ -613,6 +613,8 @@ export async function maintainApp(
       // An earlier run opened this server already: what ran there serves visitors.
       const open = before.closed === undefined ? runningServices(server, before) : [];
       const again = (done.get(server.name) ?? []).filter((name) => !open.includes(name));
+      // Its first step may have failed after it started some: they aren't the approved ones any more.
+      touched.add(server.name);
       await step(server, "stop what started", stopLines(again)).catch(() => []);
     }
     throw await unfinished(deps, error, {
