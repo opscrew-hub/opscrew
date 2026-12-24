@@ -39,12 +39,14 @@ import { managedAppServices } from "../shared/managed-services";
 import {
   type AzureParts,
   changesText,
+  deletedParts,
   deployedParts,
   KEPT_SETTINGS,
   partsOfTarget,
+  refusedDisk,
   refusedStandby,
 } from "./deployed";
-import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
+import { type AzurePluginOptions, type LoadedAzurePlugin, loadAzurePlugin } from "./loader";
 
 const PRESETS: readonly AzurePreset[] = ["lean", "balanced", "production-ha"];
 
@@ -166,12 +168,13 @@ function onItsCompute(
   previous: DeployPlan | undefined,
   there: AzureParts | undefined,
   preset: AzurePreset,
+  plugin: LoadedAzurePlugin,
 ): DeployPlan | undefined {
   if (previous?.target.provider !== "azure" || there?.compute === undefined) return previous;
   const { target } = previous;
   const { compute } = target.components;
   if (compute === undefined) return previous;
-  const planned = partsOfTarget(target);
+  const planned = partsOfTarget(target, plugin);
   const moves = there.compute !== target.compute;
   const sizes = Object.entries(there.settings).flatMap(([path, value]) =>
     !path.startsWith("compute.") || (moves ? value === false : planned.settings[path] === value)
@@ -198,7 +201,11 @@ const CHANGES: Partial<Record<string, string>> = {
     "With another `database.geoRedundantBackup`, the database is made anew without its data.",
   "compute.zoneRedundant":
     "With another `compute.zoneRedundant`, the app is made anew: it gets another address at Azure and is down until its next deploy.",
+  "edge.service": "Without Azure Front Door, its address is gone.",
 };
+
+const EDGE = "edge.service";
+const DISK = "database.storageGb";
 
 /**
  * `target` with the settings that the deployed app has (`there`), where nobody chose others: `chosen`
@@ -212,19 +219,26 @@ function withDeployedSizes(
     earlier: AzureTarget;
     chosen: readonly string[];
     optionGiven: boolean;
+    plugin: LoadedAzurePlugin;
     set: (target: AzureTarget, flag: string) => AzureTarget;
   },
 ): { target: AzureTarget; line?: string } {
-  const { there, earlier, chosen, optionGiven, set } = input;
+  const { there, earlier, chosen, optionGiven, plugin, set } = input;
   const same = earlier.preset === target.preset;
   if (optionGiven && !same) return { target };
   const known = new Set(chosen.map(pathOf));
-  const designed = partsOfTarget(target);
-  const planned = partsOfTarget(earlier);
+  const designed = partsOfTarget(target, plugin);
+  const planned = partsOfTarget(earlier, plugin);
   const differs = (now: AzureTarget, path: string) => {
-    const [is, gets] = [there.settings[path], partsOfTarget(now).settings[path]];
-    return is !== undefined && gets !== undefined && is !== gets;
+    const [is, gets] = [there.settings[path], partsOfTarget(now, plugin).settings[path]];
+    // Any design can have an edge, and only Front Door is a setting of the app's parts.
+    return is !== undefined && (gets !== undefined || path === EDGE) && is !== gets;
   };
+  const { preset, pins, guardrails } = target;
+  const noFrontDoor =
+    pins.noFrontDoor === true ||
+    pins.keepCloudflareDns === true ||
+    (preset === "lean" && guardrails.noFrontDoorOnLean);
   let result = target;
   const kept: string[] = [];
   for (const path of KEPT_SETTINGS) {
@@ -232,17 +246,47 @@ function withDeployedSizes(
     const pending = same && planned.settings[path] !== undefined && planned.settings[path] !== is;
     if (known.has(path) || pending || !differs(result, path)) continue;
     if (path.startsWith("database.") && there.database !== designed.database) continue;
+    if (path === EDGE && noFrontDoor) continue;
     result = set(result, `${path}=${is}`);
     if (!differs(result, path)) kept.push(path);
   }
   if (kept.length === 0) return { target: result };
   const flags = ({ settings }: AzureParts) =>
-    listText(kept.map((path) => `${path}=${settings[path]}`));
+    listText(
+      kept.map((path) => `${path}=${settings[path] ?? target.components.edge?.service ?? ""}`),
+    );
   const line = [
     `The app keeps what it is deployed with: ${flags(there)}. OpsCrew would choose ${flags(designed)} for it now: give one with \`--set\` to change it.`,
     ...kept.flatMap((path) => CHANGES[path] ?? []),
   ].join(" ");
   return { target: result, line };
+}
+
+/**
+ * `target` with the disk of the database that is there: OpsCrew never changes that one, and the price
+ * counts it. A new server gets one as large, unless this design or an earlier one `chose` another.
+ */
+function withDeployedDisk(
+  target: AzureTarget,
+  input: {
+    there: AzureParts;
+    chose: boolean;
+    plugin: LoadedAzurePlugin;
+    set: (target: AzureTarget, flag: string) => AzureTarget;
+  },
+): { target: AzureTarget; line?: string; stays: boolean } {
+  const { there, chose, plugin, set } = input;
+  const designed = partsOfTarget(target, plugin);
+  const [is, gets] = [there, designed].map(({ settings }) => settings[DISK]);
+  const stays = there.has.has("database") && !deletedParts(there, designed).has("database");
+  const same = there.database === designed.database;
+  if (is === undefined || gets === undefined || is === gets || !same || (chose && !stays)) {
+    return { target, stays };
+  }
+  const line = stays
+    ? `The disk of the app's database has ${is} GB, which the price counts. OpsCrew never changes its size.`
+    : `The new database gets a disk of ${is} GB, as the one that is there has: \`--set ${DISK}=<GB>\` gives it another.`;
+  return { target: set(target, `${DISK}=${is}`), line, stays };
 }
 
 /**
@@ -391,6 +435,12 @@ export async function runAzureDesign(
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
   let finalTarget = baseDesign.target;
+  if (previous?.target.provider === "azure") {
+    // What the user took off, with the reasons: a database that is open would close, and Azure does
+    // that only by making it anew.
+    const { guardrails, exceptions } = previous.target;
+    finalTarget = AzureTargetSchema.parse({ ...finalTarget, guardrails, exceptions });
+  }
   const warnings: string[] = [...baseDesign.costTrapWarnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
@@ -426,7 +476,7 @@ export async function runAzureDesign(
     deployed: running,
     lines: kept,
   } = await applyCloudChoices(deps, {
-    previous: onItsCompute(earlier, there, chosenPreset),
+    previous: onItsCompute(earlier, there, chosenPreset, plugin),
     target: finalTarget,
     setFlags,
     presetGiven,
@@ -455,24 +505,43 @@ export async function runAzureDesign(
   const had =
     deployed === undefined || earlier?.target.provider !== "azure"
       ? undefined
-      : { parts: there ?? partsOfTarget(earlier.target), planned: earlier.target };
+      : { parts: there ?? partsOfTarget(earlier.target, plugin), planned: earlier.target };
+  let chosen = choices.choices;
   if (had !== undefined) {
-    const { target, line } = withDeployedSizes(finalTarget, {
+    const set = (now: AzureTarget, flag: string) =>
+      AzureTargetSchema.parse(plugin.applyOverrides({ target: now, setFlags: [flag] }).target);
+    const sizes = withDeployedSizes(finalTarget, {
       there: had.parts,
       earlier: had.planned,
-      chosen: choices.choices,
+      chosen,
       optionGiven: presetGiven,
-      set: (now, flag) =>
-        AzureTargetSchema.parse(plugin.applyOverrides({ target: now, setFlags: [flag] }).target),
+      plugin,
+      set,
     });
-    finalTarget = target;
-    if (line !== undefined) {
+    const names = (flags: readonly string[]) => flags.some((flag) => pathOf(flag) === DISK);
+    const refused = names(setFlags)
+      ? refusedDisk(had.parts, partsOfTarget(sizes.target, plugin))
+      : undefined;
+    if (refused !== undefined) {
+      throw new OpsCrewError("INVALID_INPUT", refused.message, { hint: refused.hint });
+    }
+    const disk = withDeployedDisk(sizes.target, {
+      there: had.parts,
+      chose: names(chosen),
+      plugin,
+      set,
+    });
+    // It was for making the database, which is there now and can have grown since.
+    if (disk.stays) chosen = chosen.filter((flag) => pathOf(flag) !== DISK);
+    finalTarget = disk.target;
+    for (const line of [sizes.line, disk.line]) {
+      if (line === undefined) continue;
       lines.push(line);
       deps.reporter.info(line);
     }
   }
   // Always there, so that a plan without it is known as one from before.
-  finalTarget = { ...finalTarget, ...choices };
+  finalTarget = { ...finalTarget, choices: chosen };
   // Azure takes a change of it while the database runs, without a restart. Its MySQL is 8.4, whose
   // new logins sign in with `caching_sha2_password`.
   const tls = withDatabaseTls(finalTarget, {
@@ -483,11 +552,11 @@ export async function runAzureDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
-  const refused = had && refusedStandby(had.parts, partsOfTarget(finalTarget));
+  const refused = had && refusedStandby(had.parts, partsOfTarget(finalTarget, plugin));
   if (had !== undefined && refused !== undefined) {
     // Someone can have turned it on at Azure since: the plan has it then, and only `provision` asks.
     const planned =
-      partsOfTarget(had.planned).settings["database.zoneRedundant"] === true ||
+      partsOfTarget(had.planned, plugin).settings["database.zoneRedundant"] === true ||
       had.planned.choices?.some(
         (flag) => pathOf(flag) === "database.zoneRedundant" && flag.endsWith("=true"),
       );
@@ -498,12 +567,18 @@ export async function runAzureDesign(
       `${refused.message} opscrew/plan.yaml already asks for one: \`opscrew provision\` stops before it changes anything, unless you turned it on at Azure yourself. ${refused.hint}`,
     );
   }
-  const changes = had === undefined ? [] : changesText(had.parts, partsOfTarget(finalTarget));
+  const changes =
+    had === undefined
+      ? []
+      : changesText(had.parts, partsOfTarget(finalTarget, plugin), finalTarget);
   if (changes.length > 0) {
     warnings.push(
       `The app is deployed, and this azure-${finalTarget.preset} design changes it. ${changes.join(" ")}`,
     );
   }
+  // Also of the sizes that the deployed app keeps.
+  const priced = plugin.applyOverrides({ target: finalTarget, setFlags: [] }).warnings;
+  warnings.push(...priced.filter((warning) => !warnings.includes(warning)));
   const idle = idleProcesses("azure", rawFacts, rawDeclared);
   if (idle !== undefined) warnings.push(idle);
   const php = managedPhpNotes({

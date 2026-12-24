@@ -324,7 +324,7 @@ export async function runAzureProvision(
     gone ||
     earlierWebApp ||
     (runs !== undefined && runs.computeKind !== target.compute) ||
-    (there !== undefined && deletedParts(there, partsOfTarget(target)).has("compute"));
+    (there !== undefined && deletedParts(there, partsOfTarget(target, plugin)).has("compute"));
   const listed = new Set(plan.app.env.map(({ name }) => name));
   const { runningVariables: read } = vault;
   const running = await beforeChanges(deps, () =>
@@ -492,7 +492,7 @@ export async function runAzureProvision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     });
     const planSummary = planned.summary;
-    const { text: changes, refused } = plannedChanges(planSummary);
+    const { text: changes, refused } = plannedChanges(planSummary, target, plugin);
     if (refused !== undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

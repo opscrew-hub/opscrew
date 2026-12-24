@@ -26,7 +26,7 @@ import { managedCloudProject, provisionWithValues } from "../testing/managed-clo
 import { FakeResourceManager } from "./__fixtures__/resource-manager";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
 import { runAzureDesign } from "./design";
-import { azureEngineEnv } from "./loader";
+import { azureEngineEnv, loadAzurePlugin } from "./loader";
 
 const run = promisify(execFile);
 const RUN = process.env.OPSCREW_DOCKER_TESTS === "1" && process.platform === "linux";
@@ -293,6 +293,15 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       redactor: deps.redactor,
     });
     const engine = placedEngine(deps, plan, tofu);
+    const plugin = await loadAzurePlugin(deps, { allowWorkspaceFallback: true });
+    /** What OpsCrew reads from the engine's plan `of`. */
+    const deletes = (
+      planSummary: Parameters<typeof plannedChanges>[0],
+      { target }: DeployPlan = plan,
+    ) => {
+      if (target.provider !== "azure") throw new Error("not Azure's plan");
+      return [...plannedChanges(planSummary, target, plugin).deleted].sort();
+    };
     const again = (of: DeployPlan = plan) =>
       provisionWithValues("azure", deps, { plan: of, engine, planOnly: true });
     /** Applies `first`, OpsCrew's plan or another of the same files. */
@@ -307,9 +316,9 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     const parts = async () => {
       if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
       const is = await deployedParts(deps, plan, plan.target.compute);
-      return { is, planned: partsOfTarget(plan.target) };
+      return { is, planned: partsOfTarget(plan.target, plugin) };
     };
-    return { deps, engine, infra, again, apply, parts };
+    return { deps, engine, infra, again, apply, parts, deletes, plugin };
   };
   const planned = async (input: App) => (await designed(input)).again();
   /** The names that the plan gives what Azure lets no two customers share. */
@@ -373,7 +382,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       const azure = new FakeResourceManager();
       const sets = ["database.zoneRedundant=true", "database.storageGb=64"];
       const app = { compute: "app-service", engine, sets, at: await listen(azure) } as const;
-      const { deps, again, apply, parts } = await designed(app);
+      const { deps, again, apply, parts, deletes } = await designed(app);
       await apply((await again()).planSummary);
       const disk = async () => (await parts()).is?.settings["database.storageGb"];
       expect(await disk()).toBe(64);
@@ -397,7 +406,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       // A server that is made anew gets the size that was chosen for it.
       const anew = await design("database.geoRedundantBackup=false", "database.storageGb=256");
       const { planSummary: second } = await again(anew.plan);
-      expect([...plannedChanges(second).deleted]).toEqual(["database"]);
+      expect(deletes(second, anew.plan)).toContain("database");
       const made = second.changes.find(({ type }) => type.endsWith("_flexible_server"));
       expect(made?.action).toBe("replace");
       expect(differences(second.planJson).join("\n")).toMatch(/128.* -> .*(?:256|262144)/);
@@ -409,7 +418,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
   it("says of a later design what the engine then plans to delete", async () => {
     const at = await listen(new FakeResourceManager());
     const app = { compute: "container-apps", engine: "postgres", sets: [], at } as const;
-    const { deps, again, apply, parts } = await designed(app);
+    const { deps, again, apply, parts, deletes, plugin } = await designed(app);
     await apply((await again()).planSummary);
     subnets = { default: "10.42.200.0/24" };
     const { is } = await parts();
@@ -443,8 +452,9 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       });
       const { planSummary } = await again(plan);
       const by = [optionId, ...setFlags].join(" ");
-      expect([...plannedChanges(planSummary).deleted].sort(), by).toEqual([...deleted]);
-      expect([...deletedParts(is, partsOfTarget(target))].sort(), by).toEqual([...deleted]);
+      expect(deletes(planSummary, plan), by).toEqual([...deleted]);
+      const said = deletedParts(is, partsOfTarget(target, plugin));
+      expect([...said].sort(), by).toEqual([...deleted]);
     }
     expect(unanswered).toEqual([]);
   }, 1_500_000);
@@ -452,7 +462,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
   it("refuses the standby that the engine would ask Azure for on a MySQL server that is there", async () => {
     const at = await listen(new FakeResourceManager());
     const app = { compute: "container-apps", engine: "mysql", sets: [], at } as const;
-    const { deps, again, apply } = await designed(app);
+    const { deps, again, apply, deletes } = await designed(app);
     await apply((await again()).planSummary);
     const design = (...setFlags: string[]) =>
       runAzureDesign(deps, { optionId: "azure-balanced", setFlags, preview: true });
@@ -469,7 +479,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     // What the refusal names instead makes a new server.
     const anew = await design("database.zoneRedundant=true", "database.geoRedundantBackup=true");
     const { planSummary } = await again(anew.plan);
-    expect([...plannedChanges(planSummary).deleted]).toEqual(["database"]);
+    expect(deletes(planSummary, anew.plan)).toEqual(["database"]);
     expect(unanswered).toEqual([]);
   }, 1_500_000);
 

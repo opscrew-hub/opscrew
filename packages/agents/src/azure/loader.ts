@@ -12,6 +12,7 @@ export interface LoadedAzurePlugin extends ManagedCloudProviderDefinition {
   readonly applyOverrides: NonNullable<ManagedCloudProviderDefinition["applyOverrides"]>;
   readonly renderHcl: NonNullable<ManagedCloudProviderDefinition["renderHcl"]>;
   readonly renderWorkflow: NonNullable<ManagedCloudProviderDefinition["renderWorkflow"]>;
+  readonly madeWith: NonNullable<ManagedCloudProviderDefinition["madeWith"]>;
 }
 
 export interface AzurePluginOptions {
@@ -40,7 +41,8 @@ export async function loadAzurePlugin(
     typeof loaded.designTarget !== "function" ||
     typeof loaded.applyOverrides !== "function" ||
     typeof loaded.renderHcl !== "function" ||
-    typeof loaded.renderWorkflow !== "function"
+    typeof loaded.renderWorkflow !== "function" ||
+    typeof loaded.madeWith !== "function"
   ) {
     throw new OpsCrewError(
       "ARTIFACT_INVALID",

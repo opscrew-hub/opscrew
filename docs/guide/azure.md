@@ -74,9 +74,23 @@ and `target.choices` in `opscrew/plan.yaml`:
 **A deployed app keeps what it is deployed with** until you choose something else, also when OpsCrew's own
 choice is another now, or it would pick another preset: its compute with its sizes and zone redundancy,
 its database's size, standby and backups, its cache's size and high availability, its storage's
-replication and its days of logs. `design` says what it kept and names the `--set` that changes it. A
+replication, its days of logs and its Azure Front Door (not on `azure-lean`, which has none, or once you
+pin `noFrontDoor` or `keepCloudflareDns`). It also keeps what you turned off under `target.guardrails`,
+with your reasons under `target.exceptions`: a database that you opened to the internet stays open.
+`design` says what it kept and names the `--set` that changes it. A
 standby for the database (`--set database.zoneRedundant=true`) doesn't bring backups in a second region to
 one that has none, because that would delete the database.
+
+**The database's disk is yours once the database is there.** A new one gets 32 GB, or what
+`--set database.storageGb=<GB>` says (PostgreSQL: 32, 64, 128 and so on; MySQL: 20 to 16384). After that
+OpsCrew never changes its size, because Azure would make the database anew for a smaller one:
+
+- **MySQL's disk grows by itself.** For PostgreSQL, turn on storage autogrow in the Azure portal, or
+  enlarge the disk there yourself, both under the server's **Compute + storage**. A later `provision`
+  leaves them as they are.
+- `design` refuses another `database.storageGb` for a database that is there. It takes the size of the disk
+  into the price once a `provision` has seen it.
+- A newer version, a maintenance window and the zone that the server runs in are left as they are at Azure too.
 
 **A MySQL server gets its standby only when Azure makes it.** On a deployed MySQL app without one,
 `design` and `provision` refuse `database.zoneRedundant=true` and say how to get a new server, which starts
@@ -101,7 +115,8 @@ the app as it is:
   compute, and on Container Apps also when zone redundancy changes (`azure-production-ha` or back) or the
   app moves to another network.
 - **The cache, the storage, the Key Vault, the container registry or the logs** are named too when a plan
-  deletes them, with what is in them.
+  deletes them, with what is in them. So are Azure Front Door and the NAT gateway, with the address that
+  goes with each.
 - **What gets smaller** is named with both values: a size, the database's standby or its days of backups,
   the cache's second copy, the storage's copy in another region, the days of logs.
 
@@ -119,7 +134,13 @@ The estimate is for the list prices of the parts OpsCrew makes, before traffic a
 - Container Apps in a network of its own comes with a load balancer and two public addresses, about $26 a
   month beside the app's own running time.
 - The storage and the cache each have a private endpoint (about $7 a month) and a private DNS zone ($0.50).
-  The database has such a zone too, and 32 GB of storage.
+  The database has such a zone too, and its disk (about $3.70 a month for 32 GB). A standby is a second
+  server of the same size with a disk of its own, so it doubles both. Azure has no standby for the small
+  `B_` sizes: OpsCrew then makes, and prices, the smallest size that can have one.
+- Container Apps bills by the second. The estimate is for the copies that always run (`minReplicas`), at
+  their size and busy for somewhat less than half of the time. An app that sleeps when nobody visits it
+  counts as a third of a copy.
+- OpsCrew has no price for some sizes. `design` names such a size and leaves it out of the total.
 
 Each plan also has a container registry of the app's own (Azure Container Registry Basic, about $5 a
 month with 10 GB). A deploy pushes the image there and the app reads it with its managed identity, so

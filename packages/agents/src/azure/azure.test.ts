@@ -22,6 +22,7 @@ import {
 } from "@opscrew/core";
 import {
   type Architecture,
+  type AzurePreset,
   type AzureTarget,
   type DeclaredApp,
   DeclaredAppSchema,
@@ -308,9 +309,10 @@ const inState = (type: string, name: string, attributes: object) => ({
   instances: [{ attributes }],
 });
 
-/** The state of an app that `azure-balanced` made, or `azure-production-ha`. */
-function deployedAs(preset: "balanced" | "production-ha", mysql = false) {
+/** The state of an app that `preset` made, with its disk of `gigabytes`. */
+function deployedAs(preset: AzurePreset, mysql = false, gigabytes = 32) {
   const ha = preset === "production-ha";
+  const lean = preset === "lean";
   const template = {
     min_replicas: ha ? 2 : 1,
     max_replicas: ha ? 10 : 6,
@@ -322,15 +324,30 @@ function deployedAs(preset: "balanced" | "production-ha", mysql = false) {
       resource_group_name: "rg-opscrew-shop-api-prod",
       virtual_network_name: "vnet-opscrew-shop-api-prod",
     }),
-    inState("azurerm_container_app_environment", "app", { zone_redundancy_enabled: ha }),
-    inState("azurerm_container_app", "app", { template: [template] }),
+    ...(lean
+      ? [
+          inState("azurerm_service_plan", "app", { sku_name: "B1" }),
+          inState("azurerm_linux_web_app", "app", { name: "opscrew-shop-api-prod-0a1b2c3d" }),
+        ]
+      : [
+          inState("azurerm_container_app_environment", "app", { zone_redundancy_enabled: ha }),
+          inState("azurerm_container_app", "app", { template: [template] }),
+        ]),
     inState(`azurerm_${mysql ? "mysql" : "postgresql"}_flexible_server`, "app", {
       name: "opscrew-shop-api-prod-0a1b2c3d-db",
-      sku_name: mysql ? "GP_Standard_D2ads_v5" : ha ? "GP_Standard_D2ds_v5" : "B_Standard_B2s",
+      sku_name: lean
+        ? "B_Standard_B1ms"
+        : mysql
+          ? "GP_Standard_D2ads_v5"
+          : ha
+            ? "GP_Standard_D2ds_v5"
+            : "B_Standard_B2s",
       high_availability: ha ? [{ mode: "ZoneRedundant" }] : [],
       backup_retention_days: ha ? 35 : 7,
       geo_redundant_backup_enabled: ha,
-      ...(mysql ? { public_network_access: "Disabled" } : { public_network_access_enabled: false }),
+      ...(mysql
+        ? { public_network_access: "Disabled", storage: [{ size_gb: gigabytes }] }
+        : { public_network_access_enabled: false, storage_mb: gigabytes * 1024 }),
     }),
     inState("azapi_resource", "cache", {
       body: {
@@ -613,9 +630,20 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
 
     describe("of a deployed app, by what is there", () => {
       /** An app that `preset` made, and the later designs of it. */
-      const deployed = async (preset: "balanced" | "production-ha", mysql = false) => {
+      const deployed = async (
+        preset: AzurePreset,
+        mysql = false,
+        given: { ownDns?: true; gigabytes?: number; flags?: string[]; more?: object[] } = {},
+      ) => {
         const { deps } = await setUp();
         const { files } = deps.paths;
+        if (given.ownDns === true) {
+          const answers = await readArtifact("requirements", files.requirements);
+          await writeArtifact("requirements", files.requirements, {
+            ...answers,
+            dnsProvider: "none",
+          });
+        }
         const architecture = await readArtifact("architecture", files.architecture);
         const storage = { kind: "s3" as const, evidence: ["dependency:@aws-sdk/client-s3"] };
         const services = [
@@ -626,21 +654,219 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         ];
         const facts = { ...architecture.facts, services };
         await writeArtifact("architecture", files.architecture, { ...architecture, facts });
-        const design = async (optionId?: string, ...setFlags: string[]) => {
+        const run = async (
+          preview: boolean,
+          optionId: string | undefined,
+          setFlags: readonly string[],
+        ) => {
           const { target, warnings, lines } = await runAzureDesign(deps, {
             ...(optionId === undefined ? {} : { optionId }),
+            ...(preview ? { preview: true } : {}),
             setFlags,
             allowWorkspaceFallback: true,
           });
           const loses = warnings.filter((one) => one.startsWith("The app is deployed, and"));
           return { target, lines: lines.join("\n"), loses: loses.join("\n") };
         };
-        const { target } = await design(`azure-${preset}`);
-        const resources = deployedAs(preset, mysql);
+        const design = (optionId?: string, ...setFlags: string[]) => run(false, optionId, setFlags);
+        /** The same, and the plan stays as it is. */
+        const preview = (optionId?: string, ...setFlags: string[]) => run(true, optionId, setFlags);
+        const { target } = await design(`azure-${preset}`, ...(given.flags ?? []));
+        const resources = [
+          ...deployedAs(preset, mysql, given.gigabytes),
+          ...(target.components.edge?.service === "azure-front-door"
+            ? [inState("azurerm_cdn_frontdoor_profile", "app", {})]
+            : []),
+          ...(given.more ?? []),
+        ];
         await writeManagedState(deps, await readArtifact("plan", files.plan), { resources });
         expect((await design(`azure-${preset}`)).loses).toBe("");
-        return { deps, design, target };
+        return { deps, design, preview, target };
       };
+
+      /** Each thing that `loses` says goes, with the command that it says keeps it. */
+      const commandsIn = (loses: string) =>
+        [...loses.matchAll(/([^(]*) \((?:`azure-lean` has none: )?`opscrew design ([^`]+)`/g)].map(
+          ([, before = "", command = ""]) => ({
+            subject: (before.split(". ").at(-1) ?? "").trim().split(" ").slice(0, 4).join(" "),
+            option: /--option (\S+)/.exec(command)?.[1],
+            flags: [...command.matchAll(/--set (\S+)/g)].map(([, flag = ""]) => flag),
+          }),
+        );
+      const OPTIONS = ["lean", "balanced", "production-ha"] as const;
+      const MOVES = OPTIONS.flatMap((from) =>
+        OPTIONS.filter((to) => to !== from).flatMap((to) =>
+          (["postgres", "mysql"] as const).map((engine) => ({ from, to, engine })),
+        ),
+      );
+
+      it.each(MOVES)(
+        "keeps by each command what it says goes from azure-$from to azure-$to with $engine",
+        async ({ from, to, engine }) => {
+          const { preview } = await deployed(from, engine === "mysql", { ownDns: true });
+          const { loses } = await preview(`azure-${to}`);
+          const commands = commandsIn(loses);
+          expect(commands.length).toBeGreaterThan(1);
+          for (const { subject, option, flags } of commands) {
+            // With the option again, and as the command stands.
+            for (const again of [option ?? `azure-${to}`, option]) {
+              const by = `${subject}: ${again} ${flags.join(" ")}`;
+              const kept = (await preview(again, ...flags)).loses;
+              expect(kept, by).not.toContain(subject);
+              if (subject.startsWith("Its compute")) {
+                expect(kept, by).not.toMatch(/Its (Container App|web app|server) is deleted/);
+              }
+            }
+          }
+        },
+      );
+
+      it.each([
+        ["postgres", 64, 128],
+        ["mysql", 45, 100],
+      ] as const)(
+        "keeps the disk of a %s database that has grown, and says where to enlarge it",
+        async (engine, gigabytes, other) => {
+          const { design, preview, target } = await deployed("balanced", engine === "mysql", {
+            gigabytes,
+          });
+          const later = await design("azure-balanced");
+          const { database } = later.target.components;
+          expect(database?.config.storageGb).toBe(gigabytes);
+          expect(database?.monthlyCostUsd).toBeCloseTo(
+            (target.components.database?.monthlyCostUsd ?? 0) + (gigabytes - 32) * 0.115 * 1.08,
+            1,
+          );
+          expect(later.lines).toMatch(
+            new RegExp(`disk of the app's database has ${gigabytes} GB.*never changes its size`),
+          );
+          await expect(
+            design("azure-balanced", `database.storageGb=${other}`),
+          ).rejects.toMatchObject({
+            code: "INVALID_INPUT",
+            message: expect.stringContaining(`a disk of ${gigabytes} GB`),
+            hint: expect.stringMatching(/Azure portal.*Compute \+ storage/),
+          });
+          // The size that it has is no other, and is nobody's choice once the disk grows again.
+          const same = await design("azure-balanced", `database.storageGb=${gigabytes}`);
+          expect(same.target.choices).toEqual([]);
+
+          // A new server takes the size that is chosen for it, else the one that is there.
+          const anew = "database.geoRedundantBackup=true";
+          const size = async (...flags: string[]) =>
+            (await preview("azure-balanced", anew, ...flags)).target.components.database?.config
+              .storageGb;
+          expect(await size()).toBe(gigabytes);
+          expect(await size(`database.storageGb=${other}`)).toBe(other);
+          // A choice that waits for the new server isn't lost.
+          await design("azure-balanced", anew, `database.storageGb=${other}`);
+          const waiting = await design("azure-balanced");
+          expect(waiting.target.components.database?.config.storageGb).toBe(other);
+        },
+      );
+
+      it("keeps a database open that the user opened, with the reason", async () => {
+        const { deps, design, preview } = await deployed("balanced");
+        const { plan: file } = deps.paths.files;
+        const plan = await readArtifact("plan", file);
+        if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+        const open = { ...plan.target.guardrails, privateDatabase: false };
+        const reason = "A reporting tool outside Azure reads it.";
+        const exceptions = [{ guardrail: "privateDatabase" as const, reason }];
+        const opened = { ...plan.target, guardrails: open, exceptions };
+        await writeArtifact("plan", file, { ...plan, target: opened });
+        const resources = deployedAs("balanced").map((one) =>
+          one.type === "azurerm_postgresql_flexible_server"
+            ? inState(one.type, one.name, {
+                ...one.instances[0]?.attributes,
+                public_network_access_enabled: true,
+              })
+            : one,
+        );
+        await writeManagedState(deps, plan, { resources });
+        for (const _again of [1, 2]) {
+          const { target, loses } = await design("azure-balanced");
+          expect(target.guardrails.privateDatabase).toBe(false);
+          expect(target.exceptions).toEqual(exceptions);
+          expect(loses).toBe("");
+        }
+        // Closing it is still a choice, and the command that undoes it works.
+        const closes = await design("azure-balanced", "guardrails.privateDatabase=true");
+        const [command] = commandsIn(closes.loses);
+        expect(command?.flags).toEqual(["guardrails.privateDatabase=false"]);
+        expect((await preview("azure-balanced", ...(command?.flags ?? []))).loses).toBe("");
+        // Without a reason in the plan it wouldn't, so the text says what else it takes.
+        const closed = await readArtifact("plan", file);
+        if (closed.target.provider !== "azure") throw new Error("not Azure's plan");
+        await writeArtifact("plan", file, {
+          ...closed,
+          target: { ...closed.target, exceptions: [] },
+        });
+        expect((await design("azure-balanced")).loses).toMatch(
+          /privateDatabase=false` keeps it, once `target\.exceptions` .* has an entry for `privateDatabase`/,
+        );
+      });
+
+      it("keeps Azure Front Door when OpsCrew picks the option itself, where it can", async () => {
+        const { design } = await deployed("production-ha", false, { ownDns: true });
+        const { target, loses, lines } = await design();
+        expect(target.preset).toBe("balanced");
+        expect(target.components.edge?.service).toBe("azure-front-door");
+        expect(loses).toBe("");
+        expect(lines).toMatch(/edge\.service=azure-front-door.*would choose.*built-in-tls/);
+        expect((await design(undefined, "edge.service=built-in-tls")).loses).toMatch(
+          /Front Door is deleted, with its address \(`opscrew design --set edge\.service=azure-front-door`/,
+        );
+
+        const other = await deployed("production-ha", false, { ownDns: true });
+        const { requirements: file } = other.deps.paths.files;
+        const answers = await readArtifact("requirements", file);
+        await writeArtifact("requirements", file, { ...answers, uptime: "best-effort" });
+        const lean = await other.design();
+        expect(lean.target.preset).toBe("lean");
+        expect(lean.loses).toMatch(
+          /Front Door is deleted, with its address \(`azure-lean` has none: `opscrew design --option azure-balanced --set edge\.service=azure-front-door`/,
+        );
+        // Somebody who moves the address to Cloudflare drops it.
+        const pinned = await deployed("production-ha", false, { ownDns: true });
+        const moved = await pinned.design(undefined, "pins.noFrontDoor=true");
+        expect(moved.loses).toMatch(/--set pins\.noFrontDoor=false --set edge\.service=/);
+      });
+
+      it("says that the address the app goes out from is gone with its NAT gateway", async () => {
+        const { design, preview } = await deployed("balanced", false, {
+          flags: ["network.natGateway=true"],
+          more: [
+            inState("azurerm_public_ip", "nat", {}),
+            inState("azurerm_nat_gateway", "app", {}),
+          ],
+        });
+        const { loses } = await design("azure-balanced", "network.natGateway=false");
+        expect(loses).toMatch(
+          /NAT gateway is deleted, with the address the app reaches others from/,
+        );
+        const [command] = commandsIn(loses);
+        expect((await preview("azure-balanced", ...(command?.flags ?? []))).loses).toBe("");
+      });
+
+      it("says that a server of 0.2.17 is made anew, and nothing of a later one", async () => {
+        const { deps, design } = await deployed("balanced");
+        const plan = await readArtifact("plan", deps.paths.files.plan);
+        const state = (attributes: object) => [
+          inState("azurerm_linux_virtual_machine", "app", {
+            size: "Standard_B2ats_v2",
+            ...attributes,
+          }),
+          ...deployedAs("balanced").filter(({ type }) => !type.startsWith("azurerm_container_app")),
+        ];
+        const flags = ["azure-balanced", "compute=vm-compose"] as const;
+        await writeManagedState(deps, plan, { resources: state({ custom_data: null }) });
+        expect((await design(...flags)).loses).toBe("");
+        await writeManagedState(deps, plan, { resources: state({ custom_data: "I2Nsb3VkCg==" }) });
+        expect((await design(...flags)).loses).toMatch(
+          /Its server is deleted, with what the app wrote to its disk, and made anew.*until its next deploy/,
+        );
+      });
 
       it("warns each time that the database goes with its data", async () => {
         const { design } = await deployed("balanced");
@@ -989,7 +1215,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       after?: object,
     ];
     const ANEW = ["delete", "create"];
-    const provision = async (changes: readonly Change[], planOnly = false) => {
+    const provision = async (changes: readonly Change[], planOnly = false, of = plan) => {
       const engine = fakeEngine({
         planJson: {
           resource_changes: changes.map(([type, name, actions, before = null, after = null]) => ({
@@ -1014,7 +1240,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       const request = vi.spyOn(deps.approvals, "request").mockClear();
       await runAzureProvision(deps, {
         planOnly,
-        plan,
+        plan: of,
         engine,
         githubRepo: "acme/shop",
         connector: fakeConnector(),
@@ -1065,6 +1291,21 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     await approvalOf([MYSQL, "app", ["update"], standby, { ...standby, sku_name: "GP_x" }]);
     await approvalOf([MYSQL, "app", ANEW, server(false), standby]);
     await approvalOf([DATABASE, "app", ["update"], server(false), standby]);
+    // A larger disk that somebody wrote in the plan, which the engine leaves out; not one that grew.
+    if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+    const { database: planned, ...others } = plan.target.components;
+    if (planned === undefined) throw new Error("no database");
+    const database = { ...planned, config: { ...planned.config, storageGb: 64 } };
+    const larger = { ...plan, target: { ...plan.target, components: { ...others, database } } };
+    const withDisk = (gigabytes: number) => {
+      const is = { ...server(false), storage_mb: gigabytes * 1024 };
+      return [DATABASE, "app", ["update"], is, is] as const;
+    };
+    await expect(provision([withDisk(32)], false, larger)).rejects.toMatchObject({
+      message: expect.stringMatching(/a disk of 32 GB.*Nothing was changed/s),
+      hint: expect.stringContaining("Compute + storage"),
+    });
+    await provision([withDisk(128)], false, larger);
     const gone = await approvalOf([DATABASE, "app", ["delete"], server(false)]);
     expect(gone).toMatch(/database is deleted with all its data/);
     expect(await approvalOf([DATABASE, "app", ANEW])).toMatch(/without its data/);
