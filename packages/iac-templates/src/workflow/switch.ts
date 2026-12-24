@@ -42,6 +42,7 @@ import {
   ORIGIN_TOKEN_FILE,
   openlitespeedCachePurge,
   otherProxies,
+  remoteWebCopies,
   UNLOCKED_EDGE_MOUNT,
 } from "../edge";
 import { LOCALHOST_TLS, localhostSite } from "../edge/localhost";
@@ -91,6 +92,12 @@ import {
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
+import {
+  activateCreatedSet,
+  createdWebServers,
+  forgetPreviousCreatedSet,
+  restoreCreatedSet,
+} from "./created";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
@@ -417,7 +424,7 @@ export function writeEnvKeepingExisting(
  * when the server runs behind a dynamic-VPC managed load balancer (DigitalOcean) so plain
  * `docker compose ps/exec/logs` always have the variable without needing shell exports.
  */
-const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
+export const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
 
 function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV): string {
   const bind = loadBalancerPrivateBind(plan, server);
@@ -593,9 +600,7 @@ function activeWorkersNotice(plan: DeployPlan): string[] {
  */
 function edgeAutoscaleCopies(plan: DeployPlan): boolean {
   return (
-    hasRemoteAppCopies(plan) &&
-    !usesManagedLoadBalancer(plan) &&
-    (plan.app.servers?.length ?? 0) > 0
+    hasRemoteAppCopies(plan) && !usesManagedLoadBalancer(plan) && remoteWebCopies(plan).length > 0
   );
 }
 
@@ -1509,6 +1514,29 @@ function canaryPercentCheck(): string[] {
 }
 
 /**
+ * No canary while a created web copy gets traffic (feature 100): the deploy never reaches created
+ * servers, so a visitor sent there would keep the running version whatever the split says. Before
+ * anything is pulled or changed. While a canary runs the controller adds no copy.
+ */
+function createdCopiesRefusal(plan: DeployPlan): string[] {
+  const created = createdWebServers(plan).map((server) => server.name);
+  if (created.length === 0) return [];
+  const file = planFilePath(plan);
+  const why = `::error::A server the autoscaling controller created ($_created) gets visitors, and a canary can't run there, so OpsCrew changed nothing. Wait until the load is lower and the created servers are gone (${opscrew(plan, "status")} shows them), or let OpsCrew end them: set scaling.autoscale.maxCopies to 1, with allowScaleInRemoval: true, in ${file}, run ${opscrew(plan, "provision")}, start the canary once they are gone, and set maxCopies back after it.`;
+  const [before = "", after = ""] = why.split("$_created");
+  return [
+    `if [ "$MODE" = canary ] && [ -f ${ACTIVE_COPIES_FILE} ]; then`,
+    `  for _created in ${created.join(" ")}; do`,
+    `    if grep -qxF "$_created" ${ACTIVE_COPIES_FILE}; then`,
+    `      printf '%s%s%s\\n' ${shellQuote(before)} "$_created" ${shellQuote(after)}`,
+    "      exit 1",
+    "    fi",
+    "  done",
+    "fi",
+  ];
+}
+
+/**
  * Starts the Compose `canary` profile service and registers it as a `kamal-proxy` rollout at
  * `$CANARY_PERCENT`%, cleaning up on any failure so production traffic stays untouched (058).
  */
@@ -2097,16 +2125,36 @@ export interface EdgeFiles {
  * POSIX sh function `filter_active_upstreams <site-file>` emitted for multi-copy edge apps
  * (ADR 0042 D8): when {@link ACTIVE_COPIES_FILE} exists on `app`, filters the copied edge site
  * file so only primary `app` plus the copy servers listed in `active-copies` receive traffic.
- * When `active-copies` is absent, leaves the site file untouched (all planned copies active).
+ * When `active-copies` is absent, all kept copies stay active; a copy on a created server
+ * (feature 100) gets traffic only while the file names it.
  */
 function filterActiveUpstreamsFunction(plan: DeployPlan): string[] {
   const proxy = edgeProxy(plan);
   const alias = appProxyAlias(plan.app.name);
-  const copies = (plan.app.servers ?? []).map((name, idx) => ({
+  const remote = remoteWebCopies(plan);
+  const copies = remote.map(({ name, upstream }, idx) => ({
     name,
-    upstream: `${privateAddress(plan, name)}:${APP_COPY_PROXY_PORT}`,
+    upstream,
     worker: `proxy::${alias}-${idx + 1}`,
   }));
+  const read = [
+    '  _active=" "',
+    '  while IFS= read -r _ac_line || [ -n "$_ac_line" ]; do',
+    '    case "$_ac_line" in "" | -* | *[!a-z0-9-]*) continue ;; esac',
+    '    _active="${_active}${_ac_line} "',
+    `  done < ${ACTIVE_COPIES_FILE}`,
+  ];
+  const kept = remote.filter((copy) => !copy.created).map((copy) => copy.name);
+  const active =
+    kept.length === remote.length
+      ? [`  [ -f ${ACTIVE_COPIES_FILE} ] || return 0`, ...read]
+      : [
+          `  if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
+          ...read.map((line) => `  ${line}`),
+          "  else",
+          `    _active="${[" ", ...kept.map((name) => `${name} `)].join("")}"`,
+          "  fi",
+        ];
   const body =
     proxy === "openlitespeed"
       ? [
@@ -2135,18 +2183,7 @@ function filterActiveUpstreamsFunction(plan: DeployPlan): string[] {
               ]),
           "  fi",
         ];
-  return [
-    "filter_active_upstreams() {",
-    '  _site="$1"',
-    `  [ -f ${ACTIVE_COPIES_FILE} ] || return 0`,
-    '  _active=" "',
-    '  while IFS= read -r _ac_line || [ -n "$_ac_line" ]; do',
-    '    case "$_ac_line" in "" | -* | *[!a-z0-9-]*) continue ;; esac',
-    '    _active="${_active}${_ac_line} "',
-    `  done < ${ACTIVE_COPIES_FILE}`,
-    ...body,
-    "}",
-  ];
+  return ["filter_active_upstreams() {", '  _site="$1"', ...active, ...body, "}"];
 }
 
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
@@ -2902,7 +2939,9 @@ function cryptHostDirs(plan: DeployPlan): string[] {
  * 8. the switch to the new image by `deploy.strategy` (`recreate` for SQLite apps, and after the
  *    database step);
  * 9. the workers and cron on the new image;
- * 10. a check that every worker and cron container keeps running for 30 seconds.
+ * 10. a check that every worker and cron container keeps running for 30 seconds;
+ * 11. with a pool (feature 100), what the created servers follow becomes this release
+ *    ({@link activateCreatedSet}); the deploy's last step has `app` bring them to it.
  * A copy that fails its health check, or a worker that stops, leaves its last lines in
  * {@link FAILED_DEPLOY_DIR} ({@link keepFailed}) before it goes, and the script records how far it
  * got in {@link START_OUTCOME}. A failure before the switch leaves
@@ -3068,6 +3107,7 @@ export function switchCommands(
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     ...controllerPauseRefusal(plan, o),
     `rm -f ${START_SWITCHED}`,
+    ...forgetPreviousCreatedSet(plan),
     `echo started > ${START_OUTCOME}`,
     ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
     ...(gameAgentDisabled ? gameAgentRemoval(plan.app.name) : []),
@@ -3078,7 +3118,7 @@ export function switchCommands(
     ...(canary ? [`CANARY_PERCENT="\${${others ? 4 : 3}:-}"`] : []),
     ...(data ? approvalCheck(plan, others) : []),
     ...activeRolloutRefusal(plan, o),
-    ...(canary ? canaryPercentCheck() : []),
+    ...(canary ? [...canaryPercentCheck(), ...createdCopiesRefusal(plan)] : []),
     ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
     ...idleWorkerFunctions(plan),
@@ -3151,6 +3191,7 @@ export function switchCommands(
       ],
       scaled,
     ),
+    ...activateCreatedSet(plan),
     ...writeReleaseRecord(o),
     ...(o.preview === true
       ? []
@@ -3680,6 +3721,7 @@ export function rollbackCommands(
     "{",
     ...back(plan).map((line) => `  ${line}`),
     "} >&2",
+    ...restoreCreatedSet(plan),
     ...restoreReleaseRecord(o),
     `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
@@ -3756,7 +3798,7 @@ function databaseBack(
       ...back,
     ].map((line) => `    ${line}`),
     "  } >&2",
-    ...restoreReleaseRecord(o).map((line) => `  ${line}`),
+    ...[...restoreCreatedSet(plan), ...restoreReleaseRecord(o)].map((line) => `  ${line}`),
     `  rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     '  echo "$result"',
     "  exit 0",
@@ -3767,13 +3809,16 @@ function databaseBack(
 /**
  * Ensures the copy server's own `app-proxy` container is running and bound to its WireGuard
  * address on {@link APP_COPY_PROXY_PORT}, recreating it once if Docker started before WireGuard
- * was up (same resilience pattern as {@link portRepair}).
+ * was up (same resilience pattern as {@link portRepair}). `notPublished` says it didn't help, in
+ * place of the deploy's own words.
  */
-function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
+function ensureCopyAppProxy(plan: DeployPlan, server: string, notPublished?: string): string[] {
   const wgIp = privateAddress(plan, server);
   const binding = `${wgIp}:${APP_COPY_PROXY_PORT}`;
   const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
-  const failed = `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
+  const failed =
+    notPublished ??
+    `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
   return [
     ...ensureLbPrivateIp(plan, server),
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
@@ -3791,7 +3836,8 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
 /**
  * Switches traffic to a copy of `$APP_IMAGE` on the copy server `server` (033), using only its
  * own WireGuard-bound `app-proxy` (no shared edge, no `opscrew-edge` network, no OpenLiteSpeed
- * cache purge). `writeEnv` is the line that writes `$APP_IMAGE` to `.env`.
+ * cache purge). `writeEnv` is the line that writes `$APP_IMAGE` to `.env`, and `notPublished` what
+ * to say when the proxy can't get its port.
  */
 export function switchCopyApp(
   plan: DeployPlan,
@@ -3800,6 +3846,7 @@ export function switchCopyApp(
   failed: readonly string[],
   onExit: readonly string[] = [],
   writeEnv: string = writeEnvFor(plan, server),
+  notPublished?: string,
 ): string[] {
   const { strategy } = plan.deploy;
   const drainSeconds = drainSecondsOf(plan);
@@ -3819,7 +3866,7 @@ export function switchCopyApp(
     const resume = `${kamalProxy(`resume ${app}`)} > /dev/null 2>&1 || true`;
     const trap = [resume, ...onExit].join("; ");
     return [
-      ...ensureCopyAppProxy(plan, server),
+      ...ensureCopyAppProxy(plan, server, notPublished),
       `trap '${trap}' EXIT`,
       pause,
       writeEnv,
@@ -3830,7 +3877,7 @@ export function switchCopyApp(
     ];
   }
   return [
-    ...ensureCopyAppProxy(plan, server),
+    ...ensureCopyAppProxy(plan, server, notPublished),
     "old=\"$(docker compose ps -aq app | tr '\\n' ' ')\"",
     'docker compose up -d --no-deps --no-recreate --scale "app=$(( $(echo $old | wc -w) + 1 ))" app',
     'new=""',
