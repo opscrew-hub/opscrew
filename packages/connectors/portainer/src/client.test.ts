@@ -3,9 +3,9 @@ import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { dockerFrames, fakePortainer } from "./__fixtures__/fake-portainer";
-import { PortainerApiError, portainerClient } from "./client";
+import { answerLost, PortainerApiError, portainerClient } from "./client";
 import { sinceAfter } from "./docker";
-import { PortainerCertificateError } from "./pinned";
+import { PortainerCertificateError, PortainerNoAnswerError } from "./pinned";
 import { valueFingerprint, valueFingerprints } from "./values";
 
 describe("valueFingerprints", () => {
@@ -680,6 +680,34 @@ describe("container reads", () => {
     // What Portainer answers doesn't matter here.
     await Promise.allSettled([client.stopStack(1, 3), client.startStack(1, 3)]);
     expect(timeouts).toEqual({ stop: 600_000, start: 600_000 });
+  });
+
+  it("tells an answer that a proxy ended, or that never came, from Portainer's own refusal", async () => {
+    const caught = async (request: () => Promise<{ status: number; body: string }>) => {
+      const redactor = new Redactor();
+      redactor.addLiteral("nas.lan", "host");
+      const client = portainerClient(endpoint, fakeSecret("generic-password", "lost"), {
+        request,
+        redactor,
+      });
+      return client.stopStack(1, 3).catch((error: unknown) => error);
+    };
+    for (const status of [502, 503, 504, 524]) {
+      expect(answerLost(await caught(async () => ({ status, body: "<html>" })))).toBe(true);
+    }
+    for (const status of [400, 401, 403, 404, 409, 500]) {
+      expect(answerLost(await caught(async () => ({ status, body: "{}" })))).toBe(false);
+    }
+    // Still told apart once a secret in it is hidden.
+    const silent = await caught(async () => {
+      throw new PortainerNoAnswerError("nas.lan did not answer.", "Check it.");
+    });
+    expect((silent as Error).message).not.toContain("nas.lan");
+    expect(answerLost(silent)).toBe(true);
+    const unreachable = await caught(async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "Could not reach Portainer.");
+    });
+    expect(answerLost(unreachable)).toBe(false);
   });
 
   it("refuses an exec with plain words: a stopped container, a standard user's token", async () => {

@@ -2,7 +2,9 @@ import { Readable } from "node:stream";
 import {
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
+  PortainerApiError,
   type PortainerClient,
+  PortainerNoAnswerError,
 } from "@opscrew/connector-portainer";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
@@ -253,4 +255,102 @@ describe("controlApp on standalone Portainer (T7904, US4)", () => {
       (e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH",
     );
   });
+
+  /**
+   * Portainer behind a proxy that gives up on the stop or start `verb` with `lost`, while Portainer
+   * goes on: the stack has the status `ends` after `reads` reads of it, each of which also `fails`.
+   */
+  async function behindProxy(
+    from: number,
+    verb: "stopStack" | "startStack",
+    lost: Error,
+    o: { ends: number; reads: number; fails?: Error },
+  ) {
+    const s = await setupPortainer(from);
+    const inner = s.fake.clientFactory();
+    let reads: number | undefined;
+    const client = {
+      ...inner,
+      [verb]: async () => {
+        reads = 0;
+        throw lost;
+      },
+      getStack: async (id: number) => {
+        if (reads !== undefined && ++reads > o.reads) {
+          s.fake.setStack({
+            id: 7,
+            name: s.stackName,
+            endpointId: 3,
+            status: o.ends,
+            deploymentStatus: [{ status: o.ends, time: 1, message: "no space left" }],
+          } as unknown as PortainerStack);
+        } else if (reads !== undefined && o.fails !== undefined) throw o.fails;
+        return inner.getStack(id);
+      },
+    } as unknown as PortainerClient;
+    let now = 0;
+    const run = controlApp(s.deps, {
+      verb: verb === "stopStack" ? "stop" : "start",
+      services: {
+        portainer: { client: () => client },
+        github: s.github,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      },
+    });
+    const error = await run.then(
+      () => undefined,
+      (caught: unknown) => caught as OpsCrewError,
+    );
+    return { error, now: () => now, reads: () => reads };
+  }
+  const gateway = (status: number) =>
+    new PortainerApiError("PROVIDER_ERROR", status, `HTTP ${status}`, "Try again.");
+
+  it.each([
+    ["a proxy's 504", gateway(504)],
+    ["a proxy's 502", gateway(502)],
+    ["a closed connection", new PortainerNoAnswerError("Could not reach Portainer.", "Check it.")],
+  ])("waits for the stack after %s, since Portainer goes on", async (_what, lost) => {
+    for (const [from, verb, ends] of [
+      [1, "stopStack", 2],
+      [2, "startStack", 1],
+    ] as const) {
+      const done = await behindProxy(from, verb, lost, { ends, reads: 3, fails: gateway(504) });
+      expect(done.error).toBeUndefined();
+      expect(done.reads()).toBe(4);
+    }
+  });
+
+  it("gives up ten minutes after a stop or start whose answer was lost", async () => {
+    for (const [from, verb] of [
+      [1, "stopStack"],
+      [2, "startStack"],
+    ] as const) {
+      const done = await behindProxy(from, verb, gateway(504), { ends: 9, reads: 1e6 });
+      expect(done.error?.message).toMatch(/is still not stopped|is still stopped/);
+      expect(done.now()).toBe(600_000);
+    }
+  });
+
+  it("gives Portainer's own reason when the stack then failed", async () => {
+    const done = await behindProxy(2, "startStack", gateway(504), { ends: 4, reads: 2 });
+    expect(done.error?.message).toContain("no space left");
+  });
+
+  it("does not take an error from before the stop or start for its result", async () => {
+    const done = await behindProxy(4, "startStack", gateway(504), { ends: 1, reads: 3 });
+    expect(done.error).toBeUndefined();
+  });
+
+  it.each([401, 403, 500])(
+    "asks nothing more after Portainer's own refusal (%i)",
+    async (status) => {
+      const done = await behindProxy(1, "stopStack", gateway(status), { ends: 2, reads: 0 });
+      expect(done.error?.message).toContain(`HTTP ${status}`);
+      expect(done.reads()).toBe(0);
+    },
+  );
 });

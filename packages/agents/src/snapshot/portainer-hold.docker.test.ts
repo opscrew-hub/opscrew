@@ -330,12 +330,12 @@ describe.skipIf(SKIP !== undefined)("partly changed data in a real Portainer", (
       expect(file(".restored")).toContain(NO_VERSION_MARK);
       expect(appStates()).toEqual(["exited", "exited", "exited"]);
 
-      // A deploy: Compose stops at the snapshot step, whose log names the restore.
+      // A deploy: Compose stops at the snapshot step, whose log names the command that says what to do.
       await client.updateStringStack(stackId, environmentId, { compose: `${compose}# 2\n`, env });
       await until("the deploy's end", async () => ((await status()) === 4 ? true : undefined));
       const message = (await client.getStack(stackId))?.deploymentStatus.at(-1)?.message;
       expect(message).toContain(`service "snapshot" didn't complete successfully`);
-      expect(docker("logs", `${stack}-snapshot-1`)).toMatch(/run opscrew restore \d{8}T\d{6}Z/);
+      expect(docker("logs", `${stack}-snapshot-1`)).toMatch(/run opscrew status/);
       expect(appStates()).not.toContain("running");
       expect(states().db).toBe("running");
 

@@ -270,6 +270,9 @@ describe("status's snapshots in Portainer", () => {
         "An earlier restore left db partly changed. Run `opscrew restore 20261011T120000Z --only db` to put that data back.",
       );
       expect(await lines()).toContain(
+        "That replaces everything the app wrote since, if somebody ran it after that restore. To keep what it wrote instead, start the app's container in Portainer, then run `opscrew restart`.",
+      );
+      expect(await lines()).toContain(
         "don't deploy and don't start the app: this stack has no check",
       );
 

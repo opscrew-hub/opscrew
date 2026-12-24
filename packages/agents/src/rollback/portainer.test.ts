@@ -318,7 +318,7 @@ const MARK = (world: World) => `${imageOf(world.b)}\n${WAY_OUT}\nrestored\n`;
 const PARTIAL = (world: World, image = imageOf(world.b)) => `${image}\n${WAY_OUT}\n`;
 
 /** Before a mark of the rollback's: `parts` are partly changed, which keeps every version off. */
-const HELD = `${NO_VERSION_MARK}\n${WAY_OUT} --only db and ${WAY_OUT} --only sqlite\npartly\n`;
+const HELD = `${NO_VERSION_MARK}\nopscrew status --env staging\npartly\n`;
 
 /** The rollback's mark in `files`, without what says that data is partly changed; `""` for none. */
 function rollbacksMark(files: Map<string, FakeFile>): string {
@@ -658,11 +658,7 @@ describe.skipIf(!SH_AVAILABLE)(
 
         expect(refused.message).toContain("An earlier restore left db and sqlite partly changed");
         expect(refused.message).toContain("Nothing was changed.");
-        expect(w.volume().get(".restored")?.data?.toString()).toMatch(
-          new RegExp(
-            `^no version \\(a restore failed halfway\\)\\nopscrew restore ${SAVED}.*\\npartly\\n$`,
-          ),
-        );
+        expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD);
         expect(refused.hint).toContain(`opscrew restore ${SAVED}`);
         expect(w.github.dispatches).toEqual([]);
         expect(appContainer(w).state).not.toBe("running");
@@ -709,6 +705,53 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(w.volume().has(".restored")).toBe(false);
       expect(w.github.dispatches).toEqual([]);
       expect(appContainer(w)).toMatchObject({ image: imageOf(w.c), state: "running" });
+    });
+
+    it("keeps its list when it can't note the target's data as whole and the put-back fails too (#571)", async () => {
+      const w = await world();
+      w.store(
+        w.hexB,
+        about(w.hexB, w.b, [
+          { name: "db", kind: "postgres", file: "db.dump", size: 4, image: IMAGES.postgres.ref },
+          { name: "kafka", kind: "kafka", file: "kafka.tar", size: 4, image: "apache/kafka" },
+        ]),
+      );
+      const start = w.docker.onStart;
+      let whole = false;
+      let left = 1;
+      w.docker.onStart = (each) => {
+        const script = each.cmd[2] ?? "";
+        whole ||= script.includes("'restored'");
+        if (whole && left > 0 && script.includes("mktemp")) {
+          left--;
+          return { exitCode: 1 };
+        }
+        if (script.includes(`-xpf /snapshots/${SAVED}/kafka.tar`)) return { exitCode: 1 };
+        return start?.(each);
+      };
+      await failure(w.run({ database: "snapshot" }));
+      expect(noteOf(w)).toContain(`part db ${SAVED}\n`);
+      expect(noteOf(w)).toContain(`part kafka ${SAVED}\n`);
+      expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w));
+    });
+
+    it("refuses when a restore left data partly changed while the approval waited (#571)", async () => {
+      let w: World | undefined;
+      const other = "20261011T100000Z";
+      w = await world({
+        approve: () => {
+          if (w === undefined) return true;
+          const app = appContainer(w);
+          app.state = "exited";
+          w.volume().set(STOPPED, file(`part db ${other}\napp ${app.id} ${app.startedAt}\n`));
+          return true;
+        },
+      });
+      const refused = await failure(w.run({ database: "snapshot" }));
+      expect(refused.message).toContain(
+        "so OpsCrew does not restore another snapshot for a rollback on top of it",
+      );
+      expect(w.github.dispatches).toEqual([]);
     });
 
     it("says nothing was changed once when the disk is too full for the copy", async () => {

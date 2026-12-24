@@ -160,6 +160,26 @@ function playMarks(script: string, files: Map<string, FakeFile>): FakeRun {
   return { exitCode: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
 }
 
+/**
+ * A Docker with only the app of `plan`'s stack, as `app` says, and its snapshots volume, which holds
+ * `marks` by name; `files` are that volume's. Its scripts that read or write the marks run.
+ */
+export function markedDocker(
+  plan: DeployPlan,
+  marks: Record<string, string>,
+  app: Partial<FakeContainer>,
+): { docker: FakeDocker; files: Map<string, FakeFile> } {
+  const docker = new FakeDocker();
+  const stack = portainerStackName(plan);
+  Object.assign(stackContainer(docker, stack, "app", undefined, "ghcr.io/acme/shop@sha256:1"), app);
+  const { files } = docker.addVolume(
+    portainerSnapshotsVolume(plan),
+    Object.fromEntries(Object.entries(marks).map(([name, text]) => [name, file(text)])),
+  );
+  docker.onStart = (container) => playMarks(container.cmd[2] ?? "", files);
+  return { docker, files };
+}
+
 /** Removes `folder` and everything in it from `files`. */
 function removeFolder(files: Map<string, FakeFile>, folder: string): void {
   for (const path of [...files.keys()]) {
