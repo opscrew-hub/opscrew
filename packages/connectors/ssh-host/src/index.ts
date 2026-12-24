@@ -736,6 +736,7 @@ export {
   type NetworkFilterRule,
   readNetworkFilter,
 } from "./network-filter";
+export { dropNetworkPeers, type NetworkPeers } from "./network-peers";
 export { canonicalSshSource, isPublicAddress, publishesHostPort } from "./parse";
 export {
   type AddonConnector,

@@ -177,6 +177,22 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
   );
 
   it(
+    "goes on for a promotion, whose hold has the stopped marker while the app runs",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.release("2");
+      fleet.app.write("/srv/apps/shop/.snapshots/.held", "promotion 1\n");
+      fleet.app.write("/srv/apps/shop/.stopped", "{}\n");
+      const held = (by: string) =>
+        fleet.calls(() => fleet.run(["bring-all"], { OPSCREW_CREATED_HELD: by }));
+      expect(held("1")).toEqual([]);
+      expect(held("runs")).toContain("web-8 use keep");
+      expect(digit(fleet, "web-8")).toBe("2");
+    },
+    SLOW,
+  );
+
+  it(
     "says when the front proxy can't be told, and tries that again after five minutes",
     () => {
       const fleet = running({ "web-8": "app" });

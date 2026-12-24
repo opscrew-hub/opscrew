@@ -186,10 +186,12 @@ left() { # the seconds left for all of them, at most what one copy may take
 }
 
 ${APP_WAITS_FNS}
-# A rotation holds the app and brings the copies itself.
+# A rotation and a promotion hold the app and bring the copies themselves. A promotion's hold has the
+# stopped marker too, for the controllers, while the app runs: "runs" says so.
+stopped() { [ "\${OPSCREW_CREATED_HELD:-}" != runs ] && app_stopped "$APP_DIR"; }
 waits() {
-  if app_stopped "$APP_DIR" || data_locked "$APP_DIR" "$APP"; then return 0; fi
-  if [ "\${OPSCREW_CREATED_HELD:-}" = 1 ]; then return 1; fi
+  if stopped || data_locked "$APP_DIR" "$APP"; then return 0; fi
+  case "\${OPSCREW_CREATED_HELD:-}" in 1 | runs) return 1 ;; esac
   app_held "$APP_DIR"
 }
 hex64() {
@@ -610,7 +612,7 @@ BROUGHT=""
 
 case "$VERB" in
   round | bring-all)
-    if app_stopped "$APP_DIR"; then
+    if stopped; then
       if [ "$VERB" = round ]; then stop_all; fi
       exit 0
     fi
