@@ -188,6 +188,16 @@ async function verifiedInZone(
   return true;
 }
 
+/** Azure's words for a name that something else has. */
+const NAME_TAKEN =
+  /AlreadyExists|AlreadyTaken|AlreadyInUse|NameNotAvailable|DnsRecordInUse|already (?:exists|in use|taken|used)/i;
+
+/** What to do when a name the app needs at Azure is taken, from the failed apply's `log`. */
+function nameTakenAdvice(log: string, appName: string, group: string): string | undefined {
+  if (!NAME_TAKEN.test(log)) return undefined;
+  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise give the app another name than ${appName}: change \`app.name\` in \`opscrew/plan.yaml\`, and OpsCrew plans everything under the new name.`;
+}
+
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
 interface Round {
   planSummary: PlanSummary;
@@ -449,6 +459,12 @@ export async function runAzureProvision(
       appName: plan.app.name,
       planHash: planSummary.planHash,
       result: applyResult,
+      advice: (log) =>
+        nameTakenAdvice(
+          log,
+          plan.app.name,
+          `rg-opscrew-${plan.app.name}-${deps.paths.environment}`,
+        ),
     });
     await markManagedPlanApplied(deps, planned, policyResults);
     deps.reporter.success(

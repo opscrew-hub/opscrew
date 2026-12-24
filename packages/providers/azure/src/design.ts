@@ -253,7 +253,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
     const grs = preset === "production-ha";
     components.storage = {
       service: "blob-storage",
-      why: "Azure Storage Account (private Blob container, TLS 1.2+, shared keys disabled, managed-identity RBAC).",
+      why: "Azure Blob Storage, reached only from inside the app's network (TLS 1.2+, no shared keys): the app signs in with its managed identity.",
       alternatives: [],
       monthlyCostUsd: regionalUsd(
         grs
@@ -262,17 +262,6 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
         region,
       ),
       config: { replication: grs ? "GRS" : "LRS", publicAccess: false },
-    };
-  }
-
-  // Queues
-  if (hasService(input.facts, "queue", "amqp")) {
-    components.queues = {
-      service: "service-bus",
-      why: "Azure Service Bus Standard provides durable AMQP queues with dead-lettering and managed-identity auth.",
-      alternatives: [],
-      monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.serviceBusStandardMonthly, region),
-      config: { sku: "Standard" },
     };
   }
 
@@ -329,9 +318,21 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
   });
 
   const estimate = estimateAzureMonthlyCost(target);
+  const unmet = [
+    ...(components.storage === undefined
+      ? []
+      : [
+          "Azure Blob Storage doesn't speak S3: the app's S3 client can't use it. Read and write files with Azure's own SDK (`@azure/storage-blob`, for example), which signs in with the app's managed identity, or keep the S3 storage you have and give the app its settings.",
+        ]),
+    ...(hasService(input.facts, "amqp")
+      ? [
+          "The app uses a message queue (AMQP), and OpsCrew doesn't set one up on Azure, so it is not in the price. Use a broker of your own, such as Azure Service Bus or RabbitMQ, and give the app its address as a setting.",
+        ]
+      : []),
+  ];
   return {
     target,
     totalMonthlyUsd: estimate.totalMonthlyUsd,
-    warnings: estimate.warnings,
+    warnings: [...estimate.warnings, ...unmet],
   };
 }

@@ -359,7 +359,9 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(await readFile(deps.paths.files.plan, "utf8")).toContain("extensions: vector,pg_trgm");
     const said = made.lines.join("\n");
     expect(said).toMatch(/CREATE EXTENSION/);
-    expect(said).toMatch(/services from .*declared\.yaml.*only.*extensions/);
+    expect(said).toMatch(
+      /services from \S*declared\.yaml, Azure uses only PostgreSQL.s extensions/,
+    );
     expect(said).not.toMatch(/services from \S+ is not used on Azure/);
 
     // The command's own choice goes first.

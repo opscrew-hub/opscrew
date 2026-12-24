@@ -11,8 +11,10 @@
  * 2. Least-privilege RBAC (`azurerm_role_assignment`): blocks `Owner`, `User Access Administrator`,
  *    `Role Based Access Control Administrator` (by name OR built-in role GUID) and blocks
  *    subscription-wide `Contributor`; fails closed when role or scope is unknown.
- * 3. Blocks retiring Azure Cache for Redis (`azurerm_redis_cache`) in favor of `azurerm_managed_redis`.
- * 4. Private Flexible Server (`public_network_access_enabled = false`, fail-closed on unknown).
+ * 3. Blocks retiring Azure Cache for Redis (`azurerm_redis_cache`, or its type in azapi) in favor of
+ *    Azure Managed Redis.
+ * 4. Private Flexible Server (`public_network_access_enabled = false`, fail-closed on unknown), and
+ *    a private Azure Managed Redis (`azurerm_managed_redis`, or its type in azapi) alike.
  * 5. Private TLS 1.2+/1.3 Storage (`allow_nested_items_to_be_public = false`,
  *    `public_network_access = "Disabled"`, `min_tls_version` in `TLS1_2`/`TLS1_3`,
  *    `https_traffic_only_enabled = true`, fail-closed on unknown).
@@ -160,6 +162,20 @@ function checkRbac(resources: readonly PlannedResourceJson[]): PolicyResult[] {
   return out;
 }
 
+/** A setting among the `properties` of a resource that azapi makes. */
+function azapiSetting(r: PlannedResourceJson, name: string) {
+  const properties = (body: unknown): Record<string, unknown> =>
+    isRecord(body) && isRecord(body.properties) ? body.properties : {};
+  const body = r.unknown?.body;
+  return {
+    setting: properties(r.values.body)[name],
+    unknown:
+      body === true ||
+      (isRecord(body) && body.properties === true) ||
+      properties(body)[name] === true,
+  };
+}
+
 function checkDatabasesAndCache(
   resources: readonly PlannedResourceJson[],
   deployPlan: DeployPlan,
@@ -203,7 +219,33 @@ function checkDatabasesAndCache(
       );
     }
 
-    if (r.type === "azurerm_redis_cache") {
+    const api = r.type === "azapi_resource" ? String(r.values.type).toLowerCase() : "";
+    const isManagedCache = api.startsWith("microsoft.cache/redisenterprise@");
+    if (r.type === "azurerm_managed_redis" || isManagedCache) {
+      const { setting, unknown } = isManagedCache
+        ? azapiSetting(r, "publicNetworkAccess")
+        : {
+            setting: r.values.public_network_access,
+            unknown: r.unknown?.public_network_access === true,
+          };
+      const isPrivate = !unknown && setting === "Disabled";
+      out.push(
+        policy(
+          "azure-cache-private",
+          "Azure Managed Redis disables public network access",
+          "critical",
+          isPrivate,
+          isPrivate
+            ? `${r.address} disables public network access.`
+            : unknown
+              ? `${r.address} has unknown public network access at plan time (fail-closed).`
+              : `${r.address} doesn't set public network access to Disabled (got ${String(setting)}).`,
+          r.address,
+        ),
+      );
+    }
+
+    if (r.type === "azurerm_redis_cache" || api.startsWith("microsoft.cache/redis@")) {
       out.push(
         policy(
           "azure-no-retiring-redis",
@@ -211,8 +253,8 @@ function checkDatabasesAndCache(
           "high",
           allowRetiringRedis,
           allowRetiringRedis
-            ? `${r.address} uses retiring azurerm_redis_cache under a recorded guardrail exception.`
-            : `${r.address} uses retiring azurerm_redis_cache; migrate to azurerm_managed_redis.`,
+            ? `${r.address} uses the retiring Azure Cache for Redis under a recorded guardrail exception.`
+            : `${r.address} uses the retiring Azure Cache for Redis; migrate to Azure Managed Redis.`,
           r.address,
         ),
       );
@@ -234,11 +276,14 @@ function checkStorageSecretsAndLogs(
       const unknownPrivacy =
         r.unknown?.allow_nested_items_to_be_public === true ||
         r.unknown?.public_network_access === true ||
-        r.unknown?.min_tls_version === true;
+        r.unknown?.min_tls_version === true ||
+        r.unknown?.https_traffic_only_enabled === true;
       const publicItems = r.values.allow_nested_items_to_be_public !== false;
+      // Azure opens an account that doesn't say. The older setting counts only on its own.
       const publicNet =
-        r.values.public_network_access === "Enabled" ||
-        r.values.public_network_access_enabled === true;
+        r.values.public_network_access === undefined || r.values.public_network_access === null
+          ? r.values.public_network_access_enabled !== false
+          : r.values.public_network_access !== "Disabled";
       const minTls = r.values.min_tls_version;
       const tlsOk = minTls === "TLS1_2" || minTls === "TLS1_3";
       const httpsOnly = r.values.https_traffic_only_enabled !== false;

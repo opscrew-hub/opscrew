@@ -69,8 +69,15 @@ async function resolvePlanAndTarget(
   return { plan, target };
 }
 
-function azureDbServerName(appName: string, environment: string): string {
-  return `opscrew-${appName}-${environment}-db`.slice(0, 63);
+/** The app's database server, as Azure's package names it (`azureUniqueNames`). */
+function azureDbServerName(deps: Pick<PhaseDeps, "env" | "paths">, plan: DeployPlan): string {
+  const { environment } = deps.paths;
+  const subscription = (deps.env.AZURE_SUBSCRIPTION_ID ?? "").trim().toLowerCase();
+  const unique = createHash("sha256")
+    .update(`${subscription}/${plan.app.name}/${environment}`)
+    .digest("hex")
+    .slice(0, 8);
+  return `${`opscrew-${plan.app.name}-${environment}`.slice(0, 45)}-${unique}-db`;
 }
 
 /** The outputs that hold the app's address, in order. */
@@ -275,7 +282,7 @@ export async function runAzureSnapshotList(
   const connector = resolveAzureConnector(plugin, deps, options);
   return connector.listSnapshots({
     region: target.region,
-    identifierPrefix: azureDbServerName(plan.app.name, deps.paths.environment),
+    identifierPrefix: azureDbServerName(deps, plan),
     ...(target.components.database?.service === undefined
       ? {}
       : { service: target.components.database.service }),
@@ -294,7 +301,7 @@ export async function runAzureSnapshotTake(
     plugin,
     connector,
     region: target.region,
-    instanceId: options.instanceId ?? azureDbServerName(plan.app.name, deps.paths.environment),
+    instanceId: options.instanceId ?? azureDbServerName(deps, plan),
     ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
@@ -336,7 +343,7 @@ export async function runAzureRestoreDrill(
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
   const dbComponent = target.components.database;
-  const dbId = azureDbServerName(plan.app.name, deps.paths.environment);
+  const dbId = azureDbServerName(deps, plan);
   const defaultDrillId = `${dbId}-drill`;
   const drillInstanceId = options.drillInstanceId ?? defaultDrillId;
 

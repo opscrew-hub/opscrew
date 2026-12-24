@@ -75,48 +75,57 @@ export function azureServerAddressName(appName: string, environment: string): st
   return `pip-${azureAppResourceName(appName, environment)}`;
 }
 
-/** Canonical Azure PostgreSQL/MySQL Flexible Server name matching `database.tf`. */
-export function azureDbServerName(appName: string, environment: string): string {
-  return `opscrew-${appName}-${environment}-db`.slice(0, 63);
+/**
+ * The part of an app's names that its subscription, its own name and its environment give them:
+ * no two Azure customers can share the names of {@link azureUniqueNames}. The infrastructure and
+ * the deploy workflow each work out the same.
+ */
+export function azureUniquePart(
+  subscriptionId: string,
+  appName: string,
+  environment: string,
+): string {
+  return createHash("sha256")
+    .update(`${subscriptionId.toLowerCase()}/${appName}/${environment}`)
+    .digest("hex")
+    .slice(0, 8);
 }
 
-/** Canonical Azure Key Vault name (3-24 lowercase alphanumerics/hyphens with collision-free hash suffix). */
-export function azureKeyVaultName(appName: string, environment: string): string {
-  const base = `kv-${appName}-${environment}`
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-  const suffix = createHash("sha256").update(`${appName}:${environment}`).digest("hex").slice(0, 6);
-  const prefix = base.slice(0, 17).replace(/-+$/g, "");
-  return `${prefix}-${suffix}`;
+/** The most of an app's name and environment in its database server's name. */
+const DATABASE_STEM = 45;
+
+/**
+ * The names that Azure keeps unique across all its customers. `unique` is {@link azureUniquePart},
+ * or what stands for its eight characters in a file.
+ */
+export function azureUniqueNames(appName: string, environment: string, unique: string) {
+  const plain = `${appName}${environment}`.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const dashed = (prefix: string, length: number) =>
+    `${prefix}-${appName}-${environment}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, length)
+      .replace(/-$/, "");
+  return {
+    /** Up to 24 characters. */
+    vault: `${dashed("kv", 15)}-${unique}`,
+    /** Up to 63, with `-drill` after it; what is before `unique` is the resource group's too. */
+    database: `${`opscrew-${appName}-${environment}`
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "-")
+      .slice(0, DATABASE_STEM)}-${unique}-db`,
+    /** Up to 60. */
+    webApp: `${azureAppResourceName(appName, environment)}-${unique}`,
+    /** Up to 24 letters and digits. */
+    storage: `st${plain.slice(0, 14)}${unique}`,
+    /** Up to 50 letters and digits. */
+    registry: `cr${plain.slice(0, 38)}${unique}`,
+  };
 }
 
 /** The identity the app runs as, and reads its secrets and its image with. */
 export function azureRuntimeIdentityName(appName: string, environment: string): string {
   return `id-opscrew-runtime-${appName}-${environment}`;
-}
-
-/**
- * The app's container registry: its name is `prefix` and the first eight hexadecimal digits of the
- * SHA-256 of `<subscription id, lower case>/<key>`, so the infrastructure and the deploy workflow
- * each work it out.
- */
-export function azureRegistryName(
-  appName: string,
-  environment: string,
-): { prefix: string; key: string } {
-  const plain = `${appName}${environment}`.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return { prefix: `cr${plain.slice(0, 38)}`, key: `${appName}/${environment}` };
-}
-
-/** The app's database server as `setDatabasePassword` takes it. */
-export function azureDatabaseInstance(
-  appName: string,
-  environment: string,
-  engine: "postgresql" | "mysql",
-): string {
-  return `${azureResourceGroupName(appName, environment)}/${engine}/${azureDbServerName(appName, environment)}`;
 }
 
 /** A Key Vault's secret for the app's variable `name`: a vault takes no underscore. */
@@ -143,9 +152,6 @@ function databaseApi(service: string) {
   const engine = service.toLowerCase().includes("mysql") ? "mysql" : "postgres";
   return { engine, ...FLEXIBLE_SERVERS[engine] } as const;
 }
-
-/** The app's resource group, from its database server's name (`azureDbServerName`). */
-const resourceGroupOf = (server: string) => `rg-${server.replace(/-db$/, "")}`;
 
 const VAULT_URL_RE = /^https:\/\/[a-z0-9-]+\.vault\.azure\.net$/i;
 
@@ -364,11 +370,42 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     );
   }
 
+  /** The names of the app's resources that its subscription is part of. */
+  const uniqueNames = (appName: string, environment: string) =>
+    azureUniqueNames(
+      appName,
+      environment,
+      azureUniquePart(readCredentials(deps.env).subscriptionId, appName, environment),
+    );
+
+  /** The resource group of the app's database `server`: a long app's name is cut in the server's. */
+  async function resourceGroupOf(server: string, namespace: string): Promise<string> {
+    const stem = server.replace(/-[0-9a-f]{8}-db$/, "");
+    if (stem.length < DATABASE_STEM) return `rg-${stem}`;
+    const query = new URLSearchParams({
+      "api-version": "2021-04-01",
+      $filter: `resourceType eq '${namespace}/flexibleServers' and name eq '${server}'`,
+    });
+    const res = await armRequest("GET", `/subscriptions/{subscriptionId}/resources?${query}`);
+    const [found] = isObject(res.json) && Array.isArray(res.json.value) ? res.json.value : [];
+    const id = isObject(found) && typeof found.id === "string" ? found.id : "";
+    const group = /\/resourceGroups\/([^/]+)\//i.exec(id)?.[1];
+    if (group === undefined) {
+      throw new AzureProviderError(
+        "COMMAND_FAILED",
+        succeeded(res.status)
+          ? `Azure doesn't know the database server ${server} in this subscription.`
+          : `Azure didn't say where the database server ${server} is (HTTP ${res.status}): ${answered(res.text)}`,
+      );
+    }
+    return group;
+  }
+
   /** The app's Key Vault: the one of the infrastructure's outputs, else by its name if it exists. */
   async function vaultUrlOf(appName: string, environment: string): Promise<string | undefined> {
     const named = deps.env.AZURE_KEY_VAULT_URL?.trim().replace(/\/+$/, "");
     if (named && VAULT_URL_RE.test(named)) return named;
-    const vault = azureKeyVaultName(appName, environment);
+    const { vault } = uniqueNames(appName, environment);
     const rg = azureResourceGroupName(appName, environment);
     const res = await armRequest(
       "GET",
@@ -425,7 +462,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       const resourceName = azureAppResourceName(input.appName, input.environment);
       const computePath =
         input.computeKind === "app-service"
-          ? `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.Web/sites/${encodeURIComponent(resourceName)}?api-version=2023-12-01`
+          ? `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.Web/sites/${encodeURIComponent(uniqueNames(input.appName, input.environment).webApp)}?api-version=2023-12-01`
           : input.computeKind === "vm-compose"
             ? `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.Compute/virtualMachines/${encodeURIComponent(resourceName)}/instanceView?api-version=2024-03-01`
             : `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.App/containerApps/${encodeURIComponent(resourceName)}?api-version=2024-03-01`;
@@ -795,7 +832,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const service = input.service ?? "flexible-postgres";
       const { engine, namespace, apiVersion } = databaseApi(service);
-      const rg = resourceGroupOf(input.identifierPrefix);
+      const rg = await resourceGroupOf(input.identifierPrefix, namespace);
       const items: unknown[] = [];
       let next: string | undefined =
         `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.identifierPrefix)}/backups?api-version=${apiVersion}`;
@@ -850,7 +887,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
       const { engine, namespace, apiVersion } = databaseApi(input.service);
-      const rg = resourceGroupOf(input.instanceId);
+      const rg = await resourceGroupOf(input.instanceId, namespace);
       const urlPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.instanceId)}/backups/${encodeURIComponent(input.snapshotId)}?api-version=${apiVersion}`;
       const res = await armRequest("PUT", urlPath);
       if (res.status < 200 || res.status >= 300) {
@@ -885,7 +922,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
 
       const { namespace, apiVersion, restoreTime } = databaseApi(input.service);
       const source = input.drillInstanceId.replace(/-drill$/, "");
-      const rg = resourceGroupOf(source);
+      const rg = await resourceGroupOf(source, namespace);
       const sourceServer = `/subscriptions/${deps.env.AZURE_SUBSCRIPTION_ID ?? ""}/resourceGroups/${rg}/providers/${namespace}/flexibleServers/${source}`;
       const drillPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.drillInstanceId)}?api-version=${apiVersion}`;
 

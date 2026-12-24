@@ -53,7 +53,6 @@ export const AZURE_UNIT_RATES_USD = {
   blobStorageGrsMonthly: 2,
   keyVaultStandardMonthly: 0.5,
   logAnalyticsMonthly: 2,
-  serviceBusStandardMonthly: 10,
   natGatewayMonthly: 37,
   frontDoorStandardMonthly: 35,
 } as const;

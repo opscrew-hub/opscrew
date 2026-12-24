@@ -19,10 +19,9 @@ export {
   type AzureCredentials,
   AzureProviderError,
   azureAppResourceName,
-  azureDatabaseInstance,
-  azureDbServerName,
-  azureKeyVaultName,
   azureResourceGroupName,
+  azureUniqueNames,
+  azureUniquePart,
   createAzureConnector,
 } from "./connector";
 export {
@@ -34,7 +33,6 @@ export {
 export {
   AZURE_PROVIDER_VERSION,
   azureGithubOidcSubject,
-  azureStorageAccountName,
   hclString,
   type RenderAzureHclContext,
   renderAzureHcl,

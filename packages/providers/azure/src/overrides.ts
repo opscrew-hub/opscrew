@@ -5,6 +5,7 @@
  */
 import type { AzureTarget } from "@opscrew/plan-schema";
 import { AzureProviderError } from "./connector";
+import { azurePostgresExtensions } from "./extensions";
 import { AZURE_UNIT_RATES_USD, estimateAzureMonthlyCost, regionalUsd, roundUsd } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
 
@@ -214,6 +215,8 @@ export function applyAzureOverrides(
       `Override rejected at ${where}: ${first?.message ?? "invalid Azure target"}.`,
     );
   }
+
+  azurePostgresExtensions(parsed.data);
 
   const after = estimateAzureMonthlyCost(parsed.data);
   return {

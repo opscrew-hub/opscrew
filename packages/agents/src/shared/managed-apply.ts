@@ -18,6 +18,8 @@ export interface ManagedApplyOutcome {
   /** The approved plan's hash: the audit entry's target. */
   readonly planHash: string;
   readonly result: IacApplyResult;
+  /** What to do about a cause of a failed provision that the cloud's own part knows. */
+  readonly advice?: (log: string) => string | undefined;
 }
 
 /** The last `count` lines of an engine log. */
@@ -64,8 +66,9 @@ export async function requireManagedApplySucceeded(
       hint: `Check in the ${provider} console what is still running. Fix the cause shown above, then run \`opscrew destroy\` again; it plans the removal of what remains and asks for your typed confirmation again.`,
     });
   }
+  const advice = outcome.advice?.(result.log);
   const head = `Applying the approved ${provider} plan for ${appName} failed part-way. ${provider} may already have created, changed or deleted some of its resources, and what it created is billed.`;
   throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {
-    hint: `OpsCrew stopped there and wrote no secrets and no DNS records. OpsCrew does not undo what the apply already changed: check it in the ${provider} console. Fix the cause shown above, then run \`opscrew provision\` again; it plans the remaining changes and asks for your approval again.`,
+    hint: `${advice === undefined ? "" : `${advice} `}OpsCrew stopped there and wrote no secrets and no DNS records. OpsCrew does not undo what the apply already changed: check it in the ${provider} console. Fix the cause shown above, then run \`opscrew provision\` again; it plans the remaining changes and asks for your approval again.`,
   });
 }

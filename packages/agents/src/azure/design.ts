@@ -120,6 +120,15 @@ function buildAzureCostEstimate(target: AzureTarget, asOf: string): CostEstimate
   };
 }
 
+/** The PostgreSQL extensions that `opscrew/declared.yaml` names. */
+function declaredExtensions(declared: DeclaredApp | undefined): string[] {
+  return (declared?.services ?? []).flatMap((service) =>
+    service.kind === "postgres" && service.enabled !== false
+      ? (service.options?.extensions ?? [])
+      : [],
+  );
+}
+
 export async function runAzureDesign(
   deps: PhaseDeps,
   options: RunAzureDesignOptions = {},
@@ -237,7 +246,14 @@ export async function runAzureDesign(
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
   // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
-  const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
+  const { settings: phpSet, rest } = phpSetFlags(options.setFlags);
+  // The declared extensions first, so the command's own choice counts.
+  const extensions =
+    finalTarget.components.database?.service === "flexible-postgres"
+      ? declaredExtensions(rawDeclared)
+      : [];
+  const cloudFlags =
+    extensions.length === 0 ? rest : [`database.extensions=${extensions.join(",")}`, ...rest];
   if (cloudFlags.length > 0) {
     const overridden = plugin.applyOverrides({
       target: finalTarget,
@@ -247,6 +263,12 @@ export async function runAzureDesign(
     appliedOverrides = overridden.applied;
     warnings.push(...overridden.warnings);
     const sign = overridden.deltaMonthlyUsd >= 0 ? "+" : "";
+    const allowed = finalTarget.components.database?.config.extensions;
+    if (typeof allowed === "string") {
+      lines.push(
+        `The database allows the PostgreSQL extensions ${allowed}. OpsCrew can't reach it inside its private network, so your migrations turn them on: CREATE EXTENSION IF NOT EXISTS "<name>".`,
+      );
+    }
     lines.push(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
@@ -368,7 +390,13 @@ export async function runAzureDesign(
     previous?.target.provider === "azure"
       ? planPhpFieldsNotUsed("Azure", previous.app.build, plan.app.build)
       : [];
-  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
+  const servicesNotUsed = `services from ${declaredPath} is not used on Azure.`;
+  const declaredNotUsed = notUsed.map((line) =>
+    line === servicesNotUsed && extensions.length > 0
+      ? `Of services from ${declaredPath}, Azure uses only PostgreSQL's extensions.`
+      : line,
+  );
+  for (const line of [...applied.lines, ...declaredNotUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

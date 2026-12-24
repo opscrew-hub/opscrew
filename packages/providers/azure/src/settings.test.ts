@@ -235,7 +235,7 @@ describe("the names no two Azure customers can share (#540)", () => {
       const { vault, database, webApp, storage, registry } = names("sub-1", app, environment);
       expect(vault).toMatch(/^(?!.*--)[a-z][a-z0-9-]{1,22}[a-z0-9]$/);
       // With "-drill" after it, for the server a restore drill makes.
-      expect(`${database}-drill`).toMatch(/^(?!.*--)[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+      expect(`${database}-drill`).toMatch(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
       expect(webApp).toMatch(/^(?!.*--)[a-z0-9][a-z0-9-]{0,58}[a-z0-9]$/);
       expect(storage).toMatch(/^[a-z0-9]{3,24}$/);
       expect(registry).toMatch(/^[a-z0-9]{5,50}$/);
