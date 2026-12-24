@@ -136,8 +136,9 @@ const SLOT_STATES = [
   /** The next round makes its server. */
   "asked",
   /**
-   * A create failed or got no answer, or something was left behind, so a server, an address or a disk
-   * may be there. It stays so until the list shows nothing of it. None is made before `until`.
+   * A create failed or got no answer, something was left behind, or the server left the list on its
+   * own, so a server, an address or a disk may be there. It stays so until the list has shown nothing
+   * of it for a while. None is made before `until`.
    */
   "unsure",
   /** Made, and not ready yet. */
@@ -551,8 +552,10 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       if (before.state === "deleting") {
         result.notes.push({ action: "server-deleted", reason: `Deleted the server of ${name}.` });
       }
-      slot.until = freeAgain(slot, before.state !== "deleting");
-      slot.state = "waiting";
+      // Only a server that this program deleted is gone at once: a list of another project is empty too.
+      const vanished = before.state !== "deleting";
+      slot.until = freeAgain(slot, vanished);
+      slot.state = vanished ? "unsure" : "waiting";
       slot.since = now;
       continue;
     }
@@ -573,10 +576,16 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     if (now !== undefined) {
       if (slot.state === "waiting") slot.until ??= now + (recipe.startedHours ? HOUR : UNSEEN_SEC);
       if (slot.state === "unsure" && slot.fails > 0) slot.until ??= now + retryAfter(slot.fails);
+      if (slot.state === "unsure" && slot.since === undefined) {
+        // It left the list while nothing said what time it was.
+        slot.since = now;
+        slot.until ??= now + VANISHED_SEC;
+      }
+      const unseenFor = slot.id === undefined ? UNSEEN_SEC : VANISHED_SEC;
       if (left && slot.state !== "unsure") {
         slot.state = "unsure";
         slot.since = now;
-      } else if (!left && slot.state === "unsure" && now - (slot.since ?? now) >= UNSEEN_SEC) {
+      } else if (!left && slot.state === "unsure" && now - (slot.since ?? now) >= unseenFor) {
         slot.state = "waiting";
         slot.since = now;
       }
