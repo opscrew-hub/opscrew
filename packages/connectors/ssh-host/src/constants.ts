@@ -418,6 +418,15 @@ const STOPPED_READ =
   "echo scheduled $a stopped $(test -f $d.stopped && dd if=$d.stopped bs=4096 count=1 2>/dev/null | awk '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042[A-Za-z0-9][A-Za-z0-9-]*\\042([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/\\042$/,z,t); print t}}');";
 
 /**
+ * The same in the longer form of the check key's command: a promotion's marker is no stop, as the app
+ * runs on under it. One left half way would silence the check otherwise.
+ */
+const LONG_STOPPED_READ = STOPPED_READ.replace(
+  "&& match(b, ",
+  "&& b !~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042promotion-/ && match(b, ",
+);
+
+/**
  * The part of {@link CHECK_KEY_COMMAND} that reads an app's last scheduled restore drill, and
  * since when its schedule has had a scheduled snapshot to restore.
  */
@@ -553,7 +562,12 @@ const CHECK_KEY_TAIL = `${CHECK_KEY_LOOP} done`;
  * The end of the longer form ({@link checkKeyCommand}'s `standby`). It also takes the alerts of the
  * program that makes and deletes servers on demand (feature 100), and chooses among those that last.
  */
-const LONG_CHECK_KEY_TAIL = `${CHECK_KEY_LOOP.replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)").replace(NEWEST_ALERT, LASTING_ALERT)} ${RUNS_READ} ${STANDBY_READ} done`;
+const LONG_CHECK_KEY_TAIL = `${CHECK_KEY_LOOP.replace(
+  "(crash-loop|autoscale)",
+  "(crash-loop|autoscale|pool)",
+)
+  .replace(NEWEST_ALERT, LASTING_ALERT)
+  .replace(STOPPED_READ, () => LONG_STOPPED_READ)} ${RUNS_READ} ${STANDBY_READ} done`;
 
 /** The check key's command before it read encrypted data lock state (feature 079). */
 export const STOPPED_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
