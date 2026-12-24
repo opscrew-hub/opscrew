@@ -96,14 +96,19 @@ export function cryptUnlockStep(
  * Before an encrypted plan's files are copied into the app's folder `dir`: the deploy user takes
  * over the `compose.yaml` that the move into the encrypted volume leaves there. It stays root's
  * until here, so that an older version's upload can't land over it (the SSH connector's
- * `crypt-move.ts`). Empty without `dataEncryption`.
+ * `crypt-move.ts`). While that move's record says that the data is on its way out, nothing is taken
+ * over, and the deploy stops where its copy would land on the plain version's file: its own check of
+ * the data was made before the move began. Empty without `dataEncryption`.
  */
 export function composeTakeOver(plan: DeployPlan, dir: string, on: On): string[] {
   if (plan.dataEncryption === undefined) return [];
   const file = `${dir}/compose.yaml`;
+  const out = `head -n 1 ${dir}/${CRYPT_MOVE_FILE} 2>/dev/null | grep -qxE "opscrew-crypt-move 1 out (copying|switching|switched)"`;
+  const mine = `[ -w ${file} ] && grep -qF "/crypt/${plan.app.name}/" ${file}`;
+  const stopped = `The data of this app is being moved out of the encrypted volume, so this deploy stopped and changed nothing. Run ${provisionCommand(plan)}: it finishes the move, or moves the data back in.`;
   return [
     on(
-      `if [ -f ${file} ] && [ ! -w ${file} ]; then cp ${file} ${file}.new && mv -f ${file}.new ${file}; fi`,
+      `if [ ! -f ${file} ]; then :; elif ${out}; then ${mine} || { echo "${stopped}" >&2; exit 1; }; elif [ ! -w ${file} ]; then cp ${file} ${file}.new && mv -f ${file}.new ${file}; fi`,
     ),
   ];
 }
