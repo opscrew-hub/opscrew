@@ -715,8 +715,8 @@ With both web copies and workers on demand, the try is a web copy.
   design refuses the plan. Write the cap in the currency of the created servers' prices. When your own
   servers are priced in another one, the approval names the exchange rate it used.
 - **A provider may bill whole hours.** At Hetzner a server that runs for ten minutes costs one hour. So
-  that a copy never costs two of them at once, OpsCrew makes the next server of the same name only when
-  the paid hour is over.
+  a server that isn't needed any more stays until that hour is nearly over, ready for the next rise,
+  and is deleted then.
 - **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the
   deploy runner too) can create anything that token allows. Set a limit or a spending alert for that
   project at the provider.
