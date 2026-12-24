@@ -680,7 +680,9 @@ function parseReport(body) {
 /**
  * The report as the Worker keeps it, and the checks whose status changed. An `unknown` status,
  * and a certificate's `none`, keep the last known one, so they never post. A failing check keeps
- * `since`, when it started failing; one the report no longer holds leaves with no message.
+ * `since`, when it started failing; one the report no longer holds leaves with no message. A controller
+ * says an alert that lasts again every hour, and two of them take turns as the newest one: `said` holds
+ * those that were posted since the last time all was well ({@link alertsSaid}).
  */
 function merge(report, stored, at) {
   const before = new Map(
@@ -701,12 +703,14 @@ function merge(report, stored, at) {
       return item;
     }
     const since = failed ? last.since : iso(at * 1000);
-    const controllerChanged =
-      kind === "controller" &&
-      (last?.controller !== item.controller ||
-        last?.action !== item.action ||
-        last?.at !== item.at);
-    if (last?.status !== item.status || controllerChanged) changes.push({ kind, item, since });
+    if (kind === "controller") {
+      const said = failed ? alertsSaid(last, item) : [];
+      const alert = alertName(item);
+      if (said.includes(alert)) return { ...item, since, said };
+      changes.push({ kind, item, since });
+      return { ...item, since, said: [...said, alert].slice(-20) };
+    }
+    if (last?.status !== item.status) changes.push({ kind, item, since });
     return { ...item, since };
   };
   const kept = {
@@ -724,6 +728,22 @@ function merge(report, stored, at) {
     at,
   };
   return { kept, changes };
+}
+
+/** What a controller's alert is about. Each rollback is news, and any other alert only says that it lasts. */
+function alertName({ controller, action, at }) {
+  return [controller, action, ...(action === "rollback-once" ? [at] : [])].join(" ");
+}
+
+/**
+ * The alerts of `last` that were posted and that `item`, the newest one now, leaves open. When it is
+ * the older of the two, the other's controller has nothing open any more.
+ */
+function alertsSaid(last, item) {
+  const said = last.said ?? [alertName(last)];
+  return item.at < last.at
+    ? said.filter((alert) => !alert.startsWith(`${last.controller} `))
+    : said;
 }
 
 /** A report's checks, each with its kind. */
