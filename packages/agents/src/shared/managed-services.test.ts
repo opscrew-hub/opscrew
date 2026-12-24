@@ -9,6 +9,7 @@ import {
   MANAGED_APP_HOST,
   managedAddresses,
   managedPlanServices,
+  mysqlSignInNote,
 } from "./managed-services";
 
 const OUTPUTS = {
@@ -153,5 +154,36 @@ describe("the cloud's database and cache as the app's services (#540)", () => {
       ["postgres", "database"],
       ["valkey", "cache"],
     ]);
+  });
+});
+
+describe("the sign-in of MySQL 8.4 (#540)", () => {
+  const note = (...drivers: string[]) =>
+    mysqlSignInNote({
+      services: [{ kind: "mysql", evidence: drivers.map((name) => `dependency:${name}`) }],
+    });
+
+  it("needs nothing of the drivers that ask for the server's key, or use TLS", () => {
+    for (const driver of [
+      "mysql2",
+      "ext-pdo_mysql",
+      "ext-mysqli",
+      "mysqlclient",
+      "mysql-connector-python",
+      "github.com/go-sql-driver/mysql",
+      "com.mysql:mysql-connector-j",
+      "mysqlconnector",
+      "trilogy",
+      "myxql",
+    ]) {
+      expect(note(driver)).toBeUndefined();
+    }
+  });
+
+  it("is said to an app whose driver can't do it by itself", () => {
+    expect(note("mysql")).toMatch(/can't sign in to MySQL 8\.4 at all.*mysql2/);
+    expect(note("mysql", "mysql2")).toBeUndefined();
+    expect(note("pymysql")).toMatch(/^PyMySQL .*cryptography/);
+    expect(note("aiomysql")).toMatch(/^aiomysql .*cryptography/);
   });
 });

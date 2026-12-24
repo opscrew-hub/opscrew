@@ -91,6 +91,10 @@ function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined
   return { left: orText(left), target: { ...target, components } as CloudTarget };
 }
 
+/** What moving a deployed app to another compute does. */
+const DELETES =
+  "once you approve that plan, it deletes the service that runs now, with its address";
+
 export interface CloudChoices {
   /** What `plugin.applyOverrides` made of the target; absent when nothing was chosen. */
   readonly overridden?: ReturnType<ApplyOverrides>;
@@ -191,9 +195,14 @@ export async function applyCloudChoices(
       : [];
   if (stays.length > 0) {
     lines.push(
-      `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: once you approve that plan, it deletes the service that runs now, with its address.`,
+      `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: ${DELETES}.`,
     );
   }
+  /** The compute the design moves a deployed app to, if any. */
+  const moves = (to: string) => {
+    if (deployed === undefined || to === deployed.compute) return;
+    lines.push(`The app moves from ${deployed.compute} to ${to}: ${DELETES}.`);
+  };
   // The design's option says the preset.
   const choices = [...kept, ...setFlags].filter((flag) => !/^(pins\.|preset$)/.test(pathOf(flag)));
   const result = {
@@ -202,9 +211,14 @@ export async function applyCloudChoices(
     ...(deployed === undefined ? {} : { deployed }),
   };
   const flags = [...stays, ...kept, ...setFlags];
-  if (flags.length === 0) return result;
+  if (flags.length === 0) {
+    moves(target.compute);
+    return result;
+  }
   try {
-    return { ...result, overridden: input.applyOverrides({ target, setFlags: flags }) };
+    const overridden = input.applyOverrides({ target, setFlags: flags });
+    moves((overridden.target as CloudTarget).compute);
+    return { ...result, overridden };
   } catch (error) {
     const without = stays.length === 0 ? undefined : withoutUnreached(target, deployed);
     if (without !== undefined) {
@@ -218,10 +232,23 @@ export async function applyCloudChoices(
         // The first error says what doesn't fit.
       }
     }
-    if (kept.length === 0) throw error;
-    const own = isUserFacingError(error) && error.hint !== undefined ? `${error.hint} ` : "";
+    const own = isUserFacingError(error) && error.hint !== undefined ? [error.hint] : [];
+    const hint = [
+      ...own,
+      ...(deployed !== undefined &&
+      [errorText(error), ...own].some((text) => /--set compute(?:\.service)?=/.test(text)) &&
+      !own.some((text) => text.includes("with its address"))
+        ? [`The app runs on ${deployed.compute}, and another compute moves it: ${DELETES}.`]
+        : []),
+      ...(kept.length === 0
+        ? []
+        : [
+            `The earlier design's choices still count: ${listText(kept)}. Give another value with --set, or remove one from target.pins or target.choices in opscrew/plan.yaml, then run opscrew design again.`,
+          ]),
+    ];
+    if (hint.length === own.length) throw error;
     throw new OpsCrewError("INVALID_INPUT", errorText(error), {
-      hint: `${own}The earlier design's choices still count: ${listText(kept)}. Give another value with --set, or remove one from target.pins or target.choices in opscrew/plan.yaml, then run opscrew design again.`,
+      hint: hint.join(" "),
       cause: error,
     });
   }
