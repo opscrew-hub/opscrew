@@ -1087,7 +1087,7 @@ const ROTATE_CHECK = "# OpsCrew: what a rotation needs here";
  * The read-only look at what a new rotation of `steps` needs on `server`, run in the app's folder on
  * each of its servers before the first secret or password changes. One line per thing that would
  * stop {@link renderRotateScript} there: `unfinished` (another rotation's state), `held <hold>`
- * ({@link RESTORE_HELD}'s line), `busy` (the app's start lock is taken), `missing <file>`,
+ * (what {@link RESTORE_HELD} says), `busy` (the app's start lock is taken), `missing <file>`,
  * `no-image` (the app runs there, and `.env` names none) and `readonly .`. Nothing when it is ready.
  */
 export function renderRotateCheck(
@@ -1104,7 +1104,7 @@ export function renderRotateCheck(
   return [
     ROTATE_CHECK,
     `if [ -f ${STATE} ]; then echo unfinished; fi`,
-    `if [ -f ${RESTORE_HELD} ]; then echo "held $(head -n 1 ${RESTORE_HELD})"; fi`,
+    `if [ -f ${RESTORE_HELD} ]; then echo held $(cat ${RESTORE_HELD}); fi`,
     // Opened for reading only, so that the look makes no file.
     `if [ -f ${START_LOCK} ] && ! ( exec 7< ${START_LOCK} && flock -n 7 ); then echo busy; fi`,
     `for f in ${files.join(" ")}; do if [ ! -f "$f" ]; then echo "missing $f"; fi; done`,

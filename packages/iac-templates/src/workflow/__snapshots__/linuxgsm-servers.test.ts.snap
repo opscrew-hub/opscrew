@@ -740,7 +740,7 @@ snapshot_cmd_restore() {
 }
 snapshot_cmd_hold() {
   if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-  (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+  if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
   docker compose stop app
 }
 snapshot_cmd_resume() {
@@ -1696,7 +1696,7 @@ snapshot_cmd_restore() {
 }
 snapshot_cmd_hold() {
   if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-  (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+  if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
   docker compose stop app
 }
 snapshot_cmd_resume() {

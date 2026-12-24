@@ -1369,7 +1369,8 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
  * The marker in the app's folder while the app is held, so nothing deploys, starts the app or
  * changes its data ({@link heldRefusal}). It says who holds it: empty while `opscrew restore` holds
  * the app (`snapshot.sh hold` leaves it and `resume` removes it), as its data may be partly
- * restored; `rotation <hash>` while a credential rotation does ({@link ROTATION_HOLDER},
+ * restored, or `restore` and the services whose data must still go back (core's `restoreHoldText`);
+ * `rotation <hash>` while a credential rotation does ({@link ROTATION_HOLDER},
  * `rotate.sh`), as its services may have new values the app does not use yet; `promotion <time>`
  * while `opscrew db promote` switches the app to its database's standby; `encryption <time>` after
  * the data was moved into its encrypted volume, until the encrypted plan's first deploy
