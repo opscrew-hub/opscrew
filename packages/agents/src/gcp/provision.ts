@@ -469,6 +469,7 @@ export async function runGcpProvision(
     allowDestroy: planSummary.hasDestroy,
   });
 
+  await values.keep();
   deps.reporter.step("Applying approved GCP plan");
   await keepEarlierServer(deps, earlierServer);
   const applyResult = await options.engine.apply(

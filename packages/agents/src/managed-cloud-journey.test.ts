@@ -1139,6 +1139,31 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect((await stopOf(provision())).message).toMatch(/PAGE_SIZE has no value/);
     expect(engine.planned).toEqual([]);
   });
+
+  const ON_HOST = {
+    facts: appFacts(["AUTH_SECRET"], [["postgres", "pg"]]),
+    appServices: { database: { engine: "postgres" as const } },
+    env: {},
+    setFlags: ["compute=ec2-compose"],
+  };
+
+  it("aren't replaced by a generated one without a word on EC2 with Compose", async () => {
+    const { deps, provision } = await from0217(
+      "ecs-fargate",
+      { AUTH_SECRET: "signed-by-hand" },
+      ON_HOST,
+    );
+    await provision();
+    expect(approvalOf(deps)).toMatch(/AUTH_SECRET has another value on the app's ECS service/);
+  });
+
+  it("stay what the record alone has on EC2 with Compose", async () => {
+    const { deps, provision } = await project("aws", ON_HOST);
+    const app = { AUTH_SECRET: "signed-by-hand" };
+    await writeAppValues(deps, { app: { env: [] } }, { app, build: {} });
+    const { appEnvironment } = (await provision()) as { appEnvironment?: AppEnvironment };
+    expect(appEnvironment?.values.app).toMatchObject(app);
+  });
 });
 
 /** A database of the user's own, whose app an OpsCrew that filled in no address deployed. */

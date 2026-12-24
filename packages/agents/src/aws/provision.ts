@@ -1473,6 +1473,7 @@ export async function runAwsProvision(
     allowDestroy: requiresDestroyApproval,
   });
 
+  await values.keep();
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,

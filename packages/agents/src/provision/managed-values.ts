@@ -102,6 +102,11 @@ export interface ManagedValues {
     outputs: Readonly<Record<string, unknown>>,
     options?: { recordOnly?: boolean },
   ): Promise<ManagedChanges>;
+  /**
+   * After the approval and before the apply, which may delete the service that alone has them: keeps
+   * the values that move from it on this computer, for the run after one that stops halfway.
+   */
+  keep(): Promise<void>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
   /** The services of the plan whose place one of the user's own keeps. */
@@ -196,6 +201,7 @@ export function hostValues(values: ManagedValues): ManagedValues {
         ...(deployed === undefined ? {} : { deployed }),
       };
     },
+    keep: async () => undefined,
     record: async () => undefined,
   };
 }
@@ -290,6 +296,7 @@ function givenValues(plan: DeployPlan, secrets: readonly ManagedValue[]): Manage
     names: [...new Set([...planned, ...secrets.map(({ name }) => name)])],
     buildArgs: {},
     changes: async () => ({ values: [...secrets], waiting: [] }),
+    keep: async () => undefined,
     record: async () => undefined,
   };
 }
@@ -368,18 +375,34 @@ export async function gatherManagedValues(
   const ofOwn = new Set(own.flatMap((one) => (one.typed ? variablesOf[one.service] : [])));
   const needless = needlessNames(plan, facts, {
     own: own.flatMap(({ service }) => variablesOf[service]),
-    has: (name) => has.includes(name) || running.includes(name) || Boolean(deps.env[name]),
+    has: (name) =>
+      has.includes(name) ||
+      running.includes(name) ||
+      record?.app[name] !== undefined ||
+      Boolean(deps.env[name]),
   });
   const asked = { ...plan.app, env: plan.app.env.filter(({ name }) => !needless.has(name)) };
   const full = withManagedServices({ ...plan, app: asked }, managedPlanServices(connected, facts));
   // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's. The
   // settings that choose a service (Laravel's) choose the one that stays, too.
   const both = { services: managedPlanServices(managed, facts) };
-  const fromTerminal = Object.fromEntries(
+  const generated = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.env;
+  const preset = Object.fromEntries(
     plan.app.env.flatMap(({ name, secret, source }) => {
       const value = deps.env[name];
       if ((secret || ofOwn.has(name)) && value !== undefined && value !== "") {
         return [[name, value]];
+      }
+      // One set by hand instead of a generated value, which `keep` recorded: what the app signed or
+      // encrypted with it needs that very value.
+      const kept = record?.app[name];
+      if (
+        source === "generated" &&
+        kept !== undefined &&
+        generated?.[name] === undefined &&
+        !has.includes(name)
+      ) {
+        return [[name, kept]];
       }
       const chooses =
         source === "derived" && !has.includes(name) && record?.app[name] === undefined
@@ -394,7 +417,7 @@ export async function gatherManagedValues(
     full,
     planOnly ? {} : services,
     MANAGED_APP_HOST,
-    { store: { given: fromTerminal, held: new Set(has), noEmpty: input.host !== true } },
+    { store: { given: preset, held: new Set(has), noEmpty: input.host !== true } },
   );
   const { defaulted } = assembled;
   const given = new Set([
@@ -447,7 +470,7 @@ export async function gatherManagedValues(
     if (value === undefined || stored?.includes(name) === true || said.has(name)) return false;
     return moving.has(name)
       ? moving.get(name) !== value
-      : plan.app.env.some((variable) => variable.name === name && variable.source === "derived");
+      : plan.app.env.some((variable) => variable.name === name && variable.source !== "user");
   };
   const others = new Set([...(input.running?.replaced ?? []), ...running.filter(gives)]);
   const notes = [
@@ -616,6 +639,11 @@ export async function gatherManagedValues(
                   : { user: database.user, instance: database.instance, password },
             }),
       };
+    },
+    keep: async () => {
+      if (moved.length === 0) return;
+      const values = moved.map(([name, value]) => ({ name, value }));
+      recorded = await recordManagedValues(deps, plan, values);
     },
     record: async (written) => {
       recorded = await recordManagedValues(deps, plan, written, assembled.values.build);
