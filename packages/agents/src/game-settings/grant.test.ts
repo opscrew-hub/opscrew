@@ -60,7 +60,7 @@ describe("grantGameSettings", () => {
     const result = await grantGameSettings(deps, {
       path: PATH,
       list: settings(),
-      allow: ["/slots", "/bindPort", "/slots"],
+      allow: ["/slots", "bindPort", "slots"],
       flag: " --env staging",
     });
     expect(result).toMatchObject({

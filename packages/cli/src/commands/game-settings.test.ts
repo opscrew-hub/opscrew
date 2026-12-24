@@ -72,9 +72,9 @@ describe("opscrew game settings", () => {
   it("lists a file's settings by name and type, and never a value (SC-8913)", async () => {
     const text = await run([FILE]);
     expect(text.code).toBe(0);
-    expect(text.out).toMatch(/\/name +text\n/);
-    expect(text.out).toMatch(/\/slots +whole number\n/);
-    expect(text.out).toMatch(/\/bind-port +whole number, read only/);
+    expect(text.out).toMatch(/^ {2}name +text\n/m);
+    expect(text.out).toMatch(/^ {2}slots +whole number\n/m);
+    expect(text.out).toMatch(/^ {2}bind-port +whole number, read only/m);
     expect(text.out).toContain("1 setting hidden");
     const { out, code } = await run([FILE, "--json"]);
     expect(code).toBe(0);
@@ -112,7 +112,7 @@ describe("opscrew game settings", () => {
     const options = { text: `Server\n{\n\tPvP true\n\tMotd\n\t${word}\n}\n` };
     const file = "Config.txt";
     const shown = await run([file], options);
-    expect(shown.out).toContain("/Server/PvP");
+    expect(shown.out).toContain("Server/PvP");
     expect(shown.out).toMatch(/2 names without a value.*--allow/);
     const json = await run([file, "--json"], options);
     expect(JSON.parse(json.out)).toMatchObject({ settings: [{}], withoutValue: 2 });
@@ -149,6 +149,21 @@ describe("opscrew game settings", () => {
     const { code, out, err } = await run(["../x.json"]);
     expect([code, out]).toEqual([1, ""]);
     expect(err).toContain("The file ");
+  });
+
+  it("takes a setting without its leading slash, which Git Bash on Windows rewrites", async () => {
+    const both = await run([FILE, "--allow", "slots", "--allow", "/bind-port", "--json"]);
+    expect(JSON.parse(both.out)).toMatchObject({
+      settings: [{ pointer: "/name" }, { pointer: "/slots" }, { pointer: "/bind-port" }],
+      granted: { added: ["/slots", "/bind-port"] },
+    });
+    for (const rewritten of ["C:/Program Files/Git/slots", "d:\\Git\\slots"]) {
+      const { code, err, read } = await run([FILE, "--allow", rewritten]);
+      expect(code).toBe(2);
+      expect(err).toContain("Git Bash");
+      expect(err).toContain("--allow ServerSettings/ServerPVE");
+      expect(await read("opscrew/declared.yaml")).toBeUndefined();
+    }
   });
 
   it("refuses flags that don't fit, before the server is asked", async () => {
