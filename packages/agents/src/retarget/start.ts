@@ -43,6 +43,7 @@ import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
 import { followsBranch, workflowBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import { recordOwnServerAnswers } from "../interview/own-server";
 import { recordPortainerAnswers } from "../interview/portainer";
 import type { NetworkHostFacts } from "../network";
@@ -80,6 +81,7 @@ import {
   syncMinutes,
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
+import { approveLost, type LostProof, lostEmpty, requireLost, requireLostValues } from "./lost";
 import { recordMoveKey, startNetwork } from "./network";
 import {
   type OldPrimary,
@@ -564,8 +566,12 @@ async function ownServerSide(
   ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${plan.app.name} already runs on that server, so there is nothing to move. Nothing was changed.`,
-      { hint: `Run \`${RUN_COMMAND} --to own\` with another server's answers.` },
+      options.serverLost === undefined
+        ? `${plan.app.name} already runs on that server, so there is nothing to move. Nothing was changed.`
+        : "The new server has the address of the lost one, so OpsCrew can't tell them apart. Nothing was changed.",
+      {
+        hint: `Run \`${RUN_COMMAND} --to own${options.serverLost === undefined ? "" : ` --server-lost ${APP_SERVER}`}\` with another server's answers.`,
+      },
     );
   }
   if (ownFirst !== undefined) await recordOwnFirstApp(deps.paths, ownFirst);
@@ -1094,8 +1100,11 @@ export async function startMove(
   if (to === "portainer" && (plan.network !== undefined || monitoringOf(plan) !== undefined)) {
     throw portainerNoNetwork(plan);
   }
+  const isLost = options.serverLost !== undefined;
+  const { root, environment, app: appKey } = deps.paths;
+  const flags = await commandFlags(root, environment, appKey);
   if (to === from.provider) {
-    if (to === "portainer") throw betweenPortainers();
+    if (to === "portainer") throw isLost ? lostBetweenPortainers() : betweenPortainers();
     if (to !== "own") {
       const name = providerProfile(to).displayName;
       throw new OpsCrewError(
@@ -1110,7 +1119,8 @@ export async function startMove(
   const services = options.services ?? {};
   // The app's bucket at a provider moves with it to the other cloud provider, else it stays.
   const bucket = bucketChoice(plan, to, {
-    keep: options.keepBucket === true,
+    // A lost server moves no bucket: it stays, with its files and its key.
+    keep: isLost || options.keepBucket === true,
     ...(isCloudProvider(to) ? { requirements: await requireRequirements(deps) } : {}),
   });
   const moves = bucket !== undefined && "moves" in bucket ? bucket.moves : undefined;
@@ -1120,6 +1130,14 @@ export async function startMove(
   }
   const facts = (await readArtifact("architecture", deps.paths.files.architecture)).facts;
   const fromOwn = from.provider === "own" ? (await readServerAddresses(deps.paths)).own : undefined;
+
+  // A lost server (105): what this computer lacks, whether it is really gone, what starts empty.
+  let lost: { proof: LostProof; empty: string[] } | undefined;
+  if (isLost) {
+    await requireLostValues(deps, plan, flags);
+    const proof = await requireLost(deps, plan, services);
+    lost = { proof, empty: await lostEmpty(deps, plan, { ...options, to }, flags) };
+  }
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
   // before the move is recorded puts it back, so nothing is changed.
@@ -1163,7 +1181,10 @@ export async function startMove(
         ...runningOf(plan),
       },
       step: "started",
-      empty: [],
+      empty: lost?.empty ?? [],
+      ...(lost === undefined
+        ? {}
+        : { lost: { confirmedAt: deps.clock.now().toISOString(), proof: lost.proof.proof } }),
       startedAt: deps.clock.now().toISOString(),
     };
     // The move's plan, recorded only once the summary is confirmed.
@@ -1217,46 +1238,71 @@ export async function startMove(
       workflow: fresh.kind !== "portainer",
       next: `Then run \`${RUN_COMMAND}\` again.`,
     });
-    deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
-    const volumes = await old.volumes(session);
-    const left = await oldPrimariesOn(session, old);
-    const empty = await emptyChoices(deps, plan, volumes, options, left);
-    const data: MoveData[] = volumes.map((volume) => ({
-      owner: volume.owner,
-      key: volume.key,
-      bytes: volume.bytes,
-      copy: !empty.includes(volume.owner),
-    }));
-    requireRoomForCopy(plan, next, data);
-    // The bucket's size and object count, read on the old server with its key on standard input.
-    const measured =
-      moved === undefined
-        ? undefined
-        : { moves: moved.moves, size: await measureBucket(session, moved.moves, moved.keys.old) };
-    const bucketLines =
-      measured === undefined
-        ? bucket !== undefined && "stays" in bucket
-          ? [bucket.stays]
-          : []
-        : bucketSummaryLines(measured.moves, measured.size);
-    const summary = moveSummary(
-      plan,
-      next,
-      data,
-      buildChanges(plan, next),
-      old.kind === "portainer" || fresh.kind === "portainer",
-      measured && { moves: measured.moves, count: measured.size.count },
-      left,
-    );
-    deps.reporter.info(summaryText(summary, plan, bucketLines, next.notes ?? []));
-    if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {
-      throw new OpsCrewError("APPROVAL_REFUSED", "The move was not started. Nothing was changed.", {
-        hint: `Run \`${RUN_COMMAND}\` again when you are ready.`,
+    let empty: string[];
+    if (lost !== undefined) {
+      empty = lost.empty;
+      await approveLost(session, {
+        ...lost,
+        flags,
+        to,
+        notes: [
+          ...(bucket !== undefined && "stays" in bucket ? [bucket.stays] : []),
+          ...(next.notes ?? []),
+          ...buildChanges(plan, next),
+        ],
       });
+    } else {
+      deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
+      const volumes = await old.volumes(session);
+      const left = await oldPrimariesOn(session, old);
+      empty = await emptyChoices(deps, plan, volumes, options, left);
+      const data: MoveData[] = volumes.map((volume) => ({
+        owner: volume.owner,
+        key: volume.key,
+        bytes: volume.bytes,
+        copy: !empty.includes(volume.owner),
+      }));
+      requireRoomForCopy(plan, next, data);
+      // The bucket's size and object count, read on the old server with its key on standard input.
+      const measured =
+        moved === undefined
+          ? undefined
+          : { moves: moved.moves, size: await measureBucket(session, moved.moves, moved.keys.old) };
+      const bucketLines =
+        measured === undefined
+          ? bucket !== undefined && "stays" in bucket
+            ? [bucket.stays]
+            : []
+          : bucketSummaryLines(measured.moves, measured.size);
+      const summary = moveSummary(
+        plan,
+        next,
+        data,
+        buildChanges(plan, next),
+        old.kind === "portainer" || fresh.kind === "portainer",
+        measured && { moves: measured.moves, count: measured.size.count },
+        left,
+      );
+      deps.reporter.info(summaryText(summary, plan, bucketLines, next.notes ?? []));
+      if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {
+        throw new OpsCrewError(
+          "APPROVAL_REFUSED",
+          "The move was not started. Nothing was changed.",
+          {
+            hint: `Run \`${RUN_COMMAND}\` again when you are ready.`,
+          },
+        );
+      }
     }
     // The sides' addresses go to the local state, never into opscrew/plan.yaml.
     await startMoveServers(deps, session.servers);
-    await saveMove(session, { ...retarget, empty });
+    await saveMove(session, {
+      ...retarget,
+      empty,
+      ...(lost === undefined
+        ? {}
+        : { lost: { confirmedAt: deps.clock.now().toISOString(), proof: lost.proof.proof } }),
+    });
     // The new member's key stays on this computer, with the generated values.
     if (network !== undefined) await recordMoveKey(deps, network.privateKey);
     started = { session, next, empty };
@@ -1273,9 +1319,20 @@ export async function startMove(
   await auditStep(
     session,
     "started",
-    `move from ${from.provider} to ${next.target.provider}${empty.length > 0 ? `, starting empty: ${empty.join(", ")}` : ""}`,
+    `move from ${from.provider} to ${next.target.provider}${empty.length > 0 ? `, starting empty: ${empty.join(", ")}` : ""}${lost === undefined ? "" : ", without the lost server"}`,
   );
   return session;
+}
+
+/** The same for a Portainer that is lost: what the other stop suggests needs it to answer. */
+function lostBetweenPortainers(): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Moving an app from a lost Portainer to another one isn't possible yet. Nothing was changed.",
+    {
+      hint: `Set the app up on a server instead: \`${RUN_COMMAND} --to <${SERVER_TARGETS.join("|")}> --server-lost ${APP_SERVER}\`. From there you can move it into another Portainer.`,
+    },
+  );
 }
 
 /** The plain stop for a move from one Portainer environment to another, before any change. */

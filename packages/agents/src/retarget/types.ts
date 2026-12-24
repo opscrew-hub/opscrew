@@ -20,6 +20,7 @@ import type { PortainerAnswers } from "../interview/portainer";
 import type { ImageReads } from "../promote/types";
 import type { GitHubApi, ProvisionServices } from "../provision";
 import type { ServerAddress, SharesReference } from "../shared";
+import type { LostProbe } from "./lost-check";
 
 /** The GitHub calls a move needs: the deploy secrets plus running the deploy workflow. */
 export interface RetargetGitHubApi
@@ -96,6 +97,8 @@ export interface RetargetServices
    * (default: `dns.promises.lookup` with `all: true`).
    */
   resolve?: (hostname: string) => Promise<string[]>;
+  /** Asks a server that may be lost, from this computer (default: `defaultLostProbe`). */
+  lostProbe?: LostProbe;
   sleep?: (ms: number) => Promise<void>;
   /** Monotonic milliseconds for wait loops. */
   now?: () => number;
@@ -235,6 +238,16 @@ export interface RetargetOptions {
    * an app that runs there, and approves nothing.
    */
   skipOtherAppsCheck?: boolean;
+  /**
+   * `--server-lost app`: the app's server is gone for good (feature 105). The move asks it whether
+   * it is, refuses when anything answers, and then goes on without it (`plan.retarget.lost`).
+   */
+  serverLost?: string;
+  /**
+   * A lost server, in a terminal: the user types the name of a part that no source brings back,
+   * to start it empty. Without it, or when it returns false, the move is refused.
+   */
+  nameEmpty?: (part: Omit<EmptyQuestion, "bytes">) => Promise<boolean>;
 }
 
 export interface FinishRetargetOptions {

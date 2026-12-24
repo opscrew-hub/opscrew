@@ -293,9 +293,13 @@ async function remove(
   const primaries = oldPrimaries(plan).filter(({ name }) =>
     facts.containers.some((one) => one.project === app && one.name === `${app}-${name}-1`),
   );
+  const copied =
+    plan.retarget?.lost === undefined
+      ? `The move copied it to the new side${oldPrimaryLeftOut(primaries)}, where the app runs now`
+      : "The server counted as lost, so the move copied none of it: copy what you still need off it first";
   const dataWarning =
     which === "old"
-      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side${oldPrimaryLeftOut(primaries)}, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
+      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} ${copied}${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
       : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} That is the move's copy; the app and its data stay on the old side.${gameKept}`;
   const hostSteps = changes.map((step) => step.title);
   deps.reporter.info(

@@ -17,6 +17,7 @@ import { costFor } from "../design";
 import { withLoadBalancerCost } from "../design/scaling";
 import { forgetHostKeys } from "../destroy/deletion";
 import type { DestroyPreview } from "../destroy/types";
+import { commandFlags } from "../environments/choice";
 import { providerProfile, vpsConnector } from "../providers";
 import { previousBucketKeyFile } from "../provision/storage";
 import {
@@ -31,6 +32,7 @@ import { runPhase } from "../shared/phase-status";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { oldSideTarget, previousTarget } from "./layouts";
+import { LOST_NAME, noWayBack, requireLostAbort } from "./lost";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -442,7 +444,12 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     phase: "retarget",
   });
 
-  await reportAborted(session, oldAddress);
+  const lost = move.lost !== undefined;
+  if (lost) {
+    deps.reporter.success(
+      `The move is undone: opscrew/plan.yaml and this computer's records name ${sideWords(from, "old")} again. Nothing on it was changed, and ${app} is offline until that server runs again or you move it.`,
+    );
+  } else await reportAborted(session, oldAddress);
   // Deploy files the move merged for the new side go back to the old side's.
   const files = filesMoved ? await restoreDeployFiles(session, restored) : undefined;
   return {
@@ -450,9 +457,13 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     done: true,
     next: [
       ...(files === undefined
-        ? [`${app} stays on ${place}; pushes to ${restored.cicd.branch} deploy there again.`]
+        ? lost
+          ? []
+          : [`${app} stays on ${place}; pushes to ${restored.cicd.branch} deploy there again.`]
         : [files]),
-      `To move later, run \`${RUN_COMMAND} --to ${to.provider}\` again.`,
+      lost
+        ? `To set it up elsewhere, run \`${RUN_COMMAND} --to <target> --server-lost ${LOST_NAME}\`.`
+        : `To move later, run \`${RUN_COMMAND} --to ${to.provider}\` again.`,
       // The cancelled new server, billed until its contract ends.
       ...cancelled,
     ],
@@ -505,6 +516,10 @@ export async function abortRetarget(
   if (move === undefined) throw noMove("abort");
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
+  if (move.step === "switched" && move.lost !== undefined) {
+    const { root, environment, app } = deps.paths;
+    throw noWayBack(await commandFlags(root, environment, app));
+  }
   if (move.step === "switched") {
     const from = move.from.target;
     throw new OpsCrewError(
@@ -538,6 +553,8 @@ export async function abortRetarget(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    // A server that is lost (105) has nothing to go back to once the new side exists.
+    await requireLostAbort(session);
     // A copy before the window that was killed may have left its database dumps on the old side,
     // which stays (an interrupted window's were removed above).
     if (

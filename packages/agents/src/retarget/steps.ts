@@ -26,6 +26,7 @@ import {
   isCloudProvider,
   isCloudTarget,
   monitoringServerName,
+  targetArch,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { checkReachesOverSsh, renderedCheckKeyLine } from "../check/provision";
@@ -73,6 +74,7 @@ import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
 import { oldSideTarget, previousCloud } from "./layouts";
+import { isLostMove, lostImage, requireStillLost } from "./lost";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PlanSession, planBounded, planThenApply } from "./plans";
 import { endPromotionPause, promotionToEnd } from "./promotion";
@@ -94,9 +96,16 @@ import {
   withApply,
 } from "./session";
 import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
-import { ABORT_COMMAND, approveCommand, providerWords, RUN_COMMAND } from "./texts";
+import {
+  AAAA_RECORD,
+  ABORT_COMMAND,
+  approveCommand,
+  managedDns,
+  providerWords,
+  RUN_COMMAND,
+} from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
-import { copiesData } from "./window";
+import { copiesData, stepBefore } from "./window";
 
 const WORKFLOW_WAIT_MS = 30 * 60_000;
 
@@ -129,6 +138,11 @@ export function appliesNow(session: Pick<PlanSession, "approve" | "deps">, hash:
     return true;
   }
   return session.deps.interactive;
+}
+
+/** True once a move off a lost server (105) can only go forward: `--abort` refuses from there. */
+function onlyForward(session: Pick<MoveSession, "plan">): boolean {
+  return isLostMove(session) && !stepBefore(moveOf(session).step, "created");
 }
 
 const DRIFT_HINT = `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences and \`opscrew provision\` to bring them back in line, and start the move again.`;
@@ -243,31 +257,56 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   const fresh = providerWords(moveProvider(session.plan.target));
   const old = sideWords(move.from.target, "old");
   deps.reporter.step(`Creating the new ${fresh.noun} on ${fresh.name}`);
-  const files = await useLayout(session, "both");
+  const lost = isLostMove(session);
+  // With the old side lost, the app's records point at the new server from its creation.
+  const files = await useLayout(session, lost ? "finish" : "both");
+  const { domain } = session.plan.dns;
   const outcome = await planThenApply(session, {
     action: "create",
     files,
+    // The approval may have waited: the old server must still be gone right before the apply.
+    ...(lost ? { beforeApply: () => requireStillLost(session) } : {}),
     check: planBounded({
       lead: "The plan for the new server would also change, replace or delete what is already running, so OpsCrew stopped. Nothing was changed.",
       change: (c) =>
-        c.action !== "delete" &&
-        c.action !== "replace" &&
-        !c.address.startsWith("module.server_previous."),
+        lost
+          ? c.action === "create" ||
+            c.action === "update" ||
+            (c.action === "delete" && c.address === AAAA_RECORD) ||
+            // Half made by an apply that failed: nothing of the app was on it yet.
+            (c.action === "replace" && c.address.startsWith("module.server."))
+          : c.action !== "delete" &&
+            c.action !== "replace" &&
+            !c.address.startsWith("module.server_previous."),
       // State moves change nothing that runs.
       move: () => true,
       hint: DRIFT_HINT,
     }),
     notes: [
-      `This creates the new ${fresh.noun} on ${fresh.name} next to ${old}; your app keeps running there.`,
-      `The new ${fresh.noun} is billed until the move is finished or aborted: about ${formatMoney(session.plan.cost.monthly)} per month extra while both run.`,
+      ...(lost
+        ? [
+            `This creates the new ${fresh.noun} on ${fresh.name} in place of ${old}, which is lost. Nothing on ${old} is asked or changed.`,
+            ...(managedDns(session.plan)
+              ? [
+                  `It points ${domain} at the new ${fresh.noun} too; the app answers there once OpsCrew has deployed it.`,
+                ]
+              : []),
+            `The new ${fresh.noun} costs about ${formatMoney(session.plan.cost.monthly)} per month from its creation on. Once it exists, the move can't be aborted any more.`,
+          ]
+        : [
+            `This creates the new ${fresh.noun} on ${fresh.name} next to ${old}; your app keeps running there.`,
+            `The new ${fresh.noun} is billed until the move is finished or aborted: about ${formatMoney(session.plan.cost.monthly)} per month extra while both run.`,
+          ]),
       // Backups only the provider's order page prices are not in that price (Contabo's).
       ...orderPageProviders([session.plan.target]).map((provider) =>
         orderPageBackupsText(provider, "that price"),
       ),
-      `Then OpsCrew deploys the app there with the deploy workflow and keeps its web server (${EDGE_PROXIES[edgeProxy(session.plan)].label}) stopped until traffic is switched to it.`,
+      `Then OpsCrew deploys the app there with the deploy workflow and keeps its web server (${EDGE_PROXIES[edgeProxy(session.plan)].label}) stopped until ${lost ? "the app runs" : "traffic is switched to it"}.`,
     ],
     // `opscrew design` refuses during a move: another size means aborting and starting again.
-    redesignHint: `Run \`${ABORT_COMMAND}\` (your app keeps running on ${old}), then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --option <id>\`. Nothing that was already created is removed until you abort.`,
+    redesignHint: lost
+      ? `Run \`${ABORT_COMMAND}\`, then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --server-lost ${APP_SERVER} --option <id>\`. The abort removes what was already created.`
+      : `Run \`${ABORT_COMMAND}\` (your app keeps running on ${old}), then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --option <id>\`. Nothing that was already created is removed until you abort.`,
   });
   if (outcome.kind === "pending") return pendingStop(session, outcome.planHash);
   // The new server is the one on the new provider (a move between clouds changes the provider).
@@ -332,6 +371,8 @@ export async function prepareStep(
   // The version the new side starts with, before anything is created for it.
   await firstDeployInputs(session, "Nothing was created on the new side.");
   await promotionToEnd(session, "Nothing was created on the new side.");
+  // A cloud server's plan asks right before its apply; the user's own new side is asked for here.
+  if (!isCloudProvider(session.plan.target.provider)) await requireStillLost(session);
   const stop = await newSide(session, options).prepare(session);
   if (stop !== undefined) return stop;
   if (moveOf(session).step === "created") return undefined;
@@ -346,7 +387,9 @@ export async function prepareStep(
 
 /** How to undo the move, for a hint, once it did something. */
 function undoesHint(session: MoveSession): string {
-  return moveOf(session).step === "started" ? "" : `; \`${ABORT_COMMAND}\` undoes the move`;
+  return moveOf(session).step === "started" || onlyForward(session)
+    ? ""
+    : `; \`${ABORT_COMMAND}\` undoes the move`;
 }
 
 /**
@@ -355,6 +398,7 @@ function undoesHint(session: MoveSession): string {
  * same version on both sides. `outcome` ends the refusal: what OpsCrew did not do.
  */
 async function runningImage(session: MoveSession, outcome: string): Promise<string> {
+  if (isLostMove(session)) return lostImage(session, outcome);
   const old = moveSide(session, "old");
   const docker = await old.docker(session);
   try {
@@ -405,7 +449,9 @@ export async function firstDeployInputs(
     {
       where: sideWords(moveOf(session).from.target, "old"),
       unchanged,
-      hint: `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
+      hint: isLostMove(session)
+        ? `Choose a new side with the processor of the lost server (${targetArch(moveOf(session).from.target)}), which the app's version is built for, and check that its image is still on GitHub. Then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`
+        : `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
     },
   );
 }
@@ -860,7 +906,7 @@ async function deployFilesProposal(
             promoted
               ? `${differs}. ${proposal.merge}: the deploys stay paused for the database's promotion, so merging deploys nothing.`
               : `${differs}. ${proposal.merge}: ${merged}`,
-            `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
+            `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move${onlyForward(session) ? "" : ` (\`${ABORT_COMMAND}\` undoes it)`}.`,
           ],
   };
 }
@@ -887,6 +933,14 @@ export interface DeployRun {
  */
 function firstDeploy(session: MoveSession, inputs: Record<string, string>): DeployRun {
   const words = sideWords(session.plan.target, "new");
+  if (isLostMove(session)) {
+    return {
+      inputs,
+      purpose: `for ${words}`,
+      still: "Your app stays offline until this deploy succeeds. Nothing else changed.",
+      hint: `Open the run to see what failed and push a fix (deploys now go to ${words}), then run \`${RUN_COMMAND}\` again: it deploys again.`,
+    };
+  }
   return {
     inputs,
     purpose: `for ${words}`,
@@ -912,8 +966,11 @@ export interface DispatchDeployWorkflowInput {
   readonly phase?: PhaseName | undefined;
   /** Command named in failure hint when dispatch/wait fails (default `RUN_COMMAND`). */
   readonly againCommand?: string | undefined;
-  /** Abort command named in failure hint when dispatch/wait fails (default `ABORT_COMMAND`). */
-  readonly abortCommand?: string | undefined;
+  /**
+   * Abort command named in failure hint when dispatch/wait fails (default `ABORT_COMMAND`); null
+   * when the move can't be undone any more.
+   */
+  readonly abortCommand?: string | null | undefined;
   /** Optional custom audit writer (defaults to `deps.audit.append` with `actor: "opscrew"`). */
   readonly recordAudit?:
     | ((entry: Omit<AuditInput, "actor" | "phase">) => Promise<void>)
@@ -931,7 +988,8 @@ export async function dispatchAndWaitDeployWorkflow(
   const { api: githubApi, owner, repo } = input.github;
   const phase = input.phase ?? "retarget";
   const again = input.againCommand ?? RUN_COMMAND;
-  const abort = input.abortCommand ?? ABORT_COMMAND;
+  const abort = input.abortCommand === undefined ? ABORT_COMMAND : input.abortCommand;
+  const undo = abort === null ? "" : `, or \`${abort}\` to undo the move`;
   const recordAudit =
     input.recordAudit ??
     ((entry: Omit<AuditInput, "actor" | "phase">) =>
@@ -944,7 +1002,7 @@ export async function dispatchAndWaitDeployWorkflow(
     branch,
     digest: digest !== undefined,
     unchanged: how.still,
-    next: `Then run \`${again}\` again, or \`${abort}\` to undo the move.`,
+    next: `Then run \`${again}\` again${undo}.`,
   };
   await requireDeploysRun(input.github, plan, paused);
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${branch}) ${how.purpose}`);
@@ -981,7 +1039,7 @@ export async function dispatchAndWaitDeployWorkflow(
       codeOf(error),
       deps.redactor.redact(`Running the deploy workflow failed: ${reasonOf(error)}. ${how.still}`),
       {
-        hint: `${hintOf(error)}Check the workflow in your repository's Actions tab, then run \`${again}\` again, or \`${abort}\` to undo the move.`,
+        hint: `${hintOf(error)}Check the workflow in your repository's Actions tab, then run \`${again}\` again${undo}.`,
       },
     );
   }
@@ -1017,7 +1075,7 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
     how,
     phase: "retarget",
     againCommand: RUN_COMMAND,
-    abortCommand: ABORT_COMMAND,
+    abortCommand: onlyForward(session) ? null : ABORT_COMMAND,
     recordAudit: (entry) => auditMove(session, entry),
   });
 }
@@ -1134,7 +1192,11 @@ export async function deployStep(
     );
     await auditStep(session, "deployed", `the app's image and services ready on ${words}`);
   } else {
-    deps.reporter.success(`The app runs on ${words}; the old side still serves users.`);
+    deps.reporter.success(
+      isLostMove(session)
+        ? `The app runs on ${words}; its users reach it once its web server starts.`
+        : `The app runs on ${words}; the old side still serves users.`,
+    );
     await auditStep(session, "deployed", `app deployed and healthy on ${words}`);
   }
   return undefined;

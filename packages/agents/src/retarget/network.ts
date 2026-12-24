@@ -338,14 +338,24 @@ async function applyNetworkPlans(
 /**
  * Step `created` of a move with a private network, before the new side's deploy: the new app
  * server joins it (its key passed on standard input), and each extra server and the monitoring
- * server another environment owns adds it as a peer, the old app server staying one.
+ * server another environment owns adds it as a peer, the old app server staying one unless it is
+ * lost (feature 105): then they drop it in the same plan.
  */
 export async function joinMoveNetwork(session: MoveSession): Promise<RetargetResult | undefined> {
   const { deps, plan } = session;
   if (plan.network === undefined) return undefined;
-  const endpoints = await publicEndpoints(deps, plan);
-  const servers = [await sideServer(session, "new"), ...(await otherServers(session, plan))];
-  return applyNetworkPlans(session, plan, servers, endpoints);
+  // An old app server that is lost (105) is a peer of none of them any more.
+  const joined = plan.retarget?.lost === undefined ? plan : withoutOldMember(plan);
+  const endpoints = await publicEndpoints(deps, joined);
+  const servers = [await sideServer(session, "new"), ...(await otherServers(session, joined))];
+  return applyNetworkPlans(session, joined, servers, endpoints);
+}
+
+/** The move's plan without the old app server's member of the private network. */
+function withoutOldMember(plan: DeployPlan): DeployPlan {
+  const left = structuredClone(plan);
+  delete left.retarget?.from.member;
+  return left;
 }
 
 /**
@@ -355,9 +365,7 @@ export async function joinMoveNetwork(session: MoveSession): Promise<RetargetRes
 export async function leaveMoveNetwork(session: MoveSession): Promise<RetargetResult | undefined> {
   const { deps, plan } = session;
   if (plan.network === undefined || plan.retarget?.from.member === undefined) return undefined;
-  // The move without the old app server's member.
-  const left = structuredClone(plan);
-  delete left.retarget?.from.member;
+  const left = withoutOldMember(plan);
   const endpoints = await publicEndpoints(deps, left);
   return applyNetworkPlans(session, left, await otherServers(session, left), endpoints);
 }

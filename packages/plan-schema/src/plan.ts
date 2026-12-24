@@ -2999,6 +2999,22 @@ export const RetargetSchema = z.strictObject({
   abort: z
     .strictObject({ step: z.enum(["started", "new-removed", "secrets-restored"]) })
     .optional(),
+  /**
+   * The old app server is gone for good (`opscrew retarget --server-lost app`, feature 105): the
+   * move reads and stops nothing there. The user approved it at `confirmedAt`.
+   */
+  lost: z
+    .strictObject({
+      confirmedAt: IsoDateTimeSchema,
+      /**
+       * What showed it: `deleted` when its provider or Portainer no longer has it, `silent` when
+       * nothing answered at its address, or another machine did.
+       */
+      proof: z.enum(["deleted", "silent"]),
+      /** The snapshot of the app's off-server copy the new server starts from. */
+      restore: z.string().min(1).max(200).optional(),
+    })
+    .optional(),
   startedAt: IsoDateTimeSchema,
 });
 

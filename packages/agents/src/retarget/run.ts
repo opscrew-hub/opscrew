@@ -22,13 +22,22 @@ import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { dnssrvMove } from "./dnssrv";
+import { isLostMove, LOST_NAME, lookAtOldSide, refuseUnsupportedLost } from "./lost";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
 import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
-import { completeSwitch, switchStep } from "./switch";
-import { ABORT_COMMAND, abortWords, FINISH_ABORT_HINT, MOVE_WHAT, RUN_COMMAND } from "./texts";
+import { completeSwitch, manualRecords, switchStep } from "./switch";
+import {
+  ABORT_COMMAND,
+  abortWords,
+  FINISH_ABORT_HINT,
+  MOVE_WHAT,
+  managedDns,
+  RUN_COMMAND,
+} from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 import { recoverInterruptedWindow, stepBefore } from "./window";
 
@@ -53,6 +62,15 @@ async function continueMove(
       `A move to ${to} is already in progress, so OpsCrew will not start another one.`,
       {
         hint: `Run \`${RUN_COMMAND}\` to continue it, or \`${ABORT_COMMAND}\` before the switch to undo it.`,
+      },
+    );
+  }
+  if (options.serverLost !== undefined && move.lost === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The move to ${to} started while the old server still answered, so it can't go on without that server. Nothing was changed.`,
+      {
+        hint: `Run \`${ABORT_COMMAND}\` to undo it, then \`${RUN_COMMAND} --to <target> --server-lost ${LOST_NAME}\`.`,
       },
     );
   }
@@ -99,7 +117,8 @@ async function continueMove(
   const flags = await commandFlags(root, environment, app);
   // The app serves on the old side, with nothing of a window left: the move goes no further while
   // the app has copies on other servers (100, decision 11), and an abort undoes it.
-  if (stepBefore(move.step, "migrated")) {
+  // A lost old side (105) serves nothing, so copies elsewhere have nothing left to write to there.
+  if (move.lost === undefined && stepBefore(move.step, "migrated")) {
     await requireNoCopiesElsewhere(deps, current, {
       what: MOVE_WHAT,
       again: `${RUN_COMMAND}${flags}`,
@@ -116,13 +135,31 @@ async function continueMove(
       );
     }
   }
-  return openSession(deps, current, {
+  const session = await openSession(deps, current, {
     command: RUN_COMMAND,
     providers: cloudProviders({ plan }),
     services,
     ...(options.engine !== undefined ? { engine: options.engine } : {}),
     ...(options.approvePlanHash !== undefined ? { approvePlanHash: options.approvePlanHash } : {}),
   });
+  await lookAtOldSide(session);
+  return session;
+}
+
+/**
+ * With the old side lost the app is offline until its records change: without managed DNS the user
+ * gets the new address as soon as OpsCrew has it.
+ */
+function sayNewAddress(session: MoveSession): void {
+  const { plan, servers, deps } = session;
+  if (!isLostMove(session) || servers.next === undefined) return;
+  if (managedDns(plan) || dnssrvMove(plan)) return;
+  deps.reporter.info(
+    [
+      ...manualRecords(plan, servers.next),
+      "You can change them now: the app answers there once OpsCrew has deployed it.",
+    ].join("\n"),
+  );
 }
 
 /** Runs the steps from the last completed one until the move switched or a step stops. */
@@ -136,6 +173,7 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
         break;
       case "renamed":
         stop = await prepareStep(session, options);
+        if (stop === undefined) sayNewAddress(session);
         break;
       case "created":
         stop = await deployStep(session, options);
@@ -194,6 +232,15 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  // Before the refusals below, whose way on needs the server that is gone.
+  const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
+  if (startsLost && options.serverLost !== undefined) {
+    refuseUnsupportedLost(
+      plan,
+      options.serverLost,
+      await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    );
+  }
   if (hasGameMigration(plan)) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     requireNoGameMigration(plan, `opscrew retarget${flags}`, { flags });
@@ -242,7 +289,7 @@ export async function runRetarget(
   refuseEncryptedMove(plan, { what: "retarget this environment", environment: name, flags });
   const again = `opscrew retarget${flags}`;
   // Before any connection or change; a move in progress refuses once its old side serves again.
-  if (plan.retarget === undefined) {
+  if (plan.retarget === undefined && !startsLost) {
     const words = {
       what: MOVE_WHAT,
       again: `${RUN_COMMAND} --to ${options.to ?? "<target>"}${flags}`,
@@ -265,7 +312,7 @@ export async function runRetarget(
     // Nor while apps from other repositories share the server a move starts from (FR-3012), looked
     // at once its address is known (from the state when this computer's record lacks it). Without
     // the deploy key here the move stops on that first, as it can't start without it.
-    if (plan.retarget === undefined && (await exists(deps.paths.files.deployKey))) {
+    if (plan.retarget === undefined && !startsLost && (await exists(deps.paths.files.deployKey))) {
       const services = options.services ?? {};
       if (isCloudTarget(plan.target)) {
         await serverAddress(deps, plan, { engine: services.engine, preference: options.engine });

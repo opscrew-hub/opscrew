@@ -82,6 +82,8 @@ export interface InfraPlanInput {
   costDelta?: Money | null;
   /** The next step when the new provider cannot create the server's size in its location. */
   redesignHint?: string;
+  /** Awaited after the approval, right before the apply; a throw stops with nothing applied. */
+  beforeApply?: () => Promise<void>;
 }
 
 /**
@@ -160,6 +162,7 @@ function planAndApplyOptions(session: PlanSession, input: InfraPlanInput): PlanA
     ...(input.notes && input.notes.length > 0 ? { approvalNotes: input.notes } : {}),
     ...(input.costDelta !== undefined ? { costDelta: input.costDelta } : {}),
     ...(input.redesignHint !== undefined ? { redesignHint: input.redesignHint } : {}),
+    ...(input.beforeApply !== undefined ? { beforeApply: input.beforeApply } : {}),
   };
 }
 

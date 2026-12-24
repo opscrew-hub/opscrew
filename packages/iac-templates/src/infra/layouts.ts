@@ -7,8 +7,10 @@ import type { InfraLayout, LayoutSide } from "../types";
  * The root-module layouts of a move (specs/005-retarget/plan.md, "Templates"), in the order a
  * move uses them: `rename` (moves-only: the live server becomes `module.server_previous`), `both`
  * (the new server is created as `module.server`), `switched` (DNS follows the new server),
- * `finish` (the old server is removed), `abort-remove` (the new server is removed) and
- * `abort-rename` (moves-only: the old server becomes `module.server` again).
+ * `finish` (the old server is removed; also every step of a move off a server that is lost, feature
+ * 105, whose records point at the new server from the plan that creates it), `abort-remove` (the
+ * new server is removed) and `abort-rename` (moves-only: the old server becomes `module.server`
+ * again).
  */
 export const MOVE_LAYOUTS = [
   "rename",

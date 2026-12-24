@@ -3,6 +3,7 @@ import {
   cloudNoMove,
   finishRetarget,
   HOST_KEY_FINGERPRINT,
+  LOST_NAME,
   type MoveTargetId,
   NEW_STORAGE_KEY_VARS,
   type RetargetResult,
@@ -34,6 +35,7 @@ import {
   formatRequest,
   hashListed,
   withAllowDowntime,
+  withServerLost,
   withServerRepair,
 } from "../approval";
 import type { CliContext } from "../context";
@@ -79,6 +81,8 @@ export interface RetargetFlags {
   portainerCert?: string;
   /** `--empty <service>` (repeatable): what starts empty on the new side instead of being copied. */
   empty?: string[];
+  /** `--server-lost app`: the app's server is gone for good, so the move goes on without it. */
+  serverLost?: string;
   /** `--public-image`: the app's image is public, so Portainer pulls it without a registry entry. */
   publicImage?: boolean;
   /** `--keep-bucket`: the app's bucket stays at the provider being left. */
@@ -191,6 +195,7 @@ export function flagProblems(flags: RetargetFlags): string[] {
       ...(flags.portainerCert !== undefined ? ["--portainer-cert"] : []),
       ...(flags.pagesVerification !== undefined ? ["--pages-verification"] : []),
       ...(flags.empty !== undefined ? ["--empty"] : []),
+      ...(flags.serverLost !== undefined ? ["--server-lost"] : []),
       ...(flags.publicImage ? ["--public-image"] : []),
       ...(flags.keepBucket ? ["--keep-bucket"] : []),
       ...(flags.allowDowntime ? ["--allow-downtime"] : []),
@@ -263,6 +268,7 @@ function sideFlags(flags: RetargetFlags): { name: string; targets: readonly Reta
     [flags.pagesVerification !== undefined, "--pages-verification", ["github-pages"]],
     [flags.option !== undefined, "--option", CLOUDS],
     [flags.empty !== undefined, "--empty", SERVERS],
+    [flags.serverLost !== undefined, "--server-lost", SERVERS],
     [flags.allowDowntime === true, "--allow-downtime", SERVERS],
   ];
   return all.filter(([given]) => given).map(([, name, targets]) => ({ name, targets }));
@@ -305,9 +311,16 @@ function scriptHint(ctx: CliContext, flags: RetargetFlags): (error: unknown) => 
  * Stops before anything runs when a `--confirm` is no name a move's plans ask to be typed: the
  * app's, or a bucket's of the move (the one being left, or the new one).
  */
-function checkConfirmNames(given: readonly string[], plan: DeployPlan, command: string): void {
+function checkConfirmNames(
+  given: readonly string[],
+  plan: DeployPlan,
+  command: string,
+  lost: boolean,
+): void {
   const names = [
     plan.app.name,
+    // What giving a lost server up asks to be typed.
+    ...(lost ? [LOST_NAME] : []),
     ...(plan.storage?.objectStorage?.bucket !== undefined
       ? [plan.storage.objectStorage.bucket]
       : []),
@@ -373,7 +386,8 @@ async function runCommand(
   requireServer(plan, "`opscrew retarget`", ON_HOSTING_INSTEAD.retarget);
   const command = `opscrew retarget${environment.flag}${mode === "run" ? "" : ` --${mode}`}`;
   refusePlanOnlyWithApprove(flags.planOnly, approve, command);
-  checkConfirmNames(flags.confirm ?? [], plan, command);
+  const lost = flags.serverLost !== undefined || plan.retarget?.lost !== undefined;
+  checkConfirmNames(flags.confirm ?? [], plan, command, lost);
   // The names given with --confirm, and those typed at the prompts as they come.
   const typed = [...(flags.confirm ?? [])];
   const common = {
@@ -400,13 +414,10 @@ async function runCommand(
           clock,
         });
         // The new server's repair when its first boot failed: the app's name, typed or --confirm.
-        const repair = withServerRepair(
-          ctx,
-          { names: typed, hashes: approve === undefined ? [] : [approve] },
-          handler,
-          clock,
-        );
-        return withAllowDowntime(ctx, flags.allowDowntime, repair, clock);
+        const given = { names: typed, hashes: approve === undefined ? [] : [approve] };
+        const repair = withServerRepair(ctx, given, handler, clock);
+        const gone = lost ? withServerLost(ctx, given, repair, clock) : repair;
+        return withAllowDowntime(ctx, flags.allowDowntime, gone, clock);
       },
     });
     const option = flags.option?.trim() || undefined;
@@ -447,6 +458,7 @@ async function runCommand(
         ? { pagesVerification: flags.pagesVerification }
         : {}),
       ...(flags.empty !== undefined ? { empty: flags.empty } : {}),
+      ...(flags.serverLost !== undefined ? { serverLost: flags.serverLost.trim() } : {}),
       ...(flags.allowDowntime === true ? { allowDowntime: true } : {}),
       ...(flags.dnsSwitched === true ? { dnsSwitched: true } : {}),
       ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
@@ -455,6 +467,12 @@ async function runCommand(
             ...(to !== undefined
               ? { chooseEmpty: chooseEmptyInTerminal(ctx, { provider: to }) }
               : {}),
+            nameEmpty: async ({ owner, loses }) =>
+              (await askTypedName(
+                prompts,
+                `OpsCrew has no copy of ${owner} to bring back. ${loses} Type ${owner} to start it empty (anything else cancels)`,
+                owner,
+              )) === owner,
             ...(option === undefined
               ? {
                   choose: (options) =>
@@ -480,7 +498,9 @@ async function runCommand(
   // --finish and --abort delete a side: the app name, typed or given with --confirm.
   const name = plan.app.name;
   const scripted = typed.length > 0;
-  if (!scripted && !ctx.isInteractive && flags.planOnly !== true) {
+  // Finishing a move off a lost server deletes nothing, unless that server answers again.
+  const forgets = mode === "finish" && lost;
+  if (!scripted && !ctx.isInteractive && flags.planOnly !== true && !forgets) {
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
       `${mode === "finish" ? "Finishing the move deletes the old side" : "Aborting the move deletes the new side"} (a server OpsCrew created, or the app and its data on your own server or in your Portainer), which needs the app name typed by a person, and this run is not interactive. Nothing was changed.`,
@@ -529,7 +549,7 @@ async function runCommand(
       );
       return false;
     }
-    if (scripted) return typed.includes(preview.name);
+    if (scripted || !ctx.isInteractive) return typed.includes(preview.name);
     // A provider that cancels the old server instead of deleting it says so (`confirmPrompt`).
     const answer = await askTypedName(
       prompts,
@@ -637,6 +657,10 @@ export function register(program: Command, ctx: CliContext): void {
       collect,
     )
     .option(
+      "--server-lost <name>",
+      "The app's own server (app) is gone for good: set the app up on the new side without it. OpsCrew first asks whether it really is gone, and names what can't be brought back. In a script, --approve with the printed hash and --confirm app approve it",
+    )
+    .option(
       "--keep-bucket",
       "Leave the app's bucket at the cloud provider being left (it keeps billing there) instead of moving it to the new provider's object storage",
     )
@@ -690,6 +714,8 @@ export function register(program: Command, ctx: CliContext): void {
         "                                       or beside another of your OpsCrew apps on its server",
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
+        "  opscrew retarget --to hetzner --server-lost app",
+        "                                       the old server is gone: go on without it",
         "  opscrew retarget --finish            after the switch, remove the old side",
         "  opscrew retarget --abort             before the switch, undo the move",
         "",

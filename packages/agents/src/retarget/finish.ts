@@ -28,6 +28,7 @@ import { runPhase } from "../shared/phase-status";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
 import { previousCloud, previousTarget } from "./layouts";
+import { comesBackText, isLostMove, oldSideReturned, rotationText } from "./lost";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { endMoveServers } from "./servers";
@@ -153,6 +154,9 @@ async function finish(
     const restored = await restoreDnssrvTtl(session, newServer(session));
     if ("stop" in restored) return restored.stop;
   }
+  // A server that was lost (105) is asked once more: it has nothing to remove unless it came back.
+  const lost = isLostMove(session);
+  const reachable = !lost || (await oldSideReturned(session));
   // Both buckets' keys when the move took the bucket along, before anything is deleted.
   const keys = await movingBucketKeys(session);
 
@@ -165,10 +169,10 @@ async function finish(
   if (earlierLine !== undefined) deps.reporter.info(earlierLine);
 
   // A move an older OpsCrew switched may have copied the data while copies elsewhere wrote.
-  const lost = lostWritesNote(session.plan, sideWords(fresh, "new"));
-  if (lost !== undefined) {
+  const missed = lost ? undefined : lostWritesNote(session.plan, sideWords(fresh, "new"));
+  if (missed !== undefined) {
     deps.reporter.warn(
-      `${lost} ${upperFirst(old)} still has it until this finish removes it: check, and copy over what is missing, before you type ${app}.`,
+      `${missed} ${upperFirst(old)} still has it until this finish removes it: check, and copy over what is missing, before you type ${app}.`,
     );
   }
 
@@ -180,14 +184,16 @@ async function finish(
   // OpsCrew created (FR-3012): the move's start refused while one shared it, and no app joins a
   // server whose first app is moving (`firstApp`); after the switch the recorded address is the
   // new server's anyway.
-  const removed = await removeOldSide(session, options);
+  const removed = reachable ? await removeOldSide(session, options) : { snapshotId: undefined };
   if ("stop" in removed) return removed.stop;
   const { snapshotId, cancelled = [] } = removed;
   // The old side's running cost items end with its removal (031 US4).
-  const removedAt = deps.clock.now().toISOString();
-  const gone = cloud
-    ? `${old} is ${cancelTerm(from.provider) === undefined ? "deleted" : "cancelled"}`
-    : `the app is removed from ${from.provider === "own" ? old : "your Portainer"}`;
+  const removedAt = (!reachable && move.lost?.confirmedAt) || deps.clock.now().toISOString();
+  const gone = !reachable
+    ? `OpsCrew forgot ${old}, which was lost`
+    : cloud
+      ? `${old} is ${cancelTerm(from.provider) === undefined ? "deleted" : "cancelled"}`
+      : `the app is removed from ${from.provider === "own" ? old : "your Portainer"}`;
 
   // 1b. The bucket the move took along: the one being left, after its own typed name (FR-2311).
   const bucket = keys === undefined ? { remaining: [] } : await deleteOldBucket(session, keys);
@@ -223,7 +229,12 @@ async function finish(
   }
   const { retarget: _finished, ...moved } = session.plan;
   const finalPlan = { ...moved, cost: endBilling(moved.cost, move.from.running ?? [], removedAt) };
-  const written = await writeFinalFiles(session, finalPlan, layoutOf(session, "switched"), "all");
+  const written = await writeFinalFiles(
+    session,
+    finalPlan,
+    layoutOf(session, lost ? "finish" : "switched"),
+    "all",
+  );
   const storage = keys === undefined ? [] : await writeStorageFiles(session, finalPlan);
   await endMoveKey(deps, move, "finished");
   await savePlan(session, finalPlan);
@@ -238,6 +249,14 @@ async function finish(
     const { provider, backups } = previousTarget(move);
     remaining.unshift(
       ...remainingAfterDeletion({ provider, app, snapshotId, earlierSnapshots: earlier, backups }),
+    );
+  }
+  if (lost) {
+    const { root, environment, app: key } = deps.paths;
+    const rotate = rotationText(session.plan, await commandFlags(root, environment, key));
+    remaining.push(
+      ...(reachable ? [] : [comesBackText(session.plan, from)]),
+      ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );
   }
   // The cancelled old server, billed until its contract ends.
