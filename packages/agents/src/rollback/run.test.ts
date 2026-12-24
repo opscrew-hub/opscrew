@@ -1838,8 +1838,8 @@ describe.skipIf(!SH_AVAILABLE)("opscrew rollback and the database (US8)", () => 
       );
       expect(world.events).toEqual(["pause", "sleep", "dispatch"]);
       expect(atDispatch).toEqual([undefined]);
-      // Nothing was written there; the one read was all it tried.
-      expect(world.folder.commands).toHaveLength(missing === "address" ? 0 : 1);
+      // Nothing was written there; the two reads (is a benchmark at work, what runs) were all it tried.
+      expect(world.folder.commands).toHaveLength(missing === "address" ? 0 : 2);
     },
   );
 

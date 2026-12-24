@@ -21,6 +21,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, ghcrImageFor } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
+import { refuseBesideBenchmark } from "../benchmark/refusal";
 import { isDataEncrypted, requireUnlocked } from "../crypt";
 import { workflowBranch } from "../environments/branches";
 import { appImageOf, imageReference } from "../promote/image";
@@ -159,14 +160,19 @@ async function rotationRefusal(
 
 /**
  * Stops (`PHASE_PRECONDITION`, nothing changed) while a run of the environment's deploy workflow is
- * queued or in progress (FR-1907, ADR 0023 D6), naming it.
+ * queued or in progress (FR-1907, ADR 0023 D6), naming it, or a benchmark is at work on one of the
+ * app's servers (FR-10608).
  */
 export async function requireNoDeployRunning(
   run: RollbackRun,
   github: RollbackRepository,
 ): Promise<void> {
   const running = await runningDeploy(github, run.plan);
-  if (running === undefined) return;
+  if (running === undefined) {
+    return refuseBesideBenchmark(run.deps, run.plan, "roll back", {
+      services: run.services,
+    });
+  }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `A run of ${run.environment}'s deploy workflow is queued or in progress: ${running.url}. OpsCrew rolls back only between deploys, so the two never race. ${NOTHING_CHANGED}`,

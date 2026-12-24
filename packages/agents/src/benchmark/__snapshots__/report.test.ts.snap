@@ -1,0 +1,96 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the plan's file > reads as a plan a person can approve 1`] = `
+"Server: the app's server (AMD EPYC-Rome Processor, 2 cores, 3.8 GB of memory, a virtual server (kvm)).
+It takes about 7 minutes, 23 minutes at most, and writes up to 5.0 GB to the disk.
+
+The tests, one at a time:
+- CPU, one core: 21 s, 64 MB of memory
+- CPU, all cores: 21 s, 64 MB of memory
+- Memory: 51 s, 192 MB of memory
+- Disk: 67 s, 64 MB of memory, writes up to 2.6 GB
+- HTTPS handshakes: 15 s, 64 MB of memory
+- The web address of shop: 36 s, 64 MB of memory
+- PostgreSQL (db): 95 s, 512 MB of memory, writes up to 2.4 GB
+- CPU, one core again at the end: 21 s, 64 MB of memory
+
+shop stays online, but answers more slowly meanwhile, and so does whatever else runs on the server. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start. Until then automatic scaling, the rollback after a crash loop and scheduled restore drills pause.
+No test touches an app's database, cache, files or volumes. Each service is measured in a throwaway copy of the same image, with made-up data and the same memory limit. Of what runs there it calls only an app's own health address.
+It stops by itself when less than 200 MB of memory or 2 GB of disk is free, when programs wait for memory, when the kernel ends another program for lack of memory, or when an app that was healthy stops answering. Ctrl+C stops it too.
+It brings ca-certificates, curl, fio, openssl, python3, sysbench and oha, and images the server doesn't have yet. Nothing is installed, and everything it brought is removed at the end, also after a failure or a stop.
+When the connection drops it goes on. Its report, without any address or secret, then waits in the server's memory until OpsCrew fetches it, for 24 hours at most."
+`;
+
+exports[`the report > gives every figure with its spread, its meaning and no judgement of OpsCrew's own 1`] = `
+"Benchmark of the app's server, 2026-12-24 12:00 UTC (run 0123456789ab)
+AMD EPYC-Rome Processor, 2 cores, 3.8 GB of memory
+
+CPU, one core
+  Rounds of a fixed calculation: 1,272 per second (1,272 to 1,272 in 3 runs)
+    One core's speed decides how long a single page, query or game step takes, however many cores there are.
+
+CPU, all cores
+  Rounds of a fixed calculation: 1,272 per second (1,272 to 1,272 in 3 runs)
+    All 2 cores together do the work of 1.0 times the one, which is how much the server can do at the same time.
+
+Memory
+  Reading in order, one core: 13,399 MB/s (13,399 to 13,399 in 3 runs)
+  Writing in order, one core: 20,275 MB/s (20,275 to 20,275 in 3 runs)
+    It decides how fast programs go through large data, such as files, pictures and long lists.
+  Reading at random places, one core: 664 MB/s (664 to 664 in 3 runs)
+  Writing at random places, one core: 1,491 MB/s (1,491 to 1,491 in 3 runs)
+    Databases and caches jump around in memory like this, so it decides how fast they find a value they already hold.
+  Reading in order, all cores: 26,132 MB/s (26,132 to 26,132 in 3 runs)
+  Writing in order, all cores: 24,874 MB/s (24,874 to 24,874 in 3 runs)
+    It decides how fast programs go through large data, such as files, pictures and long lists.
+  Reading at random places, all cores: 1,382 MB/s (1,382 to 1,382 in 3 runs)
+  Writing at random places, all cores: 3,140 MB/s (3,140 to 3,140 in 3 runs)
+    Databases and caches jump around in memory like this, so it decides how fast they find a value they already hold.
+
+Disk
+  Writing one large file: 2,237 MB/s (2,237 to 2,237 in 3 runs)
+    It decides how long a backup, a restore or a large upload takes to store.
+  Reads of 4 KB at random places: 95,361 per second (95,361 to 95,361 in 3 runs)
+    It decides how fast a database or a large app answers when what it needs isn't in memory yet.
+  Slowest 1 in 100 of them: 0.67 ms (0.67 to 0.67 in 3 runs)
+    One read in a hundred waited longer than this, and whoever asked waits with it.
+  Writes of 4 KB at random places: 83,592 per second (83,592 to 83,592 in 3 runs)
+    It decides how many small changes at once the disk takes in.
+  Writes that wait until the disk has them for good: 612 per second (612 to 612 in 3 runs)
+    A database waits like this before it says that a change is saved, so one user's changes can't be saved faster than this.
+  Slowest 1 in 100 of those waits: 1.8 ms (1.8 to 1.8 in 3 runs)
+    One saved change in a hundred waits longer than this for the disk alone, before the database's own work.
+
+HTTPS handshakes
+  New HTTPS connections one core can open: 13,276 per second (13,276 to 13,276 in 3 runs)
+    Each new visitor over HTTPS costs one of these; those who come back shortly after cost much less.
+
+The web address of shop
+  Middle answer time of the health address: 0.42 ms (0.42 to 0.42 in 3 runs)
+    Half of the calls to the app's own health address on the server were faster; the way through the internet comes on top.
+  Slowest 1 in 100 answers: 0.8 ms (0.8 to 0.8 in 3 runs)
+    One call in a hundred took longer than this at a load any app should answer with ease.
+  Answers that failed: 0 % (0 to 0 in 3 runs)
+    Anything above 0 % means that the app didn't answer some calls at an easy load.
+
+PostgreSQL (db)
+  Reads: 28,859 per second (28,859 to 28,859 in 3 runs)
+    It is the most PostgreSQL did here with made-up data in the memory it has; the app's own work is often heavier, so count on a part of it.
+  Mean delay of a read: 0.28 ms (0.28 to 0.28 in 3 runs)
+    The app waits this long for PostgreSQL each time it asks, while the server is at full load.
+  Transactions that read and write: 4,280 per second (4,280 to 4,280 in 3 runs)
+    It is the most PostgreSQL did here with made-up data in the memory it has; the app's own work is often heavier, so count on a part of it.
+  Mean delay of such a transaction: 1.9 ms (1.9 to 1.9 in 3 runs)
+    The app waits this long for PostgreSQL each time it asks, while the server is at full load.
+
+CPU, one core again at the end
+  Rounds of a fixed calculation: 1,272 per second (1,272 to 1,272 in 3 runs)
+    After the server worked for a while one core still did 100 % of what it did at the start; much less than 100 % means that it slows down under steady load.
+
+While the CPU tests were at work, the host gave 2.0 % of the CPU time they asked for to others; without that their figures would have been higher by about as much. A share that stays high is the provider's to explain.
+The server dropped 3 UDP packets during the run; a game, a call or a stream would have missed them.
+
+The internet speed wasn't measured: M-Lab publishes each result, so OpsCrew measures it only when you ask for it.
+
+Everything the benchmark brought to the server is removed."
+`;

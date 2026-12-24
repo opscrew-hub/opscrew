@@ -1362,6 +1362,10 @@ export class FakeHosts {
   });
 
   async run(ip: string, command: string): Promise<CommandResult> {
+    // The read before any change, whether a benchmark is at work there: none is.
+    if (command.includes("opscrew-host: benchmark-running")) {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     const op = opOf(command);
     this.events.push({ type: "remote", host: ip, op });
     const failure = this.fail?.(ip, op);
