@@ -73,7 +73,12 @@ import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { previousOutputs, provisionCommand, stateAddresses } from "../shared/managed-cloud";
+import {
+  beforeChanges,
+  previousOutputs,
+  provisionCommand,
+  stateAddresses,
+} from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -83,6 +88,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { managedPlace, requireSamePlace } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { awsHostFiles } from "./host";
@@ -634,24 +640,27 @@ function awsRuns(
   input: { plan: DeployPlan; target: AwsTarget; environment: string },
 ): RunningCompute | undefined {
   const { plan, target, environment } = input;
-  const deployAgain = "run the deploy workflow again, which sets only the plan's";
   if (held.includes("aws_ecs_service.app")) {
     return {
       computeKind: "ecs-fargate",
+      address: "aws_ecs_service.app",
       title: "the app's ECS service",
-      removal: deployAgain,
+      // Not with the deploy workflow in the repository, which may still set it.
+      removal: "in the ECS console, with a new revision of the task definition for the service",
     };
   }
   if (held.includes("aws_lightsail_container_service.app")) {
     return {
       computeKind: "lightsail-containers",
+      address: "aws_lightsail_container_service.app",
       title: "the app's Lightsail container service",
-      removal: deployAgain,
+      removal: "in the Lightsail console, with a new deployment",
     };
   }
   if (!held.includes("aws_lambda_function.app")) return undefined;
   return {
     computeKind: "lambda-web",
+    address: "aws_lambda_function.app",
     title: "the app's Lambda function",
     removal: "in the function's configuration in the Lambda console",
     ...(target.compute === "lambda-web"
@@ -1068,6 +1077,11 @@ export async function runAwsProvision(
       `No value given for ${unset.join(", ")} (from the environment variable of the same name), so OpsCrew writes none: AWS keeps any value stored before, and the app needs one before it starts.`,
     );
   }
+  const stateDir = safeRepoPath(deps.paths.root, plan.infra.dir);
+  const previous = await previousOutputs(options.engine, stateDir, deps.env);
+  const { region } = target;
+  const place = await managedPlace(deps.paths, plan, previous);
+  await requireSamePlace(deps, plan, place, { region });
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
 
@@ -1081,58 +1095,63 @@ export async function runAwsProvision(
     );
   }
 
-  const again = await provisionCommand(deps);
-  const previous = await previousOutputs(
-    options.engine,
-    safeRepoPath(deps.paths.root, plan.infra.dir),
-    deps.env,
+  await requireSamePlace(
+    deps,
+    plan,
+    place,
+    identity.accountId === undefined ? {} : { account: identity.accountId },
   );
+
+  const again = await provisionCommand(deps);
   /** An ec2-compose host whose database or cache AWS runs. */
   const hosts =
     ec2Compose &&
     options.valueServices !== undefined &&
     Object.keys(managedAppServices(plugin, target)).length > 0;
   const reader = awsStoreReader(deps, plan, target, connector);
-  const held = await stateAddresses(
-    options.engine,
-    safeRepoPath(deps.paths.root, plan.infra.dir),
-    deps.env,
-  );
+  const held = await stateAddresses(options.engine, stateDir, deps.env);
   const runs = awsRuns(held ?? [], { plan, target, environment: deps.paths.environment });
   const workers = awsWorkers(plan).map(({ name }) => name);
-  const { region } = target;
-  const running = await runningVariables(deps, {
-    plan,
-    connector: { ...reader, runningVariables: connector.runningVariables },
-    region,
-    runs,
-    workers,
-    again,
-  });
-  const gathered = await gatherManagedValues(deps, {
-    plan,
-    plugin,
-    // What the host's deploy secrets hold can't be read, so a value missing here is missing.
-    connector: hosts ? { storedSecrets: async () => [] } : reader,
-    region,
-    outputs: previous,
-    ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
-    running,
-    unread: async (names) => {
-      if (Object.keys(previous).length === 0) return false;
-      // This computer's record is the only one that can be read of a host's settings.
-      if (serverHostOf(previous) !== undefined) return !(await hasGatheredValues(deps));
-      // An app that moves to a host, or to another store: where it runs now, its store tells.
-      return storedElsewhere(deps, { plan, target, connector, hosts }, names);
-    },
-    appUrl: (outputs) => awsAppUrl(target, outputs),
-    planOnly: options.planOnly === true,
-    ...(hosts
-      ? { host: true }
-      : { refuses: (list) => awsStoreRefusal(deps, { plan, target, connector }, list) }),
-    ...(gathers || hosts ? { services: options.valueServices } : { secrets: secretValues }),
-    again,
-  });
+  const running = await beforeChanges(deps, () =>
+    runningVariables(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      region,
+      runs,
+      workers,
+      ...(awsSecretsBundled(target)
+        ? { bundle: awsSecretBundleName(plan, deps.paths.environment) }
+        : {}),
+      again,
+    }),
+  );
+  const gathered = await beforeChanges(deps, () =>
+    gatherManagedValues(deps, {
+      plan,
+      plugin,
+      // What the host's deploy secrets hold can't be read, so a value missing here is missing.
+      connector: hosts ? { storedSecrets: async () => [] } : reader,
+      region,
+      outputs: previous,
+      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
+      running,
+      unread: async (names) => {
+        if (Object.keys(previous).length === 0) return false;
+        // This computer's record is the only one that can be read of a host's settings.
+        if (serverHostOf(previous) !== undefined) return !(await hasGatheredValues(deps));
+        // An app that moves to a host, or to another store: where it runs now, its store tells.
+        return storedElsewhere(deps, { plan, target, connector, hosts }, names);
+      },
+      appUrl: (outputs) => awsAppUrl(target, outputs),
+      planOnly: options.planOnly === true,
+      ...(hosts
+        ? { host: true }
+        : { refuses: (list) => awsStoreRefusal(deps, { plan, target, connector }, list) }),
+      ...(gathers || hosts ? { services: options.valueServices } : { secrets: secretValues }),
+      again,
+    }),
+  );
   const values = hosts ? hostValues(gathered) : gathered;
   /** The host's settings, once the outputs have the addresses. */
   const hostSettings = async (outputs: Readonly<Record<string, unknown>>) =>

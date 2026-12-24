@@ -18,7 +18,6 @@ import { canonicalJson, errorText, listText, OpsCrewError } from "@opscrew/core"
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
-  inPrivateNetworks,
   isClientExposedEnvName,
   isManagedCloudTarget,
   type ProjectFacts,
@@ -26,6 +25,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedAppEnv } from "../design/managed-php";
+import { isServersAddress } from "../network/allocate";
 import {
   type AppEnvironment,
   appEnvText,
@@ -46,6 +46,11 @@ import {
   withManagedServices,
 } from "../shared/managed-services";
 import { type RecordedValues, readAppValues, writeAppValues } from "../values/record";
+import {
+  type RunningVariables,
+  removedVariablesText,
+  replacedVariablesText,
+} from "./running-variables";
 import { buildAppEnvironment } from "./secrets";
 import type { ProvisionServices } from "./types";
 
@@ -79,6 +84,8 @@ interface OwnService {
   host?: string;
   /** Only this terminal says so. */
   typed?: true;
+  /** The running app has another address than the one that stays. */
+  moves?: true;
 }
 
 /** A database or Redis the app leaves for the plan's, as the user chose. */
@@ -145,8 +152,8 @@ export interface GatherManagedValues {
   unread?: (names: readonly string[]) => Promise<boolean>;
   /** Where the app runs now, for the values that are only there. */
   runs?: { computeKind: string; workers?: readonly string[] };
-  /** The plan's variables it has there (`runningVariables`): none of them may get lost. */
-  running?: readonly string[];
+  /** What it has there: none of the plan's variables may get lost, or replaced without a word. */
+  running?: RunningVariables | undefined;
   /** What the next deploy replaces where the app runs, when OpsCrew can't see what that has. */
   replaced?: string;
   /** The app's own address among the infrastructure's outputs, with its scheme. */
@@ -319,8 +326,6 @@ export async function gatherManagedValues(
               .map(({ name }) => name)
               // Without a domain now, one there is OpsCrew's own, with the domain before.
               .filter((name) => !stored.includes(name) && name !== "DEFAULT_URI"),
-            // Until the next deploy the app has the values of the last run, too.
-            overridden: stored.filter((name) => record?.app[name] === undefined),
           })) ?? []
         )
           .filter(({ value }) => value !== "")
@@ -328,8 +333,8 @@ export async function gatherManagedValues(
   );
   const has = [...new Set([...(stored ?? []), ...moving.keys()])];
   const variablesOf = await filledVariables(plan, managed, facts);
-  const running = input.running ?? [];
-  const { own, leaving } = await ownServices(deps, {
+  const running = input.running?.names ?? [];
+  const { own: owned, leaving } = await ownServices(deps, {
     plan,
     variables: variablesOf,
     has,
@@ -340,6 +345,11 @@ export async function gatherManagedValues(
     again: input.again,
     restorable: input.host === true,
   });
+  const own = owned.map((one) =>
+    one.names.some((name) => input.running?.replaced.includes(name) && !deps.env[name])
+      ? { ...one, moves: true as const }
+      : one,
+  );
   const keeps = (service: ManagedService) => own.some((one) => one.service === service);
   if (input.host === true && managed.database !== undefined && !keeps("database")) {
     await requireDatabasePassword(deps, input.outputs ?? {});
@@ -420,8 +430,32 @@ export async function gatherManagedValues(
   }
   for (const one of own) deps.reporter.warn(ownText(one, input.outputs ?? {}));
   const left = await leftText(deps, managed, { ...record?.app, ...assembled.values.app });
+  // What the running app has, and OpsCrew gives it another value for: never without a word.
+  const said = new Set([...own, ...leaving].flatMap((one) => one.names));
+  const gives = (name: string) => {
+    const value = assembled.values.app[name];
+    if (value === undefined || stored?.includes(name) === true || said.has(name)) return false;
+    return moving.has(name)
+      ? moving.get(name) !== value
+      : plan.app.env.some((variable) => variable.name === name && variable.source === "derived");
+  };
+  const others = new Set([...(input.running?.replaced ?? []), ...running.filter(gives)]);
   const notes = [
     ...leaving.map(leavingText),
+    ...(input.running === undefined
+      ? []
+      : [
+          ...replacedVariablesText(
+            plan,
+            input.running,
+            // One this terminal gives is the user's choice already.
+            [...others]
+              .filter((name) => !deps.env[name] || deps.env[name] !== assembled.values.app[name])
+              .sort(),
+            input.again,
+          ),
+          ...removedVariablesText(input.running),
+        ]),
     ...(left === undefined ? [] : [left]),
     ...(input.replaced === undefined ? [] : [replacedText(input.replaced, defaulted)]),
   ];
@@ -492,21 +526,21 @@ export async function gatherManagedValues(
   const build = Object.entries(assembled.values.build);
   const isPublic = ([name]: [string, string]) =>
     isClientExposedEnvName(name) && !plan.app.env.some((v) => v.name === name && v.secret);
-  const others = build.filter((entry) => !isPublic(entry)).map(([name]) => name);
-  if (others.length > 0) {
+  const inBuild = build.filter((entry) => !isPublic(entry)).map(([name]) => name);
+  if (inBuild.length > 0) {
     deps.reporter.warn(
-      `${listText(others)} ${others.length === 1 ? "is" : "are"} read while the image is built, and the deploy workflow for ${plugin.displayName} passes only values that a browser gets anyway. Set ${others.length === 1 ? "it" : "them"} in your Dockerfile, or read ${others.length === 1 ? "it" : "them"} when the app starts.`,
+      `${listText(inBuild)} ${inBuild.length === 1 ? "is" : "are"} read while the image is built, and the deploy workflow for ${plugin.displayName} passes only values that a browser gets anyway. Set ${inBuild.length === 1 ? "it" : "them"} in your Dockerfile, or read ${inBuild.length === 1 ? "it" : "them"} when the app starts.`,
     );
   }
 
   if (ofOwn.size > 0) {
     // The terminal alone says it: a run that only plans, or stops before the store has it, must
     // not forget it. The record is this computer's own, beside OpsCrew's other secrets.
-    const said = Object.entries(assembled.values.app).filter(([name]) => ofOwn.has(name));
+    const typed = Object.entries(assembled.values.app).filter(([name]) => ofOwn.has(name));
     await recordManagedValues(
       deps,
       plan,
-      said.map(([name, value]) => ({ name, value })),
+      typed.map(([name, value]) => ({ name, value })),
     );
   }
   let recorded = await readAppValues(deps);
@@ -662,12 +696,15 @@ async function connectedHosts(
 }
 
 /**
- * Whether `host` is one of the servers OpsCrew connected in a private network of its own: a destroy
- * keeps the app's values, and the app may then start anew at a cloud.
+ * Whether `host` is one of the app's own servers in the private network OpsCrew connected them in: a
+ * destroy keeps the app's values and that network's keys, and the app may then start anew at a cloud.
  */
-async function ofLeftServers(deps: Pick<PhaseDeps, "paths">): Promise<(host: string) => boolean> {
+async function ofLeftServers(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "app" | "environment">,
+): Promise<(host: string) => boolean> {
   const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
-  return (host) => kept?.network !== undefined && inPrivateNetworks(host);
+  return (host) => kept?.network !== undefined && isServersAddress(plan, host);
 }
 
 /** Whether the app has the address of the cache OpsCrew made at its cloud. */
@@ -690,7 +727,7 @@ function choseManaged(plan: Pick<DeployPlan, "target">, service: ManagedService)
 async function ownServices(
   deps: PhaseDeps,
   input: {
-    plan: Pick<DeployPlan, "target">;
+    plan: Pick<DeployPlan, "target" | "app" | "environment">;
     /** The variables the plan's own would fill. */
     variables: Readonly<Record<ManagedService, readonly string[]>>;
     /** The variables the store has, and the value of one this computer knows. */
@@ -705,7 +742,7 @@ async function ownServices(
 ): Promise<{ own: OwnService[]; leaving: LeftService[] }> {
   const { plan, has, known, unread } = input;
   const made = await connectedHosts(deps);
-  const left = await ofLeftServers(deps);
+  const left = await ofLeftServers(deps, plan);
   const own: OwnService[] = [];
   const leaving: LeftService[] = [];
   const unknown: { service: ManagedService; names: string[] }[] = [];
@@ -768,12 +805,15 @@ const SERVICE_WORDS = {
 
 /** What the plan's `service` means for an app with one of the user's own. */
 function ownText(
-  { service, names, host }: OwnService,
+  { service, names, host, moves }: OwnService,
   outputs: Readonly<Record<string, unknown>>,
 ): string {
   const one = names.length === 1;
   const { own, copied } = SERVICE_WORDS[service];
-  const stays = `${listText(names)} ${one ? "stays as it is" : "stay as they are"}`;
+  const it = one ? "it" : "them";
+  const stays = moves
+    ? `${listText(names)} ${one ? "stays" : "stay"} as the store has ${it}: the next deploy takes the app from the ${own} it uses now to that one`
+    : `${listText(names)} ${one ? "stays as it is" : "stay as they are"}: the app keeps the ${own} it uses now`;
   const connect = `\`opscrew design --set ${service}.connect=true\``;
   const there = managedAddresses(outputs)[service]?.host.toLowerCase();
   // A socket's address has no host, and an IP address may be the one behind the plan's name.
@@ -784,8 +824,8 @@ function ownText(
   const tells =
     !unclear && (there === undefined ? !unlisted : host !== undefined && host !== there);
   return tells
-    ? `${stays}: the app keeps the ${own} it uses now, and nothing uses the plan's ${service}. ${connect} moves the app to that ${service}, which starts empty: ${copied}. To pay for no ${service}, remove target.components.${service} from opscrew/plan.yaml.`
-    : `${stays}: the app keeps the ${own} it uses now, and this computer can't tell whether that is the plan's ${service}, so leave it in the plan. ${connect} gives the app the plan's: ${copied}.`;
+    ? `${stays}, and nothing uses the plan's ${service}. ${connect} moves the app to that ${service}, which starts empty: ${copied}. To pay for no ${service}, remove target.components.${service} from opscrew/plan.yaml.`
+    : `${stays}, and this computer can't tell whether that is the plan's ${service}, so leave it in the plan. ${connect} gives the app the plan's: ${copied}.`;
 }
 
 const isIp = (host: string) => /^(?:\d+(?:\.\d+){3}|\[.*\])$/.test(host);

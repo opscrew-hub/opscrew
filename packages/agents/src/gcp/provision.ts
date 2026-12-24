@@ -38,9 +38,15 @@ import {
 import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
-import { approveAndWriteRenderedFiles } from "../shared/files";
+import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { previousOutputs, provisionCommand, stateAddresses } from "../shared/managed-cloud";
+import {
+  beforeChanges,
+  previousOutputs,
+  provisionCommand,
+  stateAddresses,
+} from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -50,6 +56,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { managedPlace, requireSamePlace } from "../shared/managed-place";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -67,11 +74,12 @@ import {
 
 const CLOUD_RUN: RunningCompute = {
   computeKind: "cloud-run",
+  address: "google_cloud_run_v2_service.app",
   title: "the app's Cloud Run service",
   removal: "in the Cloud Run console, with a new revision",
 };
 
-/** The role OpsCrew makes before each server, since 0.2.18. */
+/** The role OpsCrew makes before each server, since 0.2.18, and so before it updates an older one. */
 const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
 
 /** Where the settings of an app on an earlier OpsCrew's server are. */
@@ -109,6 +117,16 @@ export interface GcpProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+}
+
+/** Keeps whether the server's settings are still those of an earlier OpsCrew. */
+async function keepEarlierServer(deps: PhaseDeps, earlier: boolean): Promise<void> {
+  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  if ((kept?.earlierServer === true) === earlier) return;
+  await changeGenerated(deps, ({ earlierServer: _before, ...values }) => ({
+    ...values,
+    ...(earlier ? { earlierServer: true } : {}),
+  }));
 }
 
 /** Where the app's values go. */
@@ -216,9 +234,19 @@ export async function runGcpProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireGcpTarget(plan);
   requireManagedZone(plan, options.cloudflare, "Google Cloud");
+  const { region } = target;
+  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
+  const outputs = await previousOutputs(options.engine, infraDir, deps.env);
+  const place = await managedPlace(deps.paths, plan, outputs);
+  // OpenTofu takes the project from this variable over the design's.
+  const named = deps.env.TF_VAR_project_id || target.pins.projectId;
+  await requireSamePlace(deps, plan, place, {
+    region,
+    ...(named === undefined ? {} : { account: named }),
+  });
   const plugin = await loadGcpPlugin(deps, options);
-  // The design's own project, whatever the terminal names.
-  const connector = resolveGcpConnector(plugin, inProject(deps, target.pins.projectId), options);
+  // The app's own project, whatever GOOGLE_CLOUD_PROJECT names in this terminal.
+  const connector = resolveGcpConnector(plugin, inProject(deps, place.account ?? named), options);
 
   deps.reporter.step("Verifying Google Cloud credentials");
   const identity = await connector.verifyCredentials();
@@ -231,38 +259,42 @@ export async function runGcpProvision(
   }
 
   const again = await provisionCommand(deps);
-  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
-  const { region } = target;
   const runs = held.some((address) => address.startsWith("google_cloud_run_v2_service."))
     ? CLOUD_RUN
     : undefined;
-  const running = await runningVariables(deps, { plan, connector, region, runs, again });
-  // OpsCrew 0.2.17 gave a server's app no settings: the user put them on the server by hand.
+  const running = await beforeChanges(deps, () =>
+    runningVariables(deps, { plan, connector, engine: options.engine, region, runs, again }),
+  );
+  // OpsCrew 0.2.17 gave a server's app no settings: the user put them on the server by hand. An
+  // apply that stopped halfway may have made the mark, and says so on this computer.
+  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
   const earlierServer =
     held.some((address) => address.startsWith("google_compute_instance.")) &&
-    !held.includes(SERVER_MARK);
+    (!held.includes(SERVER_MARK) || kept?.earlierServer === true);
   if (earlierServer) {
     await requireListedVariables(deps, { plan, replaced: SERVER_SETTINGS, again });
   }
-  const values = await gatherManagedValues(deps, {
-    plan,
-    plugin,
-    connector,
-    region,
-    outputs: await previousOutputs(options.engine, infraDir, deps.env),
-    unread: async () => earlierServer,
-    ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
-    running,
-    ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
-    appUrl: gcpAppUrl,
-    planOnly: options.planOnly === true,
-    refuses: (list) =>
-      tooLong(list, 64 * 1024, "Secret Manager", "Shorten it, then run opscrew provision again."),
-    ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
-    ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
-    again,
-  });
+  const values = await beforeChanges(deps, () =>
+    gatherManagedValues(deps, {
+      plan,
+      plugin,
+      connector,
+      region,
+      outputs,
+      unread: async () => earlierServer,
+      ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+      running,
+      ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
+      appUrl: gcpAppUrl,
+      planOnly: options.planOnly === true,
+      refuses: (list) =>
+        tooLong(list, 64 * 1024, "Secret Manager", "Shorten it, then run opscrew provision again."),
+      ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
+      ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
+      again,
+    }),
+  );
 
   const settings = managedRenderInputs(plan);
   const web = requireWebProcess(plan, "the Google Cloud render");
@@ -393,6 +425,7 @@ export async function runGcpProvision(
   // asked and applied even when it changes nothing.
   const earlier = await options.engine.output(infraDir, { env: deps.env });
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, earlier))) {
+    await keepEarlierServer(deps, false);
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -431,6 +464,7 @@ export async function runGcpProvision(
   });
 
   deps.reporter.step("Applying approved GCP plan");
+  await keepEarlierServer(deps, earlierServer);
   const applyResult = await options.engine.apply(
     infraDir,
     planSummary.planFile,
@@ -465,6 +499,7 @@ export async function runGcpProvision(
     again,
   });
 
+  await keepEarlierServer(deps, false);
   deps.reporter.success(
     `Applied GCP plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );

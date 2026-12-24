@@ -111,6 +111,11 @@ export const GeneratedValuesSchema = z.object({
     .optional()
     .catch(undefined),
   /**
+   * An apply began to update a server of OpsCrew 0.2.17 or before, whose settings the user put
+   * there by hand (#540); gone once that provision is through.
+   */
+  earlierServer: z.literal(true).optional().catch(undefined),
+  /**
    * A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312); `pending`
    * while its install hasn't said it finished.
    */

@@ -96,7 +96,8 @@ import type { ProvisionServices } from "./types";
  * passwords, the self-hosted monitoring's values, and a rotation's (feature 025): the generation of
  * each value (the two-computer guard's) and the values of earlier generations (an unfinished
  * rotation's values are in a file of their own), a WordPress site's first admin (083, T8312), and
- * the hosts of its cloud's database and cache it is connected to (#540).
+ * the hosts of its cloud's database and cache it is connected to, and an unfinished update of an
+ * earlier OpsCrew's server (#540).
  */
 const KEPT_VALUES = [
   "originTls",
@@ -113,6 +114,7 @@ const KEPT_VALUES = [
   "history",
   "wordpressAdmin",
   "managedHosts",
+  "earlierServer",
 ] as const;
 
 /** The self-hosted monitoring's values this computer keeps for an environment. */

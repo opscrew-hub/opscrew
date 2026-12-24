@@ -24,6 +24,7 @@ import type {
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
   ManagedRunningApp,
+  ManagedRunningVariable,
 } from "@opscrew/contracts";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
@@ -146,6 +147,9 @@ interface RunningVariable {
   readonly from?: string;
 }
 
+/** What a variable that the web process and the workers have says: the first of these any has. */
+const STATES = ["only-there", "differs", "stored", "former"] as const;
+
 /** One call to an AWS JSON API. */
 interface JsonApiCall {
   readonly service: string;
@@ -230,6 +234,15 @@ function answered(deps: Pick<ManagedCloudConnectorDeps, "redactor">, text: strin
   return deps.redactor.redact(text).slice(0, 200);
 }
 
+/** The way out when AWS refused `action` for want of a permission; none for another error. */
+function permissionHint(text: string, action: string): { hint: string } | undefined {
+  const named = /not authorized to perform: ([\w-]+:\w+)/.exec(text)?.[1];
+  if (named === undefined && !/AccessDenied/.test(text)) return undefined;
+  return {
+    hint: `The credentials in this terminal may not call ${named ?? action}. Add that permission in AWS's IAM console to the IAM user or role they belong to, then run the command again.`,
+  };
+}
+
 /** The error of a write that stopped halfway, with what was written before it. */
 function stoppedAt(
   deps: Pick<ManagedCloudConnectorDeps, "redactor">,
@@ -300,6 +313,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       throw new AwsProviderError(
         "PROVIDER_ERROR",
         `AWS ${input.service} (${input.target}) returned HTTP ${res.status}: ${answered(deps, text)}`,
+        permissionHint(text, `${input.service}:${input.target.split(".").at(-1)}`),
       );
     }
     if (text.trim() === "") return {};
@@ -374,6 +388,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       throw new AwsProviderError(
         "PROVIDER_ERROR",
         `AWS lambda (GetFunctionConfiguration) returned HTTP ${res.status}: ${answered(deps, text)}`,
+        permissionHint(text, "lambda:GetFunctionConfiguration"),
       );
     }
     // Never the answer itself: it has the function's variables.
@@ -390,11 +405,15 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     );
   }
 
-  /** The variables of the app's container in the task definition of each of its ECS services. */
-  async function ecsVariables(input: ManagedRunningApp): Promise<RunningVariable[]> {
+  /**
+   * The variables of the app's container in the task definition of each of its ECS services;
+   * `undefined` without the app's own service.
+   */
+  async function ecsVariables(input: ManagedRunningApp): Promise<RunningVariable[] | undefined> {
     const cluster = `opscrew-${input.appName}-${input.environment}`;
     const names = [cluster, ...(input.workers ?? []).map((worker) => `${cluster}-${worker}`)];
     const definitions: string[] = [];
+    let runs = false;
     for (let at = 0; at < names.length; at += SERVICES_AT_ONCE) {
       const data = await callJsonApi({
         service: "ecs",
@@ -404,11 +423,13 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         missing: "ClusterNotFoundException",
       });
       for (const one of Array.isArray(data?.services) ? data.services : []) {
-        if (isPlainObject(one) && one.status !== "INACTIVE") {
-          if (typeof one.taskDefinition === "string") definitions.push(one.taskDefinition);
-        }
+        if (!isPlainObject(one) || one.status === "INACTIVE") continue;
+        // A service asked for alone needs no name to be told apart.
+        if (names.length === 1 || one.serviceName === cluster) runs = true;
+        if (typeof one.taskDefinition === "string") definitions.push(one.taskDefinition);
       }
     }
+    if (!runs) return undefined;
     const found: RunningVariable[] = [];
     for (const taskDefinition of definitions) {
       const data = await callJsonApi({
@@ -422,7 +443,16 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         ? definition.containerDefinitions
         : [];
       if (!isPlainObject(container)) continue;
-      const { environment, secrets } = container;
+      const { environment, secrets, environmentFiles } = container;
+      if (Array.isArray(environmentFiles) && environmentFiles.length > 0) {
+        throw new AwsProviderError(
+          "PHASE_PRECONDITION",
+          "The app's ECS task definition takes variables from a file in S3 (environmentFiles). OpsCrew can't read the names in it, and the next deploy would leave the file out, with every variable it sets.",
+          {
+            hint: "List each variable of the file that the app needs under app.env in opscrew/plan.yaml (name, secret: true, source: user), and set its value in this terminal. Then register a new revision of the task definition without the file in the ECS console, update the service to it, and run the command again.",
+          },
+        );
+      }
       for (const one of Array.isArray(environment) ? environment : []) {
         if (isPlainObject(one) && typeof one.name === "string") {
           found.push({ name: one.name, value: String(one.value ?? "") });
@@ -437,8 +467,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return found;
   }
 
-  /** The running app's variables, by the compute that runs it. */
-  async function appVariables(input: ManagedRunningApp): Promise<RunningVariable[]> {
+  /** The running app's variables, by the compute that runs it; `undefined` when AWS has none. */
+  async function appVariables(input: ManagedRunningApp): Promise<RunningVariable[] | undefined> {
     const name = `opscrew-${input.appName}-${input.environment}`;
     const settings = (values: unknown): RunningVariable[] =>
       Object.entries(isPlainObject(values) ? values : {}).map(([key, value]) => ({
@@ -457,22 +487,102 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         missing: "NotFoundException",
       });
       const [service] = Array.isArray(data?.containerServices) ? data.containerServices : [];
-      const deployment = isPlainObject(service)
-        ? (service.currentDeployment ?? service.nextDeployment)
-        : undefined;
+      if (!isPlainObject(service)) return undefined;
+      const deployment = service.currentDeployment ?? service.nextDeployment;
       const containers = isPlainObject(deployment) ? deployment.containers : undefined;
       return Object.values(isPlainObject(containers) ? containers : {}).flatMap((container) =>
         isPlainObject(container) ? settings(container.environment) : [],
       );
     }
     if (input.computeKind === "lambda-web") {
-      const environment = (await lambdaConfiguration(input.region, name))?.Environment;
+      const configuration = await lambdaConfiguration(input.region, name);
+      if (configuration === undefined) return undefined;
+      const environment = configuration.Environment;
       return settings(isPlainObject(environment) ? environment.Variables : undefined).filter(
         // Where the function reads its secrets.
         ({ name: key }) => !/^OPSCREW_(?:SSM_PARAMETER_PATH|SECRETS_MANAGER_SECRET_ID)$/.test(key),
       );
     }
     return [];
+  }
+
+  /** What the app's store holds: the bundle's keys, or SSM's parameters below the app's path. */
+  async function storedValues(
+    input: ManagedRunningApp & { readonly bundle?: string },
+  ): Promise<ReadonlyMap<string, string>> {
+    const values = new Map<string, string>();
+    if (input.bundle !== undefined) {
+      const text = await readSecret({ region: input.region, name: input.bundle });
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text ?? "{}");
+      } catch {
+        parsed = undefined;
+      }
+      if (!isPlainObject(parsed)) {
+        throw new AwsProviderError(
+          "PROVIDER_ERROR",
+          `${input.bundle} in Secrets Manager doesn't hold the app's secrets as a JSON object, so OpsCrew can't compare them with the running app's.`,
+        );
+      }
+      for (const [name, value] of Object.entries(parsed)) values.set(name, String(value));
+    } else {
+      await eachParameter(input, true, (name, value) => values.set(name, value));
+    }
+    for (const [name, value] of values) if (value !== "") deps.redactor.addLiteral(value, name);
+    return values;
+  }
+
+  /** Each parameter of the app's in SSM; its value only when `decrypted`. */
+  async function eachParameter(
+    input: ManagedRunningApp,
+    decrypted: boolean,
+    found: (name: string, value: string) => void,
+  ): Promise<void> {
+    const path = `/opscrew/${input.appName}/${input.environment}`;
+    let token: string | undefined;
+    do {
+      const data = await callJsonApi({
+        service: "ssm",
+        region: input.region,
+        target: "AmazonSSM.GetParametersByPath",
+        payload: {
+          Path: path,
+          WithDecryption: decrypted,
+          ...(token === undefined ? {} : { NextToken: token }),
+        },
+      });
+      for (const one of Array.isArray(data.Parameters) ? data.Parameters : []) {
+        if (isPlainObject(one) && typeof one.Name === "string") {
+          found(one.Name.slice(path.length + 1), decrypted ? String(one.Value ?? "") : "");
+        }
+      }
+      token =
+        typeof data.NextToken === "string" && data.NextToken !== "" ? data.NextToken : undefined;
+    } while (token !== undefined);
+  }
+
+  async function readSecret(input: {
+    readonly region: string;
+    readonly name: string;
+  }): Promise<string | undefined> {
+    // A secret that doesn't exist, or has no value yet, is ResourceNotFoundException.
+    const data = await callJsonApi({
+      service: "secretsmanager",
+      region: input.region,
+      target: "secretsmanager.GetSecretValue",
+      payload: { SecretId: input.name },
+      missing: "ResourceNotFoundException",
+    });
+    if (data === undefined) return undefined;
+    if (typeof data.SecretString !== "string") {
+      throw new AwsProviderError(
+        "PROVIDER_ERROR",
+        `The Secrets Manager secret ${input.name} holds no text value. Set its value with opscrew provision and try again.`,
+      );
+    }
+    deps.redactor.addLiteral(data.SecretString, input.name);
+    return data.SecretString;
   }
 
   async function verifyCredentials(): Promise<{
@@ -701,28 +811,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return { written };
     },
 
-    async readSecret(input: {
-      readonly region: string;
-      readonly name: string;
-    }): Promise<string | undefined> {
-      // A secret that doesn't exist, or has no value yet, is ResourceNotFoundException.
-      const data = await callJsonApi({
-        service: "secretsmanager",
-        region: input.region,
-        target: "secretsmanager.GetSecretValue",
-        payload: { SecretId: input.name },
-        missing: "ResourceNotFoundException",
-      });
-      if (data === undefined) return undefined;
-      if (typeof data.SecretString !== "string") {
-        throw new AwsProviderError(
-          "PROVIDER_ERROR",
-          `The Secrets Manager secret ${input.name} holds no text value. Set its value with opscrew provision and try again.`,
-        );
-      }
-      deps.redactor.addLiteral(data.SecretString, input.name);
-      return data.SecretString;
-    },
+    readSecret,
 
     async latestImage(input: {
       readonly region: string;
@@ -810,21 +899,40 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     },
 
     async runningVariables(input) {
+      const { settings, former } = input;
       const place = `opscrew/${input.appName}/${input.environment}/`;
-      const set = (await appVariables(input)).filter(
-        ({ value, from }) => value !== "" && from?.includes(place) !== true,
+      const set = (await appVariables(input))?.filter(
+        ({ name, value, from }) =>
+          value !== "" &&
+          from?.includes(place) !== true &&
+          (value === undefined || settings[name] !== value),
       );
-      return [...new Set(set.map(({ name }) => name))];
+      if (set === undefined) return undefined;
+      const known = ({ name, value }: RunningVariable) => {
+        if (Object.hasOwn(settings, name)) return "differs";
+        return value !== undefined && former[name]?.includes(value) ? "former" : undefined;
+      };
+      const stored = set.every((one) => known(one) !== undefined)
+        ? new Map<string, string>()
+        : await storedValues(input);
+      const states = new Map<string, ManagedRunningVariable["state"][]>();
+      for (const one of set) {
+        const kept = stored.get(one.name);
+        const state =
+          known(one) ??
+          (kept === undefined ? "only-there" : kept === one.value ? "stored" : "differs");
+        states.set(one.name, [...(states.get(one.name) ?? []), state]);
+      }
+      return [...states].map(([name, all]) => ({
+        name,
+        state: STATES.find((state) => all.includes(state)) ?? "only-there",
+      }));
     },
 
     async earlierSecrets(input) {
-      // Lightsail takes the store's values from each deploy, so there they say nothing of the user.
-      const overridden =
-        input.computeKind === "lightsail-containers" ? [] : (input.overridden ?? []);
       const values = new Map<string, Set<string>>();
-      for (const { name, value } of await appVariables(input)) {
-        if (value === undefined || value === "") continue;
-        if (!input.names.includes(name) && !overridden.includes(name)) continue;
+      for (const { name, value } of (await appVariables(input)) ?? []) {
+        if (value === undefined || value === "" || !input.names.includes(name)) continue;
         deps.redactor.addLiteral(value, name);
         values.set(name, (values.get(name) ?? new Set()).add(value));
       }
@@ -837,27 +945,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     async storedSecrets(input): Promise<readonly string[]> {
       // Names only: SSM's values stay encrypted. OpsCrew reads the bundle's keys itself.
       const stored = new Set<string>();
-      const path = `/opscrew/${input.appName}/${input.environment}`;
-      let token: string | undefined;
-      do {
-        const data = await callJsonApi({
-          service: "ssm",
-          region: input.region,
-          target: "AmazonSSM.GetParametersByPath",
-          payload: {
-            Path: path,
-            WithDecryption: false,
-            ...(token === undefined ? {} : { NextToken: token }),
-          },
-        });
-        for (const one of Array.isArray(data.Parameters) ? data.Parameters : []) {
-          if (isPlainObject(one) && typeof one.Name === "string") {
-            stored.add(one.Name.slice(path.length + 1));
-          }
-        }
-        token =
-          typeof data.NextToken === "string" && data.NextToken !== "" ? data.NextToken : undefined;
-      } while (token !== undefined);
+      await eachParameter(input, false, (name) => stored.add(name));
       return input.names.filter((name) => stored.has(name));
     },
 

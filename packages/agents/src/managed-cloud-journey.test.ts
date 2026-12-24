@@ -870,7 +870,9 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
       );
       const { message, hint } = await stopOf(provision());
       expect(message).toMatch(/^MAIL_KEY is set on .*doesn't list it/s);
-      expect(hint).toMatch(/run the deploy workflow/);
+      // The committed workflow may still set it.
+      expect(hint).toMatch(/console, with a new (?:revision|deployment)/);
+      expect(hint).not.toContain("deploy workflow");
       expect(engine.planned).toEqual([]);
       await list("MAIL_KEY");
       await provision();
@@ -906,10 +908,22 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     },
   );
 
+  it("don't take the place of a database the store has, and the approval says the app moves", async () => {
+    const { deps, store, provision } = await from0217("ecs-fargate", { DATABASE_URL: OWN });
+    const stored = "postgresql://me@old.example.com/shop";
+    store.values.set("DATABASE_URL", stored);
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toBe(stored);
+    expect(approvalOf(deps)).toMatch(
+      /DATABASE_URL stays as the store has it: the next deploy takes the app from the database it uses now/,
+    );
+    expect(approvalOf(deps)).toMatch(/DATABASE_URL has another value on the app's ECS service/);
+  });
+
   const LARAVEL = {
     facts: {
       ...appFacts(["APP_ENV", "LOG_CHANNEL"], []),
-      languages: ["php"],
+      languages: ["php" as const],
       frameworks: [{ name: "laravel", path: "." }],
     },
     appServices: {},
@@ -940,7 +954,7 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     const set = { APP_ENV: "production", LOG_CHANNEL: "stderr", OCTANE_SERVER: "swoole" };
     const { deps, provision } = await from0217("ecs-fargate", set, reads());
     await expect(provision()).resolves.toMatchObject({ applied: true });
-    expect(approvalOf(deps)).toMatch(/APP_ENV, LOG_CHANNEL, and OCTANE_SERVER.*removes them/s);
+    expect(approvalOf(deps)).toMatch(/APP_ENV, LOG_CHANNEL and OCTANE_SERVER.*removes them/s);
   });
 
   it("can't be read when the running app isn't where the state says", async () => {

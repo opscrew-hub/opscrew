@@ -16,6 +16,7 @@ import type {
   ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
+  ManagedRunningVariable,
 } from "@opscrew/contracts";
 
 export class GcpProviderError extends Error {
@@ -158,12 +159,24 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   }
 
   /** The error for an answer of Google Cloud's that isn't what `what` needs. */
-  const refused = (what: string, res: { status: number; text: string }) =>
+  const refused = (
+    what: string,
+    res: { status: number; text: string; projectId?: string },
+    permission?: string,
+  ) =>
     new GcpProviderError(
       "COMMAND_FAILED",
       deps.redactor.redact(
         `${what} (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
       ),
+      // An API that is turned off is a 403, too.
+      permission === undefined ||
+        res.status !== 403 ||
+        /SERVICE_DISABLED|has not been used/.test(res.text)
+        ? undefined
+        : {
+            hint: `The account you signed in with in this terminal may not do that: it needs the permission ${permission}. Give it a role that has it, on the IAM page of the project ${res.projectId ?? "the app is in"} in the Google Cloud console, then run the command again.`,
+          },
     );
   const succeeded = (res: { status: number }) => res.status >= 200 && res.status < 300;
   const secretUrl = (id: string) =>
@@ -177,10 +190,12 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     appName: string;
     environment: string;
     region: string;
-  }): Promise<ServiceVariable[]> => {
+  }): Promise<ServiceVariable[] | undefined> => {
     const service = await gcpFetch("GET", serviceUrl(input));
-    if (service.status === 404) return [];
-    if (!succeeded(service)) throw refused("Cloud Run didn't show the app's settings", service);
+    if (service.status === 404) return undefined;
+    if (!succeeded(service)) {
+      throw refused("Cloud Run didn't show the app's settings", service, "run.services.get");
+    }
     const template = isObject(service.json) ? service.json.template : undefined;
     const [container] =
       isObject(template) && Array.isArray(template.containers) ? template.containers : [];
@@ -196,6 +211,41 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       if (secret) return [{ name, secret }];
       return typeof value === "string" && value !== "" ? [{ name, value }] : [];
     });
+  };
+
+  /** Whether the secret `id` has a value. */
+  const hasValue = async (id: string): Promise<boolean> => {
+    const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest`);
+    if (res.status === 404) return false;
+    if (!succeeded(res)) {
+      throw refused(
+        `Secret Manager didn't say whether it has ${id}`,
+        res,
+        "secretmanager.versions.get",
+      );
+    }
+    return isObject(res.json) && res.json.state === "ENABLED";
+  };
+  /** The value of the secret `id`, which the variable `name` is for; `undefined` without one. */
+  const secretValue = async (id: string, name: string): Promise<string | undefined> => {
+    const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest:access`);
+    if (res.status === 404) return undefined;
+    const payload = isObject(res.json) ? res.json.payload : undefined;
+    if (!succeeded(res) || !isObject(payload) || typeof payload.data !== "string") {
+      // Never the answer itself: it may hold the value.
+      const told =
+        res.status === 403
+          ? res
+          : { ...res, text: "its answer isn't shown, as it may hold the value" };
+      throw refused(
+        `Secret Manager didn't give the value of ${id}, for the app's ${name}`,
+        told,
+        "secretmanager.versions.access",
+      );
+    }
+    const value = Buffer.from(payload.data, "base64").toString("utf8");
+    if (value !== "") deps.redactor.addLiteral(value, name);
+    return value;
   };
 
   return {
@@ -423,45 +473,43 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     async storedSecrets({ appName, environment, names }): Promise<readonly string[]> {
       const stored: string[] = [];
       for (const name of names) {
-        const id = gcpSecretId(appName, environment, name);
-        const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest`);
-        if (res.status === 404) continue;
-        if (!succeeded(res)) throw refused(`Secret Manager didn't say whether it has ${id}`, res);
-        if (isObject(res.json) && res.json.state === "ENABLED") stored.push(name);
+        if (await hasValue(gcpSecretId(appName, environment, name))) stored.push(name);
       }
       return stored;
     },
 
     async runningVariables(input) {
-      const { appName, environment } = input;
-      return (await serviceVariables(input))
-        .filter(({ name, secret }) => secret !== gcpSecretId(appName, environment, name))
-        .map(({ name }) => name);
+      const { appName, environment, settings, former } = input;
+      const variables = await serviceVariables(input);
+      if (variables === undefined) return undefined;
+      const found: ManagedRunningVariable[] = [];
+      for (const { name, value, secret } of variables) {
+        const id = gcpSecretId(appName, environment, name);
+        if (secret === id) continue;
+        if (Object.hasOwn(settings, name)) {
+          if (value !== settings[name]) found.push({ name, state: "differs" });
+        } else if (value !== undefined && former[name]?.includes(value)) {
+          found.push({ name, state: "former" });
+        } else if (!(await hasValue(id))) {
+          found.push({ name, state: "only-there" });
+        } else {
+          if (value !== undefined) deps.redactor.addLiteral(value, name);
+          const there = secret === undefined ? value : await secretValue(secret, name);
+          const same = there === (await secretValue(id, name));
+          found.push({ name, state: same ? "stored" : "differs" });
+        }
+      }
+      return found;
     },
 
     async earlierSecrets(input) {
-      const { names, overridden = [] } = input;
       const found: { name: string; value: string }[] = [];
-      for (const { name, value: own, secret: id } of await serviceVariables(input)) {
-        if (own !== undefined && (names.includes(name) || overridden.includes(name))) {
-          deps.redactor.addLiteral(own, name);
-          found.push({ name, value: own });
-        }
-        if (!names.includes(name) || id === undefined) continue;
+      for (const { name, value: own, secret: id } of (await serviceVariables(input)) ?? []) {
+        if (!input.names.includes(name)) continue;
+        if (own !== undefined) deps.redactor.addLiteral(own, name);
         if (id === gcpSecretId(input.appName, input.environment, name)) continue;
-        const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest:access`);
-        if (res.status === 404) continue;
-        const payload = isObject(res.json) ? res.json.payload : undefined;
-        if (!succeeded(res) || !isObject(payload) || typeof payload.data !== "string") {
-          // Never the answer itself: it may hold the value.
-          throw new GcpProviderError(
-            "COMMAND_FAILED",
-            `Secret Manager didn't give the value of ${id}, which the running app reads as ${name} (HTTP ${res.status}).${authExpiryHint(res.status)}`,
-          );
-        }
-        const value = Buffer.from(payload.data, "base64").toString("utf8");
-        deps.redactor.addLiteral(value, name);
-        found.push({ name, value });
+        const value = id === undefined ? own : await secretValue(id, name);
+        if (value !== undefined) found.push({ name, value });
       }
       return found;
     },
