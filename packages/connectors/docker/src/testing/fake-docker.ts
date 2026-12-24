@@ -32,6 +32,8 @@ export interface FakeContainer {
    */
   files?: Map<string, FakeFile>;
   state: "created" | "running" | "exited";
+  /** When it last started (each start here is a second later); absent when it never did. */
+  startedAt?: string;
   /** Its health check's answer while it runs; absent without a health check. */
   health?: "starting" | "healthy" | "unhealthy";
   exitCode: number;
@@ -93,6 +95,7 @@ export class FakeDocker implements DockerTransport {
   private readonly failures: { method: string; path: RegExp; status: number; message: string }[] =
     [];
   private nextId = 1;
+  private starts = 0;
   private brokenArchive: string | undefined;
 
   /** Makes the next `method` request whose path matches `path` answer `status` with `message`. */
@@ -270,6 +273,7 @@ export class FakeDocker implements DockerTransport {
     switch (`${method} ${action}`) {
       case "POST /start": {
         if (container.state === "running") return empty(304);
+        container.startedAt = new Date(Date.UTC(2026, 9, 2) + ++this.starts * 1000).toISOString();
         const run = this.onStart?.(container) ?? this.builtIn(container);
         Object.assign(container, { state: "exited", stdout: "", stderr: "" }, run);
         return empty(204);
@@ -278,6 +282,13 @@ export class FakeDocker implements DockerTransport {
         if (container.state !== "running") return empty(304);
         container.state = "exited";
         return empty(204);
+      case "GET /json":
+        return json(200, {
+          Id: container.id,
+          // Docker's answer for a container that never started.
+          State: { StartedAt: container.startedAt ?? "0001-01-01T00:00:00Z" },
+          Config: { Env: container.env },
+        });
       case "POST /wait":
         return json(200, { StatusCode: container.exitCode, Error: null });
       case "GET /logs":

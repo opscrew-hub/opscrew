@@ -594,6 +594,45 @@ describe.skipIf(!SH_AVAILABLE)(
       await nothingLeaked(w, stuck);
     });
 
+    it("starts the app OpsCrew stopped once the way out's restore put the data back, not before (#571)", async () => {
+      const w = await world();
+      failWith(w, "pg_restore", 2);
+      await failure(w.run({ database: "snapshot" }));
+      expect(appContainer(w).state).toBe("exited");
+
+      // Another snapshot leaves the mark, and so the app, alone.
+      const other = "20261011T100000Z";
+      w.store(other, { ...about(other, w.c), kind: "manual", version: w.c.digest });
+      await w.restore(other);
+      expect(appContainer(w).state).toBe("exited");
+      expect(w.deps.reporter.text()).toContain(
+        `The app stays stopped: a rollback that did not end marked its data (/snapshots/.restored). Run \`${WAY_OUT}\`.`,
+      );
+
+      await w.restore(SAVED);
+      expect(w.volume().has(".restored")).toBe(false);
+      expect(appContainer(w)).toMatchObject({ image: imageOf(w.c), state: "running" });
+      const text = w.deps.reporter.text();
+      expect(text).toContain("off the data it restored, and the app runs again.");
+      expect(text).not.toContain("redeploy it in Portainer");
+    });
+
+    it("refuses to restore for a rollback while an earlier restore left data partly changed (#571)", async () => {
+      const w = await world();
+      const other = "20261011T100000Z";
+      w.store(other, { ...about(other, w.c), kind: "manual", version: w.c.digest });
+      failWith(w, "pg_restore", 2);
+      await failure(w.restore(other));
+
+      const refused = await failure(w.run({ database: "snapshot" }));
+
+      expect(refused.message).toContain("An earlier restore left db and sqlite partly changed");
+      expect(refused.message).toContain("Nothing was changed.");
+      expect(w.volume().has(".restored")).toBe(false);
+      expect(w.github.dispatches).toEqual([]);
+      expect(appContainer(w).state).toBe("exited");
+    });
+
     it("says nothing was changed once when the disk is too full for the copy", async () => {
       const w = await world();
       w.probe.freeKb = 1;

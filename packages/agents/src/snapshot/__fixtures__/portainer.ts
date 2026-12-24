@@ -89,6 +89,7 @@ function stackContainer(
     binds: target === undefined ? [] : [`${volume}:${target}`],
     mounts: [],
     state: "running",
+    startedAt: "2026-10-01T00:00:00Z",
     exitCode: 0,
     stdout: "",
     stderr: "",
@@ -135,6 +136,20 @@ function finish(
   };
   collect(join(root, id), id);
   return { run: { exitCode: 0 }, finished };
+}
+
+/** The mark of what OpsCrew stopped, in the snapshots volume. */
+export const STOPPED = ".stopped-by-opscrew";
+
+/** Runs a script that reads, writes or removes {@link STOPPED} under `sh`, on a copy of it. */
+function playStopped(script: string, files: Map<string, FakeFile>): FakeRun {
+  const root = mkdtempSync(join(tmpdir(), "opscrew-snapshots-volume-")).replace(/\\/g, "/");
+  const before = files.get(STOPPED)?.data;
+  if (before !== undefined) writeFileSync(join(root, STOPPED), before);
+  const run = spawnSync("sh", ["-c", script.replaceAll("/snapshots", root)], { encoding: "utf8" });
+  files.delete(STOPPED);
+  for (const name of readdirSync(root)) files.set(name, file(readFileSync(join(root, name))));
+  return { exitCode: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
 }
 
 /** Removes `folder` and everything in it from `files`. */
@@ -242,6 +257,9 @@ export async function portainerWorld(
     world.ran.push({ ...container });
     const script = container.cmd[2] ?? "";
     const volume = files();
+    if (script.includes(`/snapshots/${STOPPED}`)) {
+      return SH_AVAILABLE ? playStopped(script, volume) : { exitCode: 0 };
+    }
     if (script.includes('cat "$d"/about.json')) {
       const ids = [...volume.keys()].filter(
         (path) => path !== "" && !path.includes("/") && !/\.(partial|taking)$/.test(path),
