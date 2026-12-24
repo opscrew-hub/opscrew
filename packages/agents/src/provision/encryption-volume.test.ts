@@ -67,7 +67,7 @@ async function setup(
     answer?: (request: ApprovalRequest) => boolean;
   } = {},
 ) {
-  const base = testPlan({ postgres: true, deployed: true });
+  const base = testPlan({ postgres: true, deployed: true, userSecret: false });
   const project = await createProject(
     o.encrypted === true
       ? DeployPlanSchema.parse({ ...base, dataEncryption: { backing: "file", sizeGb: 20 } })

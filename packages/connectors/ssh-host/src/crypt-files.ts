@@ -37,13 +37,13 @@ export const CRYPT_LOG = ".crypt/unlock.log";
 export const CRYPT_MARKER_FILE = ".opscrew-crypt";
 
 /**
- * In the opened volume while a move copies data into it (`in`) or out of it (`out`), until the copy
- * is whole. After an interruption it tells the half-made copy from data the app wrote.
+ * In `/srv/apps/<app>` while a move of the data into the volume or out of it is unfinished. Its first
+ * line is `opscrew-crypt-move 1 <in|out> <copying|switching|switched>`; each further line names what
+ * is moved (`data/<name>`, `volumes/<name>`, `snapshots`). With the side the server's compose.yaml
+ * uses it tells the app's data from a half-made or older copy. It is on the server's disk, so it can
+ * be read while the volume is locked and after it is gone.
  */
-export const CRYPT_MOVE_UNFINISHED = {
-  in: ".opscrew-move-in-unfinished",
-  out: ".opscrew-move-out-unfinished",
-} as const;
+export const CRYPT_MOVE_FILE = ".crypt-move";
 /** Filesystem label for ext4 inside OpsCrew's LUKS2 container. */
 export const CRYPT_FS_LABEL = "opscrew-crypt";
 /** Mount options for the decrypted filesystem (no `discard` to avoid leaking free-space maps). */

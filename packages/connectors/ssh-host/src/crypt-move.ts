@@ -8,9 +8,10 @@
  *   `allowDestroy` + `<app>-encryption` for out), and the unencrypted-backups notice. The hash
  *   leaves the sizes out: a running app changes them;
  * - {@link renderCryptMoveInScript} and {@link renderCryptMoveOutScript}: POSIX `sh` scripts using
- *   `.start.lock` (`flock`), a refusal to copy over a destination that holds data,
- *   byte-and-file-count verification, rollback on any pre-removal failure,
- *   preservation of feature 079's `.stopped` state, and full cleanup on move-out;
+ *   `.start.lock` and the unlock script's lock (`flock`), a refusal to copy over a destination that
+ *   holds data, byte-and-file-count verification, rollback on any pre-removal failure, a record
+ *   (`.crypt-move`) that any later run goes on from after an interruption, preservation of feature
+ *   079's `.stopped` state, and full cleanup on move-out;
  * - {@link applyCryptMoveIn} and {@link applyCryptMoveOut}: enforce plan hash, typed confirmation,
  *   `allowDestroy` (for out), and Compose digest before running on the server.
  */
@@ -27,7 +28,7 @@ import { z } from "zod";
 import { APPS_DIR, DATA_DIR } from "./constants";
 import {
   CRYPT_MARKER_FILE,
-  CRYPT_MOVE_UNFINISHED,
+  CRYPT_MOVE_FILE,
   CRYPT_TMPFILES_PATH,
   CryptAppNameSchema,
   CryptDeployUserSchema,
@@ -72,8 +73,18 @@ export const CryptMoveItemSchema = z.strictObject({
   /** Optional Docker named volume to remove after a move-in succeeds. */
   dockerVolume: DockerVolumeNameSchema.optional(),
   bytes: z.int().nonnegative(),
+  /**
+   * An interrupted move left this source: half of a copy, or the older one of two. The app uses
+   * `destPath` already, so the source is only removed.
+   */
+  finish: z.literal(true).optional(),
 });
 export type CryptMoveItem = z.infer<typeof CryptMoveItemSchema>;
+
+/** How `.crypt-move` names an item, the same in both directions (`data/db`, `volumes/uploads`). */
+export function cryptMoveKey(item: Pick<CryptMoveItem, "kind" | "name">): string {
+  return `${item.kind === "data" ? "data" : "volumes"}/${item.name}`;
+}
 
 /** Input to {@link planCryptMoveIn} and {@link planCryptMoveOut}. */
 export const CryptMoveInputSchema = z.strictObject({
@@ -152,7 +163,7 @@ function buildMovePlan(
 ): { plan: CryptMovePlan; planHash: string } {
   const input = CryptMoveInputSchema.parse(rawInput);
   const items = [...input.items].sort((a, b) => a.sourcePath.localeCompare(b.sourcePath));
-  const itemsBytes = items.reduce((sum, item) => sum + item.bytes, 0);
+  const itemsBytes = items.reduce((sum, item) => sum + (item.finish === true ? 0 : item.bytes), 0);
   const totalBytes = itemsBytes + input.snapshotsBytes;
   const downtimeEstimateMinutes = estimateCryptMoveMinutes(totalBytes);
   const allowDestroy = direction === "out";
@@ -162,9 +173,10 @@ function buildMovePlan(
   const itemLines =
     items.length === 0
       ? ["  (no data folders or named volumes)"]
-      : items.map(
-          (item) =>
-            `  - ${item.kind} ${item.name}: ${item.sourcePath} -> ${item.destPath} (${aboutSize(item.bytes)})`,
+      : items.map((item) =>
+          item.finish === true
+            ? `  - ${item.kind} ${item.name}: ${item.sourcePath}, left by an interrupted move, is only removed. The app uses ${item.destPath}`
+            : `  - ${item.kind} ${item.name}: ${item.sourcePath} -> ${item.destPath} (${aboutSize(item.bytes)})`,
         );
   if (input.snapshotsBytes > 0) {
     itemLines.push(`  - snapshots: ${aboutSize(input.snapshotsBytes)}`);
@@ -212,205 +224,487 @@ export function planCryptMoveOut(input: CryptMoveInput): { plan: CryptMovePlan; 
   return buildMovePlan("out", input);
 }
 
-const MOVE_HELPERS = `fail() { echo "opscrew: $1" >&2; exit "\${2:-1}"; }
+const FAIL = `fail() {
+  echo "opscrew: $1" >&2 || true
+  exit "\${2:-1}"
+}`;
 
-# Counts regular files and sums their byte sizes deterministically across filesystems.
+/** What is on the server and what an unfinished move says of it: for the moves and the inventory. */
+const MOVE_HELPERS = `holds_data() {
+  [ -n "$(find "$1" -type f -print -quit 2>/dev/null)" ]
+}
+real_folder() {
+  [ -d "$1" ] && [ ! -L "$1" ]
+}
+
+# What an unfinished move says of itself: its direction, how far it came, and what it moves.
+MOVE_FILE="$APP_DIR/${CRYPT_MOVE_FILE}"
+SNAP="$APP_DIR/.snapshots"
+VSNAP="$MOUNT_POINT/snapshots"
+m_dir='' m_phase=''
+if [ -f "$MOVE_FILE" ]; then
+  _tag='' _version=''
+  read -r _tag _version m_dir m_phase < "$MOVE_FILE" || true
+  case "$_tag $_version $m_dir" in
+    "opscrew-crypt-move 1 in" | "opscrew-crypt-move 1 out") ;;
+    *) fail "$MOVE_FILE is not a record this OpsCrew version knows, so it changed nothing." ;;
+  esac
+  case "$m_phase" in
+    copying | switching | switched) ;;
+    *) fail "$MOVE_FILE is not a record this OpsCrew version knows, so it changed nothing." ;;
+  esac
+fi
+moved_keys() {
+  [ -z "$m_dir" ] || sed 1d "$MOVE_FILE"
+}
+listed() {
+  moved_keys | grep -qxF "$1"
+}
+
+# The copy the app uses, or would start on.
+SIDE=disk
+if grep -qF "/crypt/$APP/" "$APP_DIR/compose.yaml" 2>/dev/null; then SIDE=volume; fi
+
+# The copy of a moved item that isn't the app's data: half of it, or older than the other one.
+stale_side() {
+  listed "$1" || return 0
+  case "$m_dir $m_phase $SIDE" in
+    "in copying "* | "in switching disk") echo volume ;;
+    "in switching volume" | "in switched volume") echo disk ;;
+    "out copying "* | "out switching volume") echo disk ;;
+    "out switching disk" | "out switched disk") echo volume ;;
+  esac
+}
+# Whether that copy is half of one.
+half() {
+  case "$m_dir $m_phase $SIDE" in
+    "in copying "* | "in switching disk" | "out copying "* | "out switching volume") return 0 ;;
+  esac
+  return 1
+}
+# The volume's snapshots are half a copy, or older than the ones on the disk. Whole ones on both
+# sides have \`.snapshots.crypt-old\` beside them.
+volume_snapshots_stale() {
+  [ ! -L "$SNAP" ] && [ ! -e "$SNAP.crypt-old" ] || return 1
+  holds_data "$SNAP" || [ -e "$SNAP.crypt-new" ] || return 1
+  if listed snapshots; then return 0; fi
+  case "$m_dir $m_phase $SIDE" in "out switching disk" | "out switched disk") return 0 ;; esac
+  return 1
+}
+# The app runs on the disk's copy, whole, so a move out needs nothing of the volume any more.
+only_teardown_left() {
+  case "$m_dir $m_phase $SIDE" in "out switching disk" | "out switched disk") ;; *) return 1 ;; esac
+  [ ! -L "$SNAP" ]
+}`;
+
+/** What both moves do: the helpers of the two scripts, for a move from `$FROM` to `$TO`. */
+const MOVE_STEPS = `# Counts regular files and sums their byte sizes deterministically across filesystems.
 dir_stats() {
-  _dir="$1"
-  if [ ! -d "$_dir" ]; then
+  if [ ! -d "$1" ]; then
     echo "0 0"
     return 0
   fi
-  _count=$(find "$_dir" -type f 2>/dev/null | wc -l | tr -d ' ')
-  _bytes=$(find "$_dir" -type f -exec stat -c %s {} + 2>/dev/null | awk '{ s += $1 } END { printf "%.0f", s + 0 }')
+  _count=$(find "$1" -type f 2>/dev/null | wc -l | tr -d ' ')
+  _bytes=$(find "$1" -type f -exec stat -c %s {} + 2>/dev/null | awk '{ s += $1 } END { printf "%.0f", s + 0 }')
   echo "$_count $_bytes"
 }
-
-holds_data() {
-  [ -n "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
+empty_folder() {
+  [ -d "$1" ] || return 0
+  find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+}
+copy_whole() {
+  mkdir -p "$2" && empty_folder "$2" && cp -a "$1/." "$2/" || return 1
+  [ "$(dir_stats "$1")" = "$(dir_stats "$2")" ]
+}
+to_disk() {
+  sync >/dev/null 2>&1 || true
 }
 
-# What an interrupted move left in the destinations is no data.
-retried=no
-[ ! -f "$UNFINISHED" ] || retried=yes
+# Writes the record in one step: a move that stops leaves the old one or the new one.
+KEYS=''
+mark() {
+  mkdir -p "$APP_DIR/.crypt" || return 1
+  {
+    echo "opscrew-crypt-move 1 $DIRECTION $1"
+    for _k in $KEYS; do echo "$_k"; done
+  } > "$APP_DIR/.crypt/move" || return 1
+  mv -f "$APP_DIR/.crypt/move" "$MOVE_FILE" || return 1
+  to_disk
+}
 
-# Before anything changes: data on both sides is never copied over.
-check_destination() {
-  if [ "$retried" = no ] && holds_data "$1" && holds_data "$2"; then
-    fail "$2 already holds data, and so does $1. OpsCrew copies over neither, so it changed nothing."
+# What this run does with each item, as \`<key>:<what>\`.
+todo=' '
+is() {
+  case "$todo" in *" $1:$2 "*) return 0 ;; esac
+  return 1
+}
+any() {
+  case "$todo" in *":$1 "*) return 0 ;; esac
+  return 1
+}
+decide() {
+  _stale=$(stale_side "$1") _what=folders
+  if [ "$opened" = no ]; then
+    _what=drop
+  elif holds_data "$2"; then
+    if holds_data "$3"; then
+      case "$_stale" in
+        "$FROM") _what=drop ;;
+        "$TO") _what=copy ;;
+        *) fail "$3 already holds data, and so does $2. OpsCrew copies over neither, so it changed nothing." ;;
+      esac
+    elif [ "$_stale" = "$FROM" ] && half; then
+      fail "$2 is an incomplete copy, and $3 holds no data. OpsCrew takes no half copy for the app's data, so it changed nothing."
+    else
+      _what=copy
+    fi
+  elif holds_data "$3"; then
+    if [ "$_stale" = "$TO" ] && half; then
+      fail "$3 is an incomplete copy, and $2 holds no data. OpsCrew takes no half copy for the app's data, so it changed nothing."
+    fi
+    _what=skip
+  fi
+  _removed=no
+  [ "$_what" != drop ] || _removed=yes
+  [ "$_removed" = "$4" ] || fail "What is on the server changed since this plan was made ($2), so OpsCrew changed nothing. Run the command again for a new plan."
+  todo="$todo$1:$_what "
+}
+
+containers() {
+  docker ps "$1" --filter "label=com.docker.compose.project=$APP"
+}
+stop_app() {
+  if [ "$DIRECTION" = out ]; then
+    systemctl stop "$UNIT_NAME" || [ "$was_stopped" = yes ] || return 1
+  fi
+  if [ "$was_stopped" = no ] && [ -f "$APP_DIR/compose.yaml" ]; then
+    docker compose --project-directory "$APP_DIR" stop -t 120 || return 1
+  fi
+  # Those the server's Compose file doesn't know, after a move that stopped half way.
+  _ids=$(containers -q) || return 1
+  [ -z "$_ids" ] || docker stop -t 120 $_ids >/dev/null
+}
+# Nothing can start on the copy that is left behind, a restart or an unlock included.
+remove_containers() {
+  _ids=$(containers -aq) || return 1
+  [ -z "$_ids" ] || docker rm -f $_ids >/dev/null
+}
+started=no
+start_app() {
+  started=yes
+  [ -f "$APP_DIR/compose.yaml" ] || return 0
+  if [ "$was_stopped" = yes ]; then
+    # \`opscrew start\` starts the containers that are there.
+    docker compose --project-directory "$APP_DIR" up --no-start
+  else
+    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120
   fi
 }
 
-copied=''
-copy_and_verify() {
-  _src="$1" _dst="$2"
-  [ -d "$_src" ] || return 0
-  # An empty folder never replaces data.
-  if [ "$retried" = no ] && holds_data "$_dst" && ! holds_data "$_src"; then return 0; fi
-  copied="$copied $_dst"
-  mkdir -p "$_dst"
-  find "$_dst" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || return 1
-  cp -a "$_src/." "$_dst/" || return 1
-  _s=$(dir_stats "$_src")
-  _d=$(dir_stats "$_dst")
-  [ "$_s" = "$_d" ] || return 1
-  return 0
+switched=no
+switch_compose() {
+  rm -f "$BACKUP" || return 1
+  if [ -f "$APP_DIR/compose.yaml" ]; then cp -a "$APP_DIR/compose.yaml" "$BACKUP" || return 1; fi
+  printf '%s' "$_COMPOSE_B64" | base64 -d > "$APP_DIR/compose.yaml.crypt-new" || return 1
+  [ "$(sha256sum "$APP_DIR/compose.yaml.crypt-new" | cut -d ' ' -f 1)" = "$COMPOSE_SHA256" ] || return 1
+  chmod 0644 "$APP_DIR/compose.yaml.crypt-new" || return 1
+  mv -f "$APP_DIR/compose.yaml.crypt-new" "$APP_DIR/compose.yaml" || return 1
+  switched=yes
+  to_disk
 }
 
-# A failed move leaves no copy behind: the next one finds the destinations empty again.
-empty_copied() {
-  _left=no
-  for _c in $copied; do
-    if [ -d "$_c" ]; then
-      find "$_c" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || _left=yes
+empty_copy() {
+  if is "$1" copy; then empty_folder "$3" || left=yes; fi
+}
+# Takes back what this run did, and says in $after what the app runs on. What it can't take back
+# stays recorded, so the next run knows which copy is whole.
+undo() {
+  after="Run the command again: it goes on from there."
+  if [ "$switched" = yes ] || [ "$SIDE" = "$TO" ]; then
+    if [ "$was_stopped" = no ]; then docker compose --project-directory "$APP_DIR" stop -t 120 >/dev/null 2>&1 || true; fi
+    remove_containers || return 0
+    if any copy; then mark copying || return 0; fi
+  fi
+  if [ "$SIDE" = "$FROM" ] && ! any drop; then
+    if [ "$switched" = yes ]; then
+      if [ -f "$BACKUP" ]; then mv -f "$BACKUP" "$APP_DIR/compose.yaml" || return 0; else rm -f "$APP_DIR/compose.yaml" || return 0; fi
     fi
-  done
-  [ "$_left" = yes ] || rm -f "$UNFINISHED"
+    start_app >/dev/null 2>&1 || true
+    if [ "$unit_active" = yes ]; then systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true; fi
+    after="OpsCrew took back what it had copied, and the app is as it was before."
+  elif [ "$SIDE" = "$TO" ]; then
+    after="OpsCrew took back what it had copied. The app stays stopped, because its compose.yaml already names the place the data was to move to. Run the command again to move the data and start it."
+  else
+    after="The app stays stopped, because part of its data is $NEW_PLACE already. Run the command again to go on."
+  fi
+  if any drop && ! any copy; then return 0; fi
+  left=no
+  each_item empty_copy
+  if [ "$volume_snapshots_stale" = yes ]; then empty_folder "$VSNAP" || left=yes; fi
+  [ "$left" = no ] || return 0
+  rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new" && rm -f "$MOVE_FILE" || true
+}
+
+copy_item() {
+  if is "$1" copy; then
+    copy_whole "$2" "$3" || {
+      undo
+      fail "Failed to copy or verify $2 -> $3. $after"
+    }
+  elif is "$1" folders && [ -d "$2" ]; then
+    # Empty folders keep their owners.
+    mkdir -p "$3" && cp -a "$2/." "$3/" || {
+      undo
+      fail "Failed to copy $2 -> $3. $after"
+    }
+  fi
+}
+list_copy() {
+  if is "$1" copy; then KEYS="$KEYS $1"; fi
+}
+
+# Puts an interrupted move of the snapshots right: they are in the volume behind a link, or in a
+# folder on the disk.
+settle_snapshots() {
+  if [ -e "$SNAP.crypt-old" ]; then
+    # The volume has these already. A snapshot taken since is added to them.
+    if real_folder "$SNAP"; then
+      cp -a "$SNAP/." "$VSNAP/" || return 1
+      to_disk
+      rm -rf "$SNAP" || return 1
+    fi
+    [ -L "$SNAP" ] || ln -s "$VSNAP" "$SNAP" || return 1
+    rm -rf "$SNAP.crypt-old" || return 1
+  fi
+  if [ -e "$SNAP.crypt-new" ]; then
+    if [ -L "$SNAP" ]; then
+      rm -rf "$SNAP.crypt-new" || return 1
+    elif [ ! -e "$SNAP" ]; then
+      mv "$SNAP.crypt-new" "$SNAP" || return 1
+    else
+      cp -a "$SNAP.crypt-new/." "$SNAP/" || return 1
+      to_disk
+      rm -rf "$SNAP.crypt-new" || return 1
+    fi
+  fi
 }`;
 
+/** Checks, locks and decisions, before anything changes; then the copy and the switch. */
+const MOVE_HEAD = `${FAIL}
+
+_COMPOSE_B64=''
+IFS= read -r _COMPOSE_B64 || true
+[ -n "$_COMPOSE_B64" ] || fail "Missing compose.yaml payload on standard input." 2
+[ "$(printf '%s' "$_COMPOSE_B64" | base64 -d 2>/dev/null | sha256sum | cut -d ' ' -f 1)" = "$COMPOSE_SHA256" ] || fail "compose.yaml SHA-256 does not match the approved plan." 2
+
+# A connection that breaks doesn't stop the move.
+trap '' HUP PIPE
+
+# No deploy, start or unlock touches the app until the move is done.
+mkdir -p "$APP_DIR" "\${LOCK_FILE%/*}"
+exec 7>"$APP_DIR/.start.lock"
+flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
+exec 8>"$LOCK_FILE"
+flock -w 120 8 || fail "Could not acquire $LOCK_FILE within 120 seconds."
+if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi`;
+
+/** {@link MOVE_HEAD}'s second part, once `$opened` says whether the volume is open. */
+const MOVE_COPY = `was_stopped=no
+[ ! -f "$APP_DIR/.stopped" ] || was_stopped=yes
+BACKUP="$APP_DIR/compose.yaml.crypt-move.bak"
+volume_snapshots_stale=no
+if volume_snapshots_stale; then volume_snapshots_stale=yes; fi
+# Both hold snapshots, and nothing says which ones count.
+if [ "$opened" = yes ] && real_folder "$SNAP" && holds_data "$SNAP" && holds_data "$VSNAP" && [ ! -e "$SNAP.crypt-old" ] && [ "$volume_snapshots_stale" = no ]; then
+  fail "$VSNAP already holds data, and so does $SNAP. OpsCrew copies over neither, so it changed nothing."
+fi
+each_item decide
+check_all_planned
+# An unfinished move of the app's own data may have left the app stopped.
+unfinished=no
+if [ -n "$m_dir" ] && [ "$m_dir $m_phase $(moved_keys)" != "in copying snapshots" ]; then unfinished=yes; fi
+unit_active=no
+if [ "$DIRECTION" = out ] && systemctl is-active --quiet "$UNIT_NAME"; then unit_active=yes; fi
+
+# On a move out that goes on, the unit may have started the app: Compose does from here on.
+if [ "$unit_active" = yes ] && [ "$SIDE" = "$TO" ]; then
+  systemctl stop "$UNIT_NAME" || fail "Could not stop $UNIT_NAME, so OpsCrew changed nothing."
+fi
+
+need_switch=no
+if [ "$SIDE" != "$TO" ] && { [ "$DIRECTION" = out ] || [ "$todo" != ' ' ]; }; then need_switch=yes; fi
+
+# 1. What an interrupted move left: a copy that isn't the app's data goes, an older one only once
+# the app is healthy on the other.
+drop_item() {
+  if is "$1" drop && [ "$opened" = yes ]; then
+    remove_source "$@" || fail "OpsCrew could not remove $2, which the app doesn't use any more. Run the command again."
+  fi
+}
+if any drop; then
+  if half; then
+    if [ "$need_switch" = yes ]; then
+      stop_app && remove_containers || fail "Could not stop the app before moving its data. Nothing was moved."
+    fi
+  elif [ "$m_phase" = switching ]; then
+    start_app || fail "The app did not become healthy on its data $NEW_PLACE, where an interrupted move had copied it. Nothing was removed: the older copy is still $OLD_PLACE."
+    KEYS=$(moved_keys)
+    mark switched || fail "Could not write $MOVE_FILE. Run the command again."
+    m_phase=switched
+  fi
+  each_item drop_item
+fi
+
+# 2. Copy, then switch the app over.
+KEYS=''
+each_item list_copy
+if [ "$volume_snapshots_stale" = yes ] || [ "$move_snapshots" = yes ]; then KEYS="$KEYS snapshots"; fi
+if any copy || [ "$need_switch" = yes ]; then
+  # Before the app stops, so that a later run knows that it has to start it again.
+  if any copy || [ -z "$m_dir" ]; then
+    mark copying || { undo; fail "Could not write $MOVE_FILE. $after"; }
+  fi
+  stop_app || { undo; fail "Could not stop the app before moving its data. $after"; }
+  if [ "$SIDE" = "$TO" ]; then
+    # The app already starts where the data goes: not while it is copied there.
+    remove_containers || { undo; fail "Could not remove the app's containers before moving its data. $after"; }
+  fi
+  each_item copy_item
+  to_disk
+  remove_containers || { undo; fail "Could not remove the app's containers before the switch. $after"; }
+  if any copy; then
+    mark switching || { undo; fail "Could not write $MOVE_FILE. $after"; }
+  fi
+  if [ "$need_switch" = yes ]; then
+    switch_compose || { undo; fail "Could not write the new compose.yaml. $after"; }
+  fi
+  start_app || { undo; fail "The app did not become healthy on its data $NEW_PLACE. $after"; }
+  if any copy; then
+    m_dir=$DIRECTION m_phase=switched
+    mark switched || fail "The app runs on its data $NEW_PLACE, but OpsCrew could not write $MOVE_FILE. Run the command again: it finishes the move."
+  fi
+elif [ "$started" = no ] && { [ "$DIRECTION" = out ] || [ "$unfinished" = yes ]; }; then
+  start_app || fail "The app did not become healthy on its data $NEW_PLACE. Nothing was removed. Run the command again once it starts."
+fi`;
+
+/** The items as calls of the shell function `$1`: key, source, destination, only removed, volume. */
+function eachItem(items: readonly CryptMoveItem[]): string {
+  const calls = items.map(
+    (item) =>
+      `  "$1" ${[cryptMoveKey(item), item.sourcePath, item.destPath, item.finish === true ? "yes" : "no", item.dockerVolume ?? ""].map(shellQuote).join(" ")}`,
+  );
+  return ["each_item() {", ...(calls.length === 0 ? ["  :"] : calls), "}"].join("\n");
+}
+
+/** Parameters both scripts take. */
+function moveParams(plan: CryptMovePlan): Record<string, string> {
+  return {
+    APP: plan.app,
+    APP_DIR: `${APPS_DIR}/${plan.app}`,
+    MOUNT_POINT: cryptMountPoint(plan.app),
+    COMPOSE_SHA256: plan.composeSha256,
+    UNIT_NAME: cryptUnitName(plan.app),
+    LOCK_FILE: cryptLockPath(plan.app),
+    DIRECTION: plan.direction,
+    ...(plan.direction === "in"
+      ? {
+          FROM: "disk",
+          TO: "volume",
+          OLD_PLACE: "on the server's disk",
+          NEW_PLACE: "in the encrypted volume",
+        }
+      : {
+          FROM: "volume",
+          TO: "disk",
+          OLD_PLACE: "in the encrypted volume",
+          NEW_PLACE: "on the server's disk",
+        }),
+  };
+}
+
 /**
- * Renders the POSIX `sh` script that moves an app's data into `/srv/crypt/<app>` (FR-8126):
- * lock -> refuse a filled destination -> stop -> copy & verify counts/bytes -> switch compose &
- * `.snapshots` -> start & health
- * check (unless `.stopped`) -> remove old data folders, old named volumes, `fstrim -v /`.
- * Any failure before removal restores the previous `compose.yaml` and `.snapshots`, restarts the
- * app on the old data and empties what it copied.
+ * Renders the POSIX `sh` script that moves an app's data into `/srv/crypt/<app>` (FR-8126). Both
+ * locks (`.start.lock` and the unlock script's) are held to the end. It checks and refuses, stops
+ * the app, copies and verifies, removes the containers, switches compose.yaml, starts and checks
+ * health (a stopped app stays stopped), removes the disk's copies, and moves `.snapshots` last,
+ * without stopping the app. A failure before the app is healthy takes everything back. A script
+ * that is cut off leaves `.crypt-move`, which says for each item whose copy is whole: any later run,
+ * in either direction, goes on from there.
  */
 export function renderCryptMoveInScript(plan: CryptMovePlan): string {
   const p = CryptMovePlanSchema.parse(plan);
   if (p.direction !== "in") {
     throw new OpsCrewError("INVALID_INPUT", "Expected a move-in plan for renderCryptMoveInScript.");
   }
-  const appDir = `${APPS_DIR}/${p.app}`;
-  const dataDir = `${DATA_DIR}/${p.app}`;
-  const mountPoint = cryptMountPoint(p.app);
-
-  const checkSteps = p.items.map(
-    (item) => `check_destination ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)}`,
-  );
-  const copySteps = p.items.map(
-    (item) =>
-      `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_in; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; previous app restored.`)}; }`,
-  );
-  const cleanupSteps = [
-    ...p.items
-      .filter((item) => item.kind === "data")
-      .map((item) => `rm -rf ${shellQuote(item.sourcePath)}`),
-    ...p.items
-      .filter((item) => item.kind === "volume" && item.dockerVolume !== undefined)
-      .map(
-        (item) => `docker volume rm ${shellQuote(item.dockerVolume ?? "")} >/dev/null 2>&1 || true`,
-      ),
-    `rmdir ${shellQuote(dataDir)} 2>/dev/null || true`,
-  ];
-
   return buildScript(
     "crypt-move-in",
-    {
-      APP: p.app,
-      APP_DIR: appDir,
-      MOUNT_POINT: mountPoint,
-      MARKER: cryptMarkerText(p.app),
-      COMPOSE_SHA256: p.composeSha256,
-      DEPLOY_USER: p.deployUser,
-      UNFINISHED: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.in}`,
-    },
-    `${MOVE_HELPERS}
-_COMPOSE_B64=''
-IFS= read -r _COMPOSE_B64 || true
-[ -n "$_COMPOSE_B64" ] || fail "Missing compose.yaml payload on standard input." 2
-
-mkdir -p "$APP_DIR"
-exec 7>"$APP_DIR/.start.lock"
-flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
-if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
+    { ...moveParams(p), DATA_DIR: `${DATA_DIR}/${p.app}`, MARKER: cryptMarkerText(p.app) },
+    `${MOVE_HEAD}
+${MOVE_HELPERS}
+${eachItem(p.items)}
+${MOVE_STEPS}
 
 mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container first."
 [ -f "$MOUNT_POINT/${CRYPT_MARKER_FILE}" ] && [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" | head -n 1)" = "$MARKER" ] || fail "$MOUNT_POINT does not hold the expected OpsCrew marker ($MARKER)."
-${checkSteps.join("\n")}
-if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
-  check_destination "$APP_DIR/.snapshots" "$MOUNT_POINT/snapshots"
-fi
-
-was_stopped=no
-[ -f "$APP_DIR/.stopped" ] && was_stopped=yes
-
-had_compose=no
-if [ -f "$APP_DIR/compose.yaml" ]; then
-  cp -a "$APP_DIR/compose.yaml" "$APP_DIR/compose.yaml.crypt-move.bak"
-  had_compose=yes
-fi
-moved_snap_bak=no
-
-rollback_in() {
-  if [ "$moved_snap_bak" = yes ] && [ -d "$APP_DIR/.snapshots.crypt-move.bak" ]; then
-    rm -f "$APP_DIR/.snapshots"
-    mv "$APP_DIR/.snapshots.crypt-move.bak" "$APP_DIR/.snapshots"
+opened=yes
+check_all_planned() { :; }
+remove_source() {
+  if [ -n "$5" ]; then
+    empty_folder "$2" || return 1
+    docker volume rm "$5" >/dev/null 2>&1 || true
+  else
+    rm -rf "$2"
   fi
-  if [ "$had_compose" = yes ] && [ -f "$APP_DIR/compose.yaml.crypt-move.bak" ]; then
-    mv -f "$APP_DIR/compose.yaml.crypt-move.bak" "$APP_DIR/compose.yaml"
-  fi
-  if [ "$was_stopped" = no ]; then
-    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
-  fi
-  empty_copied
 }
+move_snapshots=no
+if real_folder "$SNAP" && holds_data "$SNAP" && [ ! -e "$SNAP.crypt-old" ]; then move_snapshots=yes; fi
 
-if [ "$was_stopped" = no ]; then
-  docker compose --project-directory "$APP_DIR" stop -t 120 || { rollback_in; fail "Could not stop the app before moving data."; }
-fi
+${MOVE_COPY}
 
-: > "$UNFINISHED"
-${copySteps.join("\n")}
-
-# Move .snapshots content into the encrypted mount if it is currently a real directory.
-if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
-  copy_and_verify "$APP_DIR/.snapshots" "$MOUNT_POINT/snapshots" || { rollback_in; fail "Failed to copy or verify .snapshots into $MOUNT_POINT/snapshots; previous app restored."; }
-  mv "$APP_DIR/.snapshots" "$APP_DIR/.snapshots.crypt-move.bak"
-  ln -s "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots"
-  moved_snap_bak=yes
-elif [ ! -e "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
-  mkdir -p "$MOUNT_POINT/snapshots"
-  ln -s "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots"
-fi
-
-# Switch compose.yaml to the encrypted definition verified against the approved SHA-256.
-_ctmp=$(mktemp "$APP_DIR/.compose.crypt-move.XXXXXX")
-printf '%s' "$_COMPOSE_B64" | base64 -d > "$_ctmp" || { rm -f "$_ctmp"; rollback_in; fail "Could not decode compose.yaml payload."; }
-if [ "$(sha256sum "$_ctmp" | cut -d ' ' -f 1)" != "$COMPOSE_SHA256" ]; then
-  rm -f "$_ctmp"
-  rollback_in
-  fail "compose.yaml SHA-256 does not match the approved plan." 2
-fi
-chmod 0644 "$_ctmp"
-# The copy is whole, and from here on the app may write to it.
-rm -f "$UNFINISHED"
-mv -f "$_ctmp" "$APP_DIR/compose.yaml"
-
-# Start on encrypted paths and wait for health (unless the app was stopped on purpose).
-if [ "$was_stopped" = no ]; then
-  if ! docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120; then
-    rollback_in
-    fail "The app did not become healthy on the encrypted data, so OpsCrew restored the previous compose.yaml and restarted it on the old data."
+# 3. The disk's copies go once the app is healthy on the volume's.
+clean_source() {
+  [ -d "$2" ] || return 0
+  if holds_data "$2" && ! holds_data "$3"; then
+    fail "$3 holds no data, so OpsCrew kept $2. Run the command again."
   fi
+  remove_source "$@" || fail "The app runs on its encrypted data, but OpsCrew could not remove the unencrypted copy in $2. Run the command again."
+}
+if [ "$SIDE" = "$TO" ] || [ "$switched" = yes ]; then
+  each_item clean_source
+  rmdir "$DATA_DIR" 2>/dev/null || true
 fi
+rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new"
 
-# Cleanup old unencrypted copies only after the new copy is healthy.
-rm -f "$APP_DIR/compose.yaml.crypt-move.bak"
-rm -rf "$APP_DIR/.snapshots.crypt-move.bak"
-${cleanupSteps.join("\n")}
+# 4. The snapshots, while the app runs.
+snapshots_left="The app's data is in the encrypted volume, but its snapshots could not be moved: they are still unencrypted on the server's disk. Run the command again."
+settle_snapshots || fail "$snapshots_left"
+if real_folder "$SNAP" && holds_data "$SNAP"; then
+  KEYS=snapshots
+  mark copying || fail "$snapshots_left"
+  copy_whole "$SNAP" "$VSNAP" || {
+    empty_folder "$VSNAP" && rm -f "$MOVE_FILE" || true
+    fail "$snapshots_left"
+  }
+  to_disk
+  mv "$SNAP" "$SNAP.crypt-old" || fail "$snapshots_left"
+  settle_snapshots || fail "$snapshots_left"
+elif [ ! -L "$SNAP" ]; then
+  mkdir -p "$VSNAP"
+  rm -rf "$SNAP"
+  ln -s "$VSNAP" "$SNAP"
+fi
+rm -f "$MOVE_FILE"
 fstrim -v / >/dev/null 2>&1 || true`,
   );
 }
 
 /**
  * Renders the POSIX `sh` script that moves an encrypted app's data back to unencrypted paths and
- * removes the server-side encryption artifacts (FR-8127):
- * lock -> refuse a filled destination -> stop -> reverse copy & verify counts/bytes -> replace
- * `.snapshots` symlink & switch
- * compose -> start & health check (unless `.stopped`) -> stop unit, unmount, close mapper, detach
- * loop, remove backing file (if file backing), config, unit, sudoers, tmpfiles (if last encrypted
- * app), `chattr -i` and remove mount point.
+ * removes the server-side encryption artifacts (FR-8127): as the move in, the other way round, then
+ * the snapshots, then the volume. That is taken down in an order a later run can finish at any
+ * point, also when there is no volume left to open: containers' volumes, mount, mapper, loop and
+ * backing file, unit, sudoers, tmpfiles (with the last encrypted app), mount point, config, and
+ * `.crypt-move` as the very last.
  */
 export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
   const p = CryptMovePlanSchema.parse(plan);
@@ -420,142 +714,94 @@ export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
       "Expected a move-out plan for renderCryptMoveOutScript.",
     );
   }
-  const appDir = `${APPS_DIR}/${p.app}`;
-  const mountPoint = cryptMountPoint(p.app);
-  const filePath = cryptFilePath(p.app);
-
-  const checkSteps = p.items.map(
-    (item) => `check_destination ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)}`,
-  );
-  const copySteps = p.items.map(
-    (item) =>
-      `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_out; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; encrypted app restored.`)}; }`,
-  );
-  const cleanupVolumeSteps = p.items
-    .filter((item) => item.kind === "volume" && item.dockerVolume !== undefined)
-    .map(
-      (item) => `docker volume rm ${shellQuote(item.dockerVolume ?? "")} >/dev/null 2>&1 || true`,
-    );
-
   return buildScript(
     "crypt-move-out",
     {
-      APP: p.app,
+      ...moveParams(p),
       APPS_DIR,
-      APP_DIR: appDir,
       BACKING: p.backing,
-      FILE_PATH: filePath,
-      MOUNT_POINT: mountPoint,
+      FILE_PATH: cryptFilePath(p.app),
       MAPPER: cryptMapperName(p.app),
-      UNIT_NAME: cryptUnitName(p.app),
       UNIT_PATH: cryptUnitPath(p.app),
       CONFIG_PATH: cryptConfigPath(p.app),
       SUDOERS_PATH: cryptSudoersPath(p.app),
       TMPFILES_PATH: CRYPT_TMPFILES_PATH,
       UNLOCKED_FILE: cryptUnlockedMarker(p.app),
-      LOCK_FILE: cryptLockPath(p.app),
-      COMPOSE_SHA256: p.composeSha256,
-      UNFINISHED: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.out}`,
-      UNFINISHED_IN: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.in}`,
     },
-    `${MOVE_HELPERS}
-_COMPOSE_B64=''
-IFS= read -r _COMPOSE_B64 || true
-[ -n "$_COMPOSE_B64" ] || fail "Missing compose.yaml payload on standard input." 2
+    `${MOVE_HEAD}
+${MOVE_HELPERS}
+${eachItem(p.items)}
+${MOVE_STEPS}
 
-mkdir -p "$APP_DIR"
-exec 7>"$APP_DIR/.start.lock"
-flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
-if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
-
-mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container before turning encryption off."
-# Half a move in left no data of the app's here: the server's disk still has all of it.
-half_in=no
-[ ! -f "$UNFINISHED_IN" ] || half_in=yes
-if [ "$half_in" = no ]; then
-  :
-${checkSteps.map((line) => `  ${line}`).join("\n")}
+opened=yes
+if ! mountpoint -q "$MOUNT_POINT"; then
+  only_teardown_left || fail "$MOUNT_POINT is not mounted; unlock the encrypted container before turning encryption off."
+  opened=no
 fi
-
-was_stopped=no
-[ -f "$APP_DIR/.stopped" ] && was_stopped=yes
-
-had_compose=no
-if [ -f "$APP_DIR/compose.yaml" ]; then
-  cp -a "$APP_DIR/compose.yaml" "$APP_DIR/compose.yaml.crypt-move.bak"
-  had_compose=yes
-fi
-replaced_snap_link=no
-
-rollback_out() {
-  if [ "$replaced_snap_link" = yes ]; then
-    rm -rf "$APP_DIR/.snapshots"
-    ln -s "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots"
-  fi
-  rm -rf "$APP_DIR/.snapshots.crypt-move.new"
-  if [ "$had_compose" = yes ] && [ -f "$APP_DIR/compose.yaml.crypt-move.bak" ]; then
-    mv -f "$APP_DIR/compose.yaml.crypt-move.bak" "$APP_DIR/compose.yaml"
-  fi
-  if [ "$was_stopped" = no ]; then
-    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
-    systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true
-  fi
-  empty_copied
+# Whatever this plan doesn't move out would go with the volume.
+check_all_planned() {
+  for _dir in "$MOUNT_POINT"/data/* "$MOUNT_POINT"/volumes/*; do
+    [ -d "$_dir" ] || continue
+    _key="\${_dir#"$MOUNT_POINT"/}"
+    case "$todo" in *" $_key:"*) continue ;; esac
+    if holds_data "$_dir"; then
+      fail "$_dir holds data that this plan doesn't move out, so OpsCrew changed nothing. Run the command again for a new plan."
+    fi
+  done
 }
+remove_source() {
+  empty_folder "$2"
+}
+move_snapshots=no
 
-if [ "$was_stopped" = no ]; then
-  systemctl stop "$UNIT_NAME" || { rollback_out; fail "Could not stop $UNIT_NAME before moving data out."; }
-  docker compose --project-directory "$APP_DIR" stop -t 120 || { rollback_out; fail "Could not stop the app before moving data out."; }
-else
-  systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
+${MOVE_COPY}
+
+# 3. From here on the app runs on the disk's copy, and the volume's is the older one.
+if [ "$m_dir $m_phase" != "out switched" ]; then
+  if [ "$m_dir" = out ]; then KEYS=$(moved_keys); fi
+  mark switched || fail "The app runs on its data on the server's disk, but OpsCrew could not write $MOVE_FILE. Run the command again: it finishes the move."
 fi
+rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new"
 
-if [ "$half_in" = no ]; then
-  : > "$UNFINISHED"
-${copySteps.map((line) => `  ${line}`).join("\n")}
-fi
-
-# Replace .snapshots symlink with a real folder containing the copied snapshots.
-if [ -L "$APP_DIR/.snapshots" ]; then
-  mkdir -p "$APP_DIR/.snapshots.crypt-move.new"
-  if [ -d "$MOUNT_POINT/snapshots" ]; then
-    copy_and_verify "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots.crypt-move.new" || { rollback_out; fail "Failed to copy or verify snapshots back to $APP_DIR/.snapshots."; }
+# 4. The snapshots, while the app runs.
+snapshots_left="The app runs on its data on the server's disk, but its snapshots could not be moved out of the encrypted volume, so OpsCrew kept the volume. Run the command again."
+settle_snapshots || fail "$snapshots_left"
+if [ "$opened" = yes ]; then
+  if [ ! -L "$SNAP" ] && ! holds_data "$SNAP" && holds_data "$VSNAP" && [ "$volume_snapshots_stale" = no ]; then
+    rm -rf "$SNAP" && ln -s "$VSNAP" "$SNAP" || fail "$snapshots_left"
   fi
-  rm -f "$APP_DIR/.snapshots"
-  mv "$APP_DIR/.snapshots.crypt-move.new" "$APP_DIR/.snapshots"
-  replaced_snap_link=yes
-fi
-
-_ctmp=$(mktemp "$APP_DIR/.compose.crypt-move.XXXXXX")
-printf '%s' "$_COMPOSE_B64" | base64 -d > "$_ctmp" || { rm -f "$_ctmp"; rollback_out; fail "Could not decode compose.yaml payload."; }
-if [ "$(sha256sum "$_ctmp" | cut -d ' ' -f 1)" != "$COMPOSE_SHA256" ]; then
-  rm -f "$_ctmp"
-  rollback_out
-  fail "compose.yaml SHA-256 does not match the approved plan." 2
-fi
-chmod 0644 "$_ctmp"
-# The copy is whole, and from here on the app may write to it.
-rm -f "$UNFINISHED"
-mv -f "$_ctmp" "$APP_DIR/compose.yaml"
-
-if [ "$was_stopped" = no ]; then
-  if ! docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120; then
-    rollback_out
-    fail "The app did not become healthy on the unencrypted data, so OpsCrew restored the encrypted compose.yaml and kept the encrypted container intact."
+  if [ -L "$SNAP" ]; then
+    if holds_data "$VSNAP"; then
+      copy_whole "$VSNAP" "$SNAP.crypt-new" || {
+        rm -rf "$SNAP.crypt-new" || true
+        fail "$snapshots_left"
+      }
+    else
+      mkdir -p "$SNAP.crypt-new"
+    fi
+    to_disk
+    rm -f "$SNAP" && settle_snapshots || fail "$snapshots_left"
   fi
+  to_disk
 fi
 
-# Tear down the encrypted container and artifacts only after health succeeded.
-rm -f "$APP_DIR/compose.yaml.crypt-move.bak"
-${cleanupVolumeSteps.join("\n")}
-umount "$MOUNT_POINT" || fail "Could not unmount $MOUNT_POINT."
-cryptsetup close "$MAPPER" || fail "Could not close LUKS2 mapper $MAPPER."
+# 5. The encrypted volume, last what tells the next run that it isn't gone yet.
+not_down="The app runs on its data on the server's disk, but the encrypted volume isn't removed yet"
+for _volume in $(docker volume ls -q --filter "label=com.docker.compose.project=$APP" 2>/dev/null || true); do
+  case "$_volume" in "\${APP}_crypt_"*) docker volume rm "$_volume" >/dev/null 2>&1 || true ;; esac
+done
+if mountpoint -q "$MOUNT_POINT"; then
+  umount "$MOUNT_POINT" || fail "$not_down: could not unmount $MOUNT_POINT. Run the command again."
+fi
+if cryptsetup status "$MAPPER" >/dev/null 2>&1; then
+  cryptsetup close "$MAPPER" || fail "$not_down: could not close LUKS2 mapper $MAPPER. Run the command again."
+fi
 if [ "$BACKING" = "file" ]; then
   _loop=$(losetup -j "$FILE_PATH" 2>/dev/null | awk -F: 'NR==1{print $1}')
   [ -z "$_loop" ] || losetup -d "$_loop" >/dev/null 2>&1 || true
-  rm -f "$FILE_PATH"
+  rm -f "$FILE_PATH" || fail "$not_down: could not remove $FILE_PATH. Run the command again."
 fi
-rm -f "$CONFIG_PATH" "$UNIT_PATH" "$SUDOERS_PATH" "$UNLOCKED_FILE" "$LOCK_FILE"
+rm -f "$UNIT_PATH" "$SUDOERS_PATH" "$UNLOCKED_FILE"
 rm -rf "$APP_DIR/.crypt"
 
 _other_crypt=no
@@ -571,7 +817,9 @@ fi
 
 chattr -i "$MOUNT_POINT" >/dev/null 2>&1 || true
 rmdir "$MOUNT_POINT" >/dev/null 2>&1 || true
-systemctl daemon-reload >/dev/null 2>&1 || true`,
+systemctl daemon-reload >/dev/null 2>&1 || true
+rm -f "$CONFIG_PATH" "$LOCK_FILE"
+rm -f "$MOVE_FILE"`,
   );
 }
 
@@ -657,43 +905,96 @@ export function applyCryptMoveOut(
   return applyMove("out", remote, plan, options);
 }
 
+/** A copy an interrupted move left: half of one (`partial`), or the older of two (`old`). */
+export interface StaleCopy {
+  path: string;
+  why: "partial" | "old";
+}
+
 /** Inventory of data folders, named Docker volumes, and snapshots ready to move in or out. */
 export interface CryptMoveInventory {
   items: CryptMoveItem[];
   snapshotsBytes: number;
-  /** The source paths among them (the snapshots' folder too) that hold data, not only folders. */
+  /**
+   * The source paths among them (the snapshots' folder too) that hold data, not only folders. What
+   * an interrupted move left beside the app's data isn't among them, but in {@link stale}.
+   */
   filled: string[];
+  stale: StaleCopy[];
+  /** The unfinished move, as `.crypt-move` records it. */
+  marker?: { direction: "in" | "out"; phase: "copying" | "switching" | "switched" };
+  /** Only `out`: the volume is locked, and still needed. */
+  locked: boolean;
+  /** When the newest file of a path was last written, in seconds since 1970. */
+  newest: Record<string, number>;
 }
 
 const INVENTORY_HELPERS = `dir_bytes() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
+note_newest() {
+  _at=$(find "$1" -type f -exec stat -c %Y {} + 2>/dev/null | sort -n | tail -n 1)
+  [ -z "$_at" ] || printf 'newest\\t%s\\t%s\\n' "$1" "$_at"
+}
+# An item's data on this side, and whether an interrupted move left it: key, path, other side.
 note_data() {
-  if [ -n "$(find "$1" -type f 2>/dev/null | head -n 1)" ]; then printf 'holds\\t%s\\n' "$1"; fi
-}`;
+  holds_data "$2" || return 0
+  if [ "$(stale_side "$1")" = "$HERE" ] && { half || holds_data "$3" || ! mountpoint -q "$MOUNT_POINT"; }; then
+    if half; then _why=partial; else _why=old; fi
+    printf 'stale\\t%s\\t%s\\n' "$2" "$_why"
+    # The other one is the app's data.
+    if holds_data "$3"; then printf 'finish\\t%s\\n' "$2"; fi
+  else
+    printf 'holds\\t%s\\n' "$2"
+  fi
+  note_newest "$2"
+}
+note_snapshots() {
+  _b=$(dir_bytes "$1")
+  printf 'snapshots\\t%s\\n' "\${_b:-0}"
+  if holds_data "$1"; then
+    printf 'holds\\t%s\\n' "$1"
+    note_newest "$1"
+  fi
+}
+if [ -n "$m_dir" ]; then printf 'marker\\t%s\\t%s\\n' "$m_dir" "$m_phase"; fi`;
 
 /**
  * Renders the read-only inventory script used before planning a move-in or move-out (FR-8126,
- * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines, and
- * `holds\t<path>` for each that holds a file. A half-made copy in the volume holds nothing.
+ * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines, and for
+ * each that holds a file `holds\t<path>`, or `stale\t<path>\t<partial|old>` when an interrupted
+ * move left it (with `finish\t<path>` where it is only to be removed).
  */
 export function renderCryptMoveInventoryScript(app: string, direction: "in" | "out"): string {
   const name = CryptAppNameSchema.parse(app);
-  const appDir = `${APPS_DIR}/${name}`;
-  const dataDir = `${DATA_DIR}/${name}`;
-  const mountPoint = cryptMountPoint(name);
+  const params = {
+    APP: name,
+    APP_DIR: `${APPS_DIR}/${name}`,
+    DATA_DIR: `${DATA_DIR}/${name}`,
+    MOUNT_POINT: cryptMountPoint(name),
+    HERE: direction === "in" ? "disk" : "volume",
+  };
   if (direction === "in") {
     return buildScript(
       "crypt-move-inventory-in",
-      { APP: name, APP_DIR: appDir, DATA_DIR: dataDir, MOUNT_POINT: mountPoint },
-      `${INVENTORY_HELPERS}
+      params,
+      `${FAIL}
+${MOVE_HELPERS}
+${INVENTORY_HELPERS}
 if [ -d "$DATA_DIR" ]; then
   for _d in "$DATA_DIR"/*; do
     [ -d "$_d" ] || continue
     _n=$(basename "$_d")
     _b=$(dir_bytes "$_d")
     printf 'data\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$MOUNT_POINT/data/$_n" "\${_b:-0}"
-    note_data "$_d"
+    note_data "data/$_n" "$_d" "$MOUNT_POINT/data/$_n"
   done
 fi
+_seen=' '
+note_volume() {
+  _b=$(dir_bytes "$2")
+  printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$2" "$MOUNT_POINT/volumes/$1" "$3" "\${_b:-0}"
+  note_data "volumes/$1" "$2" "$MOUNT_POINT/volumes/$1"
+  _seen="$_seen$1 "
+}
 if command -v docker >/dev/null 2>&1; then
   for _v in $(docker volume ls -q --filter "label=com.docker.compose.project=$APP" 2>/dev/null || true); do
     case "$_v" in "\${APP}_crypt_"*) continue ;; esac
@@ -701,36 +1002,56 @@ if command -v docker >/dev/null 2>&1; then
     _vk=$(printf '%s' "$_info" | cut -f 1)
     _mp=$(printf '%s' "$_info" | cut -f 2)
     [ -n "$_vk" ] && [ "$_vk" != "kamal-proxy-config" ] && [ -n "$_mp" ] && [ -d "$_mp" ] || continue
-    _b=$(dir_bytes "$_mp")
-    printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_vk" "$_mp" "$MOUNT_POINT/volumes/$_vk" "$_v" "\${_b:-0}"
-    note_data "$_mp"
+    note_volume "$_vk" "$_mp" "$_v"
   done
 fi
-if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
-  _sb=$(dir_bytes "$APP_DIR/.snapshots")
-  printf 'snapshots\\t%s\\n' "\${_sb:-0}"
-  note_data "$APP_DIR/.snapshots"
-fi`,
+# What a move out had copied before Docker knew the volume.
+for _key in $(moved_keys); do
+  case "$_key" in volumes/*) _vk="\${_key#volumes/}" ;; *) continue ;; esac
+  case "$_seen" in *" $_vk "*) continue ;; esac
+  _mp="/var/lib/docker/volumes/\${APP}_\${_vk}/_data"
+  if holds_data "$_mp"; then note_volume "$_vk" "$_mp" "\${APP}_\${_vk}"; fi
+done
+if [ -e "$SNAP.crypt-old" ]; then
+  printf 'stale\\t%s\\told\\n' "$SNAP.crypt-old"
+elif real_folder "$SNAP"; then
+  note_snapshots "$SNAP"
+fi
+[ ! -e "$SNAP.crypt-new" ] || printf 'stale\\t%s\\tpartial\\n' "$SNAP.crypt-new"`,
       { tolerant: true },
     );
   }
   return buildScript(
     "crypt-move-inventory-out",
-    {
-      APP: name,
-      DATA_DIR: dataDir,
-      MOUNT_POINT: mountPoint,
-      UNFINISHED: `${mountPoint}/${CRYPT_MOVE_UNFINISHED.in}`,
-    },
-    `${INVENTORY_HELPERS}
-if [ -f "$UNFINISHED" ]; then note_data() { :; }; fi
+    params,
+    `${FAIL}
+${MOVE_HELPERS}
+${INVENTORY_HELPERS}
+disk_volume() { printf '/var/lib/docker/volumes/%s_%s/_data' "$APP" "$1"; }
+if ! mountpoint -q "$MOUNT_POINT"; then
+  if ! only_teardown_left; then
+    printf 'locked\\n'
+    exit 0
+  fi
+  # The volume is only to be removed: what was in it is known from the move's own record.
+  for _key in $(moved_keys); do
+    _n="\${_key#*/}" _d="$MOUNT_POINT/$_key"
+    case "$_key" in
+      data/*) printf 'data\\t%s\\t%s\\t%s\\t0\\n' "$_n" "$_d" "$DATA_DIR/$_n" ;;
+      volumes/*) printf 'volume\\t%s\\t%s\\t%s\\t%s\\t0\\n' "$_n" "$_d" "$(disk_volume "$_n")" "\${APP}_crypt_\${_n}" ;;
+      *) continue ;;
+    esac
+    printf 'stale\\t%s\\told\\nfinish\\t%s\\n' "$_d" "$_d"
+  done
+  exit 0
+fi
 if [ -d "$MOUNT_POINT/data" ]; then
   for _d in "$MOUNT_POINT/data"/*; do
     [ -d "$_d" ] || continue
     _n=$(basename "$_d")
     _b=$(dir_bytes "$_d")
     printf 'data\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$DATA_DIR/$_n" "\${_b:-0}"
-    note_data "$_d"
+    note_data "data/$_n" "$_d" "$DATA_DIR/$_n"
   done
 fi
 if [ -d "$MOUNT_POINT/volumes" ]; then
@@ -738,57 +1059,98 @@ if [ -d "$MOUNT_POINT/volumes" ]; then
     [ -d "$_d" ] || continue
     _n=$(basename "$_d")
     _b=$(dir_bytes "$_d")
-    printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "/var/lib/docker/volumes/\${APP}_\${_n}/_data" "\${APP}_crypt_\${_n}" "\${_b:-0}"
-    note_data "$_d"
+    printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$(disk_volume "$_n")" "\${APP}_crypt_\${_n}" "\${_b:-0}"
+    note_data "volumes/$_n" "$_d" "$(disk_volume "$_n")"
   done
 fi
-if [ -d "$MOUNT_POINT/snapshots" ]; then
-  _sb=$(dir_bytes "$MOUNT_POINT/snapshots")
-  printf 'snapshots\\t%s\\n' "\${_sb:-0}"
-  note_data "$MOUNT_POINT/snapshots"
+if [ -d "$VSNAP" ]; then
+  if ! volume_snapshots_stale; then
+    note_snapshots "$VSNAP"
+  elif holds_data "$VSNAP"; then
+    if [ "$m_dir" = in ]; then _why=partial; else _why=old; fi
+    printf 'stale\\t%s\\t%s\\n' "$VSNAP" "$_why"
+  fi
 fi`,
     { tolerant: true },
   );
 }
 
-/** Parses stdout of {@link renderCryptMoveInventoryScript} into a {@link CryptMoveInventory}. */
+const InventoryMarkerSchema = z.strictObject({
+  direction: z.enum(["in", "out"]),
+  phase: z.enum(["copying", "switching", "switched"]),
+});
+
+/**
+ * Parses stdout of {@link renderCryptMoveInventoryScript} into a {@link CryptMoveInventory}. Data it
+ * can't read stops it: left out, it would stay behind without a word.
+ * @throws OpsCrewError `PHASE_PRECONDITION`
+ */
 export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
   const items: CryptMoveItem[] = [];
   const filled: string[] = [];
+  const stale: StaleCopy[] = [];
+  const newest: Record<string, number> = {};
+  const finish = new Set<string>();
+  let marker: CryptMoveInventory["marker"];
+  let locked = false;
   let snapshotsBytes = 0;
+  const unreadable = (what: string) =>
+    new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew can't tell how to move ${what} on the server, so it moves nothing rather than leave it behind.`,
+      {
+        hint: "A data folder's name can have up to 64 lowercase letters, digits, dots, dashes and underscores. Rename or remove that folder if the app doesn't use it, then run the command again.",
+      },
+    );
+  const pathOf = (value: string | undefined) => {
+    const path = SafePathSchema.safeParse(value);
+    if (!path.success) throw unreadable(value ?? "an unnamed folder");
+    return path.data;
+  };
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
     const parts = line.split("\t");
-    if (parts[0] === "data" && parts.length === 5) {
-      const bytes = /^\d+$/.test(parts[4] ?? "") ? Number(parts[4]) : 0;
+    const [kind, first, second] = parts;
+    if (kind === "data" || kind === "volume") {
+      const size = parts.at(-1) ?? "";
       const parsed = CryptMoveItemSchema.safeParse({
-        kind: "data",
-        name: parts[1],
-        sourcePath: parts[2],
+        kind,
+        name: first,
+        sourcePath: second,
         destPath: parts[3],
-        bytes,
+        ...(kind === "volume" ? { dockerVolume: parts[4] } : {}),
+        bytes: /^\d+$/.test(size) ? Number(size) : 0,
       });
-      if (parsed.success) items.push(parsed.data);
-    } else if (parts[0] === "volume" && parts.length === 6) {
-      const bytes = /^\d+$/.test(parts[5] ?? "") ? Number(parts[5]) : 0;
-      const parsed = CryptMoveItemSchema.safeParse({
-        kind: "volume",
-        name: parts[1],
-        sourcePath: parts[2],
-        destPath: parts[3],
-        dockerVolume: parts[4],
-        bytes,
-      });
-      if (parsed.success) items.push(parsed.data);
-    } else if (parts[0] === "snapshots" && parts.length === 2 && /^\d+$/.test(parts[1] ?? "")) {
-      snapshotsBytes = Number(parts[1]);
-    } else if (parts[0] === "holds" && parts.length === 2) {
-      const path = SafePathSchema.safeParse(parts[1]);
-      if (path.success) filled.push(path.data);
+      if (!parsed.success || parts.length !== (kind === "data" ? 5 : 6)) {
+        throw unreadable(`${first ?? "an unnamed folder"} (${second ?? "no path"})`);
+      }
+      items.push(parsed.data);
+    } else if (kind === "snapshots" && /^\d+$/.test(first ?? "")) {
+      snapshotsBytes = Number(first);
+    } else if (kind === "holds") {
+      filled.push(pathOf(first));
+    } else if (kind === "stale" && (second === "partial" || second === "old")) {
+      stale.push({ path: pathOf(first), why: second });
+    } else if (kind === "finish") {
+      finish.add(pathOf(first));
+    } else if (kind === "newest" && /^\d+$/.test(second ?? "")) {
+      newest[pathOf(first)] = Number(second);
+    } else if (kind === "marker") {
+      marker = InventoryMarkerSchema.parse({ direction: first, phase: second });
+    } else if (kind === "locked") {
+      locked = true;
     }
   }
-  return { items, snapshotsBytes, filled };
+  return {
+    items: items.map((item) => (finish.has(item.sourcePath) ? { ...item, finish: true } : item)),
+    snapshotsBytes,
+    filled,
+    stale,
+    ...(marker === undefined ? {} : { marker }),
+    locked,
+    newest,
+  };
 }
 
 /** Reads the server-side move-in or move-out data inventory as root (read-only). */
