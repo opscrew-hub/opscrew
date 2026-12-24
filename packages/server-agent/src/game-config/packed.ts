@@ -4,7 +4,7 @@
  * can change while every other keeps its bytes; the adapter never returns those.
  */
 
-import { MAX_CONFIG_ITEMS } from "./adapter";
+import { MAX_CONFIG_SETTINGS } from "./adapter";
 
 /** One member's value: its offsets in the packed text, quotes included. */
 export interface PackedMember {
@@ -65,7 +65,7 @@ export function parsePacked(raw: string): PackedMember[] | undefined {
       BARE.lastIndex = at;
       at += BARE.exec(raw)?.[0].length ?? 0;
     }
-    if (members.length === MAX_CONFIG_ITEMS) return undefined;
+    if (members.length === MAX_CONFIG_SETTINGS) return undefined;
     members.push({ name, start, end: at, form });
     blanks();
     if (at === last) return members;

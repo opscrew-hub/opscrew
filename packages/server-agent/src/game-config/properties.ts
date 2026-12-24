@@ -23,6 +23,7 @@ import {
   type GameConfigAdapter,
   type GameConfigField,
   isConfigRefusal,
+  MAX_CONFIG_SETTINGS,
   type ParsedConfig,
 } from "./adapter";
 import {
@@ -150,6 +151,7 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
     if (key === undefined || value === undefined) {
       return { code: "unsupported-content", line: start + 1 };
     }
+    if (entries.length === MAX_CONFIG_SETTINGS) return { code: "too-large" };
     entries.push({
       key,
       value,

@@ -4,7 +4,12 @@
  * continue, is refused with its line number. Values have no escapes and are written as they are.
  * In a file with `//` comments, a value holding ` //` can't be placed: it could end there.
  */
-import { type ConfigRefusal, type GameConfigAdapter, isConfigRefusal } from "./adapter";
+import {
+  type ConfigRefusal,
+  type GameConfigAdapter,
+  isConfigRefusal,
+  MAX_CONFIG_SETTINGS,
+} from "./adapter";
 import {
   type LineDoc,
   type LineEntry,
@@ -41,6 +46,7 @@ function parse(bytes: Uint8Array): KeyValueDoc | ConfigRefusal {
     if (text.endsWith("\\")) return { code: "unsupported-content", line: index + 1 };
     const span = splitKeyValue(text);
     if (!span) return { code: "unsupported-content", line: index + 1 };
+    if (entries.length === MAX_CONFIG_SETTINGS) return { code: "too-large" };
     entries.push({ ...span, line: index, scope: "", quoted: false });
   }
   return { format: "keyvalue", file, entries, slashes };

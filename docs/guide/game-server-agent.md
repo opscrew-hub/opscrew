@@ -1062,7 +1062,7 @@ restart is needed. It never holds a value.
 | `path-escape` | The path leaves the folder it starts in, passes through a link, or names a file LinuxGSM or the system reads, or with `root: home` one that is no game's settings. | Make every folder on the way a real folder, or remove the entry from the plan. |
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
-| `too-large` | The file is over 1 MiB, or has more than about 10,000 settings or 20,000 lines. | Make it smaller by hand, then try again. |
+| `too-large` | The file is over 1 MiB, or has more than about 8,000 settings or 16,000 lines. | Make it smaller by hand, then try again. |
 | `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
 | `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
 | `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |

@@ -62,7 +62,7 @@ class NotJson extends Error {
 
 /**
  * Parses text as strict JSON: no comments, no trailing commas, nothing after the value. Nesting
- * too deep for the parser's recursion is refused on line 1, and more values than the agent keeps
+ * too deep for the parser's recursion is refused on line 1, and more names and values than the agent keeps
  * are `too-large`: a first pass, which keeps nothing, counts them.
  */
 function parseStrict(text: string): Node | ConfigRefusal {
@@ -75,6 +75,7 @@ function parseStrict(text: string): Node | ConfigRefusal {
       text,
       {
         onObjectBegin: count,
+        onObjectProperty: count,
         onArrayBegin: count,
         onLiteralValue: count,
         onError: (_error, offset) => {

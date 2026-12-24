@@ -11,6 +11,7 @@ import {
   type FieldValue,
   type GameConfigAdapter,
   isConfigRefusal,
+  MAX_CONFIG_SETTINGS,
 } from "./adapter";
 import {
   INI_NOT_WRITABLE,
@@ -67,6 +68,7 @@ function parse(bytes: Uint8Array): IniDoc | ConfigRefusal {
     if (!span) return { code: "unsupported-content", line: index + 1 };
     const raw = text.slice(span.valueStart, span.valueEnd);
     const quoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"');
+    if (entries.length === MAX_CONFIG_SETTINGS) return { code: "too-large" };
     entries.push({ ...span, line: index, scope, quoted, joined: joined[index] === true });
     ends.set(scope, joined[index] ? undefined : index + 1);
   }
