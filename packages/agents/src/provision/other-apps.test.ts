@@ -9,6 +9,7 @@ import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema
 import { cloudProvider } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { appMemoryMb } from "../shared/memory";
+import { botPlan } from "../shares/__fixtures__/first-apps";
 import {
   createProject,
   createTestPhaseDeps,
@@ -58,6 +59,15 @@ function json(body: unknown, status = 200): Response {
 /** A fake Hetzner API with cx23 (4 GB, 40 GB) and cx33 (8 GB, 80 GB) in nbg1. */
 const hetznerApi: FetchLike = async (input, init) => {
   const url = new URL(String(input));
+  // Cloudflare's published ranges, which `target.sharedWeb` holds the web ports to (108).
+  if (url.pathname === "/client/v4/ips") {
+    const [ipv4, ipv6] = CLOUDFLARE;
+    return json({
+      success: true,
+      errors: [],
+      result: { ipv4_cidrs: [ipv4], ipv6_cidrs: [ipv6] },
+    });
+  }
   if (new Headers(init?.headers).get("authorization") !== `Bearer ${HCLOUD}`) {
     return json({ error: { message: "bad token" } }, 401);
   }
@@ -375,8 +385,9 @@ describe.skipIf(!findExecutable("git"))(
       });
 
       it("refuses an app that comes behind Cloudflare's proxy from a DNS of its own", async () => {
+        // The other app is served with DNS only, as this one was until now.
         const t = await provisionWith(proxiedPlan(), rendered({ web: OPEN }), {
-          records: [secondAppRecord()],
+          records: [{ ...secondAppRecord(), access: "public" }],
         });
         const error = await refusedBeforeAnyChange(t);
         expect(error.message).toContain(
@@ -414,6 +425,109 @@ describe.skipIf(!findExecutable("git"))(
             { skipOtherAppsCheck: true },
           ),
         );
+      });
+    });
+
+    describe("the websites beside a first app without one (108, FR-10806)", () => {
+      /** A deployed bot, with `target.sharedWeb` when `limited`. */
+      const bot = (limited: boolean, deployment: Record<string, unknown> = APPLIED): DeployPlan => {
+        const plan = botPlan();
+        const target = {
+          ...plan.target,
+          serverType: "cx23",
+          ...(limited ? { sharedWeb: "cloudflare" } : {}),
+        };
+        return { ...plan, target, deployment } as DeployPlan;
+      };
+      const proxied = secondAppRecord();
+      const direct: AppRecord = { ...proxied, access: "public" };
+      const warned = (t: Pick<Project, "deps">) =>
+        t.deps.reporter.lines.filter((line) => line.level === "warn").map((line) => line.message);
+
+      it("refuses a plan without target.sharedWeb while a site there is behind Cloudflare, naming it and design", async () => {
+        // Also once the last run limited the ports: this one would open them past the proxy.
+        for (const web of [OPEN, CLOUDFLARE]) {
+          const t = await provisionWith(bot(false), rendered({ web }), { records: [proxied] });
+          const error = await refusedBeforeAnyChange(t);
+          expect(error.message).toBe(
+            `"inventory" on this app's server is served behind Cloudflare's proxy, and opscrew/plan.yaml has no target.sharedWeb, so the server's firewall would let everyone reach it past it. Nothing was changed.`,
+          );
+          expect(error.hint).toMatch(
+            /^Run `opscrew design`, which adds target\.sharedWeb: cloudflare, then `opscrew provision/,
+          );
+        }
+      });
+
+      it("refuses target.sharedWeb while a site there is served with DNS only", async () => {
+        const t = await provisionWith(bot(true), rendered(), { records: [direct] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toContain(
+          `"inventory" on this app's server isn't served behind Cloudflare's proxy, and target.sharedWeb in opscrew/plan.yaml lets only Cloudflare's addresses reach ports 80 and 443`,
+        );
+        expect(error.hint).toContain("which removes target.sharedWeb");
+      });
+
+      it("limits the web ports once the plan agrees, and opens them again when the last site left", async () => {
+        const joined = await provisionWith(bot(true), rendered(), { records: [proxied] });
+        wentOn(joined);
+        expect(JSON.parse(await readFile(joined.tfvarsFile, "utf8")).http_allowed_cidrs).toEqual(
+          CLOUDFLARE,
+        );
+        // A site that left breaks nothing, whether or not the plan was designed again (FR-10807).
+        for (const plan of [bot(true), bot(false)]) {
+          wentOn(await provisionWith(plan, rendered({ web: CLOUDFLARE })));
+        }
+        wentOn(await provisionWith(bot(false), rendered(), { records: [direct] }));
+      });
+
+      it("goes on, warns or refuses as for the ports when it can't look (FR-9427)", async () => {
+        const refused = await refusedBeforeAnyChange(
+          await provisionWith(bot(true, DEPLOYED), rendered({ web: CLOUDFLARE }), {
+            fails: unreachable(),
+          }),
+        );
+        expect(refused.message).toContain("or whether target.sharedWeb there fits");
+        expect(refused.hint).toContain("and sets target.sharedWeb");
+        const skipped = await provisionWith(
+          bot(true, DEPLOYED),
+          rendered({ web: CLOUDFLARE }),
+          { fails: unreachable() },
+          { skipOtherAppsCheck: true },
+        );
+        expect(skipped.error).toBeUndefined();
+        expect(warned(skipped).join("\n")).toContain("going on as you asked");
+
+        const plain = await provisionWith(bot(false, DEPLOYED), rendered(), {
+          fails: unreachable(),
+        });
+        expect(plain.error).toBeUndefined();
+        expect(warned(plain).join("\n")).toContain("sets target.sharedWeb for its website");
+
+        const unread = await refusedBeforeAnyChange(
+          await provisionWith(bot(true), rendered({ web: CLOUDFLARE }), {
+            unreadable: ["ledger"],
+          }),
+        );
+        expect(unread.message).toContain('"ledger"');
+        expect(unread.message).toContain("or whether target.sharedWeb there fits");
+        // The ports would open to everyone, and nobody can tell what runs there.
+        await refusedBeforeAnyChange(
+          await provisionWith(bot(false), rendered({ web: CLOUDFLARE }), {
+            fails: unreachable(),
+          }),
+        );
+      });
+
+      it("lets the first app's own later website join them behind the proxy (FR-10809)", async () => {
+        wentOn(await provisionWith(proxiedPlan(), rendered(), { records: [proxied] }));
+        const helper: AppRecord = { ...direct, app: "helper", hostnames: [], web: false };
+        wentOn(await provisionWith(proxiedPlan(), rendered(), { records: [helper] }));
+      });
+
+      it("plans no switch of the reverse proxy that another app's site runs", async () => {
+        const t = await provisionWith(bot(false), rendered(), { records: [direct] });
+        wentOn(t);
+        expect(t.printed()).not.toContain("switches the server's proxy");
       });
     });
 

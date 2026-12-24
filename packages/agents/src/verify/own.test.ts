@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
 import { renderRunbook, tunnelMode } from "@opscrew/iac-templates";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { recordOwnServer, recordServerAddress } from "../shared";
+import { botPlan } from "../shares/__fixtures__/first-apps";
+import { firstAppPaths } from "../shares/reference";
 import {
   CLOUDFLARE_IPV4,
   CLOUDFLARE_IPV6,
@@ -285,6 +287,49 @@ describe("runVerify on a server the user owns", () => {
     expect(direct.remediation).toContain("web filter (in Docker's DOCKER-USER chain)");
     expect(direct.remediation).toContain("`opscrew provision`");
     expect(JSON.stringify(direct)).not.toContain(OWN_IPV4);
+  });
+
+  it("beside another app's bot, port 443 that answers past Cloudflare names that app's step (108)", async () => {
+    const plan = ownPlan();
+    const joinedPlan = DeployPlanSchema.parse({
+      ...plan,
+      target: { ...plan.target, shares: { app: "bot", provider: "hetzner" } },
+    });
+    const deps = await setup(joinedPlan, { host: OWN_IPV4, port: 22 });
+    const root = join(deps.paths.root, "elsewhere", "bot");
+    await recordOwnServer(deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "opscrew",
+      agent: true,
+      reachable: true,
+      shares: { root, environment: "prod" },
+    });
+    await recordServerAddress(deps.paths, { ipv4: OWN_IPV4 });
+    const first = firstAppPaths(deps.paths, { root, environment: "prod" }).files.plan;
+    const remediation = async (target: Record<string, unknown>) => {
+      const bot = botPlan("bot");
+      await writeArtifact("plan", first, {
+        ...bot,
+        target: { ...bot.target, ...target },
+      } as DeployPlan);
+      const result = await runVerify(deps, {
+        resolver,
+        fetch: fakeSite().fetch,
+        tlsConnect: cert,
+        tcpConnect: async () => true,
+        cloudflareRanges: CLOUDFLARE_RANGES,
+      });
+      const origin = byId(result.checks, "origin-not-direct");
+      expect(origin.status).toBe("fail");
+      return origin.remediation;
+    };
+    const step = await remediation({});
+    expect(step).toContain('In the project of "bot", run `opscrew design`');
+    expect(step).toContain("target.sharedWeb: cloudflare");
+    expect(step).not.toContain("elsewhere");
+    // That app's plan has it: this app's own next step, as before.
+    expect(await remediation({ sharedWeb: "cloudflare" })).not.toContain("target.sharedWeb");
   });
 
   it("behind the web filter, port 443 must not answer on the server's IPv6 address either", async () => {

@@ -9,8 +9,9 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inventoryPlan, secondAppProject } from "../provision/__fixtures__/second-app";
-import { secondAppPortsStep } from "../provision/own";
+import { secondAppPortsStep, secondAppWebStep } from "../provision/own";
 import { readOwnServer, recordOwnServer } from "../shared";
+import { botPlan } from "../shares/__fixtures__/first-apps";
 import { exportFacts } from "../shares/facts";
 import {
   createdServerFacts,
@@ -23,7 +24,13 @@ import {
   testPlan,
 } from "../testing";
 import { addOnDemandCopies } from "../testing/on-demand";
-import { otherAppsLines, removedAppPortsLines, secondAppPortsLines } from "./other-apps";
+import {
+  otherAppsLines,
+  removedAppPortsLines,
+  removedSiteLines,
+  secondAppPortsLines,
+  sitePastCloudflare,
+} from "./other-apps";
 import { componentStatusReport } from "./run";
 
 /** The first app's deps and plan, with a server whose inspection reports `facts` (or throws). */
@@ -225,6 +232,128 @@ describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)"
     ]);
     await having([2466, 2467].map((port) => ({ app: "inventory", port, protocol: "udp" })));
     expect(await secondAppPortsLines(s.deps, plan)).toEqual([]);
+  });
+});
+
+describe("a second app's site behind Cloudflare beside a first app without one (108)", () => {
+  /** The site `inventory` beside `shop`, a bot, whose plan `limited` says it limits the web ports. */
+  async function besideBot() {
+    const s = await secondAppProject();
+    const write = (limited: boolean) => {
+      const plan = botPlan();
+      return writeArtifact("plan", s.shared.first.files.plan, {
+        ...plan,
+        target: { ...plan.target, ...(limited ? { sharedWeb: "cloudflare" } : {}) },
+      } as DeployPlan);
+    };
+    await write(false);
+    return { s, write, first: async () => readArtifact("plan", s.shared.first.files.plan) };
+  }
+  const step =
+    "run `opscrew design`, then `opscrew provision`: its plan then has target.sharedWeb: cloudflare, and the firewall lets only Cloudflare's addresses reach ports 80 and 443";
+  /** `plan` served with DNS only. */
+  const dnsOnly = (plan: DeployPlan) =>
+    DeployPlanSchema.parse({
+      ...plan,
+      dns: { ...plan.dns, proxied: false },
+      security: { ...plan.security, httpAllowedFrom: "any" },
+    });
+
+  it("can be reached past the proxy until the first app's plan has target.sharedWeb (FR-10805)", async () => {
+    const { s, write, first } = await besideBot();
+    const plan = inventoryPlan();
+    const folder = `n the folder of "shop" (${s.shared.ref.root}), ${step}`;
+    expect(await secondAppWebStep(s.deps, plan, { plan: await first() })).toEqual([
+      `Next: i${folder}. Take this step before this site's first deploy. Until then, everyone can also reach this site past Cloudflare's proxy.`,
+    ]);
+    const deployed = {
+      ...plan,
+      deployment: { ...plan.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+    } as DeployPlan;
+    expect(
+      (await secondAppWebStep(s.deps, deployed, { plan: await first() })).join(),
+    ).not.toContain("first deploy");
+    const past = await sitePastCloudflare(s.deps, plan);
+    expect(past).toEqual({
+      message: `This site can also be reached past Cloudflare's proxy: the firewall of "shop"'s server lets everyone reach ports 80 and 443.`,
+      step: `I${folder}.`,
+      // A committed report names no folder of this computer.
+      reported: `In the project of "shop", ${step}.`,
+    });
+    const report = await componentStatusReport(s.deps, plan, offline());
+    expect(report.lines).toContain(`${past?.message} ${past?.step}`);
+
+    // A site with DNS only has no such line, and neither has the first app.
+    expect(await sitePastCloudflare(s.deps, dnsOnly(plan))).toBeUndefined();
+    expect(await secondAppWebStep(s.deps, dnsOnly(plan), { plan: await first() })).toEqual([]);
+    expect(await sitePastCloudflare(s.deps, await first())).toBeUndefined();
+
+    await write(true);
+    expect(await sitePastCloudflare(s.deps, plan)).toBeUndefined();
+    expect(await secondAppWebStep(s.deps, plan, { plan: await first() })).toEqual([]);
+    const limited = await componentStatusReport(s.deps, plan, offline());
+    expect(limited.lines.join("\n")).not.toContain("past Cloudflare's proxy");
+  });
+
+  it("says nothing beside a first app with a website, whose own plan limits the ports", async () => {
+    const s = await secondAppProject();
+    const plan = await readArtifact("plan", s.shared.first.files.plan);
+    expect(await sitePastCloudflare(s.deps, inventoryPlan())).toBeUndefined();
+    expect(await secondAppWebStep(s.deps, inventoryPlan(), { plan })).toEqual([]);
+  });
+
+  it("says what the server's facts can't tell (095)", async () => {
+    const { s, write } = await besideBot();
+    const own = await readOwnServer(s.deps.paths);
+    if (own === undefined) throw new Error("the second app has no login");
+    const having = async () => {
+      const facts = await exportFacts({ ...s.shared.deps, paths: s.shared.first });
+      await recordOwnServer(s.deps.paths, {
+        ...own,
+        hostKey: ED25519_FINGERPRINT,
+        shares: { facts },
+        joined: true,
+      });
+      return facts;
+    };
+    const facts = await having();
+    const project = `n the project of "shop", ${step}`;
+    expect(await sitePastCloudflare(s.deps, inventoryPlan())).toEqual({
+      message: `The facts this app has of "shop"'s server don't say that its firewall lets only Cloudflare's addresses reach ports 80 and 443. If it doesn't yet, this site can also be reached past Cloudflare's proxy.`,
+      step: `I${project}.`,
+      reported: `I${project}.`,
+    });
+    const [line] = await secondAppWebStep(s.deps, inventoryPlan(), { plan: facts.plan });
+    expect(line).toContain(`Next: i${project}.`);
+    expect(line).toContain("Skip this when that plan already has it.");
+    const left = async () =>
+      removedSiteLines(
+        s.deps,
+        inventoryPlan(),
+        createdServerFacts([secondAppRecord()]),
+        (await readOwnServer(s.deps.paths))?.shares,
+      );
+    expect((await left()).join()).toContain(
+      `The plan of "shop" may still let only Cloudflare's addresses reach ports 80 and 443`,
+    );
+    await write(true);
+    await having();
+    expect(await sitePastCloudflare(s.deps, inventoryPlan())).toBeUndefined();
+  });
+
+  it("says after the last such site left what the first app's plan still limits (FR-10807)", async () => {
+    const { s, write } = await besideBot();
+    const left = (records = [secondAppRecord()], plan = inventoryPlan()) =>
+      removedSiteLines(s.deps, plan, createdServerFacts(records), s.shared.ref);
+    // The step was never taken: nothing is limited.
+    expect(await left()).toEqual([]);
+    await write(true);
+    expect(await left()).toEqual([
+      `The plan of "shop" still lets only Cloudflare's addresses reach ports 80 and 443 (target.sharedWeb), which no website there needs now. Nothing breaks if you leave it. To open them to everyone again, in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\`.`,
+    ]);
+    // Another site behind the proxy needs it, and a site with DNS only never did.
+    expect(await left([secondAppRecord(), secondAppRecord({ app: "wiki" })])).toEqual([]);
+    expect(await left([secondAppRecord()], dnsOnly(inventoryPlan()))).toEqual([]);
   });
 });
 

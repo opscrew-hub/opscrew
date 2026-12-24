@@ -10,12 +10,15 @@ import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runDestroy } from "../destroy/run";
 import { runInterview } from "../interview/run";
 import { firstServer, SharedServer } from "../provision/__fixtures__/second-app";
 import { botPlan, gamePlan } from "./__fixtures__/first-apps";
 import {
   ANSWERS,
+  designFirst,
   designSecond,
+  destroyServices,
   firstProject,
   joinServices,
   provisionSecond,
@@ -108,6 +111,31 @@ describe.skipIf(!findExecutable("git"))(
         if (proxied) expect(said).not.toContain("served with DNS only");
         else expect(said).toContain(`This site is served with DNS only: "shop" has public ports`);
       });
+    });
+
+    it("behind Cloudflare beside a bot: the first app's step is named, taken once, and undone after it left (FR-10804, FR-10805, FR-10807)", async () => {
+      const { server, first, second } = await joined(botPlan(), "folder");
+      const provisioned = second.deps.reporter.text();
+      expect(provisioned).toContain(
+        `Next: in the folder of "shop" (${first.deps.paths.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then has target.sharedWeb: cloudflare, and the firewall lets only Cloudflare's addresses reach ports 80 and 443. Take this step before this site's first deploy.`,
+      );
+      expect((await designFirst(first, server)).target).toMatchObject({ sharedWeb: "cloudflare" });
+
+      // Once taken, provision names it no more.
+      const said = second.deps.reporter.lines.length;
+      await provisionSecond(second);
+      const again = second.deps.reporter.lines.slice(said).map((line) => line.message);
+      expect(again.join("\n")).not.toContain("target.sharedWeb");
+
+      second.engine.changes = [];
+      await runDestroy(second.deps, {
+        services: destroyServices(second),
+        confirm: async () => true,
+      });
+      expect(second.deps.reporter.text()).toContain(
+        `The plan of "shop" still lets only Cloudflare's addresses reach ports 80 and 443 (target.sharedWeb), which no website there needs now.`,
+      );
+      expect((await designFirst(first, server)).target).not.toHaveProperty("sharedWeb");
     });
 
     it.each(CLOUD_TARGET_PROVIDER_IDS)("at %s: a bot's from its folder", async (provider) => {

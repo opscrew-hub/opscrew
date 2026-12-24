@@ -286,16 +286,11 @@ export function joinServices(server: SharedServer): JoinServices {
 
 /**
  * `opscrew design` in the first project, provisioned before: it looks at `server` for the other
- * apps' public ports with the first app's deploy login, and returns the plan it wrote. `declared` is
- * its `opscrew/declared.yaml`: an app without a website says so there.
+ * apps' public ports with the first app's deploy login, and returns the plan it wrote. An app
+ * without a website stays one (its plan's `app.healthCheck`).
  */
-export async function designFirst(
-  first: FirstProject,
-  server: SharedServer,
-  declared?: string,
-): Promise<DeployPlan> {
+export async function designFirst(first: FirstProject, server: SharedServer): Promise<DeployPlan> {
   const { deps } = first;
-  if (declared !== undefined) await writeFile(deps.paths.files.declared, declared);
   const architecture: Architecture = {
     schemaVersion: 1,
     generatedAt: "2026-10-11T10:00:00.000Z",
