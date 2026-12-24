@@ -1028,8 +1028,14 @@ const UfwUndoParams = z.object({
   defaultRouted: PolicySchema,
 });
 
-/** A teardown's `ufw` step: the app's `opscrew-public-port` rules no other app lists (Q7, 094). */
-const UfwTeardownParams = z.strictObject({ publicPortRemove: RulesSchema });
+/**
+ * A teardown's `ufw` step: the app's `opscrew-public-port` rules no other app lists (Q7, 094), and
+ * OpsCrew's web rules once the last website goes (108).
+ */
+const UfwTeardownParams = z.strictObject({
+  publicPortRemove: RulesSchema.optional(),
+  webRemove: RulesSchema.optional(),
+});
 
 const UFW_HELPERS = `ufw_active() { ufw status 2>/dev/null | grep -q '^Status: active'; }
 ufw_added() { ufw show added 2>/dev/null || true; }
@@ -1108,22 +1114,32 @@ if [ "$DISABLE" = true ]; then ufw --force disable >/dev/null; fi`,
     });
   }
   if (purpose === "teardown") {
-    // Closes ports only, never SSH (a public port is never SSH's), so no dead-man switch.
+    // Closes ports only, never SSH (neither a public port nor a web port is SSH's), so no dead-man
+    // switch.
     const p = params(step, UfwTeardownParams);
     return scripts({
       name: "ufw.teardown",
-      params: { PUBLIC_REMOVE: p.publicPortRemove, PUBLIC_COMMENT: UFW_PUBLIC_PORT_COMMENT },
+      params: {
+        PUBLIC_REMOVE: p.publicPortRemove ?? "",
+        PUBLIC_COMMENT: UFW_PUBLIC_PORT_COMMENT,
+        WEB_REMOVE: p.webRemove ?? "",
+        WEB_COMMENT: UFW_WEB_COMMENT,
+      },
       helpers: UFW_HELPERS,
       verify: `  command -v ufw >/dev/null 2>&1 || return 0
   ADDED=$(ufw_added)
-  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then return 1; fi; done`,
+  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then return 1; fi; done
+  for r in $WEB_REMOVE; do if has_own_rule "$r" "$WEB_COMMENT"; then return 1; fi; done`,
       apply: `command -v ufw >/dev/null 2>&1 || exit 0
 ADDED=$(ufw_added)
 for r in $PUBLIC_REMOVE; do
   if has_own_rule "$r" "$PUBLIC_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
+done
+for r in $WEB_REMOVE; do
+  if has_own_rule "$r" "$WEB_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
 done`,
-      failed: "The app's public ports are still open in ufw.",
-      doing: "closing the app's public ports in ufw",
+      failed: "The app's ports are still open in ufw.",
+      doing: "closing the app's ports in ufw",
       timeoutMs: MINUTE,
     });
   }
@@ -1210,7 +1226,7 @@ for r in $PUBLIC_REMOVE; do
   if has_own_rule "$r" "$PUBLIC_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
 done
 if [ "$WEB" != true ]; then
-  # Tunnel mode: remove web rules OpsCrew added earlier, never the server's own.
+  # No app needs them: remove web rules OpsCrew added earlier, never the server's own.
   for r in $WEB_RULES; do
     if has_own_rule "$r" "$WEB_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
   done

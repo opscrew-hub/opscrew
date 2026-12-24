@@ -21,6 +21,8 @@ import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { hasDeployment } from "../shared/server-address";
 import {
+  CF_V4,
+  CF_V6,
   createProject,
   createTestPhaseDeps,
   DIGITALOCEAN_CREATE,
@@ -164,6 +166,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       lastApplyAt: "2026-10-11T12:00:00.000Z",
       provisionedPlanSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       provisionedBy: "0.0.0-test",
+      webPortsOpenTo: "any",
       generatedBy: "0.0.0-test",
     });
     // The apply changed the plan, so it says when.
@@ -1116,6 +1119,48 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(applied).toMatchObject({ applied: true, planHash: approved });
     expect(engine.calls).toEqual(["init", "validate", "plan", "apply"]);
     expect(engine.applied[0]?.planFile).toBe(saved?.planFile);
+  });
+
+  it("refuses a saved plan that opens the web ports to others than the plan asks now, before any change (108)", async () => {
+    const base = fakeCloudflare();
+    let ranges = { ipv4: CF_V4, ipv6: CF_V6 };
+    const planJson = {
+      ...planJsonFor({ proxied: true }),
+      // Where `tofu show -json` and `terraform show -json` give a root's variables.
+      variables: { http_allowed_cidrs: { value: [...CF_V4, ...CF_V6] } },
+    };
+    const { deps, engine, handler, services } = await setup({
+      plan: testPlan({ domain: "shop.example.com" }),
+      engine: new FakeEngine({ planJson }),
+      services: { cloudflare: { ...base, getIpRanges: async () => ranges } },
+    });
+    const { planHash } = await runProvision(deps, { services, planOnly: true });
+    const approveHashes = [planHash as string];
+    const file = deps.paths.files.plan;
+    const proxied = await readArtifact("plan", file);
+    await writeArtifact("plan", file, {
+      ...proxied,
+      dns: { ...proxied.dns, proxied: false },
+      security: { ...proxied.security, httpAllowedFrom: "any" },
+    });
+    const before = await readFile(file, "utf8");
+    const asked = handler.requests.length;
+    const error = await runProvision(deps, { services, approveHashes }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message: `The saved plan with the hash ${planHash} opens ports 80 and 443 of the server to others than opscrew/plan.yaml asks now, which is everyone. Nothing was changed.`,
+      hint: "Run `opscrew provision --plan-only` again, review the plan and approve the new hash.",
+    });
+    expect(engine.applied).toEqual([]);
+    expect(handler.requests).toHaveLength(asked);
+    expect(await readFile(file, "utf8")).toBe(before);
+
+    // New ranges of Cloudflare's since then are no other plan.
+    await writeArtifact("plan", file, proxied);
+    ranges = { ipv4: [...CF_V4.slice(1), "198.51.100.0/24"], ipv6: ["2001:db8::/32"] };
+    const applied = await runProvision(deps, { services, approveHashes });
+    expect(applied).toMatchObject({ applied: true, planHash });
+    expect((await readArtifact("plan", file)).deployment.webPortsOpenTo).toBe("cloudflare");
   });
 
   it("never applies a credential rotation's saved plan, which only that rotation applies", async () => {

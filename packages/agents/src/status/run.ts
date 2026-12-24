@@ -40,6 +40,7 @@ import {
 import { isCloudHost, managedDeployed } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
+import { siteWebPorts } from "../shares/web-ports";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
 import { appProcessCheck, readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
@@ -434,6 +435,9 @@ async function serverStatusReport(
         : [];
     // A second app's public ports its first app's plan doesn't open in the firewall yet (094).
     const sharedPorts = await secondAppPortsLines(deps, plan);
+    // Its website, while the first app's firewall doesn't fit how it is served (108).
+    const web = (await siteWebPorts(deps, plan))?.notice;
+    if (web !== undefined) sharedPorts.push(`${web.message} ${web.step}`);
     const runner = await runnerStatusLines(deps, plan, options.services);
     const remote = options.services?.remote;
     // Self-hosted monitoring's line (feature 020): this environment's servers still sending.

@@ -391,4 +391,25 @@ describe("the server firewall's check", () => {
     expect(missing.status).toBe("fail");
     expect(missing.message).toContain('iifname "tailscale0" tcp dport 22 accept');
   });
+
+  it("holds the web ports to Cloudflare for an app without a website with target.sharedWeb (108)", () => {
+    const base = plan({ httpAllowedFrom: "any" });
+    const { port: _port, healthPath: _path, ...app } = base.app;
+    const deployPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...app, healthCheck: { kind: "process" } },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      target: { ...base.target, sharedWeb: "cloudflare" },
+    });
+    const current = evaluate(deployPlan, CLOUDFLARE, answer(listing(BEHIND)));
+    expect(current.status).toBe("pass");
+    expect(current.message).toContain("the web ports from Cloudflare only");
+    // The server still has the rules from before the site joined.
+    const old = evaluate(deployPlan, CLOUDFLARE, answer(listing(OPEN)));
+    expect(old.status).toBe("fail");
+    expect(old.message).toContain(
+      "ports 80 and 443 accept 0.0.0.0/0 and ::/0, which the plan doesn't (it lets only Cloudflare's ranges reach them)",
+    );
+  });
 });

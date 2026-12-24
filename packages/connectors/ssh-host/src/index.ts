@@ -550,8 +550,10 @@ export {
   readableRecords,
   runnerOf,
   type StorageDevice,
+  takesPartInServing,
   tunnelOf,
   type UptimeReportFacts,
+  usesWebPorts,
 } from "./facts";
 export {
   buildGameAgentStep,

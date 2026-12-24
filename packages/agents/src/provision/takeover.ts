@@ -93,6 +93,25 @@ export async function clearApplyMarker(deps: Pick<PhaseDeps, "paths">): Promise<
   await rm(applyMarkerFile(deps.paths), { force: true });
 }
 
+/**
+ * `plan` without what it says of the last apply's web ports (`appliedWebPorts`) while an apply that
+ * stopped halfway left its marker in the environment `paths` belong to: it may have changed the
+ * firewall, so nobody knows whom that lets in until a provision finishes.
+ */
+export async function sinceStoppedApply(
+  paths: Pick<ProjectPaths, "stateDir">,
+  plan: DeployPlan,
+): Promise<DeployPlan> {
+  if (!(await exists(applyMarkerFile(paths)))) return plan;
+  const {
+    webPortsOpenTo: _web,
+    provisionedPlanSha256: _sha,
+    provisionedBy: _by,
+    ...deployment
+  } = plan.deployment;
+  return { ...plan, deployment };
+}
+
 /** What the plan does about the servers the state lost. */
 export interface LostServers {
   /** The servers the plan imports. */

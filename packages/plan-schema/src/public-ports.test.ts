@@ -440,3 +440,65 @@ describe("target.sharedPorts and serverPublicPortsOf (feature 094, FR-9406 and F
     expect(DeployPlanSchema.safeParse(udp).error?.issues ?? []).toEqual([]);
   });
 });
+
+describe("target.sharedWeb (feature 108, FR-10804)", () => {
+  /** The plan of an app without a website on a server OpsCrew created, with `target` changes. */
+  async function noWeb(target: Record<string, unknown>, changes: Record<string, unknown> = {}) {
+    const plan = parseArtifact("plan", await fixture("plan-no-web.yaml"), "plan-no-web.yaml");
+    return { ...plan, ...changes, target: { ...plan.target, ...target } };
+  }
+
+  it("takes cloudflare for every provider OpsCrew creates servers at, and leaves it out when absent", async () => {
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
+      const parsed = DeployPlanSchema.safeParse(
+        await noWeb({ provider, backups: false, sharedWeb: "cloudflare" }),
+      );
+      expect(parsed.error?.issues ?? [], provider).toEqual([]);
+      expect(parsed.data?.target, provider).toMatchObject({ sharedWeb: "cloudflare" });
+    }
+    expect(DeployPlanSchema.parse(await noWeb({})).target).not.toHaveProperty("sharedWeb");
+  });
+
+  it("takes no other value", async () => {
+    for (const sharedWeb of ["any", "edge", true, null]) {
+      const [issue, ...more] = issuesOf(DeployPlanSchema.safeParse(await noWeb({ sharedWeb })));
+      expect(issue?.path).toBe("target.sharedWeb");
+      expect(more).toEqual([]);
+    }
+  });
+
+  it("refuses it on the plan of an app that serves the web, whose own setting decides", async () => {
+    const plan = await noWeb({ sharedWeb: "cloudflare" });
+    const { healthCheck: _none, ...app } = plan.app;
+    const web = { ...plan, app: { ...app, port: 3000, healthPath: "/health" } };
+    expect(issuesOf(DeployPlanSchema.safeParse(web))).toEqual([
+      {
+        path: "target.sharedWeb",
+        message:
+          "is only for an app without a website: this app serves the web, so its own dns.proxied decides which addresses reach ports 80 and 443; remove target.sharedWeb",
+      },
+    ]);
+  });
+
+  it("takes it for a native game, which has no website whatever its port says", async () => {
+    const plan = await noWeb({ sharedWeb: "cloudflare" });
+    const { healthCheck: _none, ...app } = plan.app;
+    const game = {
+      ...plan,
+      app: { ...app, port: 3000, healthPath: "/health" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver" } },
+    };
+    expect(DeployPlanSchema.safeParse(game).error?.issues ?? []).toEqual([]);
+  });
+
+  it("refuses it on the user's own server and on an extra server", async () => {
+    const plan = await noWeb({});
+    const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
+    const target = { ...own, sharedWeb: "cloudflare" };
+    expect(DeployPlanSchema.safeParse({ ...plan, target }).success).toBe(false);
+    const { edge: _edge, ...cloud } = plan.target as Record<string, unknown>;
+    const servers = [{ name: "data", target: { ...cloud, sharedWeb: "cloudflare" } }];
+    const refused = DeployPlanSchema.safeParse({ ...plan, servers });
+    expect(JSON.stringify(refused.error?.issues)).toContain("sharedWeb");
+  });
+});

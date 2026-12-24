@@ -22,6 +22,9 @@ export function evaluateMailServerPolicies(plan: MailServerPlan): PolicyResult[]
     ...("sharedPorts" in target && (target.sharedPorts ?? []).length > 0
       ? ["other apps have ports there"]
       : []),
+    ...("sharedWeb" in target && target.sharedWeb !== undefined
+      ? ["other apps have websites there"]
+      : []),
     ...(own?.swarm === undefined ? [] : ["the server is part of a Docker Swarm"]),
     ...(runner === "github" ? [] : ["a CI runner is there"]),
     ...((plan.services ?? []).length + (plan.companions ?? []).length === 0

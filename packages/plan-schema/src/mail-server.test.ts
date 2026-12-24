@@ -124,6 +124,7 @@ describe("mailServer with the gate open (103)", () => {
       "another app's port",
       { target: { ...HETZNER, sharedPorts: [{ app: "game", port: 2001, protocol: "udp" }] } },
     ],
+    ["another app's website", { target: { ...HETZNER, sharedWeb: "cloudflare" } }],
     [
       "the server's CI runner",
       { environment: { name: "staging", deploySource: { from: "main" }, runner: "server" } },

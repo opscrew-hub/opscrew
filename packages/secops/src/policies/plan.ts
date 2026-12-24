@@ -12,6 +12,7 @@ import {
   allPublicPortsOf,
   type DeployPlan,
   requireWebProcess,
+  serverPublicPortsOf,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
@@ -182,6 +183,16 @@ function sshPolicyResult(
   );
 }
 
+/** `target.sharedWeb`: the edge in front of the other apps' websites, as this app has none (108). */
+function sharedWebOf({ target }: DeployPlan) {
+  return "sharedWeb" in target ? target.sharedWeb : undefined;
+}
+
+/** The edge whose addresses alone may reach the web ports: the other websites', else the app's. */
+function webEdge(deployPlan: DeployPlan) {
+  return sharedWebOf(deployPlan) ?? activeEdgeProvider(deployPlan);
+}
+
 /** `no-open-admin-ports` and, behind Cloudflare, `origin-cloudflare-only` for one firewall. */
 function openPortResults(
   firewall: PlannedResourceJson,
@@ -195,7 +206,12 @@ function openPortResults(
   const isAppServer =
     prefix === "" || prefix === "module.server." || prefix === "module.server_previous.";
   const declaredSet = isAppServer
-    ? new Set(allPublicPortsOf(deployPlan).map((p) => `${p.protocol}/${p.port}`))
+    ? new Set(
+        // The app's own ports, and the other apps' (`target.sharedPorts`) on a first app's server.
+        [...allPublicPortsOf(deployPlan), ...serverPublicPortsOf(deployPlan)].map(
+          (p) => `${p.protocol}/${p.port}`,
+        ),
+      )
     : new Set<string>();
   const open = openPorts(rules, networkPorts, declaredSet);
   const { admin: openAdminPorts, web: openWebPorts } = open;
@@ -222,7 +238,7 @@ function openPortResults(
     ),
   ];
   if (proxiedBehindCloudflare) {
-    const activeEdge = activeEdgeProvider(deployPlan);
+    const activeEdge = webEdge(deployPlan);
     const edgeName = activeEdge === undefined ? "Cloudflare" : edgeProvider(activeEdge).displayName;
     out.push(
       result(
@@ -1019,9 +1035,10 @@ export function evaluatePlanPolicies(
   const resources = plannedResources(planJson);
   const activeEdge = activeEdgeProvider(deployPlan);
   const proxiedBehindCompactEdge =
-    activeEdge !== undefined &&
-    edgeProvider(activeEdge).capabilities.originIpFiltering === "compact-cidrs" &&
-    deployPlan.security.httpAllowedFrom === "edge";
+    sharedWebOf(deployPlan) !== undefined ||
+    (activeEdge !== undefined &&
+      edgeProvider(activeEdge).capabilities.originIpFiltering === "compact-cidrs" &&
+      deployPlan.security.httpAllowedFrom === "edge");
   const results = PROVIDERS.flatMap((provider) =>
     providerPolicies(provider, planJson, resources, deployPlan, proxiedBehindCompactEdge, options),
   );
