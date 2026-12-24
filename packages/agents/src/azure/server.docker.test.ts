@@ -28,19 +28,21 @@ async function composeFile(): Promise<string> {
     allowBundled: false,
     allowWorkspaceFallback: true,
   });
-  const { target } = plugin.designTarget({
+  const { designTarget, applyOverrides, renderWorkflow } = plugin;
+  if (!designTarget || !applyOverrides || !renderWorkflow) throw new Error("Azure's package");
+  const { target } = designTarget({
     facts: { services: [] },
     requirements: { region: "eu-central", dnsProvider: "none" },
     preset: "lean",
   });
-  const workflow = plugin.renderWorkflow?.({
+  const workflow = renderWorkflow({
     appName: "shop",
     environment: "prod",
-    target: plugin.applyOverrides({ target, setFlags: ["compute=vm-compose"] }).target,
+    target: applyOverrides({ target, setFlags: ["compute=vm-compose"] }).target,
     containerPort: 8080,
     secretNames: ["APP_SECRET"],
   });
-  const { jobs } = parse(workflow?.content ?? "") as {
+  const { jobs } = parse(workflow.content) as {
     jobs: { deploy: { steps: { run?: string }[] } };
   };
   const script = jobs.deploy.steps.at(-1)?.run ?? "";
