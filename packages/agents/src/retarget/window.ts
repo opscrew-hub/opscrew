@@ -1211,8 +1211,9 @@ async function startOnData(
 
 /**
  * A server's new side whose deploy waits for data the window found nothing of, with `image`: it
- * starts the app there with {@link startOnData}, with no downtime, as the old side keeps serving,
- * then the marker goes. A failure leaves the deploys there waiting again.
+ * starts the app there with {@link startOnData}, with no downtime, as the old side keeps serving.
+ * The marker stays until the switch is settled, so no deploy before it says the version is live
+ * (#509). A failure leaves the deploys there waiting again.
  */
 async function startWithoutCopy(
   session: MoveSession,
@@ -1234,9 +1235,6 @@ async function startWithoutCopy(
     await quietly(session, clean, `stop the web server on ${words}`, () => fresh.stopEdge(session));
     throw error;
   }
-  await audited(session, "remove the move's marker", words, async () =>
-    fresh.markMove?.(session, undefined),
-  );
 }
 
 /** What a window changed on the new side so far. */

@@ -10,8 +10,10 @@ import {
   describeHold,
   HOLD_FILE,
   holdLine,
+  holdReasonCase,
   holdTest,
   moveWaitingTest,
+  NOT_DEPLOYED_REASONS,
   parseHold,
 } from "./holds";
 
@@ -145,4 +147,23 @@ describe("who holds the app", () => {
       "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",
     );
   });
+});
+
+describe("why a deploy put nothing live (#509)", () => {
+  it("has a word, or none on purpose, for each marker that stops a deploy", () => {
+    const stopping = Object.entries<AppMarker>(APP_MARKERS)
+      .filter(([, marker]) => marker.stops.includes("deploys"))
+      .map(([name]) => name);
+    expect(Object.keys(NOT_DEPLOYED_REASONS).sort()).toEqual(stopping.sort());
+  });
+
+  it.each(["", `rotation ${HASH}`, "move m1", "promotion p1", "somebody else", "move"])(
+    "says the holder's word in a script as the table does (%j)",
+    (text) => {
+      put(HOLD_FILE, text);
+      const script = `held="held $(cat ${HOLD_FILE})"; ${holdReasonCase("held", (word) => `echo ${word}`)}`;
+      const run = spawnSync("sh", ["-c", script], { cwd: join(root, "app"), encoding: "utf8" });
+      expect(run.stdout.trim()).toBe(NOT_DEPLOYED_REASONS.hold[parseHold(text).by]);
+    },
+  );
 });
