@@ -564,6 +564,6 @@ One pull request, `claude/565-any-game`, after wave 5 is merged. No change to th
 - [ ] T8921 The command, the MCP tool, the declaration and the guide
   - **Owns:** `packages/cli/src/commands/game.ts`, `packages/mcp-server/src/tools/`,
     `packages/plan-schema/src/declared.ts`, `docs/guide/game-server-agent.md`
-  - **Accept:** FR-8979, FR-8980, FR-8983, FR-8984, SC-8912; the containers test on both runtimes. The JSON's shape goes
+  - **Accept:** FR-8979, FR-8980, FR-8983, FR-8984, FR-8986, SC-8912; the containers test on both runtimes. The JSON's shape goes
     into `contracts/game-settings.md` here, for the hosted dashboard.
   - **Effort:** high.

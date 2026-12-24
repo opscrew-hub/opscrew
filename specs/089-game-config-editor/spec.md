@@ -543,6 +543,10 @@ description. A description adds labels, limits and help; it is never needed.
   `pointers` list of at most 50 and answers for those, with the same revision for an unchanged file.
   Without the list, a file with more than 50 answers `too-many-fields` and says to name them. The hello
   announces this. A plan with at most 50 per file keeps its bytes.
+- **FR-8986 (`--json`)** has a `version` of its shape. A boolean written as text comes with its two spellings
+  (`text`), as in a typed entry. Hidden settings and those the format can't place are counted apart. A
+  refusal is JSON too, with a stable code, the message and, for several formats, their names: no such file,
+  no format reads it, several formats, no login, not a game server.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
 - **SC-8913:** no output, log line or file written by the command holds a value from the settings file.
