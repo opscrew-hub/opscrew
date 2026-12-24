@@ -224,7 +224,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "forgejo-gitea-deploy": 16,
       "azure-pipelines-deploy": 12,
       "bitbucket-deploy": 12,
-      "deploy-steps": 17,
+      "deploy-steps": 18,
       "check-script": 7,
       "linuxgsm-ports": 1,
     });

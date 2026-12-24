@@ -289,7 +289,13 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       .flatMap(({ content }) => content.split("\n"))
       .map((line) => line.trim());
     expect(lines.join("\n")).not.toContain("^encryption ");
-    const check = lines.find((line) => line.startsWith("if [ -f .snapshots/.held ]")) ?? "";
+    // Not snapshot.sh's checks, which only report the hold.
+    const check =
+      lines.find(
+        (line) =>
+          line.startsWith("if [ -f .snapshots/.held ]") &&
+          line.includes("OpsCrew changed nothing on the server"),
+      ) ?? "";
     const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-hold-"));
     try {
       mkdirSync(join(dir, ".snapshots"));
