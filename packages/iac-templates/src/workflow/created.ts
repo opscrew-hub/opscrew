@@ -39,6 +39,12 @@ export const CREATED_SERVER_ADDRESS = "@@OPSCREW_ADDRESS@@";
  */
 export const CREATED_GATE = "/run/opscrew-created/on";
 
+/**
+ * What the start scripts put before a reason of their own. The created server's command passes on
+ * nothing else of what they print: an error of Docker's can quote a line of an env file.
+ */
+export const CREATED_WHY = "why: ";
+
 /** The program on `app` that brings the created servers to the current set, installed with the pool. */
 export const CREATED_COPIES_PROGRAM = "/usr/local/lib/opscrew/created-copies.sh";
 
@@ -166,7 +172,7 @@ function createdStart(plan: DeployPlan, service: string): string[] {
       ...startProcesses(
         [service],
         [
-          `echo ${shellQuote(`The worker ${service} stopped right after its start on the server ${CREATED_SERVER_NAME}.`)}`,
+          `echo ${shellQuote(`${CREATED_WHY}The worker ${service} stopped right after its start on the server ${CREATED_SERVER_NAME}.`)}`,
         ],
       ),
     ];
@@ -174,7 +180,7 @@ function createdStart(plan: DeployPlan, service: string): string[] {
   const route = healthPath(plan, "a web copy on a created server");
   const url = `http://${CREATED_SERVER_ADDRESS}:${APP_COPY_PROXY_PORT}${route}`;
   const header = host === undefined ? "" : ` -H ${shellQuote(`Host: ${host}`)}`;
-  const unhealthy = `The new version did not pass its health check (GET ${route}) on the server ${CREATED_SERVER_NAME}.`;
+  const unhealthy = `${CREATED_WHY}The new version did not pass its health check (GET ${route}) on the server ${CREATED_SERVER_NAME}.`;
   return [
     ...start,
     "for id in $(docker compose ps -aq app); do",
@@ -187,7 +193,7 @@ function createdStart(plan: DeployPlan, service: string): string[] {
       [`echo ${shellQuote(unhealthy)}`],
       [],
       WRITE_ENV,
-      `The copy's proxy is not published on ${CREATED_SERVER_ADDRESS}:${APP_COPY_PROXY_PORT} on the server ${CREATED_SERVER_NAME}: its private network is not up.`,
+      `${CREATED_WHY}The copy's proxy is not published on ${CREATED_SERVER_ADDRESS}:${APP_COPY_PROXY_PORT} on the server ${CREATED_SERVER_NAME}: its private network is not up.`,
     ),
     "answered=0",
     "for attempt in 1 2 3 4 5; do",

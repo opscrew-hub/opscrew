@@ -277,6 +277,16 @@ export {
   renderCrashLoopScript,
 } from "./crash-loop";
 export {
+  CREATED_BOOT_FILE,
+  CREATED_COPY_SCRIPT,
+  CREATED_COPY_VERSION,
+  CREATED_RUN_DIR,
+  createdCopyKeyLine,
+  createdCopyScriptSha256,
+  createdImageName,
+  renderCreatedCopyScript,
+} from "./created-copy";
+export {
   applyCryptRotateAdd,
   applyCryptRotateKill,
   applyCryptRotateTest,

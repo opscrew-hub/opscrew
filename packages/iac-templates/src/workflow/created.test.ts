@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { parse } from "yaml";
+import { testContext } from "../__fixtures__/plans";
 import { renderEdgeSite, renderRuntimeFiles, renderServerCompose } from "../runtime";
 import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
 import {
@@ -91,6 +92,7 @@ cmd="$1"; shift
 case "$cmd $*" in
   "ps "*) if [ -f "$FAKE_LOG.ids" ]; then cat "$FAKE_LOG.ids"; elif [ -n "$FAKE_IDS" ]; then for id in $FAKE_IDS; do echo "$id"; done; fi ;;
   "up "*" app") { [ -f "$FAKE_LOG.ids" ] && cat "$FAKE_LOG.ids"; echo new; } > "$FAKE_LOG.up"; mv "$FAKE_LOG.up" "$FAKE_LOG.ids" ;;
+  exec*"list --json"*) echo '{}' ;;
   exec*" deploy "*) [ -z "$FAKE_DEPLOY_FAILS" ] ;;
   port*) echo "10.200.4.18:18090" ;;
 esac`,
@@ -165,7 +167,7 @@ describe("what the created servers run (feature 100)", () => {
     expect(createdServices(plan)).toEqual([]);
     expect(createdEnvFiles(plan)).toEqual([]);
     expect(created(plan)).toEqual({});
-    const [workflow] = renderWorkflowFiles(plan, {});
+    const [workflow] = renderWorkflowFiles(plan, testContext());
     const text = [
       ...switchCommands(plan, []),
       ...rollbackCommands(plan),
@@ -188,10 +190,10 @@ describe("what the created servers run (feature 100)", () => {
   });
 
   it("is what a kept copy runs, plus the folder without which nothing starts again by itself", () => {
-    const kept = parse(
-      renderServerCompose(scalingPlan({ scaled: false }), "web-2")
-        .content.replaceAll("10.200.4.2:", `${CREATED_SERVER_ADDRESS}:`)
-        .replaceAll("web-2", CREATED_SERVER_NAME),
+    const kept = JSON.parse(
+      JSON.stringify(
+        parse(renderServerCompose(scalingPlan({ scaled: false }), "web-2").content),
+      ).replaceAll("10.200.4.2:", `${CREATED_SERVER_ADDRESS}:`),
     );
     const files = created(poolPlan({ canary: true }));
     const web = parse(files["app.compose.yaml"] ?? "");
@@ -213,8 +215,13 @@ describe("what the created servers run (feature 100)", () => {
   });
 
   it("leaves the server's name and address for the app's server to fill in", () => {
-    for (const [name, text] of Object.entries(created(poolPlan()))) {
-      expect(text, name).toContain(CREATED_SERVER_NAME.slice(0, 2));
+    const files = created(poolPlan());
+    expect(files["app.compose.yaml"]).toContain(CREATED_SERVER_ADDRESS);
+    expect(files["app.start.sh"]).toContain(CREATED_SERVER_ADDRESS);
+    for (const service of ["app", "mailer"]) {
+      expect(files[`${service}.start.sh`]).toContain(CREATED_SERVER_NAME);
+    }
+    for (const [name, text] of Object.entries(files)) {
       expect(text, name).not.toMatch(/10\.200\.4\.|web-8|job-8/);
     }
   });
@@ -407,11 +414,11 @@ describe.skipIf(!SH_OK)("a canary with a pool", () => {
 describe("the deploy workflow with a pool", () => {
   const plan = poolPlan();
   const workflow = (p: DeployPlan) =>
-    renderWorkflowFiles(p, {})
+    renderWorkflowFiles(p, testContext())
       .map((file) => file.content)
       .join("\n");
   const steps = (p: DeployPlan) =>
-    parse(renderWorkflowFiles(p, {})[0]?.content ?? "").jobs.deploy.steps as {
+    parse(renderWorkflowFiles(p, testContext())[0]?.content ?? "").jobs.deploy.steps as {
       name?: string;
       if?: string;
       run?: string;
@@ -438,9 +445,11 @@ describe("the deploy workflow with a pool", () => {
     expect(last?.run).toMatch(/\|\| echo "::warning::OpsCrew could not finish bringing[^\n]*$/m);
   });
 
-  it("knows no created server, no token of the pool, and never connects to one", () => {
+  it("connects to no created server and has no token of the pool", () => {
     const text = workflow(plan);
-    for (const slot of plan.scaling?.pool?.slots ?? []) expect(text).not.toContain(slot.address);
+    // The proxy's upstreams are all it knows of them, for the site it installs on the app's server.
+    expect(text).not.toMatch(/(@|HOST:? ?)10\.200\.4\.(18|19|20)/);
+    expect(text).not.toContain("10.200.4.20");
     expect(text).not.toMatch(/SERVER_(WEB_8|WEB_9|JOB_8)|HCLOUD|controller-token|POOL_TOKEN/);
   });
 });
