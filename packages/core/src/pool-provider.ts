@@ -83,7 +83,7 @@ export interface PoolRefusalWords {
 
 export interface PoolClientOptions
   extends Pick<ServerPoolOptions, "fetch" | "sleep" | "now" | "version"> {
-  /** The provider as errors name it: `Scaleway`. */
+  /** The provider as errors name it. */
   provider: string;
   baseUrl: string;
   /** The headers that carry the credential, asked for before each request. */
