@@ -72,8 +72,8 @@ and `target.choices` in `opscrew/plan.yaml`:
   the new region, and doesn't copy the data.
 - A deployed app keeps its compute with its sizes, and its database's size, also when OpsCrew's own
   choice is another now, or it would pick another preset. `design` says so and names the `--set` that
-  changes it. Another compute gives the app another address at Azure, and the app is down until its next
-  deploy.
+  changes it. Another compute deletes the service that runs now, with its address at Azure, and the app is
+  down until its next deploy.
 - A preset that you choose yourself (`--option`) isn't held back like that: it can change a deployed app's
   compute and its database's size. `design` warns you and says what changes from what to what. Between
   `azure-production-ha` and the others, the database's backups also change between one region and two,
@@ -143,14 +143,62 @@ kind of compute.
   it. Then the database refuses any other. Where OpsCrew can't make the driver use TLS (an app with
   `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
   without it, only from the app's private network. `design` and the approval say which one it is.
-  `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a restart.
+  `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a restart. A
+  database that an earlier OpsCrew made takes only connections with TLS until you set `false`.
+- **A MySQL database runs 8.4**, where
+  [new logins](https://learn.microsoft.com/en-us/azure/mysql/concepts-version-policy) sign in with
+  `caching_sha2_password`. Older drivers, such as Node's `mysql`, can't: `design` names the one your app
+  has, and which to use instead.
 - **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis. The cache takes only
   connections with TLS, and has one endpoint without sharding, so any Redis client with TLS works.
-- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
-  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
-  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
-  copied.
+- **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
+  `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays, and
+  the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`) moves
+  the app to the plan's, which starts empty: data, jobs and sessions aren't copied.
+  `database.connect=false` takes that choice back.
 - Both are reachable only from inside the app's network.
+
+### Variables you set outside OpsCrew
+
+On Container Apps, variables that you set in the Azure portal or with `az` go with the next deploy, which
+sets only what is in `opscrew/plan.yaml` and in the Key Vault. On App Service, a deploy sets those too, and
+leaves the web app's other settings and its connection strings as they are.
+
+Each `provision` compares the running app's variables with the plan and the Key Vault, and names what
+differs, never a value:
+
+- **In the plan, with no value in the Key Vault:** `provision` copies the value there.
+- **In the plan, with another value in the Key Vault:** the vault's stays, and the next deploy puts it
+  back. The approval names the variable, and says how to use the value on the app instead: for a secret of
+  yours, set the variable to it in your terminal and run `npx opscrew provision` again.
+- **One that OpsCrew sets itself on Container Apps,** such as Laravel's `APP_ENV` or `LOG_CHANNEL`: the next
+  deploy sets OpsCrew's value, and the approval names the variable. To keep yours, put `source: user` and
+  `secret: true` on it under `app.env`: `provision` then copies the value to the Key Vault.
+- **Not in the plan:** on Container Apps, and wherever the app moves to another compute, `provision` stops
+  and names it. Run `npx opscrew design`, which lists what the app's code reads, or add it to `app.env`
+  yourself. If the app needs it no longer, remove it from the app in the Azure portal. One that OpsCrew set
+  or stored for an earlier plan doesn't stop it: the approval says that the next deploy removes it.
+- **From a service connected to the Container App** (a service binding): `provision` stops, because OpsCrew
+  can't read the names of the variables it gives. List them under `app.env`, set their values in your
+  terminal and disconnect the service.
+- **A connection string of App Service** counts as the variable Azure makes of it, such as
+  `SQLAZURECONNSTR_main`.
+
+When the apply deletes the app that has such a value, `provision` first keeps the value on this computer,
+beside OpsCrew's other secrets, so that a run that stops halfway can be finished.
+
+For this, the identity in your terminal needs `Microsoft.App/containerApps/read` and
+`Microsoft.App/containerApps/listSecrets/action`, or `Microsoft.Web/sites/config/list/action`, and the role
+Key Vault Secrets Officer on the app's Key Vault, which the apply gives whoever runs it. When Azure refuses
+one, `provision` stops, names it and where to add it, and has changed nothing.
+
+An app that OpsCrew 0.2.17 or older deployed:
+
+- **On App Service:** the web app gets another name at the next apply, which deletes the old one with
+  everything you set on it. `provision` stops for each variable that isn't in the plan.
+- **On VM + Compose:** OpsCrew can't read `/opt/opscrew/compose.yml` on the server, and the next apply
+  replaces the server. `provision` stops until the plan lists what the code reads, and asks for the values
+  again.
 
 ### When a deploy counts as done
 
