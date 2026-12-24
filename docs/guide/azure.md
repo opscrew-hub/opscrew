@@ -46,6 +46,19 @@ month with 10 GB). A deploy pushes the image there and the app reads it with its
 the image is private and there is no registry password. A plan from before OpsCrew did that stays on
 GitHub's registry, where Azure can read only a public package: run `opscrew design` again to change it.
 
+Old images stay in the registry until you delete them. This deletes those older than 30 days and
+always keeps the newest three. Add `--dry-run` after `--untagged` to see first what it would delete,
+and don't run it while the app is rolled back to an older image:
+
+```bash
+az acr run --registry <registry> --cmd "acr purge --filter '<app>:.*' --ago 30d --min-tags 3 --untagged" /dev/null
+```
+
+The names of the Key Vault, the database server, the registry, the storage account and an App Service
+are unique among all of Azure's customers, so each has eight characters of its own for your
+subscription, app and environment (`kv-shop-prod-1a2b3c4d`). When one is taken anyway, the failed
+`provision` says what to do: it is usually left from an earlier deployment of the same app.
+
 An app with a database needs OpenTofu or Terraform 1.11 or newer on your computer.
 
 Supported compute kinds: `container-apps` (default), `app-service` (Linux B1/P0v3), and `vm-compose` (`Standard_B2ats_v2` bridge for VPS/Compose apps moving to Azure).
@@ -66,8 +79,9 @@ Azure already has stay as they are.
 
 Each deploy then gives the app its settings. For every value in the Key Vault, the deploy workflow has
 only a reference, as an environment variable of the same name: the app's managed identity reads the
-value, and the workflow's own identity can't read the vault. On VM + Compose, the server reads the
-values itself at each deploy (see [below](#an-app-on-a-virtual-machine)).
+value, and the workflow's own identity can't read the vault. It can read a Container App's secret
+values through Azure's API, though: it can also deploy code that reads them. On VM + Compose, the
+server reads the values itself at each deploy (see [below](#an-app-on-a-virtual-machine)).
 
 - **Database:** OpsCrew makes a database `app` and a login `opscrew`, sets that login's password after
   the apply, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
@@ -75,6 +89,46 @@ values itself at each deploy (see [below](#an-app-on-a-virtual-machine)).
 - **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis, over TLS. The
   cache has one endpoint without sharding, so any Redis client works.
 - Both are reachable only from inside the app's network.
+
+### PostgreSQL extensions
+
+Azure lets a database turn on only the extensions that its server allows. Name yours in
+[`opscrew/declared.yaml`](declared-app.md) under the `postgres` service's `options.extensions`, or
+once with `--set database.extensions=vector,pg_trgm`, and the infrastructure allows them. OpsCrew can't
+reach the database inside its network, so your migrations turn them on:
+`CREATE EXTENSION IF NOT EXISTS vector;`. OpsCrew allows every extension it knows on Azure, and names
+any other before anything is made.
+
+### Files and object storage
+
+For an app that uses S3, the design adds Azure Blob Storage. It **doesn't speak S3**: change the app to
+Azure's own SDK, or keep the S3 storage you have and give the app its settings.
+
+- The storage is reachable only from inside the app's network, on every kind of compute, by its normal
+  name (`https://<account>.blob.core.windows.net`, the `storage_url` output).
+- There are no storage keys. The app signs in with its managed identity: give Azure's SDK the
+  `runtime_client_id` output as the client id. That identity may also create the containers it needs.
+
+### Message queues
+
+OpsCrew doesn't set up Azure Service Bus or another queue on Azure, and doesn't price one. Use a broker
+of your own and give the app its address as a setting. An app whose jobs run through Redis has its
+queue in the cache.
+
+### A network you already have
+
+`--set pins.existingVnetId=<the network's resource id>` puts the app in a virtual network of yours, in
+the same region and subscription. Several apps can share one.
+
+- Each app gets subnets of its own, named after it. Unless you choose others, their ranges are
+  `10.42.0.0/23`, `10.42.10.0/24` and `10.42.12.0/24`. Choose free ones with
+  `--set network.appSubnetCidr=<range>`, `network.dbSubnetCidr` and `network.privateEndpointSubnetCidr`.
+  When a range is outside the network or over another subnet, `provision` says so before it asks for
+  your approval.
+- For the storage and the cache, OpsCrew adds a private DNS zone for that one name, never one for the
+  whole service. So it doesn't collide with a zone your network has, and the names of your other
+  accounts and caches stay as they are.
+- A network with DNS servers of its own must pass these names on to Azure's (`168.63.129.16`).
 
 ### An app on a virtual machine
 
@@ -105,7 +159,7 @@ Every Azure plan is checked deterministically by `@opscrew/secops` before you ar
 - **Strict GitHub OIDC:** Fails closed if `azurerm_federated_identity_credential` omits `https://token.actions.githubusercontent.com`, `api://AzureADTokenExchange`, or uses a wildcard `subject`.
 - **Resource-group RBAC:** Refuses `Owner`, `User Access Administrator`, and subscription-wide `Contributor`.
 - **No retiring Redis:** Blocks `azurerm_redis_cache` and provisions Azure Managed Redis.
-- **Private databases & storage:** Enforces no public network access on Flexible Server and TLS 1.2+ / private blobs / `shared_access_key_enabled = false` on Storage Accounts.
+- **Private databases, cache & storage:** Enforces no public network access on Flexible Server, Azure Managed Redis and Storage Accounts, also when a plan doesn't say, and TLS 1.2+ / private blobs / `shared_access_key_enabled = false` on Storage Accounts.
 - **No secrets in Terraform state:** Terraform creates only the `azurerm_key_vault` shell; OpsCrew writes the values to it after you approve the plan's hash.
 - **Explicit log retention:** Blocks Log Analytics workspaces without `retention_in_days` between `30` and `730`.
 - **NSG checks:** Refuses inbound rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `Internet`, `*`, `0.0.0.0/0`, or `::/0`.
