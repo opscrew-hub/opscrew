@@ -701,7 +701,8 @@ export async function markMove(
   const file = `${folder}/${MOVE_WAITING}`;
   const commands: Record<NonNullable<MoveMarker>, string> = {
     waiting: `mkdir -p ${folder} && : > ${file}`,
-    copied: `printf '%s\\n' ${MOVE_COPIED} > ${file}`,
+    // A lost server's move writes it before the app's first deploy, which makes the folder.
+    copied: `mkdir -p ${folder} && printf '%s\\n' ${MOVE_COPIED} > ${file}`,
   };
   const what = {
     waiting: "hold the app for its data",

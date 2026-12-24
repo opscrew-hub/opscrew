@@ -11,6 +11,7 @@ import {
 } from "../../shared";
 import { recordGeneratedEntries } from "../../shared/app-secrets";
 import {
+  DOMAIN,
   ED25519,
   ED25519_FINGERPRINT,
   FakeHostServer,
@@ -100,7 +101,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
       };
   const changed = options.change?.(placed) ?? placed;
   const { plan, privateKeys } = promoted
-    ? networked(changed)
+    ? networked(changed, { app: { udpPortsInUse: [], wireguardInterfaces: [] } })
     : { plan: DeployPlanSchema.parse(changed), privateKeys: {} };
   await writeArtifact("plan", h.paths.files.plan, plan);
 
@@ -227,6 +228,11 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const fetch = h.deps.fetch;
   h.deps.fetch = async (input, init) => {
     if (String(input).includes(OLD_IPV4)) reach("its HTTP");
+    // The app's domain still leads to the server that is gone.
+    const at = h.engine.state.dns === undefined ? h.manual.ip : h.engine.dnsServer()?.ipv4;
+    if (new URL(String(input)).hostname === DOMAIN && at === OLD_IPV4 && !old.back) {
+      throw new TypeError("fetch failed");
+    }
     return fetch(input, init);
   };
 

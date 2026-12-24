@@ -20,7 +20,11 @@ const open: { server: Server; sockets: Set<Socket> }[] = [];
 /** Starts `server` on a free port of this computer, closed after the test. */
 async function listening(server: Server): Promise<number> {
   const sockets = new Set<Socket>();
-  server.on("connection", (socket) => sockets.add(socket));
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    // The look hangs up as soon as it knows enough.
+    socket.on("error", () => undefined);
+  });
   open.push({ server, sockets });
   await new Promise<void>((resolve) => server.listen(0, HERE, resolve));
   return (server.address() as AddressInfo).port;

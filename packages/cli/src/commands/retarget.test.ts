@@ -480,7 +480,7 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
   });
 
   it("gives a lost server up in a script only with --approve <hash> --confirm app", async () => {
-    move = await moveProject({ from: "own" });
+    move = await moveProject({ from: "own", lost: true });
     const m = move;
     const args = ["retarget", "--to", "digitalocean", "--server-lost", "app", "--empty", "db"];
     const hashOf = (text: string) => /--approve ([0-9a-f]{64})/.exec(text)?.[1] ?? "";

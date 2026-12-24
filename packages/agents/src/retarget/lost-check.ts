@@ -501,7 +501,7 @@ export const defaultLostProbe: LostProbe = {
       socket.setTimeout(timeoutMs);
       socket.once("connect", () => done("open"));
       socket.once("timeout", () => done("silent"));
-      socket.once("error", (error: NodeJS.ErrnoException) =>
+      socket.on("error", (error: NodeJS.ErrnoException) =>
         done(error.code === "ECONNREFUSED" || error.code === "ECONNRESET" ? "refused" : "silent"),
       );
       socket.connect(port, host);
@@ -559,7 +559,7 @@ function readHead(question: WebQuestion): Promise<WebAnswer> {
       if (end >= 0) head = head.slice(0, end);
       if (end >= 0 || head.length > MAX_HEAD_BYTES) done();
     });
-    socket.once("error", done);
+    socket.on("error", done);
     socket.once("close", done);
   });
 }

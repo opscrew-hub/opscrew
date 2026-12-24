@@ -885,7 +885,11 @@ async function deployFilesProposal(
   if (proposal.kind === "merged") return undefined;
   const differs = changed
     ? `The deploy files for ${words} differ from those on ${proposal.branch}`
-    : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which would run the release command and start the app on ${words} before the move copies its data there`;
+    : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which ${
+        isLostMove(session) && !copiesData(plan)
+          ? `checks the app through its address, where ${words} may not answer yet`
+          : `would run the release command and start the app on ${words} before the move copies its data there`
+      }`;
   // A rollback's pin outlives a move to a Portainer, so merging alone deploys nothing there.
   const pause = promoted ? undefined : await readableDeployPause(session.github, plan);
   const { root, environment, app } = deps.paths;
@@ -1143,6 +1147,9 @@ export async function deployStep(
       detail: `the deploys on ${words} bring up only the app's image and services until the move copied its data`,
     });
   }
+  // The old side of a lost server's move (105) no longer answers the workflow's check from outside,
+  // and the app's records may change later: the deploy starts the app and leaves the check to the move.
+  const unchecked = !waits && isLostMove(session) && side.markMove !== undefined;
   // The branch has to hold every file of the promoted app before anything lets it deploy.
   if (promotion !== undefined) {
     const pending = await deployFilesProposal(session, true, true);
@@ -1160,16 +1167,28 @@ export async function deployStep(
     await storeDeploySecrets(session, "new");
   }
   if (promotion === undefined) {
-    const pending = await deployFilesStop(session, waits);
+    const pending = await deployFilesStop(session, waits || unchecked);
     if (pending !== undefined) return pending;
   } else {
     await endPromotionPause(session);
   }
   // A script that stopped after the deploy (at a host plan's hash) does not deploy again.
   if (!deployed) {
+    if (unchecked) {
+      await side.markMove?.(session, "copied");
+      await auditMove(session, {
+        kind: "remote-exec",
+        action: "leave the first deploy's check to the move",
+        target: words,
+        decision: "approved",
+        detail: `the deploy on ${words} starts the app without checking it at its address; OpsCrew checks it there itself`,
+      });
+    }
     await runDeployWorkflow(session, firstDeploy(session, inputs));
     await writeFileAtomic(deployedFile(session), `${JSON.stringify(moveOf(session).startedAt)}\n`);
   }
+  // Also after a run that stopped right behind the deploy: later deploys check the app again.
+  if (unchecked) await side.markMove?.(session, undefined);
   const stop = await side.deploy(session);
   if (stop !== undefined) return stop;
   // Self-hosted monitoring on the new app server (and the stack's own server), once the deploy

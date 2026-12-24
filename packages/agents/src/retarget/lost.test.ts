@@ -11,11 +11,21 @@ import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { writePromotion } from "../promote/record";
 import { readServerAddresses } from "../shared";
-import { ED25519, freshFacts, OLD_IPV4, RSA } from "../testing";
+import {
+  ED25519,
+  freshFacts,
+  OLD_IPV4,
+  PORTAINER_CERT,
+  PORTAINER_TOKEN,
+  PORTAINER_URL,
+  portainerServices,
+  RSA,
+} from "../testing";
 import { caught, crashOn, expectGated, trail } from "./__fixtures__/assert";
 import { DATA_IPV4, type LostWorld, lostWorld, PORTAINER_AT } from "./__fixtures__/lost";
-import { NEW_IPV4 } from "./__fixtures__/pairs";
+import { NEW_IPV4, PORTAINER } from "./__fixtures__/pairs";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import { isServerLostRequest, refuseUnsupportedLost } from "./lost";
@@ -444,6 +454,42 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
     expect(w.engine.applied).toHaveLength(applied);
     await w.merge();
     expect(await w.settle({})).toMatchObject({ done: true });
+    expect(w.touched).toEqual([]);
+  });
+
+  it("undoes a move to a Portainer whose app is not there yet: the secrets name the lost server again", async () => {
+    const w = await lostWorld();
+    w.services.portainer = portainerServices(w.hosts.docker(PORTAINER));
+    w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
+    w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+    // Nothing builds the app for a Portainer, so it starts with the version recorded last.
+    await writePromotion(w.paths, {
+      digest: `sha256:${"a".repeat(64)}`,
+      source: "staging",
+      runUrl: "https://github.com/acme/shop/actions/runs/7",
+      at: "2026-10-01T10:00:00.000Z",
+      services: ["db"],
+    });
+    crashOn(w, "point deploy secrets");
+    await broken(w, {
+      ...w.lose,
+      to: "portainer",
+      portainer: {
+        url: PORTAINER_URL,
+        certFingerprint: PORTAINER_CERT.fingerprint,
+        environmentId: 3,
+        environmentName: "local",
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+      },
+      portainerAddress: { ipv4: NEW_IPV4 },
+    });
+    expect((await planOf(w)).retarget?.step).toBe("created");
+    expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
+    expect(w.github.secrets.get("OPSCREW_HOST")).toBe(OLD_IPV4);
+    expect((await planOf(w)).target).toEqual(w.plan.target);
+    expect(w.github.runs).toEqual([]);
     expect(w.touched).toEqual([]);
   });
 
