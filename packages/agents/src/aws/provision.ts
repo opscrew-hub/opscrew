@@ -706,6 +706,7 @@ const AWS_SERVICES = [
 /**
  * What only an app that reads a store has beside its service. Lambda's function comes with the
  * app's first image, after a whole apply, and a service that someone deleted leaves its definition.
+ * On the way to an EC2 server they say nothing: a move that stopped halfway leaves them too.
  */
 const AWS_SERVICE_PARTS = ["aws_ecs_task_definition.app", "aws_iam_role.lambda_exec"];
 
@@ -716,15 +717,15 @@ const AWS_SERVICE_PARTS = ["aws_ecs_task_definition.app", "aws_iam_role.lambda_e
  */
 function awsPlace(
   held: readonly string[],
+  to: AwsPlace,
   outputs: Readonly<Record<string, unknown>> = {},
 ): AwsPlace | "nowhere" | undefined {
   const service = held.some((address) => AWS_SERVICES.includes(address));
   const host = held.includes("aws_instance.app") || serverHostOf(outputs) !== undefined;
   if (host && !service) return "host";
   if (held.length === 0 && Object.keys(outputs).length === 0) return undefined;
-  if (held.length > 0 && !service && !AWS_SERVICE_PARTS.some((one) => held.includes(one))) {
-    return "nowhere";
-  }
+  const part = to !== "host" && AWS_SERVICE_PARTS.some((one) => held.includes(one));
+  if (held.length > 0 && !service && !part) return "nowhere";
   return held.includes("aws_secretsmanager_secret.app_env") ? "bundle" : "ssm";
 }
 
@@ -732,9 +733,9 @@ function awsPlace(
 interface AwsLeftPlace {
   at: AwsPlace;
   values: readonly ManagedValue[];
-  /** The app runs nowhere: only what this computer's record lacks, from the store that may have it. */
+  /** The app runs nowhere: what a store has, for what this computer's record lacks. */
   fills?: true;
-  /** An apply stopped before the bundle had its values. */
+  /** An apply stopped before the bundle had its values, which SSM may have older ones of. */
   unfinished?: true;
 }
 
@@ -805,7 +806,6 @@ async function awsLeftPlace(
     );
     if (values.length > 0) return to === "bundle" ? undefined : { at, values };
     // It never had one: what the app has is still in SSM.
-    if (to === "ssm") return undefined;
   }
   const values = await read(SSM, "`ssm:GetParametersByPath` and `kms:Decrypt`", fromSsm);
   if (at === "ssm" && held.some((address) => AWS_SERVICES.includes(address))) return { at, values };
@@ -819,14 +819,14 @@ async function awsLeftPlace(
   return {
     at: "ssm",
     values: values.filter((one) => !older(one)),
-    ...(to === "bundle" ? { unfinished: true as const } : {}),
+    unfinished: true,
   };
 }
 
 /**
- * What the stores have of the values this computer's record lacks, while the app runs nowhere. The
- * record wins, since a store may have older ones; without a record nothing here is sure to be the
- * app's, so no store is read at all.
+ * What a store has while the app runs nowhere: for the values this computer's record lacks, and to
+ * tell which others differ. The record wins, since a store may have older ones; without a record
+ * nothing here is sure to be the app's, so no store is read at all.
  * @throws OpsCrewError `PHASE_PRECONDITION` when OpsCrew would make up a value that a store it can't
  * read may have; nothing changed.
  */
@@ -845,21 +845,21 @@ async function awsFills(
   const nothing: AwsLeftPlace = { at: "ssm", values: [], fills: true };
   if (!(await hasGatheredValues(deps))) return nothing;
   const lacking = await lackingVariables(deps, plan);
-  if (lacking.length === 0) return nothing;
-  const names = lacking.map(({ name }) => name);
-  const only = (values: readonly ManagedValue[]) =>
-    values.filter(({ name, value }) => value !== "" && names.includes(name));
   try {
     const kept = bundled ? await fromBundle() : [];
-    if (kept.length > 0) return { at: "bundle", values: only(kept), fills: true };
-    return { ...nothing, values: only(await fromSsm()) };
+    if (kept.length > 0) return { at: "bundle", values: kept, fills: true };
+    return { ...nothing, values: await fromSsm() };
   } catch (error) {
     const why = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
     const made = lacking.filter(({ source }) => source === "generated").map(({ name }) => name);
     const text = (list: readonly string[]) =>
       `This computer's record doesn't have ${listText(list)}, and OpsCrew can't tell whether AWS does: ${why}.`;
     if (made.length === 0) {
-      deps.reporter.warn(text(names));
+      deps.reporter.warn(
+        lacking.length > 0
+          ? text(lacking.map(({ name }) => name))
+          : `OpsCrew can't tell whether AWS has other values of the app's than this computer: ${why}.`,
+      );
       return nothing;
     }
     const it = made.length === 1 ? "it" : "them";
@@ -876,7 +876,7 @@ const outdatedPlugin = () =>
 /** What the approval says of `left`, for {@link gatherManagedValues}. */
 function awsLeftText(
   plan: DeployPlan,
-  { at, values, fills }: AwsLeftPlace,
+  { at, values, fills, unfinished }: AwsLeftPlace,
   input: { to: AwsPlace; environment: string },
 ): LeftPlace {
   const { to, environment } = input;
@@ -897,6 +897,7 @@ function awsLeftText(
     from: names[at],
     ...(at === "host" ? { server: true as const } : {}),
     ...(fills === true ? { fills } : {}),
+    ...(unfinished === true ? { unsure: true as const } : {}),
     to: to === "host" ? "the settings of its deploy in GitHub" : names[to],
     after: `${after}${deploy}`,
   };
@@ -911,7 +912,8 @@ export async function requireAwsStoreInUse(deps: PhaseDeps, plan: DeployPlan): P
   if (plan.target.provider !== "aws") return;
   const target = requireAwsTarget(plan);
   const resources = await deployedResources(deps.paths, plan);
-  const at = awsPlace(resources.map(({ type, name }) => `${type}.${name}`));
+  const held = resources.map(({ type, name }) => `${type}.${name}`);
+  const at = awsPlace(held, awsDesignedPlace(target));
   const names = { ssm: SSM, bundle: "Secrets Manager", host: "its EC2 server's settings" };
   let text: string;
   if (at === "nowhere") {
@@ -1335,7 +1337,7 @@ export async function runAwsProvision(
   const again = await provisionCommand(deps);
   const hosts = ec2Compose && options.valueServices !== undefined;
   const held = (await stateAddresses(options.engine, stateDir, deps.env)) ?? [];
-  const at = awsPlace(held, previous);
+  const at = awsPlace(held, awsDesignedPlace(target), previous);
   const left =
     gathers || hosts
       ? await awsLeftPlace(deps, { plan, target, connector, at, held, again })
@@ -1395,7 +1397,7 @@ export async function runAwsProvision(
         : left?.fills === true
           ? {
               unreadable: (names) =>
-                `The last apply stopped when the app had neither a service nor a server, so OpsCrew can't tell what has its ${listText(names)} now`,
+                `The app has neither a service nor a server now, so OpsCrew can't tell what has its ${listText(names)}`,
             }
           : left?.unfinished === true
             ? {
@@ -1409,6 +1411,7 @@ export async function runAwsProvision(
         runs === undefined &&
         Object.keys(previous).length > 0 &&
         serverHostOf(previous) === undefined,
+      before: at !== undefined,
       // This computer's record is the only one that can be read of a host's settings.
       unread: async () =>
         (at === "host" || at === "nowhere" || left?.unfinished === true) &&

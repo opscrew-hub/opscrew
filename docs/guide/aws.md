@@ -604,6 +604,13 @@ deleted secret for 30 days and takes no new one of the same name until then, so 
 Manager can't go back sooner. After a change between the two stores, deploy right after the apply: until that
 deploy, a copy of the app that AWS starts anew can't read its values. The approval says so too.
 
+**The approval says where a value came from when that isn't sure to be what the app uses.** For an app
+that was provisioned before, it names each value that OpsCrew makes up, and each one that only this
+computer's record has, or that comes from a store that may have an older one. Where the record and a
+store differ, it says which one wins. `provision --plan-only` prints the same lines. If the app already
+has the value, bring the record first: `npx opscrew secrets restore`, or run `provision` on the computer
+that has it.
+
 When an apply stops after it deleted the old service or server and before it made the new one, the next
 `provision` takes the values from this computer's record, since a store may have older ones. Only what the
 record lacks comes from the store, and the approval names it. On a computer without the record, `provision`

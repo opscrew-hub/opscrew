@@ -285,6 +285,7 @@ export async function runGcpProvision(
       connector,
       region,
       outputs,
+      before: held.length > 0 || Object.keys(outputs).length > 0,
       unread: async () => earlierServer,
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
       running,

@@ -851,6 +851,8 @@ export interface AppEnvironment {
   /** With `store` only: the required variables without a value, and those the store keeps. */
   missing?: string[];
   held?: string[];
+  /** What the approval of the deploy secrets says of where the values came from, without them. */
+  notes?: readonly string[];
 }
 
 /**

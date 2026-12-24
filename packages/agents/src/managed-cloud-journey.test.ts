@@ -1940,13 +1940,19 @@ describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (i
   );
 
   it("writes what the store lost, a new database's password with it", async () => {
-    const { store, provision } = await project(id);
+    const { deps, engine, store, provision } = await project(id);
     await provision();
     store.values.clear();
     await provision();
     expect(store.passwords).toHaveLength(2);
     expect(store.values.get("DATABASE_URL")).toContain(`:${store.passwords[1]}@db.internal`);
     expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
+    if (id === "azure") return;
+    // The state still has the app: only this computer's record says what the value was.
+    engine.resources = [id === "aws" ? "aws_ecs_service.app" : "google_cloud_run_v2_service.app"];
+    store.values.delete("AUTH_SECRET");
+    await provision();
+    expect(approvalOf(deps)).toMatch(/gets AUTH_SECRET from this computer's record/);
   });
 
   it("gives a database made after a destroy its password, also when that run stops halfway", async () => {
@@ -2523,8 +2529,13 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     return "nowhere";
   };
   /** The app `at` one place, whose apply towards `step` stopped with `halfway`. */
-  const stoppedAt = async (at: Place, step: Step, { done, outputs }: Halfway) => {
-    const app = await appAt(at, { database: true });
+  const stoppedAt = async (
+    at: Place,
+    step: Step,
+    { done, outputs }: Halfway,
+    { database = true }: { database?: boolean } = {},
+  ) => {
+    const app = await appAt(at, { database });
     if (at !== "host") app.rotatedElsewhere();
     if (at !== "ssm") app.older(OLDER);
     const before = app.running();
@@ -2551,21 +2562,31 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     },
   );
 
-  it.each(PARTIAL.filter(({ done }) => !done.includes("database made")))(
-    "is never another one on a second computer, from $at to $step after a cut: $left",
-    async ({ at, step, ...halfway }) => {
-      const { app, before } = await stoppedAt(at, step, halfway);
+  it.each(
+    PARTIAL.filter(({ done }) => !done.includes("database made")).flatMap((one) =>
+      [true, false].map((database) => ({ ...one, database })),
+    ),
+  )(
+    "is never another one on a second computer, from $at to $step after a cut: $left (with a database: $database)",
+    async ({ at, step, database, ...halfway }) => {
+      const { app, before } = await stoppedAt(at, step, halfway, { database });
       await app.otherComputer();
       app.engine.planned.length = 0;
       (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
       app.terminal({ APP_SECRET: before.APP_SECRET ?? "" });
       const reads = readsAfter(at, step, halfway);
-      if (reads === "host" || reads === "nowhere") {
+      // SSM never had the address of a server's database.
+      const unknown = reads === "unfinished" && at === "host" && database;
+      if (reads === "host" || reads === "nowhere" || unknown) {
         const { message, hint } = await stops(app);
         expect(message).toMatch(
-          reads === "host"
-            ? /The app has AUTH_SECRET on its EC2 server/
-            : /neither a service nor a server.*AUTH_SECRET/,
+          database
+            ? halfway.outputs
+              ? /doesn't have the password OpsCrew gave the app's database/
+              : /can't tell from here what the running app has in DATABASE_URL/
+            : reads === "host"
+              ? /The app has AUTH_SECRET on its EC2 server/
+              : /neither a service nor a server.*AUTH_SECRET/,
         );
         expect(hint).toContain("opscrew secrets restore");
         return;
