@@ -82,6 +82,8 @@ describe.skipIf(reason !== undefined)("crypt-move with PostgreSQL 17 in Docker (
   app:
     image: ${BUSYBOX}
     command: ["sh", "-c", "mkdir -p /www && echo served > /www/index.html && exec httpd -f -p 3000 -h /www"]
+    # As the first process of a container, httpd ignores the usual signal: 120 seconds for each stop.
+    stop_signal: SIGKILL
   app-proxy:
     image: ${KAMAL_PROXY}
     volumes:
