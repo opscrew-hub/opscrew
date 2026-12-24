@@ -11,8 +11,8 @@ import { type AppRecord, AppRecordSchema } from "./apps";
 import { type Architecture, ArchitectureSchema } from "./architecture";
 import { type CredentialsRecord, CredentialsRecordSchema } from "./credentials";
 import { type DeclaredApp, DeclaredAppSchema } from "./declared";
-import { ON_DEMAND_NOT_BUILT } from "./placement";
 import { type DeployPlan, DeployPlanSchema } from "./plan";
+import { MISSING_POOL } from "./pool";
 import { type Requirements, RequirementsSchema } from "./requirements";
 
 /**
@@ -405,11 +405,11 @@ export interface DeployedPlan {
 }
 
 /**
- * The plan for `opscrew status` and `opscrew destroy`: they show and remove what runs, so web
- * copies on demand, which earlier versions accepted and never installed, must not stop them. That
- * `scaling.autoscale` and its `scaling.pool` are left out and `notice` says so. Every other
- * problem is refused as {@link readArtifact} refuses it, and so is a plan a newer OpsCrew wrote,
- * which may have such servers.
+ * The plan for `opscrew status` and `opscrew destroy`: they show and remove what runs, so copies
+ * on demand without a pool, which earlier versions accepted and never installed, must not stop
+ * them. Those policies are left out and `notice` says so. Copies that have a pool never are: their
+ * servers may run and cost money. Every other problem is refused as {@link readArtifact} refuses
+ * it, and so is a plan a newer OpsCrew wrote, which may have such servers.
  * @throws ArtifactError as {@link readArtifact} does.
  */
 export async function readDeployedPlan(
@@ -421,15 +421,17 @@ export async function readDeployedPlan(
   } catch (error) {
     const refusal =
       error instanceof ArtifactError
-        ? error.issues.find((issue) => issue.message === ON_DEMAND_NOT_BUILT)
+        ? error.issues.find((issue) => issue.message === MISSING_POOL.message)
         : undefined;
     const text = refusal === undefined ? undefined : await readTextIfExists(file);
     if (refusal === undefined || text === undefined) throw error;
     const data = decode("plan", normalizeText(text), file) as Record<string, unknown>;
     if (newerPlanVersion(data, options) !== undefined) throw error;
     const { scaling, ...others } = data;
-    const { autoscale: _autoscale, pool: _pool, ...kept } = scaling as Record<string, unknown>;
-    const rest = Object.keys(kept).length === 0 ? others : { ...others, scaling: kept };
+    const kept = Object.entries(scaling as Record<string, { poolMode?: unknown }>).filter(
+      ([, setting]) => setting?.poolMode !== "on-demand",
+    );
+    const rest = kept.length === 0 ? others : { ...others, scaling: Object.fromEntries(kept) };
     return {
       plan: validate("plan", rest, file, options),
       notice: `In ${file}, ${refusal.path} ${refusal.message}. This command goes on without it.`,
@@ -440,8 +442,8 @@ export async function readDeployedPlan(
 /**
  * {@link readDeployedPlan} for another environment's or app's plan that may not exist
  * (`undefined` when the file is missing): `status` and `destroy` read those beside their own, and
- * one's web copies on demand must not stop the other either. Its notice is that plan's own
- * commands' to say.
+ * one's copies on demand without a pool must not stop the other either. Its notice is that plan's
+ * own commands' to say.
  * @throws ArtifactError with code `ARTIFACT_INVALID` as {@link readArtifact} does.
  */
 export async function readOptionalDeployedPlan(
