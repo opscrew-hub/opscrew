@@ -2,22 +2,38 @@
  * Feature 079 (T7904): `opscrew start`, `opscrew stop` and `opscrew restart` on a standalone
  * Portainer target through Portainer's stack API (`stopStack` / `startStack` / `getStack`).
  */
-import { dockerClient } from "@opscrew/connector-docker";
+import { type DockerContainer, dockerClient } from "@opscrew/connector-docker";
 import {
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
   type PortainerClient,
 } from "@opscrew/connector-portainer";
-import { durationText, errorText, OpsCrewError, realSleep } from "@opscrew/core";
+import { durationText, errorText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import {
   portainerSnapshotsVolume,
   portainerStackName,
   portainerTarget,
+  RUNNING_IMAGE_FILE,
+  snapshotParts,
 } from "@opscrew/iac-templates";
+import { parse } from "yaml";
+import { z } from "zod";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { portainerClientFor } from "../shared";
-import { partlyChanged, readStopped } from "../snapshot/portainer";
+import {
+  appContainers,
+  box,
+  isUp,
+  type PortainerPlace,
+  partlyChanged,
+  readStopped,
+  rememberStop,
+  type StoppedByUs,
+  saveStopped,
+  stackContainers,
+  stackGuarded,
+} from "../snapshot/portainer";
 import type { SnapshotRun } from "../snapshot/run";
 import {
   type AppControlVerb,
@@ -144,8 +160,55 @@ async function resolveAppStack(
   return client.getStack(found.id);
 }
 
+/** What {@link longLived} reads of a stack file. */
+const StackFileSchema = z.object({
+  services: z.record(z.string(), z.object({ restart: z.string().optional() })),
+});
+
+/** The services of the stack file `text` that keep running, unlike its one-time steps. */
+function longLived(text: string): Set<string> {
+  const { services } = StackFileSchema.parse(parse(text));
+  return new Set(
+    Object.entries(services).flatMap(([name, { restart }]) =>
+      restart === undefined || restart === "no" ? [] : [name],
+    ),
+  );
+}
+
+/**
+ * After a start whose app the stack's own check kept from starting: notes the containers that
+ * never ran as OpsCrew's to start, so the restore that brings the data back starts them. Only when
+ * they are of the version that ran last: a newer one goes through the stack's own steps first (its
+ * release), which a restore would skip. True when noted.
+ */
+async function noteHeld(
+  place: PortainerPlace,
+  stopped: StoppedByUs,
+  containers: readonly DockerContainer[],
+  stackFile: () => Promise<string>,
+): Promise<boolean> {
+  const read = await box(place, `cat ${RUNNING_IMAGE_FILE} 2> /dev/null; exit 0`, {
+    readOnly: true,
+  });
+  const ran = read.stdout.trim();
+  const [web] = appContainers(place.plan, containers);
+  if (ran === "" || web === undefined || web.image !== ran) return false;
+  const lasting = longLived(await stackFile());
+  await rememberStop(
+    place,
+    stopped,
+    containers.filter(
+      (each) => each.state === "created" && lasting.has(each.labels[COMPOSE_SERVICE_LABEL] ?? ""),
+    ),
+  );
+  return true;
+}
+
 /**
  * Starts, stops or restarts an app stack in a standalone Portainer target (US4, design 8, T7904).
+ * While a restore's data is partly changed (#571), a restart is refused, and a start brings up a
+ * stopped stack's databases only, for the restore: the stack's own check keeps the app, its workers
+ * and cron down ({@link stackGuarded}); without that check it is refused too.
  */
 export async function controlPortainerApp(
   run: SnapshotRun,
@@ -203,33 +266,43 @@ export async function controlPortainerApp(
   }));
 
   // Data that a restore left partly changed (#571): the app must not start on it.
-  const { parts } = await readStopped(
-    {
-      docker,
-      plan,
-      stack: stack.name,
-      volume: portainerSnapshotsVolume(plan),
-      recorded: connection.created.volumes,
-    },
-    rawContainers,
-  );
+  const place: PortainerPlace = {
+    docker,
+    plan,
+    stack: stack.name,
+    volume: portainerSnapshotsVolume(plan),
+    recorded: connection.created.volumes,
+    flags,
+    guarded: () => stackGuarded(client, plan, stack.name),
+  };
+  const stopped = await readStopped(place, rawContainers);
+  const { parts } = stopped;
+  /** Why the app stays down in a start that brings up its databases only. */
+  let held: string | undefined;
   if (parts.size > 0) {
     const { what, commands, older } = partlyChanged(run, parts);
-    // Portainer removes a stopped stack's containers, and starts them only all together.
-    const needs =
-      "A restore needs the stack's databases, which Portainer removes when it stops the stack and starts only together with the app";
-    if (verb !== "stop") {
+    // Portainer removes a stopped stack's containers, and a restore needs the databases'.
+    const down = stack.status === 2;
+    const guarded = await place.guarded();
+    if (verb === "start" && down && guarded) {
+      held = `${what} in your Portainer, so only the stack's databases and other services start: the stack's own check keeps the app, its workers and cron from starting until that data is back. Once this is done, run ${commands}.`;
+      deps.reporter.warn(`${held} ${older}`);
+    } else if (verb !== "stop") {
+      const back = `the data from just before that restore back: run ${commands}. ${older}`;
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${what} in your Portainer, so OpsCrew does not ${verb} the app on it. ${NOTHING_CHANGED}`,
         {
-          hint: `${stack.status === 2 ? `${needs}. So start the stack in Portainer yourself, stop the app's own containers there at once, and put` : "Put"} the data from just before that restore back: run ${commands}. ${older}`,
+          hint: !down
+            ? `Put ${back}`
+            : guarded
+              ? `Run \`opscrew start${flags}\`, which starts the stack's databases without the app, then put ${back}`
+              : `A restore needs the stack's databases, and this stack has no check that keeps the app from starting with them, so the app will run on that data until the restore stops it. Start the stack in Portainer, then at once put ${back}`,
         },
       );
-    }
-    if (stack.status !== 2) {
+    } else if (!down) {
       deps.reporter.warn(
-        `${what} in your Portainer. ${needs}, so put that data back before you stop the stack: run ${commands}. ${older}`,
+        `${what} in your Portainer. A restore needs the stack's databases, which Portainer removes when it stops the stack. ${guarded ? `\`opscrew start${flags}\` brings them up again without the app, or put that data back first` : "This stack has no check that keeps the app from starting with them again, so put that data back before you stop it"}: run ${commands}. ${older}`,
       );
     }
   }
@@ -239,7 +312,12 @@ export async function controlPortainerApp(
     verb,
     app: plan.app.name,
     environment,
-    target: { provider: "portainer", stackId: stack.id, stackStatus: stack.status },
+    target: {
+      provider: "portainer",
+      stackId: stack.id,
+      stackStatus: stack.status,
+      ...(held === undefined ? {} : { held: [...parts.keys()] }),
+    },
     servers: [{ name: stack.name, containers }],
   });
 
@@ -300,6 +378,7 @@ export async function controlPortainerApp(
     planHash,
     servers: [{ name: stack.name, containers }],
     stack: { id: stack.id, name: stack.name, status: stack.status ?? 0 },
+    ...(held === undefined ? {} : { held }),
   });
   const approval = await deps.approvals.request(request);
   if (!approval.approved) {
@@ -356,8 +435,57 @@ export async function controlPortainerApp(
     await waitForPortainerStart(client, started, stack.name, wait);
   };
 
+  /** A start whose app the stack's check keeps down: Portainer reports that as a failed start. */
+  const doHeldStart = async (): Promise<string> => {
+    const failed = await doStart().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const now = await stackContainers(place);
+    const app = appContainers(plan, now);
+    const ran = app.filter(isUp);
+    if (ran.length > 0) {
+      for (const { id } of ran) await docker.stopContainer(id);
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `The stack ${stack.name} started the app although its data is partly changed, so OpsCrew stopped the app again.`,
+        { hint: `Put that data back: run ${partlyChanged(run, parts).commands}.` },
+      );
+    }
+    // Compose made the app's containers and stopped before them: that is the check. Any other
+    // failure is the stack's own.
+    if (app.length === 0) {
+      throw (
+        failed ??
+        new OpsCrewError("PROVIDER_ERROR", `Portainer started no container of ${stack.name}.`, {
+          hint: "Look at the stack in Portainer (Stacks → the stack), then try again.",
+        })
+      );
+    }
+    const noted = await noteHeld(place, stopped, now, () => client.getStackFile(stack.id));
+    const services = snapshotParts(plan).flatMap(({ name }) =>
+      now.filter((each) => each.labels[COMPOSE_SERVICE_LABEL] === name),
+    );
+    const names = (of: readonly DockerContainer[]) =>
+      listText([...new Set(of.map((each) => each.labels[COMPOSE_SERVICE_LABEL] ?? each.name))]);
+    const off = services.filter((each) => !isUp(each));
+    if (off.length > 0) {
+      deps.reporter.warn(
+        `${names(off)} did not start: partly changed files can be why. See the container's log in Portainer; the restore puts them back.`,
+      );
+    }
+    const up = services.filter(isUp);
+    const { commands } = partlyChanged(run, parts);
+    return `${up.length === 0 ? "The stack has no database that runs" : `${names(up)} run${up.length === 1 ? "s" : ""}`}, and the app, its workers and cron stay down, as their data is still partly changed. Now run ${commands}${noted ? ": the app starts once all of it is back" : `, then \`opscrew restart${flags}\` to start the app`}. Portainer shows this start as failed ("snapshot didn't complete") until the next deploy or \`opscrew restart${flags}\`.`;
+  };
+
+  // Whatever this starts goes by the mark on the data: it must say what the note says.
+  if (verb !== "stop" && stopped.marked !== parts.size > 0) await saveStopped(place, stopped);
+  let outcome: string | undefined;
   if (verb === "stop") {
     await doStop();
+  } else if (held !== undefined) {
+    outcome = await doHeldStart();
   } else if (verb === "start") {
     await doStart();
   } else {
@@ -375,7 +503,7 @@ export async function controlPortainerApp(
   });
 
   const past = verb === "stop" ? "Stopped" : verb === "start" ? "Started" : "Restarted";
-  const summary = `${past} Portainer stack ${stack.name} (id ${stack.id}).`;
+  const summary = `${past} Portainer stack ${stack.name} (id ${stack.id}).${outcome === undefined ? "" : ` ${outcome}`}`;
   deps.reporter.success(summary);
   return {
     verb,

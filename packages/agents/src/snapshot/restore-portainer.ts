@@ -15,6 +15,7 @@ import { COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
   FILES_VOLUME,
+  NO_VERSION_MARK,
   PORTAINER_COMPOSE_FILE,
   partRestore,
   portainerDeployBranch,
@@ -22,7 +23,6 @@ import {
   RESTORED_IMAGE_FILE,
   type SnapshotPart,
   SQLITE_VOLUME,
-  shellQuote,
   snapshotParts,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
@@ -35,7 +35,9 @@ import {
   appContainers,
   box,
   DIR,
+  deploysText,
   failed,
+  HELD_LINES,
   isUp,
   noteChange,
   ofService,
@@ -47,6 +49,7 @@ import {
   portainerTake,
   readStopped,
   rememberStop,
+  rollbackMarkScript,
   type StoppedByUs,
   saveStopped,
   secretsFile,
@@ -76,7 +79,7 @@ import {
   type RestoreServices,
 } from "./restore-offsite";
 import type { SnapshotRun } from "./run";
-import { aboutOf, snapshotIdAt } from "./store";
+import { aboutOf, emptyParts, snapshotIdAt } from "./store";
 
 /**
  * The mark a rollback leaves on data it restored ({@link RESTORED_IMAGE_FILE}, 024 plan.md D19):
@@ -93,13 +96,22 @@ export interface RestoredMark {
   restored?: true;
 }
 
-/** Writes the mark, whole or not at all. */
+/** Writes the mark ({@link rollbackMarkScript}). */
 export function markScript(mark: RestoredMark): string {
-  const restored = mark.restored === true ? " restored" : "";
-  return `umask 077 && printf '%s\\n' ${shellQuote(mark.image)} ${shellQuote(mark.wayOut)}${restored} > ${RESTORED_IMAGE_FILE}.tmp && mv ${RESTORED_IMAGE_FILE}.tmp ${RESTORED_IMAGE_FILE}`;
+  return rollbackMarkScript([
+    mark.image,
+    mark.wayOut,
+    ...(mark.restored === true ? ["restored"] : []),
+  ]);
 }
 
-/** The mark in the snapshots volume (which exists), read-only; `undefined` without one. */
+/** Removes the mark. What says that data is partly changed stays. */
+export const UNMARK = rollbackMarkScript([]);
+
+/**
+ * The rollback's mark in the snapshots volume (which exists), read-only; `undefined` without one.
+ * It is the one beneath what says that data is partly changed, which `readStopped` reads.
+ */
 export async function readMarkIn(place: PortainerPlace): Promise<RestoredMark | undefined> {
   const read = await box(
     place,
@@ -107,8 +119,10 @@ export async function readMarkIn(place: PortainerPlace): Promise<RestoredMark | 
     { readOnly: true },
   );
   if (read.exitCode !== 0) throw failed(`read ${RESTORED_IMAGE_FILE}`, read.exitCode);
-  const [first, image = "", wayOut = "", third] = read.stdout.split(/\r?\n/);
-  if (first !== "mark") return undefined;
+  const [first, ...lines] = read.stdout.split(/\r?\n/);
+  if (lines[0] === NO_VERSION_MARK) lines.splice(0, HELD_LINES);
+  const [image = "", wayOut = "", third] = lines;
+  if (first !== "mark" || image === "") return undefined;
   return { image, wayOut, ...(third === "restored" ? { restored: true as const } : {}) };
 }
 
@@ -194,7 +208,8 @@ export function imagesOf(containers: readonly DockerContainer[]): Map<string, st
  * Puts each of `parts` back from the snapshot `from` (`partRestore`): a part that stops has its
  * running containers stopped cleanly (noted in `stopped` first), put back by a busybox one-off with
  * its volumes read-write and the snapshots volume read-only, and those in `ran` started and waited
- * for; `load` runs in a one-off of the service's image with its secrets on the stack's network.
+ * for; `load` runs in a one-off of the service's image with its secrets on the stack's network. A
+ * part in `empty` held nothing in that snapshot, so its volume is emptied.
  */
 export async function putBack(
   run: SnapshotRun,
@@ -203,6 +218,7 @@ export async function putBack(
   from: string,
   ran: ReadonlySet<string>,
   stopped: StoppedByUs,
+  empty: ReadonlySet<string>,
 ): Promise<void> {
   const { plan } = place;
   const values = await stackValues(run);
@@ -223,7 +239,8 @@ export async function putBack(
       await stopCleanly(place, part, running, "restore its files");
     }
     if (restore.put !== undefined) {
-      const put = await box(place, restore.put(file), { readOnly: true, mounts });
+      const files = empty.has(part.name) ? "find /data -mindepth 1 -delete" : restore.put(file);
+      const put = await box(place, files, { readOnly: true, mounts });
       if (put.exitCode !== 0) throw failed(`put back the files of ${part.name}`, put.exitCode);
     }
     if (restore.stop) {
@@ -285,6 +302,8 @@ export interface Stopping {
   before: Set<string>;
   /** The parts without a copy from just before: listed already, and OpsCrew could not copy them. */
   left: SnapshotPart[];
+  /** The parts that held nothing just before. */
+  empty: Set<string>;
   /**
    * Once the data is back: saves the note as `stopped` says it now, then starts the app and what
    * else OpsCrew stopped, unless data is still partly changed.
@@ -293,12 +312,17 @@ export interface Stopping {
 }
 
 /** Why the app stays stopped on what `stopped` lists, and the way back; `ours`: OpsCrew stopped it. */
-function keptOn(run: SnapshotRun, stopped: StoppedByUs, ours: boolean): string {
+async function keptOn(
+  run: SnapshotRun,
+  place: PortainerPlace,
+  stopped: StoppedByUs,
+  ours: boolean,
+): Promise<string> {
   const { what, commands, older } = partlyChanged(run, stopped.parts);
   const then = ours
     ? "the app starts once all of it is back."
     : `OpsCrew has no record of stopping the app itself, so once all of it is back, start it with \`opscrew restart${run.flags}\`.`;
-  return `${what}, so OpsCrew does not start the app on it. To put back the data from just before that restore, run ${commands}: ${then} ${older}`;
+  return `${what}, so OpsCrew does not start the app on it. To put back the data from just before that restore, run ${commands}: ${then} ${older} ${await deploysText(place)}`;
 }
 
 /**
@@ -335,7 +359,7 @@ export async function stopAndSave(
     // Before anything starts: a cut from here on leaves whole data noted as whole.
     await saveStopped(place, stopped).catch((error: unknown) => {
       run.deps.reporter.warn(
-        `${errorMessage(error)} So its note may still call data partly changed that is back. Run the same restore again to correct it.`,
+        `${errorMessage(error)} So it may still call data partly changed that is back, which keeps the next deploy from starting. Run the same restore again to correct it.`,
       );
     });
     // An app that ran when this restore began runs again: somebody had started it on that data.
@@ -343,7 +367,7 @@ export async function stopAndSave(
       const ours = app.some(({ id }) => stopped.containers.has(id));
       const held = [
         ...(input.hold === undefined ? [] : [input.hold]),
-        ...(stopped.parts.size === 0 ? [] : [keptOn(run, stopped, ours)]),
+        ...(stopped.parts.size === 0 ? [] : [await keptOn(run, place, stopped, ours)]),
       ];
       if (held.length > 0) {
         return { app: "the app stays stopped", started: false, held: held.join(" ") };
@@ -368,10 +392,10 @@ export async function stopAndSave(
     await rememberStop(place, stopped, appRan);
     for (const container of appRan) await place.docker.stopContainer(container.id);
     const take = { id: saved, version: input.version, parts, stopped };
-    const { left } = await portainerTake(run, place, take);
+    const { left, empty } = await portainerTake(run, place, take);
     await noteChange(place, stopped, containers, parts, saved);
     await input.mark?.();
-    return { ran, before, left, startApp };
+    return { ran, before, left, empty: new Set(empty), startApp };
   } catch (error) {
     stopped.parts = earlier;
     const again = await startApp();
@@ -435,7 +459,7 @@ async function settleMark(
   const image = `${mark.image.slice(0, mark.image.lastIndexOf("@"))}@${version}`;
   const repository = await repositoryOf(run);
   if (repository !== undefined && (await deployBranchNames(plan, repository, image))) {
-    const removed = await box(place, `rm -f ${RESTORED_IMAGE_FILE}`);
+    const removed = await box(place, UNMARK);
     if (removed.exitCode !== 0) throw failed(`remove ${RESTORED_IMAGE_FILE}`, removed.exitCode);
     deps.reporter.info(
       `OpsCrew removed ${RESTORED_IMAGE_FILE}, which a rollback left to keep other versions off the data it restored${restored.started ? ", and the app runs again." : ": the stack's next deploy starts the app again (redeploy it in Portainer)."}`,
@@ -540,8 +564,18 @@ export async function restoreInPortainer(
   const app = appContainers(plan, containers);
   // A rollback that did not end keeps its app stopped, until the restore that is its way out.
   const mark = app.some(isUp) ? undefined : await readMarkIn(place);
+  // Part by part, as the note's commands go, it ends it too: with the last part it left partly
+  // changed, the data is back.
+  const lastPart =
+    mark !== undefined &&
+    mark.restored !== true &&
+    earlier.size > 0 &&
+    [...earlier.keys()].every((name) =>
+      parts.some((part) => part.name === name && !unmended.includes(part)),
+    );
+  const ends = !allow && (whole || lastPart);
   const hold =
-    mark === undefined || (whole && leadsOut(mark, id))
+    mark === undefined || (ends && leadsOut(mark, id))
       ? undefined
       : `A rollback that did not end marked its data (${RESTORED_IMAGE_FILE}). Run \`${mark.wayOut}\`.`;
   // What was stopped before, by somebody else as far as OpsCrew can tell: it stays so.
@@ -549,7 +583,7 @@ export async function restoreInPortainer(
   const others = [...app, ...stops.flatMap((name) => ofService(containers, name))].filter(
     (each) => !isUp(each) && !stopped.containers.has(each.id),
   );
-  const { ran, before, left, startApp } = await stopAndSave(run, place, {
+  const { ran, before, left, empty, startApp } = await stopAndSave(run, place, {
     containers,
     stopped,
     saved,
@@ -572,12 +606,13 @@ export async function restoreInPortainer(
   const partly = parts.some((part) => earlier.has(part.name));
   const without = listText(left.map((part) => part.name));
   try {
-    await putBack(run, place, parts, id, unmended.length > 0 ? before : ran, stopped);
+    const again = unmended.length > 0 ? before : ran;
+    await putBack(run, place, parts, id, again, stopped, emptyParts(about));
   } catch (error) {
     const said = error instanceof Error ? error.message : String(error);
     try {
       const copied = parts.filter((part) => !left.includes(part));
-      await putBack(run, place, copied, saved, before, stopped);
+      await putBack(run, place, copied, saved, before, stopped, empty);
       // Without a copy from just before, a service stays as listed, and stopped.
       const now = (await stackContainers(place)).filter(isUp);
       const still = left.filter((part) => partRestore(part).stop);
@@ -588,14 +623,15 @@ export async function restoreInPortainer(
       );
     } catch {
       await audit("failed, and its put-back failed too");
+      const deploys = await deploysText(place);
       throw new OpsCrewError(
         "COMMAND_FAILED",
         `Restoring the snapshot ${id} failed (${said}), and putting the data back as it was before the restore failed too, so it may be partly changed, and the app was not started. The copy from just before the restore is the snapshot ${saved} in your Portainer${!partly ? "" : ", which holds what an earlier restore left partly changed"}.`,
         {
           hint:
             earlier.size === 0
-              ? `Once the cause is fixed, restore it with \`opscrew restore ${saved}${flags}\`, then run \`opscrew status${flags}\`.`
-              : `Once the cause is fixed, put back the data from before the first of them with ${partlyChanged(run, stopped.parts).commands}, then run \`opscrew status${flags}\`. ${partlyChanged(run, stopped.parts).older}`,
+              ? `Once the cause is fixed, restore it with \`opscrew restore ${saved}${flags}\`, then run \`opscrew status${flags}\`. ${deploys}`
+              : `Once the cause is fixed, put back the data from before the first of them with ${partlyChanged(run, stopped.parts).commands}, then run \`opscrew status${flags}\`. ${partlyChanged(run, stopped.parts).older} ${deploys}`,
         },
       );
     }
@@ -611,9 +647,9 @@ export async function restoreInPortainer(
   for (const part of parts) if (!unmended.includes(part)) stopped.parts.delete(part.name);
   const { started, held } = await startApp();
   await audit("restored");
-  // The whole snapshot of the version that runs is back: a stuck rollback's mark goes (D19).
+  // The data of the version that runs is back, whole: a stuck rollback's mark goes (D19).
   const settled =
-    whole && (await settleMark(run, place, { id, version: record.about.version, started }));
+    ends && (await settleMark(run, place, { id, version: record.about.version, started }));
   deps.reporter.success(
     `Restored the snapshot ${id} of ${environment} ${where} (${listText(parts.map((part) => part.name))}). ${
       partly
@@ -629,7 +665,9 @@ export async function restoreInPortainer(
     deps.reporter.warn(`The app stays stopped.${since} ${held}`);
   } else if (stopped.parts.size > 0) {
     const { what, commands, older } = partlyChanged(run, stopped.parts);
-    deps.reporter.warn(`${what}. To put that data back, run ${commands}. ${older}`);
+    deps.reporter.warn(
+      `${what}. To put that data back, run ${commands}. ${older} ${await deploysText(place)}`,
+    );
   } else if (others.length > 0 && !settled) {
     const names = [...imagesOf(others).keys()];
     const one = names.length === 1;

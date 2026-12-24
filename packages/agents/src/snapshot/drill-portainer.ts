@@ -89,6 +89,7 @@ import {
   portainerProbe,
   secretsFile,
   serviceOneOff,
+  stackGuarded,
   stopCleanly,
   volumesOf,
 } from "./portainer";
@@ -219,6 +220,8 @@ async function connect(
       stack: portainerStackName(plan),
       volume: portainerSnapshotsVolume(plan),
       recorded: connection.created.volumes,
+      flags: run.flags,
+      guarded: () => stackGuarded(client, plan, portainerStackName(plan)),
     },
   };
 }

@@ -211,7 +211,12 @@ function guarded(s: Setup, image = IMAGE): void {
     ...["db", "kafka", "app", "caddy"].map((name) => `  ${name}: { restart: unless-stopped }`),
   ].join("\n");
   play.start = () => {
-    const make = (from: FakeContainer, service: string, state: string, startedAt?: string) => {
+    const make = (
+      from: FakeContainer,
+      service: string,
+      state: FakeContainer["state"],
+      startedAt?: string,
+    ) => {
       const id = `${service}-again`.padEnd(64, "0");
       const { startedAt: _, ...rest } = from;
       const labels = { ...from.labels, "com.docker.compose.service": service };
@@ -466,6 +471,7 @@ describe.skipIf(!SH_AVAILABLE)("the mark that keeps every version off partly cha
   it("is written by the next command for a list from before OpsCrew had it", async () => {
     const s = await stuck("OpsCrew");
     s.world.volume().delete(RESTORED);
+    s.world.deps.clock.now = () => new Date("2026-10-13T00:00:00Z");
     await s.take();
     expect(marked(s.world)).toBe(HELD(FIRST));
     expect(noted(s.world)).toEqual(ALL);

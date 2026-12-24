@@ -87,7 +87,13 @@ const ServiceEntrySchema = z.union([
       .optional(),
   }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), failed: z.literal(true) }),
-  z.object({ name: z.string().min(1), kind: z.string().min(1), skipped: z.literal(true) }),
+  z.object({
+    name: z.string().min(1),
+    kind: z.string().min(1),
+    skipped: z.literal(true),
+    /** It was there and held nothing, so putting it back empties it (by hand, in Portainer). */
+    empty: z.literal(true).optional(),
+  }),
 ]);
 
 /** `about.json` (plan.md 1.): `version` is `sha256:<hex>`, or empty before any version was known. */
@@ -101,6 +107,24 @@ export const AboutSchema = z.object({
 
 /** One snapshot's `about.json` on one machine. */
 export type About = z.infer<typeof AboutSchema>;
+
+/** The names of the parts `about` can put back: those it holds a copy of, and those it saw empty. */
+export function restorableNames(about: About): Set<string> {
+  return new Set(
+    about.services
+      .filter((entry) => "file" in entry || ("empty" in entry && entry.empty === true))
+      .map((entry) => entry.name),
+  );
+}
+
+/** The names of the parts that held nothing when `about` was taken. */
+export function emptyParts(about: About): Set<string> {
+  return new Set(
+    about.services
+      .filter((entry) => "empty" in entry && entry.empty === true)
+      .map((entry) => entry.name),
+  );
+}
 
 /** What one machine's listing holds: each complete snapshot, which have an off-server copy. */
 export interface Listing {

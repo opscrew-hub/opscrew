@@ -14,6 +14,7 @@ export {
   type ApplyStackResult,
   applyStackPlan,
   StackApplyError,
+  snapshotStepHint,
 } from "./apply";
 export {
   type ContainerInspection,

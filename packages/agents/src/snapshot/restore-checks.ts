@@ -24,7 +24,7 @@ import { type Relogin, reloginLines } from "./generations";
 import { type NativeGame, nativeGameLines } from "./native-game";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
 import type { SnapshotRun } from "./run";
-import { type About, KIND_WORDS } from "./store";
+import { type About, KIND_WORDS, restorableNames } from "./store";
 
 /** `opscrew restore`'s options. */
 export interface RestoreSnapshotOptions {
@@ -126,9 +126,7 @@ export function chooseParts(
   const { environment, flags } = run;
   const chosen = holders
     .map((holder) => {
-      const copied = new Set(
-        holder.about.services.filter((entry) => "file" in entry).map((entry) => entry.name),
-      );
+      const copied = restorableNames(holder.about);
       const parts = holder.planParts.filter(
         (part) =>
           part.kind !== "crypt-header" &&
