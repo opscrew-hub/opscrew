@@ -12,8 +12,8 @@
  * carries it is listed, used or deleted. A provider puts the app's and the environment's names next
  * to it where it can, for people and so that `probe` can say whose servers it found.
  *
- * **What each provider needs from this contract.** Hetzner and Scaleway are built. The others are what
- * `specs/100-worker-autoscaling/research.md` and `specs/035-providers-first-wave/research.md`
+ * **What each provider needs from this contract.** Hetzner, Scaleway and OVHcloud are built. The
+ * others are what `specs/100-worker-autoscaling/research.md` and `specs/035-providers-first-wave/research.md`
  * found in their documentation, for T10012; their live tests may correct it.
  *
  * - **Hetzner Cloud**
@@ -33,8 +33,9 @@
  *   - Gone: `terminate`, then both are off the list.
  * - **OVHcloud Public Cloud**
  *   - Credential: a service account's id and secret, and the project id.
- *   - Mark: the id as a part of the instance's name, since instances have no tags.
- *   - Comes with a server: nothing apart; address and disk are part of it.
+ *   - Mark: the id as a part of the names of the server and of its SSH key: servers have no tags.
+ *   - Comes with a server: an SSH key of its name. OVHcloud gives a key's name once, so a second
+ *     create of the server stops there. Address and disk are part of the server.
  *   - Price: the public catalogue. Billed by the second.
  *   - Gone: `DELETING`, then off the list.
  * - **UpCloud**

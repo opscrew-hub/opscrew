@@ -11,6 +11,7 @@ import type {
 import {
   changedApiHint,
   createOnce,
+  DeleteSteps,
   inBatches,
   isPoolRefusal,
   listText,
@@ -576,42 +577,30 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
   }
 
   async function deleteAll(name: string): Promise<readonly PoolResource[]> {
-    let refusal: PoolRequestError | undefined;
-    let unanswered: PoolRequestError | undefined;
-    const attempt = async (change: () => Promise<unknown>) => {
-      try {
-        await change();
-      } catch (error) {
-        if (!(error instanceof PoolRequestError)) throw error;
-        // No clear answer: the list below says whether it is gone.
-        if (!error.refused) unanswered ??= error;
-        else if (error.status !== 404 && !NOT_YET.includes(error.apiCode ?? "")) refusal ??= error;
-      }
-    };
+    const steps = new DeleteSteps(NOT_YET);
     const mine = async () => (await resources()).filter((resource) => resource.name === name);
 
     const standing = await serversOf(name);
     for (const server of standing) {
       if (server.state === "stopped") {
         // Its disk outlives it, so that has the tags first.
-        await attempt(async () => {
+        await steps.run(async () => {
           await tagDisks(server);
           await client.send("DELETE", `${zone}/servers/${server.id}`, z.unknown());
         });
       } else if (server.allowed_actions.includes("terminate")) {
-        await attempt(() => act(server, "terminate"));
+        await steps.run(() => act(server, "terminate"));
       }
     }
     let left = await mine();
     if (left.length > 0 && left.every((resource) => resource.kind === "disk")) {
       for (const { id } of left) {
-        await attempt(() => client.send("DELETE", `${zone}/volumes/${id}`, z.unknown()));
+        await steps.run(() => client.send("DELETE", `${zone}/volumes/${id}`, z.unknown()));
       }
       left = await mine();
     }
     if (left.length > 0) {
-      const problem = refusal ?? unanswered;
-      if (problem !== undefined) throw problem;
+      if (steps.problem !== undefined) throw steps.problem;
       return left;
     }
     await dropSecurityGroup();

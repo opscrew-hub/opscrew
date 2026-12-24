@@ -181,6 +181,44 @@ npx opscrew restore --server <id>    # put the server back to it
 - **Restoring rebuilds the server** from the snapshot: everything written since is lost. You type
   the server's name to approve it (see [Snapshots and restores](snapshots.md)).
 
+## Servers on demand
+
+OpsCrew can create servers here when your app's load rises and delete them when it falls, also for an
+app that runs somewhere else: see
+[On-demand cloud pool autoscaling](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
+
+- **A project and a service account of their own.** In the control panel:
+  1. Create another Public Cloud project, for these servers alone, and activate the region they are made
+     in: your project → Settings → Quota & Regions.
+  2. Create a service account for it, as in [Before you start](#before-you-start).
+  3. Give that account an IAM policy with the new project as its only resource and
+     `publicCloudProject:apiovh:*` as its only action. Put no condition in the policy.
+  4. Set `OPSCREW_CONTROLLER_OVH_CLIENT_ID` and `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` to the account's
+     client ID and secret, and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` to the new project's id.
+
+  The account's secret stays on your app's server, so the account in `OVH_CLIENT_ID` can't be used. With
+  several apps or environments, see
+  [Two environments, two tokens](scaling.md#two-environments-two-tokens).
+- **What OpsCrew checks,** without changing anything:
+  - **The account's rights.** OpsCrew asks OVHcloud's IAM about your OVHcloud account itself and about
+    everything that IAM lists in it. Any right outside the new project stops the install.
+  - **A real server of yours,** in the project of `OVH_CLOUD_PROJECT_SERVICE`, which the account has to be
+    refused. You need one there, such as the one your app runs on. Without one OpsCrew can't show that the
+    account is held to its project, and stops.
+  - **The new project,** which may have nothing in it but this pool's servers. OpsCrew doesn't look at its
+    networks, its OpenStack users and its servers' public addresses: they cost nothing.
+- **Billed by the second,** with a one-minute minimum. So OpsCrew deletes a server as soon as it isn't
+  needed any more, and doesn't wait for a paid hour to end.
+- **In the control panel** each server is named `<app>-<environment>-<id>-<copy>`, such as
+  `shop-prod-3f9a0c51b7e2-auto-1`, because OVHcloud has no tags for servers. The part in the middle is the
+  [pool's own id](scaling.md#the-pools-own-id): OpsCrew uses and deletes only what has it.
+  - **An SSH key of the same name** comes with each server, since OVHcloud never gives the name of a key
+    twice. Nobody has its private half, and OpsCrew deletes it with the server.
+  - **The security group** `<app>-<environment>-<id>` lets nothing in. It costs nothing, and OpsCrew
+    deletes it with the last server.
+- **When OVHcloud's answer to a create gets lost,** OpsCrew looks for the server. As long as it doesn't
+  find one, it waits a quarter of an hour before it makes that server again, so that you never pay for two.
+
 ## What isn't offered
 
 Each of these is a limit of OpsCrew on OVHcloud for now, with what to do instead:

@@ -637,9 +637,9 @@ out of the plan altogether, where the command says when a copy may still run.
 
 With `poolMode: on-demand`, OpsCrew creates a server when the load rises and deletes it when the load
 falls, for web copies, for workers or for both. You pay for a created server only while it exists.
-Servers can be created at [Hetzner Cloud](hetzner.md#servers-on-demand) and
-[Scaleway](scaleway.md#servers-on-demand). Your app itself may run at another provider, or on a server
-of your own with a public address.
+Servers can be created at [Hetzner Cloud](hetzner.md#servers-on-demand),
+[Scaleway](scaleway.md#servers-on-demand) and [OVHcloud](ovhcloud.md#servers-on-demand). Your app itself
+may run at another provider, or on a server of your own with a public address.
 
 `poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
 work as in the two sections above, and both modes check the same things before they install.
@@ -685,6 +685,7 @@ work as in the two sections above, and both modes check the same things before t
    | --- | --- | --- |
    | [Hetzner](hetzner.md#servers-on-demand) | A project, and a **Read & Write** token in it | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
    | [Scaleway](scaleway.md#servers-on-demand) | A project, and an API key that has **InstancesFullAccess** on it and nothing else | `OPSCREW_CONTROLLER_SCW_SECRET_KEY`, `OPSCREW_CONTROLLER_SCW_PROJECT_ID` |
+   | [OVHcloud](ovhcloud.md#servers-on-demand) | A Public Cloud project, and a service account whose policy names that project and nothing else | `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET`, `OPSCREW_CONTROLLER_OVH_PROJECT_ID` |
 
    ```bash
    npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN   # and each other variable
@@ -708,11 +709,11 @@ If your app already had a deploy with this plan, steps 4 and 6 are one run.
 
 OpsCrew can't see beforehand whether a token may create servers, whether your account has reached a
 limit, or whether a new server can reach `app`. So the last approval includes one real server, and
-says what it costs. At Hetzner and Scaleway that is at least one started hour of that server, and at most
-three: when every wait takes as long as OpsCrew allows, the server exists for about two and a quarter hours. It
-costs more only if your provider doesn't delete it or `app` goes off meanwhile. A web copy gets no
-request of a visitor there. A worker may do a few of its jobs, and ends them first. With both web copies
-and workers on demand, the try is a web copy.
+says what it costs. When every wait takes as long as OpsCrew allows, the server exists for about two and a
+quarter hours. Where a provider bills each started hour (Hetzner, Scaleway), that is at least one hour of
+that server, and at most three. It costs more only if your provider doesn't delete it or `app` goes off
+meanwhile. A web copy gets no request of a visitor there. A worker may do a few of its jobs, and ends them
+first. With both web copies and workers on demand, the try is a web copy.
 
 - **If the try fails,** scaling stays off and your app runs as before. The message says what went
   wrong, for example that the token can only read, and which server may still be there, with its price.
@@ -778,14 +779,14 @@ In another shell, store the token before the run with `npx opscrew credentials s
   servers are priced in another one, the approval names the exchange rate it used.
 - **A provider may bill whole hours.** At Hetzner and Scaleway a server that runs for ten minutes costs
   one hour. So a server that isn't needed any more stays until that hour is nearly over, ready for the
-  next rise, and is deleted then.
+  next rise, and is deleted then. OVHcloud bills by the second, so there it doesn't stay.
 - **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the
   deploy runner too) can create anything that token allows. Set a limit or a spending alert for that
   project at the provider.
 - **If `app` is lost,** the program that deletes created servers is lost with it. Those that exist go
   on and cost money until you run `npx opscrew provision` or `npx opscrew destroy` with their token
-  set, or delete them in the provider's console. They are named `<app>-<copy>`, such as `shop-auto-1`.
-  After `npx opscrew provision` made `app` anew, the run
+  set, or delete them in the provider's console. Their names begin with the app's and end with the copy's,
+  such as `shop-auto-1`. After `npx opscrew provision` made `app` anew, the run
   that tries a server (step 6 above) deletes the old ones first, and its approval names each with its id.
   Run these on the computer that set the pool up: only its record still has the
   [pool's own id](#the-pools-own-id). Set the token of the same project as before: with one of another

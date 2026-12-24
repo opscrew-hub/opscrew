@@ -4,6 +4,8 @@
  * been done, a create that is never sent twice, and the words for what a pool's credential reaches
  * besides the pool.
  */
+
+import { generateKeyPairSync } from "node:crypto";
 import type {
   CreatedServer,
   CreateServerRequest,
@@ -104,6 +106,8 @@ export interface PoolRequest {
   body?: unknown;
   /** Sent as it is, as plain text. */
   text?: string;
+  /** Sent with the headers that carry the credential. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -175,6 +179,7 @@ export class PoolClient {
         headers: {
           "User-Agent": version === undefined ? "opscrew" : `opscrew/${version}`,
           ...headers,
+          ...request.headers,
         },
         ...(request.query !== undefined && { query: request.query }),
         ...(request.body !== undefined && { body: request.body }),
@@ -289,6 +294,52 @@ export async function createOnce<T>(options: {
     }
     throw error;
   }
+}
+
+/**
+ * The steps of a delete. Each is tried, whatever became of the one before it: the list says afterwards
+ * what is left, and `problem` says why, when waiting alone won't change that.
+ */
+export class DeleteSteps {
+  readonly #notYet: readonly string[];
+  #refusal: PoolRequestError | undefined;
+  #unanswered: PoolRequestError | undefined;
+
+  /** `notYet`: the provider's codes for a delete that has to wait until something else is done. */
+  constructor(notYet: readonly string[]) {
+    this.#notYet = notYet;
+  }
+
+  async run(change: () => Promise<unknown>): Promise<void> {
+    try {
+      await change();
+    } catch (error) {
+      if (!(error instanceof PoolRequestError)) throw error;
+      if (!error.refused) this.#unanswered ??= error;
+      else if (error.status !== 404 && !this.#notYet.includes(error.apiCode ?? "")) {
+        this.#refusal ??= error;
+      }
+    }
+  }
+
+  get problem(): PoolRequestError | undefined {
+    return this.#refusal ?? this.#unanswered;
+  }
+}
+
+/**
+ * A new SSH public key in OpenSSH's format, whose private half is gone once this returns: for a
+ * provider that wants a key on every server, where nobody is to sign in with one.
+ */
+export function publicKeyOfNobody(comment: string): string {
+  const { x = "" } = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+  const type = "ssh-ed25519";
+  const parts = [Buffer.from(type), Buffer.from(x, "base64url")].flatMap((part) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(part.length);
+    return [length, part];
+  });
+  return `${type} ${Buffer.concat(parts).toString("base64")} ${comment}`;
 }
 
 /** `created`, when it is the server that `request` asks for in `location`. */
