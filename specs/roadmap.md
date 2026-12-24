@@ -46,6 +46,11 @@ Docker Swarm in Portainer.
   look, then only the tests that fit what the server is for, a report that feeds `advise` and the
   choice of size, and nothing left behind. Kernel, network and CPU tuning per job goes through an
   approved host plan that can be undone. [specs/106-benchmarks/](106-benchmarks/).
+- **`107` Close and open an app for planned maintenance**
+  ([#569](https://github.com/opscrew-hub/opscrew/issues/569)), for 0.2.18: one command shows visitors a 503
+  page and stops the web copies and workers on every server while the database runs; deploys stay
+  closed; the other opens the app once every copy is healthy.
+  [specs/107-planned-maintenance/](107-planned-maintenance/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
