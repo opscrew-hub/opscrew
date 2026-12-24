@@ -94,7 +94,8 @@ class FakeDigitalOcean {
 
   add(path: string, fields: Item, team = POOL_TEAM): Item {
     this.#id += 1;
-    const item = { id: this.#id, ...fields };
+    // A firewall's id is a string there, where a Droplet's and a key's are numbers.
+    const item = { id: path === "/v2/firewalls" ? `firewall-${this.#id}` : this.#id, ...fields };
     this.list(path, team).push(item);
     return item;
   }

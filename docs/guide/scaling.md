@@ -651,8 +651,9 @@ OpsCrew needs proof that it reaches nothing else of yours.
 - **IONOS Cloud:** a token there can be held to one data centre, but any token can make more tokens for
   the same user. Whoever took it from your app's server could make one that still works after you
   deleted yours.
-- **Linode, Vultr and Kamatera:** their documentation names no way to hold a token that creates servers
-  to a part of your account.
+- **Linode and Vultr:** their documentation names no way to hold a token that creates servers to a part
+  of your account.
+- **Kamatera:** its documentation names no way to limit an API key.
 
 `poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
 work as in the two sections above, and both modes check the same things before they install.
