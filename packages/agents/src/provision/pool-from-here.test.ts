@@ -16,6 +16,7 @@ import {
   FakeServerPool,
   NO_ANSWER,
   NO_PROGRAM,
+  POOL_ID,
   POOL_RECORD,
   recordedApp,
 } from "../testing/created-servers";
@@ -66,7 +67,7 @@ async function world(
       sleep: async (ms) => {
         slept.push(ms);
       },
-      ...(options.ownClient === true ? {} : { serverPool: pool }),
+      ...(options.ownClient === true ? {} : { serverPool: pool.open }),
     },
   };
   return { deps, handler, app, pool, input, slept };
@@ -110,6 +111,43 @@ describe("deleteCreatedServersFromHere", () => {
     }
     const said = JSON.stringify([w.handler.requests, w.deps.audit.entries, w.deps.reporter.text()]);
     expect(said).not.toContain(POOL_TOKEN);
+  });
+
+  // Another project of the user can have an app with the same name and environment.
+  it("neither names nor deletes a server without the pool's id, whatever it is called", async () => {
+    const w = await world({ resources: createdServer("web-9", 1) });
+    w.pool.others = [...createdServer("web-9", 41), ...createdServer("job-9", 51)];
+    await deleteCreatedServersFromHere(w.deps, w.input);
+    expect(new Set(w.pool.opened)).toEqual(new Set([POOL_ID]));
+    expect(w.pool.deleted).toEqual(["web-9"]);
+    expect(w.pool.others).toHaveLength(4);
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain("server web-9 (cx23, nbg1, id 1)");
+    expect(details).not.toMatch(/id 41|id 51/);
+  });
+
+  it("deletes nothing without the pool's id, and names what the user has to look at", async () => {
+    // Only the plan says that there was a pool: another computer made it, and app is lost with its id.
+    const { poolId: _id, ...record } = POOL_RECORD;
+    const w = await world({ resources: createdServer("web-9", 41) });
+    const error = await caught(deleteCreatedServersFromHere(w.deps, { ...w.input, record }));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /doesn't know the id of shop's pool.*server web-9 \(id 41\).*Nothing was deleted/s,
+      ),
+      hint: expect.stringMatching(
+        /`opscrew provision` on the computer that set.*delete the servers web-9 and job-9/s,
+      ),
+    });
+    expect([w.pool.deleted, w.handler.requests]).toEqual([[], []]);
+    // An empty project is the user's word, as ever.
+    w.pool.resources = [];
+    await deleteCreatedServersFromHere(w.deps, { ...w.input, record });
+    expect(w.handler.requests).toMatchObject([
+      { title: "Confirm that shop's servers on demand are gone", confirmPhrase: "shop-prod" },
+    ]);
+    expect(await readPoolFile(w.deps.paths)).toEqual({ ...record, emptied: true });
   });
 
   it("forgets the pool once app was seen without the program, or was deleted", async () => {
@@ -174,7 +212,10 @@ describe("deleteCreatedServersFromHere", () => {
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(/reads the server db.*web-9 and job-9 may still exist/),
-      hint: expect.stringContaining("OPSCREW_CONTROLLER_HCLOUD_TOKEN"),
+      // Others may share the right project, and then this never ends by itself.
+      hint: expect.stringMatching(
+        /OPSCREW_CONTROLLER_HCLOUD_TOKEN.*project already.*id 0a1b2c3d4e5f\. Then delete \.opscrew\/pool\.json\.$/,
+      ),
     });
     expect(error.message).not.toContain(POOL_TOKEN);
     expect(w.handler.requests).toEqual([]);

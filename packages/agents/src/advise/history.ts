@@ -26,7 +26,6 @@ import {
 } from "../monitoring/status";
 import { appServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
-import { ON_DEMAND_BUILT } from "./on-demand";
 import { copyGroups } from "./rules/copies";
 import { type ServerHistory, THRESHOLDS } from "./types";
 
@@ -282,7 +281,6 @@ function settle(plan: DeployPlan, histories: Map<string, ServerHistory>, window:
  * absent and listed in `notRead`, and a server without figures has `days` 0. A server whose
  * figures stopped (none in the last 5 minutes) is listed too, without its limits and disk trend.
  * Each history says whether its days show what is safe to take away ({@link settle}).
- * The hours a pool would have run its servers are read only with `onDemand`.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server's login is not on this computer,
  * `COMMAND_FAILED` when the stack's server could not be reached (advise says it in its own words).
  */
@@ -290,7 +288,6 @@ export async function readHistory(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: MonitoringStatusServices = {},
-  onDemand: boolean = ON_DEMAND_BUILT,
 ): Promise<Record<string, ServerHistory> | undefined> {
   if (monitoringOf(plan) === undefined) return undefined;
   const stack = await monitoringStack(deps, plan);
@@ -299,10 +296,7 @@ export async function readHistory(
     `Reading ${THRESHOLDS.historyDays} days of figures from the monitoring stack on server ${stack.server} (read-only)`,
   );
   const labels = { app: plan.app.name, env: envLabel(plan) };
-  const serverQueries: Record<string, Query> = {
-    ...SERVER_QUERIES,
-    ...(onDemand ? poolQueries(plan) : {}),
-  };
+  const serverQueries: Record<string, Query> = { ...SERVER_QUERIES, ...poolQueries(plan) };
   const result = await docker.run(
     historyCommand(`app="${labels.app}",env="${labels.env}"`, Object.values(serverQueries)),
     { timeoutMs: 30_000 },

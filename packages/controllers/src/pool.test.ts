@@ -400,7 +400,61 @@ describe("a create that fails", () => {
     world.failing = {};
     await world.minutes(1);
     expect(world.resources).toEqual([]);
+    expect(world.state("web-2")).toBe("unsure");
+    await world.minutes(2);
     expect(world.state("web-2")).toBe("waiting");
+  });
+
+  // The provider makes the server after all, once its address is already deleted.
+  it.each(["delete", "list"])(
+    "waits five minutes for a server that may still come when the pool goes, after the %s that showed nothing",
+    async (shows) => {
+      const removing = async () => {
+        const world = new World().want(NEW("web-2"));
+        world.failing.create = () => {
+          world.addition("web-2");
+          return Promise.reject(new Error("socket hang up"));
+        };
+        await world.run();
+        world.failing = shows === "list" ? { delete: refusal("503") } : {};
+        world.wanted = `remove 1 ${BOOT}\nend\n`;
+        await world.run();
+        if (shows === "list") {
+          expect(world.state("web-2")).toBe("deleting");
+          world.resources = [];
+          world.failing = {};
+          await world.run();
+        }
+        await world.minutes(4);
+        expect([world.resources, world.state("web-2")]).toEqual([[], "unsure"]);
+        world.took();
+        return world;
+      };
+      const never = await removing();
+      await never.minutes(1);
+      expect(never.state("web-2")).toBe("none");
+
+      const late = await removing();
+      late.server("web-2");
+      await late.minutes(1);
+      expect([late.took(), late.resources]).toEqual([["delete web-2"], []]);
+    },
+  );
+
+  it("waits as long for one that a killed run asked for when the pool goes", async () => {
+    const world = new World().want(NEW("web-2"));
+    world.kill = { at: 4, when: "before" };
+    await world.run();
+    expect(world.state("web-2")).toBe("asked");
+    world.wanted = `remove 1 ${BOOT}\nend\n`;
+    await world.minutes(4);
+    expect(world.state("web-2")).toBe("asked");
+    // Only the address came of it: its slot has no server's hour to wait for.
+    world.addition("web-2");
+    await world.minutes(1);
+    expect([world.resources, world.state("web-2")]).toEqual([[], "unsure"]);
+    await world.minutes(6);
+    expect(world.state("web-2")).toBe("none");
   });
 
   it("keeps the slot taken when an address of its server shows up again", async () => {
@@ -446,7 +500,9 @@ describe("a create that fails", () => {
     await world.minutes(1);
     expect(world.took()).toEqual(["delete web-2"]);
     expect(world.resources).toEqual([]);
-    // What the refused create cost in waiting isn't forgotten with the address.
+    // What the refused create cost in waiting isn't forgotten with the address, and neither is its server.
+    expect(world.state("web-2")).toBe("unsure");
+    await world.minutes(2);
     expect(world.state("web-2")).toBe("waiting");
   });
 

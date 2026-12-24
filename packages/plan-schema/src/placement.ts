@@ -18,14 +18,6 @@ import type { MonitoringSettings } from "./plan";
 import { checkStorageServer, type StorageServerFields } from "./storage-server";
 import { type StorageVolume, storageVolumesOf } from "./storage-volumes";
 
-/**
- * Why a plan can't have web copies on demand: OpsCrew can't create their servers yet. One issue in
- * {@link checkPlacement} refuses it, and T10008 (feature 100) takes that issue out. Without it,
- * `readDeployedPlan` never leaves anything out of a plan.
- */
-export const ON_DEMAND_NOT_BUILT =
-  'can\'t be "on-demand" yet: OpsCrew can\'t create servers for web copies. Use "kept", with statelessCopies on servers from app.servers, or remove scaling.autoscale';
-
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
   .string()
@@ -827,7 +819,6 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
       const webCopies = new Set(plan.app.servers ?? []);
       const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));
       if (autoscale.poolMode === "on-demand") {
-        issue(["scaling", "autoscale", "poolMode"], ON_DEMAND_NOT_BUILT);
         if (autoscale.billing !== "per-copy") {
           issue(
             ["scaling", "autoscale", "billing"],

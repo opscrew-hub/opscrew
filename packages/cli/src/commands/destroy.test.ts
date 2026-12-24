@@ -137,7 +137,7 @@ describe.skipIf(!GIT)("opscrew destroy", () => {
     expect(ctx.output).toContain("`opscrew provision` to deploy again");
   });
 
-  it("tears down a plan with web copies on demand, saying they are left out (100)", async () => {
+  it("tears down a plan with web copies on demand and no pool, saying they are left out (100)", async () => {
     const { ctx, fakes, paths } = await setup();
     const file = paths.files.plan;
     await writeFile(
@@ -145,7 +145,7 @@ describe.skipIf(!GIT)("opscrew destroy", () => {
       `${await readFile(file, "utf8")}scaling:\n  autoscale:\n    app: shop\n    environment: prod\n    poolMode: on-demand\n    statelessCopies: [pool-1, pool-2]\n    minCopies: 1\n    maxCopies: 3\n    triggers:\n      - { metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }\n    monthlyBudgetCap: { amount: 40, currency: EUR }\n`,
     );
     expect(await run(ctx, "destroy", "--confirm", "shop")).toBe(0);
-    expect(ctx.errors).toMatch(/can't be "on-demand" yet.*goes on without it/);
+    expect(ctx.errors).toMatch(/scaling\.pool is required.*goes on without it/);
     expect(fakes.applied()).toEqual(["unprotect", "destroy"]);
     const plan = await readArtifact("plan", file);
     expect(plan.deployment.destroyedAt).toBeDefined();
@@ -207,7 +207,7 @@ describe.skipIf(!GIT)("opscrew destroy", () => {
       const pool = new FakeServerPool(createdServer("web-9", 1));
       let remote: DestroyServices["remote"];
       const world = await setup({
-        services: { serverPool: pool, remote: (host) => remote?.(host) as RemoteExec },
+        services: { serverPool: pool.open, remote: (host) => remote?.(host) as RemoteExec },
       });
       const { paths } = world;
       const app = await recordedApp(paths, on === "silent" ? NO_ANSWER : NO_PROGRAM);

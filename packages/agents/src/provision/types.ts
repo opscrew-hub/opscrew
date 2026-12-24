@@ -314,8 +314,8 @@ export interface ProvisionServices {
    * SSH with its recorded login, `inspectHost` and `applyHostPlan`; fakes in tests).
    */
   runnerMachine?: RunnerHostServices;
-  /** The on-demand pool's calls at its provider (tests; default the provider's). */
-  serverPool?: ServerPoolApi;
+  /** Opens the on-demand pool with this id at its provider (tests; default the provider's calls). */
+  serverPool?: (poolId: string) => ServerPoolApi;
 }
 
 /**
