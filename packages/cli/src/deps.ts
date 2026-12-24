@@ -8,6 +8,7 @@ import {
   type CanaryServices,
   type DestroyServices,
   type DomainServices,
+  type GameSettingsServices,
   type InitServices,
   type LocalhostServices,
   type LocalRunnerServices,
@@ -182,6 +183,8 @@ export interface CliServices {
   wordpress?: WordPressServices;
   /** GitHub, SSH, host, A2S and runner overrides for `opscrew game migrate`. */
   gameMigrate?: GameMigrateCliServices;
+  /** The login's shell on the game's server for `opscrew game settings`. */
+  gameSettings?: GameSettingsServices;
   /** Ends the process after `logs --follow` (default: once stdout and stderr have flushed). */
   endProcess?: () => void;
   /** Standard input for `values set` (default: the process's). */

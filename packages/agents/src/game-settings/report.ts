@@ -1,0 +1,196 @@
+/**
+ * `opscrew game settings` (feature 089, spec FR-8979 to FR-8986): its answer as data, in one
+ * versioned shape for the command's `--json`, the MCP tool and the hosted dashboard
+ * (`specs/089-game-config-editor/contracts/game-settings.md`), and as text for people.
+ */
+import { errorText, isUserFacingError, orText, plural } from "@opscrew/core";
+import type { GameConfigFormat, GameConfigRoot } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { type GameSettingsGrant, type GameSettingsGrantRefusal, grantGameSettings } from "./grant";
+import type { GameSetting } from "./list";
+import {
+  type GameSettingsFile,
+  type GameSettingsRefusal,
+  type GameSettingsServices,
+  listGameSettingsFiles,
+  readGameSettings,
+} from "./server";
+
+/** The shape's version: raised when a field changes its meaning or goes, not for a new one. */
+export const GAME_SETTINGS_REPORT_VERSION = 1;
+
+export interface GameSettingsFilesReport {
+  readonly version: typeof GAME_SETTINGS_REPORT_VERSION;
+  readonly files: readonly GameSettingsFile[];
+  readonly more: boolean;
+  readonly hidden: number;
+}
+
+export interface GameSettingsFileReport {
+  readonly version: typeof GAME_SETTINGS_REPORT_VERSION;
+  readonly file: { readonly root: GameConfigRoot; readonly path: string };
+  readonly format: GameConfigFormat;
+  readonly settings: readonly GameSetting[];
+  readonly hidden: number;
+  readonly unplaced: number;
+  readonly granted?: {
+    readonly file: string;
+    readonly added: readonly string[];
+    readonly kept: readonly string[];
+    readonly next: readonly string[];
+  };
+}
+
+export interface GameSettingsErrorReport {
+  readonly version: typeof GAME_SETTINGS_REPORT_VERSION;
+  readonly error: {
+    readonly code: GameSettingsRefusal["code"] | GameSettingsGrantRefusal["code"] | "failed";
+    readonly message: string;
+    readonly line?: number;
+    readonly formats?: readonly GameConfigFormat[];
+  };
+}
+
+export type GameSettingsReport =
+  | GameSettingsFilesReport
+  | GameSettingsFileReport
+  | GameSettingsErrorReport;
+
+export interface GameSettingsOptions {
+  /** The file; without one, the files that could hold settings are listed. */
+  readonly path?: string;
+  readonly root?: GameConfigRoot;
+  readonly format?: GameConfigFormat;
+  /** The settings to grant, or every listed one. */
+  readonly allow?: readonly string[] | "all";
+  /** ` --app …` and ` --env …` for the commands to run next. */
+  readonly flag?: string;
+  readonly services?: GameSettingsServices;
+}
+
+const version = GAME_SETTINGS_REPORT_VERSION;
+
+/** An error the run stopped with, as this report's refusal. */
+export function gameSettingsError(error: unknown): GameSettingsErrorReport | undefined {
+  if (!isUserFacingError(error)) return undefined;
+  return { version, error: { code: "failed", message: errorText(error) } };
+}
+
+/** Lists the game's settings files, or one file's settings, and grants the chosen ones. */
+export async function gameSettings(
+  deps: PhaseDeps,
+  options: GameSettingsOptions = {},
+): Promise<GameSettingsReport> {
+  const { path, root = "data", format, allow, flag, services } = options;
+  const shared = services === undefined ? {} : { services };
+  if (path === undefined) {
+    const files = await listGameSettingsFiles(deps, shared);
+    return "code" in files ? { version, error: files } : { version, ...files };
+  }
+  const list = await readGameSettings(deps, {
+    path,
+    root,
+    ...(format === undefined ? {} : { format }),
+    ...shared,
+  });
+  if ("code" in list) return { version, error: list };
+  let granted: GameSettingsGrant | GameSettingsGrantRefusal | undefined;
+  if (allow !== undefined) {
+    granted = await grantGameSettings(deps, {
+      path,
+      root,
+      list,
+      allow,
+      ...(flag === undefined ? {} : { flag }),
+    });
+    if ("code" in granted) return { version, error: granted };
+  }
+  return {
+    version,
+    file: { root, path },
+    format: list.format,
+    settings: list.settings,
+    hidden: list.hidden,
+    unplaced: list.unplaced,
+    ...(granted === undefined
+      ? {}
+      : { granted: { ...granted, added: granted.added.map(({ pointer }) => pointer) } }),
+  };
+}
+
+function typeText(setting: GameSetting): string {
+  const read = setting.access === "read" ? ", read only" : "";
+  switch (setting.type) {
+    case "string":
+      return `text${read}`;
+    case "integer":
+      return `whole number${read}`;
+    case "number":
+      return `number${read}`;
+    default:
+      return `${orText(setting.text ?? ["true", "false"])}${read}`;
+  }
+}
+
+const sizeText = (bytes: number): string =>
+  bytes < 1024 ? plural(bytes, "byte") : `${Math.ceil(bytes / 1024)} KiB`;
+
+/** Two columns, the first as wide as its longest text up to 60 characters. */
+function table(rows: readonly (readonly [string, string])[]): string[] {
+  const width = Math.min(60, Math.max(0, ...rows.map(([first]) => first.length)));
+  return rows.map(([first, second]) => `  ${first.padEnd(width)}  ${second}`);
+}
+
+/** The report for people; an error is its message. `flag` is for the commands it names. */
+export function renderGameSettings(report: GameSettingsReport, flag = ""): string {
+  if ("error" in report) return report.error.message;
+  const command = `opscrew game settings${flag}`;
+  if ("files" in report) {
+    const { files, more, hidden } = report;
+    if (files.length === 0) {
+      return "OpsCrew found no file that could hold settings. Start the game once so it writes its config, then run this again.";
+    }
+    return [
+      `Files that could hold settings (${files.length}):`,
+      ...table(
+        files.map((file) => [
+          file.path,
+          `${sizeText(file.size)}${file.root === "home" ? ", --root home" : ""}`,
+        ]),
+      ),
+      ...(more ? ["There are more: OpsCrew stopped looking at its limit."] : []),
+      ...(hidden > 0 ? [`${plural(hidden, "file")} with an unsafe name left out.`] : []),
+      "",
+      `See a file's settings with \`${command} <file>\`.`,
+    ].join("\n");
+  }
+  const { file, format, settings, hidden, unplaced, granted } = report;
+  const lines = [
+    settings.length === 0
+      ? `${file.path} (${format}) has no setting that a plan can grant.`
+      : `Settings in ${file.path} (${format}), ${settings.length}:`,
+    ...table(settings.map((one) => [one.pointer, typeText(one)])),
+    ...(hidden > 0
+      ? [`${plural(hidden, "setting")} hidden: a secret, or named or shaped like one.`]
+      : []),
+    ...(unplaced > 0
+      ? [`${unplaced} left out: lists, blocks, and values that no grant can name.`]
+      : []),
+  ];
+  if (granted !== undefined) {
+    const { added, kept } = granted;
+    lines.push(
+      "",
+      added.length === 0
+        ? `${granted.file} already grants ${kept.length === 1 ? "it" : "them"}. Nothing was changed.`
+        : `Added ${plural(added.length, "setting")} to ${granted.file}${kept.length > 0 ? `; ${kept.length} were already there` : ""}.`,
+    );
+  } else if (settings.length > 0) {
+    const home = file.root === "home" ? " --root home" : "";
+    lines.push(
+      "",
+      `Let the dashboard edit some of them with \`${command} <file>${home} --allow <setting>\` (repeat --allow), or all with --allow-all.`,
+    );
+  }
+  return lines.join("\n");
+}

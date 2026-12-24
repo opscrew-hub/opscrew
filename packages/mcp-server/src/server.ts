@@ -15,6 +15,7 @@ import { closeDialogs, verifyDialogState } from "./tools/dialog-tool";
 import { registerDomainCheckTool } from "./tools/domain";
 import { registerDriftTool } from "./tools/drift";
 import { registerEnvironmentTools } from "./tools/environments";
+import { registerGameSettingsTool } from "./tools/game";
 import { registerInitCheckTool } from "./tools/init";
 import { registerInterviewTools } from "./tools/interview";
 import { registerLogsTool } from "./tools/logs";
@@ -80,6 +81,7 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerStatusTool(server, resolved);
   registerAdviseTool(server, resolved);
   registerLogsTool(server, resolved);
+  registerGameSettingsTool(server, resolved);
   registerPreviewTools(server, resolved);
   registerSnapshotsTool(server, resolved);
   registerRestoreTool(server, resolved);

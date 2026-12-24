@@ -13,6 +13,9 @@ import {
   type GameMigrationEndPlanEntry,
   type GameMigrationEndServices,
   type GameMigrationPlanEntry,
+  type GameSettingsReport,
+  gameSettings,
+  gameSettingsError,
   gitClient,
   githubClientFromToken,
   githubCoordinates,
@@ -20,18 +23,26 @@ import {
   type RunGameMigrationOptions,
   type RunGameMigrationResult,
   type RunGameMigrationServices,
+  renderGameSettings,
   requireGitRepo,
   runGameMigration,
 } from "@opscrew/agents";
 import type { HostPrivilege } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isPlanHash, isUserFacingError, OpsCrewError } from "@opscrew/core";
-import { appBranch, readArtifact } from "@opscrew/plan-schema";
-import type { Command } from "commander";
+import {
+  appBranch,
+  GAME_CONFIG_FORMATS,
+  type GameConfigFormat,
+  type GameConfigRoot,
+  readArtifact,
+} from "@opscrew/plan-schema";
+import { type Command, Option } from "commander";
 import { FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import { CliExit, REFUSED_EXIT_CODE } from "../exit";
+import { quietReporter } from "../reporter";
 import { collect, printPlanHashes, refusePlanOnlyWithApprove, runPhaseCommand } from "../ui/deploy";
 import {
   type AppEnvFlags,
@@ -433,6 +444,115 @@ const HELP = [
   "`opscrew status` shows where a migration stands.",
 ].join("\n");
 
+/** Flags of `opscrew game settings` (feature 089, FR-8979 to FR-8986). */
+interface GameSettingsFlags extends AppEnvFlags {
+  root?: GameConfigRoot;
+  format?: GameConfigFormat;
+  allow?: string[];
+  allowAll?: boolean;
+  json?: boolean;
+}
+
+const SETTINGS_HELP = [
+  "",
+  "Without a file it lists the files that could hold settings. With one it lists the settings in it,",
+  "by name and type; it never shows a value, and it leaves out names and values that look like",
+  "secrets. It reads the file on the game's server and changes nothing there.",
+  "",
+  "--allow writes the chosen settings into opscrew/declared.yaml (for a game in Docker,",
+  "opscrew/plan.yaml). They take effect with the next plan you approve.",
+  "",
+  "Exit codes: 0 done, 1 no list or nothing granted (the message says why), 2 an error.",
+].join("\n");
+
+function settingsProblem(file: string | undefined, flags: GameSettingsFlags): string | undefined {
+  const allow = flags.allow !== undefined;
+  if (allow && flags.allowAll === true) return "Use --allow or --allow-all, not both.";
+  const named = [
+    ...(flags.root === undefined ? [] : ["--root"]),
+    ...(flags.format === undefined ? [] : ["--format"]),
+    ...(allow ? ["--allow"] : []),
+    ...(flags.allowAll === true ? ["--allow-all"] : []),
+  ];
+  return file === undefined && named.length > 0
+    ? `${named[0]} is about one file. Name the file too: \`opscrew game settings <file>\`.`
+    : undefined;
+}
+
+/** `opscrew game settings [file]`: the settings an owner can let the dashboard edit. */
+function registerSettings(game: Command, ctx: CliContext): void {
+  const settings = game
+    .command("settings")
+    .description("List the settings in a game's config files, and let the dashboard edit some")
+    .argument("[file]", "The settings file, from the game's data folder")
+    .addOption(
+      new Option(
+        "--root <folder>",
+        "Where the file's path starts: the game's data, or its user's home folder (native games)",
+      ).choices(["data", "home"]),
+    )
+    .addOption(
+      new Option(
+        "--format <format>",
+        "The file's format, when OpsCrew can't tell it from the file",
+      ).choices([...GAME_CONFIG_FORMATS]),
+    )
+    .option(
+      "--allow <setting>",
+      "Let the dashboard edit this setting, named as the list names it; repeat it for more",
+      collect,
+    )
+    .option("--allow-all", "Let the dashboard edit every listed setting")
+    .option("--json", "Print the list, or why there is none, as JSON");
+  addEnvOption(settings)
+    .addHelpText("after", SETTINGS_HELP)
+    .action(async (file: string | undefined, flags: GameSettingsFlags) => {
+      const json = flags.json === true;
+      const services = servicesOf(ctx).gameSettings;
+      let flag = "";
+      const run = async (): Promise<GameSettingsReport> => {
+        const problem = settingsProblem(file, flags);
+        if (problem !== undefined) throw new OpsCrewError("INVALID_INPUT", problem);
+        const environment = await chooseEnvironment(ctx, flags, "game settings");
+        flag = environment.flag;
+        // Progress is dropped for `--json` so stdout holds only the report.
+        const deps = createPhaseDeps(ctx, {
+          ai: false,
+          app: environment.app,
+          environment: environment.name,
+          ...(json ? { reporter: quietReporter(ctx.reporter) } : {}),
+        });
+        const allow = flags.allowAll === true ? "all" : flags.allow;
+        return gameSettings(deps, {
+          ...(file === undefined ? {} : { path: file }),
+          ...(flags.root === undefined ? {} : { root: flags.root }),
+          ...(flags.format === undefined ? {} : { format: flags.format }),
+          ...(allow === undefined ? {} : { allow }),
+          ...(services === undefined ? {} : { services }),
+          flag,
+        });
+      };
+      const report = await runPhaseCommand(ctx, async () => {
+        try {
+          return await run();
+        } catch (error) {
+          const failed = json ? gameSettingsError(error) : undefined;
+          if (failed !== undefined) ctx.stdout(`${JSON.stringify(failed, null, 2)}\n`);
+          throw error;
+        }
+      });
+      if (json) {
+        ctx.stdout(`${JSON.stringify(report, null, 2)}\n`);
+      } else if ("error" in report) {
+        ctx.stderr(`${renderGameSettings(report, flag)}\n`);
+      } else {
+        ctx.stdout(`${renderGameSettings(report, flag)}\n`);
+        if ("granted" in report) printNextSteps(ctx, [...(report.granted?.next ?? [])]);
+      }
+      if ("error" in report) throw new CliExit(REFUSED_EXIT_CODE);
+    });
+}
+
 /**
  * `opscrew game migrate`: moves a game server's saves, configs, mods, identity and credentials
  * between Docker (`docker-linuxgsm`) and native LinuxGSM on the same server (feature 092,
@@ -445,7 +565,8 @@ const HELP = [
 export function register(program: Command, ctx: CliContext): void {
   const game = program
     .command("game")
-    .description("Game server tasks: move a game server between Docker and native LinuxGSM");
+    .description("Game server tasks: its settings files, and moving it between Docker and native");
+  registerSettings(game, ctx);
   const migrate = game
     .command("migrate")
     .description(
