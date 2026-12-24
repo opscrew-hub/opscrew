@@ -11,8 +11,11 @@ import {
   PoolClient,
   type PoolClientOptions,
   PoolRequestError,
+  publicKeyOfName,
   publicKeyOfNobody,
+  quietly,
   requireAsked,
+  serverMayExist,
 } from "./pool-provider";
 import { Redactor } from "./redact";
 import { fakeSecret } from "./testing";
@@ -258,6 +261,42 @@ describe("publicKeyOfNobody", () => {
     expect(blob).toHaveLength(4 + 11 + 4 + 32);
     expect(blob.subarray(4, 15).toString()).toBe("ssh-ed25519");
     expect(publicKeyOfNobody("shop-web-2").split(" ")[1]).not.toBe(key);
+  });
+});
+
+describe("publicKeyOfName", () => {
+  it("is the same OpenSSH public key each time for one name, and another for each name", () => {
+    const line = publicKeyOfName("shop-web-2");
+    const [type, key = "", comment] = line.split(" ");
+    expect([type, comment]).toEqual(["ssh-ed25519", "shop-web-2"]);
+    const blob = Buffer.from(key, "base64");
+    expect(blob).toHaveLength(4 + 11 + 4 + 32);
+    expect(blob.subarray(0, 19)).toEqual(
+      Buffer.from(publicKeyOfNobody("x").split(" ")[1] ?? "", "base64").subarray(0, 19),
+    );
+    expect(publicKeyOfName("shop-web-2")).toBe(line);
+    expect(publicKeyOfName("shop-web-22").split(" ")[1]).not.toBe(key);
+  });
+});
+
+describe("a server that may exist", () => {
+  it("says until when OpsCrew makes no second one, or who has to look", () => {
+    const madeAt = "2026-12-24T12:30:00.000Z";
+    const held = serverMayExist("Acme", "web-2", { name: "shop-web-2", madeAt });
+    expect(held.message).toContain("Acme may have made the server web-2 already");
+    expect(held.hint).toContain(`shop-web-2 was made at ${madeAt}. A quarter of an hour`);
+    const renamed = serverMayExist("Acme", "web-2", { name: "mine", madeAt: undefined });
+    expect(renamed.hint).toContain("delete the SSH key mine");
+  });
+});
+
+describe("quietly", () => {
+  it("lets a refusal and a lost answer pass, and nothing else", async () => {
+    await quietly(async () => {
+      throw new PoolRequestError("PROVIDER_ERROR", "no", { status: 409 });
+    });
+    const broken = new OpsCrewError("PROVIDER_ERROR", "an answer that can't be relied on");
+    await expect(quietly(() => Promise.reject(broken))).rejects.toBe(broken);
   });
 });
 
