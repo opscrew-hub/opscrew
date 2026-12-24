@@ -10,7 +10,7 @@
  */
 import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
-import { OpsCrewError, realSleep } from "@opscrew/core";
+import { OpsCrewError, realSleep, toPosixRelative } from "@opscrew/core";
 import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
@@ -20,6 +20,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { followsBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
 import type { ProvisionServices } from "../provision/types";
 import { readPendingRotation, rotateCommand } from "../rotate/values-pending";
 import { codeOf } from "./errors";
@@ -427,14 +428,29 @@ export async function clearDeployPause(
 }
 
 /**
- * What a pause of `plan`'s environment is for, and what ends it; `branch` is the one its deploy
- * workflow runs on (`workflowBranch`).
+ * How `run` ends a pause once the app's zone switched to another Cloudflare account: rotations and
+ * `opscrew provision` refuse during that move, which only goes forward then, and its finish waits
+ * for the pause.
  */
-function pausedFor(
+function endDuringMove(deps: Pick<PhaseDeps, "paths">, run: string): string {
+  const { root, files } = deps.paths;
+  return `Nothing ends it during a move to another Cloudflare account, which only goes forward after the switch, so end it by hand: take the cloudflareMove block out of ${toPosixRelative(root, files.plan)} and keep a copy of it, run ${run}, then put the block back exactly as it was`;
+}
+
+/**
+ * What a pause of `plan`'s environment (`deps`'s) is for, and what ends it; `branch` is the one its
+ * deploy workflow runs on (`workflowBranch`).
+ */
+async function pausedFor(
+  deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   pause: DeployPause,
   branch: string,
-): readonly [what: string, end: string] {
+): Promise<readonly [what: string, end: string]> {
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  // Before it is prepared, that move can still be aborted.
+  const moving = plan.cloudflareMove !== undefined && plan.cloudflareMove.step !== "started";
   const byHand = `remove ${checkEnvironmentKey(plan)} from the repository variable ${DEPLOY_PAUSED_VARIABLE}`;
   switch (pause.reason) {
     case "move":
@@ -442,20 +458,37 @@ function pausedFor(
     case "promote":
       return [
         "a database's promotion",
-        `\`opscrew provision\` ends that pause once the promotion's files are published, also while the app's zone moves to another Cloudflare account. It waits for a move to another server, which ends the pause itself only before its first deploy: undo that move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
+        `\`opscrew provision${flags}\` ends that pause once the promotion's files are published, also while the app's zone moves to another Cloudflare account. It waits for a move to another server, which ends the pause itself only before its first deploy: undo that move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
       ];
     case "rotation":
       if (pause.restore !== undefined) {
+        const restore = `\`opscrew restore --server ${pause.restore.server}${flags}\``;
         return [
           "a whole-server restore",
-          `Finish it with \`opscrew restore --server ${pause.restore.server}\``,
+          moving ? endDuringMove(deps, `${restore} to its end`) : `Finish it with ${restore}`,
         ];
       }
-      return ["a credential rotation", "Finish or undo it with `opscrew rotate`"];
+      return [
+        "a credential rotation",
+        moving
+          ? endDuringMove(
+              deps,
+              `the same \`opscrew rotate\` command as before to its end, or with \`--undo\``,
+            )
+          : `Finish or undo it with \`opscrew rotate${flags}\``,
+      ];
     case "rollback":
-      return ["a rollback", "End it with `opscrew rollback --resume`"];
+      return ["a rollback", `End it with \`opscrew rollback --resume${flags}\``];
     case "postgres-rebuild":
-      return ["PostgreSQL maintenance", "Finish it with `opscrew provision`"];
+      return [
+        "PostgreSQL maintenance",
+        moving
+          ? endDuringMove(
+              deps,
+              `\`opscrew provision --cancel-postgres-rebuild${flags}\` until it says the deployments have resumed (once its cutover has begun, \`opscrew provision${flags}\` instead, and not once more after that: it would change the old account)`,
+            )
+          : `Finish it with \`opscrew provision${flags}\``,
+      ];
   }
 }
 
@@ -469,6 +502,7 @@ function pausedFor(
  * `next`. `branch` is the one the run is dispatched on.
  */
 export async function requireDeploysRun(
+  deps: Pick<PhaseDeps, "paths">,
   github: Repo<"getRepoVariable">,
   plan: DeployPlan,
   o: { branch: string; digest?: boolean; ran?: boolean; unchanged?: string; next: string },
@@ -477,7 +511,7 @@ export async function requireDeploysRun(
   if (exempt && postgresPauseVariable(plan) === undefined) return;
   const pause = await deployPauseOf(github, plan);
   if (pause === undefined || (exempt && pause.reason !== "postgres-rebuild")) return;
-  const [what, end] = pausedFor(plan, pause, o.branch);
+  const [what, end] = await pausedFor(deps, plan, pause, o.branch);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${what}, so the deploy workflow ${o.ran === true ? "may have skipped its deploy, and OpsCrew doesn't count it as done" : "would skip its deploy, and OpsCrew didn't start it"}.${o.unchanged === undefined ? "" : ` ${o.unchanged}`}`,
@@ -493,6 +527,7 @@ export async function requireDeploysRun(
  * @throws OpsCrewError `PHASE_PRECONDITION`; `what` needs the deploys, `next` ends the hint.
  */
 export async function requireNoOtherPause(
+  deps: Pick<PhaseDeps, "paths">,
   github: Repo<"getRepoVariable">,
   plan: DeployPlan,
   o: { branch: string; what: string; next: string; workflow?: boolean },
@@ -500,7 +535,7 @@ export async function requireNoOtherPause(
   const pause = await readableDeployPause(github, plan);
   if (pause === undefined || pause.reason === "promote") return;
   if (pause.reason === "rollback" && o.workflow === false) return;
-  const [why, end] = pausedFor(plan, pause, o.branch);
+  const [why, end] = await pausedFor(deps, plan, pause, o.branch);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${why}, and ${o.what} needs them. Nothing was changed.`,

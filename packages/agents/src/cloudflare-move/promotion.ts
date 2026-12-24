@@ -4,14 +4,24 @@
  * does (`provision/promotion.ts`). So the switch doesn't start while one is waiting, since the move
  * only goes forward after it, and the finish, which needs a deploy, stops before it changes
  * anything; both go on once provision has resumed the deploys.
+ * A rotation's or PostgreSQL maintenance's pause ends only outside a move, so the move neither
+ * begins nor switches under one.
  */
 import { OpsCrewError } from "@opscrew/core";
 import { checkEnvironmentKey } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
-import { deployPauseOf, readableDeployPause } from "../shared/deploy-pause";
-import { appCommand, FINISH_COMMAND, refusal, SWITCH_COMMAND } from "./texts";
+import { deployPauseOf, readableDeployPause, rotationWindowText } from "../shared/deploy-pause";
+import {
+  ABORT_COMMAND,
+  appCommand,
+  environmentDeps,
+  FINISH_COMMAND,
+  MOVE_COMMAND,
+  refusal,
+  SWITCH_COMMAND,
+} from "./texts";
 import type { MoveEnvironment, MoveSession } from "./types";
 
 /** What publishes the promotion that pauses `plan`'s deploys, as the start of a hint. */
@@ -44,21 +54,76 @@ export async function requireNoPromotion(
   throw begun ? new OpsCrewError("PHASE_PRECONDITION", message, { hint }) : refusal(message, hint);
 }
 
+/** What a rotation's or PostgreSQL maintenance's pause waits for, and the command that ends it. */
+async function maintenancePause(session: MoveSession, environment: MoveEnvironment) {
+  const pause = await readableDeployPause(session.github, environment.plan);
+  if (pause?.reason !== "rotation" && pause?.reason !== "postgres-rebuild") return undefined;
+  const { root, app } = session.deps.paths;
+  const flags = await commandFlags(root, environment.environment, app);
+  const window =
+    pause.reason === "rotation"
+      ? await rotationWindowText(
+          environmentDeps(session, environment),
+          flags,
+          pause.hash,
+          pause.restore,
+        )
+      : `PostgreSQL maintenance: \`opscrew provision${flags}\` ends it`;
+  return `The deploys of ${checkEnvironmentKey(environment.plan)} are paused since ${pause.since} for ${window}`;
+}
+
+/** How to end that pause and go on; `recorded`: the move is, so it's called off first. */
+async function endMaintenance(session: MoveSession, recorded: boolean): Promise<string> {
+  const start = await appCommand(session, `${MOVE_COMMAND} --to ${session.accounts.b.accountId}`);
+  return recorded
+    ? `Run \`${await appCommand(session, ABORT_COMMAND)}\` first, since neither a rotation nor \`opscrew provision\` goes on during a move. End that pause with its command, then run \`${start}\` again.`
+    : `End that pause with its command, then run \`${start}\` again.`;
+}
+
 /**
- * Refuses the switch while a database's promotion pauses an environment's deploys, unless the
- * switch has `begun`, since the move can't be aborted then. A token that may not read the pause
- * counts as none, so the switch needs no new permission.
+ * Refuses the prepare, before any change, while a rotation, a whole-server restore or PostgreSQL
+ * maintenance pauses the deploys of an environment still to prepare: none of them goes on during
+ * the move, whose finish needs those deploys.
  */
-export async function requireNoPromotionToSwitch(
+export async function requireNoMaintenanceToPrepare(session: MoveSession): Promise<void> {
+  const recorded = session.environments.some((one) => one.plan.cloudflareMove !== undefined);
+  for (const environment of session.environments) {
+    if (environment.plan.cloudflareMove?.step === "prepared") continue;
+    const paused = await maintenancePause(session, environment);
+    if (paused === undefined) continue;
+    throw refusal(
+      `${paused}. It can't go on during the move, whose finish needs those deploys, so ${session.zone} can't move now.`,
+      await endMaintenance(session, recorded),
+    );
+  }
+}
+
+/**
+ * Refuses the switch while an environment's deploys are paused for a database's promotion, or for
+ * a rotation, a whole-server restore or PostgreSQL maintenance, which don't go on during the move;
+ * unless the switch has `begun`, since the move can't be aborted then. A token that may not read
+ * the pause counts as none, so the switch needs no new permission.
+ */
+export async function requireNoPauseToSwitch(
   session: MoveSession,
   begun: () => Promise<boolean>,
 ): Promise<void> {
-  for (const { plan, environment } of session.environments) {
+  const forward = `after the switch this move only goes forward, so ${session.zone} can't switch now.`;
+  for (const one of session.environments) {
+    const { plan, environment } = one;
+    const maintenance = await maintenancePause(session, one);
+    if (maintenance !== undefined) {
+      if (await begun()) return;
+      throw refusal(
+        `${maintenance}. It can't go on during the move, and ${forward}`,
+        await endMaintenance(session, true),
+      );
+    }
     const pause = await readableDeployPause(session.github, plan);
     if (pause?.reason !== "promote") continue;
     if (await begun()) return;
     throw refusal(
-      `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for a database's promotion whose files aren't published yet, and after the switch this move only goes forward, so ${session.zone} can't switch now.`,
+      `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for a database's promotion whose files aren't published yet, and ${forward}`,
       `${await publishFirst(session, plan, environment)}, then run \`${await appCommand(session, SWITCH_COMMAND)}\` again.`,
     );
   }

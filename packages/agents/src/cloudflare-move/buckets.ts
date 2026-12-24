@@ -735,7 +735,7 @@ async function requireWindowDeploys(
   const { github } = session;
   const { plan } = environment;
   if ((await readableDeployPause(github, plan))?.reason === "move") return;
-  await requireNoOtherPause(github, plan, {
+  await requireNoOtherPause(environmentDeps(session, environment), github, plan, {
     branch: workflowBranch(plan, github.defaultBranch),
     what: "the maintenance window",
     workflow: plan.target.provider !== "portainer",

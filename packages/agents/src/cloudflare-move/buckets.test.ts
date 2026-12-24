@@ -584,7 +584,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
     ])(
       "after the switch, names the way out by hand of a %s that no command can end",
       async (reason, what, end) => {
-        const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+        const w = await bucketWorld("cloud", { command: FINISH_COMMAND, step: "prepared" });
         const entry = { reason, since: "2026-10-11T11:00:00.000Z", hash: "a".repeat(64) };
         const paused = JSON.stringify({ "shop/prod": entry });
         w.github.variables.set(DEPLOY_PAUSED_VARIABLE, paused);
