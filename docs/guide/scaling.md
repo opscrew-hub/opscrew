@@ -498,9 +498,13 @@ until then the old one keeps running.
   `.controllers/active-copies`, reloads all copies back into the front upstreams, and keeps
   `.controllers/actions.log` for audit history.
 - **Inspecting status:** `npx opscrew status` shows the active stateless copies, remaining cooldown,
-  whether the installed recipe hash matches your locally approved hash, and recent actions from
-  `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
-  surface through your scheduled check or uptime report path.
+  whether the installed recipe hash matches your locally approved hash, when the controller last
+  ran and why it waited, and recent actions from `.controllers/actions.log`. A refusal that lasts is
+  recorded there when it starts and then once an hour. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
+  surface through your scheduled check or uptime report path. While several last, the scheduled check's
+  issue shows one of them (a crash loop first, then the servers on demand, then scaling), and the next
+  one when that is over; `npx opscrew status` shows each controller's newest one. The uptime report
+  says each one once, and again when it comes back.
 - **When an alert closes:** a later run closes it once nothing is wrong and no scaling is due, for web
   copies and [workers](#workers-that-scale-on-their-queue) alike. After a copy that failed to start,
   that is when the next attempt works or the load (a worker's queue) has dropped. While a copy that

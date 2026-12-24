@@ -244,6 +244,7 @@ async function world(
       rotateSshKey(deps, plan, which, {
         github: { api, owner: "acme", repo: "shop", defaultBranch: "main" },
         remote: servers.remote,
+        sleep: async () => {},
         ownHostPlan: async (input) => {
           hostPlans.push(input);
           // As the host plan's deploy-key step does: exactly the keys given.
@@ -600,7 +601,17 @@ describe("rotateSshKey: the deploy key", () => {
     expect((await failure(unread.run("deploy-key"))).message).toContain(
       "could not read whether its deploy job ran: GitHub answered 502.",
     );
-    for (const w of [other, unread]) {
+    const unfinished = await split();
+    let reads = 0;
+    unfinished.github.runAttemptJobs = async () => {
+      reads++;
+      return [{ name: "Deploy to the server", conclusion: null as unknown as string }];
+    };
+    expect((await failure(unfinished.run("deploy-key"))).message).toContain(
+      "GitHub doesn't say yet how its deploy job ended: the new deploy key has not proved itself yet.",
+    );
+    expect(reads).toBe(4);
+    for (const w of [other, unread, unfinished]) {
       expect(await w.servers.keys(APP)).toHaveLength(2);
       expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
     }

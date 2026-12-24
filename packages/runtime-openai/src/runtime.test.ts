@@ -96,6 +96,7 @@ function makeRuntime(opts: {
   defaultModel?: string;
   runner?: CommandRunner;
   redactor?: Redactor;
+  redactLines?: (text: string) => string;
   resolvePrice?: (
     model: string,
   ) =>
@@ -113,6 +114,7 @@ function makeRuntime(opts: {
     ...(opts.approvals === undefined ? {} : { approvals: opts.approvals }),
     ...(opts.costLedger === undefined ? {} : { costLedger: opts.costLedger }),
     ...(opts.defaultModel === undefined ? {} : { defaultModel: opts.defaultModel }),
+    ...(opts.redactLines === undefined ? {} : { redactLines: opts.redactLines }),
     ...(opts.runner === undefined ? {} : { runner: opts.runner }),
     ...(opts.resolvePrice === undefined ? {} : { resolvePrice: opts.resolvePrice }),
   });
@@ -700,5 +702,69 @@ describe("OpenAIAgentRuntime execution loop", () => {
     expect(res.text).toBe("Gateway works.");
     expect(urls[0]).toBe("https://gateway.example.test/v1/responses");
     expect(authHeaders[0]).toBe(`Bearer ${key}`);
+  });
+});
+
+describe("OpenAIAgentRuntime reading a part of a file", () => {
+  it("masks the whole file with `redactLines` first", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "app.txt"), "one\ntwo\nthree");
+    const seen: ResponseCreateParamsNonStreaming[] = [];
+    const { runtime } = makeRuntime({
+      redactLines: (text) => (text === "one\ntwo\nthree" ? "one\nmasked\nthree" : text),
+      responsesCreate: async (params) => {
+        seen.push(structuredClone(params));
+        return {
+          id: `resp_${seen.length}`,
+          status: "completed",
+          output:
+            seen.length === 1
+              ? [fnCall("c1", "Read", { file_path: "app.txt", offset: 2, limit: 1 })]
+              : [msg("Done.")],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        };
+      },
+    });
+    await runtime.runPhase({
+      phase: "analyze",
+      systemPrompt: "Read.",
+      prompt: "Read.",
+      projectRoot: root,
+      profile: "read-only",
+    });
+    expect(JSON.stringify(seen.at(-1))).toContain("2\\tmasked");
+  });
+
+  it("sends nothing of a file it could not mask", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "app.txt"), "one\ntwo\nthree");
+    const seen: ResponseCreateParamsNonStreaming[] = [];
+    const { runtime } = makeRuntime({
+      redactLines: (text) => {
+        if (text.includes("two")) throw new Error(`could not mask ${text}`);
+        return text;
+      },
+      responsesCreate: async (params) => {
+        seen.push(structuredClone(params));
+        return {
+          id: `resp_${seen.length}`,
+          status: "completed",
+          output:
+            seen.length === 1
+              ? [fnCall("c1", "Read", { file_path: "app.txt", offset: 2, limit: 1 })]
+              : [msg("Done.")],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        };
+      },
+    });
+    await runtime.runPhase({
+      phase: "analyze",
+      systemPrompt: "Read.",
+      prompt: "Read.",
+      projectRoot: root,
+      profile: "read-only",
+    });
+    expect(JSON.stringify(seen)).toContain("could not mask this result");
+    expect(JSON.stringify(seen)).not.toContain("two");
   });
 });

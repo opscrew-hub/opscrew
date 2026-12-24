@@ -6,7 +6,7 @@
  * D2).
  */
 import { posix } from "node:path";
-import type { WorkerVersion } from "@opscrew/connector-cloudflare";
+import { UnconfirmedWriteError, type WorkerVersion } from "@opscrew/connector-cloudflare";
 import type { PagesRun } from "@opscrew/connector-github";
 import { OpsCrewError, upperFirst } from "@opscrew/core";
 import type { CloudflareWorkersDeployTarget } from "@opscrew/plan-schema";
@@ -22,6 +22,7 @@ import {
 } from "../promote/site";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import { type DeployPause, deployPauseOf } from "../shared/deploy-pause";
+import { deployRunFailure } from "../shared/deploy-run";
 import {
   type PagesMarks,
   pagesMarks,
@@ -154,8 +155,16 @@ async function rollbackWorker(run: RollbackRun): Promise<RollbackResult> {
   deps.reporter.info(
     "Cloudflare serves that Worker version at 100% within a minute; nothing is rebuilt.",
   );
-  await pausedWhile(run, github, { image: to, commit }, (beforeChange) =>
-    rollBackWorker({ ...site, beforeChange }, to, { versions, running: running?.versionId }),
+  await pausedWhile(
+    run,
+    github,
+    { image: to, commit },
+    (beforeChange) =>
+      rollBackWorker({ ...site, beforeChange }, to, { versions, running: running?.versionId }),
+    {
+      mayRun: (error) => error instanceof UnconfirmedWriteError,
+      hint: `\`${run.command} --list\` shows the version that runs. If it isn't ${to}, run \`${run.command} --to ${to}\` again.`,
+    },
   );
   deps.reporter.info(pausedText(run));
   return {
@@ -240,8 +249,16 @@ async function rollbackPages(run: RollbackRun): Promise<RollbackResult> {
     commit: chosen.headSha,
     ...(now !== undefined && now !== chosen ? { from: now.headSha } : {}),
   };
-  const outcome = await pausedWhile(run, github, pinned, (beforeChange) =>
-    rollBackPages({ ...siteRun(run), beforeChange }, version, { runs, running: now }),
+  const outcome = await pausedWhile(
+    run,
+    github,
+    pinned,
+    (beforeChange) =>
+      rollBackPages({ ...siteRun(run), beforeChange }, version, { runs, running: now }),
+    {
+      mayRun: (error) => deployRunFailure(error).kind === "unknown",
+      hint: `Follow the run at https://github.com/${github.owner}/${github.repo}/actions/runs/${version}: if its newest attempt fails, fix what it says, then run \`${command}\` again.`,
+    },
   );
   deps.reporter.info(pausedText(run));
   return {

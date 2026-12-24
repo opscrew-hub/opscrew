@@ -3,6 +3,7 @@ import { isIPv4, isIPv6 } from "node:net";
 import { homedir as osHomedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { redactOutput } from "../key-lines";
 import { readTextIfExists } from "../paths";
 import { Redactor } from "../redact";
 import { sha256Hex } from "../values";
@@ -554,7 +555,10 @@ export function redactBugReportQuery(
 ): string {
   const redactor = options.redactor ?? new Redactor();
   registerBugReportPrivateValues(redactor, options.privateValues, options.personal);
-  return maskPublicIpAddresses(redactor.redact(query), options.personal?.cidrs).trim();
+  return maskPublicIpAddresses(
+    redactOutput(query, redactor.redact),
+    options.personal?.cidrs,
+  ).trim();
 }
 
 /**
@@ -572,7 +576,10 @@ export function prepareBugReport(
 
   let hadRedactions = false;
   const scrub = (value: string): string => {
-    const redacted = maskPublicIpAddresses(redactor.redact(value), options.personal?.cidrs);
+    const redacted = maskPublicIpAddresses(
+      redactOutput(value, redactor.redact),
+      options.personal?.cidrs,
+    );
     if (redacted !== value) hadRedactions = true;
     return redacted;
   };

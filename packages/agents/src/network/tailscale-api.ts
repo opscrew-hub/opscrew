@@ -87,7 +87,7 @@ export class TailscalePolicyClient implements TailscalePolicyApi {
     if (!res.ok) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Tailscale OAuth token exchange failed (HTTP ${res.status}): ${this.redactor.redact(text.slice(0, 300))}`,
+        `Tailscale OAuth token exchange failed (HTTP ${res.status}): ${this.redactor.redact(text).slice(0, 300)}`,
         {
           hint: "Check OPSCREW_TAILSCALE_OAUTH_CLIENT_ID and OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET. Create an OAuth client with ONLY the `policy_file` scope in Tailscale Admin Console.",
         },
@@ -142,7 +142,7 @@ export class TailscalePolicyClient implements TailscalePolicyApi {
     if (!res.ok) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Could not read the Tailscale ACL policy (HTTP ${res.status}): ${this.redactor.redact(text.slice(0, 300))}`,
+        `Could not read the Tailscale ACL policy (HTTP ${res.status}): ${this.redactor.redact(text).slice(0, 300)}`,
       );
     }
     const etag = res.headers.get("etag") ?? res.headers.get("ETag") ?? "";
@@ -163,7 +163,7 @@ export class TailscalePolicyClient implements TailscalePolicyApi {
     if (!res.ok) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Tailscale rejected the merged ACL policy during validation (HTTP ${res.status}): ${this.redactor.redact(text.slice(0, 400))}`,
+        `Tailscale rejected the merged ACL policy during validation (HTTP ${res.status}): ${this.redactor.redact(text).slice(0, 400)}`,
         {
           hint: "No policy change was written. Check your tailnet's existing policy and tag names.",
         },
@@ -219,7 +219,7 @@ export class TailscalePolicyClient implements TailscalePolicyApi {
     if (!res.ok) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Could not update the Tailscale ACL policy (HTTP ${res.status}): ${this.redactor.redact(text.slice(0, 300))}`,
+        `Could not update the Tailscale ACL policy (HTTP ${res.status}): ${this.redactor.redact(text).slice(0, 300)}`,
       );
     }
   }

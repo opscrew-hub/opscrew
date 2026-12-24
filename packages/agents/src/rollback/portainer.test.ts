@@ -911,6 +911,50 @@ describe.skipIf(!SH_AVAILABLE)(
       );
     });
 
+    it("keeps the restored data while the run's deploy job has no conclusion", async () => {
+      const w = await world();
+      w.play.redeploy = "none";
+      w.github.deployJobs = [null];
+      const error = await failure(w.run({ database: "snapshot" }));
+      expect(error.message).toContain("stays restored in your Portainer");
+      expect(await readPendingRollback(w.deps.paths)).toMatchObject({ saved: SAVED, lost: true });
+      expect(await w.run({ database: "snapshot" })).toMatchObject({ status: "waiting" });
+      expect(await readPendingRollback(w.deps.paths)).toMatchObject({ saved: SAVED });
+      expect(w.events.filter((event) => event.startsWith("restore"))).toEqual([
+        "restore b",
+        "restore b",
+      ]);
+      expect(paused(w)).toBeDefined();
+    });
+
+    it.each(["restore", "keep"])(
+      "forgets a run without a deploy job, and each way out it names works: %s",
+      async (way) => {
+        const w = await world();
+        w.github.deployJobs = [undefined];
+        await failure(w.run({ database: "snapshot" }));
+        const error = await failure(w.run({ database: "snapshot" }));
+        const keep = `${STAGING} --to ${w.b.digest} --database keep`;
+        expect(error.message).toContain('has no job "Deploy to Portainer"');
+        expect(error.hint).toBe(
+          `\`opscrew status --env staging\` shows what runs. If it is ${w.b.commit.slice(0, 7)}, run \`${keep}\`: it records the rollback and removes the mark from the data. If it isn't, run \`${WAY_OUT}\`: it puts back the data from before the rollback.`,
+        );
+        expect(await readPendingRollback(w.deps.paths)).toBeUndefined();
+        expect(w.volume().get(".restored")?.data?.toString()).toBe(MARK(w));
+        expect(paused(w)).toBeDefined();
+        if (way === "restore") {
+          await w.restore(SAVED);
+          expect(w.volume().get(".restored")?.data?.toString()).not.toBe(MARK(w));
+          return;
+        }
+        w.github.deployJobs = undefined;
+        expect(await w.run({ to: w.b.digest, database: "keep" })).toMatchObject({
+          status: "deployed",
+        });
+        expect(w.volume().has(".restored")).toBe(false);
+      },
+    );
+
     it("refuses the snapshot with a required reviewer, naming keep and then opscrew restore, before any change", async () => {
       const reviewed = stagingPortainer();
       const plan = DeployPlanSchema.parse({

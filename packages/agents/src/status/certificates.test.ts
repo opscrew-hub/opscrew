@@ -17,6 +17,7 @@ import type { TlsCertificateInfo, TlsConnect } from "../verify/net";
 import {
   proxyCertificateHosts,
   proxyRenewalAdvice,
+  readRenewalFailure,
   recordCertificateWarnings,
   tlsStatusReport,
 } from "./certificates";
@@ -293,5 +294,17 @@ describe("the certificates OpsCrew manages (FR-1406)", () => {
       "www.shop.example.com",
     ]);
     expect(proxyCertificateHosts(testPlan({ domain: undefined }))).toEqual([]);
+  });
+});
+
+describe("readRenewalFailure", () => {
+  it("masks a secret at the cut of certbot's reason before shortening it", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(287)} ${secret} end`;
+    const plan = nginxPlan();
+    const log = certbotLog(`Failed to renew certificate shop with error: ${text}`);
+    const said = await readRenewalFailure(await setup(plan), plan, log.remote("server"));
+    expect(said).toContain("[REDACTED");
+    expect(said).not.toContain("ghp_");
   });
 });

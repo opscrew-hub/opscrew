@@ -18,7 +18,13 @@ import {
   tarStream,
 } from "@opscrew/connector-docker";
 import type { CommandResult, DockerTransport } from "@opscrew/contracts";
-import { AGE_IDENTITY_LINE, ageDecryptStream, NodeStreamRunner, OpsCrewError } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageDecryptStream,
+  NodeStreamRunner,
+  OpsCrewError,
+  redactOutput,
+} from "@opscrew/core";
 import { appDir, IMAGES, offsiteFolder, offsiteRoot, rcloneSettings } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { setupCloudflare } from "../provision/credentials";
@@ -223,7 +229,8 @@ function bucketFailure(
   what: string,
   result: CommandResult,
 ) {
-  const said = run.deps.redactor.redact(result.stderr.trim().split(/\r?\n/).at(-1)?.trim() ?? "");
+  const lines = redactOutput(result.stderr, run.deps.redactor.redact).trim().split(/\r?\n/);
+  const said = lines.at(-1)?.trim() ?? "";
   return new OpsCrewError(
     "PROVIDER_ERROR",
     `OpsCrew could not ${what} in the ${bucket.noun} ${bucket.name} (exit code ${result.exitCode})${said === "" ? "." : `: ${said.slice(0, 300)}`}`,

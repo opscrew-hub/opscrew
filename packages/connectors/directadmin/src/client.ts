@@ -187,7 +187,7 @@ export class DirectAdminClient {
     const answer = new URLSearchParams(text);
     if (answer.get("error") === "1") {
       const detail = [answer.get("text"), answer.get("details")]
-        .map((part) => plain(part ?? ""))
+        .map((part) => plain(part ?? "", this.redactor))
         .filter((part) => part !== "")
         .join(": ");
       throw new OpsCrewError(
@@ -259,7 +259,7 @@ export class DirectAdminClient {
       ...(body.errors ?? []).map((error) => `${error.path} ${error.reason}`),
       ...(body.reason === undefined ? [] : [`${body.path ?? ""} ${body.reason}`.trim()]),
     ]
-      .map((part) => plain(part ?? ""))
+      .map((part) => plain(part ?? "", this.redactor))
       .filter((part) => part !== "")
       .join(", ");
     const suffix = details === "" ? "" : `: ${details}`;
@@ -286,11 +286,14 @@ export class DirectAdminClient {
   }
 }
 
-/** A panel message as one plain line: tags dropped, spaces collapsed, at most 300 characters. */
-function plain(text: string): string {
-  return text
+/**
+ * A panel message as one plain line: tags dropped, spaces collapsed, redacted, then cut to at most
+ * 300 characters, so no secret is split.
+ */
+function plain(text: string, redactor: Redactor): string {
+  const line = text
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300);
+    .trim();
+  return redactor.redact(line).slice(0, 300);
 }

@@ -25,6 +25,7 @@ import {
   GameQuerySampleSchema,
 } from "@opscrew/server-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { keyInConsole } from "../__fixtures__/key-in-console";
 import { noWebProcessPlan } from "../__fixtures__/plans";
 import { checkGameServerAgent, renderGameAgentBounds } from "./game-agent";
 import { renderNativeGameAgentScript } from "./native-game-agent-script";
@@ -780,6 +781,18 @@ describe("native LinuxGSM action agent (#381)", () => {
     s.execute.mockResolvedValueOnce({ code: 1, stdout: s.agentToken });
     expect(await socket.ask("stop")).toMatchObject({ ok: false });
     expect(JSON.stringify([s.audit.mock.calls, socket.frames])).not.toContain(s.agentToken);
+  });
+});
+
+describe("console-stream with a key over several lines", () => {
+  it("masks each of its lines, also when the lines asked for start inside it", async () => {
+    const s = setup();
+    const socket = s.open();
+    const { lines, masked } = keyInConsole();
+    s.execute.mockResolvedValueOnce({ code: 0, stdout: `${lines.join("\n")}\n` });
+    expect((await socket.ask("console-stream", { tail: 200 }))?.lines).toEqual(masked);
+    s.execute.mockResolvedValueOnce({ code: 0, stdout: `${lines.join("\n")}\n` });
+    expect((await socket.ask("console-stream", { tail: 4 }))?.lines).toEqual(masked.slice(-4));
   });
 });
 

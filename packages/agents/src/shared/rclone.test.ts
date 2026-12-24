@@ -426,3 +426,20 @@ describe("rcloneSize", () => {
     expect(error.hint).toBe("Run `opscrew cloudflare move` again.");
   });
 });
+
+describe("rclone's last lines", () => {
+  it.each([
+    ["whole", 0],
+    ["without its first line", 1],
+  ])("are taken after redaction, so no line of a private key is left: %s", async (_name, from) => {
+    const key = fakeSecret("private-key-pem", "cut").split("\n").slice(from).join("\n");
+    const { remote } = fakeRemote(() => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: `bad key:\n${key}\nstopped`,
+    }));
+    const error = await caught(sshRclone(new Redactor(), remote, "your server")(copyRun([])));
+    expect(error.message).toContain("[REDACTED:p");
+    for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
+  });
+});

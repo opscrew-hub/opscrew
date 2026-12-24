@@ -50,6 +50,7 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     clock,
     outbox,
     refresh: () => deps.redaction.refresh(),
+    redact: deps.redaction.redact,
     withoutSplitValue: deps.redaction.withoutSplitValue,
   });
   outbox.sendNow({

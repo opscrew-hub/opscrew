@@ -33,6 +33,11 @@ export const AutoscaleControllerStateSchema = z.strictObject({
     .refine((copies) => new Set(copies).size === copies.length, {
       message: "activeStatelessCopies must not contain duplicate server names",
     }),
+  /**
+   * With servers on demand: the copies that can start now, or whose server can be made now, in the
+   * order to take them. Absent: every copy of the policy, in its order.
+   */
+  available: z.array(ServerNameSchema).optional(),
   /** Epoch ms of last completed scale action (undefined if none yet). */
   lastScaleAtMs: z.number().finite().nonnegative().optional(),
   /** Active lease written to controller state before calling the evaluator (ADR 0042 D6). */
@@ -81,8 +86,9 @@ const KeptPoolPricingSchema = z.strictObject({
 /**
  * Live pricing snapshot required to prove projected spend stays within `monthlyBudgetCap`
  * (ADR 0042 D8 & decided point 3):
- * - `billing: "per-copy"` (default): `fixedMonthlyCost + targetCopies * unitMonthlyCost`, refusing
- *   zero, negative, or non-finite unit costs.
+ * - `billing: "per-copy"` (default): `fixedMonthlyCost + targetCopies * unitMonthlyCost`, rounded to
+ *   cents, refusing zero, negative, or non-finite unit costs. With `poolMode: "on-demand"` the
+ *   created copies alone count, as `app`'s own server is in the fixed cost.
  * - `billing: "kept"`: constant `monthlyTotal` for a kept server pool (0 allowed for own servers).
  * Its `billing` must match `policy.billing` from the hashed recipe.
  */
@@ -193,6 +199,11 @@ export function checkCooldownAndLease(
   return { ok: true, leaseHolder: activeCallerLease.holder };
 }
 
+/** A sum such as 42.36000000000001 is 42.36, or a copy the cap allows would be refused. */
+function toCents(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
+
 /**
  * Deterministically evaluates one autoscaling cycle against the policy bounds, validated state,
  * state-recorded concurrency lease, cooldown, sustained trigger thresholds, and monthly budget cap.
@@ -268,13 +279,16 @@ export function evaluateAutoscaleDecision(
         reason: `Already at maxCopies (${valid.maxCopies}); keeping copy count at ${currentCopies}.`,
       };
     }
-    const nextCopy = valid.statelessCopies.find(
-      (name) => !validState.activeStatelessCopies.includes(name),
+    const nextCopy = (validState.available ?? valid.statelessCopies).find(
+      (name) => allowedCopies.has(name) && !validState.activeStatelessCopies.includes(name),
     );
     if (nextCopy === undefined) {
       return {
         action: "noop",
-        reason: "All declared statelessCopies are already active.",
+        reason:
+          validState.available === undefined
+            ? "All declared statelessCopies are already active."
+            : "No server for another copy can be used or made now.",
       };
     }
     const gate = checkCooldownAndLease(valid, validState, nowMs, lease, "scaling out");
@@ -293,10 +307,12 @@ export function evaluateAutoscaleDecision(
     }
     const priced = parsedPricing.data;
     const targetCopies = currentCopies + 1;
+    // `app`'s own server isn't one the pool makes: what it costs is in the fixed part.
+    const pricedCopies = valid.poolMode === "on-demand" ? targetCopies - 1 : targetCopies;
     const projectedMonthlyCost =
       priced.billing === "kept"
         ? priced.monthlyTotal
-        : priced.fixedMonthlyCost + targetCopies * priced.unitMonthlyCost;
+        : toCents(priced.fixedMonthlyCost + pricedCopies * priced.unitMonthlyCost);
     if (
       !Number.isFinite(projectedMonthlyCost) ||
       projectedMonthlyCost > valid.monthlyBudgetCap.amount
