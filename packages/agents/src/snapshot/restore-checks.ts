@@ -4,8 +4,8 @@
  * stop-only services' images, and the destroy-grade approval bound to the snapshot's hash.
  */
 import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
-import { APP_SERVER } from "@opscrew/plan-schema";
+import { linuxGsmService, type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
+import { APP_SERVER, linuxGsmOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { REBUILD_COMMAND } from "../replica/commands";
@@ -292,6 +292,8 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
   const names = holders.flatMap((holder) => holder.parts.map((part) => part.name));
   const hash = restoreHash(run, input);
   const name = plan.app.name;
+  // A native game runs under systemd, which a restore never stops (093).
+  const unit = linuxGsmOf(plan) === undefined ? undefined : linuxGsmService(plan);
   const lines = [
     `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
     `It puts back exactly as they were then: ${listText(parts)}.`,
@@ -331,9 +333,13 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
             ? `Restore archive SHA-256 ${input.coldPostgres.archive} into a network-isolated database, then install verified generation ${input.coldPostgres.generation} on this host. The app stays offline until its normal deployment.`
             : "This approval transfers the selected encrypted backup. After transfer, a separate approval names the archive checksum before its data is restored.",
         ]
-      : [
-          "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
-        ]),
+      : unit !== undefined
+        ? [
+            `OpsCrew doesn't stop the game: stop it first on its server with \`sudo systemctl stop ${unit}\`, and start it after the restore with \`sudo systemctl start ${unit}\`. While the restore runs, deploys wait. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.`,
+          ]
+        : [
+            "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
+          ]),
     ...(holders.length > 1
       ? [
           "If the restore fails on one machine, OpsCrew puts back what it restored on the others too, under this approval.",

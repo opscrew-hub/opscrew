@@ -18,7 +18,7 @@
  * Nothing it prints, audits or asks holds a password, a key, an address or data.
  */
 import type { CommandResult } from "@opscrew/contracts";
-import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
+import { errorMessage, HOLD_FILE, listText, OpsCrewError } from "@opscrew/core";
 import {
   RESTORE_APPROVAL_FILE,
   RESTORE_STUCK,
@@ -32,6 +32,7 @@ import {
   appCopies,
   createdCopies,
   hasRemoteAppCopies,
+  linuxGsmOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -48,6 +49,7 @@ import { requireNoFinishingCopies } from "./finishing-copies";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
 import {
   dataHosts,
+  dataServers,
   hostFailure,
   READ_TIMEOUT_MS,
   type ScriptHost,
@@ -510,6 +512,7 @@ interface Stuck {
  */
 function stuckError(run: SnapshotRun, cause: string, stuck: readonly Stuck[]): OpsCrewError {
   const { flags } = run;
+  const native = linuxGsmOf(run.plan) !== undefined;
   const each = stuck.map(({ host, copy }) =>
     copy === undefined
       ? `on ${host.name}, the newest snapshot by hand there (\`opscrew snapshot list${flags}\`)`
@@ -517,12 +520,21 @@ function stuckError(run: SnapshotRun, cause: string, stuck: readonly Stuck[]): O
   );
   return new OpsCrewError(
     "COMMAND_FAILED",
-    `${cause} So the data ${listText(stuck.map(({ host }) => `on ${host.name}`))} may be partly changed, and the app stays stopped: no version runs on data that doesn't match.`,
+    `${cause} So the data ${listText(stuck.map(({ host }) => `on ${host.name}`))} may be partly changed, and ${native ? "deploys stay held. Keep the game stopped until that data is back." : "the app stays stopped: no version runs on data that doesn't match."}`,
     {
-      hint: `Once the cause is fixed, put the data from just before the restore back: ${listText(each)}. That starts the app again.`,
+      hint: `Once the cause is fixed, put the data from just before the restore back: ${listText(each)}. ${native ? "That lets deploys through again; then start the game." : "That starts the app again."}`,
     },
   );
 }
+
+/**
+ * What holds and resumes the deploys of a native game's host without `snapshot.sh` (093): the empty
+ * hold of a restore, which the deploy workflow stops on, never written over another's.
+ */
+const MARKER_COMMANDS = {
+  hold: `if [ -s ${HOLD_FILE} ]; then echo "Something else holds the app." >&2; exit 1; fi; mkdir -p .snapshots && : > ${HOLD_FILE}`,
+  resume: `rm -f ${HOLD_FILE} && { rmdir .snapshots 2>/dev/null || true; }`,
+} as const;
 
 /** How the restores ended when one failed: its error, and whether the app must stay stopped. */
 interface Failed {
@@ -624,8 +636,10 @@ async function restoreAll(
  * may be partly changed (a put-back that failed or a machine that didn't answer, or any other error
  * once a restore began): then the app stays stopped and each machine's copy is named
  * ({@link stuckError}). A hold that fails resumes best effort. Refused right before `hold` while
- * anything else holds the app ({@link requireNoOtherHold}), whose hold is never resumed here. Returns the copies taken just
- * before, by server.
+ * anything else holds the app ({@link requireNoOtherHold}), whose hold is never resumed here. A native
+ * LinuxGSM game isn't stopped: its hold stops the deploys alone, and with its data on other servers
+ * only, no `snapshot.sh` is on the game host, so the marker is written there directly (093). Returns
+ * the copies taken just before, by server.
  */
 async function restoreEach(
   run: SnapshotRun,
@@ -641,17 +655,30 @@ async function restoreEach(
     ...holders.filter((holder) => holder.server !== APP_SERVER),
     ...holders.filter((holder) => holder.server === APP_SERVER),
   ];
+  const native = linuxGsmOf(run.plan) !== undefined;
+  const marker = native && !dataServers(run.plan).includes(APP_SERVER);
   const appScript = (command: "hold" | "resume") =>
-    app.run(scriptCommand([command]), READ_TIMEOUT_MS).catch(unanswered);
+    app
+      .run(marker ? MARKER_COMMANDS[command] : scriptCommand([command]), READ_TIMEOUT_MS)
+      .catch(unanswered);
   const resumeApp = () => appScript("resume");
   // Again right before the hold: something else may have taken one since the approval.
   await requireNoOtherHold(run, app);
-  deps.reporter.step(`Holding the app's requests and stopping it ${app.where}`);
+  deps.reporter.step(
+    native
+      ? `Holding the deploys ${app.where}`
+      : `Holding the app's requests and stopping it ${app.where}`,
+  );
   const held = await appScript("hold");
   if (held.exitCode !== 0) {
     // A hold that stopped part-way lets the app go again, best effort; never another's hold.
     if (await restoreMayResume(run, app)) await resumeApp();
-    throw hostFailure(run, app, held, "hold the app's requests before the restore");
+    throw hostFailure(
+      run,
+      app,
+      held,
+      `hold the ${native ? "deploys" : "app's requests"} before the restore`,
+    );
   }
   const saved: Record<string, string> = {};
   const begun: ScriptHost[] = [];
@@ -686,13 +713,13 @@ async function restoreEach(
   const resumed = await resumeApp();
   if (resumed.exitCode !== 0) {
     const said = scriptSaid(resumed, deps.redactor.redact);
-    const message = `OpsCrew could not start the app again and let its requests through ${app.where} (exit code ${resumed.exitCode})${said === "" ? "" : `: ${said}`}.`;
+    const message = `OpsCrew could not ${native ? "let the deploys through again" : "start the app again and let its requests through"} ${app.where} (exit code ${resumed.exitCode})${said === "" ? "" : `: ${said}`}.`;
     const before = failed?.error ?? (unexpected instanceof Error ? unexpected : undefined);
     throw new OpsCrewError(
       before instanceof OpsCrewError ? before.code : "COMMAND_FAILED",
       before === undefined ? message : `${before.message} ${message}`,
       {
-        hint: `Start it as the deploy user in the app's folder there with \`sh snapshot.sh resume\` (${run.plan.app.name}'s runbook has the SSH command), then run \`opscrew status${flags}\`.`,
+        hint: `${marker ? "Do that as the deploy user in the app's folder there with `rm .snapshots/.held`" : `${native ? "Do that" : "Start it"} as the deploy user in the app's folder there with \`sh snapshot.sh resume\``} (${run.plan.app.name}'s runbook has the SSH command), then run \`opscrew status${flags}\`.`,
       },
     );
   }
