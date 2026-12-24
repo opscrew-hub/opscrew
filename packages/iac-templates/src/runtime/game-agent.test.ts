@@ -851,6 +851,33 @@ describe("typed config grants (feature 089)", () => {
     ).toBeUndefined();
   });
 
+  it("shows a file in the game user's home folder with its full path (FR-8965)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...noWebProcessPlan({ provider: "own" }),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "ets2server" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["status", "config-edit"],
+          writableConfigs: [
+            {
+              root: "home",
+              path: ".local/share/Euro Truck Simulator 2/server_config.sii",
+              format: "sii",
+              fields: [{ pointer: "/server_config/max_players", type: "integer", min: 1, max: 8 }],
+            },
+          ],
+        },
+      },
+    });
+    const full = `/srv/gamesrv/${plan.app.name}/.local/share/Euro Truck Simulator 2/server_config.sii (sii): owners may change /server_config/max_players`;
+    expect(gameAgentTypedConfigLine(plan)).toContain(full);
+    expect(gameAgentApprovalNote(plan)).toContain(full);
+    expect(buildGameAgentBounds(plan)?.writableConfigs[0]).toMatchObject({ root: "home" });
+  });
+
   describe("natively", () => {
     const nativePlan = (writableConfigs: unknown[]) =>
       DeployPlanSchema.parse({

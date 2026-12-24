@@ -275,7 +275,7 @@ function memorySetup(): Setup {
 
 async function nodeSetup(): Promise<Setup> {
   const dir = await tempDir("game-config-");
-  const roots = { data: join(dir, "data"), recovery: join(dir, "recovery") };
+  const roots = { data: join(dir, "data"), home: dir, recovery: join(dir, "recovery") };
   mkdirSync(roots.data);
   const full = (root: ConfigRoot, path: string) => join(roots[root], ...path.split("/"));
   return {

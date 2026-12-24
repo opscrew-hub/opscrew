@@ -1411,6 +1411,23 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     expect(mixed).toMatchObject({ ok: false, code: "bad-request" });
   });
 
+  it("never answers a request for the home folder with the data's file (Docker has no home)", async () => {
+    const agent = await loadTyped();
+    const revision = await revisionOf(agent);
+    for (const request of [
+      configRequest("read", { root: "home" }),
+      configRequest("patch", { root: "home", revision, set: ARMA_PATCH }),
+      configRequest("rollback", { root: "home", revision }),
+    ]) {
+      const reply = await agent.handleAction(TYPED, request);
+      expect(reply).toMatchObject({ ok: false, code: "not-granted" });
+      expect(audit().at(-1)).not.toHaveProperty("file");
+    }
+    expect(arma()).toBe(ARMA_TEXT);
+    const data = await agent.handleAction(TYPED, configRequest("read", { root: "data" }));
+    expect(data).toMatchObject({ ok: true, file: ARMA_FILE });
+  });
+
   it("refuses a second change while one runs (busy), still serving a read, and writes once", async () => {
     const agent = await loadTyped();
     const revision = await revisionOf(agent);

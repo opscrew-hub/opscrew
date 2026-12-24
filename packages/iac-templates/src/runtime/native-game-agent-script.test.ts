@@ -942,7 +942,7 @@ describe("native typed config-edit (feature 089)", () => {
     return { root, data, env, text, recovery: join(root, ".opscrew-config-recovery") };
   }
   /** One run of the game user's data helper, as `--data` gets it on standard input. */
-  function helper(
+  async function helper(
     env: object,
     request: Record<string, unknown>,
     options: { bounds?: object; running?: boolean; key?: string } = {},
@@ -1183,6 +1183,132 @@ describe("native typed config-edit (feature 089)", () => {
     }
     expect(await accepts("x.json", "csv", { type: "boolean" })).toBe(false);
     expect(await accepts("x.json", "constructor", { type: "boolean" })).toBe(false);
+  });
+
+  describe("a file in the game user's home folder (FR-8965)", () => {
+    const PATH = ".local/share/Euro Truck Simulator 2/server_config.sii";
+    const TEXT = "SiiNunit\n{\nserver_config : _nameless.1 {\n max_players: 4\n}\n}\n";
+    const HOME = {
+      root: "home",
+      path: PATH,
+      format: "sii",
+      fields: [{ pointer: "/server_config/max_players", type: "integer", min: 1, max: 8 }],
+    };
+    const put = (root: string, path: string, text: string) => {
+      mkdirSync(join(root, ...path.split("/").slice(0, -1)), { recursive: true });
+      writeFileSync(join(root, ...path.split("/")), text);
+    };
+
+    it("is read, patched and rolled back end to end, apart from the data's file of that path", async () => {
+      const inData = { ...HOME, root: undefined, path: "same.sii" };
+      const a = agent(typedPlan({}, [HOME, inData, { ...HOME, path: "same.sii" }]));
+      put(a.root, PATH, TEXT);
+      put(a.root, "same.sii", TEXT);
+      put(a.data, "same.sii", TEXT.replace(": 4", ": 7"));
+      const read = await a.ask({ op: "read", file: PATH, root: "home" });
+      expect(read).toMatchObject({ ok: true, file: PATH, root: "home", fields: [{ value: 4 }] });
+      const set = { "/server_config/max_players": 6 };
+      const patch = await a.ask({
+        op: "patch",
+        file: PATH,
+        root: "home",
+        revision: read?.revision,
+        set,
+      });
+      expect(patch).toMatchObject({ ok: true, changed: Object.keys(set) });
+      expect(readFileSync(join(a.root, ...PATH.split("/")), "utf8")).toBe(
+        TEXT.replace(": 4", ": 6"),
+      );
+      const undo = { op: "rollback", file: PATH, root: "home", revision: patch?.revision };
+      expect(await a.ask(undo)).toMatchObject({ ok: true, op: "rollback" });
+      expect(readFileSync(join(a.root, ...PATH.split("/")), "utf8")).toBe(TEXT);
+      expect(a.audit).toHaveBeenLastCalledWith(
+        "audit",
+        expect.objectContaining({ op: "rollback", file: PATH, root: "home", outcome: "ok" }),
+      );
+
+      const data = await a.ask({ op: "read", file: "same.sii" });
+      expect(data).toMatchObject({ ok: true, fields: [{ value: 7 }] });
+      expect(data).not.toHaveProperty("root");
+      expect(await a.ask({ op: "read", file: "same.sii", root: "home" })).toMatchObject({
+        root: "home",
+        fields: [{ value: 4 }],
+      });
+    });
+
+    it("needs its root in the request, and takes no other", async () => {
+      const a = agent(typedPlan({}, [HOME]));
+      put(a.root, PATH, TEXT);
+      expect(await a.ask({ op: "read", file: PATH })).toMatchObject({ code: "not-granted" });
+      expect(await a.ask({ op: "read", file: ARMA, root: "home" })).toMatchObject({
+        code: "not-granted",
+      });
+      expect(await a.ask({ op: "read", file: PATH, root: "etc" })).toMatchObject({
+        code: "bad-request",
+      });
+      expect(a.stdin).toEqual([]);
+    });
+
+    it("is refused by the game user's helper wherever plan-schema refuses it", async () => {
+      const f = folders();
+      const bounds = typedBounds();
+      const legacy = (bounds.writableConfigs as object[])[0];
+      const run = (path: string, entry: object = {}) =>
+        helper(
+          f.env,
+          { op: "read", file: path, root: "home" },
+          { bounds: { ...bounds, writableConfigs: [legacy, { ...HOME, path, ...entry }] } },
+        ).then(
+          ({ reply }) => reply.code,
+          (error: Error) => error.message,
+        );
+      const fields = [{ pointer: "/server_config/max_players", type: "boolean", access: "read" }];
+      for (const path of [PATH, "a.sii", ".klei/a/b.cfg", ".config/a b/c.sii"]) {
+        expect(await run(path, { fields }), path).toBe("missing-file");
+      }
+      for (const path of [
+        "serverfiles/a.sii",
+        "lgsm/a.cfg",
+        "log/a.cfg",
+        "backups/a.cfg",
+        "game-backups/a.cfg",
+        "opscrew/a.cfg",
+        ".opscrew-config-recovery/a.cfg",
+        ".hidden/a.cfg",
+        ".ssh/a.cfg",
+        ".config/systemd/a.cfg",
+        ".config/autostart/a.cfg",
+        "secrets/a.cfg",
+        "../a.sii",
+        "/a.sii",
+        "a b.sii",
+      ]) {
+        expect(await run(path, { fields }), path).toBe("Invalid game data or action bounds.");
+      }
+      expect(await run("a.sii", { fields, root: "etc" })).toBe(
+        "Invalid game data or action bounds.",
+      );
+      // In the data, a folder with a space stays refused.
+      expect(await run("a b/c.sii", { fields, root: "data" })).toBe(
+        "Invalid game data or action bounds.",
+      );
+    });
+
+    it("installs through the host step, which knows no other root", () => {
+      const install = (root: string) => () =>
+        nativeAgentFiles("bot", "armarserver", {
+          script: "x",
+          boundsJson: JSON.stringify({
+            ...typedBounds(),
+            writableConfigs: [
+              { ...HOME, root, fields: [{ pointer: "/a/b", type: "boolean", access: "read" }] },
+            ],
+          }),
+        });
+      expect(install("home")).not.toThrow();
+      expect(install("data")).not.toThrow();
+      expect(install("etc")).toThrow(/writableConfigs/);
+    });
   });
 
   it("loads the bounds again and refuses any request or bounds outside them", async () => {

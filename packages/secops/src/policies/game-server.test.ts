@@ -1276,6 +1276,58 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
     });
   });
 
+  describe("root: home (#565)", () => {
+    const fields = [{ pointer: "/MaxPlayers", type: "integer", min: 1, max: 64 }];
+    const home = { root: "home", path: "Zomboid/Server/pz.ini", format: "ini", fields };
+    const failed = (writableConfigs: unknown[], native = true) => {
+      const plan = rawPlanWithAgent({ writableConfigs });
+      const results = evaluateGameServerPolicies(
+        native
+          ? ({
+              ...plan,
+              gameServer: { ...plan.gameServer, runtime: "linuxgsm" },
+            } as unknown as DeployPlan)
+          : plan,
+      );
+      return results
+        .filter(
+          (r) => !r.passed && /writable-config-paths|typed-config-entries/.test(r.policyId ?? ""),
+        )
+        .map((r) => r.message)
+        .join("\n");
+    };
+
+    it("passes a native game's file in its user's home folder", () => {
+      expect(failed([home])).toBe("");
+      expect(failed([{ ...home, path: ".local/share/Euro Truck Simulator 2/a.ini" }])).toBe("");
+      // The same path in the data is another file, and the backups are never in the home folder.
+      expect(failed([home, { ...home, root: undefined }])).toBe("");
+      expect(failed([{ ...home, path: "worlds/a.ini" }])).toBe("");
+    });
+
+    it.each([
+      "serverfiles/a.ini",
+      "log/a.ini",
+      "backups/a.ini",
+      "opscrew/a.ini",
+      ".opscrew-config-recovery/a.ini",
+      ".hidden/a.ini",
+      ".ssh/a.ini",
+      ".config/systemd/user/a.conf",
+      ".config/autostart/a.ini",
+      "Zomboid/my file.ini",
+      "../a.ini",
+    ])("blocks %s", (path) => {
+      expect(failed([{ ...home, path }])).toContain(JSON.stringify(path));
+    });
+
+    it("blocks an unknown root, a repeat, and home on Docker", () => {
+      expect(failed([{ ...home, root: "etc" }])).toContain('has root "etc"; use data or home');
+      expect(failed([home, home])).toContain("repeats an earlier writableConfigs entry");
+      expect(failed([home], false)).toContain("only for a bare-metal LinuxGSM game");
+    });
+  });
+
   it("adds no typed rule to a plan with only legacy entries", () => {
     const ids = evaluateGameServerPolicies(rawPlanWithAgent({})).map((r) => r.policyId);
     expect(ids.some((id) => id.startsWith("game-server-typed-config"))).toBe(false);
