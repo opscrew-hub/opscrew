@@ -196,9 +196,11 @@ no_kill() {
     if [ "$key" = oom_kill ]; then kills=$value; break; fi
   done < /proc/vmstat
   [ "$kills" -gt "$KILLS" ] || return 0
+  # The next look also asks for what is killed while this one does.
+  counted=$(date +%s)
   if ! own_kill; then end_run killed; return 1; fi
   KILLS=$kills
-  LOOKED=$(date +%s)
+  LOOKED=$counted
   SPENT=1
 }
 guard() {
