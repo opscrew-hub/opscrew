@@ -1204,6 +1204,31 @@ function autoscaleScriptVersion(o: AutoscaleScriptOptions): number {
   return o.workers === true ? AUTOSCALE_WORKERS_SCRIPT_VERSION : AUTOSCALE_SCRIPT_VERSION;
 }
 
+/** What the script of a version has; undefined for a version this CLI doesn't make. */
+function autoscaleScriptOf(version: number): AutoscaleScriptOptions | undefined {
+  return [{}, { workers: true }, { pool: true }].find(
+    (script) => autoscaleScriptVersion(script) === version,
+  );
+}
+
+/**
+ * The version `app`'s step puts on the server: the one its recipe needs, or the higher one that is
+ * there while another app uses it. All apps of a server share the script, and it runs a recipe that
+ * needs less as the lower version does.
+ */
+function sharedScriptVersion(
+  facts: AutoscaleFacts | undefined,
+  app: string,
+  needed: number,
+): number {
+  const installed = facts?.version ?? 0;
+  if (installed <= needed || autoscaleScriptOf(installed) === undefined) return needed;
+  const others = facts?.instances.some(
+    (item) => item.app !== app && hasInstalledAutoscale(facts, item.app),
+  );
+  return others === true ? installed : needed;
+}
+
 /** SHA-256 hashes of the autoscale controller's shared files rendered by this OpsCrew version. */
 export function autoscaleFileHashes(o: AutoscaleScriptOptions = {}) {
   return {
@@ -1585,7 +1610,9 @@ export function autoscaleStep(
 
   const parsed = DesiredAutoscaleSchema.parse(desired);
   const script = { workers: parsed.workers !== undefined, pool: parsed.pool !== undefined };
-  const hashes = autoscaleFileHashes(script);
+  const neededVersion = autoscaleScriptVersion(script);
+  const scriptVersion = sharedScriptVersion(facts, app, neededVersion);
+  const hashes = autoscaleFileHashes(autoscaleScriptOf(scriptVersion));
   const recipe = autoscaleRecipeText(app, parsed);
   const recipeSha256 = sha256Hex(recipe);
   const dropInSha = sha256Hex(
@@ -1630,7 +1657,7 @@ export function autoscaleStep(
       : {}),
     timerIntervalSec: parsed.timerIntervalSec,
     nodeImage: parsed.nodeImage,
-    scriptVersion: autoscaleScriptVersion(script),
+    scriptVersion,
     scriptSha256: hashes.script,
     bundleVersion: CONTROLLER_DECISION_VERSION,
     bundleSha256: hashes.bundle,
@@ -1687,6 +1714,10 @@ export function autoscaleStep(
               ? [`workers [${parsed.workers.policy.workers.map((e) => e.worker).join(", ")}]`]
               : []),
           ].join(" and ")}.${
+            scriptVersion > neededVersion
+              ? ` The script is version ${scriptVersion}, which another app on this server installed; it runs this app's settings as version ${neededVersion} does.`
+              : ""
+          }${
             parsed.workers !== undefined && inst !== undefined
               ? " A worker's copy on a server where the plan no longer has it stops after its current job; the other stopped copies of a worker that is no longer scaled start again."
               : ""
@@ -1766,6 +1797,18 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
     steps,
   };
 }
+
+/**
+ * After `cur_ver`: refuses a plan from before another app of the server installed a higher version,
+ * which would take away what that app's recipe needs.
+ */
+const KEEP_SHARED_SCRIPT_SH = `if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$SCRIPT_VERSION" ]; then
+  for other in "\${DROPIN_DIR%/*}"/opscrew-autoscale@*.service.d/recipe.conf; do
+    if [ ! -f "$other" ] || [ -L "$other" ] || [ "$other" = "$DROPIN_FILE" ]; then continue; fi
+    fail "Another app on this server uses version $cur_ver of the scaling script, and this plan would put version $SCRIPT_VERSION in its place. Run the command again: its new plan keeps version $cur_ver."
+  done
+fi
+`;
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
@@ -2178,9 +2221,13 @@ fi`,
   }
   const p = parsed.data;
   const script = { workers: p.workersJson !== undefined, pool: p.onDemand !== undefined };
-  const scriptText = renderAutoscaleScript(script);
-  const hashes = autoscaleFileHashes(script);
+  // The one another app of the server needs may be higher than this recipe's own, never lower.
+  const shared = autoscaleScriptOf(p.scriptVersion);
+  const scriptText = renderAutoscaleScript(shared);
+  const hashes = autoscaleFileHashes(shared);
   if (
+    shared === undefined ||
+    p.scriptVersion < autoscaleScriptVersion(script) ||
     p.scriptSha256 !== hashes.script ||
     p.bundleSha256 !== hashes.bundle ||
     p.serviceSha256 !== hashes.service ||
@@ -2269,6 +2316,7 @@ fi`,
     NODE_IMAGE: p.nodeImage,
     // The newest this CLI knows: it also puts an older version back once the plan needs no more.
     VERSION: AUTOSCALE_POOL_SCRIPT_VERSION,
+    SCRIPT_VERSION: p.scriptVersion,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
     SERVICE_SHA: hashes.service,
@@ -2307,7 +2355,7 @@ fi
 if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
   fail "Server has newer autoscale controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
 fi
-kh_ok=yes
+${KEEP_SHARED_SCRIPT_SH}kh_ok=yes
 if [ "$HAS_KNOWN_HOSTS" = yes ]; then
   if [ ! -f "$KNOWN_HOSTS_FILE" ] || [ -L "$KNOWN_HOSTS_FILE" ] || [ "$(sha256sum "$KNOWN_HOSTS_FILE" | cut -d ' ' -f 1)" != "$KNOWN_HOSTS_SHA" ]; then
     kh_ok=no
@@ -2357,7 +2405,7 @@ fi
 if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
   fail "Server has newer autoscale controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
 fi
-install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
+${KEEP_SHARED_SCRIPT_SH}install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
 install -d -m 0750 -o ${AUTOSCALE_USER} -g ${AUTOSCALE_USER} "$APP_DIR" "$CTRL_DIR"
 # What the installed recipe scaled and the new one doesn't runs everywhere again; a worker's copy on
 # a server where the plan no longer has it stops, before the recipe that would let it go.

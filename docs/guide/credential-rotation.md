@@ -277,6 +277,16 @@ this computer:
   works until the old values begin to be dropped; from then on the rotation only goes forward. The
   state passphrase's `--undo` works until the first state is written with the new one.
 
+If it stopped because a service is down, both need that service running again, since only the
+service itself can say which value it has. The undo first puts every other service back, then stops
+at that one:
+
+1. Start it: on the server, in the app's folder (`/srv/apps/<app>`), run
+   `docker compose up -d <service>`. On this computer, OpsCrew names the folder. In Portainer, start
+   the app's stack.
+2. If it doesn't stay up, `docker compose logs <service>` in the same folder says why.
+3. Run the same command again, with `--undo` if you were undoing. It goes on from where it stopped.
+
 The app's deploys stay paused (or held, on this computer) until the rotation or its undo is run
 to its end. While a rotation holds the app, a snapshot you take is refused and a scheduled one is
 skipped, with a line in its log.

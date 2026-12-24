@@ -5,8 +5,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderContext, SERVICE_SPECS, serviceRotation } from "../catalog";
 import { withPooler, withServices } from "../catalog/__fixtures__/plans";
 import { renderCompose } from "../runtime";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
@@ -118,14 +119,21 @@ const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
  *   $WORK/values/<service> (one valid value per line), logging `<service> <action>` to
  *   $WORK/exec.log and printing both values on both streams, as a tool's output can: `change` logs
  *   in with OPSCREW_OLD and makes OPSCREW_NEW the only value, `add` logs in with OPSCREW_OLD and adds
- *   OPSCREW_NEW, `drop` logs in with OPSCREW_NEW and removes OPSCREW_OLD, `own` only logs. A login
+ *   OPSCREW_NEW (both change nothing once OPSCREW_NEW logs in, as the catalog's recipes), `drop`
+ *   logs in with OPSCREW_NEW and removes OPSCREW_OLD, `own` only logs. A login
  *   with a value the service doesn't have fails, and so does the action EXEC_FAIL names (any other
  *   action succeeds); the one HOLD_DURING names leaves a restore's hold, as if one began meanwhile.
+ *   `own` also logs the service and its two values to $WORK/own.log.
+ *   The action EXEC_CUT names is cut off: it did its work, and the script never learns that it did.
+ * - Once $WORK/files exists (the container's own files), `exec` runs the command itself, with the
+ *   stand-in clients of $WORK/bin. The one the pattern CUT matches, or the CUT_ATth, is cut off
+ *   (with CUT_BEFORE: before it did anything).
  * - `compose ps -q <service>` prints `c-<service>` while $WORK/running/<service> exists; `ps -aq app`
  *   the app's containers ($WORK/apps/list); `ps -aq <worker>` `p-<worker>` for those in PROCESSES.
  * - `compose up` of services or workers creates again each whose env file (the app's for those in
  *   PROCESSES, its database's for a pooler `<service>-pooler`) differs from the one it was created with ($WORK/created/<service>), or every one with
- *   `--force-recreate`, logging it to $WORK/recreated.log; it fails for the service UP_FAIL names.
+ *   `--force-recreate`, logging it to $WORK/recreated.log; it fails for the service UP_FAIL names,
+ *   and is cut off once it created the one UP_CUT names.
  *   `--scale app=<n>` starts app containers `a<k>` up to n, each keeping the `app.env` it started
  *   with ($WORK/apps/a<k>.env); `up … app` alone replaces them with one.
  * - kamal-proxy's `deploy` in the edge's project routes the app to its `--target`
@@ -170,16 +178,29 @@ const FAKE_DOCKER = [
   '    echo "$action $svc: ${OPSCREW_OLD:-} to ${OPSCREW_NEW:-}" >&2',
   '    [[ "${EXEC_FAIL:-}" != "$svc $action" ]] || exit 1',
   '    [[ "${HOLD_DURING:-}" != "$svc $action" ]] || : > .snapshots/.held',
+  '    if [[ -d "$WORK/files" ]]; then',
+  '      echo >> "$WORK/execs"; mapfile -t execs < "$WORK/execs"',
+  '      cut=""; [[ "$action" != ${CUT:-} && "${#execs[@]}" != "${CUT_AT:-}" ]] || cut=1',
+  '      [[ -z "$cut" || -z "${CUT_BEFORE:-}" ]] || exit 137',
+  "      for path in /tmp/ /etc/nats/ /etc/clickhouse-server/users.d/; do",
+  '        action="${action//"$path"opscrew-/$WORK/files/opscrew-}"',
+  "      done",
+  '      "$7" "$8" "${action//"/opt/kafka/bin/"/}" || exit',
+  '      [[ -z "$cut" ]] || exit 137',
+  "      exit 0",
+  "    fi",
   '    v="$WORK/values/$svc"',
   '    mapfile -t have < "$v"',
   '    has() { local x; for x in "${have[@]}"; do [[ "$x" == "$1" ]] && return 0; done; return 1; }',
   '    case "$action" in',
-  '      change) has "$OPSCREW_OLD" || exit 2; printf "%s\\n" "$OPSCREW_NEW" > "$v" ;;',
-  '      add) has "$OPSCREW_OLD" || exit 2; has "$OPSCREW_NEW" || printf "%s\\n" "$OPSCREW_NEW" >> "$v" ;;',
+  '      change) has "$OPSCREW_NEW" || { has "$OPSCREW_OLD" || exit 2; printf "%s\\n" "$OPSCREW_NEW" > "$v"; } ;;',
+  '      add) has "$OPSCREW_NEW" || { has "$OPSCREW_OLD" || exit 2; printf "%s\\n" "$OPSCREW_NEW" >> "$v"; } ;;',
   "      drop)",
   '        has "$OPSCREW_NEW" || exit 2',
   '        : > "$v"; for x in "${have[@]}"; do [[ "$x" == "$OPSCREW_OLD" ]] || printf "%s\\n" "$x" >> "$v"; done ;;',
-  "    esac ;;",
+  '      own) echo "$svc $OPSCREW_OLD $OPSCREW_NEW" >> "$WORK/own.log" ;;',
+  "    esac",
+  '    [[ "${EXEC_CUT:-}" != "$svc $action" ]] || exit 137 ;;',
   '  "compose ps")',
   '    if [[ "$last" == app ]]; then',
   '      mapfile -t ids < "$apps/list"; for id in "${ids[@]}"; do echo "$id"; done',
@@ -202,6 +223,7 @@ const FAKE_DOCKER = [
   '        if [[ " $* " == *" --force-recreate "* || "$now" != "$text" ]]; then',
   '          printf "%s" "$now" > "$WORK/created/$arg"; echo "$arg" >> "$WORK/recreated.log"',
   "        fi",
+  '        [[ "${UP_CUT:-}" != "$arg" ]] || exit 137',
   "      done",
   "    fi ;;",
   '  "compose exec")',
@@ -224,6 +246,69 @@ const FAKE_DOCKER = [
   '    for id in "${ids[@]}"; do [[ "$id" == "$last" ]] || echo "$id" >> "$apps/list"; done ;;',
   "esac",
 ].join("\n");
+
+/**
+ * The stand-in `mysql` and `mysqladmin`: accounts in $WORK/accounts/<user>@<host>, the password on
+ * the first line and the one it retains, if any, on the second, as MySQL keeps them. `mysql` logs in
+ * with either (root over the socket) and takes the recipe's statements on stdin; `mysqladmin ping`
+ * passes, also with a refused login, unless PING_FAIL is set.
+ */
+const FAKE_MYSQL = [
+  "#!/bin/bash",
+  'if [[ "${0##*/}" == mysqladmin ]]; then [[ -z "${PING_FAIL:-}" ]]; exit; fi',
+  'password=""',
+  'while IFS= read -r line; do [[ "$line" != password=* ]] || password="${line#password=}"; done < "${1#--defaults-extra-file=}"',
+  'for arg in "$@"; do [[ "$arg" != -u* ]] || user="${arg#-u}"; done',
+  "host=%; [[ $user != root ]] || host=localhost",
+  'mapfile -t have < "$WORK/accounts/$user@$host"',
+  'if [[ "$password" != "${have[0]}" && "$password" != "${have[1]:-none}" ]]; then echo "ERROR 1045: Access denied" >&2; exit 1; fi',
+  '[[ " $* " != *" -e "* ]] || exit 0',
+  `statement="^[[:space:]]*ALTER USER '([a-z]+)'@'([^']+)' (.+)$"`,
+  `identified="^IDENTIFIED BY '([^']*)'( RETAIN CURRENT PASSWORD)?$"`,
+  'while IFS= read -r -d ";" sql; do',
+  '  [[ "$sql" =~ $statement ]] || exit 2',
+  '  account="$WORK/accounts/${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"; change="${BASH_REMATCH[3]}"',
+  '  mapfile -t have < "$account"',
+  '  if [[ "$change" == "DISCARD OLD PASSWORD" ]]; then echo "${have[0]}" > "$account"',
+  '  elif [[ "$change" =~ $identified ]]; then',
+  '    kept="${have[1]:-}"; [[ -z "${BASH_REMATCH[2]}" ]] || kept="${have[0]}"',
+  '    echo "${BASH_REMATCH[1]}" > "$account"; [[ -z "$kept" ]] || echo "$kept" >> "$account"',
+  "  else exit 2; fi",
+  "done",
+].join("\n");
+
+/** The stand-in clients of the other services, one script for all of them. */
+const FAKE_CLIENTS = readFileSync(
+  new URL("./__fixtures__/service-clients.sh", import.meta.url),
+  "utf8",
+);
+
+/**
+ * Every service whose values change with commands (Garage's key has no value, and its own tests):
+ * its options, and for each secret of its recipe, in order, the accounts of $WORK/accounts it is
+ * the password of.
+ */
+const RECIPES: readonly [
+  kind: PlanService["kind"],
+  options: Record<string, unknown>,
+  accounts: readonly (readonly string[])[],
+][] = [
+  ["postgres", { logins: "separate" }, [["app"], ["app_owner"], ["app_runtime"]]],
+  ["mysql", {}, [["app@%"], ["root@localhost", "root@%"]]],
+  ["mariadb", {}, [["app@%"], ["root@localhost", "root@%"]]],
+  ["mongodb", {}, [["app"]]],
+  ["valkey", { mode: "cache" }, [["default"]]],
+  ["redis", { mode: "cache" }, [["default"]]],
+  ["dragonfly", { mode: "cache" }, [["default"]]],
+  ["rabbitmq", {}, [["app"]]],
+  ["nats", {}, [["token"]]],
+  ["kafka", { login: true }, [["app"]]],
+  ["redpanda", { login: true }, [["app"]]],
+  ["opensearch", {}, [["admin"]]],
+  ["elasticsearch", {}, [["elastic"]]],
+  ["clickhouse", {}, [["app"]]],
+  ["neo4j", {}, [["neo4j"]]],
+];
 
 /** The fake `flock`: logged; with FLOCK_BUSY, `-n` finds the lock held, as while a deploy runs. */
 const FAKE_FLOCK = [
@@ -1022,23 +1107,116 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expectRotated();
     });
 
-    it("undoes only what began: a failed change and the steps after it stay as they were", () => {
+    it.each([
+      ["before it did anything", { EXEC_FAIL: "jobs add" }],
+      ["after it did its work", { EXEC_CUT: "jobs add" }],
+    ])(
+      "undoes what may have begun, the change that stopped %s too, and nothing after it",
+      (_at, env) => {
+        approve();
+        expect(run([HASH], env).status).not.toBe(0);
+        approve("undo");
+        expect(run(["--undo", HASH]).status).toBe(0);
+        expectUndone();
+        // The others first, `jobs`, which may be what doesn't work, last. `stream`, after it, never
+        // began: it isn't touched.
+        expect(lines(`${work}/exec.log`)).toEqual([
+          "db change",
+          "cache add",
+          "jobs add",
+          "cache add",
+          "db change",
+          "jobs add",
+          "cache drop",
+          "jobs drop",
+        ]);
+        // Nothing was created again, and the app never switched.
+        expect(recreatedList()).toEqual([]);
+        expect(lines(`${work}/apps/list`)).toEqual(["a0"]);
+      },
+    );
+
+    it("puts a restart's old value back when it was cut off after the service had the new one", () => {
       approve();
-      expect(run([HASH], { EXEC_FAIL: "jobs add" }).status).toBe(1);
+      expect(run([HASH], { UP_CUT: "search" }).status).not.toBe(0);
+      expect(read(`${work}/created/search`)).toBe(envFiles("new")["search.env"]);
       approve("undo");
       expect(run(["--undo", HASH]).status).toBe(0);
       expectUndone();
-      expect(lines(`${work}/exec.log`)).toEqual([
-        "db change",
-        "cache add",
-        "jobs add",
-        "cache add",
-        "db change",
-        "cache drop",
-      ]);
-      // Nothing was created again, and the app never switched.
-      expect(recreatedList()).toEqual([]);
-      expect(lines(`${work}/apps/list`)).toEqual(["a0"]);
+      expect(read(`${work}/created/search`)).toBe(envFiles("old")["search.env"]);
+      expect(ran("stream change")).toBe(0);
+    });
+
+    it("stops while the service that may have changed is down, and goes on once it runs", () => {
+      approve();
+      expect(run([HASH], { EXEC_CUT: "db change" }).status).not.toBe(0);
+      expect(valid("db")).toEqual([value("db").new]);
+      rmSync(`${work}/running/db`);
+      approve("undo");
+      const down = run(["--undo", HASH]);
+      expect(down.status).toBe(1);
+      expect(down.stderr).toContain("db is not running, so OpsCrew could not change its value.");
+      expect(down.stderr).toContain("then run opscrew rotate --undo again to finish the undo.");
+      expect(held()).toBe(true);
+      write(`${work}/running/db`, "");
+      approve("undo");
+      expect(run(["--undo", HASH]).status).toBe(0);
+      expectUndone();
+      expect(ran("cache add")).toBe(0);
+    });
+
+    it("puts the other services back before the one that stopped it, which is down", () => {
+      approve();
+      expect(run([HASH], { EXEC_CUT: "cache add" }).status).not.toBe(0);
+      expect(valid("db")).toEqual([value("db").new]);
+      rmSync(`${work}/running/cache`);
+      approve("undo");
+      const down = run(["--undo", HASH]);
+      expect(down.status).toBe(1);
+      expect(down.stderr).toContain(
+        "cache is not running, so OpsCrew could not change its value. Start it in the app's folder on the server with docker compose up -d cache.",
+      );
+      // The app runs on the old values, and so does db again.
+      expect(valid("db")).toEqual([value("db").old]);
+      expect(held()).toBe(true);
+      write(`${work}/running/cache`, "");
+      approve("undo");
+      const undone = run(["--undo", HASH]);
+      expect(undone.status, undone.output).toBe(0);
+      expectUndone();
+      expect(ran("db change")).toBe(2);
+    });
+
+    it("puts the other services back before the one that no longer starts, then that one", () => {
+      approve();
+      expect(run([HASH], { UP_FAIL: "search" }).status).toBe(1);
+      approve("undo");
+      const down = run(["--undo", HASH], { UP_FAIL: "search" });
+      expect(down.status).toBe(1);
+      expect(down.stderr).toContain("while restarting search");
+      expect(valid("db")).toEqual([value("db").old]);
+      approve("undo");
+      expect(run(["--undo", HASH]).status).toBe(0);
+      expectUndone();
+      expect(read(`${work}/created/search`)).toBe(envFiles("old")["search.env"]);
+    });
+
+    it("keeps the steps of the service that stopped it together, the last first", () => {
+      const step = (service: string, action: string): RotateStep => ({
+        service,
+        envFile: `${service}.env`,
+        mode: "dual",
+        begin: [play(action)],
+        finish: [],
+        recreate: false,
+      });
+      const steps = [step("db", "change"), step("cache", "user"), step("cache", "root")];
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "cache root" }, { steps }).status).toBe(1);
+      rmSync(`${work}/exec.log`);
+      approve("undo");
+      expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
+      expect(lines(`${work}/exec.log`)).toEqual(["db change", "cache root", "cache user"]);
     });
 
     it("goes on after the last unit it finished, and the rotation waits for it", () => {
@@ -1123,6 +1301,31 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expectUnchanged();
     });
 
+    describe("where the rotation was cut off between its hold and its first state", () => {
+      it("removes that hold, and never another's", () => {
+        write(at(".snapshots/.held"), `rotation ${HASH}\n`);
+        approve("undo");
+        const result = run(["--undo", HASH]);
+        expect(result.status).toBe(0);
+        expect(result.stderr).toContain("there is nothing to undo");
+        expectUnchanged();
+        for (const hold of [`rotation ${OTHER}\n`, ""]) {
+          write(at(".snapshots/.held"), hold);
+          approve("undo");
+          expect(run(["--undo", HASH]).status).toBe(0);
+          expect(read(at(".snapshots/.held"))).toBe(hold);
+        }
+      });
+
+      it("rotates when it is run again under that hold", () => {
+        write(at(".snapshots/.held"), `rotation ${HASH}\n`);
+        approve();
+        const result = run();
+        expect(result.status, result.output).toBe(0);
+        expectRotated();
+      });
+    });
+
     it("runs a step's own undo instead of its begin and finish swapped, after the app's switch back", () => {
       const steps: RotateStep[] = [
         STEPS[0] as RotateStep,
@@ -1148,6 +1351,9 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         "stream own",
       ]);
       expect(valid("db")).toEqual([value("db").old]);
+      // The own undo gets the values as `begin` does, not swapped: OPSCREW_OLD is the one to put back.
+      const { old, new: next } = value("stream");
+      expect(lines(`${work}/own.log`)).toEqual(Array(3).fill(`stream ${old} ${next}`));
       // The own undo comes after the switch back, the last kamal-proxy deploy.
       const calls = lines(`${work}/docker.log`);
       const back = calls.findLastIndex((call) => call.includes("kamal-proxy deploy shop"));
@@ -1155,6 +1361,164 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(owns).toHaveLength(3);
       expect(back).toBeGreaterThan(owns[0] ?? -1);
       expect(owns[1] ?? -1).toBeGreaterThan(back);
+    });
+
+    it("runs a step's own undo after a begin that was cut off too, but not before its turn came", () => {
+      const steps: RotateStep[] = [
+        STEPS[0] as RotateStep,
+        {
+          service: "stream",
+          envFile: "stream.env",
+          mode: "dual",
+          begin: [play("own")],
+          finish: [],
+          recreate: false,
+          undo: [play("own")],
+        },
+      ];
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "db change" }, { steps }).status).toBe(1);
+      approve("undo");
+      expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
+      expect(ran("stream own")).toBe(0);
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "stream own" }, { steps }).status).toBe(1);
+      approve("undo");
+      expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
+      expect(ran("stream own")).toBe(2);
+      expect(valid("db")).toEqual([value("db").old]);
+    });
+
+    describe("with each service's own recipe", () => {
+      /** The accounts and the container's files of `kind` with its old values, and its rotation. */
+      function serviceOf(
+        kind: PlanService["kind"],
+        options: Record<string, unknown>,
+        accounts: readonly (readonly string[])[],
+      ) {
+        const plan = withServices([{ kind, name: kind, options } as never]);
+        const service = plan.services[0] as PlanService;
+        const ctx = renderContext(plan, service);
+        const steps = serviceRotation(service).secrets.map(
+          (r): RotateStep => ({
+            service: kind,
+            envFile: `${kind}.env`,
+            mode: r.mode,
+            secrets: r.secrets,
+            begin: r.begin(ctx),
+            finish: r.finish(ctx),
+            recreate: r.recreate,
+            ...(r.undo === undefined ? {} : { undo: r.undo(ctx) }),
+          }),
+        );
+        expect(steps).toHaveLength(accounts.length);
+        // A value of the test's for each secret, which no output may hold.
+        const pairs = accounts.map((_, i) => values[i] ?? { old: "", new: "" });
+        const files = rotateEnvFiles(plan, steps);
+        const envOf = (which: "old" | "new") => ({
+          ...Object.fromEntries(files.map((file) => [file, `SECRET=${pairs[0]?.[which]}\n`])),
+          "app.env": envFiles(which)["app.env"] ?? "",
+        });
+        for (const [file, content] of Object.entries(envOf("old"))) write(at(file), content);
+        write(`${work}/running/${kind}`, "");
+        const clients =
+          "psql mongosh rabbitmqctl nats-server kafka-configs.sh rpk curl clickhouse-client cypher-shell valkey-cli redis-cli chown";
+        fakeBin(work, {
+          ...Object.fromEntries(clients.split(" ").map((name) => [name, FAKE_CLIENTS])),
+          mysql: FAKE_MYSQL,
+          mysqladmin: FAKE_MYSQL,
+          mariadb: FAKE_MYSQL,
+        });
+        accounts.forEach((names, i) => {
+          for (const name of names) write(`${work}/accounts/${name}`, `${pairs[i]?.old}\n`);
+        });
+        write(`${work}/files/opscrew-password`, pairs[0]?.old ?? "");
+        write(`${work}/files/opscrew-root-password`, pairs[1]?.old ?? "");
+        const account = (name: string) => lines(`${work}/accounts/${name}`);
+        const file = (name: string) => read(`${work}/files/opscrew-${name}`);
+        return {
+          steps,
+          pairs,
+          account,
+          rotate: (args: readonly string[], env: Record<string, string> = {}) => {
+            write(`${work}/execs`, "");
+            approve(args[0] === "--undo" ? "undo" : "rotate");
+            const input = rotateInput(plan, steps, { envFiles: envOf("new"), values: pairs });
+            return run(args, env, { plan, steps, input });
+          },
+          /** Only the `which` values log in, and the container's files hold them. */
+          expectOnly: (which: "old" | "new", at = "") => {
+            accounts.forEach((names, i) => {
+              for (const name of names) {
+                expect(account(name), `${name} ${at}`).toEqual([pairs[i]?.[which]]);
+              }
+            });
+            expect(file("password"), at).toBe(pairs[0]?.[which]);
+            expect(file("root-password"), at).toBe(pairs[1]?.[which] ?? "");
+            expect(file("old-password"), at).toBeUndefined();
+          },
+        };
+      }
+      const mysql = () => serviceOf(...(RECIPES[1] as (typeof RECIPES)[number]));
+
+      it("has every service here but Garage and those a restart changes", () => {
+        const left = SERVICE_SPECS.filter(
+          (spec) =>
+            spec.rotation.secrets.some((r) => r.mode !== "restart") &&
+            !RECIPES.some(([kind]) => kind === spec.kind),
+        );
+        expect(left.map((spec) => spec.kind)).toEqual(["garage"]);
+      });
+
+      it("puts MySQL's app's and root's old passwords back after a failed switch, then rotates again", () => {
+        const { rotate, account, expectOnly, pairs } = mysql();
+        const [app, root] = pairs;
+        const failed = rotate([HASH], { HEALTH_FAIL: "1" });
+        expect(failed.stderr).toContain("The rotation stopped at step 5 of 6");
+        // Both work until the end, so the app's running copy keeps its login.
+        expect(account("app@%")).toEqual([app?.new, app?.old]);
+        expect(account("root@%")).toEqual([root?.new, root?.old]);
+        const undone = rotate(["--undo", HASH]);
+        expect(undone.status, undone.output).toBe(0);
+        expectOnly("old");
+        const again = rotate([HASH]);
+        expect(again.status, again.output).toBe(0);
+        expectOnly("new");
+      });
+
+      it("puts MySQL's old password back after a begin that stopped between its change and its files", () => {
+        const { rotate, expectOnly } = mysql();
+        expect(rotate([HASH], { PING_FAIL: "1" }).stderr).toContain("stopped at step 3 of 6");
+        const undone = rotate(["--undo", HASH]);
+        expect(undone.status, undone.output).toBe(0);
+        expectOnly("old");
+      });
+
+      it.each(RECIPES)(
+        "puts %s's old values back wherever its begin was cut off",
+        (kind, options, accounts) => {
+          const { steps, pairs, account, rotate, expectOnly } = serviceOf(kind, options, accounts);
+          /** The step of each `begin` command, in the order they run. */
+          const begins = steps.flatMap((step, i) => step.begin.map(() => i));
+          expect(begins.length).toBeGreaterThan(0);
+          for (const [n, i] of begins.entries()) {
+            for (const before of [true, false]) {
+              const at = `${steps[i]?.secrets?.join()}, command ${n + 1} ${before ? "never ran" : "cut off"}`;
+              const env = { CUT_AT: String(n + 1), ...(before ? { CUT_BEFORE: "1" } : {}) };
+              expect(rotate([HASH], env).stderr, at).toContain(
+                "The rotation stopped at step 3 of 6",
+              );
+              if (!before && steps[i]?.mode === "swap") {
+                // It did change it: only the new value logs in, while the app has the old one.
+                expect(account(accounts[i]?.[0] ?? ""), at).toEqual([pairs[i]?.new]);
+              }
+              const undone = rotate(["--undo", HASH]);
+              expect(undone.status, `${at}: ${undone.output}`).toBe(0);
+              expectOnly("old", at);
+            }
+          }
+        },
+      );
     });
   });
 
@@ -1253,14 +1617,14 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     }
   });
 
-  it("keeps each begin command a step of its own: an undo reverses only those that ran", () => {
+  it("keeps each begin command a step of its own: an undo reverses only those that may have run", () => {
     const steps: RotateStep[] = [
       STEPS[0] as RotateStep,
       {
         service: "cache",
         envFile: "cache.env",
         mode: "dual",
-        begin: [play("add"), play("grant")],
+        begin: [play("add"), play("grant"), play("note")],
         finish: [play("drop")],
         recreate: false,
       },
@@ -1273,13 +1637,15 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     );
     approve("undo");
     expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
-    // Its `add` ran and is reversed; its `grant` failed and isn't; its finish drops the new value.
+    // Its `add` ran and its `grant` may have: both are reversed, the last first, after db. Its
+    // `note` never began and isn't. Its finish drops the new value.
     expect(lines(`${work}/exec.log`)).toEqual([
       "db change",
       "cache add",
       "cache grant",
-      "cache add",
       "db change",
+      "cache grant",
+      "cache add",
       "cache drop",
     ]);
     expect(valid("cache")).toEqual([value("cache").old]);

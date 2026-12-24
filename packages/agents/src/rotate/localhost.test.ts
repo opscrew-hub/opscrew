@@ -442,6 +442,53 @@ describe("rotateLocalServices", () => {
     expectNoValue(w, [...w.old.values(), ...now.values()]);
   });
 
+  it("undoes the other services before the one that stopped it, which does not run or start", async () => {
+    // Each time db changed first: then cache stopped, or Garage did not start with its new value.
+    for (const [service, break_, repair] of [
+      [
+        "cache",
+        (w: World) => {
+          w.docker.answer = (name) => (name === "cache" ? 1 : undefined);
+          return () => w.docker.running.delete("cache");
+        },
+        (w: World) => w.docker.running.add("cache"),
+      ],
+      [
+        "files",
+        (w: World) => {
+          w.docker.failCompose.add("files");
+          return () => {};
+        },
+        (w: World) => w.docker.failCompose.clear(),
+      ],
+    ] as const) {
+      const w = await world();
+      const stop = break_(w);
+      await failure(w.rotate(["db", service]));
+      const next = await pendingNew(w);
+      w.docker.answer = () => undefined;
+      stop();
+      const dbBegan = w.docker.execs.filter((e) => e.service === "db").length;
+      await failure(w.rotate(["db", service], true));
+      // The app runs on the old values, and so does db again.
+      const back = w.docker.execs.filter((e) => e.service === "db").slice(dbBegan);
+      expect(
+        back.map((e) => e.env),
+        service,
+      ).toEqual([{ old: next.get("db/password"), new: w.old.get("db/password") }]);
+      expect(await held(w), service).toBeDefined();
+      repair(w);
+      expect(await w.rotate(["db", service], true), service).toMatchObject({ undone: true });
+      expect(w.docker.execs.filter((e) => e.service === "db")).toHaveLength(dbBegan + 1);
+      const old = envFilesOf(w.plan, w.old);
+      // Garage runs again, created from its old env file.
+      const started = w.docker.composes.filter((each) => each.services.includes("files")).at(-1);
+      if (service === "files") expect(started?.files["files.env"]).toBe(old["files.env"]);
+      expect(await envFile(w, `${service}.env`), service).toBe(old[`${service}.env`]);
+      expect(await held(w), service).toBeUndefined();
+    }
+  });
+
   it("keeps the hold when the switch fails, which a deploy here explains, and undoes it", async () => {
     const w = await world();
     w.docker.failCompose.add("app");

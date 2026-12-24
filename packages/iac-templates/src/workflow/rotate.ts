@@ -124,8 +124,10 @@ export interface RotateStep {
   /** True when the service is created again from its new env file before the app's switch. */
   recreate: boolean;
   /**
-   * The commands that undo `begin` and `finish` where running them again with the two values
-   * swapped does not (Garage's key), after the app's switch back; they see the values swapped too.
+   * The commands that undo `begin` where running it and `finish` again with the two values swapped
+   * does not (Garage's key, MySQL's passwords), after the app's switch back. They see the values as
+   * `begin` does, `OPSCREW_OLD` the one to put back, and run too when `begin` was cut off or never
+   * ran.
    */
   undo?: readonly RotationStep[];
   /**
@@ -220,6 +222,14 @@ interface UndoUnit {
   lines: string[];
   /** The service whose data it changes back, if one. */
   service?: string;
+}
+
+/** A command that undoes part of `service`'s step 3, once the unit before `from` was done. */
+interface ServiceUndo {
+  what: string;
+  service: string;
+  from: number;
+  lines: string[];
 }
 
 /**
@@ -403,11 +413,14 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * last unit done, so running it again goes on after it, under this rotation's hold only. A failure
  * stops it there with the step and how to go on or, before step 6 began, undo it; deploys stay
  * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and
- * the agent too), creates the recreated services again, runs each `begin` command that ran again
- * with the values swapped, creates the poolers again if step 4 began, switches the app back if its
- * switch began, then runs each begun step's `finish` swapped, or its own `undo`, and releases the
- * hold; it goes on after its own last unit too. The commands' output stays in {@link ROTATE_LOG};
- * nothing it prints holds a value, and no value is ever on a command line.
+ * the agent too), runs each `begin` command that may have run again with the values swapped, with the
+ * recreated services created again among them, creates the poolers again if step 4 began, switches
+ * the app back if its switch began, then runs each such step's `finish` swapped, or its own `undo`
+ * (the values as they are), and releases the hold; it goes on after its own last unit too. The
+ * command after the last one recorded may have run: it was cut off before the record. Its service
+ * may be what stopped the rotation, so its commands come after those of the others. The commands'
+ * output stays in {@link ROTATE_LOG}; nothing it prints holds a value, and no value is ever on a
+ * command line.
  */
 export function renderRotateScript(
   plan: DeployPlan,
@@ -585,20 +598,23 @@ export function renderRotateScript(
   };
 
   const reversed = [...steps.entries()].reverse();
-  // Each `begin` command that ran, again with the values swapped, the last first.
-  const swappedBegins = reversed.flatMap(([i, step]): UndoUnit[] => {
+  // Each `begin` command that may have run, again with the values swapped, the last first: also the
+  // one after the last unit done, which may have changed its service and been cut off before the
+  // state said so. Where it never ran, the swapped one changes nothing (SecretRotation.begin).
+  const swappedBegins = reversed.flatMap(([i, step]): ServiceUndo[] => {
     if (step.undo !== undefined) return [];
     return (begun.get(i) ?? [])
       .map(({ command, unit }) => ({
         what: `changing ${step.service} back to its old value`,
-        when: `[ "$rot_done" -ge ${unit} ]`,
-        lines: inService(step, i, command, true),
         service: step.service,
+        from: unit,
+        lines: inService(step, i, command, true),
       }))
       .reverse();
   });
-  // Once the app is back on the old values: each begun step's `finish` swapped, or its own undo.
-  const swappedFinishes = reversed.flatMap(([i, step]): UndoUnit[] => {
+  // Once the app is back on the old values: the `finish` swapped of each step that may have begun,
+  // or its own undo, which takes the values as they are.
+  const swappedFinishes = reversed.flatMap(([i, step]): ServiceUndo[] => {
     const start = begun.get(i)?.[0];
     if (start === undefined) return [];
     const what =
@@ -607,18 +623,43 @@ export function renderRotateScript(
         : `undoing the change of ${step.service}`;
     return (step.undo ?? step.finish).map((command) => ({
       what,
-      when: `[ "$rot_done" -ge ${start.unit} ]`,
-      lines: inService(step, i, command, true),
       service: step.service,
+      from: start.unit,
+      lines: inService(step, i, command, step.undo === undefined),
     }));
   });
+  /** Each service's last unit in step 3. */
+  const last = new Map<string, number>();
+  for (const [i, step] of steps.entries()) {
+    const unit = restarted.get(i) ?? begun.get(i)?.at(-1)?.unit;
+    if (unit !== undefined) last.set(step.service, unit);
+  }
+  // Each of them twice: for a service whose units in step 3 were all done, and after those for the
+  // one the rotation stopped at, which may be down: the undo then stops there with the others back.
+  const whole = ({ what, service, lines }: ServiceUndo): UndoUnit => ({
+    what,
+    service,
+    when: `[ "$rot_done" -ge ${last.get(service)} ]`,
+    lines: [...lines],
+  });
+  const stopped = ({ what, service, from, lines }: ServiceUndo): UndoUnit => ({
+    what,
+    service,
+    when: `[ "$rot_done" -ge ${from - 1} ] && [ "$rot_done" -lt ${last.get(service)} ]`,
+    lines: [...lines],
+  });
+  const begins = { whole: swappedBegins.map(whole), stopped: swappedBegins.map(stopped) };
+  const finishes = { whole: swappedFinishes.map(whole), stopped: swappedFinishes.map(stopped) };
   // The generation before the rotation recorded again with the last undo unit that changes the
   // service's data back: only the old value works from then on.
-  const changedBack = [...swappedBegins, ...swappedFinishes];
-  for (const service of new Set(changedBack.flatMap((unit) => unit.service ?? []))) {
-    changedBack.findLast((unit) => unit.service === service)?.lines.push(...before(service));
+  const undone = (service: string) =>
+    [...swappedBegins, ...swappedFinishes].some((unit) => unit.service === service);
+  for (const part of ["whole", "stopped"] as const) {
+    const changedBack = [...begins[part], ...finishes[part]];
+    for (const service of last.keys()) {
+      changedBack.findLast((unit) => unit.service === service)?.lines.push(...before(service));
+    }
   }
-  const undone = (service: string) => changedBack.some((unit) => unit.service === service);
   const undos: UndoUnit[] = [
     {
       what: "putting the old env files back",
@@ -636,6 +677,8 @@ export function renderRotateScript(
           .flatMap(before),
       ],
     },
+    ...begins.whole,
+    // After the services that need no restart: one of these may not start again.
     ...(services.length === 0
       ? []
       : [
@@ -647,7 +690,7 @@ export function renderRotateScript(
             ),
           },
         ]),
-    ...swappedBegins,
+    ...begins.stopped,
     ...(pooled.length === 0
       ? []
       : [
@@ -666,7 +709,8 @@ export function renderRotateScript(
           },
         ]
       : []),
-    ...swappedFinishes,
+    ...finishes.whole,
+    ...finishes.stopped,
   ];
 
   const rotate = opscrew(plan, "rotate");
@@ -768,7 +812,7 @@ export function renderRotateScript(
     "rot_container() {",
     '  rot_c="$(docker compose ps -q "$1")"',
     '  if [ -z "$rot_c" ]; then',
-    `    ${said("%s is not running, so OpsCrew could not change its value.")} "$1" >&2`,
+    `    ${said("%s is not running, so OpsCrew could not change its value. Start it in the app's folder on the server with docker compose up -d %s.")} "$1" "$1" >&2`,
     "    return 1",
     "  fi",
     "}",
@@ -883,6 +927,8 @@ export function renderRotateScript(
     "  fi",
     "  exit 0",
     'elif [ "$rot_action" = undo ]; then',
+    // One cut off between its hold and its first state left only the hold.
+    `  ${unhold}`,
     `  echo ${shellQuote(`No rotation of this plan is unfinished on ${where}, so there is nothing to undo.`)} >&2`,
     "  exit 0",
     ...(!splitPhases
@@ -891,7 +937,7 @@ export function renderRotateScript(
           `elif [ "$rot_action" = finish ]${hybrid ? ' || [ "$rot_action" = switch ]' : ""}; then`,
           ...refuse(notBegun),
         ]),
-    `elif [ -f ${RESTORE_HELD} ]; then`,
+    `elif [ -f ${RESTORE_HELD} ] && ! ${ours}; then`,
     `  ${heldElsewhere}`,
     "fi",
     // An unfinished rotation goes on only under its own hold: without it a deploy may have run
