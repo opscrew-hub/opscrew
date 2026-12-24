@@ -16,7 +16,7 @@ export interface RedactionRule {
 
 const PLACEHOLDER_PREFIX = "[REDACTED:";
 /** A placeholder an earlier step or rule left, such as `[REDACTED:google-api-key]`. */
-const PLACEHOLDER = /\[REDACTED:[^\]]*\]/g;
+const PLACEHOLDER = /\[REDACTED:[^\][]*\]/g;
 const LABELLED_FORBIDDEN = /[.(){}$<>]/;
 
 /** Shannon entropy of `value` in bits per character. */
@@ -135,10 +135,10 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   {
     // Yarn's login for a registry (`npmAuthIdent: "name:password"`), which no other rule's words
     // name. In quotes it ends at the one that closes it, else with the line; it may start on the
-    // next line.
+    // next line. Backslashes before a quote are read once, from the first of them.
     id: "npm-auth-ident",
     pattern:
-      /npmAuthIdent(?:\\*["'])?[ \t]*[:=][ \t]*(?:[|>][-+\d]*[ \t]*)?(?:\r?\n[ \t]+)?(?:\\*["'])?((?<=["'])(?:(?!\\*["'][ \t]*(?:[,}\]\\#"']|$))[^\r\n])+|(?<!["'])[^\s"'][^\r\n]*)/gm,
+      /npmAuthIdent(?:\\*["'])?[ \t]*[:=][ \t]*(?:[|>][-+\d]*[ \t]*)?(?:\r?\n[ \t]+)?(?:\\*["'])?((?<=["'])(?:(?!(?<!\\)\\*["'][ \t]*(?:[,}\]\\#"']|$))[^\r\n])+|(?<!["'])[^\s"'][^\r\n]*)/gm,
     group: 1,
     validate: (secret) => !isPlaceholder(secret) && !/^\$\{\w+(?::?-)?\}$/.test(secret),
   },

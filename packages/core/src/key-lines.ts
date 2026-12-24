@@ -12,8 +12,7 @@ const BASE64_RUN = /[A-Za-z0-9+/]{40,}={0,2}/g;
  * A line with nothing but Base64 after what a tool writes before it (a path and a line number, a
  * diff's sign, `git blame`'s columns, a quote), and nothing but a quote or a comma after it.
  */
-const BASE64_LINE =
-  /^(?:.*[:\t)|-])?[ \t]*["'`]?([A-Za-z0-9+/]+={0,2})["'`]?(?:[ \t,;][ \t,+;]*)?\r?$/;
+const BASE64_LINE = /^(?:.*[:\t)|-])? *["'`]?([A-Za-z0-9+/]+={0,2})["'`]?(?:[ \t,;][ \t,+;]*)?\r?$/;
 /** The last word of a line, when it is Base64. */
 const BASE64_WORD = /(?:^|[\s"'`])([A-Za-z0-9+/]+={0,2})["'`]?[ \t,;]*\r?$/;
 const KEY_END = /-----END[A-Z0-9 ]*PRIVATE KEY-----|Private-MAC:/;
@@ -25,11 +24,14 @@ const ESCAPED = /\u001b\[[0-9;]*[A-Za-z]|(?<!\\)\\+[rn/]|%(?:2B|2F|3D|0A|0D|20)/
 
 /** What stands before a value that is not a private key: a checksum, or a public key's name. */
 const HARMLESS_BEFORE =
-  /(?:sha\d{3}-|h1:|public_?key["']?[ \t]*[:=][ \t]*["'`]?|(?:ssh|ecdsa|sk)-[\w@.-]+[ \t]+)$/i;
+  /(?:sha\d{3}-|h1:|public_?key["']?[ \t]*[:=][ \t]*["'`]?|(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp\d{3}|sk-ssh-ed25519|sk-ecdsa-sha2-nistp256)(?:-cert-v01)?(?:@openssh\.com)?[ \t]+)$/i;
 /** The start of an SSH public key: its type's length and name. */
 const SSH_PUBLIC_KEY = /^AAAA(?:B3NzaC1|C3NzaC1|E2VjZHNhLXNoYTIt|GnNr|InNr)/;
-/** A folder's or file's name made of words and numbers, as Base64 almost never is. */
-const NAME_OF_WORDS = /^(?:(?:[A-Z]?[a-z]{2,}|\d+)+|[A-Z]{2,})$/;
+/**
+ * A folder's or file's name made of words and numbers, as Base64 almost never is. Each word and
+ * number is taken whole, so a long one is read in one way only.
+ */
+const NAME_OF_WORDS = /^(?:(?:[A-Z]?[a-z]{2,}(?![a-z])|\d+(?!\d))+|[A-Z]{2,})$/;
 
 /** Letters of both cases and digits, as a run of Base64 this long nearly always has. */
 const mixedCase = (run: string) =>
@@ -137,27 +139,43 @@ function keySpans(line: string): Span[] {
 const KEY_HEADER =
   /^\s*(?:Proc-Type|DEK-Info|Encryption|Comment|Public-Lines|Private-Lines|Key-Derivation|Argon2-\w+): /;
 
+/** A run of Base64 long enough to be a key's, right after its first line or another line of it. */
+const RUN_AFTER_KEY = /[A-Za-z0-9+/]{32,}={0,2}/g;
+
+/** Whether a line after a key's first one holds a part of the key, whatever stands around it. */
+function holdsKeyPart(line: string, near: boolean): boolean {
+  for (const { 0: run, index } of line.matchAll(RUN_AFTER_KEY)) {
+    if (run.length < 40 && !near) continue;
+    if (mixedCase(run) && !isHarmless(line.slice(Math.max(0, index - 80), index), run)) return true;
+  }
+  return false;
+}
+
 /**
- * How many of `lines`, which start with a key's first line, are the key's: those after it that are
- * only Base64 or a header of a key file. For a key whose last line is missing.
+ * How many of `lines` from `from` on, a key's first line, are the key's: those after it that are
+ * only Base64, hold a long run of it, or are a header of a key file. For a key whose last line is
+ * missing.
  */
-export function keyLineCount(lines: readonly string[]): number {
+export function keyLineCount(lines: readonly string[], from = 0): number {
   /** What a line is to a key: a full line, its short last one, a header, or nothing of it. */
-  const kindOf = (line: string) => {
+  const kindOf = (line: string, near: boolean) => {
     if (KEY_HEADER.test(line)) return "header";
     if (line.trim() === "") return "blank";
+    let kind = "other";
     for (const part of unescaped(line).view.split("\n")) {
+      if (holdsKeyPart(part, near)) return "full";
       const span = aloneIn(part);
       if (span === undefined) continue;
-      if (span[1] - span[0] >= 40) return "full";
-      if (!WORD.test(part.slice(...span))) return "short";
+      const run = part.slice(...span);
+      if (run.length >= 40 || (near && run.length >= 32 && !NAME_OF_WORDS.test(run))) return "full";
+      if (!WORD.test(run)) kind = "short";
     }
-    return "other";
+    return kind;
   };
   let count = 1;
   let before = "header";
-  for (let i = 1; i < lines.length; i++) {
-    const kind = kindOf(lines[i] as string);
+  for (let i = 1; from + i < lines.length; i++) {
+    const kind = kindOf(lines[from + i] as string, before !== "short");
     if (kind === "other" || (kind === "short" && before !== "full")) break;
     if (kind !== "blank") {
       count = i + 1;
