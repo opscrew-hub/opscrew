@@ -302,4 +302,30 @@ describe("iniAdapter patching", () => {
     const before = ark();
     expect(patched(before, { "/ServerSettings/MaxPlayers": 70 })).toBe(before);
   });
+
+  it("sets the server name and player limit where ARK keeps them", () => {
+    const text = `[SessionSettings]
+SessionName=My ARK Server
+Port=7777
+
+[/Script/Engine.GameSession]
+MaxPlayers=70
+`;
+    const granted: GameConfigField[] = [
+      {
+        pointer: "/SessionSettings/SessionName",
+        access: "read-write",
+        type: "string",
+        maxLength: 64,
+      },
+      { ...MAX_PLAYERS, pointer: "/~1Script~1Engine.GameSession/MaxPlayers" },
+    ];
+    const set = new Map<string, FieldValue>([
+      ["/SessionSettings/SessionName", "New name"],
+      ["/~1Script~1Engine.GameSession/MaxPlayers", 30],
+    ]);
+    const out = iniAdapter.patch(parsed(text), set, granted);
+    if ("code" in out) throw new Error(out.code);
+    expect(decode(out)).toBe(text.replace("My ARK Server", "New name").replace("=70", "=30"));
+  });
 });

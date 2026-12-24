@@ -1,5 +1,6 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import {
+  HARMLESS_SESSION_NAMES,
   isSecretGameConfigKey,
   SECRET_GAME_CONFIG_KEY_SUBSTRINGS,
   SECRET_GAME_CONFIG_KEY_TOKENS,
@@ -9,6 +10,7 @@ import type { FieldRead, GameConfigField } from "./adapter";
 import {
   checkNewValue,
   checkRead,
+  HARMLESS_SESSIONS,
   isSecretConfigName,
   isSensitiveText,
   SECRET_KEY_SUBSTRINGS,
@@ -62,7 +64,9 @@ describe("isSecretConfigName", () => {
       "passwordAdmin",
       "api_key",
       "RCON_PASS",
-      "SessionName",
+      "SessionToken",
+      "SessionId",
+      "Engine.GameSessionKey",
       "authToken",
       "privatekey",
     ]) {
@@ -71,7 +75,11 @@ describe("isSecretConfigName", () => {
   });
 
   it("leaves ordinary names alone", () => {
-    for (const name of ["ServerName", "Difficulty", "monkey", "MaxPlayers", "hostname", "motd"]) {
+    for (const name of [
+      ...["ServerName", "Difficulty", "monkey", "MaxPlayers", "hostname", "motd"],
+      // ARK's, exactly as it writes them (FR-8966).
+      ...["/Script/Engine.GameSession", "SessionSettings", "SessionName"],
+    ]) {
       expect(isSecretConfigName(name), name).toBe(false);
     }
   });
@@ -93,6 +101,7 @@ describe("isSecretConfigName", () => {
       ...["PIN", "OTP", "HASH", "PASSPHRASE", "BEARER", "JWT", "SSH", "LICENSE", "SIGNATURE"],
       ...["ServerName", "MaxPlayers", "Difficulty", "monkey", "keyboard", "passage", "compass"],
       ...["Passive", "pawn", "Bypass", "hostname", "motd", "level-name", "Port", "Pwr", "Keys2"],
+      ...HARMLESS_SESSION_NAMES,
     ];
     const variants = words.flatMap((word) => [
       word,
@@ -107,7 +116,18 @@ describe("isSecretConfigName", () => {
       `My${capital(word)}Name`,
       `${word.toLowerCase()}-2`,
     ]);
-    for (const name of variants) {
+    const sessions = HARMLESS_SESSION_NAMES.flatMap((name) => [
+      `/Script/Engine.${name}`,
+      `Secret.${name}`,
+      `Session/${name}`,
+      `My${name}`,
+      `${name}Key`,
+      `Engine.${name}Id`,
+      `${name}s`,
+      `${name}.Id`,
+    ]);
+    expect(HARMLESS_SESSIONS).toEqual(HARMLESS_SESSION_NAMES);
+    for (const name of [...variants, ...sessions]) {
       expect(isSecretConfigName(name), name).toBe(isSecretGameConfigKey(name));
     }
   });

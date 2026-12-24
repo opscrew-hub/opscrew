@@ -289,6 +289,8 @@ describe("the harmless Session names (FR-8966)", () => {
     "session_name",
     "MySessionName",
     "GameSessionId",
+    "Engine.GameSessionKey",
+    "/Script/Engine.GameSessionKey",
     "GameSession.Id",
     "Secret.GameSession",
     "Session.GameSession",
