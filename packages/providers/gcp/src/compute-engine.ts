@@ -1,0 +1,125 @@
+/**
+ * The app on a Compute Engine server (issue #540): its Compose and Caddy files, which the server's
+ * metadata holds so that a change of them never replaces the server, and the program each deploy
+ * runs there. It reads the app's values from Secret Manager with the server's own identity, as Cloud
+ * Run does, so no value goes through GitHub or the infrastructure's plan.
+ */
+
+/** The server's metadata keys. */
+const COMPOSE_KEY = "opscrew-compose";
+const CADDY_KEY = "opscrew-caddyfile";
+
+/** What the server's metadata holds for its deploys. */
+export function serverMetadata(input: {
+  readonly port: number;
+  readonly domain?: string;
+}): Readonly<Record<string, string>> {
+  // Caddy gets the domain's certificate itself. Without a domain, the app is on plain HTTP.
+  const site = input.domain?.trim() || ":80";
+  return {
+    [CADDY_KEY]: `${site} {
+  reverse_proxy app:${input.port}
+}
+`,
+    [COMPOSE_KEY]: `services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/opscrew/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+  app:
+    restart: unless-stopped
+    environment:
+      PORT: "${input.port}"
+    expose:
+      - "${input.port}"
+volumes:
+  caddy_data:
+  caddy_config:
+`,
+  };
+}
+
+/**
+ * What a deploy runs on the server as root: `python3 - <image> <project> <secrets>`, where
+ * `<secrets>` is a JSON object of each variable and its secret's id. Nothing it prints holds a value.
+ */
+export const DEPLOY_PROGRAM = `import base64, json, os, subprocess, sys, time, urllib.error, urllib.request
+
+HOME = "/opt/opscrew"
+METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/"
+image, project, secrets = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+
+
+def get(url, headers):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as answer:
+        return answer.read().decode()
+
+
+def metadata(path):
+    return get(METADATA + path, {"Metadata-Flavor": "Google"})
+
+
+def write(name, text):
+    # In place, as a container has the file itself mounted.
+    path = os.path.join(HOME, name)
+    before = open(path).read() if os.path.exists(path) else None
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        file.write(text)
+    os.chmod(path, 0o600)
+    return before != text
+
+
+def run(*command, **options):
+    subprocess.run(command, check=True, stdin=None if "input" in options else subprocess.DEVNULL, **options)
+
+
+def answer(*command):
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    return done.stdout.strip() if done.returncode in (0, 3) else None
+
+
+# The server's first start installs Docker and starts a sample app; it must be over.
+for attempt in range(120):
+    starting = answer("systemctl", "is-active", "google-startup-scripts.service") == "activating"
+    if not starting and answer("docker", "compose", "version") and answer("docker", "info"):
+        break
+    time.sleep(5)
+else:
+    sys.exit("Docker isn't running on the server after 10 minutes. Look at its serial port output in the Google Cloud console.")
+
+token = json.loads(metadata("service-accounts/default/token"))["access_token"]
+environment = {}
+for name, secret in secrets.items():
+    url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/{secret}/versions/latest:access"
+    try:
+        data = json.loads(get(url, {"Authorization": f"Bearer {token}"}))["payload"]["data"]
+    except urllib.error.HTTPError as error:
+        sys.exit(f"The server could not read {name} from Secret Manager (HTTP {error.code}). Run opscrew provision, then this workflow again.")
+    # Compose reads a dollar sign as the start of a variable.
+    environment[name] = base64.b64decode(data).decode().replace("$", "$$")
+
+# At each start of the server this service would run the sample app again. Docker starts the app.
+run("systemctl", "disable", "google-startup-scripts.service")
+os.makedirs(HOME, exist_ok=True)
+write("compose.yml", metadata("attributes/${COMPOSE_KEY}"))
+caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
+write("app.json", json.dumps({"services": {"app": {"image": image, "environment": environment}}}))
+run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
+compose = ["docker", "compose", "-f", HOME + "/compose.yml", "-f", HOME + "/app.json"]
+run(*compose, "pull", "app")
+run(*compose, "up", "-d", "--remove-orphans")
+if caddy:
+    run(*compose, "restart", "caddy")
+run("docker", "image", "prune", "-af")
+`;

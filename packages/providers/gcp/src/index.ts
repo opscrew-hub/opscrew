@@ -4,6 +4,7 @@
  */
 import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
 import type { ProjectFacts, Requirements } from "@opscrew/plan-schema";
+import { gcpAppServices } from "./app-services";
 import { createGcpConnector, GcpProviderError } from "./connector";
 import { designGcpTarget } from "./design";
 import { renderGcpHcl } from "./hcl";
@@ -130,6 +131,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       warnings: result.warnings,
     };
   },
+  appServices: ({ target }) => gcpAppServices(StandaloneGcpTargetSchema.parse(target)),
   renderHcl: (input) => {
     const parts = input.githubRepo.trim().split("/");
     const owner = parts[0]?.trim();
@@ -149,6 +151,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.stateResources === undefined ? {} : { stateResources: input.stateResources }),
       github: {
         owner,
         repo,
@@ -166,8 +169,10 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       branch: input.branch ?? "main",
       ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
+      ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
     }),
-  workflowTemplate: { id: "gcp-deploy", revision: 1 },
+  workflowTemplate: { id: "gcp-deploy", revision: 2 },
 };
 
 export default GCP_MANAGED_PROVIDER;

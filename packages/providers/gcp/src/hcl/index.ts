@@ -7,11 +7,12 @@
  * - Separate `deploy` (GitHub WIF OIDC) and `runtime` (app) Service Accounts; zero SA JSON keys
  * - Regional Google Artifact Registry DOCKER repository with cleanup policy + scoped writer/reader
  * - Cloud Run v2 with Direct VPC Egress (`PRIVATE_RANGES_ONLY`), zero legacy VPC connectors,
- *   explicit `deletion_protection`, `lifecycle { ignore_changes }`, and Secret Manager `secret_key_ref`
+ *   explicit `deletion_protection`, and the image and variables left to each deploy
  * - Compute Engine + Compose with Caddy HTTPS TLS, IAP SSH (`35.235.240.0/20`), OS Login, and
  *   instance-scoped deploy IAM (zero project-wide `compute.instanceAdmin.v1`)
  * - Private Cloud SQL (`edition = "ENTERPRISE"`, `ipv4_enabled = false`, `ssl_mode = "ENCRYPTED_ONLY"`,
- *   MySQL `binary_log_enabled`, Postgres IAM auth + DB + runtime IAM user)
+ *   MySQL `binary_log_enabled`, Postgres IAM auth + DB + runtime IAM user); the app's own user is made
+ *   through Cloud SQL's API after the apply, so its password is never in the state
  * - Memorystore for Valkey (`google_memorystore_instance`) + PSC Service Connection Policy
  * - Single-region uniform private GCS bucket (`public_access_prevention = "enforced"`)
  * - One Secret Manager shell per declared secret key (ZERO `google_secret_manager_secret_version`)
@@ -20,7 +21,9 @@
 import { createHash } from "node:crypto";
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { GcpProviderError, gcpDbInstanceName, gcpServiceName } from "../connector";
+import { gcpAppServiceOutputs, requireGcpAppServices } from "../app-services";
+import { serverMetadata } from "../compute-engine";
+import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -42,6 +45,8 @@ export interface RenderGcpHclContext {
    * grace is fixed (10 seconds after SIGTERM), so the contract's `stopGraceSeconds` isn't taken.
    */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** What the state holds (the contract's `stateResources`). */
+  readonly stateResources?: readonly string[];
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -132,6 +137,7 @@ function wantsActiveAlb(ctx: RenderGcpHclContext): boolean {
   );
 }
 
+/** The app's variables, each with the part of its secret's id after the app and environment. */
 function normalizedSecretEntries(
   ctx: RenderGcpHclContext,
 ): Array<{ envName: string; secretId: string }> {
@@ -366,6 +372,13 @@ function renderIamTf(ctx: RenderGcpHclContext): string {
     ? `principalSet://iam.googleapis.com/\${google_iam_workload_identity_pool.github.name}/attribute.repo_env/${repoFull}:${checked.env}`
     : `principalSet://iam.googleapis.com/\${google_iam_workload_identity_pool.github.name}/attribute.repository/${repoFull}`;
 
+  const actAsRuntime = `resource "google_service_account_iam_member" "deploy_act_as_runtime" {
+  service_account_id = google_service_account.runtime.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:\${google_service_account.deploy.email}"
+}
+`;
+
   const computeDeployIam =
     ctx.target.compute === "compute-engine"
       ? `# Instance-scoped deploy IAM only (no project-wide compute.instanceAdmin.v1 or startup-script takeover).
@@ -384,19 +397,23 @@ resource "google_iap_tunnel_instance_iam_member" "deploy_iap" {
   role     = "roles/iap.tunnelResourceAccessor"
   member   = "serviceAccount:\${google_service_account.deploy.email}"
 }
-`
+
+# gcloud reads the project before it signs in to the server; this role changes nothing.
+resource "google_project_iam_member" "deploy_reads_project" {
+  project = var.project_id
+  role    = "roles/compute.viewer"
+  member  = "serviceAccount:\${google_service_account.deploy.email}"
+}
+
+# Needed to sign in to a server that has a service account of its own.
+${actAsRuntime}`
       : `resource "google_project_iam_member" "deploy_role" {
   project = var.project_id
   role    = "roles/run.developer"
   member  = "serviceAccount:\${google_service_account.deploy.email}"
 }
 
-resource "google_service_account_iam_member" "deploy_act_as_runtime" {
-  service_account_id = google_service_account.runtime.name
-  role               = "roles/iam.serviceAccountUser"
-  member             = "serviceAccount:\${google_service_account.deploy.email}"
-}
-`;
+${actAsRuntime}`;
 
   return `# Separate CI/CD deploy SA (no Secret Manager read access) and app runtime SA.
 # Zero google_service_account_key resources (keyless Workload Identity Federation only).
@@ -470,10 +487,15 @@ ${computeDeployIam}`;
 function renderComputeTf(ctx: RenderGcpHclContext): string {
   const name = gcpServiceName(ctx.appName, ctx.environment);
   const cfg = ctx.target.components.compute?.config ?? {};
-  const secretEntries = normalizedSecretEntries(ctx);
 
   if (ctx.target.compute === "compute-engine") {
     const machineType = typeof cfg.machineType === "string" ? cfg.machineType : "e2-small";
+    const metadata = Object.entries(
+      serverMetadata({
+        port: ctx.containerPort ?? 3000,
+        ...(ctx.domain === undefined ? {} : { domain: ctx.domain }),
+      }),
+    ).map(([key, value]) => `\n    ${key} = ${hclString(value)}`);
     const caddySite = ctx.domain?.trim() || ":80";
     const startupScript = `#!/usr/bin/env bash
 set -euo pipefail
@@ -518,6 +540,7 @@ docker compose -f /opt/opscrew/compose.yml up -d
 
   metadata = {
     enable-oslogin = "TRUE"
+    # What each deploy runs; the script below only installs Docker and starts a sample app.${metadata.join("")}
   }
 
   boot_disk {
@@ -537,6 +560,11 @@ docker compose -f /opt/opscrew/compose.yml up -d
   service_account {
     email  = google_service_account.runtime.email
     scopes = ["cloud-platform"]
+  }
+
+  # A changed script would replace the server; the deploys bring what changes.
+  lifecycle {
+    ignore_changes = [metadata_startup_script]
   }
 }
 
@@ -561,20 +589,8 @@ locals {
         value = ${hclString(value)}
       }`,
   );
-  const secretEnvBlocks = [
-    ...plainEnvBlocks,
-    ...secretEntries.map(
-      (s) => `      env {
-        name = ${hclString(s.envName)}
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.app[${hclString(s.secretId)}].secret_id
-            version = "latest"
-          }
-        }
-      }`,
-    ),
-  ].join("\n\n");
+  // The secrets have no value before the first apply, so the deploys attach them, with these.
+  const envBlocks = plainEnvBlocks.join("\n\n");
 
   return `resource "google_cloud_run_v2_service" "app" {
   name                = ${hclString(name)}
@@ -611,11 +627,11 @@ locals {
           memory = ${hclString(`${memoryMb}Mi`)}
         }
       }
-${secretEnvBlocks.length > 0 ? `\n${secretEnvBlocks}\n` : ""}    }
+${envBlocks.length > 0 ? `\n${envBlocks}\n` : ""}    }
   }
 
   lifecycle {
-    ignore_changes = [template[0].containers[0].image]
+    ignore_changes = [template[0].containers[0].image, template[0].containers[0].env]
   }
 }
 
@@ -701,9 +717,11 @@ ${backupPitrBlock}
   }
 ${publicAccess ? "" : "\n  depends_on = [google_service_networking_connection.private_vpc]\n"}}
 
+# Google refuses to delete a database the app is connected to; it goes with its instance.
 resource "google_sql_database" "app" {
-  name     = ${hclString(dbName)}
-  instance = google_sql_database_instance.app.name
+  name            = ${hclString(dbName)}
+  instance        = google_sql_database_instance.app.name
+  deletion_policy = "ABANDON"
 }
 
 resource "google_sql_user" "runtime" {
@@ -733,7 +751,7 @@ function renderCacheTf(ctx: RenderGcpHclContext): string | undefined {
     typeof cache.config.nodeType === "string" ? cache.config.nodeType : "SHARED_CORE_NANO";
   const replicas = typeof cache.config.replicaCount === "number" ? cache.config.replicaCount : 0;
   const baseName = gcpServiceName(ctx.appName, ctx.environment);
-  const name = `valkey-${baseName}`.slice(0, 63);
+  const queued = cache.config.maxmemoryPolicy === "noeviction";
 
   return `# Service Connection Policy required for Memorystore for Valkey PSC auto-created endpoints.
 resource "google_network_connectivity_service_connection_policy" "memorystore" {
@@ -747,17 +765,19 @@ resource "google_network_connectivity_service_connection_policy" "memorystore" {
   }
 }
 
-# Memorystore for Valkey (replaces legacy google_redis_instance)
-resource "google_memorystore_instance" "app" {
-  instance_id                 = ${hclString(name)}
+# Memorystore for Valkey, for any Redis client: no cluster, and no sign-in or TLS that needs Google's
+# own client. Only this network reaches it.
+resource "google_memorystore_instance" "cache" {
+  instance_id                 = ${hclString(`cache-${baseName}`)}
   location                    = var.region
   shard_count                 = 1
   replica_count               = ${replicas}
   node_type                   = ${hclString(nodeType)}
-  authorization_mode          = "IAM_AUTH"
-  transit_encryption_mode     = "SERVER_AUTHENTICATION"
+  mode                        = "CLUSTER_DISABLED"
+  authorization_mode          = "AUTH_DISABLED"
+  transit_encryption_mode     = "TRANSIT_ENCRYPTION_DISABLED"
   deletion_protection_enabled = false
-
+${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.\n  engine_configs = {\n    "maxmemory-policy" = "noeviction"\n  }\n' : ""}
   desired_auto_created_endpoints {
     network    = local.active_vpc_id
     project_id = var.project_id
@@ -791,38 +811,65 @@ resource "google_storage_bucket_iam_member" "runtime_object_user" {
 `;
 }
 
-function renderSecretsTf(ctx: RenderGcpHclContext): string {
+function renderSecretsTf(ctx: RenderGcpHclContext): string | undefined {
   const entries = normalizedSecretEntries(ctx);
-  const secretIds =
-    entries.length > 0
-      ? entries.map((e) => e.secretId)
-      : [sanitizeSecretId(`opscrew_${ctx.appName}_${ctx.environment}_app_env`)];
-  const setLiteral = secretIds.map((id) => `    ${hclString(id)},`).join("\n");
+  if (entries.length === 0) return undefined;
+  const setLiteral = entries.map((e) => `    ${hclString(e.secretId)},`).join("\n");
 
   return `# Secret Manager shells ONLY — zero secret versions in Terraform state.
 # Secret values are populated out-of-band via OpsCrew's GCP connector after plan-hash approval.
+# Each secret has the app and environment in its name, as others in the project may have the same one.
 locals {
-  opscrew_secret_ids = toset([
+  opscrew_secret_names = toset([
 ${setLiteral}
   ])
 }
 
-resource "google_secret_manager_secret" "app" {
-  for_each  = local.opscrew_secret_ids
-  secret_id = each.value
+resource "google_secret_manager_secret" "env" {
+  for_each  = local.opscrew_secret_names
+  secret_id = "${gcpSecretId(ctx.appName, ctx.environment, "")}\${each.value}"
 
   replication {
     auto {}
   }
 }
 
-resource "google_secret_manager_secret_iam_member" "runtime_accessor" {
-  for_each  = google_secret_manager_secret.app
+resource "google_secret_manager_secret_iam_member" "runtime_env" {
+  for_each  = google_secret_manager_secret.env
   secret_id = each.value.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:\${google_service_account.runtime.email}"
 }
 `;
+}
+
+/** What an earlier OpsCrew made under names or settings that no longer fit, by address. */
+const EARLIER = [
+  "google_secret_manager_secret.app",
+  "google_secret_manager_secret_iam_member.runtime_accessor",
+  "google_memorystore_instance.app",
+] as const;
+
+/**
+ * Takes those the state still holds out of it, and leaves them in the project: the running app reads
+ * the old secrets until its next deploy, and another app may use them.
+ */
+function renderEarlierTf(ctx: RenderGcpHclContext): string | undefined {
+  const held = EARLIER.filter((address) =>
+    (ctx.stateResources ?? []).some((one) => one === address || one.startsWith(`${address}[`)),
+  );
+  if (held.length === 0) return undefined;
+  const blocks = held.map(
+    (address) => `removed {
+  from = ${address}
+
+  lifecycle {
+    destroy = false
+  }
+}
+`,
+  );
+  return `# Made by an earlier OpsCrew. They leave this state and stay in the project.\n${blocks.join("\n")}`;
 }
 
 function renderEdgeTf(ctx: RenderGcpHclContext): string | undefined {
@@ -945,7 +992,7 @@ output "artifact_registry_repository" {
 output "app_endpoint" {
   value = local.app_endpoint
 }
-${acmeOutput}`;
+${acmeOutput}${gcpAppServiceOutputs(ctx.target)}`;
 }
 
 /** A name a shell and Cloud Run take for an environment variable. */
@@ -992,14 +1039,20 @@ export function checkedGcpAppEnv(
 
 export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRenderedFile[] {
   checkedGcpAppEnv(ctx);
+  requireGcpAppServices(ctx.target);
   const files: ManagedCloudRenderedFile[] = [
     { path: "versions.tf", content: renderVersionsTf(), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },
     { path: "network.tf", content: renderNetworkTf(ctx), kind: "iac" },
     { path: "iam.tf", content: renderIamTf(ctx), kind: "iac" },
     { path: "compute.tf", content: renderComputeTf(ctx), kind: "iac" },
-    { path: "secrets.tf", content: renderSecretsTf(ctx), kind: "iac" },
   ];
+
+  const secrets = renderSecretsTf(ctx);
+  if (secrets !== undefined) files.push({ path: "secrets.tf", content: secrets, kind: "iac" });
+
+  const earlier = renderEarlierTf(ctx);
+  if (earlier !== undefined) files.push({ path: "earlier.tf", content: earlier, kind: "iac" });
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });

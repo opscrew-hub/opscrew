@@ -40,13 +40,11 @@ export const GCP_UNIT_RATES_USD = {
   computeEngineSmallMonthly: 16,
   cloudSqlMicroMonthly: 11,
   cloudSqlDedicatedSingleMonthly: 52,
-  cloudSqlDedicatedHaMonthly: 104,
+  /** One node; each replica is one more. */
   memorystoreValkeyNanoMonthly: 18,
-  memorystoreValkeyHaMonthly: 48,
-  gcsStandardMonthly: 1,
+  memorystoreValkeySmallMonthly: 24,
   secretManagerMonthly: 0.5,
   cloudLoggingMonthly: 1,
-  pubSubMonthly: 4,
   globalAlbMonthly: 18,
   cloudNatMonthly: 32,
 } as const;
@@ -99,7 +97,7 @@ export function estimateGcpMonthlyCost(target: GcpTarget): {
   }
   if (target.components.edge?.service === "global-alb-cloud-cdn") {
     warnings.push(
-      `Global External Application Load Balancer adds ~$${regionalUsd(GCP_UNIT_RATES_USD.globalAlbMonthly, target.region).toFixed(2)}/mo base fee; required for production custom domains or Cloud CDN/Cloud Armor on Cloud Run (direct Cloud Run domain mapping is preview-only).`,
+      `Global External Application Load Balancer adds ~$${regionalUsd(GCP_UNIT_RATES_USD.globalAlbMonthly, target.region).toFixed(2)}/mo base fee; a domain of yours needs it on Cloud Run (direct Cloud Run domain mapping is preview-only).`,
     );
   }
   if (target.components.database?.config.tier === "db-f1-micro") {
