@@ -1365,7 +1365,9 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
  * the app (`snapshot.sh hold` leaves it and `resume` removes it), as its data may be partly
  * restored; `rotation <hash>` while a credential rotation does ({@link ROTATION_HOLDER},
  * `rotate.sh`), as its services may have new values the app does not use yet; `promotion <time>`
- * while `opscrew db promote` switches the app to its database's standby.
+ * while `opscrew db promote` switches the app to its database's standby; `encryption <time>` after
+ * the data was moved into its encrypted volume, until the encrypted plan's first deploy
+ * ({@link heldTest}).
  */
 export const RESTORE_HELD = HOLD_FILE;
 
