@@ -14,6 +14,7 @@ import {
   SWARM_INSPECT_SCRIPT,
   type SwarmHostPlan,
   swarmPlanHash,
+  swarmServiceEnv,
   swarmStackFilePath,
 } from "./swarm";
 
@@ -185,6 +186,28 @@ describe("inspectSwarmHost", () => {
     const facts = parseSwarmInspectOutput(inspectOutput({ swarm: nodeless }));
     expect(facts.nodeId).toBeUndefined();
     expect(facts.findings.map((f) => f.code)).toEqual(["swarm-node-id-missing"]);
+  });
+});
+
+describe("swarmServiceEnv (#580)", () => {
+  it("reads each service's environment, and shows none of it when it can't", async () => {
+    const lines = [
+      { name: "opscrew-shop_db", env: ["POSTGRES_PASSWORD=a=b", "EMPTY=", "odd"] },
+      { name: "opscrew-shop_app", env: null },
+    ].map((line) => JSON.stringify(line));
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: `${lines.join("\n")}\n` }));
+    const services = await swarmServiceEnv(remote, "opscrew-shop");
+    expect(calls[0]?.command).toContain("opscrew-host: swarm-service-env");
+    expect([...services].map(([name, env]) => [name, Object.fromEntries(env)])).toEqual([
+      ["opscrew-shop_db", { POSTGRES_PASSWORD: "a=b", EMPTY: "" }],
+      ["opscrew-shop_app", {}],
+    ]);
+    const odd = fakeRemote(() => ({ exitCode: 0, stdout: "POSTGRES_PASSWORD=shown\n" }));
+    const error = await swarmServiceEnv(odd.remote, "opscrew-shop").catch((e: unknown) => e);
+    expect(String(error)).toContain("Nothing was changed");
+    expect(String(error)).not.toContain("shown");
+    const none = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    expect((await swarmServiceEnv(none.remote, "opscrew-shop")).size).toBe(0);
   });
 });
 

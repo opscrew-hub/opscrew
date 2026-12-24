@@ -106,10 +106,13 @@ describe("restoreRecoveryCopy", () => {
     expect(await refreshRecoveryCopy(deps, PLAN)).toEqual({ changed: false });
     // Nothing is written again when it would not change.
     const dates = join(deps.paths.projectHomeDir, "secret_dates.json");
-    await writeFile(dates, JSON.stringify({ repo: "acme/shop", dates: { OPSCREW_APP_ENV: "x" } }));
+    const stored = {
+      OPSCREW_APP_ENV: { updatedAt: "2026-10-11T13:00:01Z", sha256: "a".repeat(64) },
+    };
+    await writeFile(dates, JSON.stringify({ "acme/shop": stored }));
     expect(await restoreRecoveryCopy(deps, { identity: keyText })).toEqual({ restored: [] });
-    // The user says with it that these are the current values, whoever stored them last (#580).
-    expect(JSON.parse(await readFile(dates, "utf8"))).toEqual({ dates: {} });
+    // A copy without dates: its values are the current ones, whoever stored them last (#580).
+    await expect(stat(dates)).rejects.toThrow("ENOENT");
 
     const shown = await exposed(deps, result);
     for (const secret of [

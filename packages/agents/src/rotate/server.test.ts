@@ -953,7 +953,9 @@ describe("rotateServices refuses before any change", () => {
     const [mine, theirs] = ["2026-10-11T13:00:01Z", "2026-10-11T13:00:02Z"];
     await writeFile(
       join(w.deps.paths.projectHomeDir, "secret_dates.json"),
-      JSON.stringify({ repo: "acme/shop", dates: { OPSCREW_STAGING_APP_ENV: mine } }),
+      JSON.stringify({
+        "acme/shop": { OPSCREW_STAGING_APP_ENV: { updatedAt: mine, sha256: "a".repeat(64) } },
+      }),
     );
     w.github.dates.set("OPSCREW_STAGING_APP_ENV", theirs);
     const error = await failure(w.run(["db"]));

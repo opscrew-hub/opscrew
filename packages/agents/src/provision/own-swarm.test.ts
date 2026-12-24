@@ -18,6 +18,7 @@ import { ownSwarmDrift } from "../drift/own-swarm";
 import { answersToOwnServer } from "../interview/own-server";
 import { readOwnSwarmPin, recordOwnSwarmPin } from "../own/swarm";
 import { recordOwnServer } from "../shared";
+import { changeGenerated } from "../shared/app-secrets";
 import { verifyOwnSwarmStack } from "../verify/own-swarm";
 import { provisionOwnSwarm } from "./own-swarm";
 
@@ -339,6 +340,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
 
     expect(await show([])).not.toContain(again);
     await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    await changeGenerated(deps, () => ({ dbPassword: "the-running-one" }));
     expect(await show([{ Name: `opscrew-${plan.app.name}`, Services: 2 }])).toContain(again);
   });
 

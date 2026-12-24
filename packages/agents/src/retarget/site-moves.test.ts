@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { exists, findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { CLOUDFLARE_DEPLOY_SECRETS, siteEnvSecret } from "@opscrew/iac-templates";
-import { type ServerlessProvider, writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, type ServerlessProvider, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { pagesVerificationStateFile } from "../shared";
 import {
@@ -116,6 +116,19 @@ describe.skipIf(!findExecutable("git"))(
   "a site's move between site hosts",
   { timeout: 300_000 },
   () => {
+    it("stops before any change without the site's generated values (#580)", async () => {
+      const s = await setup("github-pages");
+      const file = join(s.root, "opscrew", "plan.yaml");
+      const plan = await readArtifact("plan", file);
+      const session = { name: "SESSION_SECRET", secret: true, source: "generated" as const };
+      const app = { ...plan.app, env: [...plan.app.env, session] };
+      await writeArtifact("plan", file, { ...plan, app });
+      s.github.secrets.set("OPSCREW_ENV_SESSION_SECRET", "running");
+      const error = await failure(move(s, { to: "cloudflare-workers" }));
+      expect(error.message).toMatch(/SESSION_SECRET.*Nothing was changed/s);
+      expect((await readArtifact("plan", file)).retarget).toBeUndefined();
+    });
+
     it("moves from GitHub Pages to Cloudflare's hosting and back, each change approved by its hash", async () => {
       const s = await setup("github-pages");
 

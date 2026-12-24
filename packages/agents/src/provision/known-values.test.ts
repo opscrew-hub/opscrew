@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -13,7 +14,10 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { restoreRecoveryCopy } from "../secrets";
+import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { recordOwnServer } from "../shared";
+import { changeGenerated } from "../shared/app-secrets";
 import {
   createProject,
   createTestPhaseDeps,
@@ -31,7 +35,9 @@ import {
   ScriptedApprovalHandler,
   type TestPhaseDeps,
 } from "../testing";
+import { managedCloudProject } from "../testing/managed-cloud";
 import { changeAppValues, checkValueChange } from "../values";
+import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
 import { setSecretAt } from "./secrets";
 import type { ProvisionOptions } from "./types";
@@ -52,11 +58,13 @@ async function world(o: WorldOptions = {}) {
   const host = new FakeHostServer(freshFacts());
   const github = new FakeGitHub();
   const homes = await mkdtemp(join(tmpdir(), "opscrew-computers-"));
+  const sops = new FakeSops();
   /** One computer: OpsCrew's folder of the checkout and its home, apart from the other ones'. */
   const computer = async (name: string, env: Record<string, string> = {}) => {
     const state = join(project.root, ".opscrew");
     const kept = join(homes, name, "state");
-    const handler = new ScriptedApprovalHandler(() => true);
+    let approve = true;
+    const handler = new ScriptedApprovalHandler(() => approve);
     const engine = new OwnEngine(PUBLIC_CHANGES, publicOutputs());
     const services = {
       engine: async () => engine,
@@ -66,14 +74,21 @@ async function world(o: WorldOptions = {}) {
       sleep: async () => undefined,
       own: { host, homeDir: homes },
     };
+    let terminal = false;
     /** Runs `work` with this computer's folder in the checkout. */
     const here = async <T>(work: (deps: PhaseDeps) => Promise<T>): Promise<T> => {
       await rm(state, { recursive: true, force: true });
       await cp(kept, state, { recursive: true }).catch(() => undefined);
       const deps = await createTestPhaseDeps({
         root: project.root,
-        env: { ...process.env, OPSCREW_HOME: join(homes, name, "home"), ...env },
-        runner: ownRunner(),
+        env: {
+          ...process.env,
+          OPSCREW_HOME: join(homes, name, "home"),
+          OPSCREW_SOPS_BIN: FAKE_SOPS,
+          ...env,
+        },
+        runner: sops.runner(ownRunner()),
+        interactive: terminal,
         approvalHandler: handler,
       });
       computers[name] = deps;
@@ -94,8 +109,16 @@ async function world(o: WorldOptions = {}) {
     return {
       handler,
       here,
-      provision: (options: ProvisionOptions = {}) =>
-        here((deps) => runProvision(deps, { services, hostKey: ED25519_FINGERPRINT, ...options })),
+      provision: async (options: ProvisionOptions = {}) => {
+        await pulled();
+        return here((deps) =>
+          runProvision(deps, { services, hostKey: ED25519_FINGERPRINT, ...options }),
+        );
+      },
+      /** From here on somebody is at this computer's terminal, and answers `answer`. */
+      atTerminal: (answer: boolean) => {
+        [terminal, approve] = [true, answer];
+      },
       /** A file of this computer's private folder for the app. */
       file: async (file: string) => join((await here(async (d) => d.paths)).projectHomeDir, file),
       /** What the last run said. */
@@ -103,6 +126,18 @@ async function world(o: WorldOptions = {}) {
     };
   };
   const computers: Record<string, TestPhaseDeps> = {};
+  /** The last provision's pull request is merged and pulled: the checkout is on main. */
+  const pulled = async () => {
+    const { git, root, bare } = project;
+    if ((await git(root, "branch", "--list", DEPLOY_SETUP_BRANCH)).trim() === "") return;
+    const merged = await git(root, "rev-parse", DEPLOY_SETUP_BRANCH);
+    await git(root, "push", "-q", "origin", DEPLOY_SETUP_BRANCH);
+    await git(bare, "update-ref", "refs/heads/main", merged);
+    await git(bare, "update-ref", "-d", `refs/heads/${DEPLOY_SETUP_BRANCH}`);
+    await git(root, "checkout", "-q", "main");
+    await git(root, "merge", "-q", "--ff-only", DEPLOY_SETUP_BRANCH);
+    await git(root, "branch", "-q", "-D", DEPLOY_SETUP_BRANCH);
+  };
   /** The deploy ran: the server has the app's settings now. */
   const deploy = () => {
     const file = (name: string) =>
@@ -110,7 +145,7 @@ async function world(o: WorldOptions = {}) {
     host.facts = { ...host.facts, runtimeFiles: [file("app.env"), file("db.env")] };
   };
   const values = () => Object.fromEntries(VALUES.map((name) => [name, github.secrets.get(name)]));
-  return { ...project, host, github, computer, deploy, values };
+  return { ...project, host, github, computer, deploy, values, pulled };
 }
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -247,8 +282,8 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     const first = await w.computer("first");
     await first.provision();
     const dates = JSON.parse(await readFile(await first.file("secret_dates.json"), "utf8"));
-    expect(dates.dates[APP_ENV]).toBe(w.github.secretDates.get(APP_ENV));
-    // Names and dates, never a value.
+    expect(dates["acme/shop"][APP_ENV].updatedAt).toBe(w.github.secretDates.get(APP_ENV));
+    // Names, dates and hashes, never a value.
     expect(JSON.stringify(dates)).not.toContain(secretOf(w.values()[APP_ENV]));
   });
 
@@ -263,7 +298,102 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     expect(secretOf(w.github.secrets.get(APP_ENV))).toBe("newer");
   });
 
-  it("goes on after its own writes: another command's, and one cut in the middle", async () => {
+  it("stores nothing again that GitHub still has, and a secret that was deleted", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    const dates = Object.fromEntries(w.github.secretDates);
+    await first.provision();
+    expect(Object.fromEntries(w.github.secretDates)).toEqual(dates);
+    const text = w.github.secrets.get(APP_ENV);
+    await w.github.deleteActionsSecret("acme", "shop", APP_ENV);
+    await first.provision();
+    expect(w.github.secrets.get(APP_ENV)).toBe(text);
+    const { [APP_ENV]: again, ...others } = Object.fromEntries(w.github.secretDates);
+    const { [APP_ENV]: once, ...same } = dates;
+    expect(again).not.toBe(once);
+    expect(others).toEqual(same);
+  });
+
+  it("after a run cut between a write and its date, goes on once the user confirms it", async () => {
+    const w = await world();
+    const first = await w.computer("first");
+    await first.provision();
+    const store = w.github.setActionsSecret.bind(w.github);
+    w.github.setActionsSecret = async (...input) => {
+      await store(...input);
+      throw new Error("the terminal closed");
+    };
+    const github = { api: w.github, owner: "acme", repo: "shop" };
+    const text = `${w.github.secrets.get(APP_ENV)}ADDED=1\n`;
+    await expect(
+      first.here((deps) => setSecretAt(deps, github, { name: APP_ENV }, text)),
+    ).rejects.toThrow("the terminal closed");
+    w.github.setActionsSecret = store;
+    const error = await stops(w, first, () => first.provision());
+    expect(error.hint).toMatch(/in a terminal, which asks you to confirm/);
+
+    const before = w.values();
+    first.atTerminal(false);
+    first.handler.requests.length = 0;
+    await expect(first.provision()).rejects.toThrow("Nothing was changed");
+    expect(first.handler.requests.map(({ confirmPhrase }) => confirmPhrase)).toEqual(["shop"]);
+    expect(w.values()).toEqual(before);
+    // A plan alone asks nothing.
+    await stops(w, first, () => first.provision({ planOnly: true }));
+    first.atTerminal(true);
+    await first.provision();
+    expect(w.github.secrets.get(APP_ENV)).not.toContain("ADDED");
+    first.handler.requests.length = 0;
+    await first.provision();
+    expect(first.handler.requests.map(({ confirmPhrase }) => confirmPhrase)).not.toContain("shop");
+  });
+
+  it("follows the recovery copy between two computers", async () => {
+    const w = await world();
+    const [first, second] = [await w.computer("first"), await w.computer("second")];
+    const keyFile = join(await mkdtemp(join(tmpdir(), "opscrew-keys-")), "age-key.txt");
+    const copyFile = join(w.root, "opscrew", "secrets.sops.json");
+    await first.provision({ recovery: { keyOut: async () => keyFile } });
+    const identity = await readFile(keyFile, "utf8");
+    await w.pulled();
+    const older = await readFile(copyFile, "utf8");
+    const restore = (computer: Computer) =>
+      computer.here((deps) => restoreRecoveryCopy(deps, { identity, onConflict: "use-copy" }));
+
+    // The restored computer knows that GitHub has its values, and stores none again.
+    const dates = Object.fromEntries(w.github.secretDates);
+    await restore(second);
+    await second.provision();
+    expect(Object.fromEntries(w.github.secretDates)).toEqual(dates);
+    await first.provision();
+
+    // It changes a value; its provision renews the copy.
+    const file = await second.file("generated_values.json");
+    const values = JSON.parse(await readFile(file, "utf8"));
+    values.env.SESSION_SECRET = "changed-there";
+    await writeFile(file, JSON.stringify(values));
+    await second.provision();
+    await w.pulled();
+    const newer = await readFile(copyFile, "utf8");
+    expect(newer).not.toBe(older);
+
+    // The first one's copy is the one from before: it stays stopped, restored or not.
+    await writeFile(copyFile, older);
+    expect((await stops(w, first, () => first.provision())).hint).toContain("secrets restore");
+    await restore(first);
+    await stops(w, first, () => first.provision());
+
+    // With the other computer's copy it goes on, and stores nothing again.
+    await writeFile(copyFile, newer);
+    await restore(first);
+    const now = Object.fromEntries(w.github.secretDates);
+    await first.provision();
+    expect(Object.fromEntries(w.github.secretDates)).toEqual(now);
+    expect(secretOf(w.values()[APP_ENV])).toBe("changed-there");
+  });
+
+  it("goes on after its own writes: another command's, and one GitHub gives no date of", async () => {
     const w = await world();
     const first = await w.computer("first");
     await first.provision();
@@ -271,7 +401,6 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     const text = w.github.secrets.get(APP_ENV) ?? "";
     await first.here((deps) => setSecretAt(deps, github, { name: APP_ENV }, text));
     await first.provision();
-    // GitHub has the secret, and the run ends before it says when.
     const read = w.github.actionsSecretUpdatedAt.bind(w.github);
     w.github.actionsSecretUpdatedAt = async () => {
       throw new Error("the terminal closed");
@@ -328,11 +457,18 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     const w = await world({ plan: base });
     const first = await w.computer("first");
     await first.provision();
+    await w.pulled();
     const plan = await readArtifact("plan", join(w.root, "opscrew", "plan.yaml"));
     await writeArtifact("plan", join(w.root, "opscrew", "plan.yaml"), {
       ...plan,
-      environment: { name: "prod", secrets: "environment" },
+      environment: {
+        ...plan.environment,
+        deploySource: { from: "main" },
+        runner: "github",
+        secrets: "environment",
+      },
     });
+    w.github.environments.set("production", new Map());
     await first.provision();
     const [env] = [...w.github.environments.keys()];
     expect(w.github.environments.get(env ?? "")?.has(APP_ENV)).toBe(true);
@@ -341,4 +477,40 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
     const error = await first.provision().catch((e: unknown) => e as OpsCrewError);
     expect((error as OpsCrewError).message).toContain("SESSION_SECRET");
   });
+});
+
+describe.skipIf(!findExecutable("git"))("provision of an EC2 server's app (#580)", () => {
+  it.each(["no record", "an older one"])(
+    "stops before any change where this computer has %s",
+    async (kept) => {
+      const project = await createProject();
+      const github = new FakeGitHub();
+      const { deps, engine, services } = await managedCloudProject("aws", {
+        root: project.root,
+        setFlags: ["compute.service=ec2-compose"],
+        deployed: false,
+        env: { GITHUB_TOKEN: fakeSecret("github-token") },
+        edit: (plan) => ({
+          ...plan,
+          app: {
+            ...plan.app,
+            env: [{ name: "SESSION_SECRET", secret: true, source: "generated" }],
+          },
+          deployment: { ...plan.deployment, lastApplyAt: "2026-10-11T12:00:00.000Z" },
+        }),
+      });
+      await github.setActionsSecret("acme", "shop", APP_ENV, "SESSION_SECRET=running\n");
+      if (kept === "an older one") {
+        const setup = { api: github, owner: "acme", repo: "shop" };
+        await changeGenerated(deps, () => ({ env: { SESSION_SECRET: "older" } }));
+        await setSecretAt(deps, setup, { name: APP_ENV }, "SESSION_SECRET=older\n");
+        await github.setActionsSecret("acme", "shop", APP_ENV, "SESSION_SECRET=running\n");
+      }
+      const work = runProvision(deps, { services: { ...services, github } });
+      await expect(work).rejects.toThrow(/SESSION_SECRET.*Nothing was changed/s);
+      expect(engine.planned).toEqual([]);
+      expect((deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
+      expect(github.secrets.get(APP_ENV)).toBe("SESSION_SECRET=running\n");
+    },
+  );
 });

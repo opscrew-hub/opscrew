@@ -53,7 +53,11 @@ describe("Feature 041: sealed secrets & first-run recovery key sealing", () => {
     const secretVal = fakeSecret("generic-password");
 
     await setSecretAt(
-      { audit: { append: async (e) => void auditEntries.push(e) }, sealedSecrets: sink },
+      {
+        audit: { append: async (e) => void auditEntries.push(e) },
+        sealedSecrets: sink,
+        paths: (await recoveryWorld()).deps.paths,
+      },
       { api: { setActionsSecret, setEnvironmentSecret }, owner: "acme", repo: "app" },
       { name: "OPSCREW_APP_ENV", environment: "production" },
       secretVal,
