@@ -669,6 +669,8 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
     async (_what, word) => {
       const pool = await Pool.create(web(), { "web-2": "ready 12" });
       pool.says(word);
+      // Last seen on app's release: silence alone gives it up no more than that word does.
+      pool.stamped("web-2");
       pool.silent("web-2");
       pool.restart();
       pool.slots({ "web-2": "ready 12" });
