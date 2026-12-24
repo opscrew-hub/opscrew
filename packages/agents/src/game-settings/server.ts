@@ -448,7 +448,9 @@ export async function listGameSettingsFiles(
   const shown = allowed.filter(
     (file) => printable(file.path) && deps.redactor.redact(file.path) === file.path,
   );
-  shown.sort((a, b) => depthOf(a) - depthOf(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // The game's data before its user's home folder.
+  const keyOf = ({ root, path }: GameSettingsFile) => `${root}:${path}`;
+  shown.sort((a, b) => depthOf(a) - depthOf(b) || (keyOf(a) < keyOf(b) ? -1 : 1));
   return {
     files: shown.slice(0, GAME_SETTINGS_MAX_FILES),
     more: more || shown.length > GAME_SETTINGS_MAX_FILES,

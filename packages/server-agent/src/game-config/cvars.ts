@@ -88,7 +88,7 @@ export interface CvarScan extends Scan {
   /** Words, as {@link known} names, of lines with `;` and of commands: a setting among them is ambiguous. */
   readonly loose: ReadonlySet<string>;
   readonly runsOtherFiles: boolean;
-  /** The file quotes a value somewhere, so its engine reads quotes. */
+  /** The file quotes a value somewhere, so its engine reads quotes, or it has no setting yet. */
   readonly quotes: boolean;
   /** The `set` or `seta` every setting of the file has in front, or `""`. */
   readonly prefix: string;
@@ -209,7 +209,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
     settings,
     loose,
     runsOtherFiles,
-    quotes,
+    quotes: quotes || settings.size === 0,
     prefix: prefixes.size === 1 && (prefix === "set" || prefix === "seta") ? `${prefix} ` : "",
   };
 }

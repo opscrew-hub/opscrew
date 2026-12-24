@@ -80,7 +80,10 @@ describe("opscrew_game_settings", () => {
     expect(files.tool?.annotations?.readOnlyHint).toBe(true);
     expect(files.result.structuredContent).toMatchObject({
       version: 1,
-      files: [{ root: "data", path: "a.json", size: 30 }],
+      files: [
+        { root: "data", path: "a.json", size: 30 },
+        { root: "home", path: "a.json", size: 30 },
+      ],
     });
     const { result } = await call({ file: "a.json" });
     expect(result.isError).toBeFalsy();

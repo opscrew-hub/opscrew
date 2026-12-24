@@ -166,6 +166,12 @@ describe("a settings file that isn't there", () => {
         "a.cfg",
         'title = "t";\nclass server\n{\n\ttitle = "x y";\n\tclass limits\n\t{\n\t\tplayers = 8;\n\t};\n};\n',
       ],
+      [
+        "unturned",
+        "a.txt",
+        "title t\nserver\n{\n\ttitle x y\n\tlimits\n\t{\n\t\tplayers 8\n\t}\n}\n",
+      ],
+      ["miniyaml", "a.yaml", "title: t\nserver:\n\ttitle: x y\n\tlimits:\n\t\tplayers: 8\n"],
     ] as const) {
       const one = await game({ format, path, fields });
       const revision = await revisionOf(one);
@@ -184,6 +190,8 @@ describe("a settings file that isn't there", () => {
       ["yaml", "a.yaml"],
       ["toml", "a.toml"],
       ["armacfg", "a.cfg"],
+      ["unturned", "a.txt"],
+      ["miniyaml", "a.yaml"],
     ] as const) {
       const one = await game({ format, path, fields: [text("/server/title")] });
       writeFileSync(one.at, "");
@@ -204,6 +212,8 @@ describe("a settings file that isn't there", () => {
       ["yaml", "a.yaml", "/s/v"],
       ["toml", "a.toml", "/s/v"],
       ["armacfg", "a.cfg", "/s/v"],
+      ["unturned", "a.txt", "/s/v"],
+      ["miniyaml", "a.yaml", "/s/v"],
     ] as const) {
       for (const value of bad) {
         const one = await game({ format, path, fields: [text(pointer), text(`${pointer}2`)] });
@@ -400,7 +410,7 @@ describe("undoing a created file", () => {
     expect(audit).toMatchObject({ pointers: ["/BaseServerConfig/MaxPlayers"], outcome: "ok" });
     expect(one.names()).toEqual([]);
     expect(one.recovery()).toEqual([]);
-    expect(code(await one.ask("rollback", { revision: missing }))).toBe("no-recovery");
+    expect(code(await one.ask("rollback", { revision: missing }))).toBe("missing-file");
   });
 
   it("leaves a file the game wrote since", async () => {
@@ -449,7 +459,10 @@ describe("which formats start from nothing", () => {
   it("is each adapter's own word", () => {
     const starts = Object.values(ADAPTERS).filter((adapter) => adapter.create !== undefined);
     expect(starts.map(({ id }) => id).sort()).toEqual(
-      ["armacfg", "cvars", "ini", "keyvalue", "properties", "toml", "yaml"].sort(),
+      [
+        ...["armacfg", "cvars", "ini", "keyvalue", "miniyaml"],
+        ...["properties", "toml", "unturned", "yaml"],
+      ].sort(),
     );
   });
 });
