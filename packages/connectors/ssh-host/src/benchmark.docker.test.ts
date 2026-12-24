@@ -683,6 +683,20 @@ time.sleep(40)"`;
     before = inventory();
   }, 300_000);
 
+  it("lets one of two starts at the same moment begin, and tells the other about it", async () => {
+    const both = await Promise.all([start(LONG), start(LONG, {}, new Server())]);
+    const begun = both.filter(({ result }) => result.started);
+    expect(begun).toHaveLength(1);
+    const run = begun[0]?.run;
+    expect(both.find(({ result }) => !result.started)?.result).toMatchObject({
+      refusal: { why: "running", run },
+    });
+    expect(existsSync(`/var/lib/opscrew-benchmark/${run}/run.sh`)).toBe(true);
+    expect(await stopBenchmark(server, { run })).toMatchObject({ found: true, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
+    expectAsBefore();
+  }, 600_000);
+
   it("runs for a login that becomes root through Docker only", async () => {
     const deploy = new Server("bench-deploy");
     const { run, result } = await start(CPU, {}, deploy);

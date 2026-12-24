@@ -180,6 +180,31 @@ describe("the report", () => {
     );
   });
 
+  it("names the app that stopped answering", () => {
+    const stopped = (what: string) =>
+      reportFrom((log) => [
+        ...upTo(log, / end cpu-all$/),
+        `${BENCHMARK_START + 90} stopped app${what}`,
+        `${BENCHMARK_START + 92} done`,
+      ]).report.reason?.message;
+    expect(stopped(" blog")).toBe(
+      "The app blog on the server was healthy and stopped answering, so OpsCrew stopped the benchmark.",
+    );
+    expect(stopped("")).toMatch(/^A container on the server that was healthy stopped answering/);
+  });
+
+  it("calls the middle run's latest wake-up what it is", () => {
+    const choice = choose({ jobs: ["game"] });
+    const wake = reportFrom(undefined, {}, choice).report.figures.find(
+      (figure) => figure.id === "wake.worst",
+    );
+    expect(wake?.runs).toBe(3);
+    expect(wake?.meaning).not.toContain("at worst");
+    expect(wake?.meaning).toMatch(
+      /In the middle one of the runs the latest step came \S+ µs late\.$/,
+    );
+  });
+
   it("takes the middle one of the runs", () => {
     const rate = (value: number) => text64(`events per second:  ${value}`);
     let n = 0;

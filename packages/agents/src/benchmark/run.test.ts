@@ -77,7 +77,7 @@ describe("a benchmark", () => {
     expect(details).toEqual([]);
     // The report is kept here, and the server's copy is gone.
     const store = await readBenchmarkStore(deps.paths);
-    expect(store).toEqual({ internet: [], reports: [report] });
+    expect(store).toEqual({ pending: [], reports: [report] });
     expect(server.logs.size).toBe(0);
     expect(server.calls.at(-1)).toBe("benchmark-stop");
     const file = await readFile(path.join(deps.paths.stateDir, "benchmark.json"), "utf8");
@@ -101,7 +101,7 @@ describe("a benchmark", () => {
       hint: expect.stringContaining("--approve "),
     });
     expect(server.calls).toEqual(["benchmark-look"]);
-    expect((await readBenchmarkStore(deps.paths)).pending).toBeUndefined();
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it("keeps the hash over a busier or emptier server, and tells it beside the plan", async () => {
@@ -130,8 +130,10 @@ describe("a benchmark", () => {
     const error = await busy(run());
     expect(error.running).toEqual(running);
     expect(error.message).toContain("It should end at about 12:10 UTC. Nothing was changed.");
+    expect(`${error.message} ${error.hint}`.match(/ba9876543210/g)).toHaveLength(2);
+    expect(error.hint).toContain("--env staging");
     expect(error.code).toBe("PHASE_PRECONDITION");
-    expect((await readBenchmarkStore(deps.paths)).pending).toBeUndefined();
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it.each([
@@ -143,6 +145,43 @@ describe("a benchmark", () => {
     const error = await busy(run());
     expect(error.running).toEqual({ what, app: "shop" });
     expect(error.message).toMatch(message);
+  });
+
+  it("refuses an id that ran already, with the command that fetches its report", async () => {
+    const { server, run } = await world();
+    server.refuses = { line: "used", exitCode: 77 };
+    await expect(run()).rejects.toMatchObject({
+      message: expect.stringContaining(RUN),
+      hint: expect.stringContaining(`\`opscrew benchmark --fetch ${RUN} --env staging\``),
+    });
+  });
+
+  it("keeps the run of each server until its report is fetched", async () => {
+    const { deps, options } = await world();
+    await writeArtifact("plan", deps.paths.files.plan, splitStagingPlan());
+    const servers = { app: new BenchmarkTestServer(), data: new BenchmarkTestServer() };
+    servers.data.look = { serverid: "f".repeat(32) };
+    const on = (server: "app" | "data", runId: string): BenchmarkOptions => ({
+      server,
+      services: { ...options.services, remote: servers[server].remote, runId: () => runId },
+    });
+    for (const [server, runId] of [
+      ["app", RUN],
+      ["data", "ba9876543210"],
+    ] as const) {
+      servers[server].onRead = () => {
+        servers[server].silent = 100;
+      };
+      const all = on(server, runId);
+      await expect(runBenchmark(deps, await offerBenchmark(deps, all), all)).rejects.toThrow(
+        /goes on there/,
+      );
+      servers[server].silent = 0;
+      servers[server].onRead = () => {};
+    }
+    expect((await resumeBenchmark(deps, on("app", RUN)))?.report.runId).toBe(RUN);
+    expect((await resumeBenchmark(deps, on("data", RUN)))?.report.runId).toBe("ba9876543210");
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it("refuses while a service moves to another server", async () => {
@@ -179,7 +218,9 @@ describe("a benchmark", () => {
     });
     server.silent = 0;
     server.onRead = () => {};
-    expect((await readBenchmarkStore(deps.paths)).pending?.runId).toBe("ba9876543210");
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([
+      { runId: "ba9876543210", server: "app" },
+    ]);
     const resumed = await resumeBenchmark(deps, options);
     expect(resumed?.report).toMatchObject({ runId: "ba9876543210", outcome: "completed" });
     // Its figures stand beside those of the run before.
@@ -190,14 +231,13 @@ describe("a benchmark", () => {
   it("says so when a restart took the report", async () => {
     const { deps, server, options } = await world();
     await writeBenchmarkStore(deps.paths, {
-      pending: { runId: RUN, server: "app" },
-      internet: [],
+      pending: [{ runId: RUN, server: "app" }],
       reports: [],
     });
     expect(server.logs.size).toBe(0);
     expect(await resumeBenchmark(deps, options)).toBeUndefined();
     expect(deps.reporter.text()).toContain("no longer on the server");
-    expect((await readBenchmarkStore(deps.paths)).pending).toBeUndefined();
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it("stops at Ctrl+C, removes everything and still reports what it has", async () => {
@@ -226,7 +266,7 @@ describe("a benchmark", () => {
       code: "COMMAND_FAILED",
     });
     expect(server.calls.slice(-2)).toEqual(["benchmark-start", "benchmark-stop"]);
-    expect((await readBenchmarkStore(deps.paths)).pending).toBeUndefined();
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual([]);
   });
 
   it("removes the image it became root in, unless the server had it", async () => {
@@ -261,7 +301,23 @@ describe("a benchmark", () => {
     }
     await expect(run({ internet: true })).rejects.toThrow(/4 times in the last 24 hours/);
     expect((await run()).report.outcome).toBe("completed");
-    expect((await readBenchmarkStore(deps.paths)).internet).toHaveLength(4);
+
+    // Another app on this computer counts for the same server, and not for another one.
+    const other = await world();
+    const paths = { ...other.deps.paths, homeDir: deps.paths.homeDir };
+    const offer = () =>
+      offerBenchmark({ ...other.deps, paths }, { ...other.options, internet: true });
+    await expect(offer()).rejects.toThrow(/of this server was measured 4 times/);
+    other.server.look = { serverid: "f".repeat(32) };
+    expect((await offer()).file.internet).toBeDefined();
+  });
+
+  it("doesn't count an internet test that never began", async () => {
+    const { server, run } = await world();
+    server.refuses = { line: "held shop rotation abc", exitCode: 76 };
+    for (let n = 0; n < 5; n++) {
+      await expect(run({ internet: true })).rejects.toThrow(/holds the app shop/);
+    }
   });
 
   it("compares with a report the user gives, only of the same server", async () => {
@@ -309,6 +365,8 @@ describe("a run started on another computer", () => {
     const { deps } = await world();
     const error = await busy(fetchBenchmark(deps, RUN, options));
     expect(error.running).toMatchObject({ what: "benchmark", runId: RUN });
+    expect(error.message).toMatch(/It should end /);
+    expect(error.hint).toContain(`\`opscrew benchmark --stop ${RUN} --env staging\``);
     // It is through by now.
     server.working = undefined;
     const { report } = await fetchBenchmark(deps, RUN, options);

@@ -225,6 +225,12 @@ describe("the runner", () => {
     expect(script).toContain("value=$(random 32)");
   });
 
+  it("names the app that stopped answering, a native game by its app's name", () => {
+    expect(renderBenchmarkScript(hostPlan(), RUN)).toContain(
+      'app=${unit#opscrew-gamesrv-}; end_run app "${app%.service}"',
+    );
+  });
+
   it("is made from the plan and the run's id alone", () => {
     expect(renderBenchmarkScript(fullPlan(), RUN)).toBe(script);
   });

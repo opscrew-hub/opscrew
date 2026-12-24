@@ -69,9 +69,12 @@ describe("beside a benchmark", () => {
     const busy = error as ServerBusyError;
     expect(busy.code).toBe("PHASE_PRECONDITION");
     expect(busy.message).toBe(
-      `A benchmark is at work on the server, so OpsCrew does not ${what} now. It should end at about 12:06 UTC. Nothing was changed.`,
+      `The benchmark ${RUN} is at work on the server, so OpsCrew does not ${what} now. It should end at about 12:06 UTC. Nothing was changed.`,
     );
-    expect(busy.hint).toContain("opscrew benchmark --stop");
+    // The command works as it stands: this environment, and the server the benchmark is on.
+    expect(busy.hint).toContain(
+      `\`opscrew benchmark --stop ${RUN} --server-name data --env staging\``,
+    );
     expect(busy.running).toEqual({
       what: "benchmark",
       runId: RUN,
