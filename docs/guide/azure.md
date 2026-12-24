@@ -66,8 +66,8 @@ Azure already has stay as they are.
 
 Each deploy then gives the app its settings. For every value in the Key Vault, the deploy workflow has
 only a reference, as an environment variable of the same name: the app's managed identity reads the
-value, and the workflow's own identity can't read the vault. This works on Container Apps and App
-Service. On VM + Compose, OpsCrew doesn't give the app its values yet.
+value, and the workflow's own identity can't read the vault. On VM + Compose, the server reads the
+values itself at each deploy (see [below](#an-app-on-a-virtual-machine)).
 
 - **Database:** OpsCrew makes a database `app` and a login `opscrew`, sets that login's password after
   the apply, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
@@ -75,6 +75,28 @@ Service. On VM + Compose, OpsCrew doesn't give the app its values yet.
 - **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis, over TLS. The
   cache has one endpoint without sharding, so any Redis client works.
 - Both are reachable only from inside the app's network.
+
+### An app on a virtual machine
+
+With `--set compute=vm-compose`, the app runs on one Ubuntu server with Docker Compose, behind Caddy.
+
+- **HTTPS:** only the ports 80 and 443 are open, and port 80 only leads to HTTPS. Caddy gets free
+  certificates from Let's Encrypt and renews them, for your domain and for the name the server has at
+  Azure (`<name>.<region>.cloudapp.azure.com`), which works without a domain. Every Azure customer
+  shares Let's Encrypt's weekly limit for that name; your own domain has a limit of its own.
+- **Deploys:** the workflow starts a script on the server through Azure's Run Command, so there is no
+  SSH, port 22 is closed, and the workflow holds no key. The first deploy also installs Docker. The
+  server reads the app's values from the Key Vault and its image from the registry with its own
+  managed identity. The values are in no file, workflow or log; Docker keeps them on the server as the
+  container's settings. When one is missing or the image can't be pulled, the run fails and says so,
+  and the app stays as it was.
+- **Nothing answers before the first deploy.** Later, a deploy that changes something restarts the app:
+  Caddy holds requests for up to 30 seconds meanwhile.
+- **Data:** keep it in the database, the cache or object storage. OpsCrew keeps no volume for the app on
+  the server and doesn't back the server up.
+- **Who can read the values:** the workflow's identity can run commands on the server, so whoever can
+  change the workflow or deploy to its GitHub environment can read them there.
+- `opscrew logs` can't read a server's logs yet, and says where to find them in the Azure portal.
 
 ## 4. Guardrails & security checks
 
@@ -101,8 +123,9 @@ domain needs, both DNS only (not proxied):
 
 - the `asuid.<domain>` TXT record, which Azure checks to confirm you own the domain (the plan names
   it but leaves its value out);
-- the domain's `CNAME` to the app's Azure host name (the `app_fqdn` output). On VM + Compose,
-  `app_fqdn` is the server's IP, so the record is an `A` record. At the zone apex, a Container App
+- the domain's `CNAME` to the app's Azure host name (the `app_fqdn` output). On VM + Compose, it is an
+  `A` record to the server's IP (the `static_ip` output), and there is no `asuid` record. The next
+  deploy gives the server the domain, so merge OpsCrew's pull request after a change of domain. At the zone apex, a Container App
   gets an `A` record to its environment's IP (the `static_ip` output), as Azure requires there.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
@@ -141,14 +164,14 @@ that address when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Container App runs, its address and the managed services, read through Azure's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
+- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose); `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Azure outside OpsCrew, setting by setting, the fewest and most copies (`minReplicas`, `maxReplicas`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Azure keeps of the app's Flexible Server database, and take one once you approve its hash. The approval names your Azure subscription, the database and the backup, and OpsCrew checks the subscription again right before it takes it. Restore, delete, schedule and test them in the Azure portal (the database's Backup and restore page): OpsCrew doesn't do that on Azure yet, and refuses those commands.
-- `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. `opscrew rotate database` gives the database a new password first, then writes it to the vault. The running app may keep the old value for up to 30 minutes on Container Apps and a day on App Service; a deploy gives it the new one at once. After a new database password, start that deploy right away: the old one no longer works. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
+- `opscrew rotate app:<NAME>`: writes a secret's new value to the app's Key Vault once you approve its hash, which also names the vault and your Azure subscription. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. If Azure stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. `opscrew rotate database` gives the database a new password first, then writes it to the vault. The running app may keep the old value for up to 30 minutes on Container Apps and a day on App Service, and on VM + Compose until the next deploy; a deploy gives it the new one at once. After a new database password, start that deploy right away: the old one no longer works. A name's underscores are dashes there (`APP-SECRET` for `APP_SECRET`).
 - The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing.
 - Not on Azure: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Azure, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Azure runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
-- `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Azure resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the `asuid` TXT record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the plan's domain and says which domain it looked at. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: left behind, a CNAME points your domain at an App Service (`*.azurewebsites.net`) or VM DNS label (`<label>.<region>.cloudapp.azure.com`) name that anyone in Azure can create again once it is released, or at a Container App name (`*.azurecontainerapps.io`) that can often be created again, and an A record (a Container App's at the zone's root, or a VM's) points at an IP Azure may give to another customer. Either way, someone else could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records).
+- `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Azure resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the `asuid` TXT record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the plan's domain and says which domain it looked at. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: left behind, a CNAME points your domain at an App Service (`*.azurewebsites.net`) name that anyone in Azure can create again once it is released, or at a Container App name (`*.azurecontainerapps.io`) that can often be created again, and an A record (a Container App's at the zone's root, or a VM's) points at an IP Azure may give to another customer. Either way, someone else could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records).
 
