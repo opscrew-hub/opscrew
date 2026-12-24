@@ -214,9 +214,6 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     if (created === undefined) await publishInfrastructure(h, plan);
   }
   h.engine.stateFile = tfstateFile(h.paths);
-  Object.assign(h.engine, {
-    stateResources: async (file: string) => h.engine.serverResources(file),
-  });
   /** What the old server's provider lists of it, or the error of its API. */
   const provider = { lists: [] as AppServer[] | Error };
 

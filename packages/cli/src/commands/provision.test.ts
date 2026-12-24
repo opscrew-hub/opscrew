@@ -10,6 +10,7 @@ import {
   planJsonFor,
   SERVER_IPV4,
   testPlan,
+  writeStagingPlan,
 } from "@opscrew/agents/testing";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import {
@@ -983,6 +984,7 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       const lost = lostServers();
       const engine = () => new FakeEngine({ changes: lost.changes });
       project = await deployProject(lost.plan);
+      await writeStagingPlan(project.root, lost.plan);
       const first = context(project, { engine: engine() });
       expect(await run(first.ctx, "provision", "--plan-only", "--yes"), first.ctx.errors).toBe(0);
       const hash = printedHash(first.ctx.output);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { duplexPair, Readable } from "node:stream";
 import {
   type FakeContainer,
@@ -871,7 +871,11 @@ export class FakeMoveEngine implements IacEngine {
   }
 
   readonly providerSchemas = noProviderSchemas;
-  readonly stateResources = plainStateResources;
+  /** `state list`: of the servers' state what the fake holds, of the bucket's what its file says. */
+  readonly stateResources = async (file: string): Promise<string[]> =>
+    basename(file) === "storage.tfstate"
+      ? plainStateResources(file)
+      : this.serverResources(this.stateFile === undefined ? undefined : file);
   async untaint(): Promise<void> {}
   async importResource(): Promise<void> {}
 }
@@ -882,7 +886,7 @@ export class FakeMoveEngine implements IacEngine {
  * `wanted_firewalls` the firewall of each whose provider's connector applies it.
  */
 function outputsOf(
-  config: FakeConfig,
+  config: Pick<FakeConfig, "modules" | "live" | "variables">,
   servers: Partial<Record<ModuleName, FakeServer>>,
   dns: boolean,
 ): Record<string, unknown> {

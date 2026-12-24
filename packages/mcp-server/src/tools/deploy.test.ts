@@ -35,6 +35,7 @@ import {
   SERVER_IPV4,
   testKeyMaker,
   testPlan,
+  writeStagingPlan,
 } from "@opscrew/agents/testing";
 import type { FetchLike, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import {
@@ -501,12 +502,15 @@ describe.skipIf(!findExecutable("git"))(
           address: "module.server_worker1.hcloud_firewall.this",
         },
       ];
-      const answered = (confirmation: string) =>
-        connect({
+      const answered = async (confirmation: string) => {
+        const h = await connect({
           plan,
           engine: new FakeEngine({ changes }),
           elicit: () => ({ action: "accept", content: { confirmation } }),
         });
+        await writeStagingPlan(h.root, plan);
+        return h;
+      };
       const partial = await answered("shop-worker1");
       const planned = await partial.call("opscrew_plan");
       expect(textOf(planned)).toContain('type "shop shop-worker1"');

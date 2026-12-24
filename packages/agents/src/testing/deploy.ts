@@ -1000,6 +1000,24 @@ export function projectRunner(hostKey = HOST_KEY): ScriptedRunner {
   });
 }
 
+/** Gives the app at `root`, whose `prod` is `plan`, a `staging` that `prod` is promoted from. */
+export async function writeStagingPlan(root: string, prod: DeployPlan): Promise<void> {
+  const { environment: _environment, deployment: _deployment, ...plan } = prod;
+  const file = join(root, "opscrew", "environments", "staging", "plan.yaml");
+  await mkdir(dirname(file), { recursive: true });
+  await writeArtifact(
+    "plan",
+    file,
+    DeployPlanSchema.parse({
+      ...plan,
+      environment: { name: "staging" },
+      app: { ...plan.app, name: `${plan.app.name}-staging` },
+      infra: { ...plan.infra, dir: "opscrew/infra/staging" },
+      cicd: { ...plan.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
+    }),
+  );
+}
+
 /** Temp git project with a committed Dockerfile, a GitHub `origin` (pushes go to a bare repo). */
 export async function createProject(plan = testPlan()) {
   const runner = new NodeCommandRunner();

@@ -23,6 +23,7 @@ import {
   readyRemote,
   ScriptedApprovalHandler,
   testPlan,
+  writeStagingPlan,
 } from "../testing";
 import { infraConfirmPhrase, lostServerNotes, remakesLostServer } from "./lost-guard";
 import { runProvision } from "./run";
@@ -81,6 +82,8 @@ const migratedValues = () => ({
 /** `opscrew provision` whose server is gone: nothing answers there, and the state's plan makes one. */
 async function setup(plan: DeployPlan) {
   const project = await createProject(plan);
+  if (plan.environment?.deploySource?.from === "promote")
+    await writeStagingPlan(project.root, plan);
   const handler = new ScriptedApprovalHandler(() => true);
   const deps = await createTestPhaseDeps({
     root: project.root,

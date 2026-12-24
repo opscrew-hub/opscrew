@@ -201,7 +201,6 @@ describe.skipIf(!git)("worker1 is given up while the app moves off a server that
   /** The user gave `worker1` up, and no provision took its rest out of the state since. */
   const givenUp = async (h: MoveHarness, provider: "hetzner" | "digitalocean" = "hetzner") => {
     h.engine.addExtra({ name: "worker1", provider, gone: true });
-    Object.assign(h.engine, { stateResources: async () => h.engine.serverResources() });
     await updateServerAddresses(h.paths, (current) => ({ ...current, lostServers: ["worker1"] }));
   };
 
