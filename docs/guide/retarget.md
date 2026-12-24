@@ -672,8 +672,9 @@ The move is refused, with nothing changed and another way named, for:
 - a [mail server](mail-server.md), a game server, and an app without a web process;
 - a [server at home](home-hosting.md), a [Docker Swarm](docker-swarm.md), and another app's server
   that this app shares;
-- a server at [netcup](netcup.md) or [OVHcloud VPS](ovhcloudvps.md), or one OpsCrew made on your own
-  [Proxmox VE](proxmox.md);
+- a server OpsCrew made or took over at a provider but sets up as
+  [a server you own](own-server.md), as that provider's guide page says (for example
+  [netcup](netcup.md) or [Proxmox VE](proxmox.md));
 - an app behind its provider's load balancer, or behind your own proxy with Portainer and Cloudflare
   DNS;
 - a server whose autoscaler made servers on demand (`scaling.pool`): delete those first;
