@@ -239,17 +239,14 @@ describe("flagProblems", () => {
       "--snapshot is only used with --finish",
     );
     expect(flagProblems({ approve: "abc" })[0]).toContain("64-character");
-    expect(flagProblems({ finish: true, serverLost: "app" })[0]).toBe(
-      "--server-lost only applies when starting or continuing a move, not with --finish.",
-    );
+    // An ordinary move whose old server died ends without it.
+    expect(flagProblems({ finish: true, serverLost: "app", confirmOff: "app" })).toEqual([]);
+    expect(flagProblems({ abort: true, serverLost: "app" })).toEqual([]);
     expect(flagProblems({ to: "digitalocean", serverLost: "app", empty: ["db"] })).toEqual([]);
     expect(flagProblems({ to: "github-pages", serverLost: "app" })[0]).toContain("--server-lost");
     expect(flagProblems({ to: "own", serverLost: "app", confirmOff: "app" })).toEqual([]);
     // A run that goes on with a lost move takes it too.
     expect(flagProblems({ confirmOff: "app" })).toEqual([]);
-    expect(flagProblems({ abort: true, confirmOff: "app" })[0]).toBe(
-      "--confirm-off only applies when starting or continuing a move, not with --abort.",
-    );
     // So does the copy a lost server's data comes back from, and the key that opens it.
     expect(flagProblems({ restore: "20261013T030000Z", keyFile: "age.key" })).toEqual([]);
     expect(flagProblems({ to: "own", serverLost: "app", keyFile: "age.key" })).toEqual([]);

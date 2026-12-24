@@ -134,7 +134,10 @@ async function removeOld(
   }
   // Its address names its host key and its record; without it OpsCrew stops before deleting.
   if (session.servers.from === undefined) throw unknownOldServer(session.command);
-  const left = serverInState ? oldPrimaryLeftOut(await oldPrimariesOn(session, ssh)) : "";
+  const left =
+    serverInState && session.gaveUp === undefined
+      ? oldPrimaryLeftOut(await oldPrimariesOn(session, ssh))
+      : "";
   const warning = [
     dataWarning(session.plan, serverInState, old),
     ...(left === "" ? [] : [`The move copied the app's data to the new side${left}.`]),
@@ -244,7 +247,9 @@ async function removeNew(
   // Off a server that is lost (105), what goes is what a stopped apply made, and what that one left.
   const stays = isLostMove(session)
     ? "No server is deleted"
-    : "The app keeps running on the old server";
+    : session.gaveUp !== undefined
+      ? "The app is offline, since its old server is lost"
+      : "The app keeps running on the old server";
   // Said before the typed name: the new server stays billed to the end of its term.
   const cancelling = cancelledServer(removal, preview, provider);
   await confirmDeletion(

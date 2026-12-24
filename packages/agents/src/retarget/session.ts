@@ -127,6 +127,8 @@ export interface MoveSession {
   confirmedOff?: boolean;
   /** `--key-file` in this run: the age key that opens a lost server's copies. Never logged. */
   identity?: string;
+  /** Set when this run gave up the old side of an ordinary move (`gave-up.ts`): it is never asked. */
+  gaveUp?: { proof: "deleted" | "silent"; confirmedAt: string };
   /** The version a lost server's copy was made with, before the move is recorded. */
   copyVersion?: string;
 }
@@ -406,6 +408,15 @@ export async function openSession(
     ...(adopted !== undefined ? { adoptRecords: adopted.ids } : {}),
   };
 }
+
+/** The root module's outputs, from the infrastructure state on this computer. */
+export const stateOutputs = ({
+  engine,
+  dir,
+  deps,
+  env,
+}: Pick<MoveSession, "engine" | "dir" | "deps" | "env">): Promise<Record<string, unknown>> =>
+  readOutputsAfterInit(engine, dir, tfstateFile(deps.paths), env);
 
 /** Records the new server's address (local state and session) once it is created. */
 export async function recordNewServer(

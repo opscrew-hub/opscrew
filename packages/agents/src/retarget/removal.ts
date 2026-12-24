@@ -94,7 +94,8 @@ export function moveRemoval(
       deps: session.deps,
       provider,
       app: session.plan.app.name,
-      command: side.command,
+      // Without the old side the command keeps its flag.
+      command: session.gaveUp === undefined ? side.command : session.command,
       what: `removal of the ${which} server`,
       phase: "retarget",
       firewalls: session.services.firewalls,

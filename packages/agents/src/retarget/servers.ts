@@ -199,7 +199,13 @@ export async function startMoveServers(
   servers: MoveServers,
 ): Promise<void> {
   await updateServerAddresses(deps.paths, (current) => {
-    const { from: _from, next: _next, fromId: _id, ...kept } = current.retarget ?? {};
+    const {
+      from: _from,
+      next: _next,
+      fromId: _id,
+      gaveUp: _word,
+      ...kept
+    } = current.retarget ?? {};
     return { ...current, retarget: { ...kept, ...servers } };
   });
 }

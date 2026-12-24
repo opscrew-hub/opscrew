@@ -32,6 +32,7 @@ import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
+import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import { oldSideTarget, previousTarget } from "./layouts";
 import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
 import { abortLeftovers } from "./lost-provider";
@@ -360,7 +361,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   const pointSecretsBack = async () => {
     if (secretsBack) return;
     await recordAbort(session);
-    await storeDeploySecrets(session, "old");
+    await needsOldSide(session, () => storeDeploySecrets(session, "old"));
     secretsBack = true;
   };
   // When the new server's contract ends, where its provider cancels it at the end of its term.
@@ -472,7 +473,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     phase: "retarget",
   });
 
-  const lost = move.lost !== undefined;
+  const lost = move.lost !== undefined || session.gaveUp !== undefined;
   if (lost) {
     deps.reporter.success(
       `The move is undone: opscrew/plan.yaml and this computer's records name ${sideWords(from, "old")} again. Nothing on it was changed, and ${app} is offline until that server runs again or you move it.`,
@@ -533,7 +534,8 @@ async function restoreDeployFiles(
  * points the deploy secrets back to the old side; renames an old cloud server back with a
  * moves-only plan; puts the old side's connection back; restores the plan's target and cost, the
  * original files, and forgets the new host key. Each step is recorded in `retarget.abort.step`,
- * so an interrupted abort continues.
+ * so an interrupted abort continues. With `options.serverLost` an old side that died before the
+ * data's copy is given up first, and nothing asks it any more (`gave-up.ts`).
  */
 export async function abortRetarget(
   deps: PhaseDeps,
@@ -544,10 +546,10 @@ export async function abortRetarget(
   if (move === undefined) throw noMove("abort");
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
-  if (move.step === "switched" && move.lost !== undefined) {
-    const { root, environment, app } = deps.paths;
-    throw noWayBack(await commandFlags(root, environment, app));
-  }
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const gone = givesUp(move, "abort", options, flags);
+  if (move.step === "switched" && move.lost !== undefined) throw noWayBack(flags);
   if (move.step === "switched") {
     const from = move.from.target;
     throw new OpsCrewError(
@@ -562,14 +564,15 @@ export async function abortRetarget(
     const services = options.services ?? {};
     // Users first: the old app runs again before anything else is checked (no provider token
     // needed; the infrastructure state names the servers when the local record is gone).
-    if (move.oldAppStoppedAt !== undefined) {
+    if (move.oldAppStoppedAt !== undefined && !gone) {
       const base = await moveBase(deps, plan, {
         command: ABORT_COMMAND,
         services,
         ...(options.engine !== undefined ? { engine: options.engine } : {}),
       });
-      if (stepBefore(move.step, "migrated")) await recoverInterruptedWindow(base);
-      else await restartOldApp(base);
+      await needsOldSide(base, () =>
+        stepBefore(move.step, "migrated") ? recoverInterruptedWindow(base) : restartOldApp(base),
+      );
       plan = base.plan;
     }
     const session = await openSession(deps, plan, {
@@ -581,11 +584,13 @@ export async function abortRetarget(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (gone) await giveUpOldSide(session, "abort", options);
     // A server that is lost (105) has nothing to go back to once the new side exists.
     await requireLostAbort(session);
     // A copy before the window that was killed may have left its database dumps on the old side,
     // which stays (an interrupted window's were removed above).
     if (
+      !gone &&
       move.step === "deployed" &&
       move.abort === undefined &&
       move.oldAppStoppedAt === undefined

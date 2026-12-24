@@ -400,7 +400,8 @@ export async function undoMoveNetwork(
     beforeChange,
   );
   if (stop !== undefined) return stop;
-  if (monitoringOf(before)?.where.kind !== "app") return undefined;
+  // Before the data's copy the others still send to the old stack, and one that is gone can't be asked.
+  if (monitoringOf(before)?.where.kind !== "app" || session.gaveUp !== undefined) return undefined;
   return moveMonitoring(session, before, () => sideServer(session, "old"), { beforeChange });
 }
 

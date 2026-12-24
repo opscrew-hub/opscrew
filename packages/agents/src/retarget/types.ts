@@ -262,7 +262,14 @@ export interface RetargetOptions {
   nameEmpty?: (part: Omit<EmptyQuestion, "bytes">) => Promise<boolean>;
 }
 
-export interface FinishRetargetOptions {
+/** `--server-lost app` for a move that began with its old side, which died since (feature 105). */
+export interface GiveUpOptions {
+  serverLost?: string;
+  /** `--confirm-off app`: what answers at its address isn't that server. */
+  confirmOff?: string;
+}
+
+export interface FinishRetargetOptions extends GiveUpOptions {
   /** Snapshot the old server first: `auto` (default) when it held the database or backups. */
   snapshot?: "auto" | boolean;
   approvePlanHash?: string;
@@ -272,7 +279,7 @@ export interface FinishRetargetOptions {
   confirm?: (preview: DestroyPreview) => Promise<boolean>;
 }
 
-export interface AbortRetargetOptions {
+export interface AbortRetargetOptions extends GiveUpOptions {
   approvePlanHash?: string;
   engine?: EnginePreference;
   services?: RetargetServices;

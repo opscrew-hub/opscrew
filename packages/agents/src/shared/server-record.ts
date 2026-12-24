@@ -671,6 +671,13 @@ const ServerAddressesSchema = z.strictObject({
       next: AddressSchema.optional(),
       /** A lost server's id at its provider (feature 105), which tells it from a new one there. */
       fromId: z.string().min(1).optional(),
+      /**
+       * The user gave the old side of a move that began with it up (`--server-lost app`, feature
+       * 105), for this way on: a later run of it doesn't ask the user again.
+       */
+      gaveUp: z
+        .strictObject({ mode: z.enum(["run", "finish", "abort"]), confirmedAt: z.iso.datetime() })
+        .optional(),
       /** The old side's login when it is a server the user owns (its `own`, set aside). */
       fromOwn: OwnServerSchema.optional(),
       /** The old side's connection when it is the user's Portainer (its `portainer`, set aside). */

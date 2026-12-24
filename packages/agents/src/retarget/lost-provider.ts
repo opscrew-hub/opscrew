@@ -127,6 +127,8 @@ const isServerBy = (spec: string, { address, type }: ModuleResource): boolean =>
 const LEFTOVER =
   /^(?:terraform_data|[a-z\d_]+_(?:ssh_key|firewall|firewall_group|security_group|ip|ipblock|lan|tag|tag_assignment|secret))$/;
 const APP_MODULE = "module.server.";
+/** The old server's module while an ordinary move runs. */
+const OLD_MODULE = "module.server_previous.";
 
 /** True for a resource that is a server at some provider. */
 export const isServerResource = (resource: ModuleResource): boolean =>
@@ -141,16 +143,21 @@ export const isLeftoverResource = (resource: ModuleResource): boolean =>
   !isServerResource(resource) && LEFTOVER.test(resource.type);
 
 /** The resources of the app's own server module in the infrastructure state. */
-export async function appResources(
+export const appResources = (
   session: Pick<MoveSession, "deps" | "engine" | "env">,
+): Promise<ModuleResource[]> => moduleResources(session, APP_MODULE);
+
+async function moduleResources(
+  session: Pick<MoveSession, "deps" | "engine" | "env">,
+  module: string,
 ): Promise<ModuleResource[]> {
   // An app without managed DNS or other servers has no infrastructure state yet.
   const state = tfstateFile(session.deps.paths);
   if (!(await exists(state))) return [];
   const addresses = await session.engine.stateResources(state, { env: session.env });
   return addresses.flatMap((address) =>
-    address.startsWith(APP_MODULE)
-      ? [{ address, type: address.slice(APP_MODULE.length).split(".")[0] as string }]
+    address.startsWith(module)
+      ? [{ address, type: address.slice(module.length).split(".")[0] as string }]
       : [],
   );
 }
@@ -193,6 +200,15 @@ async function forgetServer(
   const servers = resources.filter(isServerResource).map(({ address }) => address);
   if (servers.length === 0) return;
   await session.engine.stateRemove(session.dir, servers, { env: session.env });
+}
+
+/**
+ * `--finish --server-lost app` of an ordinary move whose old server was cancelled at its provider:
+ * the server itself leaves OpsCrew's state, so that the removal doesn't cancel it a second time.
+ */
+export async function forgetOldServer(session: MoveSession): Promise<void> {
+  await useLayout(session, "switched");
+  await forgetServer(session, await moduleResources(session, OLD_MODULE));
 }
 
 /**

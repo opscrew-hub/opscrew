@@ -26,8 +26,10 @@ import {
   switchDnssrvRecords,
   TTL_DRAIN_MS,
 } from "./dnssrv";
+import { giveUpCommand } from "./gave-up";
 import { oldSideTarget } from "./layouts";
 import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
+import { LOST_FLAG } from "./lost-refusals";
 import { restoreLost } from "./lost-restore";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -149,13 +151,14 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   // Back before the window first: even if the old app cannot be started now, the next run starts
   // it (an open window before `migrated`) and copies the data again before switching.
   // The old side of a lost server's move (105) has no app to start again: users wait for the next run.
-  if (isLostMove(session)) {
+  // Neither has one that died later: with the data on the new side, the next run only switches.
+  if (isLostMove(session) || session.gaveUp !== undefined) {
     const hint = hintOf(cause).trim();
     return new OpsCrewError(
       codeOf(cause),
       `${what}. Your app stays offline until it goes through.`,
       {
-        hint: `${hint === "" || /[.!?]$/.test(hint) ? hint : `${hint}.`} When you are ready, run \`${RUN_COMMAND}\` again.`.trim(),
+        hint: `${hint === "" || /[.!?]$/.test(hint) ? hint : `${hint}.`} When you are ready, run \`${session.command}\` again.`.trim(),
       },
     );
   }
@@ -280,6 +283,13 @@ async function switchManagedDns(
   }
   deps.reporter.step(`Planning the switch of ${plan.dns.domain} to ${fresh}`);
   const lost = isLostMove(session);
+  // An old server that was deleted at its provider is one the plan would make again.
+  const goneHint =
+    move.step === "migrated" &&
+    session.gaveUp === undefined &&
+    isCloudProvider(move.from.target.provider)
+      ? ` If ${old} was deleted or is gone for good, run \`${giveUpCommand(move)}\` instead: the new side has all the data already.`
+      : "";
   const files = await useLayout(session, lost ? "finish" : "switched");
   const dns = dnsSwitchPlan(
     session,
@@ -287,7 +297,7 @@ async function switchManagedDns(
     "DNS switch",
     lost
       ? `The infrastructure no longer matches what OpsCrew applied. Look at the changes above and at the records in the Cloudflare dashboard (DNS → Records), put back what someone changed there, then run \`${RUN_COMMAND}\` again.`
-      : `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.`,
+      : `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.${goneHint}`,
   );
   const adopted =
     session.adoptRecords !== undefined
@@ -689,7 +699,7 @@ async function settleSwitch(
       hint: `${tls}${logs}`,
     });
   }
-  if (move.oldAppStoppedAt === undefined && !isLostMove(session)) {
+  if (move.oldAppStoppedAt === undefined && !isLostMove(session) && session.gaveUp === undefined) {
     deps.reporter.step(`Stopping the app on ${old} (traffic goes to the new side)`);
     try {
       await moveSide(session, "old").stopApp(session);
@@ -756,8 +766,12 @@ export async function completeSwitch(session: MoveSession): Promise<RetargetResu
       lost
         ? `When you are happy with it, run \`${FINISH_COMMAND}\`: OpsCrew ${asks ? `asks once more whether ${old} is gone, then forgets it` : `forgets ${old}`} and publishes the final files. It needs nothing from ${old}.`
         : cloud
-          ? `When you are happy with it, run \`${FINISH_COMMAND}\` to delete ${old} (it is billed until then).`
-          : `When you are happy with it, run \`${FINISH_COMMAND}\` to remove the app from ${old}.`,
+          ? session.gaveUp !== undefined
+            ? `When you are happy with it, run \`${FINISH_COMMAND} ${LOST_FLAG}\` to forget ${old} and what is left of it.`
+            : `When you are happy with it, run \`${FINISH_COMMAND}\` to delete ${old} (it is billed until then).`
+          : session.gaveUp !== undefined
+            ? `When you are happy with it, run \`${FINISH_COMMAND} ${LOST_FLAG}\` to forget ${old}.`
+            : `When you are happy with it, run \`${FINISH_COMMAND}\` to remove the app from ${old}.`,
     ],
   };
 }

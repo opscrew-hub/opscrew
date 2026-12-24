@@ -291,6 +291,8 @@ export class FakeMoveEngine implements IacEngine {
    * provider drops them, so it neither changes nor deletes one.
    */
   readonly gone = new Set<string>();
+  /** False after a plan made with `-refresh=false`: it takes the state's word, and drops none. */
+  #refreshed = true;
   /** What an apply that stopped had made at `module.server` besides the server, with its provider. */
   strays: { provider: CloudProvider; resource: readonly [string, string] }[] = [];
   /** Addresses `stateRemove` took out of the state; they go with their module. */
@@ -498,10 +500,14 @@ export class FakeMoveEngine implements IacEngine {
     return effect;
   }
 
+  #isGone(server: FakeServer): boolean {
+    return this.#refreshed && this.gone.has(server.id);
+  }
+
   /** True when the provider deleted `server`, or the state forgot it: the plan makes it anew. */
   #serverMissing(m: ModuleName, server: FakeServer): boolean {
     const [type, name] = SERVER_SPEC[server.provider];
-    return this.gone.has(server.id) || this.#forgotten.has(`module.${m}.${type}.${name}`);
+    return this.#isGone(server) || this.#forgotten.has(`module.${m}.${type}.${name}`);
   }
 
   #stray(m: ModuleName, provider: CloudProvider, resource: readonly [string, string]): boolean {
@@ -521,7 +527,7 @@ export class FakeMoveEngine implements IacEngine {
     for (const resource of RESOURCES[server.provider]) {
       const c = change(m, server.provider, resource, "delete");
       const itself = resource[0] === SERVER_TYPE[server.provider];
-      if (this.#forgotten.has(c.address) || (itself && this.gone.has(server.id))) continue;
+      if (this.#forgotten.has(c.address) || (itself && this.#isGone(server))) continue;
       effect.clears = true;
       effect.changes.push(c);
       const id = itself ? server.id : `${resource[1]}-${server.id}`;
@@ -540,6 +546,7 @@ export class FakeMoveEngine implements IacEngine {
   ): Promise<PlanSummary> {
     if (options.destroy) throw new Error("a move never plans a whole-root destroy");
     const config = await readConfig(dir);
+    this.#refreshed = options.env?.TF_CLI_ARGS_plan !== "-refresh=false";
     const effect = this.#compute(config, options.vars ?? {}, options.env);
     this.tamper?.(effect);
     const failure = this.failPlan?.(effect);

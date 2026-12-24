@@ -23,10 +23,10 @@ import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
 import { dnssrvMove } from "./dnssrv";
+import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import {
   inPlace,
   isLostMove,
-  LOST_NAME,
   lookAtOldSide,
   refuseUnsupportedLost,
   requireConfirmOff,
@@ -73,16 +73,10 @@ async function continueMove(
       },
     );
   }
-  if (options.serverLost !== undefined && move.lost === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The move to ${to} started while the old server still answered, so it can't go on without that server. Nothing was changed.`,
-      {
-        hint: `Run \`${ABORT_COMMAND}\` to undo it, then \`${RUN_COMMAND} --to <target> --server-lost ${LOST_NAME}\`.`,
-      },
-    );
-  }
-  requireConfirmOff(options.confirmOff, move.lost !== undefined);
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  // The old side of a move that began with it died since: with the data copied the move goes on.
+  const gone = givesUp(move, "run", options, flags);
   requireRestoreOptions(options, move.lost !== undefined);
   if (options.option !== undefined) {
     deps.reporter.warn(
@@ -121,11 +115,9 @@ async function continueMove(
       services,
       ...(options.engine !== undefined ? { engine: options.engine } : {}),
     });
-    await recoverInterruptedWindow(base);
+    await needsOldSide(base, () => recoverInterruptedWindow(base));
     current = base.plan;
   }
-  const { root, environment, app } = deps.paths;
-  const flags = await commandFlags(root, environment, app);
   // The app serves on the old side, with nothing of a window left: the move goes no further while
   // the app has copies on other servers (100, decision 11), and an abort undoes it.
   // A lost old side (105) serves nothing, so copies elsewhere have nothing left to write to there.
@@ -136,7 +128,7 @@ async function continueMove(
       abort: abortWords(plan, flags),
       ending: `OpsCrew takes the move no further, and the app keeps running on ${sideWords(move.from.target, "old")}.`,
     });
-  } else if (move.lost === undefined && move.step === "migrated") {
+  } else if (move.lost === undefined && move.step === "migrated" && !gone) {
     // Copied by a version without that refusal, with the app stopped: refusing would only keep it
     // offline. The switch still asks, and an abort goes back to the old side's data.
     const lost = lostWritesNote(current, sideWords(current.target, "new"));
@@ -155,6 +147,7 @@ async function continueMove(
   });
   if (options.confirmOff !== undefined) session.confirmedOff = true;
   if (options.identity !== undefined) session.identity = options.identity;
+  if (gone) await giveUpOldSide(session, "run", options);
   await lookAtOldSide(session);
   await changeSources(session, options, flags);
   return session;

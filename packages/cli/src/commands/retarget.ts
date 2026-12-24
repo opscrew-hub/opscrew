@@ -82,7 +82,10 @@ export interface RetargetFlags {
   portainerCert?: string;
   /** `--empty <service>` (repeatable): what starts empty on the new side instead of being copied. */
   empty?: string[];
-  /** `--server-lost app`: the app's server is gone for good, so the move goes on without it. */
+  /**
+   * `--server-lost app`: the app's server is gone for good, so the move goes on without it; with
+   * `--finish` and `--abort`, a move whose old server died on the way ends without it.
+   */
   serverLost?: string;
   /** `--confirm-off app`: what answers at the lost server's address isn't that server. */
   confirmOff?: string;
@@ -202,8 +205,6 @@ export function flagProblems(flags: RetargetFlags): string[] {
       ...(flags.portainerCert !== undefined ? ["--portainer-cert"] : []),
       ...(flags.pagesVerification !== undefined ? ["--pages-verification"] : []),
       ...(flags.empty !== undefined ? ["--empty"] : []),
-      ...(flags.serverLost !== undefined ? ["--server-lost"] : []),
-      ...(flags.confirmOff !== undefined ? ["--confirm-off"] : []),
       ...(flags.restore !== undefined ? ["--restore"] : []),
       ...(flags.keyFile !== undefined ? ["--key-file"] : []),
       ...(flags.publicImage ? ["--public-image"] : []),
@@ -436,6 +437,8 @@ async function runCommand(
   const common = {
     ...(approve !== undefined ? { approvePlanHash: approve } : {}),
     ...(flags.engine !== undefined ? { engine: flags.engine } : {}),
+    ...(flags.serverLost !== undefined ? { serverLost: flags.serverLost.trim() } : {}),
+    ...(flags.confirmOff !== undefined ? { confirmOff: flags.confirmOff.trim() } : {}),
     services,
   };
   const prompts = promptsOf(ctx);
@@ -501,10 +504,7 @@ async function runCommand(
         ? { pagesVerification: flags.pagesVerification }
         : {}),
       ...(flags.empty !== undefined ? { empty: flags.empty } : {}),
-      ...(flags.serverLost !== undefined
-        ? { serverLost: flags.serverLost.trim(), startFlags: startFlags(flags) }
-        : {}),
-      ...(flags.confirmOff !== undefined ? { confirmOff: flags.confirmOff.trim() } : {}),
+      ...(flags.serverLost !== undefined ? { startFlags: startFlags(flags) } : {}),
       ...(flags.restore !== undefined ? { restore: flags.restore.trim() } : {}),
       ...(identity !== undefined ? { identity } : {}),
       ...(flags.allowDowntime === true ? { allowDowntime: true } : {}),
@@ -546,8 +546,9 @@ async function runCommand(
   // --finish and --abort delete a side: the app name, typed or given with --confirm.
   const name = plan.app.name;
   const scripted = typed.length > 0;
-  // Finishing a move off a lost server deletes nothing, unless that server answers again.
-  const forgets = mode === "finish" && lost;
+  // Finishing a move off a lost server deletes nothing, unless that server answers again. Giving one
+  // up asks for a name of its own first, and each deletion after it still for the app's.
+  const forgets = lost && (mode === "finish" || flags.serverLost !== undefined);
   if (!scripted && !ctx.isInteractive && flags.planOnly !== true && !forgets) {
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
@@ -564,14 +565,17 @@ async function runCommand(
     approveHashes: approve === undefined ? [] : [approve],
     ...(flags.planOnly === true ? { planOnly: true } : {}),
     ...(flags.yes === true ? { assumeYes: true } : {}),
-    wrapApprovals: (base, clock) =>
-      new RetargetApprovalHandler(base, {
+    wrapApprovals: (base, clock) => {
+      const handler = new RetargetApprovalHandler(base, {
         interactive: ctx.isInteractive,
         ...(approve !== undefined ? { approve } : {}),
         typed: () => typed,
         print: ctx.stdout,
         clock,
-      }),
+      });
+      const given = { names: typed, hashes: approve === undefined ? [] : [approve] };
+      return lost ? withServerLost(ctx, given, handler, clock) : handler;
+    },
   });
   const confirm = async (preview: { name: string; confirmPrompt?: string }) => {
     if (flags.planOnly === true) {
@@ -706,7 +710,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--server-lost <name>",
-      "The app's own server (app) is gone for good: set the app up on the new side without it. OpsCrew first asks whether it really is gone, and names what can't be brought back. In a script, --approve with the printed hash and --confirm app approve it",
+      "The app's own server (app) is gone for good: set the app up on the new side without it. OpsCrew first asks whether it really is gone, and names what can't be brought back. When it dies during an ordinary move, give this with --finish after the switch, or with --abort before the data is copied. In a script, --approve with the printed hash and --confirm app approve it",
     )
     .option(
       "--confirm-off <name>",

@@ -28,6 +28,7 @@ import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
+import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import { oldSideTarget, previousCloud, previousTarget } from "./layouts";
 import {
   asksOldSide,
@@ -178,7 +179,10 @@ async function finish(
   const lost = isLostMove(session);
   const comesBack = lost && (await asksOldSide(session));
   const sameAddress = lost && (await inPlace(session));
-  const reachable = !lost || (await oldSideReturned(session));
+  // One given up since (`gave-up.ts`) is not asked again: what is left of a cloud server goes through
+  // its provider, and of anything else nothing.
+  const { gaveUp } = session;
+  const reachable = gaveUp !== undefined ? cloud : !lost || (await oldSideReturned(session));
   // Both buckets' keys when the move took the bucket along, before anything is deleted.
   const keys = await movingBucketKeys(session);
 
@@ -191,7 +195,10 @@ async function finish(
   if (earlierLine !== undefined) deps.reporter.info(earlierLine);
 
   // A move an older OpsCrew switched may have copied the data while copies elsewhere wrote.
-  const missed = lost ? undefined : lostWritesNote(session.plan, sideWords(fresh, "new"));
+  const missed =
+    lost || gaveUp !== undefined
+      ? undefined
+      : lostWritesNote(session.plan, sideWords(fresh, "new"));
   if (missed !== undefined) {
     deps.reporter.warn(
       `${missed} ${upperFirst(old)} still has it until this finish removes it: check, and copy over what is missing, before you type ${app}.`,
@@ -206,11 +213,16 @@ async function finish(
   // OpsCrew created (FR-3012): the move's start refused while one shared it, and no app joins a
   // server whose first app is moving (`firstApp`); after the switch the recorded address is the
   // new server's anyway.
-  const removed = reachable ? await removeOldSide(session, options) : { snapshotId: undefined };
+  const removed = !reachable
+    ? { snapshotId: undefined }
+    : cloud
+      ? await removeOldSide(session, options)
+      : await needsOldSide(session, () => removeOldSide(session, options));
   if ("stop" in removed) return removed.stop;
   const { snapshotId, cancelled = [] } = removed;
   // The old side's running cost items end with its removal (031 US4).
-  const removedAt = (!reachable && move.lost?.confirmedAt) || deps.clock.now().toISOString();
+  const removedAt =
+    (!reachable && (move.lost ?? gaveUp)?.confirmedAt) || deps.clock.now().toISOString();
   const gone = !reachable
     ? `OpsCrew forgot ${old}, which was lost`
     : cloud
@@ -275,13 +287,15 @@ async function finish(
       ...remainingAfterDeletion({ provider, app, snapshotId, earlierSnapshots: earlier, backups }),
     );
   }
-  if (lost) {
+  if (lost || gaveUp !== undefined) {
     const { root, environment, app: key } = deps.paths;
     const rotate = rotationText(session.plan, await commandFlags(root, environment, key));
     remaining.push(
       ...slotLines(session.plan, await commandFlags(root, environment, key)),
-      ...(reachable || !comesBack ? [] : [comesBackText(session.plan, oldSideTarget(move))]),
-      ...lostLeft(from.provider, app),
+      ...(reachable || !(comesBack || gaveUp !== undefined)
+        ? []
+        : [comesBackText(session.plan, oldSideTarget(move))]),
+      ...(lost ? lostLeft(from.provider, app) : []),
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );
   }
@@ -358,7 +372,8 @@ async function finish(
  * wanted; only the app on the user's own server or in their Portainer, never the server or the
  * environment), forgets the old server's host key or deletes the old Portainer deploy branch,
  * writes the final files and publishes them in a pull request, and clears the move from
- * `opscrew/plan.yaml`.
+ * `opscrew/plan.yaml`. With `options.serverLost` an old side that died since is given up first, and
+ * nothing asks it any more (`gave-up.ts`).
  */
 export async function finishRetarget(
   deps: PhaseDeps,
@@ -376,6 +391,8 @@ export async function finishRetarget(
       { hint: FINISH_ABORT_HINT },
     );
   }
+  const { root, environment, app } = deps.paths;
+  const gone = givesUp(move, "finish", options, await commandFlags(root, environment, app));
   if (move.step !== "switched") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -394,6 +411,7 @@ export async function finishRetarget(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (gone) await giveUpOldSide(session, "finish", options);
     const result = await finish(session, options);
     warnUnusedApproval(session);
     return result;

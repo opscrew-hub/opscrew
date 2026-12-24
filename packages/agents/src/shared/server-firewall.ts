@@ -60,6 +60,11 @@ export interface ServerFirewallRun {
   host?: ServerFirewallHostApi | undefined;
   /** Optional host IP of `module.server_previous` during `opscrew retarget`. */
   previousHost?: string | undefined;
+  /**
+   * Servers that are lost (feature 105), by name: nobody asks them, and none of the plans that run
+   * with this changes one. The policies then take their rules from the state.
+   */
+  lost?: readonly string[] | undefined;
   /** Optional fresh-login check override after updating the firewall (tests). */
   verifyLogin?: ((server: string) => Promise<boolean>) | undefined;
 }
@@ -325,6 +330,10 @@ export async function readExistingServerFirewalls(
 
   const readNetworks = run.host?.readNetworks ?? readServerFirewallNetworks;
   for (const item of servers) {
+    if (run.lost?.includes(item.server) === true) {
+      reachable.add(item.address);
+      continue;
+    }
     const probed = await probeServer(deps, run, item.server);
     if (!probed.ok) {
       errors[item.address] = probed.reason;
@@ -388,7 +397,7 @@ export async function applyServerFirewallUpdates(
   }
   const updates = serverFirewallUpdates(input.planJson, {
     serverFirewallNetworks: read.networks,
-  });
+  }).filter((update) => input.run.lost?.includes(update.server) !== true);
   if (updates.length === 0) return [];
 
   const host = input.run.host ?? { inspect: inspectHost, apply: applyHostPlan };

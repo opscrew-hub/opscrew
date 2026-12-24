@@ -300,7 +300,7 @@ async function remove(
   const dataWarning =
     which === "old"
       ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} ${copied}${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
-      : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} That is the move's copy; the app and its data stay on the old side.${gameKept}`;
+      : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} ${session.gaveUp === undefined ? "That is the move's copy; the app and its data stay on the old side." : "That is what the move had copied; the old side is lost."}${gameKept}`;
   const hostSteps = changes.map((step) => step.title);
   deps.reporter.info(
     [`This removes ${app} from ${words}:`, ...hostSteps.map((title) => `  - ${title}`)].join("\n"),

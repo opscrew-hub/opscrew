@@ -493,13 +493,7 @@ async function ownKnownHosts(
   login: { host: string; port: number },
   host: string,
 ): Promise<string> {
-  const pinned = knownHostsName(login.host, login.port);
-  const text = (await readTextIfExists(session.deps.paths.files.knownHosts)) ?? "";
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/))
-    .filter(([names]) => names?.split(",").includes(pinned))
-    .map(([, type, key]) => `${knownHostsName(host, login.port)} ${type} ${key}`);
+  const lines = await pinnedLines(session, login.host, login.port, host);
   if (lines.length === 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -510,14 +504,44 @@ async function ownKnownHosts(
   return `${lines.join("\n")}\n`;
 }
 
+/** The known_hosts lines pinned for `pinned` on `port`, named for `host`; empty without any. */
+async function pinnedLines(
+  session: MoveSession,
+  pinned: string,
+  port: number,
+  host: string,
+): Promise<string[]> {
+  const name = knownHostsName(pinned, port);
+  const text = (await readTextIfExists(session.deps.paths.files.knownHosts)) ?? "";
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([names]) => names?.split(",").includes(name))
+    .map(([, type, key]) => `${knownHostsName(host, port)} ${type} ${key}`);
+}
+
+/** `lines` as the secret takes them: it is never empty, and without a key no deploy connects. */
+const known = (lines: readonly string[]): string =>
+  `${lines.length === 0 ? "# OpsCrew has no host key of this server" : lines.join("\n")}\n`;
+
 /**
  * Where the deploy workflow reaches the `which` side over SSH: a cloud server at its address with
  * its host key pinned (or checked) now, the user's own server at its public address on its
- * login's port, with the key confirmed at its inspection.
+ * login's port, with the key confirmed at its inspection. An old side that is given up (105) can't
+ * be asked for its key: the one OpsCrew has is stored, so that a push no longer deploys to the new
+ * side, which goes.
  */
 async function secretsReach(session: MoveSession, which: MoveServer): Promise<SecretsReach> {
   const target = which === "new" ? session.plan.target : moveOf(session).from.target;
   const address = serverOf(session, which);
+  const gone = which === "old" && session.gaveUp !== undefined;
+  if (gone && isCloudProvider(target.provider)) {
+    return {
+      host: address.ipv4,
+      port: 22,
+      knownHosts: known(await pinnedLines(session, address.ipv4, 22, address.ipv4)),
+    };
+  }
   if (isCloudProvider(target.provider)) {
     const pinned = await pinHost(session, address.ipv4, target.provider);
     return { host: address.ipv4, port: 22, knownHosts: pinned.knownHostsLines };
@@ -536,7 +560,9 @@ async function secretsReach(session: MoveSession, which: MoveServer): Promise<Se
   return {
     host: address.ipv4,
     port: login.port,
-    knownHosts: await ownKnownHosts(session, login, address.ipv4),
+    knownHosts: gone
+      ? known(await pinnedLines(session, login.host, login.port, address.ipv4))
+      : await ownKnownHosts(session, login, address.ipv4),
   };
 }
 

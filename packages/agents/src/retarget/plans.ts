@@ -10,7 +10,7 @@ import type {
 import { isUserFacingError, OpsCrewError, upperFirst } from "@opscrew/core";
 import { engineLabel, hashFile } from "@opscrew/iac-engine";
 import { DNS_STATE_RENAMES, type RenderedFile } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
   applyApprovedPlan,
@@ -44,6 +44,8 @@ export type PlanSession = Pick<
 > & {
   /** Present on server move sessions (`MoveSession`), used to reach `module.server_previous`. */
   servers?: MoveSession["servers"];
+  /** The old side is given up (`gave-up.ts`). */
+  gaveUp?: MoveSession["gaveUp"];
 };
 
 /** What a plan step came to. */
@@ -145,6 +147,10 @@ function serverFirewallRun(session: PlanSession, input: InfraPlanInput): ServerF
     ...(session.services.remote !== undefined ? { remote: session.services.remote } : {}),
     ...(session.services.serverHost !== undefined ? { host: session.services.serverHost } : {}),
     ...(previousHost !== undefined ? { previousHost } : {}),
+    // An abort's last plan names the old server `app` again.
+    ...(session.gaveUp !== undefined
+      ? { lost: input.action === "abort-rename" ? [APP_SERVER] : ["previous"] }
+      : {}),
   };
 }
 

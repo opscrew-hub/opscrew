@@ -225,7 +225,24 @@ export async function requireLost(
   throw notLost(words, answer, NOTHING);
 }
 
-function notLost(
+/**
+ * The same look during a move that began with its old side, for `gave-up.ts`: `domain` is false once
+ * the app's domain leads to the new side.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when its provider can't be asked.
+ */
+export async function giveUpAnswer(
+  session: Pick<MoveSession, "deps" | "plan" | "services">,
+  how: { confirmedOff: boolean; id: string | undefined; domain: boolean },
+): Promise<LostAnswer & { id?: string | undefined }> {
+  const { deps, plan, services } = session;
+  const words = sideWords(moveOf(session).from.target, "old");
+  deps.reporter.step(
+    `Asking whether ${words} still exists (up to about a minute; it changes nothing)`,
+  );
+  return askFor(deps, plan, services, { ...how, tries: FULL_TRIES });
+}
+
+export function notLost(
   words: string,
   answer: Exclude<LostAnswer, { kind: "lost" }>,
   unchanged: string,
