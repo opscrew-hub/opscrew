@@ -532,7 +532,7 @@ describe("the servers on demand (100, T10019)", () => {
     });
     expect(text).toContain("  Servers on demand: on\n");
     expect(text).toContain(
-      "    Servers: web-2 (ready since 2026-12-04 20:02 UTC), web-3 (none, and no new one before 2026-12-04 20:41 UTC), job-2 (being deleted since 2026-12-04 20:07 UTC) and job-4 (making it failed, and something of it may be there and cost money; no new one before 2026-12-04 20:38 UTC)\n",
+      "    Servers: web-2 (ready since 2026-12-04 20:02 UTC), web-3 (none, and no new one before 2026-12-04 20:41 UTC), job-2 (being deleted since 2026-12-04 20:07 UTC) and job-4 (making it failed or your provider doesn't list it any more, so something of it may be there and cost money; no new one before 2026-12-04 20:38 UTC)\n",
     );
   });
 

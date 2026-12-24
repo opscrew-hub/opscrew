@@ -16,6 +16,7 @@ import {
 import { requireOwnHostnames } from "../environments/hostnames";
 import { pagesVerificationStateFile, stateCopyPaths } from "../shared";
 import { appBranchNames } from "../shared/app-branches";
+import { writePoolRecord } from "../shared/pool-record";
 import {
   createTestPhaseDeps,
   encryptedState,
@@ -26,6 +27,7 @@ import {
   testPlan,
   withStateList,
 } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { appPlan, twoSites } from "./__fixtures__/sites";
 import { addApp, appFlag, listApps, removeApp, resolveApp } from "./index";
 import { requireOnePagesSite, requireUniqueNames } from "./names";
@@ -305,6 +307,21 @@ describe("listApps and removeApp", () => {
     const removed = await removeApp(deps, { engine: async () => engine });
     expect(removed).toContain("opscrew/infra/github-pages-verification-docs");
     expect(await filesIn(root, ".opscrew/apps")).toEqual([]);
+  });
+
+  it("keeps an app's files while they alone name its servers on demand (100, T10021)", async () => {
+    const root = await twoSites();
+    await addApp(root, "docs", "sites/docs");
+    await writePlan(root, appPlan("docs"), "docs");
+    const deps = await createTestPhaseDeps({ root, app: "docs" });
+    await writePoolRecord(deps.paths, { ...POOL_RECORD, app: "docs" });
+    const held = await failure(removeApp(deps));
+    expect(held.code).toBe("PHASE_PRECONDITION");
+    expect(held.message).toContain("The app docs may still have servers OpsCrew made on demand");
+    expect(held.hint).toBe(
+      "Run `opscrew destroy --app docs` first: it deletes them. Then run `opscrew app remove docs` again.",
+    );
+    expect(await filesIn(root, ".opscrew/apps/docs")).toHaveLength(1);
   });
 
   it("removes only the app's own files", async () => {

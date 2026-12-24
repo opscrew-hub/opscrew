@@ -2,6 +2,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { FakeDocker } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import type { LogLine, LogRead } from "./lines";
 import { readLogs } from "./read";
 
@@ -67,6 +68,15 @@ describe("readLogs of an app on two servers", () => {
     expect(read.first).toContain("These lines are from server app.");
     expect((await collect(read)).map((l) => l.text)).toEqual(["GET / 200"]);
     expect(s.data.commands).toEqual([]);
+  });
+
+  it("says that the copies on servers on demand are left out, where they run it (100, T10021)", async () => {
+    const s = await split();
+    const plan = withCreatedCopies(s.plan, { worker: false });
+    const web = await readLogs(s.deps, plan, { services: s.services });
+    expect(web.first).toContain("These lines leave out the servers on demand (web-9)");
+    const db = await readLogs(s.deps, plan, { service: "db", services: s.services });
+    expect(db.first).not.toContain("on demand");
   });
 
   it("reads Docker through sudo on the user's own server when its probe says so", async () => {

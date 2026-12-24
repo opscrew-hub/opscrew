@@ -33,6 +33,7 @@ import { previewServer } from "../previews/host";
 import { providerProfile } from "../providers";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { gitClient, portainerClientFor } from "../shared";
+import { createdCopiesLeftOut } from "../shared/created-copies";
 import { detectProjectGitPlatform } from "../shared/git-platform";
 import { connectOwnServer } from "../shared/own-server";
 import { hasExtraServers } from "../shared/servers";
@@ -883,5 +884,8 @@ export function resourceLines(
   for (const flag of reading.flags) {
     lines.push(`  ${flag.severity === "high" ? "High" : "Warning"}: ${flag.meaning} ${flag.fix}`);
   }
+  const onDemand =
+    server === APP_SERVER ? createdCopiesLeftOut(plan, "These figures leave out") : undefined;
+  if (onDemand !== undefined) lines.push(`  ${onDemand}`);
   return lines;
 }

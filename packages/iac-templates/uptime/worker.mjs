@@ -135,6 +135,21 @@ export const HINTS = {
     "To see the controller state and recent actions, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. After an automatic rollback, push a fix and run `npx opscrew rollback --env <env> --resume` to resume deploys and re-arm the controller. Each action stays on the server, in .controllers/actions.log in the app's folder.",
 };
 
+/** The same for `pool`, the program that makes and deletes the servers on demand: check.mjs's. */
+export const POOL_ALERTS = {
+  "refused-state": {
+    title: "has a server on demand that needs a look",
+    what: "couldn't make, check or delete a server on demand for 10 minutes. A server it made costs money until it is deleted.",
+  },
+  "refused-budget": {
+    title: "refused to make a server on demand (its price)",
+    what: "made no server on demand, because its price is above the one you approved, is in another currency or can't be read.",
+  },
+};
+
+export const POOL_HINT =
+  "To see which server it is about and why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. Each action stays on the server, in .controllers/actions.log in the app's folder.";
+
 /** How a credential's date came about: check.mjs's `CREDENTIAL_DATES`. */
 export const CREDENTIAL_DATES = {
   rotated: "was last rotated",
@@ -624,7 +639,7 @@ const REPORT_FIELDS = {
   controller: check(
     {
       status: oneOf("ok", "alert", "none", "unknown"),
-      controller: oneOf("crash-loop", "autoscale"),
+      controller: oneOf("crash-loop", "autoscale", "pool"),
       action: matches(/^[a-z][a-z0-9-]{0,39}$/),
       at: matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
     },
@@ -851,8 +866,10 @@ function failure(entry, server, kind, item) {
     };
   }
   if (kind === "controller") {
-    const desc = Object.hasOwn(CONTROLLER_ALERTS, item.action)
-      ? CONTROLLER_ALERTS[item.action]
+    const onDemand = item.controller === "pool";
+    const alerts = onDemand ? { ...CONTROLLER_ALERTS, ...POOL_ALERTS } : CONTROLLER_ALERTS;
+    const desc = Object.hasOwn(alerts, item.action)
+      ? alerts[item.action]
       : {
           title: "raised an alert",
           what: "recorded an alert that requires owner attention.",
@@ -860,7 +877,7 @@ function failure(entry, server, kind, item) {
     return {
       title: `${item.controller} controller ${desc.title} on ${on}`,
       what: `The ${item.controller} controller of ${app} on the server ${on} at ${utc(item.at)}: ${desc.what}`,
-      hint: HINTS.controller,
+      hint: onDemand ? POOL_HINT : HINTS.controller,
     };
   }
   if (kind === "certificate") {
