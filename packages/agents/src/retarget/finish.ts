@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { isUserFacingError, listText, lowerFirst, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
+  type DeployTarget,
   isCloudProvider,
   isServerlessTarget,
   type PortainerDeployTarget,
@@ -17,7 +18,7 @@ import {
   removeSnapshotRecord,
 } from "../destroy/deletion";
 import { deleteDeployBranch } from "../destroy/portainer";
-import { cancelTerm, snapshotsOutlive } from "../destroy/texts";
+import { cancelTerm, destroyTexts, snapshotsOutlive } from "../destroy/texts";
 import { commandFlags } from "../environments/choice";
 import { lostWritesNote } from "../move/copies";
 import { publishDeploySetup } from "../provision";
@@ -28,7 +29,15 @@ import { runPhase } from "../shared/phase-status";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
 import { oldSideTarget, previousCloud, previousTarget } from "./layouts";
-import { comesBackText, isLostMove, oldSideReturned, rotationText } from "./lost";
+import {
+  asksOldSide,
+  comesBackText,
+  inPlace,
+  isLostMove,
+  oldSideReturned,
+  rotationText,
+  slotLines,
+} from "./lost";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { endMoveServers } from "./servers";
@@ -133,6 +142,16 @@ export async function deleteOldDeployBranch(
   return `The branch ${branch} of ${github.owner}/${github.repo}, from which your Portainer built the app's stack: delete it on GitHub (or with \`git push origin --delete ${branch}\`).`;
 }
 
+/** What a lost server may have left at its provider, which OpsCrew neither lists nor deletes. */
+function lostLeft(provider: DeployTarget["provider"], app: string): string[] {
+  if (!isCloudProvider(provider)) return [];
+  const texts = destroyTexts(provider);
+  const left = snapshotsOutlive(provider) ? "Snapshots, backups and volumes" : "Volumes";
+  return [
+    `${left} of the lost ${texts.noun} ${app} may still be in ${texts.console} and bill you: OpsCrew deleted none. Keep a snapshot as long as you may need its data, then delete it there yourself.`,
+  ];
+}
+
 async function finish(
   session: MoveSession,
   options: FinishRetargetOptions,
@@ -143,7 +162,8 @@ async function finish(
   const from = move.from.target;
   const fresh = session.plan.target;
   const old = sideWords(from, "old");
-  const cloud = isCloudProvider(from.provider);
+  // A lost server at a provider has nothing left to delete: what it left went with the new one.
+  const cloud = isCloudProvider(from.provider) && !isLostMove(session);
 
   // 0. The new side must answer through the app's URL (edge started, URL checked); else the old
   // side is kept. `switched` is recorded right after the DNS switch, before this check.
@@ -156,6 +176,8 @@ async function finish(
   }
   // A server that was lost (105) is asked once more: it has nothing to remove unless it came back.
   const lost = isLostMove(session);
+  const comesBack = lost && (await asksOldSide(session));
+  const sameAddress = lost && (await inPlace(session));
   const reachable = !lost || (await oldSideReturned(session));
   // Both buckets' keys when the move took the bucket along, before anything is deleted.
   const keys = await movingBucketKeys(session);
@@ -212,6 +234,8 @@ async function finish(
   if (from.provider === "portainer") {
     const branch = await deleteOldDeployBranch(session, from);
     if (branch !== undefined) remaining.push(branch);
+  } else if (sameAddress) {
+    // Its key was forgotten when the new server's took its place.
   } else if (session.servers.from === undefined) {
     // Host keys are pinned by address; without it they cannot be told from the new server's.
     deps.reporter.info(
@@ -255,7 +279,9 @@ async function finish(
     const { root, environment, app: key } = deps.paths;
     const rotate = rotationText(session.plan, await commandFlags(root, environment, key));
     remaining.push(
-      ...(reachable ? [] : [comesBackText(session.plan, oldSideTarget(move))]),
+      ...slotLines(session.plan, await commandFlags(root, environment, key)),
+      ...(reachable || !comesBack ? [] : [comesBackText(session.plan, oldSideTarget(move))]),
+      ...lostLeft(from.provider, app),
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );
   }

@@ -83,6 +83,8 @@ export interface RetargetFlags {
   empty?: string[];
   /** `--server-lost app`: the app's server is gone for good, so the move goes on without it. */
   serverLost?: string;
+  /** `--confirm-off app`: what answers at the lost server's address isn't that server. */
+  confirmOff?: string;
   /** `--public-image`: the app's image is public, so Portainer pulls it without a registry entry. */
   publicImage?: boolean;
   /** `--keep-bucket`: the app's bucket stays at the provider being left. */
@@ -196,6 +198,7 @@ export function flagProblems(flags: RetargetFlags): string[] {
       ...(flags.pagesVerification !== undefined ? ["--pages-verification"] : []),
       ...(flags.empty !== undefined ? ["--empty"] : []),
       ...(flags.serverLost !== undefined ? ["--server-lost"] : []),
+      ...(flags.confirmOff !== undefined ? ["--confirm-off"] : []),
       ...(flags.publicImage ? ["--public-image"] : []),
       ...(flags.keepBucket ? ["--keep-bucket"] : []),
       ...(flags.allowDowntime ? ["--allow-downtime"] : []),
@@ -269,6 +272,7 @@ function sideFlags(flags: RetargetFlags): { name: string; targets: readonly Reta
     [flags.option !== undefined, "--option", CLOUDS],
     [flags.empty !== undefined, "--empty", SERVERS],
     [flags.serverLost !== undefined, "--server-lost", SERVERS],
+    [flags.confirmOff !== undefined, "--confirm-off", SERVERS],
     [flags.allowDowntime === true, "--allow-downtime", SERVERS],
   ];
   return all.filter(([given]) => given).map(([, name, targets]) => ({ name, targets }));
@@ -285,6 +289,28 @@ function repeatedFlags(flags: RetargetFlags, environment: ChosenEnvironment): st
     ...(flags.pagesVerification !== undefined
       ? [`--pages-verification ${flags.pagesVerification}`]
       : []),
+    ...(flags.yes === true ? ["--yes"] : []),
+  ];
+}
+
+/**
+ * What a move off a lost server was started with, for the command that starts it again: everything
+ * but its target, `--server-lost`, `--option` and `--empty`, which the run says itself.
+ */
+function startFlags(flags: RetargetFlags): string[] {
+  const given = (flag: string, value: string | undefined): string[] =>
+    value === undefined ? [] : [`${flag} ${/^[\w./~:,+=@-]+$/.test(value) ? value : `"${value}"`}`];
+  return [
+    ...given("--answers", flags.answers),
+    ...given("--host-key", flags.hostKey?.trim()),
+    ...given("--password-logins", flags.passwordLogins),
+    ...given("--portainer-address", flags.portainerAddress),
+    ...given("--portainer-cert", flags.portainerCert),
+    ...(flags.publicImage === true ? ["--public-image"] : []),
+    ...(flags.keepBucket === true ? ["--keep-bucket"] : []),
+    ...given("--engine", flags.engine),
+    ...given("--confirm-off", flags.confirmOff?.trim()),
+    ...(flags.skipOtherAppsCheck === true ? ["--skip-other-apps-check"] : []),
     ...(flags.yes === true ? ["--yes"] : []),
   ];
 }
@@ -458,7 +484,10 @@ async function runCommand(
         ? { pagesVerification: flags.pagesVerification }
         : {}),
       ...(flags.empty !== undefined ? { empty: flags.empty } : {}),
-      ...(flags.serverLost !== undefined ? { serverLost: flags.serverLost.trim() } : {}),
+      ...(flags.serverLost !== undefined
+        ? { serverLost: flags.serverLost.trim(), startFlags: startFlags(flags) }
+        : {}),
+      ...(flags.confirmOff !== undefined ? { confirmOff: flags.confirmOff.trim() } : {}),
       ...(flags.allowDowntime === true ? { allowDowntime: true } : {}),
       ...(flags.dnsSwitched === true ? { dnsSwitched: true } : {}),
       ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
@@ -659,6 +688,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--server-lost <name>",
       "The app's own server (app) is gone for good: set the app up on the new side without it. OpsCrew first asks whether it really is gone, and names what can't be brought back. In a script, --approve with the printed hash and --confirm app approve it",
+    )
+    .option(
+      "--confirm-off <name>",
+      "With --server-lost: you know that the machine which answers at the old server's address (app) isn't your old server, for example because its provider gave the address to someone else. OpsCrew says when it needs this",
     )
     .option(
       "--keep-bucket",

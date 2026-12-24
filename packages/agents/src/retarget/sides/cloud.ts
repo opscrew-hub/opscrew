@@ -15,6 +15,7 @@ import { providerProfile } from "../../providers";
 import { describeChanges } from "../../shared";
 import { moveProvider } from "../../shared/vps-target";
 import { previousCloud, previousTarget } from "../layouts";
+import { isLostMove } from "../lost";
 import { oldPrimariesOn, oldPrimaryLeftOut } from "../old-primary";
 import {
   liftMoveProtection,
@@ -234,10 +235,16 @@ async function removeNew(
   }
   deps.reporter.info(
     [
-      `Aborting the move deletes these resources of the new ${words.noun} on ${words.name}:`,
+      isLostMove(session)
+        ? `Undoing the move deletes what a run that stopped had made on ${words.name}, and what the lost server left:`
+        : `Aborting the move deletes these resources of the new ${words.noun} on ${words.name}:`,
       ...describeChanges(preview.changes),
     ].join("\n"),
   );
+  // Off a server that is lost (105), what goes is what a stopped apply made, and what that one left.
+  const stays = isLostMove(session)
+    ? "No server is deleted"
+    : "The app keeps running on the old server";
   // Said before the typed name: the new server stays billed to the end of its term.
   const cancelling = cancelledServer(removal, preview, provider);
   await confirmDeletion(
@@ -264,9 +271,7 @@ async function removeNew(
     // A cancelled server stays billed: nothing is saved before its term ends.
     ...(cancelling.length > 0
       ? {
-          notes: [
-            `The app keeps running on the old server; nothing is saved until the new ${words.noun}'s term ends.`,
-          ],
+          notes: [`${stays}; nothing is saved until the new ${words.noun}'s term ends.`],
           cancel: {
             servers: cancelling,
             input: { ...(servers ? { servers } : {}), ...waitsOf(services) },
@@ -274,12 +279,18 @@ async function removeNew(
         }
       : {
           notes: [
-            `The app keeps running on the old server; the new ${words.noun} and what it holds are deleted.`,
+            isLostMove(session)
+              ? `${stays}: these are parts such as firewalls and SSH keys.`
+              : `${stays}; the new ${words.noun} and what it holds are deleted.`,
           ],
-          costDelta: {
-            amount: -session.plan.cost.monthly.amount,
-            currency: session.plan.cost.monthly.currency,
-          },
+          ...(isLostMove(session)
+            ? {}
+            : {
+                costDelta: {
+                  amount: -session.plan.cost.monthly.amount,
+                  currency: session.plan.cost.monthly.currency,
+                },
+              }),
         }),
   });
   if ("stop" in removed) return removed.stop;

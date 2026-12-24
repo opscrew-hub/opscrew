@@ -42,6 +42,7 @@ export {
   usesDirectPlatformSecrets,
 } from "./git-platform";
 export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./guard";
+export { remakesLostServer } from "./lost-guard";
 export {
   mailReplaceLines,
   mailServerRest,

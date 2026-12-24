@@ -310,6 +310,7 @@ import {
   verifyReadyToDestroyLoadBalancer,
   withLoadBalancerRecord,
 } from "./load-balancer";
+import { lostServerNotes, remakesLostServer } from "./lost-guard";
 import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
@@ -1832,6 +1833,7 @@ async function provisionFlow(
             : undefined;
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         return [
+          ...lostServerNotes(plan, saved, flags),
           ...first.hooks.approvalNotes(saved),
           ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
@@ -1879,6 +1881,7 @@ async function provisionFlow(
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,
       failedNote: (saved) => cancelFailedNote(plan, saved),
       confirmPhrase: (saved) => removalConfirmPhrase(plan, saved),
+      needsName: (saved) => remakesLostServer(plan, saved),
       ...(approveHash !== undefined ? { approvePlanHash: approveHash } : {}),
       ...(options.planOnly ? { planOnly: true } : {}),
     });
@@ -1888,7 +1891,10 @@ async function provisionFlow(
     }
     throw first.stopped(error);
   }
-  if (options.planOnly === true && applied.plan !== undefined) warnClosed(applied.plan);
+  if (options.planOnly === true && applied.plan !== undefined) {
+    for (const note of lostServerNotes(plan, applied.plan, flags)) deps.reporter.warn(note);
+    warnClosed(applied.plan);
+  }
   // Applied, or nothing left to apply: no apply of this environment stopped halfway any more.
   if (options.planOnly !== true) await clearApplyMarker(deps);
   // After an apply that imported servers the state holds them, so the root's main.tf goes back to

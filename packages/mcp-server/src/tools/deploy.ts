@@ -27,6 +27,7 @@ import {
   type RunVerifyOptions,
   readSavedLocalPlan,
   readSavedPlanChanges,
+  remakesLostServer,
   runProvision,
   runSecure,
   runVerify,
@@ -987,6 +988,11 @@ export function registerDeployTools(
           ...(saved?.hasDestroy || result.cloudflarePlanDeletes
             ? [
                 `This plan deletes or replaces resources; the user must type "${plan.app.name}" to approve it.`,
+              ]
+            : []),
+          ...(saved !== undefined && !saved.hasDestroy && remakesLostServer(plan, saved)
+            ? [
+                `This plan makes a new, empty server in place of the one that is gone; the user must type "${plan.app.name}" to approve it.`,
               ]
             : []),
         ].join("\n");

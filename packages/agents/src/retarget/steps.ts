@@ -34,6 +34,7 @@ import { checkServerEntries } from "../check/servers";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { setupFeeOf } from "../design/cost";
+import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, onWorkflowBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { imageInputs } from "../promote/redeploy";
@@ -74,11 +75,13 @@ import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
 import { oldSideTarget, previousCloud } from "./layouts";
-import { isLostMove, lostImage, requireStillLost } from "./lost";
+import { isLostMove, lostImage, newSideExists, requireStillLost } from "./lost";
+import { beforeLostPlan, lostPlanCheck, requireServerCreated } from "./lost-plan";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PlanSession, planBounded, planThenApply } from "./plans";
 import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
+import { sameAddress } from "./servers";
 import {
   auditMove,
   auditStep,
@@ -95,16 +98,9 @@ import {
   useLayout,
   withApply,
 } from "./session";
-import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
+import { composeProject, moveSide, placeWords, sideTarget, sideWords } from "./sides";
 import type { MoveSide } from "./sides/types";
-import {
-  AAAA_RECORD,
-  ABORT_COMMAND,
-  approveCommand,
-  managedDns,
-  providerWords,
-  RUN_COMMAND,
-} from "./texts";
+import { ABORT_COMMAND, approveCommand, managedDns, providerWords, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 import { copiesData, stepBefore } from "./window";
 
@@ -148,17 +144,25 @@ function onlyForward(session: Pick<MoveSession, "plan">): boolean {
 
 const DRIFT_HINT = `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences and \`opscrew provision\` to bring them back in line, and start the move again.`;
 
+/** The same with the old server lost, when nothing needs it to go back. */
+const LOST_DRIFT_HINT = `\`${ABORT_COMMAND}\` still undoes the move while no new server exists.`;
+
 /**
  * Step 2: the moves-only plan that renames a cloud old side's server to `module.server_previous`.
- * Any other old side is an address in the move's root, with nothing to rename: the step is
- * recorded with no plan.
+ * Any other old side is an address in the move's root, and a lost one keeps its name there: the
+ * step is recorded with no plan.
  */
 export async function renameStep(session: MoveSession): Promise<RetargetResult | undefined> {
   const { deps } = session;
   const move = moveOf(session);
-  if (!isCloudProvider(move.from.target.provider)) {
+  const lost = isLostMove(session);
+  if (!isCloudProvider(move.from.target.provider) || lost) {
     await saveMove(session, { ...move, step: "renamed" });
-    await auditStep(session, "renamed", "nothing to rename: the old side is no server module");
+    await auditStep(
+      session,
+      "renamed",
+      `nothing to rename: the old side is ${lost ? "lost" : "no server module"}`,
+    );
     return undefined;
   }
   // The bucket the move takes along is renamed first in its own root's state.
@@ -262,31 +266,36 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   // With the old side lost, the app's records point at the new server from its creation.
   const files = await useLayout(session, lost ? "finish" : "both");
   const { domain } = session.plan.dns;
+  const made = !lost || (await newSideExists(session));
+  if (!made) await beforeLostPlan(session);
+  // What a lost server OpsCrew created left at its provider goes with this plan.
+  const leaves = lost && isCloudProvider(move.from.target.provider);
   const outcome = await planThenApply(session, {
     action: "create",
     files,
     // The approval may have waited: the old server must still be gone right before the apply.
     ...(lost ? { beforeApply: () => requireStillLost(session) } : {}),
-    check: planBounded({
-      lead: "The plan for the new server would also change, replace or delete what is already running, so OpsCrew stopped. Nothing was changed.",
-      change: (c) =>
-        lost
-          ? c.action === "create" ||
-            c.action === "update" ||
-            (c.action === "delete" && c.address === AAAA_RECORD) ||
-            // Half made by an apply that failed: nothing of the app was on it yet.
-            (c.action === "replace" && c.address.startsWith("module.server."))
-          : c.action !== "delete" &&
+    check: lost
+      ? lostPlanCheck(session, made, LOST_DRIFT_HINT)
+      : planBounded({
+          lead: "The plan for the new server would also change, replace or delete what is already running, so OpsCrew stopped. Nothing was changed.",
+          change: (c) =>
+            c.action !== "delete" &&
             c.action !== "replace" &&
             !c.address.startsWith("module.server_previous."),
-      // State moves change nothing that runs.
-      move: () => true,
-      hint: DRIFT_HINT,
-    }),
+          // State moves change nothing that runs.
+          move: () => true,
+          hint: DRIFT_HINT,
+        }),
     notes: [
       ...(lost
         ? [
             `This creates the new ${fresh.noun} on ${fresh.name} in place of ${old}, which is lost. Nothing on ${old} is asked or changed.`,
+            ...(leaves
+              ? [
+                  `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key. No server, volume or snapshot is deleted there.`,
+                ]
+              : []),
             ...(managedDns(session.plan)
               ? [
                   `It points ${domain} at the new ${fresh.noun} too; the app answers there once OpsCrew has deployed it.`,
@@ -309,7 +318,13 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
       ? `Run \`${ABORT_COMMAND}\`, then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --server-lost ${APP_SERVER} --option <id>\`. The abort removes what was already created.`
       : `Run \`${ABORT_COMMAND}\` (your app keeps running on ${old}), then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --option <id>\`. Nothing that was already created is removed until you abort.`,
   });
-  if (outcome.kind === "pending") return pendingStop(session, outcome.planHash);
+  if (outcome.kind === "pending") {
+    return pendingStop(session, outcome.planHash, [
+      ...(leaves ? ["--confirm", session.plan.app.name] : []),
+      ...(session.confirmedOff === true ? ["--confirm-off", APP_SERVER] : []),
+    ]);
+  }
+  if (!made && outcome.kind === "unchanged") requireServerCreated(session, []);
   // The new server is the one on the new provider (a move between clouds changes the provider).
   const next = serverOfProvider(outcome.outputs, moveProvider(session.plan.target));
   if (next === undefined) {
@@ -318,6 +333,11 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
       `The new ${fresh.noun}'s address is unknown after the apply.`,
       { hint: `Run \`${RUN_COMMAND}\` again; it reads the address from the infrastructure state.` },
     );
+  }
+  // A provider may give the lost server's address again: its host key there is another one now.
+  const { from, next: known } = session.servers;
+  if (lost && known === undefined && from !== undefined && sameAddress(from, next.address)) {
+    await forgetHostKeys(deps, [from.ipv4, from.ipv6]);
   }
   // The address goes to OpsCrew's local state, never into opscrew/plan.yaml.
   await recordNewServer(session, next.address);

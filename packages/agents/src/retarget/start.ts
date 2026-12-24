@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { linuxGsmHomeDir, otherActiveApps } from "@opscrew/connector-ssh-host";
 import {
@@ -42,6 +43,7 @@ import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
+import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { recordOwnServerAnswers } from "../interview/own-server";
@@ -56,19 +58,23 @@ import {
   designOptionLine,
   hasState,
   hostingNotAvailable,
+  infrastructureOutputs,
   readPortainerConnection,
   readServerAddresses,
   restoreOldConnection,
   type ServerAddress,
   type SharesReference,
   serverAddress,
+  serverOfProvider,
   setAsideOldConnection,
 } from "../shared";
 import { requireNoOtherPause } from "../shared/deploy-pause";
 import { managedCloudName } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
+import type { OwnServerConnection } from "../shared/server-record";
 import { extraServers, hasExtraServers } from "../shared/servers";
+import { knownHostsName, type ScannedHostKey, writeKnownHost } from "../shared/wait";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
 import { besideFirstApp } from "./beside";
 import {
@@ -82,6 +88,7 @@ import {
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
 import { approveLost, type LostProof, lostEmpty, requireLost, requireLostValues } from "./lost";
+import { recordedKeys } from "./lost-check";
 import { recordMoveKey, startNetwork } from "./network";
 import {
   type OldPrimary,
@@ -90,7 +97,7 @@ import {
   oldPrimaryWarning,
 } from "./old-primary";
 import { promotionToEnd } from "./promotion";
-import { endMoveServers, startMoveServers } from "./servers";
+import { endMoveServers, sharesHost, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import type { SideVolume } from "./sides/types";
@@ -351,6 +358,10 @@ interface NewSide {
   notes?: string[];
   /** The free disk (GB) of a server the move inspected (the user's own, another app's). */
   diskFreeGb?: number;
+  /** The design option chosen at a cloud provider. */
+  option?: string;
+  /** Pins the new server's host key in place of the lost one's at the same address. */
+  pinAnew?: () => Promise<void>;
 }
 
 /** Stops when the Dockerfile the plan's image builds from isn't in the repository. */
@@ -491,6 +502,7 @@ async function cloudSide(
   const chosen = await pickOption(designOptions, options);
   return {
     target: targetOf(chosen, edge),
+    option: chosen.id,
     cost: chosen.cost,
     build: await builderFor(
       deps,
@@ -532,6 +544,69 @@ function answersMissing(what: string, questions: string): OpsCrewError {
   );
 }
 
+/** Where OpsCrew reached the server that is lost: its recorded login, and its public address. */
+interface LostHost {
+  own: OwnServerConnection | undefined;
+  address: ServerAddress | undefined;
+}
+
+/**
+ * The user's own server at the address of the lost one: a machine set up anew there. It is only
+ * told from the lost server by its host key, so it is reached with a known_hosts file of its own
+ * (`deps`), and `check` stops when its key is one the lost server had, or when none of that one is
+ * known here and the user didn't say that it is another machine (`confirmedOff`). The lost server's
+ * keys stay in OpsCrew's known_hosts until `pin`, once the move is recorded.
+ */
+async function newMachineThere(
+  deps: PhaseDeps,
+  lost: LostHost,
+  confirmedOff: boolean,
+): Promise<{
+  deps: PhaseDeps;
+  check(hostKey: ScannedHostKey): void;
+  pin(at: { host: string; port: number }, hostKey: ScannedHostKey): Promise<void>;
+  end(): Promise<void>;
+}> {
+  const { own, address } = lost;
+  const hosts = [own?.host, own?.publicIpv4, address?.ipv4, address?.ipv6].filter(
+    (host) => host !== undefined,
+  );
+  const known = await recordedKeys(deps, own, hosts, own?.port ?? 22);
+  const file = `${deps.paths.files.knownHosts}.new`;
+  await rm(file, { force: true });
+  const paths = { ...deps.paths, files: { ...deps.paths.files, knownHosts: file } };
+  return {
+    deps: { ...deps, paths },
+    check({ fingerprint }) {
+      if (known.fingerprints.size === 0) {
+        if (confirmedOff) return;
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          "The new server has the address of the lost one, and OpsCrew has no host key of the lost server on this computer, so it can't tell them apart. Nothing was changed.",
+          {
+            hint: `If you set that machine up anew yourself, run the same command again with \`--confirm-off ${APP_SERVER}\`. Otherwise run it on the computer that set up the lost server.`,
+          },
+        );
+      }
+      if (!known.fingerprints.has(fingerprint)) return;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "That server isn't lost: it has the host key OpsCrew recorded for the server you gave up. Nothing was changed.",
+        {
+          hint: `When it runs again with its data, no move is needed. When it was set up anew from a copy of its old disk, give it new host keys first (on the server: \`sudo rm /etc/ssh/ssh_host_*_key*\`, then \`sudo ssh-keygen -A\`, then restart SSH), and run the same command again.`,
+        },
+      );
+    },
+    async pin(at, hostKey) {
+      await forgetHostKeys(deps, hosts);
+      await writeKnownHost(deps.paths.files.knownHosts, knownHostsName(at.host, at.port), [
+        hostKey,
+      ]);
+    },
+    end: () => rm(file, { force: true }),
+  };
+}
+
 /**
  * The user's own server as the new side: its answers (public, served directly), recorded in the
  * usual slot, then connected (its host key confirmed, or `--host-key`) and inspected read-only for
@@ -544,12 +619,14 @@ async function ownServerSide(
   input: {
     plan: DeployPlan;
     facts: ProjectFacts;
-    fromOwn?: { host: string; port: number };
+    fromOwn?: OwnServerConnection;
     ownFirst?: OwnFirstApp;
+    /** The lost server's, in place of the check that the new one is another (feature 105). */
+    lost?: LostHost;
   },
   options: RetargetOptions,
 ): Promise<NewSide> {
-  const { plan, facts, fromOwn, ownFirst } = input;
+  const { plan, facts, fromOwn, ownFirst, lost } = input;
   const answers = ownFirst?.answers ?? options.ownServer;
   if (answers === undefined) throw answersMissing("your new server", "own");
   if (!answers.reachable || answers.serve === "tunnel") {
@@ -560,29 +637,40 @@ async function ownServerSide(
     );
   }
   if (
+    lost === undefined &&
     fromOwn !== undefined &&
     normalizeHostName(fromOwn.host) === normalizeHostName(answers.host) &&
     fromOwn.port === answers.port
   ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      options.serverLost === undefined
-        ? `${plan.app.name} already runs on that server, so there is nothing to move. Nothing was changed.`
-        : "The new server has the address of the lost one, so OpsCrew can't tell them apart. Nothing was changed.",
-      {
-        hint: `Run \`${RUN_COMMAND} --to own${options.serverLost === undefined ? "" : ` --server-lost ${APP_SERVER}`}\` with another server's answers.`,
-      },
+      `${plan.app.name} already runs on that server, so there is nothing to move. Nothing was changed.`,
+      { hint: `Run \`${RUN_COMMAND} --to own\` with another server's answers.` },
     );
   }
   if (ownFirst !== undefined) await recordOwnFirstApp(deps.paths, ownFirst);
   else await recordOwnServerAnswers(deps.paths, answers);
   const own = options.services?.own ?? {};
-  const { facts: host } = await connectAndInspectOwnServer(deps, {
-    hostKey: options.hostKey,
-    services: { ...own, host: boundHostAdapter(own.host) },
-    phase: "retarget",
-    detail: "the new side of a move",
-  });
+  // A Portainer's machine had no host key OpsCrew knew: what is there now answered the first check.
+  const anew =
+    lost !== undefined &&
+    plan.target.provider !== "portainer" &&
+    sharesHost(answers, [lost.own, lost.address])
+      ? await newMachineThere(deps, lost, options.confirmOff !== undefined)
+      : undefined;
+  let connected: Awaited<ReturnType<typeof connectAndInspectOwnServer>>;
+  try {
+    connected = await connectAndInspectOwnServer(anew?.deps ?? deps, {
+      hostKey: options.hostKey,
+      services: { ...own, host: boundHostAdapter(own.host) },
+      phase: "retarget",
+      detail: "the new side of a move",
+    });
+  } finally {
+    await anew?.end();
+  }
+  const { facts: host, session } = connected;
+  anew?.check(session.hostKey);
   if (host.arch !== "amd64" && host.arch !== "arm64") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -624,7 +712,15 @@ async function ownServerSide(
     deploy: plan.deploy,
     network: host,
     diskFreeGb: server.diskFreeGb,
-    notes: other === undefined ? [] : [sharedAccessWarning(other, ...others)],
+    notes: [
+      ...(other === undefined ? [] : [sharedAccessWarning(other, ...others)]),
+      ...(anew === undefined
+        ? []
+        : [
+            "That server has the lost one's address and another host key, so OpsCrew takes it for a machine that was set up anew. From now on OpsCrew trusts only its new key.",
+          ]),
+    ],
+    ...(anew === undefined ? {} : { pinAnew: () => anew.pin(session.connection, session.hostKey) }),
   };
 }
 
@@ -1093,6 +1189,13 @@ export async function startMove(
     );
   }
   requireAddressedOldSide(plan);
+  // A start that was cut off left the old side's connection set aside, and maybe the new side's in
+  // its place: back as it was, before anyone is asked.
+  const { retarget: cutOff } = await readServerAddresses(deps.paths);
+  if (cutOff?.fromOwn !== undefined || cutOff?.fromPortainer !== undefined) {
+    await restoreOldConnection(deps.paths, { from: from.provider, to: from.provider });
+    await endMoveServers(deps, undefined);
+  }
   const oldAddress = await liveOldSide(deps, plan, options);
   const to = await newTargetId(deps, plan, options);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
@@ -1105,7 +1208,8 @@ export async function startMove(
   const flags = await commandFlags(root, environment, appKey);
   if (to === from.provider) {
     if (to === "portainer") throw isLost ? lostBetweenPortainers() : betweenPortainers();
-    if (to !== "own") {
+    // A lost server may be made again at the same provider.
+    if (to !== "own" && !isLost) {
       const name = providerProfile(to).displayName;
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -1135,7 +1239,10 @@ export async function startMove(
   let lost: { proof: LostProof; empty: string[] } | undefined;
   if (isLost) {
     await requireLostValues(deps, plan, flags);
-    const proof = await requireLost(deps, plan, services);
+    const proof = await requireLost(deps, plan, services, {
+      confirmedOff: options.confirmOff !== undefined,
+      id: await createdServerId(deps, plan, options),
+    });
     lost = { proof, empty: await lostEmpty(deps, plan, { ...options, to }, flags) };
   }
 
@@ -1160,6 +1267,7 @@ export async function startMove(
                 facts,
                 ...(fromOwn !== undefined ? { fromOwn } : {}),
                 ...(ownFirst !== undefined ? { ownFirst } : {}),
+                ...(isLost ? { lost: { own: fromOwn, address: oldAddress } } : {}),
               },
               options,
             )
@@ -1216,12 +1324,14 @@ export async function startMove(
       servers: {
         ...(fromAddress !== undefined ? { from: fromAddress } : {}),
         ...(next.address !== undefined ? { next: next.address } : {}),
+        ...(lost?.proof.id !== undefined ? { fromId: lost.proof.id } : {}),
       },
       ...(options.engine !== undefined ? { engine: options.engine } : {}),
       ...(options.approvePlanHash !== undefined
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (options.confirmOff !== undefined) session.confirmedOff = true;
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
     // The new Portainer's record and token, before any change.
@@ -1245,6 +1355,8 @@ export async function startMove(
         ...lost,
         flags,
         to,
+        option: next.option,
+        startFlags: options.startFlags,
         notes: [
           ...(bucket !== undefined && "stays" in bucket ? [bucket.stays] : []),
           ...(next.notes ?? []),
@@ -1313,6 +1425,8 @@ export async function startMove(
     throw error;
   }
   const { session, next, empty } = started;
+  // Its login already holds the new key, which every later run pins again.
+  await next.pinAnew?.();
   deps.reporter.success(
     `Started the move of ${plan.app.name} to ${placeWords(next.target)}; opscrew/plan.yaml records each step.`,
   );
@@ -1322,6 +1436,21 @@ export async function startMove(
     `move from ${from.provider} to ${next.target.provider}${empty.length > 0 ? `, starting empty: ${empty.join(", ")}` : ""}${lost === undefined ? "" : ", without the lost server"}`,
   );
   return session;
+}
+
+/** The id of a lost server OpsCrew created, from the infrastructure state, when it says so. */
+async function createdServerId(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: Pick<RetargetOptions, "services" | "engine">,
+): Promise<string | undefined> {
+  const { provider } = plan.target;
+  if (!isCloudProvider(provider)) return undefined;
+  const outputs = await infrastructureOutputs(deps, plan, {
+    engine: options.services?.engine,
+    ...(options.engine !== undefined ? { preference: options.engine } : {}),
+  });
+  return outputs === undefined ? undefined : serverOfProvider(outputs, provider)?.id;
 }
 
 /** The same for a Portainer that is lost: what the other stop suggests needs it to answer. */

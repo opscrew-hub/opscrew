@@ -20,6 +20,7 @@ import {
   type ReplaceableToken,
   type RunProvisionOptions,
   readSavedPlanChanges,
+  remakesLostServer,
   removalConfirmPhrase,
   runProvision,
   type SavedPlanKind,
@@ -633,7 +634,9 @@ export async function runInfraCommand(
             : await findSavedPlan(deps.paths.files.plansDir, result.planHash);
         const saved = found !== undefined && !changesNothing(found) ? found : undefined;
         if (result.planHash !== undefined && saved !== undefined) {
-          if (saved.hasDestroy && named !== undefined) {
+          const deletes =
+            saved.hasDestroy || (plan !== undefined && remakesLostServer(plan, saved));
+          if (deletes && named !== undefined) {
             // The extra servers the plan deletes by their names at the provider (`<app>-<server>`).
             const phrase = plan === undefined ? named : removalConfirmPhrase(plan, saved);
             for (const name of phrase.split(" ")) confirmNames.add(name);

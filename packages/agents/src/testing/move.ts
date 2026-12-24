@@ -232,6 +232,8 @@ interface Effect {
   moves: [ModuleName, ModuleName][];
   creates: [ModuleName, CloudProvider][];
   destroys: ModuleName[];
+  /** It deletes what another provider's module left at an address that is made anew (105). */
+  clears?: boolean;
   unprotects: ModuleName[];
   dnsTo?: string;
   changes: ResourceChange[];
@@ -284,6 +286,13 @@ export class FakeMoveEngine implements IacEngine {
   readonly applied: string[] = [];
   #installed = new Set<string>();
   #effects = new Map<string, Effect>();
+  /**
+   * Ids of servers their provider deleted: the state still lists them, and a plan's own look at the
+   * provider drops them, so it neither changes nor deletes one.
+   */
+  readonly gone = new Set<string>();
+  /** What an apply that stopped had made at `module.server` besides the server, with its provider. */
+  strays: { provider: CloudProvider; resource: readonly [string, string] }[] = [];
   /** Addresses `stateRemove` took out of the state; they go with their module. */
   readonly #forgotten = new Set<string>();
   #counter = 0;
@@ -379,9 +388,13 @@ export class FakeMoveEngine implements IacEngine {
     }
     for (const [m, provider] of config.modules) {
       const server = servers[m];
-      if (!server) {
+      const other = server !== undefined && server.provider !== provider;
+      const missing = server !== undefined && !other && this.#serverMissing(m, server);
+      if (!server || other || missing) {
         effect.creates.push([m, provider]);
-        for (const resource of RESOURCES[provider]) {
+        if (other) this.#deleted(m, server, effect, details);
+        for (const resource of missing ? [SERVER_SPEC[provider]] : RESOURCES[provider]) {
+          if (this.#stray(m, provider, resource)) continue;
           const c = change(m, provider, resource, "create");
           effect.changes.push(c);
           details.push({
@@ -419,16 +432,18 @@ export class FakeMoveEngine implements IacEngine {
     for (const [m, server] of Object.entries(servers) as [ModuleName, FakeServer][]) {
       if (config.modules.has(m)) continue;
       effect.destroys.push(m);
-      for (const resource of RESOURCES[server.provider]) {
-        const c = change(m, server.provider, resource, "delete");
+      this.#deleted(m, server, effect, details);
+    }
+    if (!config.modules.has("server")) {
+      for (const { provider, resource } of this.strays) {
+        const c = change("server", provider, resource, "delete");
         if (this.#forgotten.has(c.address)) continue;
+        effect.clears = true;
         effect.changes.push(c);
-        const id =
-          resource[0] === SERVER_TYPE[server.provider] ? server.id : `${resource[1]}-${server.id}`;
         details.push({
           address: c.address,
           type: c.type,
-          change: { actions: ["delete"], before: { id, name: APP }, after: null },
+          change: { actions: ["delete"], before: { id: resource[1], name: APP }, after: null },
         });
       }
     }
@@ -440,10 +455,9 @@ export class FakeMoveEngine implements IacEngine {
       const target =
         config.dns !== undefined
           ? // A server this plan creates: its address is known after the apply.
-            (servers[config.dns]?.id ??
-            effect.creates
+            (effect.creates
               .filter(([m]) => m === config.dns)
-              .map(([, provider]) => NEW_SERVERS[provider].id)[0])
+              .map(([, provider]) => NEW_SERVERS[provider].id)[0] ?? servers[config.dns]?.id)
           : env[`TF_VAR_${config.dnsVariable}_ipv4`];
       if (target !== undefined && target !== this.state.dns) {
         effect.dnsTo = target;
@@ -474,6 +488,41 @@ export class FakeMoveEngine implements IacEngine {
         : {}),
     };
     return effect;
+  }
+
+  /** True when the provider deleted `server`, or the state forgot it: the plan makes it anew. */
+  #serverMissing(m: ModuleName, server: FakeServer): boolean {
+    const [type, name] = SERVER_SPEC[server.provider];
+    return this.gone.has(server.id) || this.#forgotten.has(`module.${m}.${type}.${name}`);
+  }
+
+  #stray(m: ModuleName, provider: CloudProvider, resource: readonly [string, string]): boolean {
+    return (
+      m === "server" &&
+      this.strays.some((each) => each.provider === provider && each.resource[0] === resource[0])
+    );
+  }
+
+  /** The deletes of what the state holds of `server` at module `m` and its provider still has. */
+  #deleted(
+    m: ModuleName,
+    server: FakeServer,
+    effect: Effect,
+    details: Record<string, unknown>[],
+  ): void {
+    for (const resource of RESOURCES[server.provider]) {
+      const c = change(m, server.provider, resource, "delete");
+      const itself = resource[0] === SERVER_TYPE[server.provider];
+      if (this.#forgotten.has(c.address) || (itself && this.gone.has(server.id))) continue;
+      effect.clears = true;
+      effect.changes.push(c);
+      const id = itself ? server.id : `${resource[1]}-${server.id}`;
+      details.push({
+        address: c.address,
+        type: c.type,
+        change: { actions: ["delete"], before: { id, name: APP }, after: null },
+      });
+    }
   }
 
   async plan(
@@ -508,7 +557,7 @@ export class FakeMoveEngine implements IacEngine {
         delete: count("delete"),
         replace: count("replace"),
       },
-      hasDestroy: effect.destroys.length > 0,
+      hasDestroy: effect.destroys.length > 0 || effect.clears === true,
       planJson: effect.planJson,
       ...(effect.moved.length > 0 ? { moves: effect.moved } : {}),
     };
@@ -519,7 +568,7 @@ export class FakeMoveEngine implements IacEngine {
     if (hash !== approval.approvedPlanHash) throw new Error("plan hash mismatch");
     const effect = this.#effects.get(hash);
     if (!effect) throw new Error("unknown plan");
-    if (effect.destroys.length > 0 && approval.allowDestroy !== true) {
+    if ((effect.destroys.length > 0 || effect.clears === true) && approval.allowDestroy !== true) {
       throw new Error("the plan deletes resources but the approval does not allow it");
     }
     this.applied.push(hash);
@@ -557,8 +606,12 @@ export class FakeMoveEngine implements IacEngine {
     }
     for (const [m, provider] of effect.creates) {
       const created = NEW_SERVERS[provider];
+      for (const address of this.#forgotten) {
+        if (address.startsWith(`module.${m}.`)) this.#forgotten.delete(address);
+      }
       this.state.servers[m] = { ...created, provider, protected: deleteProtected(provider) };
     }
+    this.strays = [];
     if (effect.dnsTo !== undefined) this.state.dns = effect.dnsTo;
     this.state.serial++;
     const config = await readConfig(dir);
@@ -576,6 +629,16 @@ export class FakeMoveEngine implements IacEngine {
     for (const address of addresses) this.#forgotten.add(address);
     this.state.serial++;
     this.events.push({ type: "state-rm", addresses: [...addresses] });
+  }
+
+  /** The addresses the state holds of the servers' modules, a server its provider deleted too. */
+  serverResources(): string[] {
+    const held = (Object.entries(this.state.servers) as [ModuleName, FakeServer][]).flatMap(
+      ([m, { provider }]) =>
+        RESOURCES[provider].map(([type, name]) => `module.${m}.${type}.${name}`),
+    );
+    const strays = this.strays.map(({ resource: [type, name] }) => `module.server.${type}.${name}`);
+    return [...held, ...strays].filter((address) => !this.#forgotten.has(address));
   }
 
   readonly providerSchemas = noProviderSchemas;

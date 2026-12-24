@@ -244,6 +244,14 @@ export interface RetargetOptions {
    */
   serverLost?: string;
   /**
+   * `--confirm-off app`: the user says that the machine which answers at the lost server's address,
+   * and which OpsCrew can't place, isn't that server. It never outweighs the recorded host key or
+   * the app itself.
+   */
+  confirmOff?: string;
+  /** The other flags a move's start got, as typed, for the commands that start it again. */
+  startFlags?: readonly string[];
+  /**
    * A lost server, in a terminal: the user types the name of a part that no source brings back,
    * to start it empty. Without it, or when it returns false, the move is refused.
    */

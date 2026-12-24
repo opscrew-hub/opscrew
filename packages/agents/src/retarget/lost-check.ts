@@ -8,9 +8,14 @@
  *   Another key is another machine at that address.
  * - **The app:** its certificate, its redirect or its health path at the server's own address.
  * - **Portainer:** whether it still lists the environment.
+ *
+ * Someone else's machine may have the address by now. What such a machine could have said is
+ * "can't tell" too, and only there the user's own word counts (`--confirm-off app`), never against
+ * the recorded host key or the app itself.
  */
 import { BlockList, isIP, Socket } from "node:net";
 import { checkServerIdentity, type TLSSocket, connect as tlsConnect } from "node:tls";
+import { PortainerCertificateError } from "@opscrew/connector-portainer";
 import {
   isUserFacingError,
   normalizeHostName,
@@ -78,14 +83,19 @@ export interface LostQuestion {
   domain: boolean;
   /** How often it is asked before silence counts. */
   tries: number;
+  /** `--confirm-off app`: the user says that a machine there OpsCrew can't place isn't theirs. */
+  confirmedOff?: boolean;
 }
 
 export type LostAnswer =
   | { kind: "lost"; proof: "deleted" | "silent"; lines: string[] }
   /** It answers: it isn't lost. `how` is a sentence. */
   | { kind: "answers"; how: string; hint: string }
-  /** OpsCrew can't tell. `why` is a sentence. */
-  | { kind: "unclear"; why: string; hint: string };
+  /**
+   * OpsCrew can't tell. `why` is a sentence. With `machine`, all of it was said by a machine that
+   * may be someone else's, so {@link LostQuestion.confirmedOff} answers it.
+   */
+  | { kind: "unclear"; why: string; hint: string; machine?: true };
 
 const TIMEOUT_MS = 10_000;
 /** Between two tries: with the timeouts, three of them take about a minute. */
@@ -123,7 +133,7 @@ type Finding =
   /** Another machine than the recorded one is at that address. */
   | { kind: "other"; line: string }
   | { kind: "silent"; line: string }
-  | { kind: "unclear"; why: string; hint: string };
+  | { kind: "unclear"; why: string; hint: string; machine?: true };
 
 /** The recorded host keys of an SSH login: the pinned lines, and the fingerprint in its record. */
 interface RecordedKeys {
@@ -132,18 +142,19 @@ interface RecordedKeys {
   types: Set<string>;
 }
 
-async function recordedKeys(
-  question: LostQuestion,
+export async function recordedKeys(
+  deps: Pick<PhaseDeps, "paths">,
+  own: Pick<OwnServerConnection, "hostKey"> | undefined,
   hosts: readonly string[],
   port: number,
 ): Promise<RecordedKeys> {
-  const text = (await readTextIfExists(question.deps.paths.files.knownHosts)) ?? "";
+  const text = (await readTextIfExists(deps.paths.files.knownHosts)) ?? "";
   const pinned = hosts
     .flatMap((host) => keysFor(text, knownHostsName(host, port)))
     .map((entry) => entry.split(" "));
   const fingerprints = pinned.map(([, key = ""]) => hostKeyFingerprint(key));
   const types = pinned.map(([type = ""]) => type);
-  const recorded = question.own?.hostKey;
+  const recorded = own?.hostKey;
   if (recorded !== undefined && !fingerprints.includes(recorded)) {
     fingerprints.push(recorded);
     // OpsCrew records the Ed25519 key's fingerprint whenever a server has one.
@@ -166,6 +177,7 @@ async function askSsh(
       kind: "unclear",
       why: `A machine at ${words} refuses SSH connections, so something is running there.`,
       hint: GIVE_UP,
+      machine: true,
     };
   }
   const { keys } = await scanHostKeys({ host, port, runner: question.deps.runner });
@@ -188,6 +200,7 @@ async function askSsh(
         ? `A machine answers SSH at ${words}, and OpsCrew has no host key of your server on this computer to compare it with.`
         : `A machine answers SSH at ${words}, but OpsCrew could not read a host key it can compare with your server's.`,
     hint: `Run the command on the computer that set up the server, or try again in a few minutes. ${GIVE_UP}`,
+    machine: true,
   };
 }
 
@@ -253,6 +266,7 @@ async function askWeb(
     kind: "unclear",
     why: `Something is running at the old server's address (${list}), and OpsCrew can't tell whether it is your old server.`,
     hint: GIVE_UP,
+    machine: true,
   };
 }
 
@@ -301,6 +315,7 @@ async function askDomain(question: LostQuestion, domain: string): Promise<Findin
     kind: "unclear",
     why: `${domain} answers with HTTP ${status}, and OpsCrew can't tell whether your old server is behind it.`,
     hint: down,
+    machine: true,
   };
 }
 
@@ -330,7 +345,12 @@ async function askServer(question: LostQuestion, probe: LostProbe): Promise<Find
   if (login !== undefined && !hosts.has(normalizeHostName(login))) {
     hosts.set(normalizeHostName(login), "the address you log in to it at");
   }
-  const recorded = await recordedKeys(question, [...publicHosts, ...(login ? [login] : [])], port);
+  const recorded = await recordedKeys(
+    question.deps,
+    own,
+    [...publicHosts, ...(login ? [login] : [])],
+    port,
+  );
   const findings: Finding[] = [];
   for (const [host, words] of hosts) {
     const ssh = await askSsh(question, probe, { host, port, words }, recorded);
@@ -393,6 +413,7 @@ async function askPortainer(
       kind: "unclear",
       why: "The machine your Portainer ran on refuses the connection, so it is running but Portainer isn't.",
       hint: `Start Portainer there, ${RUN_AGAIN}. ${GIVE_UP}`,
+      machine: true,
     });
   } else if (answer === "silent") {
     findings.push({ kind: "silent", line: "Your Portainer: no answer." });
@@ -436,6 +457,8 @@ async function askPortainer(
         hint: deps.redactor.redact(
           error.hint ?? "Check Portainer, and run the same command again.",
         ),
+        // Another certificate than the pinned one may be another machine's Portainer.
+        ...(error instanceof PortainerCertificateError ? { machine: true as const } : {}),
       });
     }
   }
@@ -462,7 +485,8 @@ export async function askOldSide(question: LostQuestion): Promise<LostAnswer> {
   const probe = question.services.lostProbe ?? defaultLostProbe;
   const sleep =
     question.services.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-  let unclear: Extract<LostAnswer, { kind: "unclear" }> | undefined;
+  // Every doubt of every round, by what it says: one that went away again is still a doubt.
+  const doubts = new Map<string, Extract<Finding, { kind: "unclear" }>>();
   let lines: string[] = [];
   let deleted = false;
   for (let round = 0; round < question.tries; round++) {
@@ -474,15 +498,26 @@ export async function askOldSide(question: LostQuestion): Promise<LostAnswer> {
     const { findings } = asked;
     const answers = findings.find((finding) => finding.kind === "answers");
     if (answers?.kind === "answers") return { kind: "answers", how: answers.how, hint: NOT_LOST };
-    const doubt = findings.find((finding) => finding.kind === "unclear");
-    if (doubt?.kind === "unclear") unclear = doubt;
+    for (const finding of findings) {
+      if (finding.kind === "unclear") doubts.set(finding.why, finding);
+    }
     deleted = asked.deleted;
     lines = findings.flatMap((finding) => ("line" in finding ? [finding.line] : []));
     // Another machine there, or an environment that is gone, says more than silence does.
-    if (unclear === undefined && findings.some((finding) => finding.kind === "other")) break;
+    if (doubts.size === 0 && findings.some((finding) => finding.kind === "other")) break;
   }
-  if (unclear !== undefined) return unclear;
-  return { kind: "lost", proof: deleted ? "deleted" : "silent", lines };
+  const said = [...doubts.values()];
+  // What no machine there said comes first: the user's word doesn't help against it.
+  const last = said.findLast((doubt) => doubt.machine !== true) ?? said.at(-1);
+  if (last !== undefined && (last.machine !== true || question.confirmedOff !== true)) return last;
+  return {
+    kind: "lost",
+    proof: deleted ? "deleted" : "silent",
+    lines: [
+      ...lines,
+      ...said.map(({ why }) => `${why} You say it isn't your old server (--confirm-off app).`),
+    ],
+  };
 }
 
 /** What to do about an old server that answers. */

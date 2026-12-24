@@ -13,6 +13,7 @@ import { OpsCrewError, tfstateFile, toPosixRelative } from "@opscrew/core";
 import type { EnginePreference } from "@opscrew/iac-engine";
 import {
   type InfraLayout,
+  lostLayout,
   type MoveLayoutName,
   moveLayout,
   type RenderedFile,
@@ -20,9 +21,12 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  type DeployTarget,
   isCloudProvider,
+  isCloudTarget,
   type Requirements,
   type Retarget,
+  targetArch,
 } from "@opscrew/plan-schema";
 import { renderedCheckKeyLine } from "../check/provision";
 import type { PhaseDeps } from "../context";
@@ -119,6 +123,8 @@ export interface MoveSession {
    * the move's layouts adopt into `module "dns"` with `import` blocks.
    */
   adoptRecords?: UserRecords["ids"];
+  /** `--confirm-off app` in this run: a machine at a lost server's address isn't that server. */
+  confirmedOff?: boolean;
 }
 
 /** The app's DNS records on Cloudflare that are the user's, not OpsCrew's (a Portainer side). */
@@ -486,9 +492,29 @@ export async function recordAdopted(session: MoveSession): Promise<void> {
   delete session.adoptRecords;
 }
 
-/** The move's layout `name`, from the old side (`plan.retarget.from`) to the new one (`plan.target`). */
+/**
+ * The move's layout `name`, from the old side (`plan.retarget.from`) to the new one (`plan.target`).
+ * A lost server OpsCrew created was never renamed: `finish` is {@link lostLayout}, and in every
+ * other layout the old side is an address, that server's.
+ */
 export function layoutOf(session: Pick<MoveSession, "plan">, name: MoveLayoutName): InfraLayout {
-  return moveLayout(name, oldSideTarget(moveOf(session)), session.plan.target);
+  const move = moveOf(session);
+  const from = oldSideTarget(move);
+  const { app, target } = session.plan;
+  if (move.lost === undefined || !isCloudTarget(from)) return moveLayout(name, from, target);
+  if (name === "finish") return lostLayout(from, target);
+  const { provider, edge } = from;
+  const address: DeployTarget = {
+    provider: "own",
+    mode: "vps-compose",
+    arch: targetArch(from),
+    access: "public",
+    edge,
+    // Reached through the edge as before, so the app's records keep their addresses.
+    shares: { app: app.name, provider },
+  };
+  const layout = moveLayout(name, address, target);
+  return { ...layout, providers: [...new Set([...layout.providers, provider])] };
 }
 
 /**

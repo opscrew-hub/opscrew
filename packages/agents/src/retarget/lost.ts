@@ -9,7 +9,9 @@
  * - **`--finish`:** the old side is forgotten. Nothing of it is deleted, as nothing answered.
  *
  * Its records, secrets and keys stay on this computer until `--finish`. `plan.retarget.lost` says
- * the move is one of these.
+ * the move is one of these. A server OpsCrew created is asked for at its provider first
+ * (`lost-provider.ts`), and its replacement may be on that provider again. The user's own server may
+ * be set up anew at the address of the lost one ({@link inPlace}).
  */
 import { isAbsolute, join } from "node:path";
 import {
@@ -21,31 +23,24 @@ import {
 import type { ApprovalRequest } from "@opscrew/contracts";
 import {
   canonicalJson,
-  exists,
   formatMoney,
   isUserFacingError,
   listText,
   OpsCrewError,
   readTextIfExists,
   sha256Hex,
-  tfstateFile,
   upperFirst,
 } from "@opscrew/core";
-import { hasLogin, portainerStackName, usesTunnel } from "@opscrew/iac-templates";
+import { hasLogin, portainerStackName } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
-  gameServerAgentOf,
-  hasLocalStorage,
   isCloudProvider,
-  linuxGsmOf,
-  monitoringServerName,
-  servicesOn,
+  isCloudTarget,
   snapshotOffsiteOf,
-  webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { isDataEncrypted } from "../crypt";
+import { destroyTexts } from "../destroy/texts";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { appImageOf, imageReference } from "../promote/image";
@@ -59,26 +54,28 @@ import {
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { reasonOf } from "../shared/errors";
 import { readValidJson } from "../shared/files";
-import { refuseMailServer } from "../shared/mail-server";
 import { requireOwnServerRecord } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
 import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
+import { askProvider, newServerMade, type ProviderAnswer } from "./lost-provider";
+import { LOST_FLAG, LOST_NAME, lostParts, NOTHING, partWords, refused } from "./lost-refusals";
 import { oldPrimaries } from "./old-primary";
+import { oldServer, sameAddress, sharesHost } from "./servers";
 import { auditMove, type MoveSession, moveOf, remoteFor } from "./session";
 import { placeWords, sideWords } from "./sides";
 import { ABORT_COMMAND, emptyLoses, FINISH_COMMAND, managedDns, RUN_COMMAND } from "./texts";
 import type { RetargetOptions } from "./types";
 import { stepBefore } from "./window";
 
-/** The name typed to give the app's server up, and the only one `--server-lost` takes so far. */
-export const LOST_NAME = APP_SERVER;
-const LOST_FLAG = `--server-lost ${LOST_NAME}`;
-const NOTHING = "Nothing was changed.";
+export { LOST_NAME, lostParts, refuseUnsupportedLost } from "./lost-refusals";
+
 /** Three tries over about a minute before silence counts; a later run asks once. */
 const FULL_TRIES = 3;
+/** The user's own word for a machine at the old address that OpsCrew can't place. */
+const OFF_FLAG = `--confirm-off ${APP_SERVER}`;
 
 /** Start of the title of the approval that gives the app's server up. */
 const SERVER_LOST_TITLE = "The app's server is lost:";
@@ -96,183 +93,111 @@ export function isLostMove(session: { plan: Pick<DeployPlan, "retarget"> }): boo
   return session.plan.retarget?.lost !== undefined;
 }
 
-const refused = (message: string, hint: string): OpsCrewError =>
-  new OpsCrewError("PHASE_PRECONDITION", `${message} ${NOTHING}`, { hint });
-
-/** The way on where this version has no move for a lost server: nothing there needs the old one. */
-const elsewhere = (data = "put its data back from your own copies"): string =>
-  `If your provider has a backup or a snapshot of the whole server, restore it in its console: then nothing needs to move. Otherwise set the app up in a new environment (\`opscrew env add <name>\`, then \`opscrew design\` and \`opscrew provision\` with \`--env <name>\`), ${data}, and point its domain there.`;
-
 /**
- * Servers the autoscaler made on demand (feature 100's pool) may still run and bill, and only the
- * lost server knew them. Refused until T10021, which replaces this with: delete them with the
- * pool's own token, then go on.
+ * Stops on a `--confirm-off` that confirms nothing: another name, or no move off a lost server.
+ * @throws OpsCrewError `INVALID_INPUT`.
  */
-export function requireNoPoolServers(plan: Pick<DeployPlan, "app" | "scaling">): void {
-  if (plan.scaling?.pool === undefined) return;
-  throw refused(
-    `The autoscaler on the lost server also made servers for ${plan.app.name} (scaling.pool), and this version can't look after them without it.`,
-    "Delete the servers it made in your provider's console, take scaling.pool out of opscrew/plan.yaml with the policy that uses it, then run the same command again.",
+export function requireConfirmOff(name: string | undefined, lost: boolean): void {
+  if (name === undefined) return;
+  if (name === LOST_NAME && lost) return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    lost
+      ? `--confirm-off ${name}: the lost server's name here is ${LOST_NAME}. ${NOTHING}`
+      : `--confirm-off says that a machine isn't the server you gave up, so it needs ${LOST_FLAG}. ${NOTHING}`,
+    { hint: `Use \`${LOST_FLAG} ${OFF_FLAG}\` together.` },
   );
 }
 
 /**
- * Every refusal of a lost server that needs no question to anyone, before any connection or change
- * (plan "Not in this version"). `flags` are the environment's command flags.
+ * How the old side is asked from what this computer knows, before a move and during one: a server
+ * OpsCrew created at its provider first, whose list decides, and then where it answered.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the provider can't be asked.
  */
-export function refuseUnsupportedLost(plan: DeployPlan, name: string, flags: string): void {
-  const { app, target } = plan;
-  if (name !== LOST_NAME) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `--server-lost ${name}: OpsCrew can only replace the app's own server so far. ${NOTHING}`,
-      {
-        hint: `Run \`${RUN_COMMAND} --to <target> ${LOST_FLAG}${flags}\` when the app's server is lost. A database whose standby runs on another server moves there with \`opscrew db promote <name>${flags}\`.`,
-      },
-    );
-  }
-  if (target.provider !== "own" && target.provider !== "portainer") {
-    throw refused(
-      isCloudProvider(target.provider)
-        ? `OpsCrew created the server of ${app.name}, and this version replaces only your own server or your Portainer when it is lost.`
-        : `${app.name} has no server of its own that could be lost: it runs on ${placeWords(target)}.`,
-      elsewhere(),
-    );
-  }
-  if (target.provider === "own" && madeByOpsCrew(target)) {
-    throw refused(
-      `OpsCrew created the server ${app.name} runs on, and this version replaces only your own server or your Portainer when it is lost.`,
-      elsewhere(),
-    );
-  }
-  refuseMailServer(
-    plan,
-    `${RUN_COMMAND} ${LOST_FLAG}`,
-    "OpsCrew can't set a lost mail server up again yet",
-    elsewhere("put the mailboxes back from your own copy"),
-  );
-  if (linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) !== undefined) {
-    throw refused(
-      `${app.name} runs a game server, whose world and saves were on the lost server, and OpsCrew can't replace such a server yet.`,
-      elsewhere("put its world back from your own copy"),
-    );
-  }
-  if (webProcessOf(plan) === undefined) {
-    throw refused(
-      `${app.name} has no web process, and OpsCrew can only replace the server of an app it can check through its address.`,
-      elsewhere(),
-    );
-  }
-  if (isDataEncrypted(plan)) {
-    throw refused(
-      `${app.name}'s data is encrypted at rest, and OpsCrew can't replace a lost server with encrypted data yet.`,
-      `Your data isn't gone when it was copied off the server: \`opscrew restore <id> --from offsite --key-file <file>\` puts such a copy into another environment that runs. ${elsewhere("restore the copy there")}`,
-    );
-  }
-  if (Object.keys(plan.deployment.postgresDataGenerations ?? {}).length > 0) {
-    throw refused(
-      `${app.name}'s PostgreSQL was moved to a newer version in place, and OpsCrew can't replace a lost server with such a database yet.`,
-      `Your data isn't gone when it was copied off the server: \`opscrew restore <id> --from offsite --key-file <file>\` puts such a copy into another environment that runs. ${elsewhere("restore the copy there")}`,
-    );
-  }
-  requireNoPoolServers(plan);
-  if (target.provider === "own" && (target.home !== undefined || target.swarm === true)) {
-    throw refused(
-      `${app.name} ran ${target.home !== undefined ? "on a server at home" : "on a Docker Swarm"}, and OpsCrew can't replace one that is lost yet.`,
-      elsewhere(),
-    );
-  }
-  if (target.provider === "portainer" && target.swarm === true) {
-    throw refused(
-      `${app.name} ran on a Docker Swarm in your Portainer, and OpsCrew can't replace one that is lost yet.`,
-      elsewhere(),
-    );
-  }
-  const tunnel =
-    usesTunnel(plan) ||
-    (target.provider === "own" && target.access === "tunnel") ||
-    (target.provider === "portainer" &&
-      (target.web.mode === "tunnel" || target.redeploy === "cloudflare"));
-  if (tunnel) {
-    throw refused(
-      `${app.name}, or an add-on of it, is reached through a Cloudflare Tunnel that ran on the lost server, and OpsCrew can't move that to a new server yet.`,
-      elsewhere(),
-    );
-  }
-  if (target.provider === "portainer" && target.web.mode === "proxy" && managedDns(plan)) {
-    throw refused(
-      `${app.name} was served behind your own proxy with its DNS on Cloudflare, and a move switches address records only.`,
-      elsewhere(),
-    );
-  }
-  if (plan.environment?.runner === "server") {
-    throw refused(
-      `${app.name}'s deploys ran on the lost server itself (environment.runner: server), so nothing can deploy to a new one.`,
-      `Set \`runner: github\` under environment in opscrew/plan.yaml, run \`opscrew design${flags}\`, then run the same command again. After the move you can turn it back on.`,
-    );
-  }
-  if (plan.network?.publicSsh === false) {
-    throw refused(
-      "Public SSH is closed on your servers, and the new server must reach them before it joins the app's private network. The lost server can't open it any more.",
-      `On each of your other servers that still runs, allow SSH again: \`sudo ufw allow 22/tcp\` in your provider's console, and port 22 in its firewall there. Then in opscrew/plan.yaml set network.publicSsh to true, take network.publicSshAllowedCidrs out and put its addresses in security.sshAllowedCidrs, and run the same command again. After the move, \`opscrew secure --close-public-ssh${flags}\` closes it again.`,
-    );
-  }
-  requirePromoted(plan, flags);
-}
-
-/** True for a server of the user's kind that OpsCrew made, for this app or for another. */
-const madeByOpsCrew = (target: Extract<DeployPlan["target"], { provider: "own" }>): boolean =>
-  target.created !== undefined || target.shares !== undefined;
-
-/** A database with a standby has a better source than any copy: it is used first. */
-function requirePromoted(plan: DeployPlan, flags: string): void {
-  for (const service of plan.services) {
-    if (!service.enabled || service.replica === undefined) continue;
-    const on = service.server ?? APP_SERVER;
-    const fenced = plan.deployment.replicas?.[service.name]?.fencedAt !== undefined;
-    if (on === APP_SERVER) {
-      throw refused(
-        `${service.name} has a standby on ${serverWords(service.replica.server)}, which holds its data, and it has not taken over yet.`,
-        `Run \`opscrew db promote ${service.name}${flags}\` first, then run the same command again.`,
-      );
-    }
-    if (service.replica.server === APP_SERVER && !fenced) {
-      throw refused(
-        `The standby of ${service.name} was on the lost server. The database itself runs on ${serverWords(on)} and is not affected, but the plan still waits for that standby.`,
-        `Take \`replica\` out of ${service.name} in opscrew/plan.yaml, then run the same command again. After the move, put it back and run \`opscrew provision${flags}\` to make a new standby.`,
-      );
-    }
-  }
-}
-
-/** How the old side is asked from what this computer knows, before a move and during one. */
 async function askFor(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: NonNullable<RetargetOptions["services"]>,
-  how: { tries: number; domain: boolean },
-): Promise<LostAnswer> {
+  how: {
+    tries: number;
+    domain: boolean;
+    confirmedOff?: boolean | undefined;
+    /** A created server's id, before the move records it. */
+    id?: string | undefined;
+    /** False once a new server of its name is at the same provider. */
+    byName?: boolean | undefined;
+  },
+): Promise<LostAnswer & { id?: string | undefined }> {
+  const { id, byName, confirmedOff, ...asked } = how;
   const local = await readServerAddresses(deps.paths);
   const move = plan.retarget;
-  return askOldSide({
+  const target = move === undefined ? plan.target : oldSideTarget(move);
+  let listed: Extract<ProviderAnswer, { kind: "gone" }> | undefined;
+  if (isCloudTarget(target)) {
+    const answer = await askProvider(deps, plan, target.provider, services, {
+      id: id ?? local.retarget?.fromId,
+      byName,
+    });
+    if (answer.kind === "listed") return { ...answer, kind: "answers" };
+    listed = answer;
+  }
+  const answer = await askOldSide({
     deps,
     services,
     plan,
-    target: move === undefined ? plan.target : oldSideTarget(move),
+    target,
     address: move === undefined ? local.deployment : local.retarget?.from,
     own: move === undefined ? local.own : local.retarget?.fromOwn,
     portainer:
       move === undefined
         ? await readPortainerConnection(deps.paths)
         : local.retarget?.fromPortainer,
-    ...how,
+    ...asked,
+    confirmedOff: confirmedOff === true,
   });
+  if (listed === undefined || answer.kind !== "lost") return answer;
+  return {
+    kind: "lost",
+    proof: listed.proof,
+    lines: [listed.line, ...answer.lines],
+    id: id ?? listed.id,
+  };
+}
+
+/**
+ * True when nothing of a lost server can come back: OpsCrew created it, and its provider deleted
+ * it. Nobody is asked about it after the new side is made: its address may be someone else's.
+ */
+function deletedForGood(session: Pick<MoveSession, "plan">): boolean {
+  const move = moveOf(session);
+  return isCloudProvider(move.from.target.provider) && move.lost?.proof === "deleted";
+}
+
+/** True when `--finish` asks the old side once more before it forgets it. */
+export const asksOldSide = async (
+  session: Pick<MoveSession, "plan" | "servers" | "deps">,
+): Promise<boolean> => !deletedForGood(session) && !(await inPlace(session));
+
+/**
+ * True when the new side is where the lost server was: the same machine set up anew, or an address
+ * the provider gave again. What answers there is the new side, so the old one is asked no more.
+ */
+export async function inPlace(
+  session: Pick<MoveSession, "plan" | "servers" | "deps">,
+): Promise<boolean> {
+  const { from, next } = session.servers;
+  if (from !== undefined && next !== undefined && sameAddress(from, next)) return true;
+  if (session.plan.target.provider !== "own") return false;
+  const { own, retarget } = await readServerAddresses(session.deps.paths);
+  return own !== undefined && sharesHost(own, [from, retarget?.fromOwn]);
 }
 
 /** What the check of a lost server came to: `retarget.lost`, and what was asked, line by line. */
 export interface LostProof {
   proof: "deleted" | "silent";
   lines: string[];
+  /** A created server's id at its provider, when anything here knows it. */
+  id?: string | undefined;
 }
 
 /**
@@ -284,12 +209,13 @@ export async function requireLost(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: NonNullable<RetargetOptions["services"]>,
+  how: { confirmedOff: boolean; id: string | undefined },
 ): Promise<LostProof> {
   const words = sideWords(plan.target, "old");
   deps.reporter.step(
     `Asking whether ${words} still exists (up to about a minute; it changes nothing)`,
   );
-  const answer = await askFor(deps, plan, services, { tries: FULL_TRIES, domain: true });
+  const answer = await askFor(deps, plan, services, { ...how, tries: FULL_TRIES, domain: true });
   if (answer.kind === "lost") return answer;
   throw notLost(words, answer, NOTHING);
 }
@@ -300,31 +226,18 @@ function notLost(
   unchanged: string,
   hint = answer.hint,
 ): OpsCrewError {
+  const other =
+    answer.kind === "unclear" && answer.machine === true
+      ? ` If you know that this isn't your old server, for example because its provider gave the address to someone else, run the same command again with \`${OFF_FLAG}\`.`
+      : "";
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     answer.kind === "answers"
       ? `${upperFirst(words)} is not lost. ${answer.how} ${unchanged}`
       : `OpsCrew can't tell whether ${words} is lost, so it goes no further. ${answer.why} ${unchanged}`,
-    { hint },
+    { hint: `${hint}${other}` },
   );
 }
-
-/** The parts of the app's data that were on its server, by the name `--empty` takes. */
-export function lostParts(plan: DeployPlan): string[] {
-  return [
-    ...servicesOn(plan, APP_SERVER).map((service) => service.name),
-    ...(hasLocalStorage(plan) ? ["app"] : []),
-    ...(monitoringServerName(plan) === APP_SERVER ? ["monitoring"] : []),
-  ];
-}
-
-/** A part in words: a service's name, the app's own files, the monitoring's figures. */
-const partWords = (part: string): string =>
-  part === "app"
-    ? "the app's own files"
-    : part === "monitoring"
-      ? "the monitoring's figures and logs"
-      : part;
 
 /** What starting `part` empty loses, for a database with the plainest words (plan 2.3). */
 function partLoses(plan: DeployPlan, part: string): string {
@@ -342,7 +255,7 @@ function partLoses(plan: DeployPlan, part: string): string {
 export async function lostEmpty(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: Pick<RetargetOptions, "empty" | "nameEmpty" | "to">,
+  options: Pick<RetargetOptions, "empty" | "nameEmpty" | "to" | "option" | "startFlags">,
   flags: string,
 ): Promise<string[]> {
   const parts = lostParts(plan);
@@ -367,16 +280,30 @@ export async function lostEmpty(
   }
   const missing = parts.filter((part) => !named.has(part));
   if (missing.length === 0) return parts;
-  const all = parts.map((part) => `--empty ${part}`).join(" ");
+  const again = startCommand(options, { empty: parts, option: options.option });
   throw refused(
     `The lost server held ${listText(missing.map(partWords))}, and OpsCrew has nothing to bring ${missing.length === 1 ? "it" : "them"} back from.`,
     [
       "There are three ways on.",
       "1. If your provider has a backup or a snapshot of the whole server, restore it in its console: then this move isn't needed.",
       "2. If you have a dump or a copy on another computer, keep it safe: after the move you can load it into the new server yourself.",
-      `3. To start without that data, name each part: \`${RUN_COMMAND} --to ${options.to ?? "<target>"} ${LOST_FLAG} ${all}${flags}\`.`,
+      `3. To start without that data, name each part: \`${again}${flags}\`.`,
     ].join(" "),
   );
+}
+
+/** The command that starts this move again, with everything the user typed. */
+function startCommand(
+  options: Pick<RetargetOptions, "to" | "startFlags">,
+  chosen: { empty: readonly string[]; option?: string | undefined },
+): string {
+  return [
+    `${RUN_COMMAND} --to ${options.to ?? "<target>"}`,
+    LOST_FLAG,
+    ...(chosen.option === undefined ? [] : [`--option ${chosen.option}`]),
+    ...(options.startFlags ?? []),
+    ...chosen.empty.map((part) => `--empty ${part}`),
+  ].join(" ");
 }
 
 /**
@@ -548,7 +475,10 @@ export async function approveLost(
     proof: LostProof;
     empty: readonly string[];
     flags: string;
-    to: string;
+    to: RetargetOptions["to"];
+    /** The design option of a cloud provider the move takes. */
+    option?: string | undefined;
+    startFlags?: readonly string[] | undefined;
     /** More about the new side: its builder, the bucket that stays, the apps beside it. */
     notes: readonly string[];
   },
@@ -562,6 +492,8 @@ export async function approveLost(
   const price = plan.cost.monthly;
   const parts = lostParts(plan);
   const promoted = oldPrimaries(plan);
+  const created = isCloudProvider(from.provider);
+  const comesBack = !(created && proof.proof === "deleted") && !(await inPlace(session));
   const details = [
     `${upperFirst(old)} is given up, and ${name} is set up again on ${fresh}.`,
     "",
@@ -583,14 +515,18 @@ export async function approveLost(
     await versionLine(session),
     price.amount === 0
       ? `It costs nothing extra on ${fresh}.`
-      : `It costs ${formatMoney(price)} per month on ${fresh}. What you still pay for the lost server, you cancel yourself.`,
+      : `It costs ${formatMoney(price)} per month on ${fresh}.${created && proof.proof === "deleted" ? "" : " What you still pay for the lost server, you cancel yourself."}`,
+    ...(created
+      ? [
+          `What the lost server left at ${placeWords(from)} (such as its firewall and its SSH key) goes with the plan you approve next. That plan deletes no server, volume or snapshot.`,
+        ]
+      : []),
     ...input.notes,
     managedDns(plan)
       ? `The DNS records of ${plan.dns.domain} point to the new address as soon as OpsCrew has it.`
       : "OpsCrew shows you the new address for your DNS records as soon as it has it.",
     `There is no way back once the new side exists: until then \`${ABORT_COMMAND}${flags}\` undoes the move.`,
-    "",
-    comesBackText(plan, from),
+    ...(comesBack ? ["", comesBackText(plan, from)] : []),
     ...rotationText(plan, flags),
   ].join("\n");
   const hash = sha256Hex(
@@ -605,15 +541,10 @@ export async function approveLost(
     confirmPhrase: LOST_NAME,
   });
   if (!approval.approved) {
-    const again = [
-      `${RUN_COMMAND} --to ${input.to}`,
-      LOST_FLAG,
-      ...empty.map((part) => `--empty ${part}`),
-    ].join(" ");
     throw typedApprovalRefused(
       "The move was not started",
       approval.reason,
-      `${again}${flags}`,
+      `${startCommand(input, input)}${flags}`,
       LOST_NAME,
       hash,
     );
@@ -629,19 +560,15 @@ export async function approveLost(
 
 /**
  * Whether the new side holds anything yet, after which the move only goes forward: the created
- * server (in the state even when the apply that made it stopped part way), the user's own server
+ * server (`newServerMade`; what else a stopped apply left is no server, and an abort removes it), the user's own server
  * once its host plan ran, or the app's stacks in Portainer.
  */
 export async function newSideExists(session: MoveSession): Promise<boolean> {
-  const { deps, plan, engine, env } = session;
+  const { deps, plan } = session;
   const { step } = moveOf(session);
   if (isCloudProvider(plan.target.provider)) {
     if (session.servers.next !== undefined || !stepBefore(step, "created")) return true;
-    // An app without managed DNS or other servers has no infrastructure state yet.
-    const state = tfstateFile(deps.paths);
-    if (!(await exists(state))) return false;
-    const resources = await engine.stateResources(state, { env });
-    return resources.some((address) => address.startsWith("module.server."));
+    return newServerMade(session, plan.target.provider);
   }
   if (plan.target.provider === "portainer") {
     if (!stepBefore(step, "deployed")) return true;
@@ -656,16 +583,30 @@ const goBackHint = (flags: string): string =>
 
 /**
  * The second full check, right before the first change on the new side (plan 2.2). Skipped once
- * something exists there: from then on the move only goes forward.
+ * something exists there: from then on the move only goes forward. Skipped too where the new
+ * server has the old one's address: only the new one's pinned host key can log in there.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the old side answers or OpsCrew can't tell.
  */
 export async function requireStillLost(session: MoveSession): Promise<void> {
-  if (!isLostMove(session) || (await newSideExists(session))) return;
-  const { deps, plan, services } = session;
+  if (!isLostMove(session) || (await newSideExists(session)) || (await inPlace(session))) return;
+  const { deps, plan, services, confirmedOff } = session;
   const words = sideWords(moveOf(session).from.target, "old");
   deps.reporter.step(`Asking once more whether ${words} still exists, before anything is created`);
-  const answer = await askFor(deps, plan, services, { tries: FULL_TRIES, domain: true });
-  if (answer.kind === "lost") return;
+  const answer = await askFor(deps, plan, services, {
+    tries: FULL_TRIES,
+    domain: true,
+    confirmedOff,
+  });
+  if (answer.kind === "lost") {
+    if (confirmedOff !== true) return;
+    await auditMove(session, {
+      kind: "phase",
+      action: "retarget server lost",
+      decision: "approved",
+      detail: answer.lines.join(" "),
+    });
+    return;
+  }
   const back = goBackHint(await flagsOf(deps));
   throw notLost(
     words,
@@ -675,8 +616,29 @@ export async function requireStillLost(session: MoveSession): Promise<void> {
   );
 }
 
+/** The stop when a lost server's provider lists it again before the new one is planned. */
+export async function listedAgain(
+  session: Pick<MoveSession, "plan" | "deps">,
+  answer: Extract<ProviderAnswer, { kind: "listed" }>,
+): Promise<OpsCrewError> {
+  return notLost(
+    sideWords(moveOf(session).from.target, "old"),
+    { ...answer, kind: "answers" },
+    "Nothing was created.",
+    goBackHint(await flagsOf(session.deps)),
+  );
+}
+
 const flagsOf = ({ paths }: Pick<PhaseDeps, "paths">): Promise<string> =>
   commandFlags(paths.root, paths.environment, paths.app);
+
+/** False once the move's new server has the lost one's name at the same provider. */
+async function stillByName(session: MoveSession): Promise<boolean> {
+  const { plan } = session;
+  return (
+    moveOf(session).from.target.provider !== plan.target.provider || !(await newSideExists(session))
+  );
+}
 
 /** One short question to the old side; what goes wrong while asking says nothing about it. */
 async function askOnce(session: MoveSession): Promise<LostAnswer> {
@@ -684,6 +646,7 @@ async function askOnce(session: MoveSession): Promise<LostAnswer> {
   try {
     const domain = !managedDns(plan) || stepBefore(moveOf(session).step, "created");
     return await askFor(deps, plan, services, {
+      byName: await stillByName(session),
       tries: 1,
       domain: domain && stepBefore(moveOf(session).step, "switched"),
     });
@@ -696,10 +659,10 @@ async function askOnce(session: MoveSession): Promise<LostAnswer> {
 /**
  * Each later run of a lost move asks the old side once (plan 3). While nothing exists on the new
  * side an answer stops the run and points to `--abort`. Afterwards OpsCrew warns, and offers to
- * stop what runs there.
+ * stop what runs there. Nobody is asked where nothing of it can answer ({@link asksOldSide}).
  */
 export async function lookAtOldSide(session: MoveSession): Promise<void> {
-  if (!isLostMove(session)) return;
+  if (!isLostMove(session) || !(await asksOldSide(session))) return;
   const answer = await askOnce(session);
   if (answer.kind !== "answers") return;
   const { deps, plan } = session;
@@ -753,14 +716,17 @@ async function offerStop(session: MoveSession): Promise<void> {
         ...clearByHand(plan, from).map((line) => `  ${line}`),
       ].join("\n"),
     );
-  if (from.provider !== "own") {
+  if (from.provider === "portainer") {
     byHand();
     return;
   }
   const { name } = plan.app;
   const { look, stop } = stopScripts(name);
   try {
-    const { host, port } = await requireOwnServerRecord(deps.paths, "fromOwn");
+    const { host, port } =
+      from.provider === "own"
+        ? await requireOwnServerRecord(deps.paths, "fromOwn")
+        : { host: oldServer(session).ipv4, port: 22 };
     const shell = remoteFor(deps, session.services, session.deployKey.privateKeyFile, host, port);
     const seen = await shell.run(look, { timeoutMs: 60_000 });
     if (seen.exitCode !== 0) throw new Error("its Docker did not answer");
@@ -806,20 +772,32 @@ async function offerStop(session: MoveSession): Promise<void> {
 }
 
 /**
- * `--finish` asks the old side in full once more: `true` when it answers as itself, so the app is
- * taken off it as in any move. Otherwise nothing there is touched: OpsCrew only forgets it. A look
+ * `--finish` asks the old side in full once more: `true` when the user's own answers as itself, so
+ * the app is taken off it as in any move. A server its provider cancelled only gets a warning: it
+ * ends by itself. Otherwise nothing there is touched: OpsCrew only forgets it. A look
  * that can't tell never keeps the move open for good.
  */
 export async function oldSideReturned(session: MoveSession): Promise<boolean> {
+  if (!(await asksOldSide(session))) return false;
   const { deps, plan, services } = session;
+  const { provider } = moveOf(session).from.target;
   const words = sideWords(moveOf(session).from.target, "old");
   deps.reporter.step(`Asking whether ${words} is still gone (up to about a minute)`);
-  const answer = await askFor(deps, plan, services, { tries: FULL_TRIES, domain: false }).catch(
-    (error: unknown): LostAnswer => {
-      if (!isUserFacingError(error)) throw error;
-      return { kind: "unclear", why: reasonOf(error), hint: "" };
-    },
-  );
+  const byName = await stillByName(session);
+  const answer = await askFor(deps, plan, services, {
+    tries: FULL_TRIES,
+    domain: false,
+    byName,
+  }).catch((error: unknown): LostAnswer => {
+    if (!isUserFacingError(error)) throw error;
+    return { kind: "unclear", why: reasonOf(error), hint: "" };
+  });
+  if (answer.kind === "answers" && isCloudProvider(provider)) {
+    deps.reporter.warn(
+      `${upperFirst(words)} still exists. ${answer.how} OpsCrew deletes nothing there and forgets it now: copy off it what you need, then end it in ${destroyTexts(provider).console}.`,
+    );
+    return false;
+  }
   if (answer.kind === "answers") {
     deps.reporter.warn(
       `${upperFirst(words)} answers again. ${answer.how} It may hold data that is newer than what the app runs on now: copy what you need before you type ${plan.app.name}, since finishing deletes the app's data there.`,
@@ -840,6 +818,27 @@ export async function oldSideReturned(session: MoveSession): Promise<boolean> {
 export async function requireLostAbort(session: MoveSession): Promise<void> {
   if (!isLostMove(session) || moveOf(session).abort !== undefined) return;
   if (await newSideExists(session)) throw noWayBack(await flagsOf(session.deps));
+}
+
+/**
+ * The standbys that were on the lost server and that the user took out of the plan: their
+ * primaries keep a replication slot for each, with its log and no limit once the deploy took
+ * `replica` out, until `opscrew provision` drops it.
+ */
+export function slotLines(plan: DeployPlan, flags: string): string[] {
+  const names = plan.services
+    .filter(
+      (service) =>
+        service.enabled &&
+        service.replica === undefined &&
+        (service.server ?? APP_SERVER) !== APP_SERVER &&
+        plan.deployment.replicas?.[service.name]?.server === APP_SERVER,
+    )
+    .map((service) => service.name);
+  if (names.length === 0) return [];
+  return [
+    `Run \`opscrew provision${flags}\` soon: ${listText(names)} still ${names.length === 1 ? "keeps its" : "keep their"} log for the standby that was on the lost server, and that fills the disk in time. It drops what it keeps for it, after you approve. Then put \`replica\` back in opscrew/plan.yaml and run it again for a new standby.`,
+  ];
 }
 
 /** Why a lost move whose new side exists can't be aborted, with the way on. */

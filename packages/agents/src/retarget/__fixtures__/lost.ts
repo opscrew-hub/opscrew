@@ -1,7 +1,13 @@
 import { writeFile } from "node:fs/promises";
-import type { ApprovalRequest, CommandResult } from "@opscrew/contracts";
+import type { ApprovalRequest, AppServer, CommandResult } from "@opscrew/contracts";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type CloudProvider,
+  type DeployPlan,
+  DeployPlanSchema,
+  isCloudProvider,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { networked } from "../../network/__fixtures__/plans";
 import {
   recordOwnServer,
@@ -42,8 +48,11 @@ const FENCED = "2026-10-13T11:00:05.000Z";
 type PlanWithoutNetwork = Omit<DeployPlan, "network">;
 
 export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "interactive"> {
-  /** What the app ran on, and lost (default: the user's own server). */
-  from?: "own" | "portainer";
+  /**
+   * What the app ran on, and lost (default: the user's own server). A cloud provider's: OpsCrew
+   * created the server, and its provider deleted it (`w.listed` changes what it says).
+   */
+  from?: "own" | "portainer" | CloudProvider;
   /**
    * Where its PostgreSQL was: on the lost server with all its data (`lost`), or promoted to the
    * extra server `data` before, with the deploys paused as `opscrew db promote` leaves them.
@@ -65,6 +74,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const h = await moveHarness({
     ...(options.dns !== undefined ? { dns: options.dns } : {}),
     ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
+    ...(isCloudProvider(from) ? { from } : {}),
   });
   const { network: _none, ...live } = h.plan;
   const base: PlanWithoutNetwork = {
@@ -122,7 +132,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
       serve: "dns-only",
       hostKey: ED25519_FINGERPRINT,
     });
-  } else {
+  } else if (from === "portainer") {
     await recordPortainerConnection(h.paths, {
       url: PORTAINER_URL,
       certFingerprint: PORTAINER_CERT.fingerprint,
@@ -153,13 +163,18 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   );
   if (promoted) await recordGeneratedEntries(h.deps, "network", privateKeys);
 
-  // The infrastructure state holds no server module for the app, and its records name the old side.
-  h.engine.state.servers = {};
-  if (h.engine.state.dns !== undefined) h.engine.state.dns = OLD_IPV4;
-  Object.assign(h.engine, {
-    stateResources: async () =>
-      Object.keys(h.engine.state.servers).map((module) => `module.${module}.server.this`),
-  });
+  // A server OpsCrew created is in the infrastructure state, with what else its module made. Any
+  // other old side is no module there, and the app's records name its address.
+  const created = isCloudProvider(from) ? h.engine.state.servers.server : undefined;
+  if (created === undefined) {
+    h.engine.state.servers = {};
+    if (h.engine.state.dns !== undefined) h.engine.state.dns = OLD_IPV4;
+  } else {
+    h.engine.gone.add(created.id);
+  }
+  Object.assign(h.engine, { stateResources: async () => h.engine.serverResources() });
+  /** What the old server's provider lists of it, or the error of its API. */
+  const provider = { lists: [] as AppServer[] | Error };
 
   /** Every call that reached for the old side, other than the look for it. */
   const touched: string[] = [];
@@ -257,8 +272,23 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   const ownHost = new FakeHostServer(preparedServerFacts(h.paths.projectId));
   /** The environments the user's Portainer lists, once it answers. */
   const environments = { ids: [] as number[] };
+  const listing = (id: CloudProvider) => {
+    const api = h.services.servers?.[id];
+    if (api === undefined || created === undefined || id !== created.provider) return api;
+    return {
+      ...api,
+      findAppServers: async (...args: Parameters<typeof api.findAppServers>) => {
+        if (provider.lists instanceof Error) throw provider.lists;
+        const made = await api.findAppServers(...args);
+        return [...provider.lists, ...made.filter((server) => server.id !== created.id)];
+      },
+    };
+  };
   const services: RetargetServices = {
     ...h.services,
+    servers: Object.fromEntries(
+      Object.keys(h.services.servers ?? {}).map((id) => [id, listing(id as CloudProvider)]),
+    ),
     remote,
     lostProbe: probe,
     serverHost: guarded(net.adapter),
@@ -320,6 +350,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     webs,
     keys,
     environments,
+    /** What the lost server's provider lists: nothing, until a test says otherwise. */
+    provider,
+    /** The lost server OpsCrew created, as its provider lists it. */
+    server: { id: created?.id ?? "", name: "shop", status: "off" } satisfies AppServer,
     asked,
     merge,
     /** The options that start this world's move. */

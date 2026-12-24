@@ -23,7 +23,14 @@ import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
 import { dnssrvMove } from "./dnssrv";
-import { isLostMove, LOST_NAME, lookAtOldSide, refuseUnsupportedLost } from "./lost";
+import {
+  inPlace,
+  isLostMove,
+  LOST_NAME,
+  lookAtOldSide,
+  refuseUnsupportedLost,
+  requireConfirmOff,
+} from "./lost";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
@@ -74,6 +81,7 @@ async function continueMove(
       },
     );
   }
+  requireConfirmOff(options.confirmOff, move.lost !== undefined);
   if (options.option !== undefined) {
     deps.reporter.warn(
       `--option only applies when a move starts; the move to ${to} continues with the server it chose.`,
@@ -142,18 +150,19 @@ async function continueMove(
     ...(options.engine !== undefined ? { engine: options.engine } : {}),
     ...(options.approvePlanHash !== undefined ? { approvePlanHash: options.approvePlanHash } : {}),
   });
+  if (options.confirmOff !== undefined) session.confirmedOff = true;
   await lookAtOldSide(session);
   return session;
 }
 
 /**
  * With the old side lost the app is offline until its records change: without managed DNS the user
- * gets the new address as soon as OpsCrew has it.
+ * gets the new address as soon as OpsCrew has it, unless it is the old one.
  */
-function sayNewAddress(session: MoveSession): void {
+async function sayNewAddress(session: MoveSession): Promise<void> {
   const { plan, servers, deps } = session;
   if (!isLostMove(session) || servers.next === undefined) return;
-  if (managedDns(plan) || dnssrvMove(plan)) return;
+  if (managedDns(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
   deps.reporter.info(
     [
       ...manualRecords(plan, servers.next),
@@ -173,7 +182,7 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
         break;
       case "renamed":
         stop = await prepareStep(session, options);
-        if (stop === undefined) sayNewAddress(session);
+        if (stop === undefined) await sayNewAddress(session);
         break;
       case "created":
         stop = await deployStep(session, options);
@@ -232,6 +241,9 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (options.confirmOff !== undefined && plan.retarget === undefined) {
+    requireConfirmOff(options.confirmOff, options.serverLost !== undefined);
+  }
   // Before the refusals below, whose way on needs the server that is gone.
   const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
   if (startsLost && options.serverLost !== undefined) {

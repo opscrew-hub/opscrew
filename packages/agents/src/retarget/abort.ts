@@ -23,6 +23,7 @@ import { previousBucketKeyFile } from "../provision/storage";
 import {
   abortedCost,
   pollUntil,
+  readServerAddresses,
   restoreOldConnection,
   type ServerAddress,
   stopBilling,
@@ -32,7 +33,8 @@ import { runPhase } from "../shared/phase-status";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { oldSideTarget, previousTarget } from "./layouts";
-import { LOST_NAME, noWayBack, requireLostAbort } from "./lost";
+import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
+import { abortLeftovers } from "./lost-provider";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -349,6 +351,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   const to = session.plan.target;
   // Both buckets' keys when the move takes the bucket along, before anything is changed.
   const keys = await movingBucketKeys(session);
+  const cloudLost = isLostMove(session) && isCloudProvider(from.provider);
   // The deploy secrets may point to the new side from the deploy step on. They go back before it is
   // removed: a push deploys to the old side then, and never puts the app on the new one again,
   // wherever the abort stops. Every run stores them until that step is on record.
@@ -373,7 +376,8 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     }
     const dnsStop = await pointDnsBack(session, flags);
     if (dnsStop !== undefined) return dnsStop;
-    if (move.step !== "started") {
+    // With a created server lost, only what an apply that stopped part way made is left to remove.
+    if (move.step !== "started" && (!cloudLost || (await abortLeftovers(session)))) {
       const stop = await removeNewSide(session, {
         ...options,
         beforeRemoval: pointSecretsBack,
@@ -401,7 +405,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   }
 
   // 3. A cloud old server's rename back to `module.server`.
-  if (isCloudProvider(from.provider)) {
+  if (isCloudProvider(from.provider) && !cloudLost) {
     const stop = await renameBack(session, flags);
     if (stop !== undefined) return stop;
   }
@@ -415,6 +419,10 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   // original files; the deploy files too when the move changed them (asked while the old side's
   // login is still set aside).
   const filesMoved = await deployFilesChanged(session);
+  if (isLostMove(session) && (await inPlace(session))) {
+    // The machine set up anew there keeps its key to itself: the lost server's is in its record.
+    await forgetHostKeys(deps, [(await readServerAddresses(deps.paths)).own?.host]);
+  }
   await restoreOldConnection(deps.paths, { from: from.provider, to: to.provider });
   const cost = await oldCost(session);
   const removedAt = deps.clock.now().toISOString();
@@ -438,7 +446,13 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     // The old app server's member of the private network is `app` again.
     ...(rest.network !== undefined ? { network: networkBeforeMove(session.plan) } : {}),
   };
-  await writeFinalFiles(session, restored, layoutOf(session, "both"), "infra");
+  // A lost server was never renamed, so the layout of its module alone is the plan's own.
+  await writeFinalFiles(
+    session,
+    restored,
+    layoutOf(session, cloudLost ? "finish" : "both"),
+    "infra",
+  );
   if (keys !== undefined) await writeStorageFiles(session, restored);
   const oldAddress = session.servers.from;
   await endMoveKey(deps, move, "aborted");

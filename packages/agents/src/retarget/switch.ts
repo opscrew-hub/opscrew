@@ -27,7 +27,7 @@ import {
   TTL_DRAIN_MS,
 } from "./dnssrv";
 import { oldSideTarget } from "./layouts";
-import { isLostMove, rotationText } from "./lost";
+import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
 import { oldServer } from "./servers";
@@ -242,6 +242,12 @@ export function manualRecords(plan: DeployPlan, next: ServerAddress): string[] {
   ];
 }
 
+/** True when the new side has the lost server's address, so no record has to change. */
+function sameRecords(session: Pick<MoveSession, "servers">, next: ServerAddress): boolean {
+  const { from } = session.servers;
+  return from !== undefined && sameIp(from.ipv4, next.ipv4) && from.ipv6 === next.ipv6;
+}
+
 /** The web server the new side starts at the switch, in words. */
 function edgeWords(plan: DeployPlan): string {
   return plan.target.provider === "portainer"
@@ -382,6 +388,11 @@ async function switchByHand(
   const old = sideWords(move.from.target, "old");
   const records = manualRecords(plan, next);
   const url = publicUrl(plan, next.ipv4);
+  // A new server at the lost one's own address: the records lead there already.
+  if (isLostMove(session) && sameRecords(session, next)) {
+    await recordSwitched(session, { url: `http://${next.ipv4}` });
+    return undefined;
+  }
   if (options.dnsSwitched === true) {
     await auditMove(session, {
       kind: "approval",
@@ -639,7 +650,13 @@ async function settleSwitch(
     const from = session.servers.from;
     const problem = await waitForDns(session, domain, {
       fresh: [next.ipv4, next.ipv6],
-      old: [from?.ipv4, from?.ipv6],
+      // A new server may have the lost one's address: then it is no old one.
+      old: [from?.ipv4, from?.ipv6].filter(
+        (at) =>
+          ![next.ipv4, next.ipv6].some(
+            (mine) => mine !== undefined && at !== undefined && sameIp(mine, at),
+          ),
+      ),
     });
     if (problem !== undefined) {
       throw refuse({
@@ -720,19 +737,16 @@ export async function completeSwitch(session: MoveSession): Promise<RetargetResu
   await recordServerAddress(deps.paths, newServer(session));
   deps.reporter.success(`${plan.app.name} now runs on ${placeWords(plan.target)} at ${site}.`);
   const cloud = isCloudProvider(from.provider);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const asks = lost && (await asksOldSide(session));
   return {
     step: "switched",
     done: true,
     next: [
       `Check your app at ${site}.`,
-      ...(lost
-        ? rotationText(
-            plan,
-            await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
-          )
-        : []),
+      ...(lost ? [...slotLines(plan, flags), ...rotationText(plan, flags)] : []),
       lost
-        ? `When you are happy with it, run \`${FINISH_COMMAND}\`: OpsCrew asks once more whether ${old} is gone, then forgets it and publishes the final files. It needs nothing from ${old}.`
+        ? `When you are happy with it, run \`${FINISH_COMMAND}\`: OpsCrew ${asks ? `asks once more whether ${old} is gone, then forgets it` : `forgets ${old}`} and publishes the final files. It needs nothing from ${old}.`
         : cloud
           ? `When you are happy with it, run \`${FINISH_COMMAND}\` to delete ${old} (it is billed until then).`
           : `When you are happy with it, run \`${FINISH_COMMAND}\` to remove the app from ${old}.`,

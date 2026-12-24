@@ -173,6 +173,8 @@ export interface PlanAndApplyOptions {
    * (default: the app's name).
    */
   confirmPhrase?: (plan: SavedPlan) => string;
+  /** True for a plan that deletes nothing and needs that typed name all the same. */
+  needsName?: (plan: SavedPlan) => boolean;
   /**
    * The next step when the provider cannot create the server's size in its location, instead of
    * "Run `opscrew design` to pick another …, then run the command again" (a move picks another
@@ -1132,9 +1134,8 @@ export async function planAndApply(
     ? `Rename ${plural(saved.moves?.length ?? 0, "resource")} in the infrastructure state (nothing changes in the cloud)`
     : (options.approvalTitle ??
       `Apply the infrastructure plan on ${providers} (${create} to create, ${update} to update, ${del} to delete, ${replace} to replace${imports > 0 ? `, ${imports} to import` : ""})`);
-  const confirmPhrase = saved.hasDestroy
-    ? (options.confirmPhrase?.(saved) ?? deployPlan.app.name)
-    : undefined;
+  const named = saved.hasDestroy || options.needsName?.(saved) === true;
+  const confirmPhrase = named ? (options.confirmPhrase?.(saved) ?? deployPlan.app.name) : undefined;
   const approval = await deps.approvals.request({
     kind: "iac-apply",
     title,
