@@ -784,9 +784,11 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
 
     it("keeps status when an empty list takes the agent's only action", async () => {
       const { design, planWith } = await nativeDesigns();
-      await planWith({ ...AGENT, allowedActions: ["config-edit"], writableConfigs: [FILE] });
+      // The plan's query needs status, so this agent has none.
+      const { query: _query, ...quiet } = AGENT;
+      await planWith({ ...quiet, allowedActions: ["config-edit"], writableConfigs: [FILE] });
       expect((await design([])).gameServer?.agent).toEqual({
-        ...AGENT,
+        ...quiet,
         allowedActions: ["status"],
       });
     });

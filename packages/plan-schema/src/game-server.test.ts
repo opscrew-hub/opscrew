@@ -1189,23 +1189,27 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           gameServer: { agent: VALID_FULL_AGENT },
         }),
       );
-      now["legacy declared"] = sha256(
-        DeclaredAppSchema.parse({
-          schemaVersion: 1,
-          game: {
-            runtime: "linuxgsm",
-            linuxgsm: { serverScript: "armarserver" },
-            console: "linuxgsm",
-            agent: {
-              enabled: true,
-              allowedActions: ["status", "config-edit"],
-              writableConfigs: [
-                { path: "serverfiles/server.cfg", allowedKeys: ["hostname", "maxplayers"] },
-              ],
-            },
+      const entry = { path: "server.cfg", allowedKeys: ["hostname", "maxplayers"] };
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          console: "linuxgsm",
+          agent: {
+            enabled: true,
+            allowedActions: ["status", "config-edit"],
+            writableConfigs: [entry],
           },
-        }),
-      );
+        },
+      });
+      // The recorded value named serverfiles/server.cfg, which a declared app may no longer do
+      // (#559): only the path is put back, so the hash still covers everything else.
+      const agent = declared.game?.agent;
+      const parsed = agent && "writableConfigs" in agent ? agent.writableConfigs?.[0] : undefined;
+      expect(parsed).toEqual(entry);
+      if (parsed !== undefined) parsed.path = "serverfiles/server.cfg";
+      now["legacy declared"] = sha256(declared);
       const expected = Object.fromEntries(
         Object.entries(BEFORE).filter(([name]) => !name.startsWith("schema ")),
       );
