@@ -873,9 +873,17 @@ npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.
 2. **With a file** it lists the settings in it: the name a grant uses, the type, and whether a plan may let
    owners change it or only see it. It never shows a value. Settings that are named or shaped like a
    secret are only counted, and so are lists and blocks. **A name without a value is only counted too**,
-   because any stray word in a file, such as a password, looks the same. This is about `unturned`,
-   `miniyaml` and `properties` files. To grant one you know, name it: `--allow Server/Use_FakeIP`. It
-   is granted as text.
+   because any stray word in a file, such as a password, looks the same. To grant one you know, name it:
+   `--allow Server/Use_FakeIP`. It is granted as text. These count as names without a value:
+   - in `unturned`, `miniyaml` and `properties` files, a name alone;
+   - in `ini`, `keyvalue` and `properties` files, a name with only `=` signs after it, such as the end of
+     a Base64 text (`abc==`), and `name=` when nothing in the file has a value. `MOTD=` beside other
+     settings is listed.
+
+   In `.properties`, `.cfg` and `.con` files a line of words can be a setting by the format's own rules:
+   the first word is its name. So the list can show the first word of a text in such a file.
+
+   For the names without a value:
    - **`--show-empty`** lists those names too, marked `no value`. Such a word can be part of a text that
      isn't a setting, so grant only the ones the game has. Names shaped like a secret stay hidden.
    - It needs a file whose format is certain: something in it is in a block, or you pass `--format`. A
@@ -1071,25 +1079,26 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   An INI section may also end in `GameSession` after the game's own name, such as
   `/Script/Mordhau.MordhauGameSession` or `TIGameSession`; the keys in it are checked as everywhere.
   `SessionId`, `SessionKey` and every other such name stay refused.
-- **Read-write fields may not name a port, an address, code, a location, loaded content, an admin or a
-  database.**
+- **Read-write fields may not name a port, an address, code, a location, loaded content, an admin, a
+  moderator or a database.**
   Only the field's own key counts, never its section or parent. Its name is split at punctuation,
   capital letters and digits, and a field is kept to `access: read` when a part is one of:
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV`, and `OPTIONS` right after `LAUNCH`, `JAVA`, `JVM` or `STARTUP` |
   | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` (as in `fs_game`) |
   | Content loaded | `MOD`, `PLUGIN`, `ADDON`, `MODULE`, `WORKSHOP` |
   | Connections | `PROXY`, `DATABASE`, `CONNECTION` right before `STRING` |
 
   Each part counts in the plural too, such as `startupCommands`. A part ending in `port`, `host`,
-  `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`, `filename`, `exe`, `dll` or `args`
+  `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`, `filename`, `exe`, `dll`, `args` or `script`
   counts as well, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
-  above it counts: `/ports/1`, `/plugins/0`, `/adminIds/1`. Who is an admin isn't a setting
+  above it counts: `/ports/1`, `/plugins/0`, `/adminIds/1`. Who is an admin or a moderator isn't a setting
   either: `admin` counts as a name's last word (`serverAdmins`), before a word for a list (`admin_ids`,
-  `adminlist`) and for every name in such a list (`/admins/bob`), but not in `only_admins_can_pause`. Common words such as `Support`, `Teleport`, `Ghost` or `Profile` don't count, and `hostname` stays editable. In `armacfg` the event handlers,
+  `adminlist`) and for every name in such a list (`/admins/bob`), but not in `only_admins_can_pause`. `moderator` counts in the
+  same way. Common words such as `Support`, `Teleport`, `Ghost`, `Profile` or `Transcript` don't count, and `hostname` stays editable. In `armacfg` the event handlers,
   which hold code, are kept to `access: read` too: `regularCheck`, `doubleIdDetected` and every name
   like `onUserConnected`. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
