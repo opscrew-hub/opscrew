@@ -1309,8 +1309,8 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         host,
         run: (command, options) => {
           const text = `${command}\n${options?.input ?? ""}`;
-          const ofPool = /pool_program:|# opscrew-host: (privilege|autoscale\.inspect|record\.|pool\.)/;
-          return (ofPool.test(text) ? poolRemote : readyRemote)(host).run(command, options);
+          const pooled = /pool_program:|opscrew-host: (privilege|autoscale\.inspect|record|pool)\b/;
+          return (pooled.test(text) ? poolRemote : readyRemote)(host).run(command, options);
         },
       });
       const s = await setup({
