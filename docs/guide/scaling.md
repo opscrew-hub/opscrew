@@ -714,8 +714,9 @@ With both web copies and workers on demand, the try is a web copy.
   (744 hours), must fit `monthlyBudgetCap`, and each worker's servers its `monthlyShare`. Otherwise
   design refuses the plan. Write the cap in the currency of the created servers' prices. When your own
   servers are priced in another one, the approval names the exchange rate it used.
-- **A provider may bill whole hours.** At Hetzner a server that runs for ten minutes costs one hour, so
-  servers that come and go often cost more than the minutes they ran. A longer `cooldownSeconds` helps.
+- **A provider may bill whole hours.** At Hetzner a server that runs for ten minutes costs one hour. So
+  that a copy never costs two of them at once, OpsCrew makes the next server of the same name only when
+  the paid hour is over.
 - **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the
   deploy runner too) can create anything that token allows. Set a limit or a spending alert for that
   project at the provider.
@@ -732,6 +733,9 @@ With both web copies and workers on demand, the try is a web copy.
   would delete the other's. `npx opscrew provision` refuses to install when the project already has
   servers with your app's name that neither this computer nor `app` knows, but it can't see an app that
   has no server there at that moment.
+- **A new server needs a few minutes** before it serves: it starts, installs Docker and gets your app's
+  image from `app`. That suits a load that lasts, such as busy hours. For short peaks, use servers you
+  keep.
 - **It isn't for every app.** Copies on demand are refused with SQLite, a kept folder or volumes, whose
   data is on one server's disk; in the environment of [previews](previews.md); and on a server of yours
   that is reached only through a Cloudflare Tunnel.
