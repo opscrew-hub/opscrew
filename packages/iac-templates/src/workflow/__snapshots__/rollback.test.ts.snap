@@ -1162,7 +1162,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 0
           fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
+          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
@@ -1305,7 +1305,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
           if (( failed )); then exit "$failed"; fi
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
+          if grep -qxF '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
             echo "moved=true" >> "$GITHUB_OUTPUT"
             printf '%s\\n' 'opscrew-deployed: prod none waiting' | tee -a "$GITHUB_STEP_SUMMARY" || true
           fi
@@ -2695,7 +2695,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 0
           fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
+          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
           if [ "$database" != keep ]; then
             if [ -z "$running" ] || [ "$running" = "$target" ]; then
@@ -2865,7 +2865,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
           if (( failed )); then exit "$failed"; fi
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
+          if grep -qxF '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
             echo "moved=true" >> "$GITHUB_OUTPUT"
             printf '%s\\n' 'opscrew-deployed: prod none waiting' | tee -a "$GITHUB_STEP_SUMMARY" || true
           fi
@@ -4300,7 +4300,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 0
           fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
+          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
           if [ "$MODE" = rollback ]; then
             if [ "$database" = keep ]; then echo 'A rollback runs no release command: the data and the schema stay as they are.'; else echo 'A rollback runs no release command.'; fi
@@ -4500,7 +4500,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
           if (( failed )); then exit "$failed"; fi
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
+          if grep -qxF '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then
             echo "moved=true" >> "$GITHUB_OUTPUT"
             printf '%s\\n' 'opscrew-deployed: prod none waiting' | tee -a "$GITHUB_STEP_SUMMARY" || true
           fi

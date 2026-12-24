@@ -209,7 +209,7 @@ describe.skipIf(!findExecutable("git")).each([
   "#509: no deploy of a move is live before the switch: %s",
   (_name, harness, options) => {
     const start = async () => {
-      const h = await moveHarness({ dns: "other", interactive: false, ...harness });
+      const h = await moveHarness({ dns: "none", interactive: false, ...harness });
       const said = deployLines(h);
       // The check from outside would reach the old side, which answers.
       const outside: string[] = [];

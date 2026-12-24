@@ -91,6 +91,7 @@ import {
   withApply,
 } from "./session";
 import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
+import type { MoveSide } from "./sides/types";
 import { ABORT_COMMAND, approveCommand, providerWords, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 import { copiesData } from "./window";
@@ -975,8 +976,26 @@ async function deployedInThisMove(session: MoveSession): Promise<boolean> {
 }
 
 /**
+ * On a server, when the move has no data to copy: the marker says `copied` until the switch is
+ * settled (`settleSwitch`). The deploys start the app there but don't check it through its domain,
+ * which still leads to the old side, nor say that the version is live (#509).
+ */
+async function leaveCheckToMove(session: MoveSession, side: MoveSide, words: string) {
+  if (side.markMove === undefined) return;
+  await side.markMove(session, "copied");
+  await auditMove(session, {
+    kind: "remote-exec",
+    action: "leave the app's check to the move",
+    target: words,
+    decision: "approved",
+    detail: `the deploys on ${words} start the app, and the move checks it there until the switch`,
+  });
+}
+
+/**
  * Step 4: with a private network, the new app server joins it first (`joinMoveNetwork`); on a
- * server, when the move copies data (FR-3027), the marker that holds the app for it, before the
+ * server, the marker that holds the app for the data the move copies (FR-3027), or that leaves its
+ * check to the move when it copies none ({@link leaveCheckToMove}), before the
  * deploy secrets point to the new side (a server's over SSH, or the build values for the user's
  * Portainer), so every deploy there sees it; deploy files that differ for the new side wait for
  * their pull request first; then the new side's deploy: on a server the deploy workflow puts the
@@ -1003,6 +1022,7 @@ export async function deployStep(
   const words = sideWords(plan.target, "new");
   // A server's deploys bring up only the image and the services until the window copied the data.
   const waits = side.markMove !== undefined && copiesData(plan);
+  if (!waits) await leaveCheckToMove(session, side, words);
   if (waits) {
     await side.markMove?.(session, "waiting");
     await auditMove(session, {

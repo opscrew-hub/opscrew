@@ -372,12 +372,13 @@ export const MOVE_WAITING_NOTICE =
   "::notice::A move to this server copies the app's data here first (opscrew retarget), so this deploy pulled the image and started only the app's services. The release command, the app, its workers and cron start after the copy.";
 
 /**
- * What the start script prints when it deploys the app on a move's copied data; the start step
+ * What the start script prints when it deploys the app before a move's switch, on the data the move
+ * copied or with none to copy ({@link MOVE_WAITING} says {@link MOVE_COPIED}); the start step
  * reads it, and the check from outside is skipped: the app's domain still leads to the server the
  * move left.
  */
 export const MOVE_COPIED_NOTICE =
-  "::notice::A move to this server copied the app's data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.";
+  "::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.";
 
 /**
  * What the start script prints for a Docker game server without a web process when it deploys on

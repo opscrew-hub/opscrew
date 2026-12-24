@@ -302,5 +302,5 @@ volumes:
       o: size=1m,uid=${OPSCREW_DEPLOY_UID:?OPSCREW_DEPLOY_UID is not set; deploy with the OpsCrew workflow},gid=${OPSCREW_DEPLOY_GID:?OPSCREW_DEPLOY_GID is not set; deploy with the OpsCrew workflow},mode=0755,noexec,nosuid,nodev
 === .github/workflows/opscrew-deploy.yml sha256:e8aabdfabff19152949fae97481f65507e14643a92f26185c7f27f0576e6b98f
 === opscrew/deploy-steps/deploy-upload.sh sha256:10fc7602f4a00aa406ab3c575875654ba531d424fe8510b9dd1feacf554fda24
-=== opscrew/deploy-steps/deploy-start.sh sha256:f01dc35fd389ca1e36da8b68dd03b565c25265fcc55cc616aeb2608afded2fd4
+=== opscrew/deploy-steps/deploy-start.sh sha256:4a28f9e90dd63940fb045e5a84acfd07e05968ff0b747742481786e39648dd5a
 === opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e

@@ -63,7 +63,7 @@ export function summaryFrom(plan: DeployPlan, file: string): string {
 /**
  * GitHub's, Forgejo's and Gitea's step after the health check: the line for each server. The commit
  * is the one in the image's commit tag, which its build or its provenance check gave the job.
- * `started` is the health step's condition: on a move's copied data the start step already said
+ * `started` is the health step's condition: before a move's switch the start step already said
  * that the move holds the app. A canary run prints none: the version that ran still serves.
  */
 export function deployedStep(plan: DeployPlan, started: string): string[] {
