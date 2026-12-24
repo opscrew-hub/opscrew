@@ -502,6 +502,7 @@ export {
   takesPartInServing,
   tunnelOf,
   type UptimeReportFacts,
+  usesWebPorts,
 } from "./facts";
 export {
   buildGameAgentStep,

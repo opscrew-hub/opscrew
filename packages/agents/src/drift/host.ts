@@ -74,6 +74,7 @@ import type { CloudflareApi } from "../provision/types";
 import { type CloudRunnerServices, cloudRunnerPlan, runnerPlace, serverRunner } from "../runners";
 import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
+import { servesWeb } from "../shares/first-app";
 import {
   type AppContainer,
   componentStatus,
@@ -256,7 +257,7 @@ function sshdDetails(facts: HostFacts, step: HostStep): string[] {
   return out;
 }
 
-function ufwDetails(facts: HostFacts, step: HostStep): string[] {
+function ufwDetails(facts: HostFacts, step: HostStep, website: boolean): string[] {
   const out: string[] = [];
   if (facts.firewall.ufw === "absent") out.push("ufw is no longer installed.");
   else if (facts.firewall.ufw === "inactive") out.push("The firewall (ufw) is off.");
@@ -273,7 +274,9 @@ function ufwDetails(facts: HostFacts, step: HostStep): string[] {
     facts.firewall.ufwRules.some((rule) => rule.comment === "opscrew-web")
   ) {
     out.push(
-      "ufw still lets web traffic in, although the app is served through the Cloudflare Tunnel.",
+      website
+        ? "ufw still lets web traffic in, although the app is served through the Cloudflare Tunnel."
+        : "ufw still lets web traffic in, although no app on this server needs it.",
     );
   }
   if (facts.pendingUndo.ufw) {
@@ -314,8 +317,18 @@ const NEXT_STEP =
  * Cloudflare's proxy, and with IPv6 OpsCrew's table missing, flushed or edited, or left although
  * the site is no longer published on IPv6.
  */
-function webFilterDetails(facts: HostFacts, step: HostStep, applied?: HostPlan): string[] {
+function webFilterDetails(
+  facts: HostFacts,
+  step: HostStep,
+  web: boolean,
+  applied?: HostPlan,
+): string[] {
   if (step.params.remove === true) {
+    if (!web) {
+      return [
+        "OpsCrew's web filter is still on the server, although no app on it is served directly behind Cloudflare's proxy.",
+      ];
+    }
     return [
       "OpsCrew's web filter is still on the server, although the site is no longer served directly behind Cloudflare's proxy, so visitors who do not come through Cloudflare cannot reach it.",
     ];
@@ -859,8 +872,17 @@ export function tailscaleMeshDetails(facts: HostFacts, step: HostStep): string[]
   return out;
 }
 
-/** What differs for one step of `app`'s setup plan that is not in place, in plain English. */
-function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: HostPlan): string[] {
+/**
+ * What differs for one step of `app`'s setup plan that is not in place, in plain English. `web`:
+ * the app has a website.
+ */
+function stepDetails(
+  facts: HostFacts,
+  step: HostStep,
+  app: string,
+  web: boolean,
+  applied?: HostPlan,
+): string[] {
   switch (step.id) {
     case "package-repair":
       return ["A package installation stopped part-way (dpkg was interrupted)."];
@@ -877,11 +899,11 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "sshd":
       return sshdDetails(facts, step);
     case "ufw":
-      return ufwDetails(facts, step);
+      return ufwDetails(facts, step, web);
     case "ssh-firewall":
       return ["OpsCrew's SSH firewall (the nftables table inet opscrew) is not as planned."];
     case "web-filter":
-      return webFilterDetails(facts, step, applied);
+      return webFilterDetails(facts, step, web, applied);
     case "fail2ban":
       return fail2banDetails(facts);
     case "unattended-upgrades":
@@ -1127,7 +1149,8 @@ export function hostDifferences(
     }
     const ufwSince = step.id === "ufw" ? ufwSinceSetup(facts, step) : [];
     if (step.state === "change") {
-      const details = stepDetails(facts, step, app.name, applied);
+      const web = app.plan === undefined || servesWeb(app.plan);
+      const details = stepDetails(facts, step, app.name, web, applied);
       // A default policy OpsCrew set (and the setup plan sets again) is told by ufwSince.
       const shown =
         details.length > 0 || ufwSince.length > 0

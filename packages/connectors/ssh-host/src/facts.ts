@@ -976,6 +976,16 @@ export function takesPartInServing(app: {
   return app.web !== false || (app.publicPorts?.length ?? 0) > 0;
 }
 
+/**
+ * Whether an app's visitors reach the server's own web ports (spec 108, FR-10808): it serves the
+ * web, and not through a tunnel. While one is set up on a server the user owns, its web rules in ufw
+ * and its web filter are not another app's to remove. A record from before `web` was written counts
+ * as one that serves the web.
+ */
+export function usesWebPorts(app: Pick<AppRecord, "web" | "access">): boolean {
+  return app.web !== false && app.access !== "tunnel";
+}
+
 /** What a plan assumes about the other apps (`HostPlan.otherApps`): by name, sorted. */
 export function assumedApps(others: readonly AppRecord[]): { app: string; deployKey: string }[] {
   return others
