@@ -54,6 +54,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
+import { publicEndpoints } from "../network";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
@@ -63,6 +64,12 @@ import {
   recordApprovedControllerHash,
 } from "../status/controllers";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
+import {
+  type CreatedServerInputs,
+  type CreatedServersLink,
+  createdServersOf,
+  linkCreatedServers,
+} from "./created-servers";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
 
@@ -386,17 +393,22 @@ function allowsScaleIn(plan: Pick<DeployPlan, "scaling">): boolean {
 
 /**
  * The servers that need the copy command: the web copies (as before), then each server of a scaled
- * worker's copies with the workers it may control there.
+ * worker's copies with the workers it may control there. A server the pool creates isn't among
+ * them: it starts with the command and the key, and nobody else can log in there (100).
  */
 export function controlledCopies(
   plan: Pick<DeployPlan, "scaling">,
 ): { name: string; workers?: string[] }[] {
+  const { autoscale, workerAutoscale } = plan.scaling ?? {};
   const workersOn = new Map<string, string[]>();
-  for (const { worker, copies } of plan.scaling?.workerAutoscale?.workers ?? []) {
-    for (const name of copies) workersOn.set(name, [...(workersOn.get(name) ?? []), worker]);
+  if (workerAutoscale?.poolMode !== "on-demand") {
+    for (const { worker, copies } of workerAutoscale?.workers ?? []) {
+      for (const name of copies) workersOn.set(name, [...(workersOn.get(name) ?? []), worker]);
+    }
   }
+  const web = autoscale?.poolMode === "on-demand" ? [] : (autoscale?.statelessCopies ?? []);
   return [
-    ...(plan.scaling?.autoscale?.statelessCopies ?? []).map((name) => ({ name })),
+    ...web.map((name) => ({ name })),
     ...[...workersOn].map(([name, workers]) => ({ name, workers })),
   ];
 }
@@ -413,36 +425,43 @@ export function planCopiesOf(plan: Pick<DeployPlan, "servers" | "processes">): P
   };
 }
 
+/** What the program that makes the pool's servers needs besides the plan. */
+export interface PoolInputs extends CreatedServerInputs {
+  /**
+   * Whether the provider's API has prices, which only the API tells (`ServerPoolApi.hourlyPrice`).
+   * Left out, it counts as having them: a create whose price then can't be read is refused.
+   */
+  apiPrices?: boolean | undefined;
+}
+
 /**
  * The servers the plan's pool may have, for the program on `app` that makes and deletes them (100);
- * undefined without a pool. `apiPrices` says whether the provider's API has prices, which only the
- * API tells (`ServerPoolApi.hourlyPrice`). Left out, it counts as having them: a create whose price
- * then can't be read is refused.
+ * undefined without a pool.
  */
-export function desiredPoolOf(
-  plan: Pick<DeployPlan, "app" | "processes" | "scaling">,
-  apiPrices = true,
-): DesiredPool | undefined {
+export function desiredPoolOf(plan: DeployPlan, inputs: PoolInputs): DesiredPool | undefined {
   const pool = plan.scaling?.pool;
-  if (pool === undefined) return undefined;
+  const created = createdServersOf(plan, inputs);
+  if (pool === undefined || created === undefined) return undefined;
   const { billing } = cloudProvider(pool.provider).offering;
   return {
     provider: pool.provider,
     location: pool.location,
     startedHours: billing.model !== "hourly" || billing.counts === "started-hour",
-    apiPrices,
+    apiPrices: inputs.apiPrices ?? true,
     slots: poolServers(plan).map(({ name, serverType, hourlyPrice: { amount, currency } }) => ({
       name,
       serverType,
       hourlyPrice: { amount, currency },
     })),
+    created,
   };
 }
 
 /**
  * Converts `plan.scaling.autoscale` + WireGuard copy addresses + pinned host keys into
  * {@link DesiredAutoscale} for `planAutoscale` / `planHost`. A copy on demand has the address the
- * plan keeps for its server, which may not exist yet.
+ * plan keeps for its server, which may not exist yet, and no pinned host key: `app` takes that over
+ * the private network at the server's first answer.
  */
 export function desiredAutoscaleOf(
   plan: DeployPlan,
@@ -453,8 +472,8 @@ export function desiredAutoscaleOf(
     timerIntervalSec?: number;
     nodeImage?: string;
     nowIso?: string;
-    /** As for {@link desiredPoolOf}. */
-    apiPrices?: boolean;
+    /** Needed for a plan with a pool. */
+    pool?: PoolInputs;
   },
 ): DesiredAutoscale | undefined {
   const policy = plan.scaling?.autoscale;
@@ -480,7 +499,10 @@ export function desiredAutoscaleOf(
       ...(hostKey !== undefined ? { hostKey } : {}),
     };
   };
-  const pool = desiredPoolOf(plan, options.apiPrices);
+  if (plan.scaling?.pool !== undefined && options.pool === undefined) {
+    throw new Error("A plan with a pool needs what its servers start with.");
+  }
+  const pool = options.pool === undefined ? undefined : desiredPoolOf(plan, options.pool);
   const common = {
     copyKeySha256: options.copyKeySha256,
     timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
@@ -889,6 +911,8 @@ export async function applyAutoscaleController(
     planOnly?: boolean;
     hadAutoscale?: boolean;
     serverReach?: readonly ServerReach[];
+    /** How the app's servers learn the keys of those the pool creates; needed with a pool (100). */
+    link?: CreatedServersLink;
     host?: AutoscaleHostOverrides;
   },
 ): Promise<HostPlanOutcome[]> {
@@ -1108,15 +1132,63 @@ export async function applyAutoscaleController(
   const desired = desiredAutoscaleOf(plan, {
     copyKeySha256: copyKey.sha256,
     hostKeys,
+    ...(plan.scaling?.pool === undefined
+      ? {}
+      : {
+          pool: {
+            copyPublicKey: copyKey.publicKey,
+            endpoints: await publicEndpoints(deps, plan),
+          },
+        }),
   });
   if (desired === undefined) return outcomes;
 
-  const hostPlan = planAutoscale({
-    app: plan.app.name,
-    desired,
-    facts: appCtx.autoscaleFacts,
-  });
   const intro = autoscaleApprovalDetails(plan);
+  let facts = appCtx.autoscaleFacts;
+  if (desired.pool !== undefined) {
+    if (input.link === undefined) throw new Error("A pool needs the app's servers to link to.");
+    // The program first, on its own: it makes the servers' keys on `app`, and the app's servers
+    // learn those before the controller can ask for the first server.
+    const poolPlan = planAutoscale({ app: plan.app.name, desired, facts, only: "pool" });
+    const poolOutcome = await approveAndApplyHostPlan(deps, {
+      plan: poolPlan,
+      remote: appRemote,
+      apply,
+      verifyLogin: async () => true,
+      title: `Install the program that creates servers on demand for "${plan.app.name}"`,
+      server: "the app server",
+      planOf: "the servers on demand",
+      upToDate: `The program that creates servers on demand for "${plan.app.name}" is already up to date.`,
+      ...(intro.length > 0 ? { intro } : {}),
+      command: input.command,
+      phase: input.phase,
+      confirmPhrase: phrase,
+      ...(input.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Installing the program that creates servers on demand for "${plan.app.name}"`,
+    });
+    outcomes.push(poolOutcome);
+    if (input.planOnly === true && poolPlan.steps.some((step) => step.state === "change")) {
+      deps.reporter.info(
+        "The host plans of the app's private network and of the scaling controller follow once this one is applied: they need the keys it makes on the app's server.",
+      );
+      return outcomes;
+    }
+    facts = (await inspectApp(appRemote, plan.app.name)).autoscaleFacts;
+    if (input.planOnly !== true) {
+      outcomes.push(
+        ...(await linkCreatedServers(deps, {
+          plan,
+          keys: facts?.pool?.keys[plan.app.name] ?? {},
+          link: input.link,
+          command: input.command,
+          phase: input.phase,
+        })),
+      );
+    }
+  }
+
+  const hostPlan = planAutoscale({ app: plan.app.name, desired, facts });
   const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: appRemote,

@@ -748,7 +748,11 @@ describe("the most copies on demand can cost (100, T10017)", () => {
   it("starts every copy when the cap is exactly the most that design quotes", () => {
     const plan = withCreatedCopies(base, { worker: false });
     const { fullPoolMonthlyCost } = autoscalePricingOf(plan);
-    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    const { network, servers } = workersPlan();
+    const desired = desiredAutoscaleOf(
+      { ...plan, network, servers },
+      { copyKeySha256: PUB_KEY_SHA, pool: POOL },
+    );
     if (desired === undefined) throw new Error("no recipe");
     // As the program on the server reads it.
     const { policy, pricing } = JSON.parse(autoscaleRecipeText(plan.app.name, desired));
@@ -776,12 +780,16 @@ describe("the most copies on demand can cost (100, T10017)", () => {
   });
 });
 
+/** What the pool's servers start with; its text is `created-servers.test.ts`'s. */
+const POOL = { copyPublicKey: PUB_KEY, endpoints: { app: "203.0.113.10", "w-2": "203.0.113.11" } };
+
 describe("the servers on demand in what the install writes (100, T10019)", () => {
-  const plan = withCreatedCopies({ ...testPlan(), cost: workersPlan().cost }, { installed: true });
+  const { network, servers, cost } = workersPlan();
+  const plan = withCreatedCopies({ ...testPlan(), network, servers, cost }, { installed: true });
   const price = (amount: number) => ({ amount, currency: "EUR" });
 
   it("are the plan's own, at its prices, with how the provider bills", () => {
-    expect(desiredPoolOf(plan)).toEqual({
+    expect(desiredPoolOf(plan, POOL)).toMatchObject({
       provider: "hetzner",
       location: "nbg1",
       startedHours: true,
@@ -791,15 +799,15 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
         { name: "job-9", serverType: "cx33", hourlyPrice: price(0.02) },
       ],
     });
-    expect(desiredPoolOf(plan, false)?.apiPrices).toBe(false);
-    expect(desiredPoolOf(workersPlan())).toBeUndefined();
+    expect(desiredPoolOf(plan, { ...POOL, apiPrices: false })?.apiPrices).toBe(false);
+    expect(desiredPoolOf(workersPlan(), POOL)).toBeUndefined();
   });
 
   it("have the addresses kept for them, before any of them exists", () => {
-    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA, pool: POOL });
     expect(desired).toMatchObject({
       poolMode: "on-demand",
-      pool: desiredPoolOf(plan),
+      pool: desiredPoolOf(plan, POOL),
       copies: [{ name: "web-9", address: "10.200.4.90", sshPort: 22 }],
       workers: { servers: [{ name: "job-9", address: "10.200.4.91", sshPort: 22 }] },
     });
@@ -810,11 +818,11 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
 
   it("have a recipe of their own in the plan the user approves", () => {
     const web = withCreatedCopies(
-      { ...testPlan(), cost: workersPlan().cost },
+      { ...testPlan(), network, servers, cost },
       { worker: false, installed: true },
     );
-    const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA });
-    const pool = desiredPoolOf(web);
+    const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA, pool: POOL });
+    const pool = desiredPoolOf(web, POOL);
     if (desired === undefined || pool === undefined) throw new Error("no pool");
     const { steps } = planAutoscale({ app: web.app.name, desired });
     expect(steps.find((step) => step.id === "pool")?.params?.recipeSha256).toBe(

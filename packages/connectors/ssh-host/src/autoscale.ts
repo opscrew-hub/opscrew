@@ -1732,6 +1732,11 @@ export interface PlanAutoscaleOptions {
   facts?: AutoscaleFacts | undefined;
   /** Where the plan has its workers, for a removal (an install has it in `desired`). */
   planCopies?: PlanCopies | undefined;
+  /**
+   * The pool's step alone, which makes the created servers' keys. The app's servers learn those
+   * before the controller asks for the first server.
+   */
+  only?: "pool" | undefined;
 }
 
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
@@ -1741,7 +1746,9 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
   const steps = [
     // First, so the controller finds what the pool has from its first run on.
     desired === undefined ? undefined : poolStepOf(options.facts, options.app, desired),
-    autoscaleStep(options.facts, options.app, desired, options.planCopies),
+    options.only === "pool"
+      ? undefined
+      : autoscaleStep(options.facts, options.app, desired, options.planCopies),
   ].filter((step): step is HostStep => step !== undefined);
   return {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,

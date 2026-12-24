@@ -263,6 +263,7 @@ import {
   requireNoUnknownServer,
   withCurrentAddress,
 } from "./created";
+import { withSlotKeys } from "./created-servers";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import {
   provisionDataEncryption,
@@ -2286,13 +2287,16 @@ async function provisionFlow(
           plan.cost.monthly.currency,
         )
       : undefined;
-  const record = deploymentRecord(deps, {
+  const recorded = deploymentRecord(deps, {
     plan,
     url: outputUrl === undefined ? plan.deployment.url : committableUrl(outputUrl),
     iac: applied,
     approvals,
     setupFee,
   });
+  // The keys `app` makes for its servers on demand, once it has (100).
+  let slotKeys: Readonly<Record<string, string>> = {};
+  const record = (otherApplied: boolean) => withSlotKeys(recorded(otherApplied), slotKeys);
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
 
@@ -2776,6 +2780,14 @@ async function provisionFlow(
     command,
     hadAutoscale,
     serverReach,
+    link: {
+      save: async (keys) => {
+        slotKeys = keys;
+        plan = withSlotKeys(plan, keys);
+        await writePlanIfChanged(deps, persisted(plan));
+      },
+      server: (linked, name) => serverForNetwork(deps, { ...serverPlansInput, plan: linked }, name),
+    },
   });
   if (autoscaleHosts.some((outcome) => outcome.approval !== undefined)) {
     for (const outcome of autoscaleHosts) {
