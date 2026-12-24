@@ -32,6 +32,7 @@ import type { PhaseDeps } from "../context";
 import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
+import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import { writeManagedState } from "../testing/managed-cloud";
 import {
   gcpStandingRestoreDrillHash,
@@ -414,7 +415,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(result.renderedFiles.some((f) => f.endsWith("versions.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("iam.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("opscrew-deploy.yml"))).toBe(true);
-    expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
+    expect(result.writtenSecretNames).toEqual(["opscrew_shop-api_prod_APP_SECRET"]);
     // Both kinds of records, DNS only, and nothing else; never the run.app address.
     expect(designed.plan.dns.proxied).toBe(false);
     expect(cloudflare.records()).toEqual([
@@ -499,7 +500,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(drill.verified).toBe(true);
     expect(drill.cleanedUp).toBe(true);
 
-    engine.stateResources = async () => ['google_secret_manager_secret.app["JWT_SECRET"]'];
+    engine.stateResources = async () => ['google_secret_manager_secret.env["JWT_SECRET"]'];
     const rotated = await runGcpRotateSecrets(deps, {
       plan: designed.plan,
       engine,
@@ -507,7 +508,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       allowWorkspaceFallback: true,
       secrets: [{ store: "secret-manager", name: "JWT_SECRET", value: "new-secret-value" }],
     });
-    expect(rotated.written).toEqual(["JWT_SECRET"]);
+    expect(rotated.written).toEqual(["opscrew_shop-api_prod_JWT_SECRET"]);
 
     const advice = await runGcpAdvise(deps, {
       plan: designed.plan,
@@ -628,7 +629,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
 
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
-    expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
+    expect(result.writtenSecretNames).toEqual(["opscrew_shop-api_prod_APP_SECRET"]);
     expect(connector.writeSecrets).toHaveBeenCalled();
   });
 
@@ -838,6 +839,27 @@ describe("GCP apply result ok=false fails closed (issue #87)", () => {
         (e) => e.kind === "iac" && e.target === DESTROY_HASH && e.decision === "refused",
       ),
     ).toBe(true);
+  });
+});
+
+describe("a bucket name another customer has (#540)", () => {
+  it("says to take the bucket out of the plan", async () => {
+    const { deps } = await createTestDeps();
+    const failed = (log: string) =>
+      requireManagedApplySucceeded(deps, {
+        provider: "Google Cloud",
+        auditPrefix: "gcp",
+        operation: "provision",
+        appName: "shop-api",
+        planHash: PLAN_HASH,
+        result: { ok: false, outputs: {}, log },
+      });
+    await expect(
+      failed("googleapi: Error 409: The requested bucket name is not available. conflict"),
+    ).rejects.toMatchObject({ hint: expect.stringContaining("remove `components.storage`") });
+    await expect(failed("Error 403: denied")).rejects.toMatchObject({
+      hint: expect.not.stringContaining("components.storage"),
+    });
   });
 });
 

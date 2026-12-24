@@ -114,6 +114,15 @@ function buildGcpCostEstimate(target: GcpTarget, asOf: string): CostEstimate {
   };
 }
 
+/** `target` with the bucket an earlier OpsCrew made for the app, so no design deletes its files. */
+function withKeptBucket(target: GcpTarget, previous: DeployPlan | undefined): GcpTarget {
+  const storage =
+    previous?.target.provider === "gcp" ? previous.target.components.storage : undefined;
+  return storage === undefined
+    ? target
+    : { ...target, components: { ...target.components, storage } };
+}
+
 export async function runGcpDesign(
   deps: PhaseDeps,
   options: RunGcpDesignOptions = {},
@@ -155,7 +164,7 @@ export async function runGcpDesign(
 
   for (const preset of PRESETS) {
     const raw = plugin.designTarget({ facts, requirements, preset });
-    const validatedTarget = GcpTargetSchema.parse(raw.target);
+    const validatedTarget = withKeptBucket(GcpTargetSchema.parse(raw.target), previous);
     designedByPreset.set(preset, {
       target: validatedTarget,
       estimatedMonthlyUsd: raw.estimatedMonthlyUsd,

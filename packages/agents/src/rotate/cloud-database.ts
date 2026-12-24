@@ -75,7 +75,10 @@ async function cloudStore(deps: PhaseDeps, plan: DeployPlan, engine: IacEngine) 
   }
   const plugin = await loadGcpPlugin(deps, {});
   const connector = resolveGcpConnector(plugin, await withOwnProject(deps, plan, engine, true), {});
-  return { plugin, store: gcpValueStore(connector, region) };
+  return {
+    plugin,
+    store: gcpValueStore(connector, region, { plan, environment: deps.paths.environment }),
+  };
 }
 
 /**

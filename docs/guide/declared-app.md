@@ -310,7 +310,7 @@ Key rules:
   its last value in `opscrew/plan.yaml` as your own edit; to hand it back to detection, remove it
   from `plan.yaml` too and run `npx opscrew design` again. On AWS, Azure and Google Cloud, a
   removed field goes back to detection on the next design run, because those targets rebuild
-  `app.port` and `app.healthPath` (and on Azure and Google Cloud, `app.env`) every time.
+  `app.port` and `app.healthPath` every time.
 
 ## How different targets handle unused parts
 

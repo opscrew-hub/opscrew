@@ -15,24 +15,65 @@ Set your Google Cloud project and a short-lived OAuth access token (or ADC token
 - `GOOGLE_CLOUD_PROJECT` (or `GCP_PROJECT_ID`)
 - `GOOGLE_OAUTH_ACCESS_TOKEN` (from `gcloud auth print-access-token`)
 
+The project needs these APIs switched on (Google Cloud console, APIs & Services): Cloud Run, Artifact
+Registry, Compute Engine, IAM, IAM Service Account Credentials, Security Token Service, Cloud Resource
+Manager and Secret Manager; for a database also Cloud SQL Admin and Service Networking; for a cache
+also Memorystore for Valkey and Network Connectivity; for a domain on Cloud Run also Certificate
+Manager; for a Compute Engine server also Cloud Identity-Aware Proxy.
+
 Deployments from GitHub Actions never use static service account JSON keys — OpsCrew configures **keyless Workload Identity Federation** (`google-github-actions/auth@v2`) with `attribute_condition` pinned strictly to `assertion.repository == '<owner>/<repo>'` and `assertion.environment == '<env>'`.
 
 ## 3. Architecture presets
 
-| Preset | Compute | Database | Cache | Edge | Cost traps avoided |
-| --- | --- | --- | --- | --- | --- |
-| `gcp-lean` | Cloud Run v2 (`min_instance_count: 0`, 0.5 vCPU / 512 MiB) | Cloud SQL Enterprise `db-f1-micro` (private IP) | Memorystore Basic 1 GB | Cloudflare or Cloud Run HTTPS | No legacy VPC Connector, no Cloud NAT (~$32/mo), no Global LB (~$18+/mo) |
-| `gcp-balanced` | Cloud Run v2 (`min_instance_count: 1`, 1 vCPU / 1 GiB) | Cloud SQL Enterprise `db-custom-1-3840` (private IP) | Memorystore Basic 1 GB | Cloudflare or Cloud Run HTTPS | Direct VPC Egress (zero connector VMs), explicit 30-day log retention |
-| `gcp-production-ha` | Regional Cloud Run v2 (`min_instance_count: 2`, 2 vCPU / 2 GiB) | Cloud SQL Enterprise `db-custom-2-7680` Regional HA + 7-day PITR | Memorystore Standard HA 5 GB | Global HTTPS LB + Cloud Armor (or Cloudflare if pinned) | Explicit 90-day log retention, Artifact Registry cleanup policies |
+| Preset | Compute | Database | Cache | With your domain |
+| --- | --- | --- | --- | --- |
+| `gcp-lean` | Cloud Run, down to no instance without visitors (1 vCPU, 512 MiB) | Cloud SQL `db-f1-micro` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Not served: only the `run.app` address |
+| `gcp-balanced` | Cloud Run, at least 1 instance (1 vCPU, 512 MiB) | Cloud SQL `db-custom-1-3840` | Memorystore for Valkey, one `SHARED_CORE_NANO` node | Global load balancer |
+| `gcp-production-ha` | Cloud Run, at least 2 instances (1 vCPU, 1 GiB) | Cloud SQL `db-custom-1-3840` with a standby in another zone | Memorystore for Valkey, one `STANDARD_SMALL` node and a replica | Global load balancer |
+
+An app gets a database only when it uses PostgreSQL or MySQL, and a cache only when it uses Redis or
+a job queue on it. None of the presets needs Cloud NAT or a VPC connector.
 
 You can override any component before provisioning and see the exact monthly cost delta:
 
 ```bash
 opscrew design --option gcp-lean --set compute=compute-engine
-opscrew design --option gcp-balanced --set pins.noNat=true --set observability.logsRetentionDays=60
+opscrew design --option gcp-balanced --set compute.minInstances=2 --set database.regionalHa=true
 ```
 
-Supported compute kinds: `cloud-run` (default) and `compute-engine` (`e2-small` shielded VM bridge for VPS/Compose apps moving to GCP).
+Supported compute kinds: `cloud-run` (default) and `compute-engine` (one `e2-small` server with Docker Compose).
+
+**On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
+(Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values
+from Secret Manager itself. Caddy gets your domain's certificate; without a domain, the app is on
+plain HTTP. The server's address changes when Google Cloud stops and starts it: run `npx opscrew
+provision` then, which corrects the domain's record.
+
+### The app's database and cache
+
+OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of its plan: it sets
+`DATABASE_URL`, `REDIS_URL` or your framework's own variables. Both are on the app's private network.
+
+- **The password is OpsCrew's.** After the apply you approved, OpsCrew makes the database user
+  `opscrew` with a password of its own through the Cloud SQL API, as the approval says, and writes it
+  to the app's settings. It is never in the infrastructure files or the state. This computer keeps
+  it, and so does the [recovery copy](secrets-recovery.md).
+- **Connections to the database are encrypted.** For `node-postgres`, which would refuse Cloud SQL's
+  own certificate authority, the address says `sslmode=no-verify`: the connection is encrypted, on a
+  private network, but the app doesn't check whose certificate it is.
+- **The cache has no password and no TLS**, because Google's sign-in and certificates there need a
+  client of its own: only what runs on the app's private network can reach it.
+- **New password:** `npx opscrew rotate database`, then start a deploy at once.
+- **Your own database or cache instead:** remove `components.database` or `components.cache` from
+  `opscrew/plan.yaml` and give the app its address in its variable.
+- **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
+  before the app itself.
+
+Design doesn't offer what OpsCrew can't set up and connect: Cloud Storage buckets, Pub/Sub and other
+sizes of the database, the cache and the server. A plan that names one is refused before the apply,
+and the message says what to do. For files and a message broker, use a service of your own and give
+the app its settings. **An app that already has a bucket of OpsCrew's keeps it**, also when you run
+`design` again.
 
 ### The app's settings
 
@@ -48,6 +89,20 @@ never into the infrastructure's plan or state, and the next run writes only what
 stopped in between is finished by the next one. On a computer that has none of the values, those
 Google Cloud already has stay as they are.
 
+Each value is a secret of its own, `opscrew_<app>_<environment>_<NAME>`, so apps in one project don't
+read each other's. The deploy workflow attaches them to the app by name, and the app reads the values
+when a deploy starts it, so **the app has its settings only after the first deploy**: merge the pull
+request after `provision`. When you remove a variable from the plan, merge right after `provision`
+too: the running version still names the deleted secret, and a new instance of it can't start.
+
+**An app deployed with OpsCrew 0.2.17 or older** has its secrets under their bare names. The next
+`provision` copies the values the running app reads to the new secrets. The old ones stay in Secret
+Manager: the running app needs them until the next deploy, and another app may read them. Delete them
+after that deploy. Its cache could only be used with Google's own sign-in, so `provision` makes a new
+one that any Redis client can use, and leaves the old one (its name starts with `valkey-`) in your
+project, where it **still costs**: delete it in the console after the deploy. On a Compute Engine
+server, give the values again.
+
 ## 4. Guardrails & security checks
 
 Every GCP plan is checked deterministically by `@opscrew/secops` before you are asked to approve it:
@@ -58,7 +113,7 @@ Every GCP plan is checked deterministically by `@opscrew/secops` before you are 
 - **Direct VPC Egress only:** Blocks legacy `google_vpc_access_connector`.
 - **Private Cloud SQL & uniform Cloud Storage:** Enforces `ipv4_enabled = false`, `ssl_mode = "ENCRYPTED_ONLY"`, `uniform_bucket_level_access = true`, and `public_access_prevention = "enforced"`.
 - **No secrets in Terraform state:** Blocks `google_secret_manager_secret_version` in HCL; secret values are written out-of-band via OpsCrew's GCP connector after plan-hash approval.
-- **Explicit log retention & firewall rules:** Blocks Cloud Logging buckets without `retention_days` between `1` and `3650`, and refuses ingress firewall rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `0.0.0.0/0` or `::/0`.
+- **Firewall rules:** Refuses ingress firewall rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `0.0.0.0/0` or `::/0`.
 
 Guardrails cannot be disabled silently — relaxing one requires an explicit reason under `target.exceptions` in `opscrew/plan.yaml`.
 
@@ -102,9 +157,9 @@ when there's no domain.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Google Cloud runs the servers, so there is no server check.
 - `opscrew snapshot list` and `opscrew snapshot`: list the backups Google Cloud keeps of the app's Cloud SQL database, and take one once you approve its hash. The approval names your Google Cloud project, the database and the backup, and OpsCrew checks the project again right before it takes it. Restore, delete, schedule and test them in the Google Cloud console (Cloud SQL, the instance's Backups page): OpsCrew doesn't do that on Google Cloud yet, and refuses those commands.
-- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
-- The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
-- Give each environment, and each app of the repository, a Google Cloud project of its own: `opscrew design --env staging --set pins.projectId=<project id>` before its first `opscrew provision`. Two in one project share the names of their secrets, so the second one's provision stops at a secret that already exists. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
+- `opscrew rotate app:<NAME>`: writes a secret's new value to Secret Manager once you approve its hash, which also names your Google Cloud project. Set the variable to the new value in your terminal first, and start a deploy afterwards; for a value OpsCrew generates, set nothing: it makes a new one. OpsCrew keeps no old value, so there is no undo. It writes only to a secret that this environment's own infrastructure state holds, and stops before any change otherwise. `opscrew rotate database` gives the app's Cloud SQL database a new password (section 3). If Google Cloud stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed; run the same command again, which is safe. Provision also writes the values set in its terminal, so don't leave an old one there.
+- The infrastructure's state (`terraform.tfstate`, beside the files in the app's infrastructure folder) stays on the computer that ran `opscrew provision`, and the [recovery copy](secrets-recovery.md) doesn't hold it: keep a copy of it yourself. It has no password or value of the app in it. On a computer without it, `status`, `drift`, `advise`, `snapshot` and `rotate` say so and read nothing. OpsCrew uses the project of the environment's own infrastructure, also when `GOOGLE_CLOUD_PROJECT` names another one, and says so. When it can't read that project (without OpenTofu or Terraform on the computer, or after a first provision that stopped partway), `rotate` and `snapshot` stop before any change, and a command that only reads uses the project in the plan, else `GOOGLE_CLOUD_PROJECT`, and says so.
+- Environments and apps can share a Google Cloud project: everything OpsCrew makes has the app and environment in its name. To keep them apart, give one its own project before its first `opscrew provision`: `opscrew design --env staging --set pins.projectId=<project id>`. The approval of `opscrew provision` names the project, and the app's values go to that project whatever `GOOGLE_CLOUD_PROJECT` says.
 - Not on Google Cloud: `opscrew rollback` (revert the commit and push instead), `opscrew start`, `stop` and `restart`, and `opscrew retarget`. To move the app away, copy its data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new place.
 - OpsCrew also refuses these on Google Cloud, changing nothing, and says what to do instead: `opscrew dns` (set `dns.domain` in `opscrew/plan.yaml` and run `opscrew provision`), `opscrew values set` and `unset` (use `rotate`, or `app.env` and `opscrew provision`), `opscrew promote` and `env set --from <environment>` (each environment deploys its own branch), `opscrew db promote`, `db replica rebuild` and `db retire-source` (Google Cloud runs the database), `opscrew portainer`, `addon` and `unlock` (OpsCrew puts none of those beside the app), and `opscrew cloudflare move` (move the zone with its records in the Cloudflare dashboard).
 - `opscrew destroy` — requires SHA-256 plan-hash approval plus typing your app's name (`allowDestroy: true`). Once the Google Cloud resources are gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the Certificate Manager validation record and the domain's record), approved with the same typed name (`--confirm <app>` in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them. Every other record in the zone stays, including another deployment's record at the same name. It keeps the validation records while another deployment's address record sits at the domain (they can be the same for both), and when the outputs list validation records, it removes the records of the domain the deployment was provisioned for, even when the plan now names another domain or none. Without validation records it uses the plan's domain and says which domain it looked at. Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete them: the A record points at the load balancer's IP, which goes back to Google Cloud and can be given to another customer, who could then serve their own site at your domain. If you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records). Note: Google Cloud soft-deletes Workload Identity Pools for 30 days; if you re-provision the exact same app/environment within 30 days, undelete the pool with `gcloud iam workload-identity-pools undelete <pool-id> --location=global`.

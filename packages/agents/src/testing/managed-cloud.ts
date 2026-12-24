@@ -363,7 +363,7 @@ export async function managedCloudProject(
     await writeManagedState(deps, plan);
     if (id === "gcp") {
       const secrets = plan.app.env.filter((variable) => variable.secret);
-      engine.resources = secrets.map(({ name }) => `google_secret_manager_secret.app["${name}"]`);
+      engine.resources = secrets.map(({ name }) => `google_secret_manager_secret.env["${name}"]`);
     }
   }
   engine.planned.length = 0;

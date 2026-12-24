@@ -69,7 +69,7 @@ const RESOURCES: Record<
     logs: `workspace-${own}`,
   }),
   gcp: (name, environment) => ({
-    secret: "APP_SECRET",
+    secret: `opscrew_${name}_${environment}_APP_SECRET`,
     db: `opscrew-${name}-${environment}-db`,
     logs: `opscrew-${name}-${environment}`,
   }),

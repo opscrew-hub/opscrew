@@ -5,7 +5,7 @@
  * - Cloud Run v2 default (Direct VPC Egress `PRIVATE_RANGES_ONLY`, zero legacy VPC connector VMs)
  * - Private Cloud SQL (`ipv4_enabled = false`, zero public IPv4 fee)
  * - Memorystore for Valkey (`google_memorystore_instance`, NEVER legacy `google_redis_instance`)
- * - Single-region uniform private GCS bucket co-located with Cloud Run
+ * - Only what OpsCrew sets up: a bucket or a message broker is the user's to give (issue #540)
  * - Secret Manager shells ONLY (populated out-of-band)
  */
 import type {
@@ -17,6 +17,7 @@ import type {
   ProjectFacts,
   Requirements,
 } from "@opscrew/plan-schema";
+import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
 import { estimateGcpMonthlyCost, GCP_UNIT_RATES_USD, gcpRegionFor, regionalUsd } from "./pricing";
 import { StandaloneGcpTargetSchema } from "./schema";
 
@@ -99,7 +100,7 @@ function selectCompute(
     kind: "cloud-run",
     decision: {
       service: "cloud-run",
-      why: "Cloud Run v2 with 2+ warm instances behind Global External ALB + Cloud CDN for high availability.",
+      why: "Cloud Run v2 with 2+ warm instances for high availability.",
       alternatives: [],
       monthlyCostUsd: regionalUsd(GCP_UNIT_RATES_USD.cloudRunHaMonthly, region),
       config: { minInstances: 2, maxInstances: 16, cpu: 1, memoryMb: 1024 },
@@ -138,48 +139,50 @@ export function designGcpTarget(input: DesignGcpInput): DesignGcpResult {
     },
     observability: {
       service: "cloud-logging",
-      why: "Cloud Logging default bucket with explicit retention cap and Cloud Monitoring alert policies.",
+      why: "Cloud Logging keeps the app's logs for 30 days, Google's default.",
       alternatives: [],
       monthlyCostUsd: regionalUsd(GCP_UNIT_RATES_USD.cloudLoggingMonthly, region),
-      config: { retentionDays: preset === "production-ha" ? 90 : 30 },
+      config: { retentionDays: 30 },
     },
   };
 
   const wantsPostgres = hasService(input.facts, "postgres", "supabase");
   const wantsMysql = !wantsPostgres && hasService(input.facts, "mysql", "mariadb");
   if ((wantsPostgres || wantsMysql) && pins.existingDb === undefined) {
-    const tier = preset === "lean" ? "db-f1-micro" : "db-custom-1-3840";
     const ha = preset === "production-ha";
-    const baseUsd =
-      preset === "lean"
-        ? GCP_UNIT_RATES_USD.cloudSqlMicroMonthly
-        : ha
-          ? GCP_UNIT_RATES_USD.cloudSqlDedicatedHaMonthly
-          : GCP_UNIT_RATES_USD.cloudSqlDedicatedSingleMonthly;
+    const config = {
+      tier: preset === "lean" ? "db-f1-micro" : "db-custom-1-3840",
+      regionalHa: ha,
+      backupRetentionDays: ha ? 30 : 7,
+      diskGb: 10,
+    };
     components.database = {
       service: wantsPostgres ? "cloud-sql-postgres" : "cloud-sql-mysql",
       why:
         preset === "lean"
-          ? "Private Cloud SQL (ipv4_enabled=false, built-in Cloud SQL Auth Proxy socket) with daily automated backups."
+          ? "Private Cloud SQL (ipv4_enabled=false) with daily automated backups."
           : ha
             ? "Regional HA Cloud SQL dedicated-core instance with private VPC IP, PITR, and automated backups."
             : "Dedicated-core private Cloud SQL instance (ipv4_enabled=false) with SLA and automated daily backups.",
       alternatives: [],
-      monthlyCostUsd: regionalUsd(baseUsd, region),
-      config: {
-        tier,
-        regionalHa: ha,
-        backupRetentionDays: ha ? 30 : 7,
-        diskGb: 10,
-      },
+      monthlyCostUsd: gcpDatabaseMonthlyUsd(config, region),
+      config,
     };
   }
 
-  if (hasService(input.facts, "redis")) {
+  const queued = hasService(input.facts, "queue");
+  if (hasService(input.facts, "redis") || queued) {
     const ha = preset === "production-ha";
+    const config = {
+      nodeType: ha ? "STANDARD_SMALL" : "SHARED_CORE_NANO",
+      replicaCount: ha ? 1 : 0,
+      ...(queued ? { maxmemoryPolicy: "noeviction" } : {}),
+    };
     components.cache = {
       service: "memorystore-valkey",
-      why: "Memorystore for Valkey (google_memorystore_instance) over private VPC with IAM auth.",
+      why: queued
+        ? "Memorystore for Valkey on the app's private network, with `maxmemory-policy: noeviction` so queued background jobs are never dropped."
+        : "Memorystore for Valkey on the app's private network.",
       alternatives: [
         {
           service: "memorystore-redis",
@@ -187,41 +190,29 @@ export function designGcpTarget(input: DesignGcpInput): DesignGcpResult {
           whyNot: "Legacy Redis SKU; blocked by OpsCrew's noLegacyRedis guardrail.",
         },
       ],
-      monthlyCostUsd: regionalUsd(
-        ha
-          ? GCP_UNIT_RATES_USD.memorystoreValkeyHaMonthly
-          : GCP_UNIT_RATES_USD.memorystoreValkeyNanoMonthly,
-        region,
-      ),
-      config: { nodeType: ha ? "STANDARD_SMALL" : "SHARED_CORE_NANO", replicaCount: ha ? 1 : 0 },
+      monthlyCostUsd: gcpCacheMonthlyUsd(config, region),
+      config,
     };
   }
 
+  const notMade: string[] = [];
   if (hasService(input.facts, "s3")) {
-    components.storage = {
-      service: "gcs",
-      why: "Single-region Google Cloud Storage bucket co-located with Cloud Run (uniform bucket-level access + enforced public access prevention).",
-      alternatives: [],
-      monthlyCostUsd: regionalUsd(GCP_UNIT_RATES_USD.gcsStandardMonthly, region),
-      config: { uniformBucketLevelAccess: true, publicAccessPrevention: "enforced" },
-    };
+    notMade.push(
+      "The app stores files in S3, and OpsCrew creates no bucket for it on Google Cloud. Give the app a bucket you have, with its name and keys as the app's variables.",
+    );
   }
-
-  if (hasService(input.facts, "queue", "amqp")) {
-    components.queues = {
-      service: "pub-sub",
-      why: "Google Cloud Pub/Sub provides durable serverless messaging with dead-letter topics and zero idle cost.",
-      alternatives: [],
-      monthlyCostUsd: regionalUsd(GCP_UNIT_RATES_USD.pubSubMonthly, region),
-      config: { deadLettering: true },
-    };
+  if (hasService(input.facts, "amqp")) {
+    notMade.push(
+      "The app uses a message broker (AMQP), which OpsCrew doesn't set up on Google Cloud. Give the app the address of one you have, as one of its variables.",
+    );
   }
 
   const hasCustomDomain = Boolean(input.requirements.domain?.trim());
   const wantsAlb =
     compute.kind === "cloud-run" &&
     pins.noGlobalAlb !== true &&
-    (preset === "production-ha" || (preset === "balanced" && hasCustomDomain));
+    preset !== "lean" &&
+    hasCustomDomain;
   if (wantsAlb) {
     components.edge = {
       service: "global-alb-cloud-cdn",
@@ -239,7 +230,7 @@ export function designGcpTarget(input: DesignGcpInput): DesignGcpResult {
   } else {
     components.edge = {
       service: "cloud-run-default-tls",
-      why: "Free built-in *.run.app HTTPS avoids the ~$18/mo Global External ALB base fee on lean setups.",
+      why: "Free built-in *.run.app HTTPS avoids the ~$18/mo Global External ALB base fee.",
       alternatives: [
         {
           service: "global-alb-cloud-cdn",
@@ -261,17 +252,14 @@ export function designGcpTarget(input: DesignGcpInput): DesignGcpResult {
     compute: compute.kind,
     components,
     pins,
-    observability: {
-      logsRetentionDays: preset === "production-ha" ? 90 : 30,
-      cloudTrace: preset === "production-ha",
-      alerts: true,
-    },
+    observability: { logsRetentionDays: 30, cloudTrace: false, alerts: false },
   });
+  requireGcpAppServices(target);
 
   const estimate = estimateGcpMonthlyCost(target);
   return {
     target,
     totalMonthlyUsd: estimate.totalMonthlyUsd,
-    warnings: estimate.warnings,
+    warnings: [...notMade, ...estimate.warnings],
   };
 }

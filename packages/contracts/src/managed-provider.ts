@@ -251,6 +251,17 @@ export interface ManagedCloudConnector {
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
   /**
+   * The values of `names` that the running app still reads from where an earlier OpsCrew kept them,
+   * each registered with the redactor, for a provider that keeps them elsewhere now. Read-only.
+   * Optional.
+   */
+  earlierSecrets?(input: {
+    readonly region: string;
+    readonly appName: string;
+    readonly environment: string;
+    readonly names: readonly string[];
+  }): Promise<readonly { readonly name: string; readonly value: string }[]>;
+  /**
    * Sets the password of the database's user and waits until the cloud has it; the same call again
    * changes nothing. A cloud that changes this password on its own stops doing so. Called only
    * after an approval that names it. Optional.
@@ -433,6 +444,11 @@ export interface ManagedCloudProviderDefinition {
      * that has none yet. Absent or false: the deploy role uses the account's existing one.
      */
     readonly createOidcProvider?: boolean;
+    /**
+     * The addresses the infrastructure's state holds, so that the files let go of what this version
+     * no longer makes without deleting it. Absent: not known, or no state yet.
+     */
+    readonly stateResources?: readonly string[];
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

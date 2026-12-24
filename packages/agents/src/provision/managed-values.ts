@@ -63,7 +63,11 @@ export interface ManagedValues {
   readonly names: readonly string[];
   /** The values the browser gets anyway, for the image's build. */
   readonly buildArgs: Readonly<Record<string, string>>;
-  changes(outputs: Readonly<Record<string, unknown>>): Promise<ManagedChanges>;
+  /** `recordOnly`: compared with OpsCrew's record alone, for settings the store doesn't hold. */
+  changes(
+    outputs: Readonly<Record<string, unknown>>,
+    options?: { recordOnly?: boolean },
+  ): Promise<ManagedChanges>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
   /** All of the app's settings, for a host whose deploy workflow writes them there. */
@@ -73,7 +77,7 @@ export interface ManagedValues {
 export interface GatherManagedValues {
   plan: DeployPlan;
   plugin: Pick<ManagedCloudProviderDefinition, "displayName" | "appServices">;
-  connector: Pick<ManagedCloudConnector, "storedSecrets" | "readCachePassword">;
+  connector: Pick<ManagedCloudConnector, "storedSecrets" | "earlierSecrets" | "readCachePassword">;
   region: string;
   /** The app's own address among the infrastructure's outputs, with its scheme. */
   appUrl: (outputs: Readonly<Record<string, unknown>>) => string | undefined;
@@ -96,7 +100,7 @@ export function hostValues(values: ManagedValues): ManagedValues {
   return {
     ...values,
     changes: async (outputs) => {
-      const { password } = await values.changes(outputs);
+      const { password } = await values.changes(outputs, { recordOnly: true });
       return { values: [], waiting: [], ...(password === undefined ? {} : { password }) };
     },
     record: async () => undefined,
@@ -210,14 +214,26 @@ export async function gatherManagedValues(
     environment,
     names: variables.map(({ name }) => name),
   });
+  // What the running app still reads from where an earlier OpsCrew kept it moves with this run.
+  const moving = new Map(
+    stored === undefined
+      ? []
+      : (
+          (await connector.earlierSecrets?.({
+            region,
+            appName: plan.app.name,
+            environment,
+            names: variables.map(({ name }) => name).filter((name) => !stored.includes(name)),
+          })) ?? []
+        ).map(({ name, value }) => [name, value]),
+  );
+  const has = [...(stored ?? []), ...moving.keys()];
   // The store has the database's address and no password is here: another computer, or the user,
   // set it, so it stays. `opscrew rotate database` gives the database a password kept here.
   const databaseHeld =
     managed.database !== undefined &&
     (await databasePassword(deps)) === undefined &&
-    (stored ?? []).some(
-      (name) => name === "DATABASE_URL" || splitSettingOf(name)?.service === "database",
-    );
+    has.some((name) => name === "DATABASE_URL" || splitSettingOf(name)?.service === "database");
   const clouds = managedPlanServices(managed, facts).filter(
     ({ name }) => !(databaseHeld && name === MANAGED_DATABASE),
   );
@@ -235,9 +251,11 @@ export async function gatherManagedValues(
     full,
     planOnly ? {} : services,
     MANAGED_APP_HOST,
-    { store: { given, held: new Set(stored ?? []) } },
+    { store: { given, held: new Set(has) } },
   );
-  const { missing = [], held = [], defaulted } = assembled;
+  const { missing = [], defaulted } = assembled;
+  const held = (assembled.held ?? []).filter((name) => !moving.has(name));
+  const moved = [...moving].filter(([name]) => assembled.held?.includes(name));
   if (missing.length > 0) {
     const one = missing.length === 1;
     const text = `${listText(missing)} ${one ? "has" : "have"} no value`;
@@ -295,7 +313,11 @@ export async function gatherManagedValues(
       value: atManagedAddress(name, value, at, rules),
     }));
   };
-  const complete = (outputs: Readonly<Record<string, unknown>>) => placed(values, outputs);
+  const complete = async (outputs: Readonly<Record<string, unknown>>) => [
+    ...(await placed(values, outputs)),
+    // As they are: an address among them is where the user's own database is.
+    ...moved.map(([name, value]) => ({ name, value })),
+  ];
   // What is left out whatever the addresses are: a password the cloud's cache doesn't have.
   const without = new Set(
     connector.readCachePassword !== undefined
@@ -306,7 +328,7 @@ export async function gatherManagedValues(
   );
   const order = new Map(plan.app.env.map(({ name }, index) => [name, index]));
   const names = [
-    ...values.map(([name]) => name).filter((name) => !without.has(name)),
+    ...[...values, ...moved].map(([name]) => name).filter((name) => !without.has(name)),
     ...held,
     ...missing,
   ].sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size));
@@ -326,11 +348,15 @@ export async function gatherManagedValues(
   return {
     names,
     buildArgs: Object.fromEntries(build.filter(isPublic)),
-    changes: async (outputs) => {
+    changes: async (outputs, { recordOnly = false } = {}) => {
       const changed = (await complete(outputs)).filter(
-        // An address that isn't known yet is a change, whatever the record has.
+        // An address that isn't known yet is a change, whatever the record has, and so is a value
+        // the store lost: a destroy took it, or someone deleted it.
         ({ name, value }) =>
-          value !== null && (value === undefined || recorded?.app[name] !== value),
+          value !== null &&
+          (value === undefined ||
+            recorded?.app[name] !== value ||
+            (!recordOnly && stored !== undefined && !stored.includes(name))),
       );
       // `DATABASE_URL`, or a framework's own setting for the password.
       const login =

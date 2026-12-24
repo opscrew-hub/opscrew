@@ -50,6 +50,7 @@ export const GCP_RENDERED_FILES = [
   "cache.tf",
   "compute.tf",
   "database.tf",
+  "earlier.tf",
   "edge.tf",
   "iam.tf",
   "network.tf",
