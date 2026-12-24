@@ -231,7 +231,7 @@
     - Left to others (#555): two created servers that died while the pool stays (T10020), and
       `retarget --server-lost app` with created servers (T10504 in feature 105).
   - **Effort:** high.
-- [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
+- [x] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches
     a read-only token, which the probe can't see at Hetzner, and `docs/guide/hetzner.md` says that
     OpsCrew also reaches `api.hetzner.com`. The live test at
