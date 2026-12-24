@@ -686,9 +686,13 @@ export async function gatherManagedValues(
     },
   );
   const made = sources.filter(({ from }) => from === "made").map(({ name }) => name);
-  // On a server only the record says what the app has: here it says nothing of these either.
+  // On a server only the record says what the app has: here it says nothing of these either. The
+  // deploys of a server that stays give it no more than this one does.
   const without =
-    input.unreadable !== undefined && (made.length > 0 || record === undefined) ? defaulted : [];
+    input.unreadable !== undefined &&
+    (made.length > 0 || record === undefined || input.host !== true)
+      ? defaulted
+      : [];
   const sourceNotes = [
     ...madeText(made, input.again),
     ...withoutText(without, input.again),
@@ -1046,7 +1050,8 @@ function valueSources(
       return source === "generated" || login ? [{ name, from: "made", sure: false }] : [];
     }
     // One of the user's own that differs is what they just gave.
-    if (source === "user" && value !== mine) return [];
+    // Any other that differs is one OpsCrew works out, such as the app's address, as it is now.
+    if (value !== mine && (source === "user" || !login)) return [];
     if (differ) return [{ name, from: RECORD, other: store, sure: false }];
     // A server that stays: each of its deploys gives it the record's.
     const alone =

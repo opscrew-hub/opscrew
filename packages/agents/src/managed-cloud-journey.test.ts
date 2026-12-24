@@ -2736,6 +2736,43 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     }
   });
 
+  it("is named where the app's server may have it and this computer doesn't", async () => {
+    for (const step of ["SSM", "the bundle"] as const) {
+      const app = await appAt("host");
+      await app.design(step);
+      const plan = await readArtifact("plan", app.deps.paths.files.plan);
+      const optional = {
+        name: "SENTRY_DSN",
+        source: "user",
+        secret: true,
+        optional: true,
+      } as const;
+      plan.app.env.push(optional);
+      await writeArtifact("plan", app.deps.paths.files.plan, plan);
+      await app.provision();
+      expect(approvalOf(app.deps)).toMatch(
+        /SENTRY_DSN has no value here, so the app uses the default.*bring the record first/,
+      );
+    }
+  });
+
+  it("isn't said to come from the record where OpsCrew works it out anew", async () => {
+    const app = await appAt("host");
+    await app.design("SSM");
+    const plan = await readArtifact("plan", app.deps.paths.files.plan);
+    plan.app.env.push({ name: "APP_URL", source: "derived", secret: true });
+    await writeArtifact("plan", app.deps.paths.files.plan, plan);
+    const file = join(app.deps.paths.projectHomeDir, "app_values.json");
+    const record = JSON.parse(await readFile(file, "utf8"));
+    record.app.APP_URL = "https://before.example.com";
+    await writeFile(file, JSON.stringify(record));
+    await app.provision();
+    expect(app.running().APP_URL).not.toBe("https://before.example.com");
+    expect(approvalOf(app.deps)).toMatch(
+      /gets APP_SECRET and AUTH_SECRET from this computer's record/,
+    );
+  });
+
   it.each(
     (["ssm", "bundle", "host"] as const).flatMap((at) =>
       statesOf([
