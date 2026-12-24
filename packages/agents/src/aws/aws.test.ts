@@ -2050,12 +2050,6 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
     expect(compute).toMatch(/mailer = \{\n\s+count\s+= 2/);
     expect(compute).not.toMatch(/\bworker = \{/);
-
-    // Named, as the ones it finds are, where nothing would run them.
-    await expect(design([mailer], "compute.service=lightsail-containers")).rejects.toMatchObject({
-      message: expect.stringMatching(/workers \(.*mailer.*\) would never run/),
-      hint: expect.stringContaining("opscrew/declared.yaml"),
-    });
   });
 
   it("a declared worker steers lean away from Lambda and Lightsail (#540)", async () => {
@@ -2069,6 +2063,12 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     const { target, plan } = await runAwsDesign(deps, { ...options, declared });
     expect(target.compute).toBe("ec2-compose");
     expect(plan.processes.workers.map((one) => one.name)).toEqual(["mailer"]);
+    // Named, as the ones it finds are, where nothing would run it.
+    const setFlags = ["compute.service=lightsail-containers"];
+    await expect(runAwsDesign(deps, { ...options, declared, setFlags })).rejects.toMatchObject({
+      message: expect.stringMatching(/workers \(mailer\) would never run/),
+      hint: expect.stringContaining("opscrew/declared.yaml"),
+    });
   });
 
   it("an app without workers keeps its compute exactly as before", async () => {

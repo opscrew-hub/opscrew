@@ -525,8 +525,10 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       expect(result.lines).toContain(
         `app.capAdd from opscrew/declared.yaml is not used on ${label}.`,
       );
+      // AWS runs the declared workers.
+      const processes = provider === "aws" ? "processes.cron" : "processes";
       expect(result.lines).toContain(
-        `processes from opscrew/declared.yaml is not used on ${label}.`,
+        `${processes} from opscrew/declared.yaml is not used on ${label}.`,
       );
       expect(result.lines).toContain(
         `services from opscrew/declared.yaml is not used on ${label}.`,
