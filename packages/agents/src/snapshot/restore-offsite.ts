@@ -107,7 +107,7 @@ export function offsiteRclone(
  * The arguments that run the pinned rclone image in Docker with `settings` (by name only: their
  * values stay in the child's environment), before rclone's own.
  */
-function dockerRclone(settings: Record<string, string>): string[] {
+export function dockerRclone(settings: Record<string, string>): string[] {
   const env = Object.keys(settings).flatMap((name) => ["-e", name]);
   return ["run", "--rm", "-i", ...env, IMAGES.rclone.ref];
 }
@@ -120,14 +120,14 @@ export function offsiteNoun(plan: Pick<DeployPlan, "snapshots">): "bucket" | "fo
 /**
  * rclone here: the pinned image in local Docker (`docker`'s arguments), else this computer's rclone.
  * An SFTP machine (`sftp`) is reached only with the pinned image, whose rclone checks its host key
- * (`host_keys`): another rclone may ignore that setting and check none.
+ * (`host_keys`): another rclone may ignore that setting and check none. `why` says what it is for.
  * @throws OpsCrewError `PHASE_PRECONDITION` without Docker for an SFTP machine, and with neither
  * otherwise.
  */
-async function rcloneHere(
-  run: SnapshotRun,
+export async function rcloneHere(
+  run: { deps: Pick<SnapshotRun["deps"], "runner"> },
   docker: string[],
-  options: { sftp?: boolean } = {},
+  options: { sftp?: boolean; why?: string } = {},
 ): Promise<{ command: string; prefix: string[] }> {
   const { runner } = run.deps;
   const answered = (result: CommandResult | undefined) => result?.exitCode === 0;
@@ -150,7 +150,7 @@ async function rcloneHere(
   if (answered(local)) return { command: "rclone", prefix: [] };
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    "OpsCrew reads the off-server copies with rclone on this computer, and finds neither Docker (which runs the pinned rclone image) nor rclone here. Nothing was changed.",
+    `${options.why ?? "OpsCrew reads the off-server copies with rclone on this computer"}, and finds neither Docker (which runs the pinned rclone image) nor rclone here. Nothing was changed.`,
     { hint: "Start Docker, or install rclone (https://rclone.org/install/), then try again." },
   );
 }
@@ -589,7 +589,8 @@ function unreadableFolder(
  * Puts the copy `input` from the bucket into the app's snapshots folder on `host` (a server), as
  * the deploy user's: the folder made if needed, then received whole through the server's Docker
  * API. Changes nothing when the snapshot's folder holds an `about.json` already
- * ({@link unreadableFolder}); a copy that fails part-way leaves nothing.
+ * ({@link unreadableFolder}); a copy that fails part-way leaves nothing. `open` gives the server's
+ * Docker API (default: over the login the plan's servers are reached with).
  */
 export async function copyToServer(
   run: SnapshotRun,
@@ -598,6 +599,8 @@ export async function copyToServer(
   identity: string,
   host: ScriptHost,
   input: CopyInput,
+  open: () => Promise<{ client: DockerClient; close(): Promise<void> }> = () =>
+    serverDocker(run.deps, run.plan, host.server, services),
 ): Promise<void> {
   const { id } = input;
   const dir = SERVER_SNAPSHOTS;
@@ -611,7 +614,7 @@ export async function copyToServer(
   if (prepared.exitCode !== 0 || owner === null) {
     throw hostFailure(run, host, prepared, `make room for the copy ${id}`);
   }
-  const docker = await serverDocker(run.deps, run.plan, host.server, services);
+  const docker = await open();
   try {
     const archive = copyArchive(run, bucket, identity, {
       ...input,

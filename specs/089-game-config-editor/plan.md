@@ -497,6 +497,24 @@ game moves to bare metal, and the native plan's schema then refuses it. Design s
 ADR 0043, "Amendment (2026-12-24, #565)", holds the text. The constitution's bullet already covers it:
 it names relative config paths and typed fields, not formats or a folder.
 
+### D17. A list to choose from, not a grant for a whole file (#565)
+
+The dashboard asked for a grant that covers a whole file. That would widen the standing approval: a
+setting could appear in the file later, a secret with an unusual name included, and the agent's token
+would reach it without anyone having seen it. The constitution allows individually granted typed controls
+only. A list made once, before the plan, gives the owner the same result: every setting of the file can be
+granted in one go, and the approved plan still names each one. The safety model doesn't change.
+
+- **The file is read over the command's own SSH login** and taken apart on the user's computer by the same
+  adapters, which get a `list()` beside `read` and `patch`. The agents' scripts don't change for it.
+- **T8919 checks which login may read the file** natively, where it belongs to the game's user. It uses a path
+  that commands already have; a new sudo rule needs the lead first.
+- **Not as requests to the agent** (`files` and `outline`, the dashboard's second proposal). The agent would
+  gain a standing right to look into files no plan names, for a list that is made once per game. The runs
+  that make and apply the plan have an SSH login anyway.
+- **No values in the list.** An unknown game may keep a secret under a harmless name. The owner sees values
+  after granting, where the agent's checks for sensitive values apply.
+
 ## Shared files
 
 - **`packages/plan-schema`:** T8902 only.

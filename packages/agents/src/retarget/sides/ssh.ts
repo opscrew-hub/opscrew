@@ -312,6 +312,7 @@ export function sshSide(input: SshSideInput): SshSideParts {
 
   return {
     docker,
+    shell: remoteOf,
 
     // A deploy that stopped at a move's marker left the image and the services: the app starts
     // only once the move copied its data (FR-3027).

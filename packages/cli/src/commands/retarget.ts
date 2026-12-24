@@ -3,6 +3,7 @@ import {
   cloudNoMove,
   finishRetarget,
   HOST_KEY_FINGERPRINT,
+  LOST_NAME,
   type MoveTargetId,
   NEW_STORAGE_KEY_VARS,
   type RetargetResult,
@@ -34,6 +35,7 @@ import {
   formatRequest,
   hashListed,
   withAllowDowntime,
+  withServerLost,
   withServerRepair,
 } from "../approval";
 import type { CliContext } from "../context";
@@ -61,6 +63,7 @@ import {
   YES_DESCRIPTION,
 } from "./provision";
 import { chooseEmptyInTerminal, newSideAnswers, parsePortainerAddress } from "./retarget-answers";
+import { readKeyFile } from "./secrets";
 
 /** Flags of `opscrew retarget` (FR-501, FR-2315). */
 export interface RetargetFlags {
@@ -79,6 +82,17 @@ export interface RetargetFlags {
   portainerCert?: string;
   /** `--empty <service>` (repeatable): what starts empty on the new side instead of being copied. */
   empty?: string[];
+  /**
+   * `--server-lost app`: the app's server is gone for good, so the move goes on without it; with
+   * `--finish` and `--abort`, a move whose old server died on the way ends without it.
+   */
+  serverLost?: string;
+  /** `--confirm-off app`: what answers at the lost server's address isn't that server. */
+  confirmOff?: string;
+  /** `--restore <id>`: the copy off the server a lost server's data comes back from. */
+  restore?: string;
+  /** `--key-file <file>`: the age key that opens those copies; it stays on this computer. */
+  keyFile?: string;
   /** `--public-image`: the app's image is public, so Portainer pulls it without a registry entry. */
   publicImage?: boolean;
   /** `--keep-bucket`: the app's bucket stays at the provider being left. */
@@ -191,6 +205,8 @@ export function flagProblems(flags: RetargetFlags): string[] {
       ...(flags.portainerCert !== undefined ? ["--portainer-cert"] : []),
       ...(flags.pagesVerification !== undefined ? ["--pages-verification"] : []),
       ...(flags.empty !== undefined ? ["--empty"] : []),
+      ...(flags.restore !== undefined ? ["--restore"] : []),
+      ...(flags.keyFile !== undefined ? ["--key-file"] : []),
       ...(flags.publicImage ? ["--public-image"] : []),
       ...(flags.keepBucket ? ["--keep-bucket"] : []),
       ...(flags.allowDowntime ? ["--allow-downtime"] : []),
@@ -263,9 +279,19 @@ function sideFlags(flags: RetargetFlags): { name: string; targets: readonly Reta
     [flags.pagesVerification !== undefined, "--pages-verification", ["github-pages"]],
     [flags.option !== undefined, "--option", CLOUDS],
     [flags.empty !== undefined, "--empty", SERVERS],
+    [flags.serverLost !== undefined, "--server-lost", SERVERS],
+    [flags.confirmOff !== undefined, "--confirm-off", SERVERS],
+    [flags.restore !== undefined, "--restore", SERVERS],
+    [flags.keyFile !== undefined, "--key-file", SERVERS],
     [flags.allowDowntime === true, "--allow-downtime", SERVERS],
   ];
   return all.filter(([given]) => given).map(([, name, targets]) => ({ name, targets }));
+}
+
+/** `flag` with its `value` as a shell takes it, or nothing without one. */
+function given(flag: string, value: string | undefined): string[] {
+  if (value === undefined) return [];
+  return [`${flag} ${/^[\w./~:,+=@-]+$/.test(value) ? value : `"${value}"`}`];
 }
 
 /** Flags a scripted run repeats with every command it is told to run next. */
@@ -279,6 +305,29 @@ function repeatedFlags(flags: RetargetFlags, environment: ChosenEnvironment): st
     ...(flags.pagesVerification !== undefined
       ? [`--pages-verification ${flags.pagesVerification}`]
       : []),
+    // A lost server's data comes back in a later run, which needs the key too.
+    ...given("--key-file", flags.keyFile),
+    ...(flags.yes === true ? ["--yes"] : []),
+  ];
+}
+
+/**
+ * What a move off a lost server was started with, for the command that starts it again: everything
+ * but its target, `--server-lost`, `--option`, `--restore` and `--empty`, which the run says itself.
+ */
+function startFlags(flags: RetargetFlags): string[] {
+  return [
+    ...given("--answers", flags.answers),
+    ...given("--host-key", flags.hostKey?.trim()),
+    ...given("--password-logins", flags.passwordLogins),
+    ...given("--portainer-address", flags.portainerAddress),
+    ...given("--portainer-cert", flags.portainerCert),
+    ...(flags.publicImage === true ? ["--public-image"] : []),
+    ...(flags.keepBucket === true ? ["--keep-bucket"] : []),
+    ...given("--engine", flags.engine),
+    ...given("--confirm-off", flags.confirmOff?.trim()),
+    ...given("--key-file", flags.keyFile),
+    ...(flags.skipOtherAppsCheck === true ? ["--skip-other-apps-check"] : []),
     ...(flags.yes === true ? ["--yes"] : []),
   ];
 }
@@ -305,9 +354,16 @@ function scriptHint(ctx: CliContext, flags: RetargetFlags): (error: unknown) => 
  * Stops before anything runs when a `--confirm` is no name a move's plans ask to be typed: the
  * app's, or a bucket's of the move (the one being left, or the new one).
  */
-function checkConfirmNames(given: readonly string[], plan: DeployPlan, command: string): void {
+function checkConfirmNames(
+  given: readonly string[],
+  plan: DeployPlan,
+  command: string,
+  lost: boolean,
+): void {
   const names = [
     plan.app.name,
+    // What giving a lost server up asks to be typed.
+    ...(lost ? [LOST_NAME] : []),
     ...(plan.storage?.objectStorage?.bucket !== undefined
       ? [plan.storage.objectStorage.bucket]
       : []),
@@ -345,6 +401,7 @@ async function runCommand(
     });
   }
   const certFingerprint = checkPortainerCert(flags.portainerCert);
+  const identity = flags.keyFile === undefined ? undefined : await readKeyFile(ctx, flags.keyFile);
   const portainerAddress =
     flags.portainerAddress === undefined
       ? undefined
@@ -373,12 +430,15 @@ async function runCommand(
   requireServer(plan, "`opscrew retarget`", ON_HOSTING_INSTEAD.retarget);
   const command = `opscrew retarget${environment.flag}${mode === "run" ? "" : ` --${mode}`}`;
   refusePlanOnlyWithApprove(flags.planOnly, approve, command);
-  checkConfirmNames(flags.confirm ?? [], plan, command);
+  const lost = flags.serverLost !== undefined || plan.retarget?.lost !== undefined;
+  checkConfirmNames(flags.confirm ?? [], plan, command, lost);
   // The names given with --confirm, and those typed at the prompts as they come.
   const typed = [...(flags.confirm ?? [])];
   const common = {
     ...(approve !== undefined ? { approvePlanHash: approve } : {}),
     ...(flags.engine !== undefined ? { engine: flags.engine } : {}),
+    ...(flags.serverLost !== undefined ? { serverLost: flags.serverLost.trim() } : {}),
+    ...(flags.confirmOff !== undefined ? { confirmOff: flags.confirmOff.trim() } : {}),
     services,
   };
   const prompts = promptsOf(ctx);
@@ -400,13 +460,10 @@ async function runCommand(
           clock,
         });
         // The new server's repair when its first boot failed: the app's name, typed or --confirm.
-        const repair = withServerRepair(
-          ctx,
-          { names: typed, hashes: approve === undefined ? [] : [approve] },
-          handler,
-          clock,
-        );
-        return withAllowDowntime(ctx, flags.allowDowntime, repair, clock);
+        const given = { names: typed, hashes: approve === undefined ? [] : [approve] };
+        const repair = withServerRepair(ctx, given, handler, clock);
+        const gone = lost ? withServerLost(ctx, given, repair, clock) : repair;
+        return withAllowDowntime(ctx, flags.allowDowntime, gone, clock);
       },
     });
     const option = flags.option?.trim() || undefined;
@@ -447,6 +504,9 @@ async function runCommand(
         ? { pagesVerification: flags.pagesVerification }
         : {}),
       ...(flags.empty !== undefined ? { empty: flags.empty } : {}),
+      ...(flags.serverLost !== undefined ? { startFlags: startFlags(flags) } : {}),
+      ...(flags.restore !== undefined ? { restore: flags.restore.trim() } : {}),
+      ...(identity !== undefined ? { identity } : {}),
       ...(flags.allowDowntime === true ? { allowDowntime: true } : {}),
       ...(flags.dnsSwitched === true ? { dnsSwitched: true } : {}),
       ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
@@ -455,6 +515,12 @@ async function runCommand(
             ...(to !== undefined
               ? { chooseEmpty: chooseEmptyInTerminal(ctx, { provider: to }) }
               : {}),
+            nameEmpty: async ({ owner, loses }) =>
+              (await askTypedName(
+                prompts,
+                `OpsCrew has no copy of ${owner} to bring back. ${loses} Type ${owner} to start it empty (anything else cancels)`,
+                owner,
+              )) === owner,
             ...(option === undefined
               ? {
                   choose: (options) =>
@@ -480,7 +546,10 @@ async function runCommand(
   // --finish and --abort delete a side: the app name, typed or given with --confirm.
   const name = plan.app.name;
   const scripted = typed.length > 0;
-  if (!scripted && !ctx.isInteractive && flags.planOnly !== true) {
+  // Finishing a move off a lost server deletes nothing, unless that server answers again. Giving one
+  // up asks for a name of its own first, and each deletion after it still for the app's.
+  const forgets = lost && (mode === "finish" || flags.serverLost !== undefined);
+  if (!scripted && !ctx.isInteractive && flags.planOnly !== true && !forgets) {
     throw new OpsCrewError(
       "APPROVAL_REFUSED",
       `${mode === "finish" ? "Finishing the move deletes the old side" : "Aborting the move deletes the new side"} (a server OpsCrew created, or the app and its data on your own server or in your Portainer), which needs the app name typed by a person, and this run is not interactive. Nothing was changed.`,
@@ -496,14 +565,17 @@ async function runCommand(
     approveHashes: approve === undefined ? [] : [approve],
     ...(flags.planOnly === true ? { planOnly: true } : {}),
     ...(flags.yes === true ? { assumeYes: true } : {}),
-    wrapApprovals: (base, clock) =>
-      new RetargetApprovalHandler(base, {
+    wrapApprovals: (base, clock) => {
+      const handler = new RetargetApprovalHandler(base, {
         interactive: ctx.isInteractive,
         ...(approve !== undefined ? { approve } : {}),
         typed: () => typed,
         print: ctx.stdout,
         clock,
-      }),
+      });
+      const given = { names: typed, hashes: approve === undefined ? [] : [approve] };
+      return lost ? withServerLost(ctx, given, handler, clock) : handler;
+    },
   });
   const confirm = async (preview: { name: string; confirmPrompt?: string }) => {
     if (flags.planOnly === true) {
@@ -529,7 +601,7 @@ async function runCommand(
       );
       return false;
     }
-    if (scripted) return typed.includes(preview.name);
+    if (scripted || !ctx.isInteractive) return typed.includes(preview.name);
     // A provider that cancels the old server instead of deleting it says so (`confirmPrompt`).
     const answer = await askTypedName(
       prompts,
@@ -637,6 +709,22 @@ export function register(program: Command, ctx: CliContext): void {
       collect,
     )
     .option(
+      "--server-lost <name>",
+      "The app's own server (app) is gone for good: set the app up on the new side without it. OpsCrew first asks whether it really is gone, and names what can't be brought back. When it dies during an ordinary move, give this with --finish after the switch, or with --abort before the data is copied. In a script, --approve with the printed hash and --confirm app approve it",
+    )
+    .option(
+      "--confirm-off <name>",
+      "With --server-lost: you know that the machine which answers at the old server's address (app) isn't your old server, for example because its provider gave the address to someone else. OpsCrew says when it needs this",
+    )
+    .option(
+      "--restore <id>",
+      "With --server-lost: bring the data back from this copy off the server (snapshots.offsite) instead of the newest complete one. Also for a move whose data isn't back yet, to take another copy",
+    )
+    .option(
+      "--key-file <file>",
+      "With --server-lost: your age key file, which opens the copies off the server. It stays on this computer; give it again on each run until the data is back",
+    )
+    .option(
       "--keep-bucket",
       "Leave the app's bucket at the cloud provider being left (it keeps billing there) instead of moving it to the new provider's object storage",
     )
@@ -690,6 +778,9 @@ export function register(program: Command, ctx: CliContext): void {
         "                                       or beside another of your OpsCrew apps on its server",
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
+        "  opscrew retarget --to <place> --server-lost app",
+        "                                       the old server is gone: go on without it, its data",
+        "                                       back from a copy off the server (--key-file <file>)",
         "  opscrew retarget --finish            after the switch, remove the old side",
         "  opscrew retarget --abort             before the switch, undo the move",
         "",

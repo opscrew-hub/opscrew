@@ -82,10 +82,20 @@ export async function checkCloudRunner(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: CloudRunnerServices,
-  run: { phase: PhaseName; command: string; planOnly: boolean },
+  run: {
+    phase: PhaseName;
+    command: string;
+    planOnly: boolean;
+    /** Takes a server that can't be read, instead of the stop: it may be gone (feature 105). */
+    unread?: ((error: unknown) => void) | undefined;
+  },
 ): Promise<RunnerRepository | undefined> {
   if (plan.environment?.runner !== "server") return undefined;
-  const read = await readCloudRunners(deps, plan, services);
+  const read = await readCloudRunners(deps, plan, services).catch((error: unknown) => {
+    if (run.unread === undefined) throw error;
+    run.unread(error);
+    return undefined;
+  });
   if (read !== undefined && !read.facts.prepared)
     throw await unpreparedServer(deps.paths.root, plan);
   const repository = await runnerRepository(deps, services);

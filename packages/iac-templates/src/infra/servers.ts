@@ -14,6 +14,7 @@ import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import { usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
 import { moduleBlock, type VariableSpec } from "./hcl";
+import { movedBlocks } from "./moved";
 
 /** A cloud server's settings the root module passes to its module. */
 interface ServerSettings {
@@ -410,6 +411,15 @@ export interface SharedLayout {
   finishing: boolean;
   /** At `--finish`, the old side's cloud provider, whose server module goes. */
   leaving?: CloudProvider | undefined;
+  /** Where that module's resources are in the state: a lost server's were never renamed (105). */
+  leavingFrom?: "server" | "server_previous" | undefined;
+  /** The provider whose key and tag the root holds although no extra server there is left (105). */
+  kept?: CloudProvider | undefined;
+}
+
+/** The provider whose key and tag the root goes on holding for no extra server's sake, if any. */
+export function keptInRoot(layout: SharedLayout): CloudProvider | undefined {
+  return layout.finishing && layout.kept === layout.server ? undefined : layout.kept;
 }
 
 /**
@@ -444,18 +454,31 @@ function sharedSource(
 
 /**
  * The arguments that give `module "server"` the root's deploy key and app tag: during a move with
- * both sides, when extra servers on its provider use them (both providers refuse the same key
- * twice, and a DigitalOcean tag is deleted from every Droplet with it). None otherwise.
+ * both sides, when extra servers on its provider use them, or used them until they were given up
+ * (both providers refuse the same key twice, and a DigitalOcean tag is deleted from every Droplet
+ * with it). None otherwise.
  */
 export function borrowedShared(
   calls: readonly ExtraServerCall[],
   layout: SharedLayout,
 ): { sshKeyId: string; appTag?: string } | undefined {
   const provider = layout.server;
-  if (!layout.bothSides || !calls.some((call) => call.target.provider === provider)) {
-    return undefined;
-  }
+  const used = layout.kept === provider || calls.some((call) => call.target.provider === provider);
+  if (!layout.bothSides || !used) return undefined;
   return provider === undefined ? undefined : cloudProvider(provider).terraform.extraShared;
+}
+
+/**
+ * Where in `provider`'s server module the root hands its shared `resource` over: at the address
+ * the module declares it (`[0]`, as it has a count). A module that takes that address from another
+ * one by a `moved` block of its own gets the resource there instead, and its block does the rest:
+ * the engines refuse two blocks with one target.
+ */
+function intoModule(provider: CloudProvider, resource: string): string {
+  const own = Object.values(cloudProvider(provider).terraform.module.files).flatMap(movedBlocks);
+  let address = `${resource}[0]`;
+  for (const _ of own) address = own.find(({ to }) => to === address)?.from ?? address;
+  return address;
 }
 
 /**
@@ -479,16 +502,19 @@ export function sharedMoves(calls: readonly ExtraServerCall[], layout: SharedLay
     lines.push(
       "# The old server's deploy key (and app tag) stay for the extra servers on its provider.",
       ...sharedResources(layout.leaving as CloudProvider).flatMap((resource) =>
-        moved(`module.server_previous.${resource}[0]`, resource),
+        moved(`module.${layout.leavingFrom ?? "server_previous"}.${resource}[0]`, resource),
       ),
       "",
     );
   }
-  if (used(layout.server)) {
+  const kept = layout.kept !== undefined && layout.kept === layout.server;
+  if (kept || used(layout.server)) {
     lines.push(
-      "# The new server holds the deploy key (and app tag) the extra servers on its provider use.",
+      used(layout.server)
+        ? "# The new server holds the deploy key (and app tag) the extra servers on its provider use."
+        : "# The new server holds the deploy key (and app tag) that servers given up there used.",
       ...sharedResources(layout.server as CloudProvider).flatMap((resource) =>
-        moved(resource, `module.server.${resource}[0]`),
+        moved(resource, `module.server.${intoModule(layout.server as CloudProvider, resource)}`),
       ),
       "",
     );
@@ -513,11 +539,13 @@ export function extraServerModules(
     serverFirewallArg?: readonly [string, string];
   },
 ): string[] {
-  const roots = new Set(
-    calls
+  const kept = keptInRoot(layout);
+  const roots = new Set([
+    ...calls
       .filter((call) => sharedSource(layout, call.target.provider) === "root")
       .map((call) => call.provider),
-  );
+    ...(kept === undefined ? [] : [cloudProvider(kept)]),
+  ]);
   const webCopies = new Set(plan.app.servers ?? []);
   return [
     ...[...roots].flatMap((provider) => provider.terraform.extraShared.resources),

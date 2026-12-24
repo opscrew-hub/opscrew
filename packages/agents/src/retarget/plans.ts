@@ -7,10 +7,10 @@ import type {
   ResourceChange,
   ResourceMove,
 } from "@opscrew/contracts";
-import { isUserFacingError, OpsCrewError, upperFirst } from "@opscrew/core";
+import { isUserFacingError, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import { engineLabel, hashFile } from "@opscrew/iac-engine";
 import { DNS_STATE_RENAMES, type RenderedFile } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
   applyApprovedPlan,
@@ -25,9 +25,10 @@ import {
   type SavedPlan,
 } from "../provision";
 import { savedPlanOf, writePlanSidecar } from "../provision/plan-apply";
-import { planStop } from "../shared";
+import { planStop, serverWords } from "../shared";
 import { syncFirewalls } from "../shared/firewalls";
 import { applyServerFirewallUpdates, type ServerFirewallRun } from "../shared/server-firewall";
+import { forgetGivenUp, leftBy } from "./lost-provider";
 import {
   clearPending,
   type MoveAction,
@@ -36,6 +37,7 @@ import {
   writePending,
 } from "./pending";
 import type { MoveSession } from "./session";
+import { givenUpServers, isSharedMove, sharedUnused } from "./shared-key";
 
 /** What a plan step needs of a run: a server move's session, or a site move's. */
 export type PlanSession = Pick<
@@ -44,6 +46,8 @@ export type PlanSession = Pick<
 > & {
   /** Present on server move sessions (`MoveSession`), used to reach `module.server_previous`. */
   servers?: MoveSession["servers"];
+  /** The old side is given up (`gave-up.ts`). */
+  gaveUp?: MoveSession["gaveUp"];
 };
 
 /** What a plan step came to. */
@@ -57,12 +61,20 @@ export type PlanStep =
       approval?: ApprovalRecord;
     }
   | { kind: "unchanged"; outputs: Record<string, unknown> }
-  | { kind: "pending"; planHash: string };
+  | PendingPlan;
+
+/** A plan that waits for `--approve <hash>`, with the flags that go with it. */
+export interface PendingPlan {
+  kind: "pending";
+  planHash: string;
+  /** `--confirm <app>`, for a plan that also deletes what a server given up left. */
+  flags?: readonly string[];
+}
 
 /** A plan ready to apply (its hash), one waiting for `--approve <hash>`, or nothing to change. */
 export type PreparedPlan =
   | { kind: "ready"; planHash: string }
-  | { kind: "pending"; planHash: string }
+  | PendingPlan
   | { kind: "unchanged"; outputs: Record<string, unknown> };
 
 export interface InfraPlanInput {
@@ -82,6 +94,8 @@ export interface InfraPlanInput {
   costDelta?: Money | null;
   /** The next step when the new provider cannot create the server's size in its location. */
   redesignHint?: string;
+  /** Awaited after the approval, right before the apply; a throw stops with nothing applied. */
+  beforeApply?: () => Promise<void>;
 }
 
 /**
@@ -143,10 +157,72 @@ function serverFirewallRun(session: PlanSession, input: InfraPlanInput): ServerF
     ...(session.services.remote !== undefined ? { remote: session.services.remote } : {}),
     ...(session.services.serverHost !== undefined ? { host: session.services.serverHost } : {}),
     ...(previousHost !== undefined ? { previousHost } : {}),
+    // An abort's last plan names the old server `app` again.
+    ...(session.gaveUp !== undefined
+      ? { lost: input.action === "abort-rename" ? [APP_SERVER] : ["previous"] }
+      : {}),
   };
 }
 
-function planAndApplyOptions(session: PlanSession, input: InfraPlanInput): PlanAndApplyOptions {
+/**
+ * `input` of a move whose app gave other servers up (`names`): the plan may also delete what those
+ * left, with the key only they shared at a provider, or give that key to the new server. Its check
+ * doesn't see any of it, and its approval names what goes. Without such a server it stays as it is.
+ */
+function withGivenUp(
+  input: InfraPlanInput,
+  plan: DeployPlan,
+  names: readonly string[],
+): InfraPlanInput {
+  if (names.length === 0) return input;
+  const unused = sharedUnused(plan);
+  return {
+    ...input,
+    check: (saved) =>
+      input.check({
+        ...saved,
+        changes: saved.changes.filter(
+          (change) => leftBy(names, change) === undefined && !isUnused(unused, change),
+        ),
+        ...(saved.moves === undefined
+          ? {}
+          : { moves: saved.moves.filter((move) => !isSharedMove(plan, move)) }),
+      }),
+  };
+}
+
+const isUnused = (unused: ReadonlySet<string>, change: ResourceChange): boolean =>
+  change.action === "delete" && unused.has(change.address);
+
+/** The approval's line for each server given up whose rest `saved` deletes, and for their key. */
+function givenUpNotes(
+  saved: Pick<SavedPlan, "changes">,
+  plan: DeployPlan,
+  names: readonly string[],
+): string[] {
+  if (names.length === 0) return [];
+  const unused = sharedUnused(plan);
+  const shared = saved.changes.filter((change) => isUnused(unused, change));
+  const rest = names.flatMap((name) => {
+    const left = saved.changes.filter((change) => leftBy([name], change) !== undefined);
+    if (left.length === 0) return [];
+    return [
+      `It also deletes what server ${name} left when you gave it up: ${listText(left.map(({ address }) => address))}. None of that holds data.`,
+    ];
+  });
+  if (shared.length === 0) return rest;
+  return [
+    ...rest,
+    `It also deletes ${listText(shared.map(({ address }) => address))}, which no server of the app uses there since you gave ${listText(names.map(serverWords))} up. None of that holds data.`,
+  ];
+}
+
+function planAndApplyOptions(
+  session: PlanSession,
+  input: InfraPlanInput,
+  names: readonly string[],
+): PlanAndApplyOptions {
+  const { notes = [] } = input;
   return {
     engine: session.engine,
     dir: session.dir,
@@ -157,9 +233,19 @@ function planAndApplyOptions(session: PlanSession, input: InfraPlanInput): PlanA
     phase: "retarget",
     firewalls: session.services.firewalls,
     serverFirewall: serverFirewallRun(session, input),
-    ...(input.notes && input.notes.length > 0 ? { approvalNotes: input.notes } : {}),
+    ...(names.length > 0
+      ? {
+          approvalNotes: (saved: SavedPlan) => [
+            ...notes,
+            ...givenUpNotes(saved, session.plan, names),
+          ],
+        }
+      : notes.length > 0
+        ? { approvalNotes: notes }
+        : {}),
     ...(input.costDelta !== undefined ? { costDelta: input.costDelta } : {}),
     ...(input.redesignHint !== undefined ? { redesignHint: input.redesignHint } : {}),
+    ...(input.beforeApply !== undefined ? { beforeApply: input.beforeApply } : {}),
   };
 }
 
@@ -237,13 +323,16 @@ async function approvedPending(
  */
 export async function prepareInfraPlan(
   session: PlanSession,
-  input: InfraPlanInput,
+  given: InfraPlanInput,
 ): Promise<PreparedPlan> {
   const { deps } = session;
+  const names = await givenUpServers(session);
+  const input = withGivenUp(given, session.plan, names);
   const approved = await approvedPending(session, input.action, input.check);
   if (approved !== undefined) return { kind: "ready", planHash: approved.planHash };
+  await forgetGivenUp(session, true);
   const planned = await planAndApply(deps.interactive ? quietly(deps) : deps, {
-    ...planAndApplyOptions(session, input),
+    ...planAndApplyOptions(session, input, names),
     planOnly: true,
   });
   const saved = planned.plan;
@@ -284,9 +373,14 @@ export async function prepareInfraPlan(
     throw error;
   }
   await writePending(deps, input.action, saved.planHash);
-  return deps.interactive
-    ? { kind: "ready", planHash: saved.planHash }
-    : { kind: "pending", planHash: saved.planHash };
+  if (deps.interactive) return { kind: "ready", planHash: saved.planHash };
+  const notes = givenUpNotes(saved, session.plan, names);
+  for (const note of notes) deps.reporter.info(note);
+  return {
+    kind: "pending",
+    planHash: saved.planHash,
+    ...(notes.length > 0 ? { flags: ["--confirm", session.plan.app.name] } : {}),
+  };
 }
 
 /**
@@ -305,7 +399,7 @@ export async function applyInfraPlan(
 }> {
   try {
     const result = await planAndApply(session.deps, {
-      ...planAndApplyOptions(session, input),
+      ...planAndApplyOptions(session, input, await givenUpServers(session)),
       approvePlanHash: planHash,
     });
     await clearPending(session.deps);

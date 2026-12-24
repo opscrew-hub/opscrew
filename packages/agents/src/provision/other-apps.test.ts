@@ -171,7 +171,11 @@ async function firstAppProject(
   if (look.mainTf !== undefined) {
     await writeFile(join(project.root, plan.infra.dir, "main.tf"), look.mainTf);
   }
-  const engine = new FakeEngine(scenario);
+  // An app that was deployed has its server: a run changes it, and makes none.
+  const there = plan.deployment.firstDeployAt !== undefined && scenario.changes === undefined;
+  const engine = new FakeEngine(
+    there ? { ...scenario, changes: [serverChange("update")] } : scenario,
+  );
   const handler = new ScriptedApprovalHandler(() => true);
   const deps = await createTestPhaseDeps({
     root: project.root,

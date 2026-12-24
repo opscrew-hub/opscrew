@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CommandResult, PoolResource, RemoteExec } from "@opscrew/contracts";
-import { exists, OpsCrewError } from "@opscrew/core";
+import { canonicalJson, exists, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -243,6 +243,21 @@ describe("deleteCreatedServersFromHere", () => {
 });
 
 describe("runPoolDeletion", () => {
+  /** A larger plan's approval of `details`, with deletions allowed. */
+  const larger = async (w: Awaited<ReturnType<typeof world>>, details: string) => {
+    const bound = { details };
+    const hash = sha256Hex(canonicalJson(bound));
+    await w.deps.approvals.request({
+      kind: "remote-exec",
+      title: "Move shop to a new server",
+      details,
+      planHash: hash,
+      allowDestroy: true,
+      confirmPhrase: "app",
+    });
+    return { kind: "remote-exec" as const, hash, bound };
+  };
+
   it("needs an approval of the hash it is given", async () => {
     const w = await world();
     const deletion = await planPoolDeletion(w.deps, w.input);
@@ -255,17 +270,28 @@ describe("runPoolDeletion", () => {
   it("goes by a larger plan's approval, as retarget's first (105)", async () => {
     const w = await world({ appDeleted: true });
     const deletion = await planPoolDeletion(w.deps, w.input);
-    const planHash = "e".repeat(64);
-    await w.deps.approvals.request({
-      kind: "iac-apply",
-      title: "Move shop to a new server",
-      details: [...deletion.lines, deletion.hash].join("\n"),
-      planHash,
-      allowDestroy: true,
-      confirmPhrase: deletion.confirmPhrase,
-    });
-    await runPoolDeletion(w.deps, w.input, deletion, planHash);
+    const approved = await larger(w, [...deletion.lines, deletion.hash].join("\n"));
+    await runPoolDeletion(w.deps, w.input, deletion, approved);
     expect(await readPoolFile(w.deps.paths)).toBe("gone");
+  });
+
+  it("deletes nothing under a larger approval that never named this list", async () => {
+    const w = await world({ appDeleted: true });
+    const deletion = await planPoolDeletion(w.deps, w.input);
+    const refused = { code: "PLAN_NOT_APPROVED" };
+    // Approved with deletions, but of something else, or of another list of servers.
+    for (const details of ["Move shop", `Move shop\n${"d".repeat(64)}`]) {
+      const other = await larger(w, details);
+      await expect(runPoolDeletion(w.deps, w.input, deletion, other)).rejects.toMatchObject(
+        refused,
+      );
+      // Naming the list only here isn't enough: the approved hash is of the text the user read.
+      const claimed = { ...other, bound: { details: `${details}\n${deletion.hash}` } };
+      await expect(runPoolDeletion(w.deps, w.input, deletion, claimed)).rejects.toMatchObject(
+        refused,
+      );
+    }
+    expect(w.pool.deleted).toEqual([]);
   });
 
   it("binds the hash to each server, and not to the order of the list", async () => {

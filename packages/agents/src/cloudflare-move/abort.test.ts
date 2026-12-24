@@ -34,6 +34,7 @@ import {
   unusedRemote,
   withBucket,
 } from "../testing";
+import { abortMove } from "./abort";
 import {
   type AbortHarness,
   type AbortHarnessOptions,
@@ -44,6 +45,7 @@ import {
 } from "./abort.fakes";
 import { APP_BUCKET, BACKUPS_BUCKET, FakeR2 } from "./buckets.fakes";
 import { B_TUNNEL, B_WEBHOOK_TUNNEL, ConnectorHost, fakeClock } from "./connector.fakes";
+import { withoutServer } from "./lost.fakes";
 import { markContents, markName } from "./marks";
 import { readAppProgress, readSwitchProgress, writeSwitchProgress } from "./progress";
 import { writeMoveRecord } from "./record";
@@ -920,6 +922,39 @@ describe.skipIf(!findExecutable("git"))("abortMove: by target", () => {
         "prevent_destroy = true",
       );
       expect(await h.leaks(secrets, JSON.stringify(result))).toBe(false);
+    });
+
+    it("--server-lost app: the app's server is gone, so New's buckets are emptied from this computer", async () => {
+      const { h, r2, plan, secrets } = await r2World();
+      h.deps.interactive = true;
+      const without = withoutServer(h.deps, h.services, plan, { r2 });
+      // An ordinary abort needs the server, and names the way on without it.
+      const silent = (host: string) => ({
+        host,
+        run: async () => ({
+          exitCode: 255,
+          stdout: "",
+          stderr: `ssh: connect to host ${host} port 22: Connection timed out`,
+        }),
+      });
+      const stopped = await abortMove(without.deps, {
+        services: { ...without.services, remote: silent },
+      }).catch((e: unknown) => e);
+      expect(String((stopped as OpsCrewError).hint ?? stopped)).toContain("--server-lost app");
+      without.lost.touched.length = 0;
+
+      const result = await abortMove(without.deps, {
+        services: without.services,
+        serverLost: "app",
+      });
+      await expectAborted(h, result);
+      expect(without.lost.touched).toEqual([]);
+      expect(asked(h)).toContainEqual(["remote-exec", true, "app"]);
+      expect(verbs(r2)).toContain(`delete b:${APP_BUCKET}`);
+      expect(verbs(r2)).toContain(`delete b:${BACKUPS_BUCKET}`);
+      expect(r2.runs.every((run) => run.where === "docker")).toBe(true);
+      expect([...r2.objects(h.old.id, APP_BUCKET).keys()]).toEqual(["a.png"]);
+      expect(await h.leaks(secrets, JSON.stringify(result), ...without.lost.commands)).toBe(false);
     });
 
     it("stops before any deletion when a bucket root's state can't be read", async () => {

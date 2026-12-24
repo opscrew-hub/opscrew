@@ -5,7 +5,7 @@
  * in age's format (`ageEncrypt`) to a key the test generates.
  */
 import { Duplex, Readable, Writable } from "node:stream";
-import { FakeDocker } from "@opscrew/connector-docker/testing";
+import { type FakeContainer, FakeDocker, type FakeRun } from "@opscrew/connector-docker/testing";
 import type {
   CommandOptions,
   CommandResult,
@@ -143,26 +143,34 @@ export class FakeBucket {
 }
 
 /**
- * The Docker of a server whose snapshots are in `folder`: the one-off that puts a received copy in
- * place, instead of a folder without `about.json`, does it here.
+ * The one-off that puts a received copy in place in `docker`'s host folder `folder`, instead of a
+ * folder without `about.json`; `undefined` for any other container.
  */
+export function placeCopy(
+  docker: FakeDocker,
+  folder: string,
+  container: FakeContainer,
+): FakeRun | undefined {
+  const [, from, to] = /mv (\S+) (\S+)$/.exec(container.cmd[2] ?? "") ?? [];
+  if (from === undefined || to === undefined) return undefined;
+  const files = docker.folders.get(folder)?.files;
+  const name = (path: string) => path.slice(path.lastIndexOf("/snapshots/") + 11);
+  const within = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
+  if (files?.has(`${name(to)}/about.json`)) return { exitCode: 6 };
+  for (const path of [...(files?.keys() ?? [])]) if (within(path, name(to))) files?.delete(path);
+  for (const [path, file] of [...(files?.entries() ?? [])]) {
+    if (!within(path, name(from))) continue;
+    files?.delete(path);
+    files?.set(`${name(to)}${path.slice(name(from).length)}`, file);
+  }
+  return { exitCode: 0 };
+}
+
+/** The Docker of a server whose snapshots are in `folder`, where {@link placeCopy} works. */
 export function snapshotsDocker(folder: string): FakeDocker {
   const docker = new FakeDocker();
   docker.images.add(IMAGES.busybox.ref);
   docker.addFolder(folder);
-  docker.onStart = (container) => {
-    const [, from = "", to = ""] = /mv (\S+) (\S+)$/.exec(container.cmd[2] ?? "") ?? [];
-    const files = docker.folders.get(folder)?.files;
-    const name = (path: string) => path.slice(path.lastIndexOf("/snapshots/") + 11);
-    const within = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
-    if (files?.has(`${name(to)}/about.json`)) return { exitCode: 6 };
-    for (const path of [...(files?.keys() ?? [])]) if (within(path, name(to))) files?.delete(path);
-    for (const [path, file] of [...(files?.entries() ?? [])]) {
-      if (!within(path, name(from))) continue;
-      files?.delete(path);
-      files?.set(`${name(to)}${path.slice(name(from).length)}`, file);
-    }
-    return { exitCode: 0 };
-  };
+  docker.onStart = (container) => placeCopy(docker, folder, container);
   return docker;
 }

@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { isUserFacingError, listText, lowerFirst, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
+  type DeployTarget,
   isCloudProvider,
   isServerlessTarget,
   type PortainerDeployTarget,
@@ -17,7 +18,7 @@ import {
   removeSnapshotRecord,
 } from "../destroy/deletion";
 import { deleteDeployBranch } from "../destroy/portainer";
-import { cancelTerm, snapshotsOutlive } from "../destroy/texts";
+import { cancelTerm, destroyTexts, snapshotsOutlive } from "../destroy/texts";
 import { commandFlags } from "../environments/choice";
 import { lostWritesNote } from "../move/copies";
 import { publishDeploySetup } from "../provision";
@@ -25,11 +26,24 @@ import { previousBucketKeyFile } from "../provision/storage";
 import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
+import { moveProvider } from "../shared/vps-target";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
-import { previousCloud, previousTarget } from "./layouts";
+import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
+import { oldSideTarget, previousCloud, previousTarget } from "./layouts";
+import {
+  asksOldSide,
+  comesBackText,
+  inPlace,
+  isLostMove,
+  oldSideReturned,
+  rotationText,
+  slotLines,
+} from "./lost";
+import { dropKeptState } from "./lost-state";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
+import { planBounded, planThenApply } from "./plans";
 import { endMoveServers } from "./servers";
 import {
   auditStep,
@@ -39,14 +53,25 @@ import {
   newServer,
   openSession,
   planFilePath,
+  recordApply,
   savePlan,
+  useLayout,
   warnUnusedApproval,
   writeFinalFiles,
 } from "./session";
+import { givesSharedKey, keyToGive } from "./shared-key";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { finishSiteMove } from "./site-end";
+import { pendingStop } from "./steps";
 import { requireSwitchSettled } from "./switch";
-import { ABORT_COMMAND, FINISH_ABORT_HINT, FINISH_COMMAND, noMove, RUN_COMMAND } from "./texts";
+import {
+  ABORT_COMMAND,
+  FINISH_ABORT_HINT,
+  FINISH_COMMAND,
+  noMove,
+  providerWords,
+  RUN_COMMAND,
+} from "./texts";
 import type { FinishRetargetOptions, RetargetResult } from "./types";
 
 /** Paths among `paths` that git tracks (a deleted tracked file is staged with `git add`). */
@@ -132,6 +157,46 @@ export async function deleteOldDeployBranch(
   return `The branch ${branch} of ${github.owner}/${github.repo}, from which your Portainer built the app's stack: delete it on GitHub (or with \`git push origin --delete ${branch}\`).`;
 }
 
+/** What a lost server may have left at its provider, which OpsCrew neither lists nor deletes. */
+function lostLeft(provider: DeployTarget["provider"], app: string): string[] {
+  if (!isCloudProvider(provider)) return [];
+  const texts = destroyTexts(provider);
+  const left = snapshotsOutlive(provider) ? "Snapshots, backups and volumes" : "Volumes";
+  return [
+    `${left} of the lost ${texts.noun} ${app} may still be in ${texts.console} and bill you: OpsCrew deleted none. Keep a snapshot as long as you may need its data, then delete it there yourself.`,
+  ];
+}
+
+/**
+ * The deploy key that extra servers at the new server's provider share in the root, or shared until
+ * they were all given up: the old side's removal moves it into the new server's module, and where
+ * that plans nothing (the old side was no cloud server, or is gone) a plan of its own does. Without
+ * it the next provision would delete the key and make the same one again, which a provider refuses.
+ */
+async function giveSharedKey(session: MoveSession): Promise<RetargetResult | undefined> {
+  const whose = await keyToGive(session);
+  if (whose === undefined) return undefined;
+  const { deps, plan } = session;
+  const { name, noun } = providerWords(moveProvider(plan.target));
+  deps.reporter.step(`Giving the deploy key at ${name} to the new ${noun} in OpsCrew's records`);
+  const outcome = await planThenApply(session, {
+    action: "finish-key",
+    files: await useLayout(session, "finish"),
+    check: planBounded({
+      lead: "The plan would do more than rename resources in the infrastructure state, so OpsCrew stopped. Nothing was changed by it.",
+      move: (move) => givesSharedKey(plan, move),
+      hint: `The infrastructure no longer matches what OpsCrew applied. Look at the changes above in ${destroyTexts(moveProvider(plan.target)).console}, put back what someone changed there, then run \`${session.command}\` again.`,
+    }),
+    notes: [
+      `This only renames the app's deploy key at ${name} (and its tag, where there is one) in OpsCrew's infrastructure state: ${whose === "given up" ? `servers you gave up shared it, and now it is the new ${noun}'s alone` : `from now on it is kept with the new ${noun}, and the app's other servers there use it too`}. Nothing changes in your cloud.`,
+    ],
+    costDelta: null,
+  });
+  if (outcome.kind === "pending") return pendingStop(session, outcome);
+  if (outcome.kind === "applied") await recordApply(session, outcome);
+  return undefined;
+}
+
 async function finish(
   session: MoveSession,
   options: FinishRetargetOptions,
@@ -142,7 +207,8 @@ async function finish(
   const from = move.from.target;
   const fresh = session.plan.target;
   const old = sideWords(from, "old");
-  const cloud = isCloudProvider(from.provider);
+  // A lost server at a provider has nothing left to delete: what it left went with the new one.
+  const cloud = isCloudProvider(from.provider) && !isLostMove(session);
 
   // 0. The new side must answer through the app's URL (edge started, URL checked); else the old
   // side is kept. `switched` is recorded right after the DNS switch, before this check.
@@ -153,6 +219,14 @@ async function finish(
     const restored = await restoreDnssrvTtl(session, newServer(session));
     if ("stop" in restored) return restored.stop;
   }
+  // A server that was lost (105) is asked once more: it has nothing to remove unless it came back.
+  const lost = isLostMove(session);
+  const comesBack = lost && (await asksOldSide(session));
+  const sameAddress = lost && (await inPlace(session));
+  // One given up since (`gave-up.ts`) is not asked again: what is left of a cloud server goes through
+  // its provider, and of anything else nothing.
+  const { gaveUp } = session;
+  const reachable = gaveUp !== undefined ? cloud : !lost || (await oldSideReturned(session));
   // Both buckets' keys when the move took the bucket along, before anything is deleted.
   const keys = await movingBucketKeys(session);
 
@@ -165,10 +239,13 @@ async function finish(
   if (earlierLine !== undefined) deps.reporter.info(earlierLine);
 
   // A move an older OpsCrew switched may have copied the data while copies elsewhere wrote.
-  const lost = lostWritesNote(session.plan, sideWords(fresh, "new"));
-  if (lost !== undefined) {
+  const missed =
+    lost || gaveUp !== undefined
+      ? undefined
+      : lostWritesNote(session.plan, sideWords(fresh, "new"));
+  if (missed !== undefined) {
     deps.reporter.warn(
-      `${lost} ${upperFirst(old)} still has it until this finish removes it: check, and copy over what is missing, before you type ${app}.`,
+      `${missed} ${upperFirst(old)} still has it until this finish removes it: check, and copy over what is missing, before you type ${app}.`,
     );
   }
 
@@ -180,14 +257,25 @@ async function finish(
   // OpsCrew created (FR-3012): the move's start refused while one shared it, and no app joins a
   // server whose first app is moving (`firstApp`); after the switch the recorded address is the
   // new server's anyway.
-  const removed = await removeOldSide(session, options);
+  const removed = !reachable
+    ? { snapshotId: undefined }
+    : cloud
+      ? await removeOldSide(session, options)
+      : await needsOldSide(session, () => removeOldSide(session, options));
   if ("stop" in removed) return removed.stop;
   const { snapshotId, cancelled = [] } = removed;
   // The old side's running cost items end with its removal (031 US4).
-  const removedAt = deps.clock.now().toISOString();
-  const gone = cloud
-    ? `${old} is ${cancelTerm(from.provider) === undefined ? "deleted" : "cancelled"}`
-    : `the app is removed from ${from.provider === "own" ? old : "your Portainer"}`;
+  const removedAt =
+    (!reachable && (move.lost ?? gaveUp)?.confirmedAt) || deps.clock.now().toISOString();
+  const gone = !reachable
+    ? `OpsCrew forgot ${old}, which was lost`
+    : cloud
+      ? `${old} is ${cancelTerm(from.provider) === undefined ? "deleted" : "cancelled"}`
+      : `the app is removed from ${from.provider === "own" ? old : "your Portainer"}`;
+
+  // 1a. The key that servers given up at the new server's provider shared goes to that server.
+  const key = await giveSharedKey(session);
+  if (key !== undefined) return key;
 
   // 1b. The bucket the move took along: the one being left, after its own typed name (FR-2311).
   const bucket = keys === undefined ? { remaining: [] } : await deleteOldBucket(session, keys);
@@ -206,6 +294,8 @@ async function finish(
   if (from.provider === "portainer") {
     const branch = await deleteOldDeployBranch(session, from);
     if (branch !== undefined) remaining.push(branch);
+  } else if (sameAddress) {
+    // Its key was forgotten when the new server's took its place.
   } else if (session.servers.from === undefined) {
     // Host keys are pinned by address; without it they cannot be told from the new server's.
     deps.reporter.info(
@@ -223,7 +313,12 @@ async function finish(
   }
   const { retarget: _finished, ...moved } = session.plan;
   const finalPlan = { ...moved, cost: endBilling(moved.cost, move.from.running ?? [], removedAt) };
-  const written = await writeFinalFiles(session, finalPlan, layoutOf(session, "switched"), "all");
+  const written = await writeFinalFiles(
+    session,
+    finalPlan,
+    layoutOf(session, lost ? "finish" : "switched"),
+    "all",
+  );
   const storage = keys === undefined ? [] : await writeStorageFiles(session, finalPlan);
   await endMoveKey(deps, move, "finished");
   await savePlan(session, finalPlan);
@@ -232,12 +327,25 @@ async function finish(
   // A run killed while the engine ran may have left the key of the bucket being left there.
   await rm(previousBucketKeyFile(deps.paths), { force: true });
   await endMoveServers(deps, session.servers.next);
+  await dropKeptState(deps);
   const place = placeWords(fresh);
   await deps.state.markPhase("retarget", "ok", `moved to ${place}`);
   if (cloud) {
     const { provider, backups } = previousTarget(move);
     remaining.unshift(
       ...remainingAfterDeletion({ provider, app, snapshotId, earlierSnapshots: earlier, backups }),
+    );
+  }
+  if (lost || gaveUp !== undefined) {
+    const { root, environment, app: key } = deps.paths;
+    const rotate = rotationText(session.plan, await commandFlags(root, environment, key));
+    remaining.push(
+      ...slotLines(session.plan, await commandFlags(root, environment, key)),
+      ...(reachable || !(comesBack || gaveUp !== undefined)
+        ? []
+        : [comesBackText(session.plan, oldSideTarget(move))]),
+      ...(lost ? lostLeft(from.provider, app) : []),
+      ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );
   }
   // The cancelled old server, billed until its contract ends.
@@ -313,7 +421,8 @@ async function finish(
  * wanted; only the app on the user's own server or in their Portainer, never the server or the
  * environment), forgets the old server's host key or deletes the old Portainer deploy branch,
  * writes the final files and publishes them in a pull request, and clears the move from
- * `opscrew/plan.yaml`.
+ * `opscrew/plan.yaml`. With `options.serverLost` an old side that died since is given up first, and
+ * nothing asks it any more (`gave-up.ts`).
  */
 export async function finishRetarget(
   deps: PhaseDeps,
@@ -331,6 +440,8 @@ export async function finishRetarget(
       { hint: FINISH_ABORT_HINT },
     );
   }
+  const { root, environment, app } = deps.paths;
+  const gone = givesUp(move, "finish", options, await commandFlags(root, environment, app));
   if (move.step !== "switched") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -349,6 +460,7 @@ export async function finishRetarget(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (gone) await giveUpOldSide(session, "finish", options);
     const result = await finish(session, options);
     warnUnusedApproval(session);
     return result;

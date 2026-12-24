@@ -9,6 +9,7 @@ import {
   isPostgresRehearsalRequest,
   isPublishRequest,
   isResumeRequest,
+  isServerLostRequest,
   isServerRebootRequest,
 } from "@opscrew/agents";
 import type {
@@ -495,6 +496,34 @@ export class FlagConfirmation implements ApprovalHandler {
     }
     return this.base.request(request);
   }
+}
+
+/**
+ * Answers the approval that gives a lost server up (`isServerLostRequest`, `retarget --server-lost
+ * app`), which needs `app` typed: in a script `--confirm app` (one of `names`) together with an
+ * `--approve` value (`hashes`) that is the request's hash; a terminal asks for the name. Every
+ * other request goes to `base`.
+ */
+export function withServerLost(
+  ctx: CliContext,
+  flags: { names: readonly string[]; hashes: readonly string[] },
+  base: ApprovalHandler,
+  clock: Clock,
+): ApprovalHandler {
+  const typed = new FlagConfirmation(base, {
+    kinds: ["remote-exec"],
+    what: "giving the lost server up",
+    names: flags.names,
+    hashes: flags.hashes,
+    interactive: ctx.isInteractive,
+    print: ctx.stdout,
+    clock,
+    showInScript: true,
+  });
+  return {
+    request: (request) =>
+      isServerLostRequest(request) ? typed.request(request) : base.request(request),
+  };
 }
 
 /**

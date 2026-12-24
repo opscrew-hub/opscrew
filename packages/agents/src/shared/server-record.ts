@@ -669,6 +669,35 @@ const ServerAddressesSchema = z.strictObject({
     .strictObject({
       from: AddressSchema.optional(),
       next: AddressSchema.optional(),
+      /** A lost server's id at its provider (feature 105), which tells it from a new one there. */
+      fromId: z.string().min(1).optional(),
+      /**
+       * OpsCrew's infrastructure state no longer has the lost server (feature 105): the SHA-256 of
+       * the state file right after that, or `none` without one. A server in it is the new one.
+       */
+      forgotten: z.string().min(1).optional(),
+      /**
+       * The user gave the old side of a move that began with it up (`--server-lost app`, feature
+       * 105), for this way on: a later run of it doesn't ask the user again.
+       */
+      gaveUp: z
+        .strictObject({
+          mode: z.enum(["run", "finish", "abort"]),
+          confirmedAt: z.iso.datetime(),
+          /** The new side as well, which had the whole copy: only with `abort`. */
+          both: z.literal(true).optional(),
+        })
+        .optional(),
+      /**
+       * The `oldAppStoppedAt` of the maintenance window whose copy on the new side was complete
+       * (feature 105), until the old app runs again.
+       */
+      copied: z.iso.datetime().optional(),
+      /**
+       * The `oldAppStoppedAt` of the maintenance window this computer ran (feature 105), until the
+       * old app runs again: without it, `copied` missing here says nothing about the copy.
+       */
+      window: z.iso.datetime().optional(),
       /** The old side's login when it is a server the user owns (its `own`, set aside). */
       fromOwn: OwnServerSchema.optional(),
       /** The old side's connection when it is the user's Portainer (its `portainer`, set aside). */
@@ -690,6 +719,11 @@ const ServerAddressesSchema = z.strictObject({
   servers: z.record(ServerNameSchema, AddressSchema).optional(),
   /** How OpsCrew logs in to each extra server the user owns, by server name. */
   ownServers: z.record(ServerNameSchema, SshLoginSchema).optional(),
+  /**
+   * The extra servers OpsCrew created that the user gave up (`provision --server-lost <name>`,
+   * feature 105), until an apply took what they left out of the state: nothing asks them any more.
+   */
+  lostServers: z.array(ServerNameSchema).min(1).optional(),
   /** The device name this computer has on the app's private network (`vpn add --this-computer`). */
   thisDevice: DeviceNameSchema.optional(),
 });
