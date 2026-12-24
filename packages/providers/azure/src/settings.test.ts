@@ -243,6 +243,15 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     for (const wrong of ["19", "20.5", "20000", "large"]) {
       expect(() => design(["mysql"], [`database.storageGb=${wrong}`])).toThrow(/from 20 to 16384/);
     }
+    // One that someone wrote into the plan by hand is refused before a file has it.
+    for (const [kind, wrong, sizes] of [
+      ["postgres", 100, /32, 64, 128/],
+      ["mysql", 19, /from 20 to 16384/],
+    ] as const) {
+      const target = design([kind]);
+      if (target.components.database) target.components.database.config.storageGb = wrong;
+      expect(() => files(target)).toThrow(sizes);
+    }
   });
 
   it("asks a new version on Container Apps whether it listens before anybody gets it", () => {

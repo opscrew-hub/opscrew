@@ -198,6 +198,20 @@ it("a database made anew for an app on an AWS server gets its password (#540)", 
   expect(passwords).toHaveLength(before + 1);
 });
 
+it("a MySQL database made anew on Azure gets its password (#540)", async () => {
+  const { engine, store, passwords, provision } = await deployed("azure", {
+    setFlags: ["database.service=flexible-mysql"],
+    appServices: { database: { engine: "mysql" } },
+  });
+  const server = "azurerm_mysql_flexible_server.app";
+  engine.resources = [server, SERVICE.azure];
+  const before = passwords.length;
+  engine.pending = [change(server, "replace")];
+  await provision();
+  expect(passwords).toHaveLength(before + 1);
+  expect(store.get("DATABASE_URL")).toContain(`:${passwords.at(-1)}@db.internal`);
+});
+
 describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) => {
   /** What the approval says of `changes`, and what a plan alone does. */
   async function said(changes: readonly ResourceChange[]) {
@@ -369,6 +383,26 @@ describe("a design that changes what is deployed (#540)", () => {
     }
     expect((await run([`compute=${from}`])).shown).not.toContain("The app moves from");
   });
+
+  it.each([
+    ["container-apps", "app-service", "azurerm_container_app.app", "azurerm_linux_web_app.app"],
+    ["app-service", "container-apps", "azurerm_linux_web_app.app", "azurerm_container_app.app"],
+    ["vm-compose", "app-service", "azurerm_linux_virtual_machine.app", "azurerm_linux_web_app.app"],
+  ] as const)(
+    "says that an app on Azure leaves %s for %s when a move the other way stopped halfway",
+    async (from, to, leaves, stays) => {
+      const { deps, plan } = await deployed("azure", { setFlags: [`compute=${to}`] });
+      await writeManagedState(deps, plan, { resources: [POSTGRES.azure, held(stays)] });
+      await runDesign(deps, { setFlags: [`compute=${from}`] });
+      const resources = [POSTGRES.azure, held(stays), held(leaves)];
+      await writeManagedState(deps, plan, { resources });
+      const before = deps.reporter.text().length;
+      await runDesign(deps, { setFlags: [`compute=${to}`] });
+      const shown = deps.reporter.text().slice(before);
+      expect(shown).toContain(`The app moves from ${from} to ${to}`);
+      expect(shown.includes("everything on its disk")).toBe(from === "vm-compose");
+    },
+  );
 
   it("gives a new database on AWS the disk asked for, and refuses another for one that is there", async () => {
     const flag = "database.storageGb=64";
