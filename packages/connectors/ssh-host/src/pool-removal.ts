@@ -10,12 +10,19 @@
  */
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
-import { RESTORE_SCALED_FN, WEB_COPIES_AWK } from "./autoscale";
+import { RESTORE_SCALED_FN } from "./autoscale";
 import { poolSecretsDir } from "./autoscale-pool";
 import { ALERT_LINE, WORKERS_TABLE_AWK } from "./autoscale-workers";
 import { APPS_DIR } from "./constants";
 import { controllerRunFile } from "./controller-run";
 import { CRASH_LOOP_USER } from "./crash-loop";
+import {
+  CREATED_COPIES_SCRIPT,
+  CREATED_ENDING_TEXT,
+  CREATED_SLOTS_FILE,
+  FRONT_DUE_FILE,
+  TUNNEL_DIR,
+} from "./created-copies";
 import type { AutoscaleFacts } from "./facts";
 import {
   controllersDir,
@@ -45,12 +52,16 @@ const STOP_GRACE_SEC = 30;
 /** The longest a command to a copy takes, and how many copies a pool can have. */
 const COPY_CALL_SEC = 30;
 const MOST_COPIES = 50;
+/** What stopping every copy may take, and a later look at those that still finish a job. */
+const STOP_ALL_SEC = 2 * MOST_COPIES * COPY_CALL_SEC;
+const LOOK_AGAIN_SEC = MOST_COPIES * COPY_CALL_SEC;
 
 const SHARED_FILES = [
   POOL_CONTROLLER_SCRIPT,
   POOL_CONTROLLER_PROGRAM,
   POOL_SERVICE_UNIT,
   POOL_TIMER_UNIT,
+  CREATED_COPIES_SCRIPT,
 ];
 
 const PoolRemovalParamsSchema = z.strictObject({
@@ -129,83 +140,72 @@ const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
 /**
  * Takes the created copies out of the traffic and stops them, before their servers are deleted. A
- * server that doesn't answer is said and stops nothing: it goes in any case.
+ * server that doesn't answer is said and stops nothing: it goes in any case, and so do they all while
+ * a rotation or another hold lasts, whose holder brings no copy of a pool that is taken away.
  */
 const STOP_CREATED_FN = `in_pool() { printf '%s\\n' "$POOL_NAMES" | grep -qxF "$1"; }
 as_deploy() {
   if command -v runuser >/dev/null 2>&1 && id ${CRASH_LOOP_USER} >/dev/null 2>&1; then runuser -u ${CRASH_LOOP_USER} -- "$@"; else "$@"; fi
 }
 recipe_number() { # name
-  _rn=$(sed -n "s/^  \\"$1\\": \\([0-9][0-9]*\\),\\{0,1\\}$/\\1/p" "$recipe" | head -n 1)
+  _rn=$(sed -n "s/^  \\"$1\\": \\([0-9][0-9]*\\),\\{0,1\\}$/\\1/p" "$recipe" 2>/dev/null | head -n 1)
   echo "\${_rn:-0}"
 }
-leave_traffic() { # false when a deploy keeps the app's lock
-  _lt_file="$ctrl/active-copies" _lt_lock="$APPS_DIR/$APP/.start.lock" _lt_found=no
-  if [ ! -f "$_lt_file" ] || [ -L "$_lt_file" ] || [ -L "$_lt_lock" ]; then return 0; fi
+# False when a deploy keeps the app's lock. TOLD=yes: the front proxy has the list without them now. The
+# mark stays while it may not have it, for the next run, as created-copies.sh does it.
+leave_traffic() {
+  TOLD=no
+  _lt_file="$ctrl/active-copies" _lt_lock="$APPS_DIR/$APP/.start.lock" _lt_due="$ctrl/${FRONT_DUE_FILE}" _lt_found=no
+  if [ ! -f "$_lt_file" ] || [ -L "$_lt_file" ] || [ -L "$_lt_lock" ] || [ -L "$_lt_due" ]; then return 0; fi
   while read -r _lt_s; do if in_pool "$_lt_s"; then _lt_found=yes; fi; done < "$_lt_file"
-  if [ "$_lt_found" = no ]; then return 0; fi
+  if [ "$_lt_found" = no ] && [ ! -f "$_lt_due" ]; then return 0; fi
   if [ ! -e "$_lt_lock" ]; then
     : >> "$_lt_lock"
     chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$_lt_lock"
   fi
   exec 9< "$_lt_lock"
   if ! flock -w 240 9; then exec 9<&-; return 1; fi
+  as_deploy touch "$_lt_due" 9<&-
   _lt_kept=$(while read -r _lt_s; do if ! in_pool "$_lt_s"; then printf '%s\\n' "$_lt_s"; fi; done < "$_lt_file")
   # Written in place: it stays the deploy user's.
   printf '%s' "\${_lt_kept:+$_lt_kept
 }" > "$_lt_file"
-  if [ ! -f "$ctrl/start.sh" ] || [ -L "$ctrl/start.sh" ] || ! as_deploy env OPSCREW_CONTROLLER_LOCKED=1 sh "$ctrl/start.sh" upstreams >/dev/null 2>&1 9<&-; then
-    note "The web copies on servers made on demand couldn't be taken out of the traffic first, so a few requests may have failed when they stopped."
+  if [ -f "$ctrl/start.sh" ] && [ ! -L "$ctrl/start.sh" ] && as_deploy env OPSCREW_CONTROLLER_LOCKED=1 sh "$ctrl/start.sh" upstreams < /dev/null >/dev/null 2>&1 9<&-; then
+    TOLD=yes
+    rm -f "$_lt_due"
   fi
   exec 9<&-
-  _lt_wait=$(( $(recipe_number drainSeconds) + 2 * $(recipe_number healthCheckIntervalSeconds) ))
-  if [ "$_lt_wait" -gt 120 ]; then _lt_wait=120; fi
-  sleep "$_lt_wait"
 }
-not_stopped() { # what, server, exit code
-  note "$1 on $2 couldn't be stopped first: $(why_not "$3"). Its server is deleted all the same."
+drain() {
+  _dr_wait=$(( $(recipe_number drainSeconds) + 2 * $(recipe_number healthCheckIntervalSeconds) ))
+  if [ "$_dr_wait" -gt 120 ]; then _dr_wait=120; fi
+  sleep "$_dr_wait"
 }
+# As the deploy and \`opscrew stop\` do it. What it says of a server counts for this run: the servers go
+# in any case.
 stop_created() {
-  _sc_longest=0 _sc_wait=''
-  for _sc_s in $(awk '${WEB_COPIES_AWK}' "$recipe" | cut -d ' ' -f 1); do
-    if ! has_server "$_sc_s"; then continue; fi
-    _sc_code=0
-    worker_command "$_sc_s" stop || _sc_code=$?
-    if [ "$_sc_code" != 0 ] && ! app_missing; then not_stopped "The web copy" "$_sc_s" "$_sc_code"; fi
-  done
-  for _sc_w in $(worker_names "$recipe"); do
-    if [ "$_sc_w" = invalid ]; then continue; fi
-    for _sc_s in $(worker_servers "$recipe" "$_sc_w"); do
-      if ! has_server "$_sc_s"; then continue; fi
-      _sc_code=0
-      worker_command "$_sc_s" "worker-stop $_sc_w" || _sc_code=$?
-      if [ "$_sc_code" = 0 ]; then
-        _sc_wait="$_sc_wait $_sc_w/$_sc_s"
-        _sc_grace=$(awk '${WORKERS_TABLE_AWK}' "$recipe" | TARGET="$_sc_w" awk '$1 == ENVIRON["TARGET"] { print $9; exit }')
-        if [ "\${_sc_grace:-0}" -gt "$_sc_longest" ]; then _sc_longest=$_sc_grace; fi
-      elif ! app_missing; then
-        not_stopped "The copy of worker $_sc_w" "$_sc_s" "$_sc_code"
-      fi
-    done
-  done
+  # Without its table no copy was ever started on a created server.
+  if [ ! -f "$ctrl/${CREATED_SLOTS_FILE}" ]; then return 0; fi
+  if [ ! -f "$CREATED_COPIES_SCRIPT" ]; then
+    note "The copies on servers made on demand couldn't be stopped first: $CREATED_COPIES_SCRIPT isn't there. Their servers are deleted all the same."
+    return 0
+  fi
   # A worker ends its job within its grace period.
+  _sc_longest=${JOB_WITHIN_SEC}
+  if [ -f "$recipe" ] && [ ! -L "$recipe" ]; then _sc_longest=$(awk '${WORKERS_TABLE_AWK}' "$recipe" | awk '$9 + 0 > most { most = $9 + 0 } END { print most + 0 }'); fi
   if [ "$_sc_longest" -gt ${JOB_WITHIN_SEC} ]; then _sc_longest=${JOB_WITHIN_SEC}; fi
-  _sc_until=$(( $(date -u +%s) + _sc_longest + ${STOP_GRACE_SEC} ))
-  while [ -n "$_sc_wait" ]; do
-    _sc_left=''
-    for _sc_one in $_sc_wait; do
-      _sc_code=0
-      worker_command "\${_sc_one#*/}" "worker-status \${_sc_one%/*}" || _sc_code=$?
-      case "$_sc_code $WC_OUT" in "0 "*'"running":0,'*) ;; *) _sc_left="$_sc_left $_sc_one" ;; esac
-    done
-    _sc_wait=$_sc_left
-    if [ -z "$_sc_wait" ]; then break; fi
-    if [ "$(date -u +%s)" -ge "$_sc_until" ]; then
-      note "These workers' copies hadn't ended their jobs in time, and their servers are deleted all the same:$_sc_wait."
-      break
-    fi
+  _sc_within=${STOP_ALL_SEC} _sc_until=''
+  while :; do
+    _sc_code=0
+    _sc_said=$(as_deploy env OPSCREW_POOL_GOES=1 timeout "$_sc_within" sh "$CREATED_COPIES_SCRIPT" "$APP" stop-all < /dev/null 2>/dev/null) || _sc_code=$?
+    case "$_sc_code:$_sc_said" in 0:*"${CREATED_ENDING_TEXT}"*) ;; *) break ;; esac
+    if [ -z "$_sc_until" ]; then _sc_until=$(( $(date -u +%s) + _sc_longest + ${STOP_GRACE_SEC} )); fi
+    if [ "$(date -u +%s)" -ge "$_sc_until" ]; then break; fi
+    _sc_within=${LOOK_AGAIN_SEC}
     sleep 5
   done
+  printf '%s\\n' "$_sc_said" | sed -n 's/^warning: //p' | while IFS= read -r _sc_line; do note "$_sc_line"; done
+  if [ "$_sc_code" != 0 ]; then note "It isn't known whether every copy on a server made on demand has stopped first. Their servers are deleted all the same."; fi
 }
 `;
 
@@ -232,6 +232,8 @@ export function poolRemovalStepScripts(step: HostStep): StepScripts {
     SERVICE_NAME: `opscrew-pool@${app}.service`,
     SCALING_TIMER: `opscrew-autoscale@${app}.timer`,
     SCALING_SERVICE: `opscrew-autoscale@${app}.service`,
+    CREATED_COPIES_SCRIPT,
+    TUNNEL_FILE: `${TUNNEL_DIR}/${app}`,
   };
   return {
     check: buildScript(
@@ -252,13 +254,6 @@ timer_was=stopped
 # Enabled and stopped: an earlier run of this step was cut before it started it again.
 if systemctl is-active --quiet "$SCALING_TIMER" 2>/dev/null || systemctl is-enabled --quiet "$SCALING_TIMER" 2>/dev/null; then timer_was=active; fi
 scale_again() { if [ "$timer_was" = active ]; then systemctl start "$SCALING_TIMER" 2>/dev/null || true; fi; }
-has_server() { # a slot that has, or may have, a server: only a whole record of this start says that it hasn't
-  if awk -v name="$1" -v boot="$BOOT" '
-    NR == 1 { if ($0 !~ /^slots 1 [0-9]+ [0-9a-f-]+ ([0-9]+|-)$/ || $4 != boot) bad = 1; next }
-    $0 == "end" { whole = 1; next }
-    $1 == name && $2 != "none" && $2 != "waiting" && $2 != "asked" { bad = 1 }
-    END { exit (bad || !whole) }' "$SLOTS_FILE" 2>/dev/null; then return 1; fi
-}
 if [ ! -e "$DROPIN_FILE" ]; then
   # Without its program nothing here can look at the provider or delete anything.
   if [ -e "$SLOTS_FILE" ] && ! pool_free "$SLOTS_FILE"; then
@@ -269,13 +264,16 @@ else
   # A run in progress would still ask for servers.
   systemctl stop "$SCALING_SERVICE" 2>/dev/null || true
   POOL_NAMES=$({ ${POOL_NAMES_SED} "$POOL_RECIPE" 2>/dev/null; sed -n 's/^\\([a-z][a-z0-9-]*\\) [a-z]* .*$/\\1/p' "$SLOTS_FILE" 2>/dev/null; } | sort -u)
-  if [ -f "$recipe" ] && [ ! -L "$recipe" ]; then
-    if ! leave_traffic; then
-      scale_again
-      fail "A deploy, a snapshot or another command is at work on app, so no server was deleted. Nothing was changed. Try again in a few minutes"
-    fi
-    if [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then stop_created; fi
+  if ! leave_traffic; then
+    scale_again
+    fail "A deploy, a snapshot or another command is at work on app, so no server was deleted. Nothing was changed. Try again in a few minutes"
   fi
+  if [ "$TOLD" = yes ]; then
+    drain
+  elif [ -e "$ctrl/${FRONT_DUE_FILE}" ]; then
+    note "The web copies on servers made on demand couldn't be taken out of the traffic first, so a few requests may have failed when they stopped."
+  fi
+  stop_created
   tmp=$(mktemp "$ctrl/.wanted.XXXXXX")
   printf 'remove 1 %s\\nend\\n' "$BOOT" > "$tmp"
   chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"
@@ -293,6 +291,8 @@ else
     sleep 10
   done
   if [ "$empty" = yes ]; then
+    # Whatever goes on, no request goes to a server that is gone.
+    leave_traffic || true
     # A computer that didn't see this reads it here, once the program and the token are gone.
     tmp=$(mktemp "$ctrl/.gone.XXXXXX")
     echo gone > "$tmp"
@@ -318,6 +318,7 @@ rm -rf "$(dirname "$DROPIN_FILE")" "$TOKEN_DIR"
 rm -f "$POOL_RECIPE" "$ctrl/${controllerRunFile("pool")}" "$ctrl/pool.alerted" "$ctrl/pool.trouble" "$ctrl/${POOL_LOCK_FILE}"
 # What the created copies were kept up to date with; their servers' keys went with the credential.
 rm -rf "$ctrl/created" "$ctrl"/created.*
+rm -f "$ctrl/${FRONT_DUE_FILE}" "$ctrl"/.created-* "$ctrl"/.pool-wanted.* "$TUNNEL_FILE" "$TUNNEL_FILE.new"
 # A paid hour that isn't over counts for a pool that comes back. \`remove 1\` stays, so that a scaling
 # controller that isn't replaced yet asks for nothing.
 if ! grep -q ' waiting ' "$SLOTS_FILE" 2>/dev/null; then rm -f "$SLOTS_FILE"; fi
@@ -343,15 +344,17 @@ if systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then fail "$TIMER_NAME
 if [ "$SHARED" = yes ]; then for f in $SHARED_FILES; do [ ! -e "$f" ] || fail "$f still exists." 5; done; fi`,
     ),
     doing: `deleting ${app}'s servers on demand`,
-    // The drain, a stop and a last look per copy, the longest job, the wait for an empty list and one
-    // last run of the program.
+    // The drain, stopping every copy, the longest job with a look that began right before its end, the
+    // wait for an empty list, one last run of the program and the front proxy again.
     timeoutMs:
       (240 +
         120 +
-        2 * MOST_COPIES * COPY_CALL_SEC +
+        STOP_ALL_SEC +
         JOB_WITHIN_SEC +
         STOP_GRACE_SEC +
+        LOOK_AGAIN_SEC +
         EMPTY_WITHIN_SEC +
+        240 +
         900) *
       1000,
   };
