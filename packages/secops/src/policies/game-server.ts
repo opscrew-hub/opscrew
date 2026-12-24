@@ -33,6 +33,7 @@ import {
   gameServerPathIssue,
   gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
+  isSecretGameControlParam,
   LINUXGSM_SERVER_SCRIPT_RE,
   LinuxGsmPortSchema,
   normalizeGameRelativePath,
@@ -241,7 +242,7 @@ function controlPolicies(
         : {};
     for (const [name, param] of Object.entries(params)) {
       const where = `gameServer.agent.controls[${index}].params.${name.slice(0, 64)}`;
-      if (isSecretGameConfigKey(name)) secretParams.push(where);
+      if (isSecretGameControlParam(name)) secretParams.push(where);
       if (
         param !== null &&
         typeof param === "object" &&

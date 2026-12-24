@@ -5,7 +5,7 @@ import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type MailProject, mailProject } from "../provision/__fixtures__/mail-server";
 import { runProvision } from "../provision/run";
-import { ED25519_FINGERPRINT } from "../testing";
+import { ED25519_FINGERPRINT, filteredFacts } from "../testing";
 import { mailcowDifferences } from "./mail-server";
 import { runDrift } from "./run";
 
@@ -64,6 +64,15 @@ describe("drift of a mail server (FR-10313)", () => {
     const report = await drift(() => undefined);
     expect(report.host?.differences ?? []).toEqual([]);
     expect(report.files).toEqual({ changed: [], created: [] });
+  });
+
+  it.skipIf(!findExecutable("git"))("never calls the mail server a website (108)", async () => {
+    const report = await drift((s) => {
+      s.host.facts = { ...s.host.facts, webFilter: filteredFacts(["173.245.48.0/20"]) };
+    });
+    expect(report.host?.differences.find((d) => d.area === "web-filter")?.detail).toBe(
+      "OpsCrew's web filter is still on the server, although no app on it is served directly behind Cloudflare's proxy.",
+    );
   });
 
   it.skipIf(!findExecutable("git"))("names snapshots that are not set up as planned", async () => {

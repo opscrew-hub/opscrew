@@ -122,6 +122,7 @@ export interface MailServerPlanFields {
     shares?: unknown;
     swarm?: unknown;
     sharedPorts?: readonly unknown[] | undefined;
+    sharedWeb?: unknown;
   };
   environment?: { runner?: string | undefined; previews?: unknown } | undefined;
   dns: {
@@ -188,6 +189,7 @@ export function checkMailServer(plan: MailServerPlanFields, ctx: z.RefinementCtx
   const on = (part: Switch) => part?.enabled === true;
   alone("target.shares", target.shares !== undefined, "choose a server no other app runs on");
   alone("target.sharedPorts", (target.sharedPorts ?? []).length > 0, "move the other apps away");
+  alone("target.sharedWeb", target.sharedWeb !== undefined, "move the other apps away");
   alone("target.swarm", target.swarm !== undefined, "choose a server outside a Docker Swarm");
   alone(
     "environment.runner",

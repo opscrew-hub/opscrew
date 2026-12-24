@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
 import { renderRunbook, tunnelMode } from "@opscrew/iac-templates";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { recordOwnServer, recordServerAddress } from "../shared";
+import { botPlan } from "../shares/__fixtures__/first-apps";
+import { firstAppPaths } from "../shares/reference";
 import {
   CLOUDFLARE_IPV4,
   CLOUDFLARE_IPV6,
@@ -285,6 +287,94 @@ describe("runVerify on a server the user owns", () => {
     expect(direct.remediation).toContain("web filter (in Docker's DOCKER-USER chain)");
     expect(direct.remediation).toContain("`opscrew provision`");
     expect(JSON.stringify(direct)).not.toContain(OWN_IPV4);
+  });
+
+  it("beside another app's bot, port 443 that answers past Cloudflare names that app's step (108)", async () => {
+    const plan = ownPlan();
+    const joinedPlan = DeployPlanSchema.parse({
+      ...plan,
+      target: { ...plan.target, shares: { app: "bot", provider: "hetzner" } },
+    });
+    const deps = await setup(joinedPlan, { host: OWN_IPV4, port: 22 });
+    const root = join(deps.paths.root, "elsewhere", "bot");
+    await recordOwnServer(deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "deploy",
+      agent: true,
+      shares: { root, environment: "prod" },
+    });
+    await recordServerAddress(deps.paths, { ipv4: OWN_IPV4 });
+    const first = firstAppPaths(deps.paths, { root, environment: "prod" }).files.plan;
+    const limits = { sharedWeb: "cloudflare" };
+    const limited = { webPortsOpenTo: "cloudflare" };
+    const verified = async (target: object, deployment: object, site = joinedPlan) => {
+      const bot = botPlan("bot");
+      await writeArtifact("plan", first, {
+        ...bot,
+        target: { ...bot.target, ...target },
+        deployment: { ...bot.deployment, ...deployment },
+      } as DeployPlan);
+      await writeArtifact("plan", deps.paths.files.plan, site);
+      return runVerify(deps, {
+        resolver,
+        fetch: fakeSite().fetch,
+        tlsConnect: cert,
+        tcpConnect: async () => true,
+        cloudflareRanges: CLOUDFLARE_RANGES,
+      });
+    };
+    const remediation = async (target: object, deployment: object) => {
+      const { checks } = await verified(target, deployment);
+      const origin = byId(checks, "origin-not-direct");
+      expect(origin.status).toBe("fail");
+      expect(checks.some((check) => check.id === "shared-web-ports")).toBe(false);
+      return origin.remediation;
+    };
+    const step = await remediation({}, {});
+    expect(step).toContain('In the project of "bot", run `opscrew design`');
+    expect(step).toContain("target.sharedWeb: cloudflare");
+    expect(step).not.toContain("elsewhere");
+    // That app's design ran and its provision didn't.
+    expect(await remediation(limits, {})).toContain(
+      'In the project of "bot", run `opscrew provision`: its plan already has target.sharedWeb',
+    );
+    // Its firewall has it: the rules there were changed, and they are that app's to put back.
+    expect(await remediation(limits, limited)).toBe(
+      `This server's firewall belongs to "bot". In its project, run \`opscrew drift\` to see whether its rules for ports 80 and 443 were changed, then \`opscrew provision\`, which puts them back.`,
+    );
+
+    // A site with DNS only that a leftover target.sharedWeb keeps visitors from (FR-10807).
+    const direct = DeployPlanSchema.parse({
+      ...joinedPlan,
+      dns: { ...joinedPlan.dns, proxied: false },
+      security: { ...joinedPlan.security, httpAllowedFrom: "any" },
+    });
+    const cut = byId((await verified(limits, limited, direct)).checks, "shared-web-ports");
+    expect(cut).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining("This site can't be reached"),
+      remediation: expect.stringContaining("its plan then has no target.sharedWeb"),
+    });
+    expect(JSON.stringify(cut)).not.toContain("elsewhere");
+    const open = await verified({}, {}, direct);
+    expect(open.checks.some((check) => check.id === "shared-web-ports")).toBe(false);
+
+    // Verify goes on when that app's plan can't be read (108).
+    await verified({}, {});
+    await writeFile(first, "schemaVersion: 1\napp: [\n");
+    const unread = await runVerify(deps, {
+      resolver,
+      fetch: fakeSite().fetch,
+      tlsConnect: cert,
+      tcpConnect: async () => false,
+      cloudflareRanges: CLOUDFLARE_RANGES,
+    });
+    expect(byId(unread.checks, "shared-web-ports")).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining(`OpsCrew couldn't read the plan of "bot"`),
+    });
+    expect(byId(unread.checks, "origin-not-direct").status).toBe("pass");
   });
 
   it("behind the web filter, port 443 must not answer on the server's IPv6 address either", async () => {

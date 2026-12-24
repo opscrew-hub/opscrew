@@ -265,6 +265,10 @@ describe("an app without a domain answers every name on port 80", () => {
     expect(plan.findings[0]?.message).toContain(
       'The OpsCrew app "shop" on this server has no domain',
     );
+    // A bot's record from an older OpsCrew reads the same: its next provision says it serves no web.
+    expect(plan.findings[0]?.hint).toContain(
+      'If "shop" serves no web (a bot or a worker), run opscrew provision again in its project instead',
+    );
     // Alone on its server, an app without a domain is fine, and so is its own re-run.
     expect(codes(await planFor(fake, desiredFor(fake, { hostnames: [] })))).toEqual([]);
   });
@@ -306,6 +310,38 @@ describe("access modes: the apps on a server share its firewall", () => {
     const plan = await planFor(fake, blogTunnel(fake));
     expect(codes(plan)).toEqual(["access-mode-conflict"]);
     expect(plan.findings[0]?.message).toContain("past its tunnel");
+  });
+
+  it("compares only the apps that take part: a website, or an app with public ports (108)", async () => {
+    // A bot recorded first: `web: false`, no public port. Every way of serving fits beside it.
+    const bot = { app: "bot", projectId: "bot-1", hostnames: [], web: false as const };
+    const withBot = async () => {
+      const fake = new FakeHost();
+      await provision(fake, desiredFor(fake, bot));
+      return fake;
+    };
+    for (const [site, secrets] of [
+      [(fake: FakeHost) => desiredFor(fake), {}],
+      [(fake: FakeHost) => desiredFor(fake, { webFilter: CF }), {}],
+      [(fake: FakeHost) => tunnelDesired(fake), { tunnelToken: tunnelToken() }],
+    ] as const) {
+      const first = await withBot();
+      const plan = await planFor(first, site(first));
+      expect(codes(plan)).toEqual([]);
+
+      // The other order: the bot joins the site's server.
+      const later = new FakeHost();
+      await provision(later, site(later), { secrets });
+      expect(codes(await planFor(later, desiredFor(later, bot)))).toEqual([]);
+    }
+    // A public port brings the bot in: players and callers reach the server's own address.
+    const filtered = new FakeHost();
+    await provision(filtered, desiredFor(filtered, { webFilter: CF }));
+    const ported = await planFor(
+      filtered,
+      desiredFor(filtered, { ...bot, publicPorts: ["3000/tcp"] }),
+    );
+    expect(codes(ported)).toContain("access-mode-conflict");
   });
 
   it("allows apps served the same way", async () => {
@@ -353,6 +389,270 @@ describe("access modes: the apps on a server share its firewall", () => {
     const error = await rejection(applyApproved(fake, plan));
     expect(error.message).toContain('The OpsCrew app "news" on this server is served through');
     expect(fake.names()).toEqual(["privilege", "record.read", "apps.read"]);
+  });
+});
+
+describe("a bot beside a website on a server the user owns (108, FR-10808)", () => {
+  const CF = { ipv4: ["173.245.48.0/20", "103.21.244.0/22"] };
+  const WEB = ["allow 80/tcp", "allow 443/tcp", "allow 443/udp"];
+  const BOT_KEY =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBOTBOTBOTBOTBOTBOTBOTBOTBOTBOTBOTBOTBOTB opscrew-deploy";
+  const bot = (fake: FakeHost, overrides: Partial<DesiredHost> = {}) =>
+    desiredFor(fake, {
+      app: "bot",
+      projectId: "bot-1",
+      deploy: { user: "deploy", publicKey: BOT_KEY },
+      hostnames: [],
+      services: [],
+      web: false,
+      ...overrides,
+    });
+  const proxied = (fake: FakeHost) => desiredFor(fake, { webFilter: CF });
+  const tunnelled = (fake: FakeHost) => tunnelDesired(fake);
+  const direct = (fake: FakeHost) => desiredFor(fake);
+  const secrets = { tunnelToken: tunnelToken() };
+  const webRules = (fake: FakeHost) =>
+    fake.ufwRules.filter((rule) => rule.comment === "opscrew-web").map((rule) => rule.rule);
+  /** Whether the web filter is there, whole. */
+  const filtered = (fake: FakeHost) =>
+    fake.files.has("/usr/local/sbin/opscrew-web-filter") && fake.web4.chain !== null;
+  /** `desired` planned again changes nothing. */
+  const settled = async (fake: FakeHost, desired: DesiredHost) => {
+    const plan = await planFor(fake, desired);
+    expect(codes(plan)).toEqual([]);
+    expect(changes(plan)).toEqual([]);
+  };
+
+  it.each([
+    ["behind Cloudflare's proxy", proxied, WEB, true],
+    ["served directly", direct, WEB, false],
+    ["through a tunnel", tunnelled, [], false],
+  ] as const)(
+    "a site %s: both orders, each provisioned again, then each removed",
+    async (_how, site, rules, filter) => {
+      const there = (fake: FakeHost) => {
+        expect(webRules(fake)).toEqual(rules);
+        expect(filtered(fake)).toBe(filter);
+      };
+      const gone = (fake: FakeHost) => {
+        expect(webRules(fake)).toEqual([]);
+        expect(filtered(fake)).toBe(false);
+      };
+      for (const botFirst of [true, false]) {
+        const both = async () => {
+          const fake = new FakeHost();
+          if (botFirst) {
+            await provision(fake, bot(fake));
+            gone(fake);
+          }
+          await provision(fake, site(fake), { secrets });
+          there(fake);
+          if (!botFirst) await provision(fake, bot(fake));
+          there(fake);
+          await settled(fake, bot(fake));
+          await settled(fake, site(fake));
+          // Nothing was taken away and put back: not even for a moment.
+          expect(fake.webFilterLog).not.toContain("remove");
+          expect(fake.ufwLog.filter((line) => line.startsWith("delete"))).toEqual([]);
+          return fake;
+        };
+        const botLeaves = await both();
+        await removeApp(botLeaves, "bot");
+        there(botLeaves);
+        await settled(botLeaves, site(botLeaves));
+
+        const siteLeaves = await both();
+        await removeApp(siteLeaves, "shop");
+        gone(siteLeaves);
+        await settled(siteLeaves, bot(siteLeaves));
+        // Another project's site can come back.
+        await provision(siteLeaves, site(siteLeaves), { secrets });
+        there(siteLeaves);
+      }
+    },
+  );
+
+  it("the site's removal plan names both, and closes the ports before the filter goes", async () => {
+    const fake = new FakeHost();
+    await provision(fake, bot(fake));
+    await provision(fake, proxied(fake));
+    const facts = await inspectHost(fake);
+    const opts = { deleteData: true, projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY };
+    const plan = planTeardown(facts, { ...opts, app: "shop" }, "opscrew destroy");
+    expect(changes(plan)).toEqual(["app-dirs", "ufw", "web-filter", "deploy-key", "app-record"]);
+    expect(plan.steps.find((step) => step.id === "ufw")).toMatchObject({
+      title: "Close the web ports (80/tcp, 443/tcp, 443/udp) in ufw",
+      params: { webRemove: "80/tcp 443/tcp 443/udp" },
+    });
+    expect(plan.steps.find((step) => step.id === "web-filter")).toMatchObject({
+      params: { remove: true },
+      reason: expect.stringContaining("No other app on this server has a website."),
+    });
+    // The bot's own removal touches neither.
+    const other = planTeardown(
+      facts,
+      { ...opts, app: "bot", projectId: "bot-1" },
+      "opscrew destroy",
+    );
+    expect(changes(other)).toEqual(["app-dirs", "deploy-key", "app-record"]);
+  });
+
+  it("another website keeps both when one leaves", async () => {
+    const fake = new FakeHost();
+    await provision(fake, proxied(fake));
+    await provision(fake, blog(fake, { webFilter: CF }));
+    await provision(fake, bot(fake));
+    await removeApp(fake, "shop");
+    expect(webRules(fake)).toEqual(WEB);
+    expect(filtered(fake)).toBe(true);
+    await settled(fake, bot(fake));
+    await removeApp(fake, "blog");
+    expect(webRules(fake)).toEqual([]);
+    expect(filtered(fake)).toBe(false);
+  });
+
+  it("a bot whose own login is through a tunnel's settings leaves a direct site's ports open", async () => {
+    // The bot's project recorded the server as reached through a tunnel; it has no website.
+    const fake = new FakeHost();
+    await provision(fake, proxied(fake));
+    const { plan } = await provision(
+      fake,
+      bot(fake, { ...tunnelDesired(fake), ...bot(fake), access: "tunnel" }),
+      { secrets },
+    );
+    expect(codes(plan)).toEqual([]);
+    expect(webRules(fake)).toEqual(WEB);
+    expect(filtered(fake)).toBe(true);
+  });
+
+  it("a bot alone takes away what an earlier website left there", async () => {
+    const fake = new FakeHost();
+    await provision(fake, desiredFor(fake, { webFilter: CF }));
+    // The same app, now without its website.
+    const without = desiredFor(fake, { hostnames: [], web: false });
+    const plan = await planFor(fake, without);
+    expect(changes(plan)).toEqual(["ufw", "web-filter", "app-record"]);
+    expect(plan.steps.find((step) => step.id === "ufw")?.reason).toContain(
+      "OpsCrew's rules for the web ports go: no app on this server needs them.",
+    );
+    expect(plan.steps.find((step) => step.id === "web-filter")?.reason).toContain(
+      "No app on this server is served directly behind Cloudflare's proxy.",
+    );
+    await applyApproved(fake, plan);
+    expect(webRules(fake)).toEqual([]);
+    expect(filtered(fake)).toBe(false);
+    await settled(fake, without);
+  });
+
+  describe("the user's own web server on ports 80 and 443", () => {
+    const own = (fake: FakeHost, port = 80) =>
+      fake.listeners.push({ proto: "tcp", address: "0.0.0.0", port, process: "nginx" });
+    /** OpsCrew's web rules on the server, as an older OpsCrew's bot (or a website) left them. */
+    const leftOpen = async (fake: FakeHost) => {
+      await provision(fake, desiredFor(fake));
+      await provision(fake, bot(fake));
+      expect(webRules(fake)).toEqual(WEB);
+    };
+    const ufw = (plan: HostPlan) => plan.steps.find((step) => step.id === "ufw");
+    const stay = (port = 80) =>
+      `OpsCrew's rules for the web ports stay: nginx on port ${port}/tcp isn't OpsCrew's, and its visitors need them.`;
+
+    it("a bot's provision keeps OpsCrew's rules for them and says so, and closes them once it is gone", async () => {
+      const fake = new FakeHost();
+      // The bot of an older OpsCrew opened them.
+      await provision(fake, bot(fake));
+      for (const rule of WEB) fake.ufwRules.push({ rule, comment: "opscrew-web" });
+      own(fake);
+      const plan = await planFor(fake, bot(fake));
+      expect(changes(plan)).toEqual([]);
+      // A step in place shows its title alone.
+      expect(ufw(plan)).toMatchObject({
+        state: "in-place",
+        params: { web: true },
+        title: `Firewall (ufw) allows SSH (port 22). ${stay()}`,
+      });
+      const ports = await provision(fake, bot(fake, { publicPorts: ["3000/tcp"] }));
+      expect(ufw(ports.plan)?.reason).toContain(stay());
+      expect(webRules(fake)).toEqual(WEB);
+
+      fake.listeners = fake.listeners.filter((listener) => listener.process !== "nginx");
+      const closing = await planFor(fake, bot(fake, { publicPorts: ["3000/tcp"] }));
+      expect(ufw(closing)).toMatchObject({
+        state: "change",
+        title: "Close the web ports (80/tcp, 443/tcp, 443/udp) in ufw",
+      });
+      await applyApproved(fake, closing);
+      expect(webRules(fake)).toEqual([]);
+      // With a rule to add as well, the title says both.
+      for (const rule of WEB) fake.ufwRules.push({ rule, comment: "opscrew-web" });
+      const both = await planFor(fake, bot(fake, { publicPorts: ["3000/tcp", "3001/tcp"] }));
+      expect(ufw(both)?.title).toMatch(
+        /^Add ufw rules for SSH .*, and close the web ports \(80\/tcp, 443\/tcp, 443\/udp\)$/,
+      );
+    });
+
+    it("the last website's removal keeps them too", async () => {
+      const fake = new FakeHost();
+      await leftOpen(fake);
+      own(fake, 443);
+      const opts = { deleteData: true, projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY };
+      const plan = planTeardown(
+        await inspectHost(fake),
+        { ...opts, app: "shop" },
+        "opscrew destroy",
+      );
+      expect(ufw(plan)).toMatchObject({
+        state: "in-place",
+        title: `Keep the web ports (80/tcp, 443/tcp, 443/udp) open in ufw. ${stay(443)}`,
+      });
+      await removeApp(fake, "shop");
+      expect(webRules(fake)).toEqual(WEB);
+
+      const listenerGone = new FakeHost();
+      await leftOpen(listenerGone);
+      await removeApp(listenerGone, "shop");
+      expect(webRules(listenerGone)).toEqual([]);
+    });
+  });
+
+  it("only an app that uses the web ports keeps or closes them", async () => {
+    // Rules an older OpsCrew left beside apps that need none.
+    const leftBehind = (fake: FakeHost) => {
+      for (const rule of WEB) fake.ufwRules.push({ rule, comment: "opscrew-web" });
+    };
+    // Another bot's removal is not the last website's: it closes nothing.
+    const bots = new FakeHost();
+    await provision(bots, bot(bots));
+    await provision(
+      bots,
+      bot(bots, {
+        app: "helper",
+        projectId: "helper-1",
+        deploy: { user: "deploy", publicKey: BLOG_KEY },
+      }),
+    );
+    leftBehind(bots);
+    await removeApp(bots, "bot");
+    expect(webRules(bots)).toEqual(WEB);
+
+    // A site through a tunnel uses none of them, so a bot's provision closes them.
+    const tunnel = new FakeHost();
+    await provision(tunnel, tunnelled(tunnel), { secrets });
+    leftBehind(tunnel);
+    await provision(tunnel, bot(tunnel));
+    expect(webRules(tunnel)).toEqual([]);
+  });
+
+  it("a bot with a public port keeps today's refusals", async () => {
+    for (const [site, code] of [
+      [proxied, "access-mode-conflict"],
+      [tunnelled, "access-mode-conflict"],
+    ] as const) {
+      const fake = new FakeHost();
+      await provision(fake, site(fake), { secrets });
+      const plan = await planFor(fake, bot(fake, { publicPorts: ["3000/tcp"] }));
+      expect(codes(plan)).toContain(code);
+    }
   });
 });
 

@@ -13,7 +13,6 @@ import { relative } from "node:path";
 import {
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
-  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   type AutoscaleFacts,
   applyHostPlan,
   autoscaleCredentialDisclosure,
@@ -35,6 +34,7 @@ import {
   planAutoscale,
   planCopyControl,
   planPoolRemoval,
+  poolCredentialDisclosure,
   poolRecipeText,
   poolRehearsed,
   rehearsalOf,
@@ -71,6 +71,7 @@ import {
   type HostPlanStep,
 } from "../shared";
 import { poolIdOf, recordPool } from "../shared/pool-id";
+import { poolPlace } from "../shared/pool-place";
 import {
   keepPoolRecord,
   poolRecordOf,
@@ -99,6 +100,7 @@ import { follows } from "./plan-steps";
 import { resourceText } from "./pool-from-here";
 import {
   missingPoolCredential,
+  otherPoolTokenHint,
   type PreparedPool,
   preparePool,
   rehearsalError,
@@ -390,7 +392,10 @@ export function autoscaleApprovalDetails(
   const workerLines = workerApprovalDetails(plan, interval, options.nowIso);
   const destructive =
     "Destructive scale-in enabled (`allowScaleInRemoval: true`): this approval requires destructive confirmation (`allowDestroy`) with the typed phrase.";
-  const disclosure = autoscaleCredentialDisclosure(plan.scaling?.pool !== undefined);
+  const disclosure = autoscaleCredentialDisclosure(
+    plan.scaling?.pool !== undefined,
+    poolPlace(plan.scaling?.pool?.provider),
+  );
   if (policy === undefined) {
     return [disclosure, ...workerLines, ...(allowsScaleIn(plan) ? [destructive] : [])];
   }
@@ -1014,7 +1019,7 @@ function poolApprovalDetails(
       : []),
   ];
   return [
-    ...(now.credentialChanges ? [AUTOSCALE_V2_CREDENTIAL_DISCLOSURE] : []),
+    ...(now.credentialChanges ? [poolCredentialDisclosure(poolPlace(pool.provider))] : []),
     `If app is lost, the program that deletes these servers is lost with it: those that exist then, of ${servers}, go on and cost money until \`opscrew provision\` or \`opscrew destroy\` runs with the token, or you delete them at ${displayName}.`,
     ...(more === 0
       ? []
@@ -1036,6 +1041,7 @@ function poolApprovalDetails(
  */
 async function keepingRecord<T>(
   deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
   command: string,
   install: () => Promise<T>,
 ): Promise<T> {
@@ -1052,11 +1058,7 @@ async function keepingRecord<T>(
       before?.poolId === undefined
         ? `Run \`${command}\` again: it takes the pool's id from app.`
         : `Run \`${command}\` again: it says how to go on, as this computer has another pool on record.`,
-      ...(error.applied.includes("autoscale-pool")
-        ? [
-            "This run's token is on app already. If it isn't one for the project of the pool there, set the right one and run `opscrew rotate controller-token` for this app and environment on the computer that set that pool up.",
-          ]
-        : []),
+      ...(error.applied.includes("autoscale-pool") ? [otherPoolTokenHint(plan)] : []),
     ].join(" ");
     const { code, message, applied, notes } = error;
     throw new HostApplyError(code, message, applied, { hint, cause: error, notes });
@@ -1145,7 +1147,7 @@ export async function renewCreatedServerKeys(
   });
   const approval = await approveHostPlan(deps, step);
   await input.stop(remote);
-  const outcome = await keepingRecord(deps, command, () =>
+  const outcome = await keepingRecord(deps, plan, command, () =>
     applyApprovedHostPlan(deps, step, approval),
   );
   const keys = (await read())?.pool?.keys?.[name] ?? {};
@@ -1548,7 +1550,7 @@ export async function applyAutoscaleController(
       ({ id, state }) => id === "autoscale-pool" && state === "change",
     );
     if (prepared?.api !== undefined && credentialChanges) {
-      const program = await askBeforeToken(deps, plan, appRemote, input.command);
+      const program = await askBeforeToken(deps, plan, prepared.access, appRemote, input.command);
       await requireListsServers(plan, prepared.access, prepared.api, program, input.command);
     }
     const changes = poolPlan.steps.some(({ state }) => state === "change");
@@ -1559,7 +1561,7 @@ export async function applyAutoscaleController(
         ? undefined
         : await unlistedServersText(deps, input, prepared);
     outcomes.push(
-      await keepingRecord(deps, input.command, () =>
+      await keepingRecord(deps, plan, input.command, () =>
         approveAndApplyHostPlan(deps, {
           ...step,
           plan: poolPlan,

@@ -39,12 +39,14 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   type Retarget,
+  type WebPortsOpenTo,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { selfHostedServices } from "../design/sizing";
 import type { CloudflareApi, GitHubApi } from "../provision/types";
 import { hasDeployment, updateServerAddresses } from "../shared";
+import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import { ScriptedRunner } from "./deps";
 import { FakeImageRegistry } from "./registry";
 import { noProviderSchemas, PlanVariables, plainStateResources } from "./state";
@@ -90,6 +92,23 @@ function sampleTarget(provider: CloudProvider) {
     serverType: samples.serverType,
     image: offering.defaultImage,
   };
+}
+
+/**
+ * `plan` as an apply that opened its server's web ports to `openTo` left it (default: as the plan
+ * asks; spec 108): an app beside it knows then whom that server's firewall lets in.
+ */
+export function provisioned(plan: DeployPlan, openTo?: WebPortsOpenTo): DeployPlan {
+  const deployment = withAppliedWebPorts(plan.deployment, plan);
+  return {
+    ...plan,
+    deployment: openTo === undefined ? deployment : { ...deployment, webPortsOpenTo: openTo },
+  };
+}
+
+/** `plan` with what its own last apply recorded, or as {@link provisioned} when it recorded none. */
+export function asProvisioned(plan: DeployPlan): DeployPlan {
+  return plan.deployment.webPortsOpenTo === undefined ? provisioned(plan) : plan;
 }
 
 /** A valid `opscrew/plan.yaml` input (parsed with the schema so defaults are filled). */

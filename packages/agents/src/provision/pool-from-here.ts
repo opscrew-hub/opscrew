@@ -40,6 +40,7 @@ import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError } from "../shared";
 import { newPoolId } from "../shared/pool-id";
+import { poolPlace } from "../shared/pool-place";
 import {
   clearPoolRecord,
   type PoolRecord,
@@ -157,7 +158,7 @@ function byHand(
 ): string {
   const { record } = input;
   const { displayName, consoleUrl } = cloudProvider(record.provider);
-  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, ${forgetByHand(deps, input)}.`;
+  return `If you can't, open the pool's ${poolPlace(record.provider)} at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, ${forgetByHand(deps, input)}.`;
 }
 
 /**
@@ -329,7 +330,8 @@ async function openPool(
   }
   const { envVars, provider } = access;
   const variables = listText(envVars);
-  const again = `If ${provider.displayName} refuses the token, create one for the pool's project at ${provider.consoleUrl} and set ${variables} to it. Then run \`${input.command}\` again: it goes on with what is left.`;
+  const place = poolPlace(provider.id);
+  const again = `If ${provider.displayName} refuses the token, create one for the pool's ${place} at ${provider.consoleUrl} and set ${variables} to it. Then run \`${input.command}\` again: it goes on with what is left.`;
   // Nothing carries a new id: without the pool's own, only an empty project says that nothing is left.
   const poolId = input.record.poolId ?? newPoolId();
   if (input.services?.serverPool !== undefined) {
@@ -341,7 +343,7 @@ async function openPool(
       "CREDENTIALS_MISSING",
       `OpsCrew needs the token of ${input.plan.app.name}'s on-demand pool to delete its servers at ${provider.displayName} (${listText(input.record.servers.map((server) => server.name))}). Nothing was deleted.`,
       {
-        hint: `Set ${variables} on this computer to the pool's token. If you don't have it any more, create one for the pool's project at ${provider.consoleUrl}. Then run \`${input.command}\` again. ${byHand(deps, input)}`,
+        hint: `Set ${variables} on this computer to the pool's token. If you don't have it any more, create one for the pool's ${place} at ${provider.consoleUrl}. Then run \`${input.command}\` again. ${byHand(deps, input)}`,
       },
     );
   }
@@ -358,7 +360,7 @@ export async function forgetPool(deps: Pick<PhaseDeps, "paths">): Promise<void> 
 /** What to look for at the provider when OpsCrew can't tell an empty pool from another project. */
 function consoleLine({ record }: PoolFromHereInput): string {
   const { displayName, consoleUrl } = cloudProvider(record.provider);
-  return `Look in ${displayName}'s console (${consoleUrl}), in the project that is the pool's: no server named ${listText(record.servers.map((server) => server.name))}, and no address or disk of one, may be left there. They cost money until they are deleted.`;
+  return `Look in ${displayName}'s console (${consoleUrl}), in the ${poolPlace(record.provider)} that is the pool's: no server named ${listText(record.servers.map((server) => server.name))}, and no address or disk of one, may be left there. They cost money until they are deleted.`;
 }
 
 /** Whether this computer can read the provider's list. */
@@ -386,6 +388,7 @@ export async function readPoolList(
   const opened = await openPool(deps, input);
   const { pool, access, provider } = opened;
   const variables = listText(access.envVars);
+  const place = poolPlace(record.provider);
   const again = marked
     ? `${opened.again} If you deleted it because the servers were gone, take ${variables} out of the environment and run \`${command}\` again.`
     : opened.again;
@@ -424,9 +427,9 @@ export async function readPoolList(
   if (!probed.ok) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The token lists none of ${app}'s servers on demand, and it isn't one for the pool's project alone: ${deps.redactor.redact(probed.reason)} So ${listText(all)} may still exist and cost money${poolCostText(record, all)}. Nothing was deleted.`,
+      `The token lists none of ${app}'s servers on demand, and it isn't one for the pool's ${place} alone: ${deps.redactor.redact(probed.reason)} So ${listText(all)} may still exist and cost money${poolCostText(record, all)}. Nothing was deleted.`,
       {
-        hint: `Set ${variables} to a token of the pool's project. ${again} If it is a token of that project already, nothing of the pool is left there, since all of it carries the id ${record.poolId}. Then ${forgetByHand(deps, input)}.`,
+        hint: `Set ${variables} to a token of the pool's ${place}. ${again} If it is a token of that ${place} already, nothing of the pool is left there, since all of it carries the id ${record.poolId}. Then ${forgetByHand(deps, input)}.`,
       },
     );
   }
@@ -474,6 +477,7 @@ export async function planPoolDeletion(
   const { plan, record } = input;
   const app = plan.app.name;
   const confirmPhrase = input.confirmPhrase ?? autoscaleConfirmPhrase(plan);
+  const place = poolPlace(record.provider);
   const host = await requireNoProgram(deps, input);
   const { resources, provider } = await readPoolList(deps, input);
   const silent =
@@ -488,10 +492,10 @@ export async function planPoolDeletion(
       ...boundTo(input, "confirm that the on-demand pool is empty", []),
       confirmPhrase,
       lines: [
-        `${provider} lists no server, address or disk of ${app}'s on-demand pool. A list covers only the project of the token, so with a token of another project it is empty too.`,
+        `${provider} lists no server, address or disk of ${app}'s on-demand pool. A list covers only the ${place} of the token, so with a token of another ${place} it is empty too.`,
         consoleLine(input),
         ...(silent === undefined ? [] : [silent]),
-        `Typing ${confirmPhrase} confirms that the pool's project has none of them${record.emptied === true && silent !== undefined ? " and that app is gone for good" : ""}. ${token}`,
+        `Typing ${confirmPhrase} confirms that the pool's ${place} has none of them${record.emptied === true && silent !== undefined ? " and that app is gone for good" : ""}. ${token}`,
       ],
     };
   }
@@ -524,6 +528,7 @@ export function planAppGone(
   const app = input.plan.app.name;
   const confirmPhrase = input.confirmPhrase ?? autoscaleConfirmPhrase(input.plan);
   const { displayName } = cloudProvider(input.record.provider);
+  const place = poolPlace(input.record.provider);
   if (why === undefined) {
     const envVars = poolTokenVariables(input.record);
     return {
@@ -534,7 +539,7 @@ export function planAppGone(
       lines: [
         `${displayName} listed none of ${app}'s servers on demand when OpsCrew last looked. The server app didn't answer then, and the program on it may have made some since.`,
         consoleLine(input),
-        `Typing ${confirmPhrase} confirms that the pool's project has none of them. OpsCrew then forgets the pool.${envVars.length === 0 ? "" : ` To have OpsCrew look instead, set ${listText(envVars)} to the pool's token and run \`${input.command}\` again.`}`,
+        `Typing ${confirmPhrase} confirms that the pool's ${place} has none of them. OpsCrew then forgets the pool.${envVars.length === 0 ? "" : ` To have OpsCrew look instead, set ${listText(envVars)} to the pool's token and run \`${input.command}\` again.`}`,
       ],
     };
   }
@@ -547,7 +552,7 @@ export function planAppGone(
       `${displayName} listed none of ${app}'s servers on demand when OpsCrew last looked, but the server app hasn't been seen since: ${deps.redactor.redact(why)}`,
       "If it still runs somewhere, the program on it can make servers again.",
       consoleLine(input),
-      `Typing ${confirmPhrase} confirms that app is gone for good and that the pool's project has none of them. OpsCrew then forgets the pool.`,
+      `Typing ${confirmPhrase} confirms that app is gone for good and that the pool's ${place} has none of them. OpsCrew then forgets the pool.`,
     ],
   };
 }

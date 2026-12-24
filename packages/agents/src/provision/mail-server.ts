@@ -61,6 +61,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { readOwnServerRecord } from "../shared/own-server";
+import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import {
   createdByOpsCrew,
   deployMailShell,
@@ -100,9 +101,9 @@ import {
   ownTarget,
   prepareOwnServer,
 } from "./own";
-import { planAndApply } from "./plan-apply";
+import { findSavedPlan, planAndApply } from "./plan-apply";
 import { plannedImports } from "./plan-json";
-import { deploymentFiles, deploymentRenderContext } from "./render";
+import { deploymentFiles, deploymentRenderContext, requireSavedWebPorts } from "./render";
 import { sharedCloudflareClient } from "./shared-cloudflare";
 import {
   currentOutputs,
@@ -364,6 +365,13 @@ export async function provisionMailServer(
       ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
       : undefined;
   const cloudflare = await setupCloudflare(deps, plan, services);
+  const approvedPlan =
+    approveHash === undefined
+      ? undefined
+      : await findSavedPlan(deps.paths.files.plansDir, approveHash);
+  if (approvedPlan !== undefined) {
+    await requireSavedWebPorts(deps, { saved: approvedPlan, plan, cloudflare, command });
+  }
   plan = withLearnedZone(deps, plan, cloudflare, command).plan;
   const deployKey = await ensureDeployKey(deps.paths, deps.redactor);
   if (deployKey.created) deps.reporter.info("Created a dedicated SSH deploy key for this project.");
@@ -519,7 +527,11 @@ export async function provisionMailServer(
     }
     throw error;
   }
-  if (options.planOnly !== true) await clearApplyMarker(deps);
+  if (options.planOnly !== true) {
+    plan = { ...plan, deployment: withAppliedWebPorts(plan.deployment, plan) };
+    await writePlanIfChanged(deps, { ...plan, approvals: [...plan.approvals, ...approvals] });
+    await clearApplyMarker(deps);
+  }
   if (applied.applied && plannedImports(applied.plan?.planJson).length > 0) {
     await writeRenderedFiles(
       root,

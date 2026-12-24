@@ -8,13 +8,13 @@
 import { readFile } from "node:fs/promises";
 import { findExecutable } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { readArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sharedAccessWarning } from "../design/own";
 import { BEFORE } from "../provision/__fixtures__/second-app";
 import { readServerAddresses, serverAddressesFile } from "../shared";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
-import { APP, ED25519, OLD_IDS, OLD_IPV4, OLD_IPV6, TOKENS } from "../testing";
+import { APP, ED25519, OLD_IDS, OLD_IPV4, OLD_IPV6, provisioned, TOKENS } from "../testing";
 import { crashAfter, expectGated, trail } from "./__fixtures__/assert";
 import {
   type BesidePair,
@@ -27,6 +27,7 @@ import {
   IMAGE_FILES,
   KEPT_FILES,
   KEPT_FOLDER,
+  limitedBot,
   mountKeptFolder,
   OLD_FIRST,
   type OldSide,
@@ -36,6 +37,7 @@ import {
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import { runRetarget } from "./run";
+import { switchStep } from "./switch";
 
 /** The `-i` key files of the ssh calls of `h`'s runner, from call `from` on. */
 function keyFiles(h: BesideStart | BesidePair, from = 0): string[] {
@@ -274,6 +276,100 @@ describe.skipIf(!findExecutable("git"))(
   },
 );
 
+describe.skipIf(!findExecutable("git"))("a website's move beside a bot (108)", () => {
+  const beside = (h: BesideStart) => ({
+    services: h.services,
+    to: "own" as const,
+    sharedServer: h.first.ref,
+    confirmStart: async () => true,
+  });
+  const limit = (h: BesideStart) =>
+    `n the folder of "${FIRST}" (${h.first.ref.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then has target.sharedWeb: cloudflare, and the firewall lets only Cloudflare's addresses reach ports 80 and 443.`;
+
+  it("behind Cloudflare: the summary, the switch and --finish name the step that closes the way past it", async () => {
+    const h = await besideStart("hetzner", { first: { bot: true } });
+    const result = await runRetarget(h.deps, beside(h));
+    expect(result).toMatchObject({ step: "switched", done: true });
+    expect(h.reporter.text()).toContain(
+      `Once ${APP} runs there, everyone can also reach it past Cloudflare's proxy: the firewall of the server of "${FIRST}" lets everyone reach ports 80 and 443. After the switch, i${limit(h)}`,
+    );
+    const line = `This site can also be reached past Cloudflare's proxy: the firewall of "${FIRST}"'s server lets everyone reach ports 80 and 443. I${limit(h)}`;
+    expect(result.next).toContain(line);
+    const finished = await finishRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    expect(finished.next).toContain(line);
+  });
+
+  it("with DNS only: stops before the window and the switch when the firewall was limited meanwhile", async () => {
+    const h = await besideStart("hetzner", { first: { bot: true, proxied: false } });
+    const first = (limits: Parameters<typeof limitedBot>[0]) =>
+      writeArtifact("plan", h.first.paths.files.plan, limitedBot(limits));
+    crashAfter(h, "deployed");
+    await expect(runRetarget(h.deps, beside(h))).rejects.toThrow("interrupted");
+    await first(["applied", "planned"]);
+    const mark = h.events.length;
+    await expect(runRetarget(h.deps, beside(h))).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: `OpsCrew didn't switch ${APP} to the server of "${FIRST}": its firewall lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy, so its visitors couldn't reach it there.`,
+      hint: expect.stringContaining("Or undo the move with `opscrew retarget --abort`."),
+    });
+    expect(trail(h.events.slice(mark))).toEqual([]);
+    const stopped = (await readArtifact("plan", h.paths.files.plan)).retarget;
+    expect(stopped?.step).toBe("deployed");
+    expect(stopped?.oldAppStoppedAt).toBeUndefined();
+
+    await first([]);
+    const result = await runRetarget(h.deps, beside(h));
+    expect(result).toMatchObject({ step: "switched", done: true });
+    expect(result.next.join("\n")).not.toContain("ports 80 and 443");
+  });
+});
+
+describe.skipIf(!findExecutable("git"))(
+  "the stop before the switch of a site its first app's firewall keeps away (108)",
+  () => {
+    it("off a lost server: doesn't offer --abort, which such a move refuses", async () => {
+      const h = await besidePair("digitalocean");
+      await writeArtifact("plan", h.first.paths.files.plan, limitedBot(["applied", "planned"]));
+      const { retarget } = h.session.plan;
+      const lost = { confirmedAt: "2026-11-01T00:00:00.000Z", proof: "deleted" };
+      const direct = { ...h.session.plan.dns, proxied: false };
+      const stopped = async () => {
+        const error = await switchStep(h.session, {}).catch((e: unknown) => e);
+        expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        return error as { message: string; hint: string };
+      };
+      h.session.plan = DeployPlanSchema.parse({ ...h.session.plan, dns: direct });
+      expect((await stopped()).hint).toContain("Or undo the move with `opscrew retarget --abort`.");
+      h.session.plan = DeployPlanSchema.parse({
+        ...h.session.plan,
+        retarget: { ...retarget, lost },
+      });
+      const { hint } = await stopped();
+      expect(hint).toMatch(/Then run `opscrew retarget` again\.$/);
+      expect(hint).not.toContain("--abort");
+    });
+
+    it("names Fastly when its addresses alone reach the server", async () => {
+      const h = await besidePair("digitalocean");
+      const { plan } = h.first;
+      await writeArtifact(
+        "plan",
+        h.first.paths.files.plan,
+        provisioned(
+          DeployPlanSchema.parse({
+            ...plan,
+            dns: { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true },
+            security: { ...plan.security, httpAllowedFrom: "edge" },
+          }),
+        ),
+      );
+      await expect(switchStep(h.session, {})).rejects.toMatchObject({
+        message: `OpsCrew didn't switch ${APP} to the server of "${FIRST}": its firewall lets only Fastly's addresses reach ports 80 and 443, and this site isn't behind Fastly's proxy, so its visitors couldn't reach it there.`,
+      });
+    });
+  },
+);
+
 /** The old sides the step tests move from (Hetzner's whole move is above). */
 const PAIR_SIDES: readonly OldSide[] = ["digitalocean", "own", "portainer", "shared"];
 
@@ -283,6 +379,10 @@ describe.skipIf(!findExecutable("git"))("--abort and --finish of a move beside a
     async (from) => {
       const h = await besidePair(from, { step: "deployed" });
       const before = await readServerAddresses(h.paths);
+      // What an apply of the move recorded of the new side's web ports.
+      const moving = await readArtifact("plan", h.paths.files.plan);
+      const deployment = { ...moving.deployment, webPortsOpenTo: "any" as const };
+      await writeArtifact("plan", h.paths.files.plan, { ...moving, deployment });
       const result = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
       expect(result).toMatchObject({ step: "aborted", done: true });
       expect(h.server.applies.map((a) => a.plan.purpose)).toEqual(["teardown"]);
@@ -296,6 +396,7 @@ describe.skipIf(!findExecutable("git"))("--abort and --finish of a move beside a
       expect(local.retarget).toBeUndefined();
       const plan = await readArtifact("plan", h.paths.files.plan);
       expect(plan.retarget).toBeUndefined();
+      expect(plan.deployment.webPortsOpenTo).toBeUndefined();
       expect(plan.target.provider).toBe(h.plan.retarget?.from.target.provider);
       // A second app's old side keeps its first app's cost item (found live: "Your own server").
       const old = h.plan.retarget?.from.target;

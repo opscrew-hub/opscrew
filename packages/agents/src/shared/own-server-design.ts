@@ -9,7 +9,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ComputeOffer } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
+import { edgeProxy, IMAGES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isCloudTarget,
@@ -24,7 +24,7 @@ import {
   type GameHostFacts,
   type OwnServerDesignInput,
   resolveCatalog,
-  type SharedServerDesignInput,
+  type SharedServerFitInput,
 } from "../design/run";
 import { commandFlags } from "../environments/choice";
 import {
@@ -34,10 +34,12 @@ import {
   refusedBeforeChange,
 } from "../previews/host";
 import type { CloudflareApi, OwnServerServices } from "../provision";
+import { readEdgeOver } from "../provision/origin-tls";
 import { desiredHost, hostPlanOptions, ownTarget, ownWebSources } from "../provision/own";
-import { firstAppView, hostDescription } from "../shares/first-app";
+import { firstAppView, hostDescription, servesWeb } from "../shares/first-app";
 import { otherAppsMemory } from "../shares/guard";
 import { secondAppLogin } from "../shares/login";
+import { servingThere } from "../shares/serving";
 import { boundHostAdapter } from "./host-plan";
 import { appMemoryMb } from "./memory";
 import {
@@ -60,7 +62,7 @@ interface DesignInspectOptions {
 }
 
 /** What design reads a server with: a second app's login also needs the clock. */
-type DesignInspectDeps = OwnServerDeps & Pick<PhaseDeps, "clock">;
+type DesignInspectDeps = OwnServerDeps & Pick<PhaseDeps, "clock" | "audit">;
 
 /**
  * Whether design inspects the server ({@link inspectOwnServerForDesign}) for requirements naming
@@ -224,8 +226,11 @@ export async function sharedServerDesign(
  * app's deploy key until this app's own is installed), root through Docker in the pinned image, so
  * the other apps' records are read too.
  * The first app's memory limits (from its plan) and the other apps' (from their records, without
- * this app's own on a later design, `plan`) are the apps design fits this one beside, and the site
- * is served as the first app's is: behind Cloudflare's proxy, or DNS only.
+ * this app's own on a later design, `plan`) are the apps design fits this one beside, and a site
+ * is served as the websites there are, or with DNS only next to public ports (`servingThere`); with
+ * neither, `serving` is left out and design serves it as on a server of its own (feature 108). The
+ * reverse proxy there is the first app's, or without a website of its own the one that runs, read
+ * from the server.
  * @throws OpsCrewError `PHASE_PRECONDITION` from `firstApp` or the login, and when a record there
  * can't be read (that app's memory and hostnames are unknown), each before anything is written.
  */
@@ -254,6 +259,11 @@ async function secondAppDesign(
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   requireReadableRecords(facts, name, `opscrew design${flags}`);
   const described = hostDescription(first.plan);
+  const there = servingThere(first.plan, readableRecords(facts.apps), plan?.app.name);
+  const edge = servesWeb(first.plan)
+    ? edgeProxy(first.plan)
+    : (await readEdgeOver(deps, remote, plan?.app.name ?? name))?.proxy;
+  const dnsOnly = plan?.dns.provider === "cloudflare" && !plan.dns.proxied;
   return {
     facts: ownServerFacts(facts),
     apps: [
@@ -267,8 +277,15 @@ async function secondAppDesign(
     ],
     avx: facts.avx,
     access: "public",
-    serving: first.plan.dns.proxied ? "proxy" : "dns-only",
-    shares: { first: first.plan, facts, session: login.session },
+    ...(there === undefined ? {} : { serving: there.proxied ? "proxy" : "dns-only" }),
+    shares: {
+      first: first.plan,
+      facts,
+      session: login.session,
+      ...(there === undefined ? {} : { there }),
+      ...(dnsOnly ? { dnsOnly } : {}),
+      ...(edge === undefined ? {} : { edge }),
+    },
   };
 }
 
@@ -313,7 +330,7 @@ export function requireReadableRecords(
  */
 export async function requireSecondAppFits(
   deps: PhaseDeps,
-  shares: SharedServerDesignInput,
+  shares: SharedServerFitInput,
   plan: DeployPlan,
   options: {
     command?: string;
@@ -368,7 +385,7 @@ export async function requireSecondAppFits(
  */
 async function requireGameFits(
   deps: PhaseDeps,
-  shares: SharedServerDesignInput,
+  shares: SharedServerFitInput,
   plan: DeployPlan,
 ): Promise<void> {
   const { first, facts } = shares;

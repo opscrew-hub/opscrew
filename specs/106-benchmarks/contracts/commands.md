@@ -14,6 +14,7 @@ Every command takes `--app <key>` and `--env <name>` as every OpsCrew command do
 | `--internet-terms` | Prints what the internet test does and publishes. Needs no plan and no server. | `opscrew-benchmark-internet-terms` |
 | `--plan-only [--for <jobs>] [--internet] [--run-id <id>]` | Looks at the server (read-only) and prints the plan and its hash. | `opscrew-benchmark-plan` |
 | `--approve <hash> [the same --for and --internet] [--run-id <id>] [--previous <file>]` | Plans again, runs it when the hash is the same, follows it, prints the report. | `opscrew-benchmark-report` |
+| `--approve <hash> … --no-wait` | Starts the approved run, makes sure that the server's own part is at work, and ends. `--fetch` gets the report later. | `opscrew-benchmark-started` |
 | `--fetch <id>` | Prints the report of a finished run, for 24 hours after its end, or as long as this computer keeps it (the last 10 of an environment). | `opscrew-benchmark-report` |
 | `--stop [<id>]` | Stops the run at work, or only this one, and removes what is left. | `opscrew-benchmark-stop` |
 | `--check` | Only looks. | refused: `--plan-only --json` says the same |
@@ -42,7 +43,7 @@ The hash isn't used up: the same plan may run again with it, under another run i
 
 | Code | Meaning | stdout with `--json` |
 |---|---|---|
-| 0 | Planned, completed, fetched (whatever the fetched run's outcome was), or stopped and clean | the document |
+| 0 | Planned, started with `--no-wait`, completed, fetched (whatever the fetched run's outcome was), or stopped and clean | the document |
 | 1 | Refused, not approved, or something else is at work on the server | `opscrew-benchmark-error` |
 | 1 | The run ended early or failed | `opscrew-benchmark-report`, with its figures until then |
 | 1 | `--stop` could not remove everything | `opscrew-benchmark-stop` |
@@ -107,6 +108,12 @@ far below 1 MB.
 - `internet` is absent unless `--internet` was given. `--internet-terms --json` prints the same
   `provider`, `privacyPolicy` and `consent`, with `trafficBytes` and `testsADay` (4), before any plan.
   The caller counts the tests of a day (decision 14): a workflow's runner knows of none.
+
+## `opscrew-benchmark-started`
+
+What `--no-wait` prints: `runId`, `planHash`, `startedAt`, `endsAt` (the planned end) and `latestEnd` (after
+`maxSeconds`), with the fields every document has. A run that can't start gives the same
+`opscrew-benchmark-error` as without the flag, with `running` when another one is at work.
 
 ## `opscrew-benchmark-report`
 

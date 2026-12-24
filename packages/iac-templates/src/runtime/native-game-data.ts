@@ -1,6 +1,7 @@
 import {
   GAME_CONFIG_FORMAT_EXTENSIONS,
   GAME_CONFIG_FORMATS,
+  GAME_CONFIG_LIMITS,
   gameConfigTakesBooleanText,
 } from "@opscrew/plan-schema";
 import { GAME_BACKUP_PIN, GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
@@ -54,7 +55,7 @@ function validTypedConfig(cfg) {
     Object.hasOwn(CONFIG_FORMATS, cfg.format) &&
     CONFIG_FORMATS[cfg.format].some((extension) => cfg.path.toLowerCase().endsWith(extension)) &&
     (cfg.requireStopped === undefined || typeof cfg.requireStopped === "boolean") &&
-    Array.isArray(cfg.fields) && cfg.fields.length >= 1 && cfg.fields.length <= 50 &&
+    Array.isArray(cfg.fields) && cfg.fields.length >= 1 && cfg.fields.length <= ${GAME_CONFIG_LIMITS.fieldsPerFile} &&
     cfg.fields.every((f) => validTypedField(f, cfg.format)) && new Set(cfg.fields.map((f) => f.pointer)).size === cfg.fields.length;
 }
 `;

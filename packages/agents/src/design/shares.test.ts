@@ -13,12 +13,16 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
-import { serverAddressesFile } from "../shared";
+import { EDGE_READ_MARK } from "../provision/origin-tls";
+import { recordOwnServer, serverAddressesFile } from "../shared";
 import { appMemoryMb } from "../shared/memory";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
+import { botPlan, gamePlan } from "../shares/__fixtures__/first-apps";
+import { exportFacts } from "../shares/facts";
 import { hostDescription } from "../shares/first-app";
 import {
   createdServerFacts,
+  ED25519_FINGERPRINT,
   FakeHostServer,
   makeRequirements,
   ScriptedRunner,
@@ -120,9 +124,9 @@ async function secondApp(
 }
 
 /** Design as the CLI runs it: the server read first, then design. */
-async function design(app: SecondApp) {
+async function design(app: SecondApp, remote = shell) {
   const ownServer = await inspectOwnServerForDesign(app.deps, {
-    services: { remote: shell, host: app.server },
+    services: { remote, host: app.server },
   });
   return runDesign(app.deps, { ownServer });
 }
@@ -233,6 +237,45 @@ describe("design for a second app on the server of another app", () => {
     expect(error.hint).toMatch(/a server of its own/);
   });
 
+  /** The proxied first app `shop` with `edge` in front of it instead of Cloudflare. */
+  const behindEdge = (edge: "bunny" | "fastly") => {
+    const plan = testPlan({ deployed: true, domain: "shop.example.com" });
+    const dns = { ...plan.dns, provider: "bunny", ...(edge === "bunny" ? {} : { edge }) };
+    return DeployPlanSchema.parse({ ...plan, dns });
+  };
+
+  it("names the edge provider before the first app, and its server's firewall only where that is limited (108)", async () => {
+    for (const [edge, says] of [
+      ["bunny", `"shop" is served behind Bunny.net's proxy, and this app's domain`],
+      [
+        "fastly",
+        `"shop" is served behind Fastly's proxy, so its server's firewall lets web traffic in only from Fastly, and this app's domain`,
+      ],
+    ] as const) {
+      const app = await secondApp({
+        plan: behindEdge(edge),
+        requirements: { dnsProvider: "other" },
+      });
+      const error = await refusal(app, design(app));
+      expect(error.message).toContain(
+        `${says} isn't on Cloudflare: it would be served behind Cloudflare's proxy, which needs its domain on your Cloudflare account.`,
+      );
+      expect(error.hint).toMatch(/^Give this app a server of its own with `opscrew interview`/);
+    }
+  });
+
+  it("says that a proxied first app whose firewall is open on purpose leaves this site open too (108)", async () => {
+    const base = testPlan({ deployed: true, domain: "shop.example.com" });
+    const security = { ...base.security, httpAllowedFrom: "any" };
+    const { chosen } = await design(
+      await secondApp({ plan: DeployPlanSchema.parse({ ...base, security }) }),
+    );
+    expect(chosen.summary).toContain(
+      `The app is served behind Cloudflare's proxy. This site can also be reached past Cloudflare's proxy: the firewall of "shop"'s server lets everyone reach ports 80 and 443. In the project of "shop", set security.httpAllowedFrom: edge in its plan and run \`opscrew provision\``,
+    );
+    expect(chosen.summary).not.toContain("only Cloudflare reach");
+  });
+
   it("stops a name too deep for Cloudflare's proxy beside a proxied first app, with advice for it", async () => {
     const app = await secondApp({ requirements: { domain: "api.landing.example.com" } });
     const error = await refusal(app, design(app), "INVALID_INPUT");
@@ -266,6 +309,160 @@ describe("design for a second app on the server of another app", () => {
     });
     expect(error.hint).toContain("Set target.edge: nginx in opscrew/plan.yaml");
     expect(await readFile(app.deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
+  describe("beside a first app without a website (108)", () => {
+    /** What `edgeReadCommand` prints on a server whose reverse proxy is `proxy`. */
+    const running =
+      (proxy: string) =>
+      (connection: { host: string }): RemoteExec => ({
+        host: connection.host,
+        run: async () => ({
+          exitCode: 0,
+          stdout: `${EDGE_READ_MARK}\nproxy=${proxy}\n--origin--\n--site--\n--end--\n`,
+          stderr: "",
+        }),
+      });
+    /** Another website on the bot's server, served as `access` says. */
+    const site = (access: "web-filter" | "public"): AppRecord => ({ ...secondAppRecord(), access });
+
+    it("serves the first website as on a server of its own, from the folder and the facts", async () => {
+      for (const from of ["folder", "facts"] as const) {
+        const app = await secondApp({ plan: botPlan() });
+        if (from === "facts") {
+          const facts = await exportFacts({ ...app.deps, paths: app.first });
+          await recordOwnServer(app.deps.paths, {
+            ...app.own,
+            hostKey: ED25519_FINGERPRINT,
+            shares: { facts },
+            joined: true,
+          });
+        }
+        const result = await design(app);
+        expect(result.plan.dns, from).toMatchObject({ domain: DOMAIN, proxied: true });
+        expect(result.plan.security.httpAllowedFrom).toBe("edge");
+        expect(result.plan.target).toMatchObject({ edge: "caddy", shares: { app: "shop" } });
+        expect(result.chosen.summary).toContain(
+          `The app is served behind Cloudflare's proxy. "shop" has no website, so its plan still lets everyone reach ports 80 and 443`,
+        );
+        expect((await design(app)).plan).toEqual(result.plan);
+      }
+    });
+
+    it("serves it with DNS only without a Cloudflare domain, and keeps DNS only set in plan.yaml", async () => {
+      const elsewhere = await design(
+        await secondApp({ plan: botPlan(), requirements: { dnsProvider: "other" } }),
+      );
+      expect(elsewhere.plan.dns).toMatchObject({ provider: "none", proxied: false });
+
+      const app = await secondApp({ plan: botPlan() });
+      const { plan } = await design(app);
+      const dnsOnly = DeployPlanSchema.parse({
+        ...plan,
+        dns: { ...plan.dns, proxied: false },
+        security: { ...plan.security, httpAllowedFrom: "any" },
+      });
+      await writeArtifact("plan", app.deps.paths.files.plan, dnsOnly);
+      expect((await design(app)).plan.dns.proxied).toBe(false);
+    });
+
+    it("serves it with DNS only next to public ports, a game's or a bot's, and says why (FR-10802)", async () => {
+      for (const plan of [gamePlan(), botPlan("shop", [3000])]) {
+        const app = await secondApp({ plan, memoryGb: 8 });
+        const result = await design(app);
+        expect(result.plan.dns).toMatchObject({ provider: "cloudflare", proxied: false });
+        const why = `"shop" has public ports, so its players or callers use the server's own address, and Cloudflare's proxy couldn't hide the server`;
+        expect(app.deps.reporter.text()).toContain(`This site is served with DNS only: ${why}.`);
+        expect(result.chosen.summary).toContain(why);
+      }
+    });
+
+    it("says what the firewall there lets in, as applied and as that app's plan asks (FR-10805, FR-10807)", async () => {
+      const limits = { sharedWeb: "cloudflare" };
+      const limited = { webPortsOpenTo: "cloudflare" };
+      /** The bot `plan`, its web ports held to Cloudflare in its plan and in its firewall. */
+      const bot = (planned: object, applied: object, plan = botPlan()) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          target: { ...plan.target, ...planned },
+          deployment: { ...plan.deployment, ...applied },
+        });
+      /** The option's summary, and in `said` what design prints. */
+      let said = "";
+      const summary = async (options: Parameters<typeof secondApp>[0]) => {
+        const app = await secondApp(options);
+        const { chosen } = await design(app);
+        said = app.deps.reporter.text();
+        return chosen.summary;
+      };
+      // Behind Cloudflare: held already, or only in the plan.
+      expect(await summary({ plan: bot(limits, limited) })).toContain(
+        `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
+      );
+      expect(said).not.toContain("Once this app is provisioned");
+      expect(await summary({ plan: bot(limits, {}) })).toContain(
+        `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server still lets everyone reach ports 80 and 443, though its plan already has target.sharedWeb: provision ends with the step that lets only Cloudflare's addresses reach them.`,
+      );
+      expect(said).toContain(
+        'Once this app is provisioned, in the project of "shop", run `opscrew provision`: its plan already has target.sharedWeb: cloudflare',
+      );
+      // Not behind it: a leftover limit keeps visitors away.
+      const cut = `This site can't be reached: the firewall of "shop"'s server lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy. Once this app is provisioned, in the project of "shop", run \`opscrew design\`, then \`opscrew provision\`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443.`;
+      const elsewhere = { requirements: { dnsProvider: "other" as const } };
+      const alone = await summary({ plan: bot(limits, limited), ...elsewhere });
+      expect(alone).toContain(`The app is served with DNS only. ${cut}`);
+      expect(alone).not.toContain("the server lets everyone reach");
+      expect(said).toContain(cut);
+      const ports = await summary({
+        plan: bot(limits, limited, botPlan("shop", [3000])),
+        memoryGb: 8,
+      });
+      expect(ports).toContain('The app is served with DNS only: "shop" has public ports');
+      expect(ports).toContain(cut);
+      expect(await summary({ plan: bot({}, limited), ...elsewhere })).toContain(
+        "run `opscrew provision`: its plan isn't provisioned yet",
+      );
+    });
+
+    it("holds a second site to the first one's way of serving, and takes the proxy that runs", async () => {
+      const direct = await secondApp({ plan: botPlan(), records: [site("public")] });
+      const joined = await design(direct, running("nginx"));
+      expect(joined.plan.dns.proxied).toBe(false);
+      expect(joined.plan.target).toMatchObject({ edge: "nginx" });
+      expect(joined.chosen.summary).toContain('The app is served with DNS only, as "inventory" is');
+
+      const proxied = await secondApp({
+        plan: botPlan(),
+        records: [site("web-filter")],
+        requirements: { dnsProvider: "other" },
+      });
+      const error = await refusal(proxied, design(proxied));
+      expect(error.message).toMatch(
+        /^"inventory" is served behind Cloudflare's proxy, and this app's domain isn't on Cloudflare/,
+      );
+    });
+
+    it("stops its plan's own proxy when the server runs another", async () => {
+      const app = await secondApp({ plan: botPlan(), records: [site("web-filter")] });
+      await design(app);
+      const error = await failure(design(app, running("nginx")));
+      expect(error.message).toContain(
+        'the server of "shop" runs nginx for every app on it. Nothing was changed.',
+      );
+    });
+
+    it("counts the reverse proxy the first website brings (FR-10808)", async () => {
+      const bot = hostDescription(botPlan()).memoryMb;
+      const mine = appMemoryMb(onAppServer((await design(await secondApp())).plan));
+      const need = 384 + edgeMemoryMb("caddy") + bot + mine;
+      const short = await secondApp({
+        plan: botPlan(),
+        memoryGb: Math.floor(((need - 60) / 1024) * 10) / 10,
+      });
+      const error = await refusal(short, design(short));
+      expect(error.message).toContain(`${edgeMemoryMb("caddy")} MB for OpsCrew's edge`);
+      expect(error.message).toContain(`("shop" ${bot} MB)`);
+    });
   });
 
   describe("the memory beside the first app and the other apps' records", () => {

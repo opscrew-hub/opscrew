@@ -11,6 +11,7 @@ import { convertMoney, convertRate, roundCents } from "../../design/cost";
 import { designWording } from "../../design/wording";
 import { providerProfile, VPS_PROVIDERS } from "../../providers";
 import { poolTokenVariables } from "../../provision/autoscale-pool";
+import { poolPlace } from "../../shared/pool-place";
 import { createsOnDemand } from "../on-demand";
 import { type Proposal, type Readings, type Reason, THRESHOLDS } from "../types";
 import { type AddedServer, copyGroups, costsOf, holdsOnly, serverLike, sumOf } from "./copies";
@@ -181,7 +182,7 @@ export function onDemandRules(readings: Readings, others: readonly Proposal[]): 
       price: priceChange(copies.length === 0 ? first : kept, expected),
       apply: {
         kind: "manual",
-        text: `Set \`scaling.autoscale\` in opscrew/plan.yaml to \`poolMode: "on-demand"\` and \`scaling.pool\` to \`provider: ${pool.provider}\` and \`location: ${pool.offer.location}\`, with a \`monthlyBudgetCap\` of at least the most it can cost${copies.length === 0 ? "" : `, take ${listText(copies.map((name) => `\`${name}\``))} out of \`app.servers\` and \`servers\``}, and run \`opscrew design${flags}\`. Make a project at ${there} for these servers alone, with a token that can create and delete servers, set ${listText(poolTokenVariables(pool))} to it, and run \`opscrew provision${flags}\`. Merge OpsCrew's pull request and let it deploy, then run \`opscrew provision${flags}\` again: it tries one server, which costs an hour of it or more, and then turns scaling on`,
+        text: `Set \`scaling.autoscale\` in opscrew/plan.yaml to \`poolMode: "on-demand"\` and \`scaling.pool\` to \`provider: ${pool.provider}\` and \`location: ${pool.offer.location}\`, with a \`monthlyBudgetCap\` of at least the most it can cost${copies.length === 0 ? "" : `, take ${listText(copies.map((name) => `\`${name}\``))} out of \`app.servers\` and \`servers\``}, and run \`opscrew design${flags}\`. Make a ${poolPlace(pool.provider)} at ${there} for these servers alone, with a token that can create and delete servers, set ${listText(poolTokenVariables(pool))} to it, and run \`opscrew provision${flags}\`. Merge OpsCrew's pull request and let it deploy, then run \`opscrew provision${flags}\` again: it tries one server, which costs an hour of it or more, and then turns scaling on`,
       },
     },
   ];

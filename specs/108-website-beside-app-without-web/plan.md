@@ -37,6 +37,10 @@
   keeps its finding (provision that app again).
 - **D7. Another edge than Cloudflare** stays as it is for a second app today: the ports are open to all, and the
   origin header or mTLS is the gate.
+- **D8. Whom the web ports were opened to is recorded** in `deployment.webPortsOpenTo` when an apply finishes, for
+  every app on a server OpsCrew created. The rendered files prove nothing, since `--plan-only` and a declined
+  approval change them too. Without a record, the plan counts only while its provisioned hash matches; otherwise
+  it is unknown, and `retarget` refuses until the first app's next provision (review of #577).
 
 ## The ADR
 

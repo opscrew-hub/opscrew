@@ -17,6 +17,10 @@
     "commands": ["scw"],
     "configDirs": ["scw"]
   },
+  "controllerToken": {
+    "envVars": ["OPSCREW_CONTROLLER_SCW_SECRET_KEY", "OPSCREW_CONTROLLER_SCW_PROJECT_ID"],
+    "setup": "Make a project for them alone, and an IAM application whose policy gives InstancesFullAccess on that project and nothing else. Make an API key for the application, and keep its secret key and the ID of the project."
+  },
   "volume": {
     "minGb": 5,
     "maxGb": 15000,

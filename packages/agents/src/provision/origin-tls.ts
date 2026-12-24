@@ -639,7 +639,7 @@ export interface ServerEdge {
   served: ServedOrigin;
 }
 
-const EDGE_READ_MARK = "opscrew-edge-read 1";
+export const EDGE_READ_MARK = "opscrew-edge-read 1";
 
 /**
  * The read-only command that prints the edge's proxy, the app's origin certificate and site: each

@@ -2,7 +2,8 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
-import { createTestPhaseDeps, testPlan } from "../testing";
+import { botPlan } from "../shares/__fixtures__/first-apps";
+import { createTestPhaseDeps, ownPlan, provisioned, testPlan } from "../testing";
 import { requireDesignedPlacement } from "./servers";
 import { deploymentRecord, mergeDeploysNote, pausedMergeNote, reportPausedMerge } from "./steps";
 
@@ -127,6 +128,29 @@ describe("deploymentRecord's cost times (031 US4)", () => {
     const plan = { ...base, cost: { ...base.cost, monthly: eur(5.49), breakdown: [server] } };
     const recorded = deploymentRecord(deps, { plan, url: undefined, iac, approvals: [] })(false);
     expect(recorded.cost.breakdown).toEqual([server]);
+  });
+});
+
+describe("deploymentRecord's webPortsOpenTo (108)", () => {
+  it("is what the last apply left the firewall at, whatever the plan asks now", async () => {
+    const deps = await createTestPhaseDeps();
+    const recorded = (plan: DeployPlan) =>
+      deploymentRecord(deps, {
+        plan,
+        url: undefined,
+        iac: { planHash: "a".repeat(64), applied: true },
+        approvals: [],
+      })(false).deployment;
+    const bot = botPlan();
+    expect(recorded(bot)).toMatchObject({ webPortsOpenTo: "any" });
+    expect(recorded(provisioned(bot, "cloudflare"))).toMatchObject({
+      webPortsOpenTo: "cloudflare",
+    });
+    // The deployment's record invents none: only an apply says it (`withAppliedWebPorts`).
+    expect(recorded(testPlan({ deployed: true }))).not.toHaveProperty("webPortsOpenTo");
+    // A server of the user's has no firewall of OpsCrew's at a provider.
+    const own = { ...bot, target: ownPlan().target } as DeployPlan;
+    expect(recorded(own)).not.toHaveProperty("webPortsOpenTo");
   });
 });
 
