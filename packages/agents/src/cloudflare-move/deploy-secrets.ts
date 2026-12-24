@@ -21,6 +21,8 @@ import {
   tunnelMode,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { followsBranch, onWorkflowBranch } from "../environments/branches";
+import { siteInputs } from "../promote/redeploy";
 import {
   deleteSecretAt,
   deploySecretPlace,
@@ -204,8 +206,10 @@ interface SecretsChange {
   intro: string[];
   /** Said when the change was applied already. */
   done: string;
+  /** Read before anything is asked or stored, for `after`: what the deploy it runs is given. */
+  before?: () => Promise<Record<string, string>>;
   /** Run after the secrets changed, before the change counts as applied. */
-  after?: () => Promise<void>;
+  after?: (inputs: Record<string, string>) => Promise<void>;
 }
 
 /**
@@ -239,6 +243,7 @@ async function applySecretsChange(
     await clearPending(deps, change.key);
     return undefined;
   }
+  const inputs = (await change.before?.()) ?? {};
   const details = [
     ...change.intro,
     ...(change.set.length > 0
@@ -267,7 +272,7 @@ async function applySecretsChange(
   await storeSecrets(session, change.set);
   const at = { api: session.githubApi, owner: github.owner, repo: github.repo };
   for (const place of change.delete) await deleteSecretAt(deps, at, place, MOVE_PHASE);
-  await change.after?.();
+  await change.after?.(inputs);
   await recordHash(file, hash);
   await clearPending(deps, change.key);
   deps.reporter.success(change.done);
@@ -280,16 +285,50 @@ async function applySecretsChange(
  * are set).
  * @throws OpsCrewError when it could not run or did not succeed; A's Worker still serves the site.
  */
-async function deployToBoth(session: MoveSession, environment: MoveEnvironment): Promise<void> {
+async function deployToBoth(
+  session: MoveSession,
+  environment: MoveEnvironment,
+  inputs: Record<string, string>,
+): Promise<void> {
   const { command } = session;
   const github = { ...session.github, api: session.githubApi };
-  await runDeployWorkflow(session.deps, github, environment.plan, MOVE_PHASE, {
-    purpose: "so the Worker in the new account runs the site's current code",
-    unchanged: "The site is still served from the current Cloudflare account.",
-    failedHint: `Check the workflow in your repository's Actions tab, then run \`${command}\` again.`,
-    unsuccessfulHint: `Open the run to see what failed and push a fix, then run \`${command}\` again.`,
-    environment: environment.environment,
-  });
+  await runDeployWorkflow(
+    session.deps,
+    github,
+    onWorkflowBranch(environment.plan, session.github.defaultBranch),
+    MOVE_PHASE,
+    {
+      purpose: "so the Worker in the new account runs the site's current code",
+      unchanged: "The site is still served from the current Cloudflare account.",
+      failedHint: `Check the workflow in your repository's Actions tab, then run \`${command}\` again.`,
+      unsuccessfulHint: `Open the run to see what failed and push a fix, then run \`${command}\` again.`,
+      environment: environment.environment,
+    },
+    inputs,
+  );
+}
+
+/**
+ * The inputs of {@link deployToBoth}'s run: none for a site that follows a branch, which builds
+ * it; the build its Worker runs in the current account for one that takes only promotions.
+ */
+async function currentBuild(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<Record<string, string>> {
+  const { plan, environment: name } = environment;
+  if (followsBranch(plan) || plan.target.provider !== "cloudflare-workers") return {};
+  const { a } = session.accounts;
+  const { owner, repo } = session.github;
+  return siteInputs(
+    { client: a.client, accountId: a.accountId, worker: plan.target.worker },
+    { api: session.githubApi, owner, repo },
+    {
+      where: accountWords(a),
+      unchanged: "Nothing was changed.",
+      hint: `Put a build of the site there first (\`opscrew promote --to ${name}\`), then run \`${session.command}\` again.`,
+    },
+  );
 }
 
 /**
@@ -329,7 +368,12 @@ export async function addNewCredentials(
           `During the move the deploy of ${name} tries the current account's Access credentials first and these once Cloudflare Access refuses those, so deploys keep working on both sides of the switch.`,
         ],
     done: `The deploy of ${name} has its credentials for ${accountWords(session.accounts.b)}.`,
-    ...(site ? { after: () => deployToBoth(session, environment) } : {}),
+    ...(site
+      ? {
+          before: () => currentBuild(session, environment),
+          after: (inputs) => deployToBoth(session, environment, inputs),
+        }
+      : {}),
   });
 }
 

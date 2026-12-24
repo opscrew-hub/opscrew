@@ -33,7 +33,9 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { onWorkflowBranch } from "../environments/branches";
 import { moveShell } from "../move/shells";
+import { runningInputs } from "../promote/running";
 import { originTlsSecret } from "../provision/origin-tls";
 import {
   type PlannedStacks,
@@ -52,8 +54,8 @@ import {
   appEnvText,
   dotenvLine,
   parseDotenv,
+  registerAppValues,
   storageLoginValue,
-  storageVariableKind,
 } from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
 import { readAppValues, recordAppEnvText } from "../values/record";
@@ -166,24 +168,6 @@ function storagePairs(
 }
 
 /**
- * Registers each value of the app's settings `values` with the redactor, by itself, but those the
- * plan says are not secret and its bucket's public settings (its name, region and endpoint), which
- * the move's messages name.
- */
-function registerValues(
-  deps: Pick<PhaseDeps, "redactor">,
-  plan: DeployPlan,
-  values: ReadonlyMap<string, string>,
-): void {
-  const open = new Set(plan.app.env.filter((variable) => !variable.secret).map((one) => one.name));
-  for (const [name, value] of values) {
-    const kind = storageVariableKind(name);
-    if (open.has(name) || (kind !== undefined && kind !== "key")) continue;
-    deps.redactor.addLiteral(value, "app-env");
-  }
-}
-
-/**
  * The app's settings on its server (`app.env` in the app's folder, as the last deploy wrote it),
  * read over SSH as `deploy`; `undefined` when no `app.env` exists there yet (the server was
  * provisioned before its first deploy ran). Never shown; the server's address is never said.
@@ -232,7 +216,7 @@ async function serverAppEnv(
     }
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`);
   }
-  registerValues(deps, plan, parseDotenv(result.stdout));
+  registerAppValues(deps, plan, parseDotenv(result.stdout));
   return result.stdout;
 }
 
@@ -258,7 +242,7 @@ async function recordedAppEnvForSide(
     const next = storageLoginValue(name, storage, login);
     if (next !== undefined) values[name] = next;
   }
-  registerValues(deps, plan, new Map(Object.entries(values)));
+  registerAppValues(deps, plan, new Map(Object.entries(values)));
   return appEnvText(values);
 }
 
@@ -364,14 +348,18 @@ function changeHash(
  * deploy secrets on the server and starts the app on them.
  * @throws OpsCrewError when it could not run or did not succeed.
  */
-async function runDeploy(session: MoveSession, environment: MoveEnvironment): Promise<void> {
+async function runDeploy(
+  session: MoveSession,
+  environment: MoveEnvironment,
+  inputs: Record<string, string>,
+): Promise<void> {
   const { command } = session;
   await requireNoPromotion(session, environment, true);
   const github = { ...session.github, api: session.githubApi };
   await runDeployWorkflow(
     environmentDeps(session, environment),
     github,
-    environment.plan,
+    onWorkflowBranch(environment.plan, session.github.defaultBranch),
     MOVE_PHASE,
     {
       purpose: `so ${appWords(environment)} runs on its settings for ${accountWords(session.accounts.b)}`,
@@ -379,6 +367,27 @@ async function runDeploy(session: MoveSession, environment: MoveEnvironment): Pr
       unsuccessfulHint: `Open the run to see what failed and push a fix, then run \`${command}\` again.`,
       environment: environment.environment,
     },
+    inputs,
+  );
+}
+
+/**
+ * The inputs of step 1's deploy: none for an environment that follows a branch, which builds it;
+ * the image its server runs for one that takes only promotions, read before anything is asked or
+ * stored.
+ */
+function deployInputs(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<Record<string, string>> {
+  const { plan } = environment;
+  const { owner, repo } = session.github;
+  return runningInputs(
+    environmentDeps(session, environment),
+    plan,
+    { api: session.githubApi, owner, repo },
+    session.services,
+    { server: serverWords(plan), unchanged: "Nothing was changed.", again: session.command },
   );
 }
 
@@ -393,6 +402,8 @@ async function serverPointAtB(
   const hash = changeHash(session, environment, set);
   const applied = await readApplied(environment);
   const done = applied?.sha256 === hash && applied.deployed === true;
+  // No deploy runs when none ever ran on the server.
+  const inputs = done || serverMissingAppEnv ? {} : await deployInputs(session, environment);
   const name = environment.environment;
   const title = `Give the deploy secrets of ${name} their values for ${accountWords(session.accounts.b)}`;
   const details = [
@@ -458,7 +469,7 @@ async function serverPointAtB(
         await writeApplied(environment, { sha256: hash, deployed: true });
         return;
       }
-      await runDeploy(session, environment);
+      await runDeploy(session, environment, inputs);
       await writeApplied(environment, { sha256: hash, deployed: true });
     },
   };

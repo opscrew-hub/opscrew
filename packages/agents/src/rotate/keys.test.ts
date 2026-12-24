@@ -14,15 +14,22 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureCheckKey } from "../check/key";
+import { environmentPaths } from "../environments/paths";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { ensurePreviewKey } from "../previews/keys";
+import { inEnvironment } from "../promote/__fixtures__/world";
 import { ensureStatePassphrase } from "../shared/secret-files";
 import { updateServerAddresses } from "../shared/server-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import {
   createTestPhaseDeps,
+  DEPLOY_PAUSES,
+  FakeDeployPause,
   FakeEngine,
+  FakeImageRegistry,
+  imageReads,
   ownPlan,
+  PromotedWorkflow,
   plainState,
   previewTestPlan,
   ScriptedApprovalHandler,
@@ -77,6 +84,8 @@ class FakeServers {
   readonly offline = new Set<string>();
   /** Hosts whose scripts fail (a full disk). */
   readonly failing = new Set<string>();
+  /** The image the app's server runs, by its digest (`APP_IMAGE`), as its last deploy left it. */
+  image = "";
   /** Hosts whose forced commands fail. */
   readonly forcedFails = new Set<string>();
   /** Every login: the host and the key file. */
@@ -127,18 +136,28 @@ class FakeServers {
       if (this.failing.has(host)) {
         return { exitCode: 1, stdout: "", stderr: "No space left on device" };
       }
+      if (command.includes("s/^APP_IMAGE=//p")) {
+        return { exitCode: 0, stdout: `image=${this.image}\nmarker=none\n`, stderr: "" };
+      }
       return sh(command, this.homes.get(host) as string, options?.input);
     },
   });
 }
 
 /** GitHub's secrets and workflow runs. */
-class FakeGitHub {
+class FakeGitHub extends FakeDeployPause {
   /** By `<environment>/<name>` (`/<name>` for a repository secret). */
   readonly secrets = new Map<string, string>();
   readonly dispatched: string[] = [];
+  /** The inputs of each run started, in order. */
+  readonly inputs: Record<string, string>[] = [];
+  readonly registry = new FakeImageRegistry();
+  /** Set for a promoted environment: what its workflow asks of each run. */
+  promoted: PromotedWorkflow | undefined;
   conclusion = "success";
   status: "completed" | "waiting" = "completed";
+  /** The run's attempt that ended. */
+  attempt = 1;
   failSecrets = false;
   /** Runs while a workflow is dispatched: what the servers hold then. */
   onDispatch: () => Promise<void> = async () => {};
@@ -164,9 +183,11 @@ class FakeGitHub {
     _repo: string,
     file: string,
     ref: string,
-    _inputs: Record<string, string>,
+    inputs: Record<string, string>,
     onAccepted?: () => Promise<void>,
   ) {
+    this.promoted?.check(ref, inputs);
+    this.inputs.push(inputs);
     this.dispatched.push(`${file}@${ref}`);
     await onAccepted?.();
     await this.onDispatch();
@@ -179,6 +200,7 @@ class FakeGitHub {
       conclusion: this.status === "waiting" ? null : this.conclusion,
       htmlUrl: RUN_URL,
       headSha: "abc1234def",
+      attempt: this.attempt,
     };
   }
 }
@@ -211,7 +233,7 @@ async function world(
   const servers = new FakeServers(await mkdtemp(join(deps.paths.root, "servers-")));
   const github = new FakeGitHub();
   const hostPlans: OwnHostPlanInput[] = [];
-  const api = github as unknown as SshKeyGitHub["api"];
+  const api = Object.assign(github, imageReads(github.registry)) as unknown as SshKeyGitHub["api"];
   return {
     deps,
     plan,
@@ -242,6 +264,7 @@ async function split(
   data: "cloud" | "own" = "cloud",
   answer?: ScriptedApprovalHandler,
   engine?: IacEngine,
+  more: Partial<DeployPlan> = {},
 ) {
   const { plan: networkedPlan } = networked(splitPlan({ data }), {
     app: { udpPortsInUse: [], wireguardInterfaces: [] },
@@ -249,6 +272,7 @@ async function split(
   });
   const plan = DeployPlanSchema.parse({
     ...networkedPlan,
+    ...more,
     deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
   });
   const w = await world(plan, {
@@ -288,6 +312,44 @@ function keyLines(privateKey: string): string[] {
 }
 
 describe("rotateSshKey: the deploy key", () => {
+  it("proves the new key of an environment that takes only promotions with the image it runs", async () => {
+    const running = `sha256:${"c".repeat(64)}`;
+    const commit = "1".repeat(40);
+    const base = testPlan();
+    const w = await split("cloud", undefined, undefined, {
+      environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+      cicd: { ...base.cicd, branch: "release" },
+    });
+    await writeArtifact(
+      "plan",
+      environmentPaths(w.deps.paths, "staging").files.plan,
+      inEnvironment(base, "staging"),
+    );
+    w.github.promoted = new PromotedWorkflow("shop/prod");
+    const handler = w.deps.approvalHandler as ScriptedApprovalHandler;
+    // OpsCrew can't tell what to deploy: no image there by digest, then one GitHub shows no build of.
+    for (const image of ["", `ghcr.io/acme/shop@${running}`]) {
+      w.servers.image = image;
+      const error = await failure(w.run("deploy-key"));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("`opscrew promote --to prod`");
+      expect(error.hint).toContain("then run `opscrew rotate deploy-key --env prod` again");
+    }
+    expect(handler.requests).toEqual([]);
+    expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);
+    expect(w.github.secrets.size).toBe(0);
+
+    w.github.registry.build(running, { runId: 501, commit });
+    await w.run("deploy-key");
+    expect(w.github.dispatched).toEqual(["opscrew-deploy.yml@main"]);
+    expect(w.github.inputs).toEqual([{ digest: running, tag: `${commit}-staging` }]);
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+    const asked = handler.requests.find((r) => r.kind === "remote-exec")?.details;
+    expect(asked).toContain("A deploy on main of the version it runs now");
+    expect(asked).not.toContain("release");
+  });
+
   it("adds the new key on every server, replaces the secret, proves it with a deploy, then removes the old one", async () => {
     const w = await split();
     const old = w.old.publicKeyOpenSsh;
@@ -461,6 +523,104 @@ describe("rotateSshKey: the deploy key", () => {
     }
   });
 
+  it.each(DEPLOY_PAUSES)(
+    "starts nothing while the deploys are paused: %o",
+    async (entry, command) => {
+      const w = await split();
+      w.github.pause("shop/prod", entry);
+      const error = await failure(w.run("deploy-key"));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(`paused`);
+      expect(error.message).toContain("Nothing was changed.");
+      expect(`${error.message} ${error.hint}`).toContain(command);
+      expect(error.hint).toContain("`opscrew rotate deploy-key`");
+      // Not even the new key is made.
+      expect(await exists(`${w.deps.paths.files.deployKey}.next`)).toBe(false);
+      expect((w.deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
+      expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);
+      expect(w.github.secrets.size).toBe(0);
+      expect(w.github.dispatched).toEqual([]);
+    },
+  );
+
+  it("takes no run for proof whose deploy job a pause skipped, and goes on once it ended", async () => {
+    const w = await split();
+    // The pause begins after the rotation's own check.
+    w.github.onDispatch = async () => {
+      w.github.pause("shop/prod", DEPLOY_PAUSES[0]?.[0]);
+      w.github.skipsDeploy = true;
+    };
+    const error = await failure(w.run("deploy-key"));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(`skipped its deploy job (${RUN_URL})`);
+    expect(error.message).toContain("The old key still works beside the new one");
+    expect(error.hint).toContain("`opscrew rotate deploy-key`");
+    for (const server of [APP, DATA]) expect(await w.servers.keys(server)).toHaveLength(2);
+    expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
+    // Again while the pause lasts: named, and nothing started.
+    expect((await failure(w.run("deploy-key"))).hint).toContain("opscrew rollback");
+    expect(w.github.dispatched).toHaveLength(1);
+
+    w.github.pause("shop/prod");
+    w.github.skipsDeploy = false;
+    w.github.onDispatch = async () => {};
+    await w.run("deploy-key");
+    for (const server of [APP, DATA]) {
+      expect(await w.servers.keys(server)).toEqual([await deployKeyNow(w)]);
+    }
+  });
+
+  it("reads the attempt that ended, when somebody ran the failed run again", async () => {
+    const w = await split();
+    w.github.attempt = 2;
+    w.github.attempts.set(1, "failure");
+    await w.run("deploy-key");
+    for (const server of [APP, DATA]) {
+      expect(await w.servers.keys(server)).toEqual([await deployKeyNow(w)]);
+    }
+    // One that failed was not paused, so its hint sends nobody to look for a pause.
+    const failed = await split();
+    failed.github.attempts.set(1, "failure");
+    const error = await failure(failed.run("deploy-key"));
+    expect(error.message).toContain("ended with failure");
+    expect(error.hint).toContain("Open the run");
+    expect(error.hint).not.toContain("paused");
+  });
+
+  it("removes nothing when it can't tell whether the deploy job ran", async () => {
+    const other = await split();
+    other.github.deployJob = "Somebody's own job";
+    const renamed = await failure(other.run("deploy-key"));
+    expect(renamed.message).toContain('no job "Deploy to the server"');
+    expect(renamed.hint).toContain("`opscrew provision`");
+    const unread = await split();
+    unread.github.runAttemptJobs = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "GitHub answered 502.");
+    };
+    expect((await failure(unread.run("deploy-key"))).message).toContain(
+      "could not read whether its deploy job ran: GitHub answered 502.",
+    );
+    for (const w of [other, unread]) {
+      expect(await w.servers.keys(APP)).toHaveLength(2);
+      expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
+    }
+  });
+
+  it("says when the token can't read the pause and goes on, still taking no skipped deploy for proof", async () => {
+    const w = await split();
+    w.github.hidesVariables = true;
+    w.github.skipsDeploy = true;
+    const error = await failure(w.run("deploy-key"));
+    expect(error.message).toContain("skipped its deploy job");
+    expect(await w.servers.keys(APP)).toHaveLength(2);
+    expect(w.deps.reporter.text()).toContain(
+      "OpsCrew couldn't check whether the deploys of shop/prod are paused",
+    );
+    w.github.skipsDeploy = false;
+    await w.run("deploy-key");
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+  });
+
   it("changes nothing when the plan is not approved, and names its hash for a script", async () => {
     const w = await split("cloud", new ScriptedApprovalHandler(() => false));
     const error = await failure(w.run("deploy-key"));
@@ -487,6 +647,8 @@ describe("rotateSshKey: the deploy key", () => {
 
     w.servers.failing.delete(DATA);
     w.github.onDispatch = async () => {};
+    // What is left needs no deploy, so a pause doesn't stop it.
+    w.github.pause("shop/prod", DEPLOY_PAUSES[0]?.[0]);
     await w.run("deploy-key");
     expect(await w.servers.keys(DATA)).toEqual([fresh]);
     // The second run only removed: no second deploy; the same plan, its text the steps left.

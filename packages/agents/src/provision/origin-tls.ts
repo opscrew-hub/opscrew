@@ -888,17 +888,46 @@ function clientCertificateForOpenLiteSpeed(plan: DeployPlan): OpsCrewError {
   );
 }
 
+/** The command that deploys to an environment that takes only promotions. */
+function promoteCommand(environment: string): string {
+  return `opscrew promote --to ${environment}`;
+}
+
+/**
+ * Whether the server still has an origin certificate from before the record's: by the one it
+ * serves, or while it can't be read (`served` absent), by the replaced ones not taken back yet.
+ */
+export function serverNeedsCertificate(
+  record: SharedRecord | undefined,
+  served: { originSha256?: string } | undefined,
+): boolean {
+  const origin = record?.tls?.origin;
+  if (origin === undefined) return false;
+  if (served === undefined) return origin.superseded.length > 0;
+  return served.originSha256 !== undefined && served.originSha256 !== origin.sha256;
+}
+
 /**
  * Starts the deploy workflow on the plan's branch, so the server gets the renewed origin
  * certificate the deploy secret now holds (the Cloudflare plan's approval named this deploy). A
- * refused start is a warning: the old certificate is still valid for a while.
+ * refused start is a warning: the old certificate is still valid for a while. An environment that
+ * takes only promotions gets no run, which would lack the image a promotion names: the promotion
+ * that brings the certificate is said instead.
  */
 export async function deployRenewedCertificate(
-  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "paths" | "reporter" | "redactor">,
   github: Pick<GitHubSetup, "api" | "owner" | "repo">,
-  plan: Pick<DeployPlan, "cicd">,
+  plan: Pick<DeployPlan, "cicd" | "environment">,
   phase: PhaseName,
 ): Promise<void> {
+  const deploySource = plan.environment?.deploySource;
+  if (deploySource?.from === "promote") {
+    const { environment } = deps.paths;
+    deps.reporter.info(
+      `The deploy secret of ${environment} holds the renewed origin certificate, and its server still has the previous origin certificate. Run \`${promoteCommand(environment)}\` to bring it the new one: ${environment} deploys what ${deploySource.source} runs.`,
+    );
+    return;
+  }
   const workflow = posix.basename(plan.cicd.workflowPath);
   const { branch } = plan.cicd;
   const { owner, repo } = github;
@@ -998,13 +1027,15 @@ export async function stackOriginTls(
  */
 export function originTlsNotes(
   step: OriginTlsStep,
-  deploy: { workflow: string; branch: string } | undefined,
+  deploy: { workflow: string; branch: string } | { promoted: string } | undefined,
 ): (plan: SharedPlan) => string[] {
   return (plan) => {
     const notes: string[] = [];
     if (deploy !== undefined && renewsOriginCertificate(plan)) {
       notes.push(
-        `  The new origin certificate reaches the server with a deploy: once the deploy secret holds it, OpsCrew starts the deploy workflow (${deploy.workflow} on ${deploy.branch}).`,
+        "promoted" in deploy
+          ? `  The new origin certificate reaches the server with a promotion: once the deploy secret holds it, run \`${promoteCommand(deploy.promoted)}\`.`
+          : `  The new origin certificate reaches the server with a deploy: once the deploy secret holds it, OpsCrew starts the deploy workflow (${deploy.workflow} on ${deploy.branch}).`,
       );
     }
     if (step.leaving.length > 0) {
