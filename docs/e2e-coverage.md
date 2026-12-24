@@ -120,6 +120,7 @@ of the pass passed; otherwise the status says how many of its steps did.
 | Codex desktop app and IDE extension (feature 065): `~/.codex/config.toml` + opt-in standalone skills (`opscrew mcp install --client codex --skills`, `.opscrew-managed` markers, non-destructive unmanaged-folder refusal) | Live GUI pass: Codex VS Code extension and ChatGPT/Codex desktop app | **Unit tests only** (live IDE extension pass not run yet) | — | Verify OpsCrew MCP tools and `~/.agents/skills/opscrew-*` skills in the Codex VS Code extension |
 | A mail server (feature 103, SC-10305): mailcow on a server of its own, its admin password replaced before a port opens, its DNS records, mail received and sent that passes SPF, DKIM and DMARC, a snapshot, a restore onto the same and a new server, a restore stopped halfway | A paid server whose provider opens outgoing port 25, a domain on Cloudflare | **Not tested live**: covered by fakes, and the server's scripts by tests against stand-ins for mailcow's tools | — | T10308, by the founder; start with the admin password step |
 | Google Antigravity CLI (`agy`), App, standalone IDE, and VS Code extension (feature 065): plugin validator (`plugin/validate.mjs`), duplicate-plugin guard in `opscrew mcp install` | Live GUI pass: Antigravity CLI, standalone IDE, and VS Code extension (`google.google-antigravity`) | **Unit tests + 2026-12-02 live config check + live plugin pass** (the founder reports the plugin tested live on 2026-12-18; he did not itemise the surfaces) | 2026-12-18 | — |
+| An app whose server is lost for good (feature 105): `retarget --server-lost app` with and without a copy off the server, its `--finish` and `--abort`, `cloudflare move --finish`/`--abort --server-lost app`, `provision --server-lost <name>` | By hand ([steps](#a-lost-server-feature-105)) | **Not tested live**: covered by fakes; nothing of it ran on a real server or at a real provider | — | Two throwaway servers at a provider, a bucket for the copies, a domain; T10505, after the release |
 
 Run in development, not tracked by date:
 
@@ -385,6 +386,40 @@ The live pass ran on this computer only, so these parts have the Docker tests an
   brings its own Dockerfile, and its kept folder `storage/app` is taken out of the environment's
   plan.
 - **A refused switch** (an event trigger, a conflicting role) and **moves:** Docker tests only.
+
+### A lost server (feature 105)
+
+Nothing here ran on a real server yet. The steps (T10505, the founder's, after the release), each with
+a throwaway app:
+
+1. **A created server, with a copy:** an app with PostgreSQL and a kept folder on a server OpsCrew
+   created, `snapshot offsite on`, one snapshot. Write a row after it. Switch the server off:
+   `retarget --to <the same provider> --server-lost app --key-file <file>` must refuse and name the
+   server. Rename it in the console: refused again, found by its id. Delete it, and run the command
+   again: the approval says "deleted" with what else the token still sees, and the copy's time. Check
+   that the app answers at its domain with the data as at the copy, without the later row, that the
+   lost server's firewall and key are gone at the provider, and that `--finish` ends the move.
+2. **Another account's token:** the same command with a token of an empty project must not count the
+   server as deleted.
+3. **A broken restore:** cut this computer's connection while the copy goes to the server. The app must
+   stay off, also after a restart of the server; the next run must finish it.
+4. **An own server set up anew at the same address,** without a copy: `--empty` for each part, the new
+   host key accepted, the app deployed there.
+5. **The abort** before the new server exists, then an ordinary `provision` of the plan it gives back.
+6. **An old server that comes back** (an own server, switched off for step 4's kind of move and on again
+   after the switch): the next run says so and offers to stop the app there.
+7. **After `db promote`** with the app's server off: the promotion, the move, the merge it asks for, and
+   the app on the promoted database.
+8. **An extra server:** delete a worker server at the provider, take it out of the plan,
+   `provision --server-lost worker1`. The next deploy must have no step for it.
+9. **A move to another Cloudflare account** with an R2 bucket, the server deleted after the switch:
+   `cloudflare move --finish --server-lost app`, then step 1's command.
+10. **A server that dies during an ordinary move,** before the window (`--abort --server-lost app`) and
+    after the switch (`--finish --server-lost app`).
+
+Also not known from a live run: how each provider's Terraform plugin reports a server that was deleted
+outside it (a refresh-only plan is expected to show it as deleted), and whether a provider gives the
+old address to the new server.
 
 ## Confirmed live behaviour
 

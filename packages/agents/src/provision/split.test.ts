@@ -2052,10 +2052,8 @@ describe.skipIf(!findExecutable("git"))("provision --server-lost <name> (105)", 
     await ensureStatePassphrase(s.deps.paths);
     const error = await failure(giveUpExtraServer(s.deps, { name: "data", services: look(s) }));
     expect(error.message).toContain(
-      "opscrew/plan.yaml still names server data: app.servers, processes.workers[mailer].servers",
+      "opscrew/plan.yaml still names server data: app.servers, servers[data], processes.workers[mailer].servers and network.members[data]",
     );
-    expect(error.message).toContain("servers[data]");
-    expect(error.message).toContain("network.members[data]");
     expect(error.hint).toContain("opscrew design");
     expect(s.handler.requests).toEqual([]);
   });
