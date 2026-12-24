@@ -38,6 +38,12 @@ interface ServerState {
   inside: boolean;
   /** The size of the unencrypted data. */
   bytes: number;
+  /** An interrupted move: what the server says of it, on top of the lines above. */
+  marker?: string;
+  /** What the inventory of the server's disk and of the volume says instead of all that. */
+  inventory?: { in?: string; out?: string };
+  /** The container's config is gone, as when the end of a move out was interrupted. */
+  noConfig?: boolean;
 }
 
 const NEW_SERVER: ServerState = {
@@ -80,26 +86,32 @@ async function server(
     if (/opscrew-host: privilege\b/.test(text)) return "docker\n";
     if (text.includes("opscrew-host: record.read")) return "";
     if (/opscrew-host: crypt-move-inventory-in/.test(text)) {
+      if (state.inventory?.in !== undefined) return state.inventory.in;
       return [
         ...(state.plain
           ? [`data\tdb\t${PLAIN}\t${INSIDE}\t${state.bytes}`, `holds\t${PLAIN}`]
           : []),
         ...(state.plainSnapshots ? ["snapshots\t2000000", `holds\t${SNAPSHOTS}`] : []),
+        `newest\t${PLAIN}\t1765600000`,
+        ...(state.marker === undefined ? [] : [`marker\t${state.marker}`]),
         "",
       ].join("\n");
     }
     if (/opscrew-host: crypt-move-inventory-out/.test(text)) {
-      if (!state.mounted) return "";
+      if (state.inventory?.out !== undefined) return state.inventory.out;
+      if (!state.mounted) return "locked\n";
       return [
         `data\tdb\t${INSIDE}\t${PLAIN}\t${state.inside ? 40_000_000 : 4096}`,
         ...(state.inside ? [`holds\t${INSIDE}`] : []),
+        `newest\t${INSIDE}\t1765700000`,
+        ...(state.marker === undefined ? [] : [`marker\t${state.marker}`]),
         "snapshots\t4096",
         "",
       ].join("\n");
     }
     if (text.includes("data-crypt.inspect")) {
       const yes = (value: boolean) => (value ? "yes" : "no");
-      return `backing=file\nbackingPresent=${yes(state.present)}\nmounted=${yes(state.mounted)}\n`;
+      return `backing=${state.noConfig === true ? "" : "file"}\nbackingPresent=${yes(state.present)}\nmounted=${yes(state.mounted)}\n`;
     }
     if (text.includes("printf 'present")) return state.present ? "present\n" : "absent\n";
     if (text.includes("opscrew-host: data-crypt.apply")) {
@@ -107,8 +119,14 @@ async function server(
       state.mounted = true;
       return "ok\n";
     }
-    if (/opscrew-host: crypt-move-in\b/.test(text)) {
+    if (/opscrew-host: crypt-move-in\b(?!-)/.test(text)) {
       Object.assign(state, { plain: false, plainSnapshots: false, inside: true });
+      state.marker = undefined;
+      state.inventory = undefined;
+      return "ok\n";
+    }
+    if (/opscrew-host: crypt-move-out\b(?!-)/.test(text)) {
+      Object.assign(state, { present: false, mounted: false, plain: true, inside: false });
       return "ok\n";
     }
     return state.mounted ? "state=in-place\n" : "ok\n";
@@ -141,7 +159,7 @@ async function server(
   };
   const { github: _github, ...local } = input;
   const applied = () => ran.filter((text) => APPLY.test(text));
-  const moves = () => ran.filter((text) => /opscrew-host: crypt-move-in\b/.test(text));
+  const moves = () => ran.filter((text) => /opscrew-host: crypt-move-(?:in|out)\b(?!-)/.test(text));
   /** Nothing was approved, stored or changed. */
   const expectOnlyRead = () => {
     expect(handler.requests).toEqual([]);
@@ -271,7 +289,14 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
       expect(stopped?.message).toContain(`${PLAIN} (about 47.7 MB)`);
       expect(stopped?.message).toContain(`${INSIDE} (about 38.1 MB)`);
       // The older data goes back into the app with the encrypted copy kept.
-      expect(stopped?.hint).toContain("mv /e/data /e/before-move/");
+      expect(stopped?.hint).toContain("mv /e/data $d/");
+      expect(stopped?.hint).toContain("mkdir $d");
+      // Never a folder that is there already.
+      expect(stopped?.hint).toContain("d=/e/before-move-$(date +%s)");
+      // Which one is newer, and a volume that stopped containers still use.
+      expect(stopped?.message).toContain("last written 2025-12-13 04:26 UTC");
+      expect(stopped?.message).toContain("last written 2025-12-14 08:13 UTC");
+      expect(stopped?.hint).toContain("docker rm -f");
       expect(stopped?.hint).toContain("`opscrew provision`");
       // Or the encrypted copy stays the app's.
       expect(stopped?.hint).toContain("-rf /d/db");
@@ -299,6 +324,125 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
     const s = await server(encrypted, { ...ENCRYPTED, plainSnapshots: true });
     const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true });
     expect(shown.move?.plan.summary).toContain("snapshots");
+    s.expectOnlyRead();
+  });
+});
+
+describe("a move that was interrupted (#536)", () => {
+  it("is offered again although the server's disk holds no data of the app any more", async () => {
+    const s = await server(encrypted, { ...ENCRYPTED, marker: "in\tswitched" });
+    const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true });
+    expect(shown.move).toMatchObject({ applied: false, plan: { direction: "in" } });
+    await dataEncryptionStep(s.deps, s.local);
+    expect(s.moves()).toHaveLength(1);
+    expect((await dataEncryptionStep(s.deps, s.local)).move).toBeUndefined();
+  });
+
+  it("says in the plan which older copy it only removes", async () => {
+    const s = await server(encrypted, {
+      ...ENCRYPTED,
+      inventory: {
+        in: `data\tdb\t${PLAIN}\t${INSIDE}\t50000000\nstale\t${PLAIN}\told\nfinish\t${PLAIN}\nmarker\tin\tswitched\n`,
+      },
+    });
+    const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true });
+    expect(shown.move?.plan.items).toEqual([expect.objectContaining({ name: "db", finish: true })]);
+    expect(shown.move?.plan.summary).toMatch(/data db: .*removed/);
+  });
+
+  it("never takes half a copy for the app's data", async () => {
+    const s = await server(encrypted, {
+      ...ENCRYPTED,
+      inventory: {
+        in: `data\tdb\t${PLAIN}\t${INSIDE}\t4096\n`,
+        out: `data\tdb\t${INSIDE}\t${PLAIN}\t4096\nstale\t${INSIDE}\tpartial\nmarker\tin\tcopying\n`,
+      },
+      marker: "in\tcopying",
+    });
+    for (const plan of [encrypted, plain]) {
+      await expect(dataEncryptionStep(s.deps, { ...s.local, plan })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("incomplete"),
+        hint: expect.stringContaining("snapshot"),
+      });
+    }
+    expect(s.moves()).toEqual([]);
+  });
+});
+
+describe("turning encryption off (#536)", () => {
+  it("changes nothing when both places hold data, and says how to go on with either", async () => {
+    const s = await server(plain, { ...ENCRYPTED, plain: true });
+    for (const planOnly of [true, false]) {
+      const stopped = await dataEncryptionStep(s.deps, { ...s.input, planOnly }).then(
+        () => undefined,
+        (error: unknown) => error as OpsCrewError,
+      );
+      expect(stopped?.code).toBe("PHASE_PRECONDITION");
+      expect(stopped?.message).toContain(`${PLAIN} (about 47.7 MB`);
+      expect(stopped?.message).toContain(`${INSIDE} (about 38.1 MB`);
+      // Either copy can be set aside; the volume's own goes with the volume.
+      expect(stopped?.hint).toContain("shop.before-move-$(date +%s)");
+      expect(stopped?.hint).toContain("mv /e/data $d/");
+      expect(stopped?.hint).toContain("deletes the encrypted volume");
+      s.expectOnlyRead();
+    }
+  });
+
+  it("asks to unlock a locked volume first, and says so in a plan-only run", async () => {
+    const s = await server(plain, { ...ENCRYPTED, mounted: false });
+    const later: string[] = [];
+    const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true, later });
+    expect(shown.move).toBeUndefined();
+    expect(later.join("\n")).toContain("opscrew unlock");
+    await expect(dataEncryptionStep(s.deps, s.local)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining("opscrew unlock"),
+    });
+    s.expectOnlyRead();
+  });
+
+  it("finishes one that stopped while the volume was taken down, with nothing left to open", async () => {
+    const s = await server(plain, {
+      ...ENCRYPTED,
+      mounted: false,
+      plain: true,
+      noConfig: true,
+      inventory: {
+        out: `data\tdb\t${INSIDE}\t${PLAIN}\t0\nstale\t${INSIDE}\told\nfinish\t${INSIDE}\nmarker\tout\tswitched\n`,
+      },
+    });
+    const done = await dataEncryptionStep(s.deps, s.local);
+    expect(done.move).toMatchObject({ applied: true, plan: { direction: "out", backing: "file" } });
+    expect(s.moves()).toHaveLength(1);
+    // The probe looks for what such a move leaves last.
+    expect(s.ran.some((text) => text.includes("/srv/apps/shop/.crypt-move"))).toBe(true);
+  });
+});
+
+describe("a database rebuilt into a folder of its own (#536)", () => {
+  it("stops before anything is read or changed on the server", async () => {
+    const rebuilt = {
+      ...encrypted,
+      deployment: { ...encrypted.deployment, postgresDataGenerations: { db: "0123456789abcdef" } },
+    } as DeployPlan;
+    const s = await server(rebuilt);
+    for (const planOnly of [true, false]) {
+      await expect(dataEncryptionStep(s.deps, { ...s.input, planOnly })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining('"db"'),
+      });
+    }
+    s.expectOnlyRead();
+  });
+
+  it("stops at data the inventory can't read instead of leaving it out", async () => {
+    const s = await server(encrypted, {
+      inventory: { in: `data\t${"x".repeat(65)}\t/srv/data/shop/x\t/srv/crypt/shop/data/x\t1\n` },
+    });
+    await expect(dataEncryptionStep(s.deps, s.local)).rejects.toMatchObject({
+      message: expect.stringContaining("/srv/data/shop/x"),
+    });
     s.expectOnlyRead();
   });
 });

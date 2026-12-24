@@ -173,16 +173,51 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       put("volumes/shop_search_data/index");
       expect((await deploy()).stdout).toContain("shop_search_data");
 
-      // Half a copy is no copy.
       put("srv/crypt/shop/data/db/rows");
       put("srv/crypt/shop/volumes/search_data/index");
-      put("srv/crypt/shop/.opscrew-move-in-unfinished", "");
+      const compose = (side: "disk" | "volume") =>
+        put(
+          "srv/apps/shop/compose.yaml",
+          `volumes: [${side === "disk" ? "/srv/data/shop/db" : "/srv/crypt/shop/data/db"}:/data]\n`,
+        );
+      const marked = (state: string, ...keys: string[]) =>
+        put("srv/apps/shop/.crypt-move", [`opscrew-crypt-move 1 ${state}`, ...keys, ""].join("\n"));
+      const both = ["data/db", "volumes/search_data"];
+
+      // Both places hold data and no move is unfinished: only an app that already runs on the
+      // encrypted copy goes on with it.
+      compose("volume");
+      const running = await deploy();
+      expect(running.exitCode, running.stdout + running.stderr).toBe(0);
+      compose("disk");
       expect((await deploy()).exitCode).not.toBe(0);
 
-      // Both places hold data: the app has run on the encrypted copy, so it goes on.
-      rmSync(join(dir, "srv/crypt/shop/.opscrew-move-in-unfinished"));
-      const both = await deploy();
-      expect(both.exitCode, both.stdout + both.stderr).toBe(0);
+      // An interrupted move says which copy is whole.
+      for (const [state, side, goesOn] of [
+        ["in copying", "disk", false],
+        ["in copying", "volume", false],
+        ["in switching", "disk", false],
+        ["in switching", "volume", true],
+        ["in switched", "volume", true],
+        ["in switched", "disk", false],
+        ["out copying", "volume", true],
+        ["out switching", "volume", true],
+        ["out switching", "disk", false],
+        ["out switched", "disk", false],
+      ] as const) {
+        compose(side);
+        marked(state, ...both);
+        const ran = await deploy();
+        expect(ran.exitCode === 0, `${state}, on the ${side}: ${ran.stdout}`).toBe(goesOn);
+        if (!goesOn) expect(ran.stdout).toContain("opscrew provision");
+      }
+      // Moved out: also when nothing is left to look at in the volume.
+      marked("out switched");
+      expect((await deploy()).stdout).toContain("moved out");
+      // A move of the snapshots alone says nothing about the app's data.
+      compose("volume");
+      marked("in copying", "snapshots");
+      expect((await deploy()).exitCode).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

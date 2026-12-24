@@ -89,6 +89,17 @@ describe("cryptStatusLines and cryptStatusReport (T8116)", () => {
     expect(left.lines[0]).toContain("`opscrew provision`");
     expect(left.crypt?.unencrypted).toEqual([{ path: folder, bytes: 50_000_000 }]);
 
+    // What an interrupted move left behind is named as that, in either direction.
+    const old = await statusWith(`${item}\nstale\t${folder}\told\nmarker\tin\tswitched\n`);
+    expect(old.lines[0]).toContain("interrupted");
+    expect(old.lines[0]).toContain(`${folder} (about 47.7 MB, an older copy)`);
+    expect(old.lines[0]).toContain("`opscrew provision`");
+    const half = await statusWith(`${item}\nstale\t${folder}\tpartial\nmarker\tout\tcopying\n`);
+    expect(half.lines[0]).toContain(`${folder} (about 47.7 MB, an incomplete copy)`);
+    const marked = await statusWith("marker\tin\tswitched\n");
+    expect(marked.lines[0]).toContain("interrupted");
+    expect(marked.lines[0]).toContain("`opscrew provision`");
+
     // An empty folder is no data.
     const none = await statusWith(`${item}\n`);
     expect(none.lines[0]).toBe(

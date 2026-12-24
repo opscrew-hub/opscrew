@@ -660,13 +660,13 @@ exit 0
     expect(h.read("/srv/data/shop/db/rows.dat")).toBe("keep me");
     expect(h.exists("/srv/crypt/shop/data/db/rows.dat")).toBe(false);
     expect(h.exists("/srv/crypt/shop/snapshots/20261213T000000Z")).toBe(false);
-    expect(h.exists("/srv/crypt/shop/.opscrew-move-in-unfinished")).toBe(false);
+    expect(h.exists("/srv/apps/shop/.crypt-move")).toBe(false);
 
     h.stub("docker", "exit 0");
     const again = h.run(renderCryptMoveInScript(dbIn()), NEW_COMPOSE);
     expect(again.status, again.stderr).toBe(0);
     expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("keep me");
-    expect(h.exists("/srv/crypt/shop/.opscrew-move-in-unfinished")).toBe(false);
+    expect(h.exists("/srv/apps/shop/.crypt-move")).toBe(false);
   });
 
   it("lists what holds data, and counts no half-finished copy in the volume (#536)", () => {
@@ -685,14 +685,49 @@ exit 0
     };
     expect(filled("in")).toEqual(["/srv/data/shop/db", "/srv/apps/shop/.snapshots"]);
     expect(filled("out")).toEqual(["/srv/crypt/shop/data/db"]);
-    h.write("/srv/crypt/shop/.opscrew-move-in-unfinished", "");
+    h.write("/srv/apps/shop/.crypt-move", "opscrew-crypt-move 1 in copying\ndata/db\n");
     expect(filled("out")).toEqual([]);
+    // Only what the interrupted move was copying.
+    h.write("/srv/apps/shop/.crypt-move", "opscrew-crypt-move 1 in copying\nsnapshots\n");
+    expect(filled("out")).toEqual(["/srv/crypt/shop/data/db"]);
+  });
+
+  it("stops at an item it can't read instead of leaving it out (#536)", () => {
+    const name = "x".repeat(65);
+    expect(() =>
+      parseCryptMoveInventory(
+        `data\t${name}\t/srv/data/shop/${name}\t/srv/crypt/shop/data/${name}\t1\n`,
+      ),
+    ).toThrow(name);
+    expect(() => parseCryptMoveInventory("volume\tuploads\t/srv/x\n")).toThrow(/uploads/);
+  });
+
+  it("changes nothing when what is on the server isn't what the plan says (#536)", () => {
+    const h = createMoveHarness();
+    h.write("/srv/apps/shop/compose.yaml", NEW_COMPOSE);
+    h.write("/srv/apps/shop/.crypt-move", "opscrew-crypt-move 1 in switched\ndata/db\n");
+    h.write("/srv/data/shop/db/rows.dat", "the older rows");
+    h.write("/srv/crypt/shop/data/db/rows.dat", "the newer rows");
+    // Approved as a copy, and by now the copy in the volume is the one the app uses.
+    const res = h.run(renderCryptMoveInScript(dbIn()), NEW_COMPOSE);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("changed since");
+    expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("the newer rows");
+    expect(h.calls()).toEqual([]);
+
+    // Data nobody planned to move out would go with the volume.
+    h.write("/srv/apps/shop/.crypt-move", "opscrew-crypt-move 1 out copying\ndata/db\n");
+    h.write("/srv/crypt/shop/data/search/index", "new");
+    const out = h.run(renderCryptMoveOutScript(dbOut()), OLD_COMPOSE);
+    expect(out.status).not.toBe(0);
+    expect(out.stderr).toContain("/srv/crypt/shop/data/search");
+    expect(h.calls()).toEqual([]);
   });
 
   it("empties what an interrupted move left in the destination, so its retry succeeds (Finding 23)", () => {
     const plan = dbIn();
     const h = createMoveHarness();
-    h.write("/srv/crypt/shop/.opscrew-move-in-unfinished", "");
+    h.write("/srv/apps/shop/.crypt-move", "opscrew-crypt-move 1 in copying\ndata/db\n");
     h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
     h.write("/srv/data/shop/db/rows.dat", "fresh data");
     // Leftover stale files (including a dotfile) from a previous aborted attempt.
@@ -732,7 +767,10 @@ exit 0
       h.write("/srv/data/shop/db/x", "data");
       const res = h.run(renderCryptMoveInScript(plan), NEW_COMPOSE);
       expect(res.status, res.stderr).toBe(0);
-      expect(h.calls().some((c) => c.startsWith("docker compose"))).toBe(false);
+      // Its containers are made again for the new place, for `opscrew start` to start.
+      expect(h.calls().filter((c) => c.startsWith("docker compose"))).toEqual([
+        `docker compose --project-directory ${h.root}/srv/apps/shop up --no-start`,
+      ]);
       expect(h.exists("/srv/apps/shop/.stopped")).toBe(true);
     }
 
@@ -761,7 +799,10 @@ exit 0
       h.write("/srv/crypt/shop/data/db/x", "data");
       const res = h.run(renderCryptMoveOutScript(plan), OLD_COMPOSE);
       expect(res.status, res.stderr).toBe(0);
-      expect(h.calls().some((c) => c.startsWith("docker compose"))).toBe(false);
+      // Its containers are made again for the new place, for `opscrew start` to start.
+      expect(h.calls().filter((c) => c.startsWith("docker compose"))).toEqual([
+        `docker compose --project-directory ${h.root}/srv/apps/shop up --no-start`,
+      ]);
       expect(h.exists("/srv/apps/shop/.stopped")).toBe(true);
     }
   });
