@@ -375,15 +375,15 @@ change and names these commands. Run them first, then start the move again.
 
 ### Other providers and your own server
 
-The step is only for Cloudflare. A website behind [Bunny.net](bunny.md), [Gcore](gcore.md) or
-[Fastly](fastly.md) keeps ports 80 and 443 open, and the server's reverse proxy checks that each
-request came through that provider, as their guides describe.
+The step is only for Cloudflare. A first app's website behind [Bunny.net](bunny.md) or
+[Gcore](gcore.md) keeps ports 80 and 443 open, one behind [Fastly](fastly.md) opens them to Fastly's
+addresses only, and the server's reverse proxy checks that each request came through that provider,
+as their guides describe.
 
-A website behind Cloudflare's proxy doesn't fit beside a first app that is itself served through one of
-them. Beside Bunny.net or Gcore, visitors can also reach it past Cloudflare's proxy. Beside Fastly,
-they can't reach it at all, as the server then accepts only Fastly's addresses, and `retarget` doesn't
-move a website there. The website's commands say so: serve both apps behind Cloudflare's proxy, or
-give the website a server of its own.
+A website behind Cloudflare's proxy doesn't fit beside such a first app. Beside Bunny.net or Gcore,
+visitors can also reach it past Cloudflare's proxy. Beside Fastly they can't reach it at all, and
+`retarget` doesn't move a website there. The website's commands say so: serve both apps behind
+Cloudflare's proxy, or give the website a server of its own.
 
 On a [server of yours](own-server.md#several-apps-on-one-server) there is no last step: the
 website's own provision sets the server's firewall.
