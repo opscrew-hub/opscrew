@@ -59,7 +59,7 @@ import {
   warnUnusedApproval,
   writeFinalFiles,
 } from "./session";
-import { keptShared } from "./shared-key";
+import { givesSharedKey, keyToGive } from "./shared-key";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { finishSiteMove } from "./site-end";
 import { pendingStop } from "./steps";
@@ -168,13 +168,14 @@ function lostLeft(provider: DeployTarget["provider"], app: string): string[] {
 }
 
 /**
- * The deploy key that extra servers at the new server's provider shared in the root, once they were
- * all given up: the old side's removal moves it into the new server's module, and where that plans
- * nothing (the old side was no cloud server, or is gone) a plan of its own does. Without it the next
- * provision would delete the key and make the same one again, which a provider refuses.
+ * The deploy key that extra servers at the new server's provider share in the root, or shared until
+ * they were all given up: the old side's removal moves it into the new server's module, and where
+ * that plans nothing (the old side was no cloud server, or is gone) a plan of its own does. Without
+ * it the next provision would delete the key and make the same one again, which a provider refuses.
  */
 async function giveSharedKey(session: MoveSession): Promise<RetargetResult | undefined> {
-  if ((await keptShared(session)) === undefined) return undefined;
+  const whose = await keyToGive(session);
+  if (whose === undefined) return undefined;
   const { deps, plan } = session;
   const { name, noun } = providerWords(moveProvider(plan.target));
   deps.reporter.step(`Giving the deploy key at ${name} to the new ${noun} in OpsCrew's records`);
@@ -183,10 +184,11 @@ async function giveSharedKey(session: MoveSession): Promise<RetargetResult | und
     files: await useLayout(session, "finish"),
     check: planBounded({
       lead: "The plan would do more than rename resources in the infrastructure state, so OpsCrew stopped. Nothing was changed by it.",
+      move: (move) => givesSharedKey(plan, move),
       hint: `The infrastructure no longer matches what OpsCrew applied. Look at the changes above in ${destroyTexts(moveProvider(plan.target)).console}, put back what someone changed there, then run \`${session.command}\` again.`,
     }),
     notes: [
-      `This only renames the app's deploy key at ${name} (and its tag, where there is one) in OpsCrew's infrastructure state: servers you gave up shared it, and now it is the new ${noun}'s alone. Nothing changes in your cloud.`,
+      `This only renames the app's deploy key at ${name} (and its tag, where there is one) in OpsCrew's infrastructure state: ${whose === "given up" ? `servers you gave up shared it, and now it is the new ${noun}'s alone` : `from now on it is kept with the new ${noun}, and the app's other servers there use it too`}. Nothing changes in your cloud.`,
     ],
     costDelta: null,
   });

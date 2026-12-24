@@ -702,8 +702,9 @@ const net = (hosts: ReturnType<typeof cloudHosts>, host: string) =>
 /**
  * A move from the user's own server to Hetzner at step `switched`, of an app whose database is on
  * the extra server `data`, at Hetzner already: the root holds the deploy key both use there.
+ * `left`: the old server is out of the app's private network already.
  */
-async function ownToDatasProvider(interactive = true) {
+async function ownToDatasProvider({ interactive = true, left = false } = {}) {
   const h = await pairHarness("own", "hetzner", { step: "switched", dns: "none" });
   h.deps.interactive = interactive;
   h.hosts.host(PAIR_NEW_IPV4).caddy = true;
@@ -727,7 +728,10 @@ async function ownToDatasProvider(interactive = true) {
     ...before.plan,
     target: h.plan.target,
     network: started.network,
-    retarget: { ...retarget, from: { ...retarget.from, member: started.member } },
+    retarget: {
+      ...retarget,
+      from: { ...retarget.from, ...(left ? {} : { member: started.member }) },
+    },
   });
   await writeArtifact("plan", h.paths.files.plan, plan);
   await recordGeneratedEntries(h.deps, "network", before.privateKeys);
@@ -775,7 +779,7 @@ describe.skipIf(!findExecutable("git"))(
     });
 
     it("a script stops at that plan's hash, and finishes once --approve names it", async () => {
-      const { h, services } = await ownToDatasProvider(false);
+      const { h, services } = await ownToDatasProvider({ interactive: false, left: true });
       let result = await finishRetarget(h.deps, { services, confirm: async () => true });
       const hashes: string[] = [];
       while (!result.done && result.pendingPlanHash !== undefined && hashes.length < 9) {

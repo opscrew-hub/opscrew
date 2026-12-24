@@ -5,6 +5,8 @@
  * - no server left in the plan uses that provider: a move's plan deletes it, by its own approval;
  * - the new server is there: that server takes it from the root, and it moves into that server's
  *   module when the old side leaves the root. A provider refuses the same key twice.
+ *
+ * The root also holds it for extra servers that live on, at a provider the app moves to.
  */
 import { exists, tfstateFile } from "@opscrew/core";
 import { sharedResources } from "@opscrew/iac-templates";
@@ -47,6 +49,15 @@ export async function sharedInRoot(
   return held.filter((address) => SHARED_EXTRA.has(address));
 }
 
+/** True when the root holds what `provider`'s servers share. */
+async function heldInRoot(
+  session: Pick<MoveSession, "deps" | "engine" | "env">,
+  provider: CloudProvider,
+): Promise<boolean> {
+  const held = await sharedInRoot(session);
+  return sharedResources(provider).some((address) => held.includes(address));
+}
+
 /**
  * The new server's provider, while the root still holds the key that only servers given up shared
  * there (`InfraLayout.keptShared`); none for any other move, whose files stay as they are.
@@ -58,18 +69,38 @@ export async function keptShared(
   const { provider } = plan.target;
   if (!isCloudProvider(provider) || extraAt(plan, provider)) return undefined;
   if ((await givenUpServers(session)).length === 0) return undefined;
-  const held = await sharedInRoot(session);
-  return sharedResources(provider).some((address) => held.includes(address)) ? provider : undefined;
+  return (await heldInRoot(session, provider)) ? provider : undefined;
 }
 
-/** True for the state move that gives the new server that key, where it needs no other server's. */
-export function isSharedMove(plan: Servers, move: { from: string; to: string }): boolean {
+/**
+ * Whose key the root still holds at the new server's provider, which then goes to that server: one
+ * its servers given up shared, or one extra servers there use. None where the root has none.
+ */
+export async function keyToGive(
+  session: Pick<MoveSession, "deps" | "plan" | "engine" | "env">,
+): Promise<"given up" | "in use" | undefined> {
+  const { plan } = session;
   const { provider } = plan.target;
+  if ((await keptShared(session)) !== undefined) return "given up";
+  if (!isCloudProvider(provider) || !extraAt(plan, provider)) return undefined;
+  return (await heldInRoot(session, provider)) ? "in use" : undefined;
+}
+
+/** True for the state move that gives the new server the key the root holds at its provider. */
+export function givesSharedKey(
+  { target: { provider } }: Pick<DeployPlan, "target">,
+  move: { from: string; to: string },
+): boolean {
   return (
     isCloudProvider(provider) &&
-    !extraAt(plan, provider) &&
     sharedResources(provider).some(
       (address) => move.from === address && move.to === `module.server.${address}[0]`,
     )
   );
+}
+
+/** {@link givesSharedKey} where only servers given up shared it. */
+export function isSharedMove(plan: Servers, move: { from: string; to: string }): boolean {
+  const { provider } = plan.target;
+  return isCloudProvider(provider) && !extraAt(plan, provider) && givesSharedKey(plan, move);
 }
