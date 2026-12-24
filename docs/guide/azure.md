@@ -78,6 +78,12 @@ replication and its days of logs. `design` says what it kept and names the `--se
 standby for the database (`--set database.zoneRedundant=true`) doesn't bring backups in a second region to
 one that has none, because that would delete the database.
 
+**A MySQL server gets its standby only when Azure makes it.** On a deployed MySQL app without one,
+`design` and `provision` refuse `database.zoneRedundant=true` and say how to get a new server, which starts
+empty. PostgreSQL takes a standby at any time. If you turned the standby off on a MySQL server that was made
+with one, Azure can turn it on again, but OpsCrew can't see that it could: turn it on in the Azure portal, add
+`database.zoneRedundant=true` to `target.choices` in `opscrew/plan.yaml`, and run `design` and `provision`.
+
 What you choose yourself, with `--set` or another preset (`--option`), isn't held back. `design` compares
 it with what is deployed and warns you each time until you apply it, and the approval of `provision` says
 the same from the infrastructure's plan, whatever caused it. Most warnings name the `--set` that leaves
