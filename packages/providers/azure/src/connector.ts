@@ -17,12 +17,15 @@ import type {
   ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
+  ManagedRunningApp,
+  ManagedRunningVariable,
 } from "@opscrew/contracts";
 
 const ARM_BASE = "https://management.azure.com";
 /** The keys of an Azure Managed Redis are read with this version of its API. */
 const REDIS_API_VERSION = "2025-07-01";
 const VAULT_API_VERSION = "7.4";
+const CONTAINER_APPS_API_VERSION = "2024-03-01";
 /** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
 const ROLE_WAIT = { tries: 40, ms: 15_000 };
 const LOG_ANALYTICS_BASE = "https://api.loganalytics.io";
@@ -154,6 +157,47 @@ function databaseApi(service: string) {
 }
 
 const VAULT_URL_RE = /^https:\/\/[a-z0-9-]+\.vault\.azure\.net$/i;
+/** A secret there, or one version of it. */
+const VAULT_SECRET_RE = /^https:\/\/[a-z0-9-]+\.vault\.azure\.net(?:\/[a-z0-9-]+){2,3}$/i;
+
+/** Azure's own settings of a web app that runs a container: the app gets no variable of them. */
+const WEB_APP_SETTINGS =
+  /^(?:WEBSITES_PORT|WEBSITES_ENABLE_APP_SERVICE_STORAGE|DOCKER_(?:REGISTRY_SERVER_\w+|CUSTOM_IMAGE_NAME|ENABLE_CI))$/;
+
+/** What Azure's sample, which answers until the first deploy, reads its port from. */
+const SAMPLE_PORT = "ASPNETCORE_HTTP_PORTS";
+
+type RunningApp = Omit<ManagedRunningApp, "region">;
+
+/** A variable of the running app: its own value, or the address of the Key Vault's secret with it. */
+interface AppVariable {
+  readonly name: string;
+  readonly value?: string;
+  readonly secret?: string;
+}
+
+/** Whether both are the address of one secret: a Key Vault takes a name in any case. */
+const sameSecret = (one: string | undefined, other: string) =>
+  one?.toLowerCase() === other.toLowerCase();
+
+const vaultRoleHint = (vault = "of the app") =>
+  `Give the identity you run OpsCrew with the role Key Vault Secrets Officer on the Key Vault ${vault} (its page Access control (IAM) in the Azure portal), then try again. A role that was just given can take ten minutes.`;
+
+/**
+ * The Key Vault OpsCrew 0.2.17 made for the app. The next apply makes another, with a name of its
+ * own, and deletes this one.
+ */
+function earlierVaultUrl(appName: string, environment: string): string {
+  const base = `kv-${appName}-${environment}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 17)
+    .replace(/-+$/, "");
+  const suffix = createHash("sha256").update(`${appName}:${environment}`).digest("hex");
+  return `https://${base}-${suffix.slice(0, 6)}.vault.azure.net`;
+}
 
 /** The most pages one read of the backups or of a Key Vault's names asks for. */
 const MAX_PAGES = 20;
@@ -194,6 +238,11 @@ function readCredentials(env: Readonly<Record<string, string | undefined>>): Azu
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+const objectOf = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
+
+const listOf = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? value.filter(isObject) : [];
 
 const HOUR_MS = 3_600_000;
 /** How many days back the copies' counts are read. */
@@ -404,7 +453,13 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
   /** The app's Key Vault: the one of the infrastructure's outputs, else by its name if it exists. */
   async function vaultUrlOf(appName: string, environment: string): Promise<string | undefined> {
     const named = deps.env.AZURE_KEY_VAULT_URL?.trim().replace(/\/+$/, "");
-    if (named && VAULT_URL_RE.test(named)) return named;
+    if (
+      named &&
+      VAULT_URL_RE.test(named) &&
+      named.toLowerCase() !== earlierVaultUrl(appName, environment)
+    ) {
+      return named;
+    }
     const { vault } = uniqueNames(appName, environment);
     const rg = azureResourceGroupName(appName, environment);
     const res = await armRequest(
@@ -419,6 +474,244 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       );
     }
     return `https://${vault}.vault.azure.net`;
+  }
+
+  /**
+   * The error for an answer of Azure's that isn't what `what` needs. A role that is missing is
+   * named by its permission, and where to give it.
+   */
+  function refused(what: string, res: { status: number; text: string }, group: string) {
+    const action = /authorization to perform action '([^']+)'/.exec(res.text)?.[1];
+    return new AzureProviderError(
+      "COMMAND_FAILED",
+      `${what} (HTTP ${res.status}): ${answered(res.text)}`,
+      // A policy or a subscription that is turned off is a 403, too.
+      res.status !== 403 || action === undefined
+        ? {}
+        : {
+            hint: `The identity you run OpsCrew with may not do that: it needs the permission ${action}. Give it a role that has it in the Azure portal, on the page Access control (IAM) of the resource group ${group}, then run the command again. A role that was just given can take ten minutes.`,
+          },
+    );
+  }
+
+  /** The value of the Key Vault's secret at `url`, hidden from then on; `undefined` without one. */
+  async function secretValue(url: string, name: string): Promise<string | undefined> {
+    const { token } = await acquireToken("https://vault.azure.net/.default");
+    const res = await deps.fetch(`${url}?api-version=${VAULT_API_VERSION}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (res.status === 404) return undefined;
+    const text = await res.text();
+    if (!res.ok) {
+      const vault = new URL(url).hostname.split(".")[0];
+      throw new AzureProviderError(
+        "COMMAND_FAILED",
+        `The Key Vault ${vault} didn't give the value of ${name} (HTTP ${res.status}): ${answered(text)}`,
+        res.status === 403 ? { hint: vaultRoleHint(vault) } : {},
+      );
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
+    const value = isObject(body) ? body.value : undefined;
+    if (typeof value !== "string") return undefined;
+    if (value !== "") deps.redactor.addLiteral(value, name);
+    return value;
+  }
+
+  /**
+   * The variables of the running Container App: each has its own value, or a secret of the app's,
+   * which holds a value itself or says where in a Key Vault it is. `undefined` without the app.
+   */
+  async function containerAppVariables(input: RunningApp): Promise<AppVariable[] | undefined> {
+    const group = azureResourceGroupName(input.appName, input.environment);
+    const app = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(group)}/providers/Microsoft.App/containerApps/${encodeURIComponent(azureAppResourceName(input.appName, input.environment))}`;
+    const res = await armRequest("GET", `${app}?api-version=${CONTAINER_APPS_API_VERSION}`);
+    if (res.status === 404) return undefined;
+    if (!succeeded(res.status)) {
+      throw refused("Azure didn't show the settings of the app's Container App", res, group);
+    }
+    const { template, configuration } = objectOf(objectOf(res.json).properties);
+    const { containers, serviceBinds } = objectOf(template);
+    const services = listOf(serviceBinds).map(({ name }) => String(name));
+    if (services.length > 0) {
+      throw new AzureProviderError(
+        "PHASE_PRECONDITION",
+        `The app's Container App has a service connected to it in Azure (${services.join(", ")}), which gives the app variables of its own. OpsCrew can't read which, and it doesn't take that connection over.`,
+        {
+          hint: "List each variable of that service which the app needs under app.env in opscrew/plan.yaml (name, secret: true, source: user), and set its value in this terminal. Then disconnect the service from the Container App in the Azure portal, and run the command again.",
+        },
+      );
+    }
+    const all = listOf(containers);
+    const container = all.find(({ name }) => name === "app") ?? objectOf(all[0]);
+    const sample = String(container.image).startsWith("mcr.microsoft.com/");
+    const env = listOf(container.env).flatMap(({ name, value, secretRef }) =>
+      typeof name !== "string" || (sample && name === SAMPLE_PORT)
+        ? []
+        : [{ name, value, secretRef }],
+    );
+    const vaults = new Map<unknown, unknown>(
+      listOf(objectOf(configuration).secrets).map((one) => [one.name, one.keyVaultUrl]),
+    );
+    const inApp = new Map<unknown, unknown>();
+    // The answer above has no secret's value: Azure gives them only when asked for.
+    if (env.some(({ secretRef }) => typeof secretRef === "string" && !vaults.get(secretRef))) {
+      const listed = await armRequest(
+        "POST",
+        `${app}/listSecrets?api-version=${CONTAINER_APPS_API_VERSION}`,
+      );
+      if (!succeeded(listed.status)) {
+        throw refused("Azure didn't give the secrets of the app's Container App", listed, group);
+      }
+      for (const one of listOf(objectOf(listed.json).value)) {
+        inApp.set(one.name, one.value);
+      }
+    }
+    return env.map(({ name, value, secretRef }) =>
+      typeof secretRef !== "string"
+        ? appVariable(name, value)
+        : vaults.get(secretRef)
+          ? { name, secret: String(vaults.get(secretRef)) }
+          : appVariable(name, inApp.get(secretRef)),
+    );
+  }
+
+  /**
+   * The settings of the running web app, and its connection strings as the variables Azure makes
+   * of them. `undefined` without the web app, also by the name OpsCrew 0.2.17 gave it.
+   */
+  async function webAppVariables(input: RunningApp): Promise<AppVariable[] | undefined> {
+    const { appName, environment } = input;
+    const group = azureResourceGroupName(appName, environment);
+    for (const name of [
+      uniqueNames(appName, environment).webApp,
+      azureAppResourceName(appName, environment),
+    ]) {
+      const list = async (config: string) => {
+        const res = await armRequest(
+          "POST",
+          `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(group)}/providers/Microsoft.Web/sites/${encodeURIComponent(name)}/config/${config}/list?api-version=2023-12-01`,
+        );
+        if (res.status === 404) return undefined;
+        if (!succeeded(res.status)) {
+          throw refused("Azure didn't show the settings of the app's web app", res, group);
+        }
+        return objectOf(objectOf(res.json).properties);
+      };
+      const settings = await list("appsettings");
+      if (settings === undefined) continue;
+      const strings = Object.entries((await list("connectionstrings")) ?? {}).flatMap(
+        ([key, one]): [string, unknown][] => {
+          if (!isObject(one)) return [];
+          const type = one.type === "SQLServer" ? "SQL" : String(one.type).toUpperCase();
+          return [[`${type}CONNSTR_${key}`, one.value]];
+        },
+      );
+      const port = settings.WEBSITES_PORT;
+      return [...Object.entries(settings), ...strings]
+        .filter(
+          ([key, value]) =>
+            !WEB_APP_SETTINGS.test(key) && !(key === SAMPLE_PORT && String(value) === String(port)),
+        )
+        .map(([key, value]) => {
+          const text = typeof value === "string" ? value : "";
+          if (!/^@Microsoft\.KeyVault\(/i.test(text)) return appVariable(key, value);
+          const part = (of: string) => new RegExp(`[(;]\\s*${of}=([^;)]+)`, "i").exec(text)?.[1];
+          const [vault, secret, version] = [
+            part("VaultName"),
+            part("SecretName"),
+            part("SecretVersion"),
+          ];
+          const url =
+            part("SecretUri") ??
+            `https://${vault}.vault.azure.net/secrets/${secret}${version === undefined ? "" : `/${version}`}`;
+          return { name: key, secret: url };
+        });
+    }
+    return undefined;
+  }
+
+  /** A variable with a value of its own, which is hidden from here on. */
+  function appVariable(name: string, value: unknown): AppVariable {
+    if (typeof value !== "string") return { name };
+    if (value !== "") deps.redactor.addLiteral(value, name);
+    return { name, value };
+  }
+
+  /**
+   * The running app's variables that aren't empty, by the compute that runs it; `undefined` when
+   * Azure has none. A reference is to a secret in a Key Vault, and to nothing else.
+   */
+  async function appVariables(input: RunningApp): Promise<AppVariable[] | undefined> {
+    const found =
+      input.computeKind === "container-apps"
+        ? await containerAppVariables(input)
+        : input.computeKind === "app-service"
+          ? await webAppVariables(input)
+          : [];
+    return found
+      ?.filter(({ value }) => value !== "")
+      .map(({ name, value, secret }) => {
+        const url = secret?.replace(/:443(?=\/)/, "").replace(/\/+$/, "");
+        return url === undefined || !VAULT_SECRET_RE.test(url)
+          ? { name, ...(value === undefined ? {} : { value }) }
+          : { name, secret: url };
+      });
+  }
+
+  /** Those of `names` whose value the app's own Key Vault has. */
+  async function storedNames(
+    input: RunningApp & { names: readonly string[] },
+  ): Promise<readonly string[]> {
+    if (input.names.length === 0) return [];
+    // First, so a missing token for the vault is said before anything is planned or applied.
+    const { token } = await acquireToken("https://vault.azure.net/.default");
+    const vaultUrl = await vaultUrlOf(input.appName, input.environment);
+    if (vaultUrl === undefined) return [];
+    const there = new Set<string>();
+    let next: string | undefined = `${vaultUrl}/secrets?api-version=${VAULT_API_VERSION}`;
+    for (let page = 0; next !== undefined; page++) {
+      // The answer has the names alone, never a value.
+      const res = await deps.fetch(next, { headers: { authorization: `Bearer ${token}` } });
+      const text = await res.text();
+      if (!res.ok || page === MAX_PAGES) {
+        throw new AzureProviderError(
+          "COMMAND_FAILED",
+          res.ok
+            ? `The Key Vault ${vaultUrl} has more secrets than OpsCrew reads, so it can't tell which of the app's values are there.`
+            : `The Key Vault ${vaultUrl} didn't list its secrets' names (HTTP ${res.status}): ${answered(text)}`,
+          res.status === 403
+            ? { hint: vaultRoleHint(new URL(vaultUrl).hostname.split(".")[0]) }
+            : {},
+        );
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = undefined;
+      }
+      const items = isObject(body) && Array.isArray(body.value) ? body.value : [];
+      for (const item of items.filter(isObject)) {
+        const enabled = !isObject(item.attributes) || item.attributes.enabled !== false;
+        const name = typeof item.id === "string" ? item.id.split("/").at(-1) : undefined;
+        if (enabled && name !== undefined) there.add(name.toLowerCase());
+      }
+      const link = isObject(body) && typeof body.nextLink === "string" ? body.nextLink : "";
+      // The vault writes its own port into the link; the token goes to the vault alone.
+      if (link !== "" && new URL(link).origin !== new URL(vaultUrl).origin) {
+        throw new AzureProviderError(
+          "PROVIDER_ERROR",
+          "The Key Vault's list of secrets goes on at an address that isn't the vault, so OpsCrew stopped reading it.",
+        );
+      }
+      next = link === "" ? undefined : link;
+    }
+    return input.names.filter((name) => there.has(azureVaultSecretName(name).toLowerCase()));
   }
 
   return {
@@ -711,54 +1004,45 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       return { written };
     },
 
-    async storedSecrets(input): Promise<readonly string[]> {
-      if (input.names.length === 0) return [];
-      // First, so a missing token for the vault is said before anything is planned or applied.
-      const { token } = await acquireToken("https://vault.azure.net/.default");
-      const vaultUrl = await vaultUrlOf(input.appName, input.environment);
-      if (vaultUrl === undefined) return [];
-      const there = new Set<string>();
-      let next: string | undefined = `${vaultUrl}/secrets?api-version=${VAULT_API_VERSION}`;
-      for (let page = 0; next !== undefined; page++) {
-        // The answer has the names alone, never a value.
-        const res = await deps.fetch(next, { headers: { authorization: `Bearer ${token}` } });
-        const text = await res.text();
-        if (!res.ok || page === MAX_PAGES) {
-          throw new AzureProviderError(
-            "COMMAND_FAILED",
-            res.ok
-              ? `The Key Vault ${vaultUrl} has more secrets than OpsCrew reads, so it can't tell which of the app's values are there.`
-              : `The Key Vault ${vaultUrl} didn't list its secrets' names (HTTP ${res.status}): ${answered(text)}`,
-            res.status === 403
-              ? {
-                  hint: "Give the identity you run OpsCrew with the role Key Vault Secrets Officer on that vault, then try again. A role that was just given can take ten minutes.",
-                }
-              : {},
-          );
+    storedSecrets: storedNames,
+
+    async runningVariables(input) {
+      const { appName, environment, settings, former } = input;
+      const variables = await appVariables(input);
+      if (variables === undefined) return undefined;
+      const vaultUrl = await vaultUrlOf(appName, environment);
+      const own = (name: string) => `${vaultUrl}/secrets/${azureVaultSecretName(name)}`;
+      const others = variables.filter(({ name, secret }) => !sameSecret(secret, own(name)));
+      const stored = await storedNames({ ...input, names: others.map(({ name }) => name) });
+      const found: ManagedRunningVariable[] = [];
+      for (const { name, value, secret } of others) {
+        if (Object.hasOwn(settings, name)) {
+          if (value !== settings[name]) found.push({ name, state: "differs" });
+        } else if (value !== undefined && former[name]?.includes(value)) {
+          found.push({ name, state: "former" });
+        } else if (!stored.includes(name)) {
+          found.push({ name, state: "only-there" });
+        } else {
+          const there = secret === undefined ? value : await secretValue(secret, name);
+          const same = there === (await secretValue(own(name), name));
+          found.push({ name, state: same ? "stored" : "differs" });
         }
-        let body: unknown;
-        try {
-          body = JSON.parse(text);
-        } catch {
-          body = undefined;
-        }
-        const items = isObject(body) && Array.isArray(body.value) ? body.value : [];
-        for (const item of items.filter(isObject)) {
-          const enabled = !isObject(item.attributes) || item.attributes.enabled !== false;
-          const name = typeof item.id === "string" ? item.id.split("/").at(-1) : undefined;
-          if (enabled && name !== undefined) there.add(name.toLowerCase());
-        }
-        const link = isObject(body) && typeof body.nextLink === "string" ? body.nextLink : "";
-        // The vault writes its own port into the link; the token goes to the vault alone.
-        if (link !== "" && new URL(link).origin !== new URL(vaultUrl).origin) {
-          throw new AzureProviderError(
-            "PROVIDER_ERROR",
-            "The Key Vault's list of secrets goes on at an address that isn't the vault, so OpsCrew stopped reading it.",
-          );
-        }
-        next = link === "" ? undefined : link;
       }
-      return input.names.filter((name) => there.has(azureVaultSecretName(name).toLowerCase()));
+      return found;
+    },
+
+    async earlierSecrets(input) {
+      const variables = (await appVariables(input)) ?? [];
+      const wanted = variables.filter(({ name }) => input.names.includes(name));
+      const vaultUrl =
+        wanted.length === 0 ? undefined : await vaultUrlOf(input.appName, input.environment);
+      const found: { name: string; value: string }[] = [];
+      for (const { name, value: set, secret } of wanted) {
+        if (sameSecret(secret, `${vaultUrl}/secrets/${azureVaultSecretName(name)}`)) continue;
+        const value = secret === undefined ? set : await secretValue(secret, name);
+        if (value !== undefined) found.push({ name, value });
+      }
+      return found;
     },
 
     async setDatabasePassword(input): Promise<void> {

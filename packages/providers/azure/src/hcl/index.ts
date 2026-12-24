@@ -762,7 +762,7 @@ resource "azurerm_linux_web_app" "app" {
   }
 
   lifecycle {
-    ignore_changes = [app_settings, site_config[0].application_stack]
+    ignore_changes = [app_settings, connection_string, site_config[0].application_stack]
   }
 }
 
