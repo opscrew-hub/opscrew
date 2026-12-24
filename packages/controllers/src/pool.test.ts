@@ -566,6 +566,26 @@ describe("a delete that fails", () => {
     expect(world.resources).toEqual([]);
     expect(world.state("web-2")).not.toBe("deleting");
   });
+
+  it("isn't said to be done while something of the server is listed", async () => {
+    const world = await ready(new World({ startedHours: false }), "web-2");
+    world.addition("web-2");
+    world.api.delete = async () => {
+      world.resources = world.resources.filter((r) => r.kind !== "server");
+      return world.resources;
+    };
+    world.want();
+    await world.minutes(8);
+    expect(world.state("web-2")).toBe("deleting");
+    // Wanted again, so the next server takes over what is left.
+    world.want(NEW("web-2"));
+    const notes: string[] = [];
+    for (let minute = 0; minute < 5; minute += 1) {
+      await world.minutes(1);
+      notes.push(...(world.last?.notes ?? []).map((note) => note.reason));
+    }
+    expect(notes).toEqual(["Made a cpx22 in nbg1 for web-2."]);
+  });
 });
 
 describe("a provider that can't be trusted", () => {
@@ -865,6 +885,41 @@ describe("a restart of app, which may have been put back from an image", () => {
     await world.minutes(4);
     expect(world.took()).toEqual(["create web-2"]);
   });
+
+  it.each([
+    ["a short restart", 0],
+    ["half an hour off", 30],
+  ])(
+    "says after %s that an address of a deleted server still costs money, and deletes it once it may",
+    async (_what, minutesOff) => {
+      const world = await ready(new World({ startedHours: false }), "web-2");
+      world.addition("web-2");
+      const { delete: whole } = world.api;
+      world.api.delete = async () => {
+        world.resources = world.resources.filter((r) => r.kind !== "server");
+        return world.resources;
+      };
+      world.want();
+      await world.minutes(8);
+      expect([world.state("web-2"), world.troubles]).toEqual(["deleting", ["delete:web-2"]]);
+
+      // The app is stopped or its deploys are paused, so the controller says nothing after the start.
+      world.now += minutesOff * 60;
+      world.restart();
+      for (let minute = 0; minute < 15; minute += 1) {
+        await world.minutes(1);
+        expect(world.troubles).toEqual(expect.arrayContaining(["delete:web-2", "wanted"]));
+        expect(world.last?.notes).toEqual([]);
+      }
+      const { reason } = world.last?.troubles.find((t) => t.key === "wanted") ?? {};
+      expect(reason).toContain("costs money");
+
+      world.api.delete = whole;
+      world.want();
+      await world.minutes(2);
+      expect([world.resources, world.troubles]).toEqual([[], []]);
+    },
+  );
 
   it("takes no server away on the word of an earlier start", async () => {
     const world = await ready(new World(), "web-2");
