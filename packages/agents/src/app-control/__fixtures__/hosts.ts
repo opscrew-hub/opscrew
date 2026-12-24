@@ -1,8 +1,9 @@
 /** Fake servers for the tests of `opscrew start`, `stop` and `restart`. */
-import type {
-  AppControlContainer,
-  ClosedMarker,
-  StoppedMarker,
+import {
+  type AppControlContainer,
+  type ClosedMarker,
+  containersFingerprint,
+  type StoppedMarker,
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
@@ -86,6 +87,10 @@ function refusesStep(state: FakeServerState, command: string): number {
   const run = /^if ! grep -qF '"runId":"([^"]+)"' \.maintenance /m.exec(command)?.[1];
   if (run !== undefined && (typeof closed !== "object" || closed.runId !== run)) return 82;
   if (closed !== undefined && command.includes("[ -f .maintenance ]; then exit 82")) return 82;
+  const approved = /!= ([0-9a-f]{64}) \]; then exit 77; fi$/m.exec(command)?.[1];
+  if (approved !== undefined && approved !== containersFingerprint(state.containers)) return 77;
+  const web = state.containers.find(({ service }) => service === "app")?.state;
+  if (web !== "running" && command.includes('[ -n "$(docker compose ps -q app)" ]')) return 78;
   return 0;
 }
 

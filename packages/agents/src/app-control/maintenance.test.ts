@@ -9,6 +9,7 @@ import { CLOSED_PAGE_HTML } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
+import { writePoolRecord } from "../shared/pool-record";
 import {
   DATA_IPV4,
   fakeRuns,
@@ -17,6 +18,7 @@ import {
   stagingPlan,
 } from "../snapshot/__fixtures__/world";
 import { portainerPlan, SERVER_IPV4, testPlan } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { type FakeServerState, makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
 import {
@@ -323,6 +325,68 @@ describe("opscrew maintenance on (107)", () => {
     expect(w.data.closed).toBe(other);
   });
 
+  it("changes nothing on a server whose containers aren't the approved ones any more", async () => {
+    const servers: { app?: FakeServerState } = {};
+    const w = await world({
+      meanwhile: () => {
+        const [web, ...rest] = servers.app?.containers ?? [];
+        if (servers.app === undefined || web === undefined) return;
+        servers.app.containers = [{ ...web, id: "f".repeat(24) }, ...rest];
+      },
+    });
+    servers.app = w.app;
+    expect(await caught(w.run("on"))).toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    expect(w.steps()).toEqual([]);
+    expect(w.app.closed).toBeUndefined();
+  });
+
+  it("runs nothing on an answer that isn't an approval of this plan's hash", async () => {
+    const w = await world();
+    // Another hash was approved, and the request says yes all the same.
+    w.deps.approvals.request = async ({ kind, title }) => ({
+      id: "1",
+      kind,
+      title,
+      approved: true,
+      approver: "test",
+      decidedAt: "2026-12-24T10:00:00Z",
+    });
+    await caught(w.run("on"));
+    expect(w.steps()).toEqual([]);
+    expect(w.app.closed).toBeUndefined();
+  });
+
+  it("stops nothing on a server that something opened while it was being closed", async () => {
+    const w = await world();
+    const { remote } = w.around;
+    const opening = (host: string) => {
+      const shell = remote(host);
+      return {
+        ...shell,
+        run: (...[command, o]: Parameters<typeof shell.run>) => {
+          if (command.includes("docker compose stop app")) w.app.closed = undefined;
+          return shell.run(command, o);
+        },
+      };
+    };
+    const error = await caught(w.run("on", { services: { ...w.around, remote: opening } }));
+    expect(error.message).toContain("Something opened the app on server app while it was being");
+    expect(w.states()["app@app"]).toBe("running");
+  });
+
+  it("refuses while servers on demand that left the plan may still run the app", async () => {
+    const w = await world();
+    await writePoolRecord(w.deps.paths, {
+      ...POOL_RECORD,
+      app: w.plan.app.name,
+      environment: "staging",
+    });
+    const error = await caught(w.run("on"));
+    expect(error.message).toContain("it does not close the app: copies there would go on running");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.steps()).toEqual([]);
+  });
+
   it("says that a container shows the page behind a load balancer, and none on a single server", async () => {
     const w = await world({ plan: balancedPlan() });
     await w.run("on");
@@ -465,6 +529,21 @@ describe("opscrew maintenance off (107)", () => {
       expect(new Set(own.map(([, state]) => state))).toEqual(new Set(["exited"]));
     },
   );
+
+  it("stops every worker of a server whose first step failed at one of them", async () => {
+    const plan = twoServers();
+    const w = await world({
+      plan: DeployPlanSchema.parse({ ...plan, app: { ...plan.app, servers: undefined } }),
+      data: { containers: ["mailer", "db"].map((name, at) => container(name, at + 5)) },
+    });
+    await w.run("on");
+    const answer = { exitCode: 78, stdout: "failed mailer\n", stderr: "" };
+    w.data.failStep = { has: "docker compose up -d --no-deps mailer", answer, after: true };
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("mailer failed");
+    expect(error.message).not.toContain("Still running");
+    expect(w.states()["mailer@data"]).toBe("exited");
+  });
 
   it("says which servers are open when the connection breaks while visitors are let in", async () => {
     const w = await world({ plan: balancedPlan() });
@@ -634,6 +713,22 @@ describe("opscrew maintenance off (107)", () => {
       { name: "app", services: ["app", "mailer", "cron"] },
       { name: "data", services: [] },
     ]);
+  });
+
+  it("starts nothing on encrypted data that is locked after a restart", async () => {
+    const dataEncryption = { backing: "file", sizeGb: 20 };
+    const w = await world({
+      plan: stagingPlan([], { fields: { dataEncryption } }),
+      app: { containers: ["app"].map(container) },
+    });
+    await w.run("on");
+    w.executed.length = 0;
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("is locked after a restart");
+    expect(error.hint).toContain("opscrew unlock");
+    expect(w.handler.requests).toHaveLength(1);
+    expect(w.steps()).toEqual([]);
+    expect(w.app.closed).toBeDefined();
   });
 
   it("opens an app with no other server", async () => {
