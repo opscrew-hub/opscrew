@@ -3353,6 +3353,8 @@ export function serverCommands(
   const release = releaseSnapshotOn(plan, server);
   const canary = canaryOnServer(plan);
   const isCopy = appCopyServers(plan).includes(server);
+  // Empty beside a standby alone. Compose takes no name for every service, the app's new version
+  // too, which starts only after the release command.
   const steady = isCopy ? steadyServices(plan, server) : [];
   const modeReject = canary
     ? '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ] && [ "$MODE" != canary ]; }'
@@ -3385,11 +3387,17 @@ export function serverCommands(
             'export APP_IMAGE="$target"',
           ]
         : []),
-    ...(isCopy ? [`docker compose pull ${steady.join(" ")}`] : ["docker compose pull"]),
+    ...(isCopy
+      ? steady.length === 0
+        ? []
+        : [`docker compose pull ${steady.join(" ")}`]
+      : ["docker compose pull"]),
     ...wakeStoppedLines(plan, server),
     ...(release ? serverSnapshotStep(plan, server) : []),
     ...(isCopy
-      ? [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
+      ? steady.length === 0
+        ? []
+        : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
       : ["docker compose up -d --wait --remove-orphans"]),
     ...portRepair(plan, server),
     ...serviceInit(plan, init, initLog(plan), server),
