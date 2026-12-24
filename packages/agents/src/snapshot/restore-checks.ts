@@ -4,8 +4,8 @@
  * stop-only services' images, and the destroy-grade approval bound to the snapshot's hash.
  */
 import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { linuxGsmService, type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
-import { APP_SERVER, linuxGsmOf } from "@opscrew/plan-schema";
+import { type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
+import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { REBUILD_COMMAND } from "../replica/commands";
@@ -14,6 +14,7 @@ import { shortDigest } from "../rollback/versions";
 import { serverWords } from "../shared";
 import type { ColdPostgres } from "./cold-postgres";
 import { type Relogin, reloginLines } from "./generations";
+import { type NativeGame, nativeGameLines } from "./native-game";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
 import type { SnapshotRun } from "./run";
 import { type About, KIND_WORDS } from "./store";
@@ -240,12 +241,15 @@ export interface RestoreApproval {
   coldPostgres?: ColdPostgres;
   /** The restored services rotated since their copy, given their current values once back. */
   relogins?: readonly Relogin[];
+  /** A native LinuxGSM game (093), which the restore stops and starts again. */
+  game?: NativeGame;
 }
 
 /**
  * The SHA-256 the restore's approval is bound to: the environment, the snapshot's id, the services
  * put back on each machine, each machine's `about.json` bytes, where the copy comes from, and each
- * restored service rotated since with the generations it goes from and to (no value).
+ * restored service rotated since with the generations it goes from and to (no value), and what the
+ * restore does with a native game's unit.
  */
 export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
   return sha256Hex(
@@ -270,6 +274,9 @@ export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
               to,
             })),
           }),
+      ...(input.game === undefined
+        ? {}
+        : { game: { unit: input.game.unit, plan: input.game.plan } }),
     }),
   );
 }
@@ -292,8 +299,6 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
   const names = holders.flatMap((holder) => holder.parts.map((part) => part.name));
   const hash = restoreHash(run, input);
   const name = plan.app.name;
-  // A native game runs under systemd, which a restore never stops (093).
-  const unit = linuxGsmOf(plan) === undefined ? undefined : linuxGsmService(plan);
   const lines = [
     `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
     `It puts back exactly as they were then: ${listText(parts)}.`,
@@ -333,10 +338,8 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
             ? `Restore archive SHA-256 ${input.coldPostgres.archive} into a network-isolated database, then install verified generation ${input.coldPostgres.generation} on this host. The app stays offline until its normal deployment.`
             : "This approval transfers the selected encrypted backup. After transfer, a separate approval names the archive checksum before its data is restored.",
         ]
-      : unit !== undefined
-        ? [
-            `OpsCrew doesn't stop the game: stop it first on its server with \`sudo systemctl stop ${unit}\`, and start it after the restore with \`sudo systemctl start ${unit}\`. While the restore runs, deploys wait. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.`,
-          ]
+      : input.game !== undefined
+        ? nativeGameLines(input.game)
         : [
             "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
           ]),

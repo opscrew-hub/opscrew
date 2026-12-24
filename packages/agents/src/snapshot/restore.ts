@@ -18,7 +18,7 @@
  * Nothing it prints, audits or asks holds a password, a key, an address or data.
  */
 import type { CommandResult } from "@opscrew/contracts";
-import { errorMessage, HOLD_FILE, listText, OpsCrewError } from "@opscrew/core";
+import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
   RESTORE_APPROVAL_FILE,
   RESTORE_STUCK,
@@ -57,7 +57,14 @@ import {
   scriptSaid,
   serverHost,
 } from "./hosts";
-import { requireNoOtherHold, restoreMayResume } from "./other-hold";
+import {
+  MARKER_COMMANDS,
+  type NativeGame,
+  nativeGameOf,
+  startNativeGame,
+  stopNativeGame,
+} from "./native-game";
+import { readHold, requireNoOtherHold, restoreMayResume } from "./other-hold";
 import {
   approveRestore,
   checkImages,
@@ -278,6 +285,7 @@ async function restoreOnHosts(
       ? await coldPostgresPlan(app, plan, options.only, id)
       : undefined;
   const cold = probedCold ? await ensureColdFence(run, app, id, probedCold) : undefined;
+  const game = cold === undefined ? await nativeGameOf(run, app) : undefined;
   const approval = {
     id,
     holders,
@@ -286,6 +294,7 @@ async function restoreOnHosts(
     approvalFile: !cold,
     relogins,
     ...(cold ? { coldPostgres: cold } : {}),
+    ...(game === undefined ? {} : { game }),
   };
   await approveRestore(run, approval);
   // Again after the wait for an answer: a provision may have taken a copy off meanwhile.
@@ -346,7 +355,11 @@ async function restoreOnHosts(
     );
     return { id, where, services: [{ name: cold.service, server: APP_SERVER }], saved: {} };
   }
-  const saved = await restoreEach(run, id, options, holders, hosts, app, relogins);
+  const { saved, started } = await restoreEach(run, id, options, holders, hosts, {
+    app,
+    relogins,
+    ...(game === undefined ? {} : { game }),
+  });
   const restored = holders.flatMap((holder) =>
     holder.parts.map((part) => ({
       name: part.name,
@@ -355,7 +368,13 @@ async function restoreOnHosts(
   );
   const before = Object.values(saved);
   deps.reporter.success(
-    `Restored the snapshot ${id} of ${environment} ${where}.${before.length === 0 ? "" : ` The data from just before is the snapshot ${listText([...new Set(before)])}: \`opscrew restore\` puts it back.`}`,
+    `Restored the snapshot ${id} of ${environment} ${where}.${before.length === 0 ? "" : ` The data from just before is the snapshot ${listText([...new Set(before)])}: \`opscrew restore\` puts it back.`}${
+      game === undefined
+        ? ""
+        : started
+          ? " The game runs again."
+          : ` The game is still stopped: start it on its server with \`${game.commands.start}\`.`
+    }`,
   );
   return { id, where, services: restored, saved };
 }
@@ -510,31 +529,28 @@ interface Stuck {
  * The error when a machine's data may be partly changed: the app stays stopped, so no version runs
  * on data that doesn't match, and each machine's copy from just before is named.
  */
-function stuckError(run: SnapshotRun, cause: string, stuck: readonly Stuck[]): OpsCrewError {
+function stuckError(
+  run: SnapshotRun,
+  cause: string,
+  stuck: readonly Stuck[],
+  game: { starts: boolean; start: string } | undefined,
+): OpsCrewError {
   const { flags } = run;
-  const native = linuxGsmOf(run.plan) !== undefined;
+  // No version of a native game is known, so its copy goes back only with this flag (093).
+  const other = game === undefined ? "" : " --allow-other-version";
   const each = stuck.map(({ host, copy }) =>
     copy === undefined
-      ? `on ${host.name}, the newest snapshot by hand there (\`opscrew snapshot list${flags}\`)`
-      : `on ${host.name}, \`opscrew restore ${copy}${flags}\``,
+      ? `on ${host.name}, the newest snapshot by hand there (\`opscrew snapshot list${flags}\`${other === "" ? "" : `, then \`opscrew restore <id>${flags}${other}\``})`
+      : `on ${host.name}, \`opscrew restore ${copy}${flags}${other}\``,
   );
   return new OpsCrewError(
     "COMMAND_FAILED",
-    `${cause} So the data ${listText(stuck.map(({ host }) => `on ${host.name}`))} may be partly changed, and ${native ? "deploys stay held. Keep the game stopped until that data is back." : "the app stays stopped: no version runs on data that doesn't match."}`,
+    `${cause} So the data ${listText(stuck.map(({ host }) => `on ${host.name}`))} may be partly changed, and ${game !== undefined ? "deploys stay held and the game stays stopped until that data is back." : "the app stays stopped: no version runs on data that doesn't match."}`,
     {
-      hint: `Once the cause is fixed, put the data from just before the restore back: ${listText(each)}. ${native ? "That lets deploys through again; then start the game." : "That starts the app again."}`,
+      hint: `Once the cause is fixed, put the data from just before the restore back: ${listText(each)}. ${game !== undefined ? `That lets deploys through again${game.starts ? " and starts the game" : `; then start the game on its server with \`${game.start}\``}.` : "That starts the app again."}`,
     },
   );
 }
-
-/**
- * What holds and resumes the deploys of a native game's host without `snapshot.sh` (093): the empty
- * hold of a restore, which the deploy workflow stops on, never written over another's.
- */
-const MARKER_COMMANDS = {
-  hold: `if [ -s ${HOLD_FILE} ]; then echo "Something else holds the app." >&2; exit 1; fi; mkdir -p .snapshots && : > ${HOLD_FILE}`,
-  resume: `rm -f ${HOLD_FILE} && { rmdir .snapshots 2>/dev/null || true; }`,
-} as const;
 
 /** How the restores ended when one failed: its error, and whether the app must stay stopped. */
 interface Failed {
@@ -558,6 +574,7 @@ async function restoreAll(
     saved: Record<string, string>;
     begun: ScriptHost[];
     relogins: readonly Relogin[];
+    game?: { starts: boolean; start: string };
   },
 ): Promise<Failed | undefined> {
   const { deps } = run;
@@ -614,7 +631,7 @@ async function restoreAll(
         failedBack.length === 0
           ? said
           : `${said} OpsCrew could not put the data back as it was before the restore on ${listText(failedBack.map((each) => each.host.name))}, which it had restored.`;
-      return { stuck: true, error: stuckError(run, cause, left) };
+      return { stuck: true, error: stuckError(run, cause, left, input.game) };
     }
     if (done.length === 0) return { stuck: false, error: outcome.error as OpsCrewError };
     return {
@@ -637,9 +654,10 @@ async function restoreAll(
  * once a restore began): then the app stays stopped and each machine's copy is named
  * ({@link stuckError}). A hold that fails resumes best effort. Refused right before `hold` while
  * anything else holds the app ({@link requireNoOtherHold}), whose hold is never resumed here. A native
- * LinuxGSM game isn't stopped: its hold stops the deploys alone, and with its data on other servers
- * only, no `snapshot.sh` is on the game host, so the marker is written there directly (093). Returns
- * the copies taken just before, by server.
+ * LinuxGSM game (`game`, 093) is stopped by its unit after the hold and started before the resume,
+ * only when it ran ({@link stopNativeGame}); with its data on other servers only, no `snapshot.sh` is
+ * on the game host, so the marker is written there directly ({@link MARKER_COMMANDS}). Returns the
+ * copies taken just before, by server, and whether it started the game.
  */
 async function restoreEach(
   run: SnapshotRun,
@@ -647,10 +665,10 @@ async function restoreEach(
   options: RestoreSnapshotOptions,
   holders: readonly Holder[],
   hosts: ReadonlyMap<string, ScriptHost>,
-  app: ScriptHost,
-  relogins: readonly Relogin[],
-): Promise<Record<string, string>> {
+  input: { app: ScriptHost; relogins: readonly Relogin[]; game?: NativeGame },
+): Promise<{ saved: Record<string, string>; started: boolean }> {
   const { deps, flags } = run;
+  const { app, relogins, game } = input;
   const ordered = [
     ...holders.filter((holder) => holder.server !== APP_SERVER),
     ...holders.filter((holder) => holder.server === APP_SERVER),
@@ -664,6 +682,8 @@ async function restoreEach(
   const resumeApp = () => appScript("resume");
   // Again right before the hold: something else may have taken one since the approval.
   await requireNoOtherHold(run, app);
+  // An unfinished restore's hold stays when this one stops before it changes anything.
+  const unfinished = game !== undefined && (await readHold(run, app)) !== undefined;
   deps.reporter.step(
     native
       ? `Holding the deploys ${app.where}`
@@ -672,7 +692,7 @@ async function restoreEach(
   const held = await appScript("hold");
   if (held.exitCode !== 0) {
     // A hold that stopped part-way lets the app go again, best effort; never another's hold.
-    if (await restoreMayResume(run, app)) await resumeApp();
+    if (!unfinished && (await restoreMayResume(run, app))) await resumeApp();
     throw hostFailure(
       run,
       app,
@@ -680,6 +700,16 @@ async function restoreEach(
       `hold the ${native ? "deploys" : "app's requests"} before the restore`,
     );
   }
+  let starts = false;
+  if (game !== undefined) {
+    try {
+      starts = await stopNativeGame(run, app, game);
+    } catch (error) {
+      if (!unfinished) await resumeApp();
+      throw error;
+    }
+  }
+  const stopped = game === undefined ? undefined : { starts, start: game.commands.start };
   const saved: Record<string, string> = {};
   const begun: ScriptHost[] = [];
   let failed: Failed | undefined;
@@ -693,6 +723,7 @@ async function restoreEach(
       saved,
       begun,
       relogins,
+      ...(stopped === undefined ? {} : { game: stopped }),
     });
   } catch (error) {
     if (begun.length === 0) {
@@ -705,16 +736,22 @@ async function restoreEach(
       }));
       failed = {
         stuck: true,
-        error: stuckError(run, `OpsCrew stopped during the restore: ${said}`, stuck),
+        error: stuckError(run, `OpsCrew stopped during the restore: ${said}`, stuck, stopped),
       };
     }
   }
   if (failed?.stuck === true) throw failed.error;
+  // Its data is whole again: the game first, while the hold still keeps a deploy out.
+  const notStarted = game !== undefined && starts ? await startNativeGame(run, game) : undefined;
   const resumed = await resumeApp();
   if (resumed.exitCode !== 0) {
     const said = scriptSaid(resumed, deps.redactor.redact);
     const message = `OpsCrew could not ${native ? "let the deploys through again" : "start the app again and let its requests through"} ${app.where} (exit code ${resumed.exitCode})${said === "" ? "" : `: ${said}`}.`;
-    const before = failed?.error ?? (unexpected instanceof Error ? unexpected : undefined);
+    const before =
+      failed?.error ?? (unexpected instanceof Error ? unexpected : undefined) ?? notStarted;
+    if (notStarted !== undefined && before !== notStarted) {
+      deps.reporter.warn(`${notStarted.message} ${notStarted.hint ?? ""}`);
+    }
     throw new OpsCrewError(
       before instanceof OpsCrewError ? before.code : "COMMAND_FAILED",
       before === undefined ? message : `${before.message} ${message}`,
@@ -723,9 +760,27 @@ async function restoreEach(
       },
     );
   }
-  if (unexpected !== undefined) throw unexpected;
+  if (unexpected !== undefined) {
+    if (notStarted !== undefined) {
+      deps.reporter.warn(`${notStarted.message} ${notStarted.hint ?? ""}`);
+    }
+    throw unexpected;
+  }
+  if (failed !== undefined && notStarted !== undefined) {
+    throw new OpsCrewError(failed.error.code, `${failed.error.message} ${notStarted.message}`, {
+      hint: notStarted.hint ?? "",
+      cause: failed.error,
+    });
+  }
   if (failed !== undefined) throw failed.error;
-  return saved;
+  if (notStarted !== undefined) {
+    throw new OpsCrewError(
+      notStarted.code,
+      `OpsCrew restored the snapshot ${id}, and deploys go through again. ${notStarted.message}`,
+      { hint: notStarted.hint ?? "", cause: notStarted },
+    );
+  }
+  return { saved, started: starts };
 }
 
 /**

@@ -33,7 +33,7 @@ export function refuseOtherHold(text: string | undefined, flags: string): void {
 }
 
 /** What {@link HOLD_FILE} says on `app`, or `undefined` when nothing holds the app. */
-async function readHold(run: SnapshotRun, app: ScriptHost): Promise<string | undefined> {
+export async function readHold(run: SnapshotRun, app: ScriptHost): Promise<string | undefined> {
   const read = await app.run(
     `if ${holdTest()}; then echo "held $(head -n 1 ${HOLD_FILE})"; fi`,
     READ_TIMEOUT_MS,

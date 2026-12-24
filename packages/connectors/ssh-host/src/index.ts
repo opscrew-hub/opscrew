@@ -732,6 +732,13 @@ export {
   withMailcowSnapshots,
 } from "./mailcow-data";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
+export {
+  type NativeGameState,
+  nativeGameCommand,
+  nativeGameUnitScripts,
+  readNativeGame,
+  setNativeGame,
+} from "./native-game-unit";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 export {
