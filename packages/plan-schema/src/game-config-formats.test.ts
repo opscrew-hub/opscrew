@@ -383,6 +383,8 @@ describe("the harmless Session names (FR-8966)", () => {
     "/Script/Mordhau.MordhauGameSession",
     "/Script/Engine.GameSession",
     "TIGameSession",
+    "/Script/FactoryGame.FGSaveSession",
+    "SaveSession",
     "SessionSettings",
   ])("grants a setting in a section named %j", (section) => {
     const at = `/${section.replaceAll("/", "~1")}`;
@@ -391,7 +393,14 @@ describe("the harmless Session names (FR-8966)", () => {
       expect(gameConfigPointerIssue(`${at}/Packed/MaxSlots`, "ini", access)).toBeUndefined();
     }
     for (const key of [
-      ...["ServerPassword", "AdminPassword", "SessionId", "Session", "MyGameSession"],
+      ...[
+        "ServerPassword",
+        "AdminPassword",
+        "SessionId",
+        "Session",
+        "MyGameSession",
+        "FGSaveSession",
+      ],
       ...["Packed/ServerPassword", "Packed/MyGameSession", "MyGameSession/Slots"],
     ]) {
       expect(gameConfigPointerIssue(`${at}/${key}`, "ini", "read"), key).toMatch(/looks like/);
@@ -406,6 +415,8 @@ describe("the harmless Session names (FR-8966)", () => {
     "SessionNameGameSession",
     "Session.MyGameSession",
     "/Script/Token.MyGameSession",
+    ...["SecretSaveSession", "AuthSaveSession", "Session.MySaveSession", "MySaveSessionId"],
+    ...["MySaveSessions", "MySaveSession.Key", "MysaveSession", "MySavedSession"],
     "MyGameSessionId",
     "MyGameSessionKey",
     "MyGameSessions",
@@ -421,6 +432,8 @@ describe("the harmless Session names (FR-8966)", () => {
 
   it("allows a game's own GameSession name nowhere but in an ini section", () => {
     expect(isSecretGameConfigKey("MordhauGameSession")).toBe(true);
+    expect(isSecretGameConfigKey("FGSaveSession")).toBe(true);
+    expect(gameConfigPointerIssue("/FGSaveSession/Slots", "json", "read")).toMatch(/looks like/);
     expect(gameConfigPointerIssue("/MordhauGameSession", "ini", "read")).toMatch(/looks like/);
     for (const format of [
       "json",

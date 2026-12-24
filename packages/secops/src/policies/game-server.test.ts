@@ -1236,6 +1236,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
         entry("ini", "Game.ini", "/~1Script~1Engine.GameSession/MaxPlayers"),
         entry("ini", "GameUserSettings.ini", "/SessionSettings/SessionName"),
         entry("ini", "Game.ini", "/~1Script~1Mordhau.MordhauGameSession/MaxSlots"),
+        entry("ini", "Game.ini", "/~1Script~1FactoryGame.FGSaveSession/MaxSlots"),
       ]) {
         const plan = rawPlanWithAgent({ writableConfigs: [one] });
         const failed = evaluateGameServerPolicies(plan).filter((r) => !r.passed);

@@ -503,7 +503,24 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "privateKey",
     "rconpassword",
     ...["pass", "rconpass", "serverPass", "lobbypass", "LobbyPass", "ByPass"],
-    ...["Bypass_Password", "bypass_key", "BypassToken", "bypass_pass"],
+    // Tickets a game sells stay secret-shaped, and so does a compound of an ordinary word.
+    ...[
+      "gamepass",
+      "battlepass",
+      "seasonpass",
+      "multipass",
+      "bandpass",
+      "mycompass",
+      "CompassPass",
+    ],
+    ...[
+      "compass_pass",
+      "Overpass_Token",
+      "Bypass_Password",
+      "bypass_key",
+      "BypassToken",
+      "bypass_pass",
+    ],
   ])("refuses secret-shaped writable config key %j", (badKey) => {
     expect(isSecretGameConfigKey(badKey), badKey).toBe(true);
     const parsed = GameServerAgentSchema.safeParse({
@@ -528,6 +545,8 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "white-list",
     "tick-rate",
     ...["bypass", "BYPASS", "Bypass_X", "rcon_bypass", "Bypass_Buildable_Placement"],
+    ...["compass", "ShowCompass", "SafehouseAllowTrepass", "allow_trespass", "Encompass"],
+    ...["overpass", "UNDERPASS", "surpass", "gyrocompass", "astrocompass"],
   ])("allows safe non-secret config key %j", (goodKey) => {
     expect(isSecretGameConfigKey(goodKey), goodKey).toBe(false);
     const parsed = GameServerAgentSchema.safeParse({
@@ -2758,7 +2777,15 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       });
     }
 
-    for (const name of ["adminPassword", "apiKey", "rconPw", "sessionId", "bypass"]) {
+    for (const name of [
+      "adminPassword",
+      "apiKey",
+      "rconPw",
+      "sessionId",
+      "bypass",
+      "compass",
+      "allowTrespass",
+    ]) {
       it(`refuses the secret-shaped parameter name ${name}`, () => {
         expect(paramIssues({ type: "boolean" }, name)).toEqual([
           expect.stringMatching(

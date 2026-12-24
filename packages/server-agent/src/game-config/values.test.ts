@@ -2,6 +2,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import {
   HARMLESS_SESSION_NAMES,
   isSecretGameConfigKey,
+  ORDINARY_GAME_CONFIG_PASS_WORDS,
   SECRET_GAME_CONFIG_KEY_SUBSTRINGS,
   SECRET_GAME_CONFIG_KEY_TOKENS,
 } from "@opscrew/plan-schema";
@@ -13,6 +14,7 @@ import {
   HARMLESS_SESSIONS,
   isSecretConfigName,
   isSensitiveText,
+  ORDINARY_PASS_WORDS,
   SECRET_KEY_SUBSTRINGS,
   SECRET_KEY_TOKENS,
   type ValueChecks,
@@ -79,6 +81,7 @@ describe("isSecretConfigName", () => {
       "authToken",
       "privatekey",
       ...["pass", "rconpass", "serverPass", "lobbypass", "ByPass", "Bypass_Password"],
+      ...["gamepass", "battlepass", "seasonpass", "mycompass", "compass_pass"],
     ]) {
       expect(isSecretConfigName(name), name).toBe(true);
     }
@@ -90,6 +93,7 @@ describe("isSecretConfigName", () => {
       // ARK's, exactly as it writes them (FR-8966).
       ...["/Script/Engine.GameSession", "SessionSettings", "SessionName"],
       ...["bypass", "Bypass_X", "rcon_bypass", "Bypass_Buildable_Placement"],
+      ...["compass", "SafehouseAllowTrepass", "allow_trespass", "overpass", "UNDERPASS", "surpass"],
     ]) {
       expect(isSecretConfigName(name), name).toBe(false);
     }
@@ -100,6 +104,7 @@ describe("isSecretConfigName", () => {
     expect([...SECRET_KEY_SUBSTRINGS].sort()).toEqual(
       [...SECRET_GAME_CONFIG_KEY_SUBSTRINGS].sort(),
     );
+    expect([...ORDINARY_PASS_WORDS].sort()).toEqual([...ORDINARY_GAME_CONFIG_PASS_WORDS].sort());
   });
 
   it("agrees with @opscrew/plan-schema's isSecretGameConfigKey on its words and their variants", () => {
@@ -124,6 +129,7 @@ describe("isSecretConfigName", () => {
         "Keys2",
       ],
       ...HARMLESS_SESSION_NAMES,
+      ...[...ORDINARY_PASS_WORDS, "gamepass", "battlepass", "seasonpass", "multipass"],
     ];
     const variants = words.flatMap((word) => [
       word,
