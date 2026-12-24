@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 
-import { APP_MARKERS, HOLD_FILE, holdTest, NOT_DEPLOYED_REASONS } from "@opscrew/core";
+import { APP_MARKERS, HOLD_FILE, NOT_DEPLOYED_REASONS } from "@opscrew/core";
 import {
   APP_SERVER,
   appCopyServers,
@@ -1376,8 +1376,26 @@ export const ROTATION_HOLDER = "rotation";
  * The sh line that prints, while {@link RESTORE_HELD} is in the app's folder `dir`, `held` and what
  * it says: `held` for a restore, `held rotation <hash>` for a rotation ({@link heldSaid} reads it).
  */
-export function heldProbe(dir: string): string {
-  return `if [ -f ${dir}/${RESTORE_HELD} ]; then echo held $(cat ${dir}/${RESTORE_HELD}); fi`;
+export function heldProbe(plan: DeployPlan, dir: string): string {
+  const file = `${dir}/${RESTORE_HELD}`;
+  return `if ${heldTest(plan, file)}; then echo held $(cat ${file}); fi`;
+}
+
+/**
+ * The sh test that `file` ({@link RESTORE_HELD}) holds the app for a script of `plan`. The hold a
+ * move into the encrypted volume leaves is for plans without encryption, whose deploy would start
+ * the app empty: an encrypted plan's scripts go on, and its first deploy ends it
+ * ({@link endEncryptionHold}).
+ */
+function heldTest(plan: DeployPlan, file: string): string {
+  if (plan.dataEncryption === undefined) return `[ -f ${file} ]`;
+  return `[ -f ${file} ] && ! grep -q "^encryption " ${file}`;
+}
+
+/** The sh line at the end of an encrypted plan's deploy that ends that hold; none without encryption. */
+export function endEncryptionHold(plan: DeployPlan): string[] {
+  if (plan.dataEncryption === undefined) return [];
+  return [`if grep -q "^encryption " ${RESTORE_HELD} 2> /dev/null; then rm -f ${RESTORE_HELD}; fi`];
 }
 
 /**
@@ -1394,7 +1412,7 @@ export function heldSaid(plan: DeployPlan, variable: string, prefix: string): st
   if (!holdsData(plan)) {
     return byMove === "" ? byRotation : `case "$${variable}" in ${byMove}*) ${byRotation} ;; esac`;
   }
-  return `case "$${variable}" in "${ROTATION_HELD}"*) ${byRotation} ;; ${promotionSaid(plan, prefix, "")}${byMove}*) ${said(restore)} ;; esac`;
+  return `case "$${variable}" in "${ROTATION_HELD}"*) ${byRotation} ;; ${promotionSaid(plan, prefix, "")}${byMove}${encryptionSaid(plan, prefix, "")}*) ${said(restore)} ;; esac`;
 }
 
 /** The start of {@link heldProbe}'s line while a rotation holds the app, before its plan's hash. */
@@ -1420,6 +1438,17 @@ function moveSaid(plan: DeployPlan, prefix: string, end: string): string {
   return `"held move "*) ${said(`${prefix}${why}`)}${end} ;; `;
 }
 
+/**
+ * {@link promotionSaid} for the hold a move into the encrypted volume leaves until the encrypted
+ * plan is deployed. Empty for a plan without encryption, whose scripts stay as they are.
+ */
+function encryptionSaid(plan: DeployPlan, prefix: string, end: string): string {
+  if (plan.dataEncryption === undefined) return "";
+  const why =
+    "the app's data was moved into its encrypted volume, and no version that knows it was deployed yet: merge the pull request that turns encryption on first, or run its deploy again, then try again.";
+  return `"held encryption "*) ${said(`${prefix}${why}`)}${end} ;; `;
+}
+
 /** What a rotation's hold says, its `%s` the plan's hash. */
 function rotationHolds(plan: DeployPlan): string {
   return `a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with ${opscrew(plan, "rotate")}, or put the old values back with ${opscrew(plan, "rotate --undo")}, then try again.`;
@@ -1439,7 +1468,7 @@ export function rotationHeldFunction(plan: DeployPlan): string[] {
   return [
     "snapshot_rotation_held() {",
     `  _holder="held $(cat ${RESTORE_HELD} 2> /dev/null || true)"`,
-    `  case "$_holder" in "${ROTATION_HELD}"*) ${said(`%s${rotationHolds(plan)}`)} "$1" "\${_holder#${ROTATION_HELD}}" >&2; return 0 ;; ${promotionSaid(plan, "%s", ' "$1" >&2; return 0')}${moveSaid(plan, "%s", ' "$1" >&2; return 0')}esac`,
+    `  case "$_holder" in "${ROTATION_HELD}"*) ${said(`%s${rotationHolds(plan)}`)} "$1" "\${_holder#${ROTATION_HELD}}" >&2; return 0 ;; ${promotionSaid(plan, "%s", ' "$1" >&2; return 0')}${moveSaid(plan, "%s", ' "$1" >&2; return 0')}${encryptionSaid(plan, "%s", ' "$1" >&2; return 0')}esac`,
     "  return 1",
     "}",
   ];
@@ -1470,8 +1499,8 @@ function heldRefusal(
   const end = say === undefined ? "exit 1" : `${say}; exit 1`;
   return [
     outcome === undefined
-      ? `if ${holdTest()}; then ${heldStop(plan, HELD_STOP, end)}; fi`
-      : `if ${holdTest()}; then echo ${outcome} $(cat ${RESTORE_HELD}); exit 0; fi`,
+      ? `if ${heldTest(plan, RESTORE_HELD)}; then ${heldStop(plan, HELD_STOP, end)}; fi`
+      : `if ${heldTest(plan, RESTORE_HELD)}; then echo ${outcome} $(cat ${RESTORE_HELD}); exit 0; fi`,
   ];
 }
 
@@ -3215,6 +3244,7 @@ export function switchCommands(
         ]
       : []),
     ...activeWorkersNotice(plan),
+    ...(o.preview === true ? [] : endEncryptionHold(plan)),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];

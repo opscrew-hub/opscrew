@@ -1448,7 +1448,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   ];
   // The app's folder: OpsCrew's own servers (cloud-init) have only /srv/apps before the first deploy.
   const dir = appDir(plan);
-  const held = OVER_SSH(heldProbe(dir));
+  const held = OVER_SSH(heldProbe(plan, dir));
   const paused = OVER_SSH(pausedProbe(dir));
   const connect = [
     ...(tunnelHost === undefined ? [] : installCloudflaredStep(machine)),
@@ -2278,7 +2278,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const local = plan.environment?.runner === "local";
   const dir = local ? `    dir="$OPSCREW_APPS_DIR/${app}"` : `    dir=${appDir(plan)}`;
   const tls = local ? `    tls="$OPSCREW_EDGE_DIR/tls/${app}"` : `    tls=${EDGE_DIR}/tls/${app}`;
-  const held = heldProbe('"$dir"');
+  const held = heldProbe(plan, '"$dir"');
   const paused = pausedProbe('"$dir"');
   const setup = [
     `- id: ${UPLOAD_STEP}`,

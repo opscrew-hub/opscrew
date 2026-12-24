@@ -120,14 +120,25 @@ export function cryptDataMovedScript(plan: DeployPlan): string[] {
     `move=${APPS_DIR}/${app}/${CRYPT_MOVE_FILE}`,
     "side=disk",
     `if grep -qF '/crypt/${app}/' ${APPS_DIR}/${app}/compose.yaml 2>/dev/null; then side=volume; fi`,
+    // A damaged record says nothing, so the folders decide; a newer version's stops the deploy.
     'state=""',
-    'if [ -f "$move" ]; then state="$(sed -n \'1s/^opscrew-crypt-move 1 //p\' "$move") $side"; fi',
+    'record=""',
+    'if [ -f "$move" ]; then record="$(head -n 1 "$move" | tr -d "\\000")"; fi',
+    'case "$record" in',
+    ...["in", "out"].flatMap((direction) =>
+      ["copying", "switching", "switched"].map(
+        (phase) =>
+          `  "opscrew-crypt-move 1 ${direction} ${phase}") state="${direction} ${phase} $side" ;;`,
+      ),
+    ),
+    '  "opscrew-crypt-move "[2-9]*) state=newer ;;',
+    "esac",
     'case "$state" in',
     `  "out switching disk" | "out switched disk") echo "::error::The app's data was moved out of the encrypted volume to the server's disk, and this version would start without it. The deploy stopped and changed nothing: the app runs on as before. ${again}: it finishes turning encryption off, or moves the data back in when opscrew/plan.yaml still has it on."; exit 1 ;;`,
     "esac",
     'unmoved="" both=""',
     "check() {",
-    '  if [ -f "$move" ] && sed 1d "$move" | grep -qxF "$2"; then',
+    '  if [ -n "$state" ] && sed 1d "$move" | grep -qxF "$2"; then',
     '    case "$state" in',
     '      "in switching volume" | "in switched volume" | "out "*) ;;',
     '      *) unmoved="$unmoved${unmoved:+, }$1" ;;',
