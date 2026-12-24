@@ -1,6 +1,6 @@
 /**
- * Where an app at AWS or Google Cloud runs (issue #540): every command that changes something there
- * checks it before anything else, and gives the engine the plan's region and project itself. The
+ * Where an app at AWS, Azure or Google Cloud runs (issue #540): every command that changes something
+ * there checks it before anything else, and gives the engine the plan's region and project itself. The
  * cloud is a fake; the engine is the real one in the last tests, where it is installed.
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -27,6 +27,8 @@ import {
 } from "./testing";
 
 const ACCOUNT = "111122223333";
+const SUBSCRIPTION = "0000AAAA-0000-4000-8000-000000000001";
+const GROUP = "rg-opscrew-shop-api-prod";
 
 /** What the state says of the place, the same as outputs and as a resource alone. */
 const PLACES = {
@@ -47,7 +49,23 @@ const PLACES = {
     },
     variables: { region: "europe-west1", project_id: "shop-project" },
   },
+  azure: {
+    there: "northeurope",
+    account: SUBSCRIPTION,
+    outputs: {
+      resource_group_name: GROUP,
+      app_fqdn: "shop.kind-1a2b3c4d.westeurope.azurecontainerapps.io",
+    },
+    attributes: {
+      id: `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`,
+      location: "West Europe",
+    },
+    variables: { location: "westeurope" },
+  },
 } as const;
+
+/** The engine's provider that has each cloud's resources. */
+const PROVIDERS = { aws: "aws", gcp: "google", azure: "azurerm" } as const;
 
 /** The database the cloud runs for the app. */
 const DATABASE = {
@@ -59,7 +77,7 @@ const DATABASE = {
 };
 
 type Cloud = keyof typeof PLACES;
-const CLOUDS = ["aws", "gcp"] as const;
+const CLOUDS = ["aws", "gcp", "azure"] as const;
 
 /** An app deployed on `id`; `half`: its first apply stopped before there was an output. */
 async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { half?: true } = {}) {
@@ -86,7 +104,7 @@ async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { half?
       {
         mode: "managed",
         type: "example",
-        provider: `provider["registry.opentofu.org/hashicorp/${id === "aws" ? "aws" : "google"}"]`,
+        provider: `provider["registry.opentofu.org/hashicorp/${PROVIDERS[id]}"]`,
         instances: [{ attributes }],
       },
     ],
@@ -152,7 +170,7 @@ describe.each(CLOUDS)("the commands that change something on %s (#540)", (id) =>
   it.each(Object.keys(COMMANDS))("stop for another account or project: %s", async (name) => {
     const project = await deployed(id);
     const { deps, cloud, engine, change, signIn, plan } = project;
-    if (id === "aws") signIn("444455556666");
+    if (id !== "gcp") signIn("444455556666");
     else {
       const { pins } = plan.target as { pins: Record<string, unknown> };
       await change({ pins: { ...pins, projectId: "other-project" } });
@@ -161,7 +179,7 @@ describe.each(CLOUDS)("the commands that change something on %s (#540)", (id) =>
     expect(message).toMatch(new RegExp(`${account}.*(?:444455556666|other-project)`, "s"));
     expect(message).toContain("Nothing was changed");
     expect(cloud.calls.map(({ method }) => method)).toEqual(
-      id === "aws" ? ["verifyCredentials"] : [],
+      id === "gcp" ? [] : ["verifyCredentials"],
     );
     expect(engine.planned).toEqual([]);
     expect((deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
@@ -193,7 +211,11 @@ describe.each(CLOUDS)("the commands that change something on %s (#540)", (id) =>
   it.each(["provision", "destroy", "drift"])(
     "give the engine the plan's own region and project: %s",
     async (name) => {
-      const elsewhere = { TF_VAR_region: there, TF_VAR_aws_region: there };
+      const elsewhere = {
+        TF_VAR_region: there,
+        TF_VAR_aws_region: there,
+        TF_VAR_location: there,
+      };
       const project = await deployed(id, {
         env: { ...elsewhere, TF_VAR_project_id: "other-project", TF_VAR_environment: "x" },
       });
@@ -214,6 +236,12 @@ describe.each(CLOUDS)("the commands that change something on %s (#540)", (id) =>
       for (const [, , , options] of applies.mock.calls) {
         expect(options?.vars).toEqual(expected);
       }
+      if (id !== "azure") return;
+      const used = [
+        ...plans.mock.calls.map(([, , o]) => o),
+        ...applies.mock.calls.map((c) => c[3]),
+      ];
+      expect(new Set(used.map((o) => o?.env?.ARM_SUBSCRIPTION_ID))).toEqual(new Set([account]));
     },
   );
 });
@@ -248,6 +276,63 @@ describe("an app on an AWS server (#540)", () => {
     const services = { engine: async () => engine };
     const { message } = await stopOf(rotateEdgeOriginToken(deps, fronted, { services }));
     expect(message).toMatch(/111122223333.*444455556666.*Nothing was changed/s);
+  });
+});
+
+describe("an app at Azure (#540)", () => {
+  it.each(Object.keys(COMMANDS))("stays in its resource group: %s", async (name) => {
+    const project = await deployed("azure");
+    const { deps, cloud, engine, plan } = project;
+    const app = { ...plan.app, name: "blog" };
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, app });
+    const { message, hint } = await stopOf(COMMANDS[name]?.(project) ?? Promise.resolve());
+    expect(message).toMatch(
+      /resource group rg-opscrew-shop-api-prod.*rg-opscrew-blog-prod.*Nothing was changed/s,
+    );
+    // The group has the app's name, which no `--set` changes.
+    expect(hint).toMatch(/app\.name.*opscrew\/plan\.yaml/s);
+    expect(cloud.calls).toEqual([]);
+    expect(engine.planned).toEqual([]);
+  });
+
+  it.each([
+    { resources: [] },
+    // A network of the user's, and what has no region, say nothing of the app's own place.
+    {
+      id: `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-net/providers/x/y/z`,
+      location: "global",
+    },
+    { id: `/SUBSCRIPTIONS/${SUBSCRIPTION.toLowerCase()}/resourcegroups/${GROUP.toUpperCase()}` },
+    { id: `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`, location: "westeurope" },
+  ])("isn't somewhere else by how Azure writes it: %j", async (attributes) => {
+    const { deps, plan, services, signIn } = await deployed("azure");
+    const provider = 'provider["registry.opentofu.org/hashicorp/azurerm"]';
+    const instances = [{ attributes }];
+    await writeManagedState(deps, plan, {
+      resources: "resources" in attributes ? [] : [{ mode: "managed", provider, instances }],
+    });
+    signIn(SUBSCRIPTION.toLowerCase());
+    await expect(runProvision(deps, { services, planOnly: true })).resolves.toBeDefined();
+  });
+
+  it("says which variable of the terminal names the subscription", async () => {
+    const { deps, services, signIn } = await deployed("azure");
+    signIn("444455556666");
+    const { message, hint } = await stopOf(runProvision(deps, { services, planOnly: true }));
+    expect(message).toMatch(/runs in the Azure subscription .*this terminal.* 444455556666/s);
+    expect(hint).toContain(`AZURE_SUBSCRIPTION_ID to ${SUBSCRIPTION}`);
+  });
+
+  it("keeps the terminal's subscription until its first apply", async () => {
+    const { deps, engine, services, plan } = await deployed("azure", {
+      deployed: false,
+      env: { AZURE_SUBSCRIPTION_ID: SUBSCRIPTION },
+    });
+    await rm(join(deps.paths.root, plan.infra.dir, "terraform.tfstate"));
+    engine.outputs = {};
+    const plans = vi.spyOn(engine, "plan");
+    await runProvision(deps, { services, planOnly: true });
+    expect(plans.mock.calls[0]?.[2]?.env).toMatchObject({ ARM_SUBSCRIPTION_ID: SUBSCRIPTION });
   });
 });
 

@@ -21,6 +21,7 @@ import { selectEngine } from "@opscrew/iac-engine";
 import { readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { placedEngine } from "../shared/managed-place";
 import { managedCloudProject, provisionWithValues } from "../testing/managed-cloud";
 import { FakeResourceManager } from "./__fixtures__/resource-manager";
 import { azureEngineEnv } from "./loader";
@@ -265,7 +266,8 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     const { deps } = await managedCloudProject("azure", {
       deployed: false,
       setFlags: [`compute=${compute}`, ...sets],
-      env: { ...at, AZURE_SUBSCRIPTION_ID: subscription, APP_SECRET },
+      // What the terminal gives OpenTofu for the region counts for nothing.
+      env: { ...at, AZURE_SUBSCRIPTION_ID: subscription, TF_VAR_location: "eastus", APP_SECRET },
       facts: {
         envVars: [secret("APP_SECRET"), secret("DATABASE_URL"), secret("REDIS_URL")],
         services: [
@@ -277,14 +279,18 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
         ],
       },
       ...(name === undefined ? {} : { edit: (plan) => ({ ...plan, app: { ...plan.app, name } }) }),
-      cloud: { storedSecrets: async () => [] },
+      cloud: {
+        storedSecrets: async () => [],
+        verifyCredentials: async () => ({ ok: true, accountId: subscription }),
+      },
     });
-    const engine = await selectEngine("tofu", {
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const tofu = await selectEngine("tofu", {
       runner: new NodeCommandRunner(),
       env: deps.env,
       redactor: deps.redactor,
     });
-    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const engine = placedEngine(deps, plan, tofu);
     const again = () => provisionWithValues("azure", deps, { plan, engine, planOnly: true });
     /** Applies `first`, OpsCrew's plan or another of the same files. */
     const apply = async (first: { planFile: string; planHash: string }) => {
@@ -320,6 +326,8 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       expect(new Set(planSummary.changes.map(({ action }) => action))).toEqual(new Set(["create"]));
       const text = JSON.stringify(planSummary.planJson);
       expect(text).not.toContain(APP_SECRET);
+      expect(text).toContain('"location":"westeurope"');
+      expect(text).not.toContain("eastus");
       // The database's first password is asked of nobody and kept nowhere.
       expect(text).not.toMatch(/"administrator_password(_wo)?":"/);
       expect(unanswered).toEqual([]);

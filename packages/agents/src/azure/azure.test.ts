@@ -708,7 +708,9 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     ]) {
       await expect(provision(log), log).rejects.toMatchObject({
         code: "ENGINE_FAILED",
-        hint: expect.stringMatching(/rg-opscrew-shop-api-prod.*app\.name.*opscrew provision/),
+        hint: expect.stringMatching(
+          /rg-opscrew-shop-api-prod.*opscrew destroy.*app\.name.*opscrew provision/,
+        ),
       });
     }
     await expect(provision("Error: SkuNotAvailable")).rejects.toMatchObject({

@@ -368,6 +368,25 @@ const PLACES = {
   "compute-engine": {
     outputs: { artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images" },
   },
+  // OpsCrew 0.2.17's outputs say nothing of a web app's place.
+  "app-service": {
+    outputs: { app_fqdn: "opscrew-shop-api-prod.azurewebsites.net" },
+    resources: [
+      {
+        mode: "managed",
+        type: "azurerm_linux_web_app",
+        provider: 'provider["registry.opentofu.org/hashicorp/azurerm"]',
+        instances: [
+          {
+            attributes: {
+              id: "/subscriptions/111122223333/resourceGroups/rg-opscrew-shop-api-prod/providers/Microsoft.Web/sites/shop",
+              location: "West Europe",
+            },
+          },
+        ],
+      },
+    ],
+  },
 } as const;
 
 describe.each([
@@ -375,6 +394,7 @@ describe.each([
   ["aws", "ec2-compose", "eu-central-1", "us-east-1"],
   ["gcp", "cloud-run", "europe-west1", "us-central1"],
   ["gcp", "compute-engine", "europe-west1", "us-central1"],
+  ["azure", "app-service", "westeurope", "northeurope"],
 ] as const)("where an app on %s (%s) runs (#540)", (id, compute, here, there) => {
   async function deployed(options: ManagedCloudProjectOptions = {}) {
     const made = await project(id, { setFlags: [`compute=${compute}`], ...options });
@@ -419,11 +439,13 @@ describe.each([
   );
 
   it("is in its account or project, too", async () => {
-    if (id === "aws") {
+    if (id !== "gcp") {
       const { cloud, engine, provision } = await deployed();
       const { message, hint } = await stopOf(provision());
-      expect(message).toMatch(/runs in the AWS account 111122223333.*account-1.*Nothing was/s);
-      expect(hint).toMatch(/Sign in to 111122223333/);
+      expect(message).toMatch(
+        /runs in the (?:AWS account|Azure subscription) 111122223333.*account-1.*Nothing was/s,
+      );
+      expect(hint).toMatch(/(?:Sign in|AZURE_SUBSCRIPTION_ID) to 111122223333/);
       expect(cloud.calls.map(({ method }) => method)).toEqual(["verifyCredentials"]);
       expect(engine.planned).toEqual([]);
       return;
@@ -1046,14 +1068,16 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect(engine.planned).toEqual([]);
   });
 
-  it.each(["ecs-fargate", "cloud-run"] as const)(
+  it.each(["ecs-fargate", "cloud-run", "container-apps", "app-service"] as const)(
     "are gone with a service that left the state on %s, and the approval says so",
     async (runs) => {
       const { deps, engine, provision, env } = await from0217(runs, {});
       await runDesign(deps, {});
       Object.assign(env, { APP_SECRET });
       const held = [...engine.resources];
-      engine.resources = held.filter((address) => !/service\.app$/.test(address));
+      engine.resources = held.filter(
+        (address) => !/(?:service|container_app|web_app)\.app$/.test(address),
+      );
       await provision();
       engine.resources = held;
       expect(approvalOf(deps)).toMatch(
@@ -1068,7 +1092,7 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     },
   );
 
-  it.each(["ecs-fargate", "cloud-run"] as const)(
+  it.each(["ecs-fargate", "cloud-run", "container-apps"] as const)(
     "that the code doesn't read aren't required of an app with its own database on %s",
     async (runs) => {
       const { deps, store, provision } = await from0217(
@@ -1147,6 +1171,10 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     ["lightsail-containers", "ecs-fargate"],
     ["lambda-web", "ecs-fargate"],
     ["cloud-run", "compute-engine"],
+    ["container-apps", "app-service"],
+    ["app-service", "vm-compose"],
+    // The same compute, whose name was another one: the apply makes the web app anew.
+    ["app-service", "app-service"],
   ] as const)(
     "move from %s to %s, also when the apply stops after it deleted the old one",
     async (runs, compute) => {
@@ -1163,7 +1191,7 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
         env: {},
         setFlags: [`compute=${compute}`],
       });
-      if (runs === "cloud-run") await runDesign(deps, {});
+      if (CLOUD_OF_0217[runs] !== "aws") await runDesign(deps, {});
       await list("MAIL_KEY");
       const { apply } = engine;
       engine.apply = async () => {
@@ -1279,26 +1307,6 @@ describe("variables set outside OpsCrew on Azure (#540)", () => {
     expect(engine.planned).toEqual([]);
   });
 
-  it("aren't lost when a run stops after the apply took the old app away", async () => {
-    const { deps, cloud, store, provision, list } = await from0217(
-      "app-service",
-      { MAIL_KEY: "set-by-hand" },
-      reads("MAIL_KEY"),
-    );
-    await list("MAIL_KEY");
-    const { MAIL_KEY: before } = (await readAppValues(deps))?.app ?? {};
-    await provision({ planOnly: true });
-    // Only an approved apply takes it away.
-    expect((await readAppValues(deps))?.app.MAIL_KEY).toBe(before);
-    store.fail("write");
-    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
-    cloud.runningVariables = async () => [];
-    cloud.earlierSecrets = async () => [];
-    store.fail(undefined);
-    await provision();
-    expect(store.values.get("MAIL_KEY")).toBe("set-by-hand");
-  });
-
   it("can't be seen on a server of OpsCrew 0.2.17, so what the code reads is named", async () => {
     const { deps, engine, provision, env } = await from0217("vm-compose", {});
     const { message, hint } = await stopOf(provision());
@@ -1328,10 +1336,12 @@ describe("variables set outside OpsCrew on Azure (#540)", () => {
   ] as const)(
     "can't be read when Azure doesn't find the app on %s",
     async (runs, says, address) => {
-      const { cloud, engine, provision } = await from0217(runs, {}, reads("SENTRY_DSN"));
+      const { deps, cloud, engine, provision } = await from0217(runs, {}, reads("SENTRY_DSN"));
+      await runDesign(deps, {});
       cloud.runningVariables = async () => undefined;
       const { message, hint } = await stopOf(provision({ planOnly: true }));
       expect(message).toMatch(says);
+      expect(hint).toMatch(/subscription.*set there is gone.*SENTRY_DSN.*in this terminal/s);
       expect(hint).toContain(`state rm ${address}`);
       expect(engine.planned).toEqual([]);
     },
