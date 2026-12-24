@@ -148,6 +148,7 @@ export function poolMonthlyMost(plan: PoolFields, runs?: string): Money | undefi
 
 /** What {@link poolIssues} reads of a plan. */
 export type PoolCheckFields = Omit<AppCopyFields, "scaling"> & {
+  readonly environment?: { readonly previews?: unknown } | undefined;
   readonly target?: { readonly provider: string; readonly access?: string } | undefined;
   readonly servers?: readonly { readonly name: string }[] | undefined;
   readonly network?: Network | undefined;
@@ -174,9 +175,8 @@ export interface PoolIssue {
 }
 
 /**
- * What a plan with copies on demand and no pool is told. Only the install says it: `on-demand` is
- * refused as not built yet, and asking for a pool as well would contradict that. T10008, which
- * accepts `on-demand`, reports it in {@link poolIssues} too.
+ * What a plan with copies on demand and no pool is told. An earlier version accepted such a plan
+ * and never installed it, so `readDeployedPlan` goes on without those copies.
  */
 export const MISSING_POOL: PoolIssue = {
   path: ["scaling", "pool"],
@@ -212,8 +212,17 @@ export function poolIssues(plan: PoolCheckFields): PoolIssue[] {
   }
   const created = createdCopies(plan);
   checkCreatedCopies(plan, issue);
-  // T10008: report MISSING_POOL here.
-  if (pool === undefined) return issues;
+  if (plan.environment?.previews !== undefined) {
+    // Previews come and go with anyone's pull request: none of them may create servers.
+    issue(
+      at,
+      'is refused in the environment of pull-request previews: OpsCrew never creates servers on demand for them; use poolMode: "kept" here, or put scaling.pool in another environment',
+    );
+  }
+  if (pool === undefined) {
+    issue(MISSING_POOL.path, MISSING_POOL.message);
+    return issues;
+  }
   const refusal = poolProviderRefusal(pool.provider);
   if (refusal !== undefined) issue([...at, "provider"], refusal);
 

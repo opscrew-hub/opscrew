@@ -103,7 +103,7 @@ describe("checkFiles", () => {
     expect(await checkFiles(deps, staging, REPO)).toEqual(files);
   });
 
-  it("refuses another environment's plan with web copies on demand, whose alerts it would drop (100)", async () => {
+  it("refuses another environment's plan with web copies on demand without a pool, whose alerts it would drop (100)", async () => {
     const { deps, at } = await project();
     const prod = checked(testPlan());
     const staging = checked(testPlan(), "staging", "staging.example.com");
@@ -112,7 +112,7 @@ describe("checkFiles", () => {
     await addOnDemandCopies(at("staging").files.plan);
     await expect(checkFiles(deps, prod, REPO)).rejects.toMatchObject({
       code: "ARTIFACT_INVALID",
-      message: expect.stringContaining('can\'t be "on-demand" yet'),
+      message: expect.stringContaining("scaling.pool: is required"),
     });
     // A teardown of prod reads the same plan and goes on: staging still has the check.
     expect(await teardownCheckSecretNames(deps.paths, prod)).not.toContain(CHECK_SECRETS.sshKey);

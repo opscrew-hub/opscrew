@@ -525,7 +525,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
 
   it("validates on-demand cloud pools against the pool's provider and its token's probe (ADR 0042 v2)", async () => {
     const base = await basePlan();
-    // Written over the parsed plan: a plan refuses the pool until on-demand is built (T10008).
+    // Written over the parsed plan: each policy below is passed beside it.
     const onDemandPlan = {
       ...DeployPlanSchema.parse({
         ...base,
@@ -629,9 +629,20 @@ describe("058 controller policy schemas (plan-schema)", () => {
       'scaling.pool.provider can\'t be "contabo"',
     );
 
-    // Refuses a plan without the pool's fields
-    expect(controllerInstallIssues({ ...onDemandPlan, scaling: {} }, facts).join(" ")).toContain(
-      "scaling.pool is required",
+    // Refuses a plan without the pool's fields, and says it once
+    expect(
+      controllerInstallIssues({ ...onDemandPlan, scaling: {} }, facts).filter((issue) =>
+        issue.startsWith("scaling.pool is required"),
+      ),
+    ).toHaveLength(1);
+
+    // Refuses the environment of pull-request previews
+    const withPreviews = {
+      ...onDemandPlan,
+      environment: { previews: { cap: 3, lifetimeDays: 7, domain: "pr.example.com" } },
+    } as unknown as typeof onDemandPlan;
+    expect(controllerInstallIssues(withPreviews, facts)).toContainEqual(
+      expect.stringMatching(/^scaling\.pool is refused in the environment of/),
     );
 
     // Refuses copy name colliding with persistent plan.servers

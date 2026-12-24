@@ -53,6 +53,7 @@ import {
   type DeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { requireSamePoolId } from "../shared/pool-id";
 import {
   leftPool,
   type PoolRecord,
@@ -150,7 +151,7 @@ type Removal =
 
 /**
  * The pool that goes with the whole app: this computer's record. Without one another computer may have
- * installed the plan's: from then on its slots have keys.
+ * installed the plan's: from then on its slots have keys. Its id only that computer and `app` know.
  */
 export async function wholePool(
   deps: Pick<PhaseDeps, "paths">,
@@ -444,6 +445,7 @@ async function planOnApp(
     );
   }
   const recipe = facts.pool?.recipes?.[app];
+  requireSamePoolId(deps, known, { plan, onApp: recipe?.poolId, command });
   if (program && known === undefined && what === "left") {
     // Without its recipe OpsCrew can't tell, so it changes nothing.
     if (recipe === undefined) {

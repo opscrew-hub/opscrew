@@ -1449,8 +1449,8 @@ describe("the controller of a pool on demand in a host plan", () => {
   it("installs the script for servers on demand, and says so in root's drop-in", () => {
     for (const each of [web(), desired, workers()]) {
       const plan = planAutoscale({ app: "shop", desired: each });
-      expect(plan.steps.map((step) => step.id)).toEqual(["pool", "autoscale"]);
-      const step = plan.steps[1];
+      expect(plan.steps.map((step) => step.id)).toEqual(["pool", "pool-rehearsal", "autoscale"]);
+      const step = plan.steps[2];
       if (step === undefined) throw new Error("no step");
       expect(step.params).toMatchObject({
         onDemand: "wg-opscrew4",
@@ -1476,7 +1476,7 @@ describe("the controller of a pool on demand in a host plan", () => {
   });
 
   it("is in place once its files are, and a controller of kept servers isn't", () => {
-    const step = planAutoscale({ app: "shop", desired }).steps[1];
+    const step = planAutoscale({ app: "shop", desired }).steps[2];
     const file = (sha256: unknown) => ({ mode: "644", owner: "root", sha256: String(sha256) });
     const { params } = step ?? { params: {} as Record<string, unknown> };
     const dropIn = (pool: boolean) =>
@@ -1527,7 +1527,7 @@ describe("the controller of a pool on demand in a host plan", () => {
     expect(renderAutoscaleScript({ pool: true, workers: false })).toBe(text);
     expect(renderAutoscaleScript({ pool: true, workers: true })).toBe(text);
     const hashes = [web(), workers(), desired].map(
-      (each) => planAutoscale({ app: "shop", desired: each }).steps[1]?.params.scriptSha256,
+      (each) => planAutoscale({ app: "shop", desired: each }).steps[2]?.params.scriptSha256,
     );
     expect(new Set(hashes)).toEqual(new Set([sha256Hex(text)]));
   });

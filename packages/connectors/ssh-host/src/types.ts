@@ -80,6 +80,7 @@ export const HOST_STEP_IDS = [
   "copy-control",
   "crash-loop",
   "pool",
+  "pool-rehearsal",
   "autoscale",
   "autoscale-pool",
   "grant",
@@ -1251,6 +1252,8 @@ export interface ApplyOptions {
    * steps for such a login is refused without it.
    */
   rootImage?: string;
+  /** Told how far a long step is (`pool-rehearsal`), in words for the user, while it runs. */
+  onProgress?: (text: string) => void;
   /** Seconds before the server undoes an sshd/ufw change on its own (default 180). */
   deadManSeconds?: number;
   /** OpsCrew version written to the host record (default: this package's version). */

@@ -14,6 +14,7 @@ import {
   newPoolSlots,
   POOL_SCRIPT,
   POOL_SHA256,
+  PoolIdSchema,
   type PoolRecipe,
   PoolRecipeSchema,
 } from "@opscrew/controllers";
@@ -37,13 +38,14 @@ import {
 } from "./created-boot";
 import {
   CREATED_COPIES_SCRIPT,
+  CREATED_ENDING_TEXT,
   CREATED_SLOTS_FILE,
   createdCopiesScriptSha256,
   createdSlotsText,
   renderCreatedCopiesScript,
 } from "./created-copies";
 import type { AutoscaleFacts } from "./facts";
-import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+import { LISTED_AWK, POOL_REHEARSAL_FILE, POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -73,6 +75,10 @@ const ALERT_AFTER_SEC = 600;
 /** How long one round may take before it is stopped, and started again a minute later. */
 const ROUND_SEC = 180;
 const ROUNDS = 4;
+/** What stopping the copy on a server that an install tried and left behind may take of one run. */
+const STOP_ABANDONED_SEC = 150;
+/** How long after the install's last sign of life a worker's copy there may go on with its job. */
+const ABANDONED_JOB_SEC = 660;
 
 export const controllersDir = (app: string) => `${APPS_DIR}/${app}/.controllers`;
 
@@ -106,6 +112,7 @@ export function poolRecipeText(app: string, environment: string, desired: Desire
     controller: "pool",
     app,
     environment,
+    poolId: desired.poolId,
     provider: desired.provider,
     location: desired.location,
     startedHours: desired.startedHours,
@@ -198,6 +205,22 @@ const TROUBLE_AWK = `
   END { for (key in said) if (said[key] != "") print (key in from ? from[key] : now) " " key " " said[key] }
 `;
 
+/**
+ * `pool_free <file>`: whether `pool.slots` says that the provider's list had nothing of the pool, and
+ * no slot has or may have a server. One that was asked for, or whose create had no clear end, may.
+ */
+const POOL_FREE_SH = `pool_free() { # file, the start of app it must be from (any without one)
+  [ -f "$1" ] && [ ! -L "$1" ] && awk -v boot="\${2:-}" '
+    NR == 1 { if ($0 !~ /^slots 1 0 [0-9a-f-]+ ([0-9]+|-)$/ || (boot != "" && $4 != boot)) bad = 1; next }
+    whole { bad = 1 }
+    $0 == "end" { whole = 1; next }
+    $2 != "none" && $2 != "waiting" { bad = 1 }
+    END { exit (bad || !whole) }' "$1"
+}
+`;
+export const POOL_FREE_FN = `${BOOT_ID_SH}
+${POOL_FREE_SH}`;
+
 /** The script of \`opscrew-pool@<app>\`: \`sh\` for dash and BusyBox. */
 export function renderPoolScript(): string {
   return `#!/bin/sh
@@ -235,9 +258,11 @@ TROUBLE_FILE="$CTRL_DIR/pool.trouble"
 ALERTED_FILE="$CTRL_DIR/pool.alerted"
 ACTIONS_LOG="$CTRL_DIR/actions.log"
 LOCK_FILE="$CTRL_DIR/${POOL_LOCK_FILE}"
+REHEARSAL_FILE="$CTRL_DIR/${POOL_REHEARSAL_FILE}"
+CREATED_COPIES="\${OPSCREW_CREATED_COPIES:-${CREATED_COPIES_SCRIPT}}"
 NAME="opscrew-pool-$APP"
 
-for _p in "$APP_DIR" "$CTRL_DIR" "$RECIPE_FILE" "$PROGRAM" "$WANTED_FILE" "$SLOTS_FILE" "$TROUBLE_FILE" "$ALERTED_FILE" "$ACTIONS_LOG" "$LOCK_FILE"; do
+for _p in "$APP_DIR" "$CTRL_DIR" "$RECIPE_FILE" "$PROGRAM" "$WANTED_FILE" "$SLOTS_FILE" "$TROUBLE_FILE" "$ALERTED_FILE" "$ACTIONS_LOG" "$LOCK_FILE" "$REHEARSAL_FILE"; do
   if [ -L "$_p" ]; then echo "pool: refusing symlink $_p" >&2; exit 2; fi
 done
 [ -d "$CTRL_DIR" ] || exit 0
@@ -294,6 +319,30 @@ if [ ! -f "$RECIPE_FILE" ] || [ "$(sha_of "$RECIPE_FILE")" != "$EXPECTED_RECIPE_
 fi
 if [ ! -f "$PROGRAM" ] || [ "$(sha_of "$PROGRAM")" != "$EXPECTED_PROGRAM_SHA" ]; then
   refuse_changed "The program for servers on demand ($PROGRAM) isn't the one you approved, so none is made or deleted. Run \\\`npx opscrew provision\\\` to put it back."
+fi
+
+${POOL_FREE_SH}
+# An install makes one server to try it, and holds a lock on this file until that server is deleted.
+# With nobody at it the install was cut off, or it couldn't delete the server: it goes now, whatever it
+# runs. A worker's copy gets the time to end its job first.
+ABANDONED=no
+if [ -r "$REHEARSAL_FILE" ]; then
+  exec 6< "$REHEARSAL_FILE"
+  if flock -n 6; then ABANDONED=yes; fi
+  exec 6<&-
+fi
+if [ "$ABANDONED" = yes ] && [ "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" != "remove 1 $BOOT" ]; then
+  _ab_said=$(OPSCREW_POOL_GOES=1 timeout ${STOP_ABANDONED_SEC} sh "$CREATED_COPIES" "$APP" stop-all < /dev/null 2>/dev/null 8>&-) || true
+  _ab_age=$((NOW_SEC - $(stat -c %Y "$REHEARSAL_FILE" 2>/dev/null || echo 0)))
+  case "$_ab_said" in
+    *"${CREATED_ENDING_TEXT}"*) if [ "$_ab_age" -ge 0 ] && [ "$_ab_age" -lt ${ABANDONED_JOB_SEC} ]; then ABANDONED=ending; fi ;;
+  esac
+  if [ "$ABANDONED" = yes ]; then
+    _ab_tmp=$(mktemp "$CTRL_DIR/.pool-wanted.XXXXXX")
+    printf 'remove 1 %s\\nend\\n' "$BOOT" > "$_ab_tmp"
+    chmod 0640 "$_ab_tmp"
+    mv -f "$_ab_tmp" "$WANTED_FILE"
+  fi
 fi
 
 # printf is the shell's own, so nothing of this is an argument that others on the server can see.
@@ -384,6 +433,13 @@ file "*)
   rm -f "$SAID.notes"
   if printf '%s\\n' "$OUT" | grep -qxF again; then MORE=yes; fi
 done
+
+# Nothing is left of the server that an install tried. Its file goes last, so this is done again if cut.
+# Without its file a removal of the whole pool has taken over, and what is in pool.wanted is that one's.
+if [ "$ABANDONED" = yes ] && [ "$KNOWN" = yes ] && [ -e "$REHEARSAL_FILE" ] && pool_free "$SLOTS_FILE" "$BOOT"; then
+  rm -f "$WANTED_FILE"
+  rm -f "$REHEARSAL_FILE"
+fi
 
 # What has been wrong or unfinished for ten minutes alerts, then once an hour while it lasts.
 _tf_tmp=$(mktemp "$CTRL_DIR/.trouble.XXXXXX")
@@ -503,6 +559,8 @@ export function poolControllerStep(
   const inPlace =
     installed !== undefined &&
     installed.timers[app] === true &&
+    // Until this step takes it back, the program deletes every server and nothing scales.
+    installed.going?.includes(app) !== true &&
     servers.every(({ name }) => keys[name] !== undefined && !retiredKeys.includes(keys[name])) &&
     [
       ...poolFiles({ app, recipe, nodeImage, firstBoot, servers }),
@@ -526,7 +584,7 @@ export function poolControllerStep(
     state: inPlace ? "in-place" : "change",
     reason: inPlace
       ? "The program, its timer and the approved recipe are already in place."
-      : `Installs ${POOL_CONTROLLER_SCRIPT}, its program, a timer that runs it every 60 seconds, and ${poolRecipePath(app)}. It makes only ${desired.slots.map((slot) => slot.name).join(", ")} (${prices.join("; ")}), one at a time, and deletes one once the scaling controller saw its copy stopped. Each gets a key of its own for the app's private network, made on app. It goes only into the data that server starts with, which your provider keeps while the server exists.${retiredKeys.length === 0 ? "" : ` ${retiredKeys.length === 1 ? "One earlier key is" : `${retiredKeys.length} earlier keys are`} given up for new ones, and a server that started with one is replaced.`} ${CREATED_COPIES_SCRIPT} keeps their copies on the release and the settings that app runs.`,
+      : `Installs ${POOL_CONTROLLER_SCRIPT}, its program, a timer that runs it every 60 seconds, and ${poolRecipePath(app)}. The pool's own id is ${desired.poolId}: every server, address and disk that the program makes carries it at your provider, and the program counts, uses and deletes nothing without it. It makes only ${desired.slots.map((slot) => slot.name).join(", ")} (${prices.join("; ")}), one at a time, and deletes one once the scaling controller saw its copy stopped. Each gets a key of its own for the app's private network, made on app. It goes only into the data that server starts with, which your provider keeps while the server exists.${retiredKeys.length === 0 ? "" : ` ${retiredKeys.length === 1 ? "One earlier key is" : `${retiredKeys.length} earlier keys are`} given up for new ones, and a server that started with one is replaced.`} ${CREATED_COPIES_SCRIPT} keeps their copies on the release and the settings that app runs.`,
     params: {
       app,
       recipe,
@@ -552,26 +610,14 @@ export function poolControllerStep(
 export const POOL_NAMES_SED = `sed -n 's/^      "name": "\\([a-z][a-z0-9-]*\\)",$/\\1/p'`;
 
 /**
- * `pool_free <file>`: whether `pool.slots` says that the provider's list had nothing of the pool, and
- * no slot has or may have a server. One that was asked for, or whose create had no clear end, may.
- */
-export const POOL_FREE_FN = `${BOOT_ID_SH}
-pool_free() { # file, the start of app it must be from (any without one)
-  [ -f "$1" ] && [ ! -L "$1" ] && awk -v boot="\${2:-}" '
-    NR == 1 { if ($0 !~ /^slots 1 0 [0-9a-f-]+ ([0-9]+|-)$/ || (boot != "" && $4 != boot)) bad = 1; next }
-    whole { bad = 1 }
-    $0 == "end" { whole = 1; next }
-    $2 != "none" && $2 != "waiting" { bad = 1 }
-    END { exit (bad || !whole) }' "$1"
-}
-`;
-
-/**
  * Read-only part of the autoscaler's inspection: `pool <path> <mode> <owner> <sha256>` for each file
  * of the program that is there, `pool-timer <app>` for each timer that is on, `pool-key <app> <server>
  * <public key>` for each server it can make, `pool-token <app>` for each credential, `pool-set <app>`
- * for each app with settings for the copies on such servers, and `pool-recipe <app> <provider>
- * <location> <name>…`. It needs the snippet's `stat_hash`.
+ * for each app with settings for the copies on such servers, `pool-release <app>` where they have a
+ * release, `pool-rehearsed <app> <provider> <location>` where an install tried one, `pool-going <app>`
+ * where a removal began to take the pool away, `pool-recipe <app> <pool's id> <provider> <location>
+ * <name>…`, and `pool-listed <app> <name>/<id>…` with what the program's last list had. It needs the
+ * snippet's `stat_hash`.
  */
 export const POOL_INSPECT_SNIPPET = `
 for f in ${POOL_CONTROLLER_SCRIPT} ${POOL_CONTROLLER_PROGRAM} ${POOL_SERVICE_UNIT} ${POOL_TIMER_UNIT} /etc/systemd/system/opscrew-pool@*.service.d/recipe.conf ${APPS_DIR}/*/.controllers/pool.json ${APPS_DIR}/*/.controllers/${CREATED_SLOTS_FILE} ${CREATED_COPIES_SCRIPT} ${firstBootTemplatePath("*")}; do
@@ -599,11 +645,31 @@ for f in ${APPS_DIR}/*/.controllers/created; do
   a=\${f%/.controllers/created}
   echo "pool-set \${a##*/}"
 done
+for f in ${poolSecretsDir("*")}/rehearsed; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  a=\${f%/rehearsed}
+  echo "pool-rehearsed \${a##*/} $(head -n 1 "$f")"
+done
+for f in ${APPS_DIR}/*/.controllers/created/image; do
+  [ -f "$f" ] || continue
+  a=\${f%/.controllers/created/image}
+  echo "pool-release \${a##*/}"
+done
+for f in ${APPS_DIR}/*/.controllers/${POOL_WANTED_FILE}; do
+  [ -f "$f" ] && [ ! -L "$f" ] && [ ! -e "\${f%/*}/${POOL_REHEARSAL_FILE}" ] || continue
+  a=\${f%/.controllers/*}
+  case "$(head -n 1 "$f")" in "remove 1" | "remove 1 "*) echo "pool-going \${a##*/}" ;; esac
+done
 for f in ${APPS_DIR}/*/.controllers/pool.json; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   a=\${f#${APPS_DIR}/}
-  echo "pool-recipe \${a%%/*} $(sed -n -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$f" | tr '\\n' ' ')$(${POOL_NAMES_SED} "$f" | tr '\\n' ' ')"
+  c=\${f%/*}
+  if [ -f "$c/${POOL_SLOTS_FILE}" ] && [ ! -L "$c/${POOL_SLOTS_FILE}" ]; then echo "pool-listed \${a%%/*} $(awk '${LISTED_AWK}' "$c/${POOL_SLOTS_FILE}" | tr '\\n' ' ')"; fi
+  echo "pool-recipe \${a%%/*} $(sed -n -e 's/^  "poolId": "\\([^"]*\\)",$/\\1/p' -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$f" | tr '\\n' ' ')$(${POOL_NAMES_SED} "$f" | tr '\\n' ' ')"
 done`.trim();
+
+/** A server as {@link LISTED_AWK} has it: its name, and its id at the provider or `-`. */
+const LISTED_SERVER = /^([a-z][a-z0-9-]*)\/([^\s/]+)$/;
 
 /** Reads the lines of {@link POOL_INSPECT_SNIPPET}; undefined when there are none. */
 export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
@@ -612,6 +678,10 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
   const keys: Record<string, Record<string, string>> = {};
   const tokens: string[] = [];
   const sets: string[] = [];
+  const releases: string[] = [];
+  const going: string[] = [];
+  const listed: NonNullable<NonNullable<AutoscaleFacts["pool"]>["listed"]> = {};
+  const rehearsed: Record<string, string> = {};
   const recipes: NonNullable<NonNullable<AutoscaleFacts["pool"]>["recipes"]> = {};
   for (const line of text.split(/\r?\n/)) {
     const words = line.trim().split(/\s+/);
@@ -626,10 +696,23 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
       tokens.push(name);
     } else if (kind === "pool-set" && AppNameSchema.safeParse(name).success) {
       sets.push(name);
+    } else if (kind === "pool-release" && AppNameSchema.safeParse(name).success) {
+      releases.push(name);
+    } else if (kind === "pool-going" && AppNameSchema.safeParse(name).success) {
+      going.push(name);
+    } else if (kind === "pool-listed" && AppNameSchema.safeParse(name).success) {
+      const there = words.slice(2).flatMap((word) => {
+        const [, server, id] = LISTED_SERVER.exec(word) ?? [];
+        return server === undefined ? [] : [id === "-" ? { name: server } : { name: server, id }];
+      });
+      if (there.length > 0) listed[name] = there;
+    } else if (kind === "pool-rehearsed" && AppNameSchema.safeParse(name).success) {
+      if (words.length === 4) rehearsed[name] = `${mode} ${owner}`;
     } else if (kind === "pool-recipe" && AppNameSchema.safeParse(name).success) {
-      const [, , provider, location, ...slots] = words;
-      if (provider !== undefined && location !== undefined && slots.length > 0) {
-        recipes[name] = { provider, location, slots };
+      const [, , id, provider, location, ...slots] = words;
+      const poolId = PoolIdSchema.safeParse(id).data;
+      if (poolId !== undefined && provider && location && slots.length > 0) {
+        recipes[name] = { poolId, provider, location, slots };
       }
     }
   }
@@ -641,6 +724,10 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
     ...(Object.keys(keys).length === 0 ? {} : { keys }),
     ...(tokens.length === 0 ? {} : { tokens }),
     ...(sets.length === 0 ? {} : { sets }),
+    ...(releases.length === 0 ? {} : { releases }),
+    ...(going.length === 0 ? {} : { going }),
+    ...(Object.keys(listed).length === 0 ? {} : { listed }),
+    ...(Object.keys(rehearsed).length === 0 ? {} : { rehearsed }),
     ...(Object.keys(recipes).length === 0 ? {} : { recipes }),
   };
 }
@@ -692,6 +779,7 @@ export function poolControllerStepScripts(step: HostStep): StepScripts {
     SLOTS_FILE: `${controllersDir(p.app)}/${POOL_SLOTS_FILE}`,
     WANTED_FILE: `${controllersDir(p.app)}/${POOL_WANTED_FILE}`,
     RECIPE_FILE: poolRecipePath(p.app),
+    POOL_ID: recipe.poolId,
     PLACE: `${recipe.provider} ${recipe.location}`,
     NAMES: recipe.slots.map((slot) => slot.name).join(" "),
     DROPIN_FILE: poolDropInPath(p.app),
@@ -720,7 +808,12 @@ done
       "pool.check",
       scriptParams,
       `${CREATED_SLOTS_SH}
-${ready}if [ -z "$wrong" ] && slots_right && [ -f "$SLOTS_FILE" ] && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
+going=no
+# A removal began, unless it is what an install left of the server it tried.
+if [ ! -e "$CTRL_DIR/${POOL_REHEARSAL_FILE}" ]; then
+  case "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" in "remove 1" | "remove 1 "*) going=yes ;; esac
+fi
+${ready}if [ "$going" = no ] && [ -z "$wrong" ] && slots_right && [ -f "$SLOTS_FILE" ] && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
   echo state=in-place
 else
   echo state=change
@@ -742,9 +835,13 @@ if [ ! -e "$LOCK_FILE" ]; then
 fi
 exec 8< "$LOCK_FILE"
 flock -w 240 8 || fail "The program for servers on demand is still at work. Nothing was changed. Try again in a few minutes."
-# A server of a name, a provider or a location that goes would be on no list any more, and cost on.
+# A server of an id, a name, a provider or a location that goes would be on no list any more, and cost on.
 if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   goes=no
+  id=$(sed -n 's/^  "poolId": "\\([^"]*\\)",$/\\1/p' "$RECIPE_FILE")
+  if [ -n "$id" ] && [ "$id" != "$POOL_ID" ]; then
+    fail "The pool on app has the id $id, and this plan has $POOL_ID: another computer installed that one. With this one's id nobody would find its servers at your provider, so the program there stays as it is."
+  fi
   was=$(sed -n -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$RECIPE_FILE" | tr '\\n' ' ')
   if [ "\${was% }" != "$PLACE" ]; then goes=yes; fi
   for name in $(${POOL_NAMES_SED} "$RECIPE_FILE"); do

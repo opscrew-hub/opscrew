@@ -656,6 +656,8 @@ audit model (Follow-up PR 6).
    - Verifies that:
      - the token authenticates against the provider API;
      - the token is **not** identical to OpsCrew's own provisioning token;
+     - (since 2026-12-24 by the pool's own random id, never by labels or names alone: feature 100's
+       `plan.md`, point 13)
      - every server, volume, network, firewall, SSH key, snapshot, custom image, load balancer,
        primary IP, floating IP, certificate, and placement group visible to the token belongs
        strictly to this app's pool (matching pool labels `managed-by=opscrew` and
@@ -757,7 +759,8 @@ with the pool's state on `app`, `provision` didn't know those servers either.
      as the deploy user and gets the token through `LoadCredential=`. It checks its recipe by the
      hash in the root-owned drop-in, and refuses a name, a count or a price outside it.
    - While a server is made or deleted, that worker, or the web, gets no other change.
-5. **The provider's list is the state.** Each run lists everything with the pool's labels.
+5. **The provider's list is the state.** Each run lists everything that carries the pool's own random id
+   (2026-12-24; until then the pool's labels). Nothing without it is counted, used or deleted.
    - The program looks for a name before it creates it, and creates one server at a time.
    - It labels the address and disks that come with a server.
    - It deletes what isn't wanted, every run, until the list shows nothing of it: server,

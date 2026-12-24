@@ -9,7 +9,7 @@ import type {
   ServerPoolApi,
   ServerPoolOptions,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor, realSleep } from "@opscrew/core";
+import { listText, OpsCrewError, Redactor, realSleep } from "@opscrew/core";
 import { z } from "zod";
 import declaration from "../declaration.json";
 import { decimal, HETZNER_OTHER_API_URL, HetznerClient, HetznerRequestError } from "./client";
@@ -26,7 +26,10 @@ const LOOK_DELAY_MS = 5_000;
 /** Hetzner's codes for a delete it refuses only until something else has finished. */
 const NOT_YET = ["conflict", "locked", "must_be_unassigned"];
 
-/** How many things outside the pool the probe names. */
+/** The label that makes something the pool's. */
+const ID_LABEL = "opscrew-pool-id";
+
+/** How many things of others the probe names. It names all that have this app's labels. */
 const MAX_NAMED = 10;
 
 const labelsSchema = z.record(z.string(), z.string());
@@ -88,7 +91,7 @@ interface ProbedKind {
   path: string;
   key: string;
   query?: Record<string, string>;
-  /** Kinds the pool itself makes: the only ones that may be there, with its labels. */
+  /** Kinds the pool itself makes: the only ones that may be there, with its id. */
   pool?: true;
   /** On `api.hetzner.com`, which takes the same token. */
   other?: true;
@@ -119,14 +122,15 @@ const PROBED_KINDS: readonly ProbedKind[] = [
 /**
  * The servers a controller creates and deletes at Hetzner Cloud, in a project of their own
  * (`ServerPoolApi`). A server has the labels below and so does its address, which is a resource of
- * its own; its disk is part of it. It has IPv4 only, and no SSH key.
+ * its own; its disk is part of it. Only the label with the pool's id makes them the pool's. A server
+ * has IPv4 only, and no SSH key.
  */
 export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   const token = options.credentials[TOKEN_VAR]?.trim();
   if (token === undefined || token === "") {
     throw new OpsCrewError("CREDENTIALS_MISSING", `${TOKEN_VAR} is not set.`, { hint: TOKEN_HINT });
   }
-  const { app, location } = options;
+  const { app, environment, poolId, location } = options;
   const redactor = options.redactor ?? new Redactor();
   redactor.addLiteral(token, TOKEN_VAR);
   const sleep = options.sleep ?? realSleep;
@@ -153,28 +157,33 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   const other = clientOf(token, { baseUrl: HETZNER_OTHER_API_URL, tokenHint: TOKEN_HINT });
 
   // No `app` label: what looks for the app's own servers never takes one of these for them.
-  const labels = {
+  const appLabels = {
     "managed-by": "opscrew",
     "opscrew-pool": app,
-    "opscrew-environment": options.environment,
+    "opscrew-environment": environment,
   };
-  const labelSelector = Object.entries(labels)
-    .map(([key, value]) => `${key}=${value}`)
-    .join(",");
-  const isPools = (of: Record<string, string> | undefined) =>
-    Object.entries(labels).every(([key, value]) => of?.[key] === value);
-  const labelsOf = (name: string) => ({ ...labels, "opscrew-copy": name });
+  const isPools = (of: Record<string, string> | undefined) => of?.[ID_LABEL] === poolId;
+  /** Whether it is of an app with this name and environment. That alone doesn't make it the pool's. */
+  const hasAppLabels = (of: Record<string, string> | undefined) =>
+    Object.entries(appLabels).every(([key, value]) => of?.[key] === value);
+  const labelsOf = (name: string) => ({
+    ...appLabels,
+    [ID_LABEL]: poolId,
+    "opscrew-copy": name,
+  });
   const nameOf = (item: { name: string; labels: Record<string, string> }) =>
     item.labels["opscrew-copy"] ?? item.name;
   const nameAtHetzner = (name: string) => `${app}-${name}`;
 
-  /** What has the pool's labels. The labels are read again here: a delete depends on them. */
+  /** What has the pool's id. The label is read again here: a delete depends on it. */
   async function poolsOwn<T extends { labels: Record<string, string> }>(
     path: string,
     key: string,
     item: z.ZodType<T>,
   ): Promise<T[]> {
-    const listed = await client.listWhole(path, key, item, { label_selector: labelSelector });
+    const listed = await client.listWhole(path, key, item, {
+      label_selector: `${ID_LABEL}=${poolId}`,
+    });
     return listed.filter((one) => isPools(one.labels));
   }
   const servers = () => poolsOwn("/servers", "servers", serverSchema);
@@ -355,11 +364,15 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
     return { amount: Math.round((server + address) * 1e6) / 1e6, currency: pricing.currency };
   }
 
-  /** What the token's project holds besides the pool, in words. */
-  async function outsidePool(): Promise<string[]> {
-    const found: string[] = [];
-    const add = (what: string, item: z.infer<typeof anythingSchema>) =>
-      found.push(`${what} ${item.name || item.description || item.id}`);
+  /** What the token's project holds besides the pool, in words: this app's by its labels, and others. */
+  async function outsidePool(): Promise<{ namesakes: string[]; others: string[] }> {
+    const found = { namesakes: [] as string[], others: [] as string[] };
+    const add = (what: string, item: z.infer<typeof anythingSchema>) => {
+      const name = item.name || item.description;
+      const text = !name ? item.id : item.id === undefined ? name : `${name} (id ${item.id})`;
+      const namesake = hasAppLabels(item.labels) && !isPools(item.labels);
+      found[namesake ? "namesakes" : "others"].push(`${what} ${text}`);
+    };
     for (const kind of PROBED_KINDS) {
       const from = kind.other ? other : client;
       for (const item of await from.listWhole(kind.path, kind.key, anythingSchema, kind.query)) {
@@ -386,13 +399,20 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
         `${TOKEN_VAR} is the token OpsCrew itself uses (HCLOUD_TOKEN). Create a separate project in the Hetzner Cloud Console for the pool alone, and a token in it.`,
       );
     }
-    const outside = await outsidePool();
-    if (outside.length > 0) {
-      const more = outside.length - MAX_NAMED;
-      return refuse(
-        `The Hetzner project of ${TOKEN_VAR} holds more than the servers of this pool: ${outside.slice(0, MAX_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}. Whoever has that token could delete them. Create a project for this pool alone, and a token in it.`,
+    const { namesakes, others } = await outsidePool();
+    const outside: string[] = [];
+    if (others.length > 0) {
+      const more = others.length - MAX_NAMED;
+      outside.push(
+        `The Hetzner project of ${TOKEN_VAR} holds more than the servers of this pool: ${others.slice(0, MAX_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}. Whoever has that token could delete them. Create a project for this pool alone, and a token in it.`,
       );
     }
+    if (namesakes.length > 0) {
+      outside.push(
+        `The Hetzner project of ${TOKEN_VAR} has ${listText(namesakes)} with the labels of ${app} (${environment}), but without the id of this pool (${poolId}), so this pool didn't make them.`,
+      );
+    }
+    if (outside.length > 0) return refuse(outside.join(" "));
     if (own === undefined) return { ok: true };
     const [server] = (await clientOf(own).listWhole("/servers", "servers", ownServerSchema)).filter(
       (one) => !isPools(one.labels),
@@ -430,7 +450,7 @@ function isRefused(error: unknown): error is HetznerRequestError {
   return error instanceof HetznerRequestError && error.refused;
 }
 
-/** The name is taken in the pool's project by something without the pool's labels. */
+/** The name is taken in the pool's project by something without the pool's id. */
 function nameTaken(error: HetznerRequestError): HetznerRequestError {
   return new HetznerRequestError("PROVIDER_ERROR", error.message, {
     hint: "The pool's Hetzner project has something of that name that isn't the pool's. Look at it in the Hetzner Cloud Console, and rename or delete it there.",

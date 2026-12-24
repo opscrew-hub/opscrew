@@ -174,6 +174,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
   pool: "The program that makes and deletes servers on demand (units, script, bundle and recipe)",
+  "pool-rehearsal": "The try of one server on demand",
   autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
   "autoscale-pool": "The on-demand pool's credential on app",
 };
@@ -1004,6 +1005,10 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "pool":
       return [
         "The recipe, units, script, bundle or timer of the program that makes and deletes servers on demand differs from the approved plan.",
+      ];
+    case "pool-rehearsal":
+      return [
+        "No server on demand was tried yet where the approved plan makes them, so scaling with them isn't on.",
       ];
     case "autoscale-pool":
       return ["The on-demand pool's credential on app is missing or isn't the approved one."];

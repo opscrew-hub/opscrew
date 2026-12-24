@@ -15,7 +15,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { appEnvText, copyServerAppEnv, parseDotenv } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { writePoolRecord } from "../shared/pool-record";
@@ -29,12 +29,6 @@ import {
   switchWorld,
 } from "./__fixtures__/switch";
 import { promoteReplica } from "./promote";
-
-// A plan with a pool can't be saved until T10008 turns it on.
-vi.mock("@opscrew/plan-schema", async (original) => {
-  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
-  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
-});
 
 const SET = ".controllers/created/app.env";
 const UPLOAD = "created/app.env";

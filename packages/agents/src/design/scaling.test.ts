@@ -395,7 +395,7 @@ describe("autoscaleThresholdWarnings (100, T10016)", () => {
 });
 
 describe("a design with web copies on demand (100, T10017)", () => {
-  it("takes a pool with only a provider and a location, up to T10008's refusal", async () => {
+  it("takes a pool with only a provider and a location, and adds the rest", async () => {
     const deps = await setup();
     const hourly = { amount: 0.01, currency: "EUR" as const };
     const catalog = new MemoryCatalog(
@@ -409,7 +409,7 @@ describe("a design with web copies on demand (100, T10017)", () => {
     );
     const design = () => runDesign(deps, { catalog, keys: testKeyMaker() });
     await design();
-    const written = async (cap: number) => {
+    const designed = async (cap: number) => {
       await editPlan(deps, (raw) => {
         raw.scaling = {
           loadBalancer: { kind: "edge" },
@@ -426,11 +426,19 @@ describe("a design with web copies on demand (100, T10017)", () => {
           pool: { provider: "hetzner", location: "nbg1" },
         };
       });
-      const error = await design().catch((e: unknown) => e);
-      return `${error} ${(error as OpsCrewError).hint}`;
+      return design();
     };
-    expect(await written(200)).toContain('can\'t be "on-demand" yet');
-    expect(await written(10)).toContain("over monthlyBudgetCap");
+    await expect(designed(10)).rejects.toThrow("over monthlyBudgetCap");
+    await designed(200);
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    expect(plan.scaling?.pool).toMatchObject({
+      provider: "hetzner",
+      location: "nbg1",
+      sizes: [{ runs: "app", hourlyPrice: { currency: "EUR" } }],
+      slots: [{ name: "web-9" }],
+    });
+    // The copies reach the app's server and its database over the plan's own network.
+    expect(plan.network?.members.map((member) => member.name)).toContain("app");
   });
 });
 
