@@ -1116,16 +1116,17 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         approve("undo");
         expect(run(["--undo", HASH]).status).toBe(0);
         expectUndone();
-        // `stream`, after it, never began: it isn't touched.
+        // The others first, `jobs`, which may be what doesn't work, last. `stream`, after it, never
+        // began: it isn't touched.
         expect(lines(`${work}/exec.log`)).toEqual([
           "db change",
           "cache add",
           "jobs add",
-          "jobs add",
           "cache add",
           "db change",
-          "jobs drop",
+          "jobs add",
           "cache drop",
+          "jobs drop",
         ]);
         // Nothing was created again, and the app never switched.
         expect(recreatedList()).toEqual([]);
@@ -1160,6 +1161,60 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(run(["--undo", HASH]).status).toBe(0);
       expectUndone();
       expect(ran("cache add")).toBe(0);
+    });
+
+    it("puts the other services back before the one that stopped it, which is down", () => {
+      approve();
+      expect(run([HASH], { EXEC_CUT: "cache add" }).status).not.toBe(0);
+      expect(valid("db")).toEqual([value("db").new]);
+      rmSync(`${work}/running/cache`);
+      approve("undo");
+      const down = run(["--undo", HASH]);
+      expect(down.status).toBe(1);
+      expect(down.stderr).toContain(
+        "cache is not running, so OpsCrew could not change its value. Start it in the app's folder on the server with docker compose up -d cache.",
+      );
+      // The app runs on the old values, and so does db again.
+      expect(valid("db")).toEqual([value("db").old]);
+      expect(held()).toBe(true);
+      write(`${work}/running/cache`, "");
+      approve("undo");
+      const undone = run(["--undo", HASH]);
+      expect(undone.status, undone.output).toBe(0);
+      expectUndone();
+      expect(ran("db change")).toBe(2);
+    });
+
+    it("puts the other services back before the one that no longer starts, then that one", () => {
+      approve();
+      expect(run([HASH], { UP_FAIL: "search" }).status).toBe(1);
+      approve("undo");
+      const down = run(["--undo", HASH], { UP_FAIL: "search" });
+      expect(down.status).toBe(1);
+      expect(down.stderr).toContain("while restarting search");
+      expect(valid("db")).toEqual([value("db").old]);
+      approve("undo");
+      expect(run(["--undo", HASH]).status).toBe(0);
+      expectUndone();
+      expect(read(`${work}/created/search`)).toBe(envFiles("old")["search.env"]);
+    });
+
+    it("keeps the steps of the service that stopped it together, the last first", () => {
+      const step = (service: string, action: string): RotateStep => ({
+        service,
+        envFile: `${service}.env`,
+        mode: "dual",
+        begin: [play(action)],
+        finish: [],
+        recreate: false,
+      });
+      const steps = [step("db", "change"), step("cache", "user"), step("cache", "root")];
+      approve();
+      expect(run([HASH], { EXEC_FAIL: "cache root" }, { steps }).status).toBe(1);
+      rmSync(`${work}/exec.log`);
+      approve("undo");
+      expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
+      expect(lines(`${work}/exec.log`)).toEqual(["db change", "cache root", "cache user"]);
     });
 
     it("goes on after the last unit it finished, and the rotation waits for it", () => {
@@ -1242,6 +1297,31 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(result.status).toBe(0);
       expect(result.stderr).toContain("there is nothing to undo");
       expectUnchanged();
+    });
+
+    describe("where the rotation was cut off between its hold and its first state", () => {
+      it("removes that hold, and never another's", () => {
+        write(at(".snapshots/.held"), `rotation ${HASH}\n`);
+        approve("undo");
+        const result = run(["--undo", HASH]);
+        expect(result.status).toBe(0);
+        expect(result.stderr).toContain("there is nothing to undo");
+        expectUnchanged();
+        for (const hold of [`rotation ${OTHER}\n`, ""]) {
+          write(at(".snapshots/.held"), hold);
+          approve("undo");
+          expect(run(["--undo", HASH]).status).toBe(0);
+          expect(read(at(".snapshots/.held"))).toBe(hold);
+        }
+      });
+
+      it("rotates when it is run again under that hold", () => {
+        write(at(".snapshots/.held"), `rotation ${HASH}\n`);
+        approve();
+        const result = run();
+        expect(result.status, result.output).toBe(0);
+        expectRotated();
+      });
     });
 
     it("runs a step's own undo instead of its begin and finish swapped, after the app's switch back", () => {
@@ -1555,15 +1635,15 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     );
     approve("undo");
     expect(run(["--undo", HASH], {}, { steps }).status).toBe(0);
-    // Its `add` ran and its `grant` may have: both are reversed, the last first. Its `note` never
-    // began and isn't. Its finish drops the new value.
+    // Its `add` ran and its `grant` may have: both are reversed, the last first, after db. Its
+    // `note` never began and isn't. Its finish drops the new value.
     expect(lines(`${work}/exec.log`)).toEqual([
       "db change",
       "cache add",
       "cache grant",
+      "db change",
       "cache grant",
       "cache add",
-      "db change",
       "cache drop",
     ]);
     expect(valid("cache")).toEqual([value("cache").old]);

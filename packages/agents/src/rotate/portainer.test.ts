@@ -437,6 +437,31 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     expectNoValue(w, [...w.old.values(), ...now.values()], error.message, error.hint ?? "");
   });
 
+  it("undoes the other services before the one that stopped it, which does not run", async () => {
+    const w = await world();
+    w.docker.answer = (service) => (service === "cache" ? 1 : 0);
+    await failure(w.rotate(["db", "cache"]));
+    const next = await pendingNew(w);
+    w.docker.answer = () => 0;
+    w.docker.running.delete("cache");
+    w.docker.execs.length = 0;
+    const down = await failure(w.rotate(["db", "cache"], { undo: true }));
+    expect(down.message).toContain("cache does not run in the app's stack");
+    expect(down.hint).toContain("Start the stack in Portainer");
+    // The app runs on the old values, and so does db again.
+    expect(w.docker.execs.map((e) => [e.service, e.env])).toEqual([
+      ["db", { OPSCREW_OLD: next.get("db/password"), OPSCREW_NEW: w.old.get("db/password") }],
+    ]);
+    w.docker.running.add("cache");
+    expect(await w.rotate(["db", "cache"], { undo: true })).toMatchObject({ undone: true });
+    expect(w.docker.execs.filter((e) => e.service === "db")).toHaveLength(1);
+    expect(w.docker.execs.filter((e) => e.service === "cache").at(0)?.env).toEqual({
+      OPSCREW_OLD: next.get("cache/password"),
+      OPSCREW_NEW: w.old.get("cache/password"),
+    });
+    expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+  });
+
   it("refuses an undo once it began to drop the old values, and finishes when run again", async () => {
     const w = await world();
     let execs = 0;
