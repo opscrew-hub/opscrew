@@ -60,6 +60,11 @@ Override any individual component decision with repeatable `--set` flags:
 npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set pins.noNat=true
 ```
 
+A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
+one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
+brings its own compute. An app that is deployed also stays in its region, where its network and data
+are, until you give `--set region=<region>`: that makes everything anew there and copies no data.
+
 ### The app's database and cache
 
 An app that uses PostgreSQL or MySQL gets an RDS database, and one that uses Redis an ElastiCache
@@ -104,7 +109,7 @@ OpenTofu plan and blocks unsafe configurations:
   approval.
 - **Explicit CloudWatch log retention (`aws-cloudwatch-retention`):** every log group carries an
   explicit `retention_in_days` (default 30 days) so logs never grow forever.
-- **Cost traps avoided by default:** NAT Gateways (~$32/month per AZ before traffic) are avoided on
+- **Cost traps avoided by default:** a NAT Gateway (about $36.50/month before traffic) is avoided on
   `lean` and `balanced` in favor of public subnets with strict security groups + free S3 Gateway
   Endpoints; AWS Private CA ($400/month) is blocked in favor of free public ACM certificates.
 
@@ -211,7 +216,12 @@ from the app's own ECR repository, which is empty at first, so the first run cre
 and the rest without the function, and says so. The first deploy then pushes your image, and its
 workflow notes that the function doesn't exist yet. Run `npx opscrew provision` again: it creates
 the function from that image, with its URL and the domain's record. Each later deploy updates the
-function itself, and a later apply keeps the image it deployed.
+function itself, and a later apply keeps the image it deployed. Lambda takes an image whose app never
+starts, so the deploy asks the app's health route: when it answers only with server errors for 2
+minutes, the deploy puts the earlier image back and fails.
+
+On ECS, a deploy whose new version never starts fails after 10 minutes, and the version before it
+keeps serving; ECS goes on trying the new one until your next deploy.
 
 On Lightsail Containers, the service pulls your image straight from the app's ECR repository. Each
 deploy opens your app's port (`app.port` in `opscrew/plan.yaml`) and serves it at the service's
@@ -219,7 +229,8 @@ default domain, with a health check on your app's health route (`app.healthPath`
 200 to 399 passes). The deploy job sends the deployment and doesn't wait for it: follow the rollout
 in the Lightsail console (Containers, your service, Deployments), or run
 `aws lightsail get-container-service-deployments --service-name opscrew-<app>-<environment>`. Until
-the first deploy, the default domain answers "404 No Such Service".
+the first deploy, the default domain answers "404 No Such Service". When a new version never starts,
+Lightsail keeps the one before it, and the job is green all the same.
 
 On EC2 + Compose, `npx opscrew provision` sets up the deploy as on OpsCrew's servers. After the
 apply it waits for the instance to accept SSH and finish its first boot, pins its SSH host key and
@@ -479,7 +490,8 @@ and EC2 at the instance type's own price (OpsCrew knows the t4g, t3 and t3a type
 type the design says it has no price and leaves the instance out of the estimate). ECS on EC2 is
 priced per instance: the instance, its 30 GiB root volume and, without a NAT Gateway, its public
 IPv4 address. On Fargate each web and worker task has a public IPv4 address without a NAT Gateway,
-and none behind one. Lightsail is priced by its power (nano, micro or small) times its scale.
+and none behind one. The load balancer's price has its own two public IPv4 addresses in it. OpsCrew
+makes one NAT Gateway at most, and none in a network you already have. Lightsail is priced by its power (nano, micro or small) times its scale.
 
 The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the
 compute's architecture: an arm64 image through QEMU emulation, which makes the build slower than a
