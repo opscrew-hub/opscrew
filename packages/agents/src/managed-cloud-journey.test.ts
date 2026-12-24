@@ -764,6 +764,15 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect(store.values.get("SENTRY_DSN")).toBe("a-later-one");
   });
 
+  it("aren't the address OpsCrew gave the app with a domain it no longer has", async () => {
+    const set = { DEFAULT_URI: "https://old.example.com" };
+    const { deps, plan, store, provision } = await from0217("ecs-fargate", set, reads());
+    const env = [{ name: "DEFAULT_URI", secret: false, source: "derived" as const }];
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, app: { ...plan.app, env } });
+    await provision();
+    expect(store.values.get("DEFAULT_URI")).not.toContain("old.example.com");
+  });
+
   it("aren't the ones a plan listed before, which the store still has", async () => {
     const set = { DROPPED: "x" };
     const { store, provision } = await from0217("lightsail-containers", set, reads());
@@ -934,7 +943,12 @@ describe("a database of the user's own (#540)", () => {
     await expect(rotateCloudAppSecrets(deps, plan, ["database"], { engine })).rejects.toMatchObject(
       { message: expect.stringContaining("of your own") },
     );
+    await runDesign(deps, { setFlags: ["database.connect=false", "cache.connect=false"] });
     await provision();
+    expect(store.values.get("DATABASE_URL")).toBe(OWN);
+    await runDesign(deps, { setFlags });
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
     for (const text of [approvalOf(deps), deps.reporter.text()]) {
       expect(text).toMatch(
         /DATABASE_URL leaves the database it has now.*isn't copied.*database\.connect=false/s,

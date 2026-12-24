@@ -67,6 +67,7 @@ import {
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
+import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
@@ -612,14 +613,55 @@ export function awsStoreReader(
   plan: DeployPlan,
   target: AwsTarget,
   connector: ManagedCloudConnector,
-): Pick<ManagedCloudConnector, "storedSecrets" | "readCachePassword"> {
+): Pick<ManagedCloudConnector, "storedSecrets" | "earlierSecrets" | "readCachePassword"> {
   if (!awsSecretsBundled(target)) return connector;
   return {
+    earlierSecrets: connector.earlierSecrets,
     storedSecrets: async ({ region, names }) => {
       const bundle = awsSecretBundleName(plan, deps.paths.environment);
       const values = (await awsBundleValues(deps, connector, region, bundle)) ?? {};
       return names.filter((name) => Object.hasOwn(values, name));
     },
+  };
+}
+
+/**
+ * The compute the app runs on now, by the state's addresses. An ec2-compose host says nothing here:
+ * each of its deploys writes all of its settings.
+ */
+function awsRuns(
+  held: readonly string[],
+  input: { plan: DeployPlan; target: AwsTarget; environment: string },
+): RunningCompute | undefined {
+  const { plan, target, environment } = input;
+  const deployAgain = "run the deploy workflow again, which sets only the plan's";
+  if (held.includes("aws_ecs_service.app")) {
+    return {
+      computeKind: "ecs-fargate",
+      title: "the app's ECS service",
+      removal: deployAgain,
+    };
+  }
+  if (held.includes("aws_lightsail_container_service.app")) {
+    return {
+      computeKind: "lightsail-containers",
+      title: "the app's Lightsail container service",
+      removal: deployAgain,
+    };
+  }
+  if (!held.includes("aws_lambda_function.app")) return undefined;
+  return {
+    computeKind: "lambda-web",
+    title: "the app's Lambda function",
+    removal: "in the function's configuration in the Lambda console",
+    ...(target.compute === "lambda-web"
+      ? {
+          storeItself: (name) =>
+            awsSecretsBundled(target)
+              ? `the key ${name} of ${awsSecretBundleName(plan, environment)} in Secrets Manager`
+              : `/opscrew/${plan.app.name}/${environment}/${name} in SSM Parameter Store, as a SecureString`,
+        }
+      : {}),
   };
 }
 
@@ -1050,15 +1092,32 @@ export async function runAwsProvision(
     ec2Compose &&
     options.valueServices !== undefined &&
     Object.keys(managedAppServices(plugin, target)).length > 0;
+  const reader = awsStoreReader(deps, plan, target, connector);
+  const held = await stateAddresses(
+    options.engine,
+    safeRepoPath(deps.paths.root, plan.infra.dir),
+    deps.env,
+  );
+  const runs = awsRuns(held ?? [], { plan, target, environment: deps.paths.environment });
+  const workers = awsWorkers(plan).map(({ name }) => name);
+  const { region } = target;
+  const running = await runningVariables(deps, {
+    plan,
+    connector: { ...reader, runningVariables: connector.runningVariables },
+    region,
+    runs,
+    workers,
+    again,
+  });
   const gathered = await gatherManagedValues(deps, {
     plan,
     plugin,
     // What the host's deploy secrets hold can't be read, so a value missing here is missing.
-    connector: hosts
-      ? { storedSecrets: async () => [] }
-      : awsStoreReader(deps, plan, target, connector),
-    region: target.region,
+    connector: hosts ? { storedSecrets: async () => [] } : reader,
+    region,
     outputs: previous,
+    ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
+    running,
     unread: async (names) => {
       if (Object.keys(previous).length === 0) return false;
       // This computer's record is the only one that can be read of a host's settings.

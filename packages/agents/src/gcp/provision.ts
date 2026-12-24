@@ -31,10 +31,12 @@ import {
   type ManagedStore,
   managedBuildInputs,
   managedValuesText,
+  requireListedVariables,
   storeManagedValues,
   tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
+import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -62,6 +64,18 @@ import {
   plannedProject,
   requireProject,
 } from "./project";
+
+const CLOUD_RUN: RunningCompute = {
+  computeKind: "cloud-run",
+  title: "the app's Cloud Run service",
+  removal: "in the Cloud Run console, with a new revision",
+};
+
+/** The role OpsCrew makes before each server, since 0.2.18. */
+const SERVER_MARK = "google_project_iam_member.deploy_reads_project";
+
+/** Where the settings of an app on an earlier OpsCrew's server are. */
+const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
 
 export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly engine: IacEngine;
@@ -219,17 +233,28 @@ export async function runGcpProvision(
   const again = await provisionCommand(deps);
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
+  const { region } = target;
+  const runs = held.some((address) => address.startsWith("google_cloud_run_v2_service."))
+    ? CLOUD_RUN
+    : undefined;
+  const running = await runningVariables(deps, { plan, connector, region, runs, again });
+  // OpsCrew 0.2.17 gave a server's app no settings: the user put them on the server by hand.
+  const earlierServer =
+    held.some((address) => address.startsWith("google_compute_instance.")) &&
+    !held.includes(SERVER_MARK);
+  if (earlierServer) {
+    await requireListedVariables(deps, { plan, replaced: SERVER_SETTINGS, again });
+  }
   const values = await gatherManagedValues(deps, {
     plan,
     plugin,
     connector,
-    region: target.region,
+    region,
     outputs: await previousOutputs(options.engine, infraDir, deps.env),
-    // OpsCrew 0.2.17 gave a server's app no settings: the user put them on the server by hand.
-    unread: async () =>
-      ["google_compute_instance.", "google_secret_manager_secret.app["].every((earlier) =>
-        held.some((address) => address.startsWith(earlier)),
-      ),
+    unread: async () => earlierServer,
+    ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
+    running,
+    ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
     appUrl: gcpAppUrl,
     planOnly: options.planOnly === true,
     refuses: (list) =>
