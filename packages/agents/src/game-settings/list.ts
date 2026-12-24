@@ -234,7 +234,9 @@ export function listGameSettings(options: {
     else {
       const list = settingsOf(listGameConfig(adapter, doc, CHECKS), id, format !== undefined);
       // What the format reads, only to compare it with another's.
-      const reading = () => JSON.stringify([list.settings, adapter.read(doc, list.settings)]);
+      const { settings, withoutValue } = list;
+      const reading = () =>
+        JSON.stringify([settings, adapter.read(doc, settings), [...withoutValue.keys()]]);
       lists.push({ list, reading });
     }
   }

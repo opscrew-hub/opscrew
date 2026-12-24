@@ -19,7 +19,7 @@ export type ListedValue =
       readonly field: GameConfigField;
       /** False for a value the agents can read but not write. */
       readonly writable: boolean;
-      /** True for a name whose value the file leaves to the game: any stray word looks like one. */
+      /** True for a name without a value: any stray word looks like one, a secret too. */
       readonly unset?: true;
     }
   | {
@@ -45,6 +45,13 @@ const TEXT_FORMATS: ReadonlySet<GameConfigFormat> = new Set([
   "unturned",
   "miniyaml",
 ]);
+/**
+ * The formats whose `name=` is a setting with an empty value. A Base64 secret ends in one or two `=`
+ * too, so a value of only `=` is none, and an empty one is only in a file with other values.
+ */
+const LINE_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["ini", "properties", "keyvalue"]);
+const PADDING = /^=+$/;
+
 /** The formats with their own true and false, where a boolean takes no spellings. */
 const OWN_BOOLEANS: ReadonlySet<GameConfigFormat> = new Set(["json", "toml", "lua"]);
 
@@ -103,7 +110,11 @@ export function listGameConfig(
   doc: ParsedConfig,
   checks: ValueChecks,
 ): ListedValue[] {
-  return outlineOf(doc).map(({ tokens, only }): ListedValue => {
+  const lines = LINE_FORMATS.has(adapter.id);
+  /** The pointers of empty values, and whether the file has a value that isn't. */
+  const empty = new Set<string>();
+  let holdsValue = !lines;
+  const values = outlineOf(doc).map(({ tokens, only }): ListedValue => {
     const pointer = formatGameConfigPointer(tokens);
     if (only === "kept") return { state: "unplaced", pointer, tokens };
     const base = { pointer, access: "read" } as const;
@@ -114,6 +125,15 @@ export function listGameConfig(
     }
     let field: GameConfigField = text;
     let [read] = adapter.read(doc, [text]);
+    const writable = only !== "fixed";
+    let padding = false;
+    if (lines && read?.state === "set") {
+      // Java keeps the spaces after a value.
+      const held = String(read.value).trim();
+      padding = PADDING.test(held);
+      if (held === "") empty.add(pointer);
+      else if (!padding) holdsValue = true;
+    }
     if (read?.state === "set" && TEXT_FORMATS.has(adapter.id)) {
       field = fieldOfText(base, String(read.value));
       read = { pointer, ...valueFromText(field, String(read.value)) };
@@ -127,6 +147,17 @@ export function listGameConfig(
     const state = read === undefined ? "invalid" : checkRead(field, read, checks).state;
     if (state === "sensitive" || state === "redacted") return { state: "hidden", pointer, tokens };
     if (state !== "set") return { state: "unplaced", pointer, tokens };
-    return { state: "listed", pointer, tokens, field, writable: only !== "fixed" };
+    return {
+      state: "listed",
+      pointer,
+      tokens,
+      field,
+      writable,
+      ...(padding ? { unset: true } : {}),
+    };
   });
+  if (holdsValue) return values;
+  return values.map((value) =>
+    value.state === "listed" && empty.has(value.pointer) ? { ...value, unset: true } : value,
+  );
 }

@@ -6,7 +6,7 @@
 /** What no name in a printed command may hold: something bash, PowerShell or cmd acts on in quotes. */
 const ACTIVE = /["'\\$`!%;&|<>()^]/;
 /** What Git Bash on Windows rewrites into a path of Windows, inside a word too. */
-const REWRITTEN = /[:=]\//;
+const REWRITTEN = /[:=]\/|:\.|^[^A-Za-z0-9]+\//;
 /** A word that needs no quotes in any of the three. */
 const PLAIN = /^[A-Za-z0-9_][A-Za-z0-9_./:~+-]*$/;
 
