@@ -350,6 +350,84 @@ describe.skipIf(!runDocker)("a closed app's page in Docker (107)", () => {
     240_000,
   );
 
+  it("caddy answers with the page before the user's additions, except where they redirect or ask for a password", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-closed-additions-"));
+    dirs.push(dir);
+    chmodSync(dir, 0o755);
+    const sites = join(dir, "sites");
+    mkdirSync(sites);
+    const { image, files } = PROXIES.caddy as Proxy;
+    writeFileSync(join(dir, "Caddyfile"), files.Caddyfile as string);
+    const word = `w${Date.now()}`;
+    const hash = await docker([
+      ...["run", "--rm", image, "caddy", "hash-password", "--plaintext", word],
+    ]);
+    writeFileSync(
+      join(sites, "shop.additions"),
+      lines([
+        'header Cache-Control "public, max-age=3600"',
+        "redir /old /new 302",
+        "basic_auth /admin* {",
+        `\tvisitor ${hash}`,
+        "}",
+        "rewrite /short /long",
+        'respond /robots.txt "User-agent: *" 200',
+        "handle /handled* {",
+        '\trespond "handled" 200',
+        "}",
+        "route /routed* {",
+        "\treverse_proxy shop-backend:80",
+        "}",
+        "error /broken 500",
+        "abort /gone",
+        "reverse_proxy /api* shop-backend:80",
+      ]),
+    );
+    writeFileSync(
+      join(sites, "shop.caddy"),
+      lines(
+        caddySite({
+          mode: "tunnel",
+          hosts: ["shop.example.com"],
+          upstream: upstream("shop"),
+          closedApp: "shop",
+          additions: { file: "/etc/caddy/sites/shop.additions", source: "additions.caddy" },
+        }),
+      ),
+    );
+    const net = await network(`opscrew-closed-additions-${id}`);
+    await backend(net, "shop");
+    const name = `opscrew-closed-additions-${id}`;
+    containers.push(name);
+    await docker([
+      ...["run", "-d", "--name", name, "--network", net, "-p", "127.0.0.1::80"],
+      ...["-v", `${join(dir, "Caddyfile")}:/etc/caddy/Caddyfile:ro`],
+      ...["-v", `${sites}:/etc/caddy/sites:ro`, image],
+    ]);
+    const port = await published(name, 80);
+    const get = (path: string, headers = {}) => ask(port, "shop.example.com", path, { headers });
+    expect((await answers(port, "shop.example.com", 200)).body).toBe("shop answers");
+    expect((await get("/handled")).body).toBe("handled");
+    expect((await get("/routed")).body).toBe("shop answers");
+
+    writeFileSync(join(sites, closedPageName("shop")), OWN_PAGE, { mode: 0o644 });
+    const login = { Authorization: `Basic ${Buffer.from(`visitor:${word}`).toString("base64")}` };
+    for (const [path, headers] of [
+      ...["/", "/short", "/robots.txt", "/handled", "/routed", "/broken", "/gone", "/api"].map(
+        (each) => [each, {}] as const,
+      ),
+      ["/admin", login] as const,
+    ]) {
+      const reply = await get(path, headers);
+      expect([path, reply.status, reply.body]).toEqual([path, 503, OWN_PAGE]);
+      expect(reply.headers["cache-control"], path).toBe("no-store");
+    }
+    const moved = await get("/old");
+    expect([moved.status, moved.headers.location, moved.body]).toEqual([302, "/new", ""]);
+    const asked = await get("/admin");
+    expect([asked.status, asked.body]).toEqual([401, ""]);
+  }, 120_000);
+
   it.each(["/", "/up"])(
     "behind a load balancer whose health check asks for %s, everybody reads the page there too",
     async (healthPath) => {
@@ -411,5 +489,36 @@ describe.skipIf(!runDocker)("a closed app's page in Docker (107)", () => {
     expect((await ask(port, "shop.example.com")).status).toBe(503);
     await kamal("resume shop");
     expect((await answers(port, "shop.example.com", 200)).body).toBe("next answers");
+  }, 120_000);
+
+  it("kamal-proxy sends a health check that names the server by its private address to the page too", async () => {
+    const net = await network(`opscrew-closed-check-${id}`);
+    const shop = await backend(net, "shop");
+    const page = await backend(net, "page", "the page");
+    const name = `opscrew-closed-check-${id}`;
+    containers.push(name);
+    await docker([
+      ...["run", "-d", "--name", name, "--network", net, "-p", "127.0.0.1::80"],
+      IMAGES.kamalProxy.ref,
+    ]);
+    const kamal = (words: string) => docker(["exec", name, "kamal-proxy", ...words.split(" ")]);
+    const port = await published(name, 80);
+    await sleep(1_000);
+    // As a deploy and then closing the app leave it ({@link closeFrontLines}).
+    await kamal(`deploy shop --target ${shop}:80 --health-check-path /health`);
+    await kamal("stop shop --drain-timeout 5s");
+    expect((await ask(port, "10.0.0.3")).status).toBe(503);
+    await kamal(
+      `deploy shop-closed --target ${page}:80 --host shop.example.com --host 10.0.0.3 --health-check-path /health`,
+    );
+    for (const host of ["shop.example.com", "10.0.0.3", "10.0.0.3:80"]) {
+      const reply = await ask(port, host);
+      expect([host, reply.status, reply.body]).toEqual([host, 200, "the page"]);
+    }
+    await kamal("remove shop-closed");
+    await kamal("resume shop");
+    for (const host of ["shop.example.com", "10.0.0.3"]) {
+      expect((await ask(port, host)).body).toBe("shop answers");
+    }
   }, 120_000);
 });

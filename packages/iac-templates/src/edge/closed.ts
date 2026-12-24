@@ -87,9 +87,11 @@ export const CLOSED_SITE_NOTE = "# While this app is closed (opscrew maintenance
 const CADDY_SITES = "/etc/caddy/sites";
 
 /**
- * Caddy's lines: `route` goes above the site and `check` inside it. `invoke` comes before every
- * `handle` and proxy in Caddy's order, so the user's additions never answer first. Only a password is
- * asked for before it, which {@link caddyNotClosed} in the password's own matcher prevents.
+ * Caddy's lines: `route` goes above the site and `check` inside it. In Caddy's order `invoke` comes
+ * before everything that may answer with the app or for it (`handle`, `route`, `respond`, `error`,
+ * `abort`, `reverse_proxy`), in the user's additions too. Only their `redir` and `basic_auth` come
+ * before it: they send a visitor on, or ask for a password first, and never reach the app. OpsCrew's
+ * own password isn't asked for, by {@link caddyNotClosed} in its matcher.
  */
 export function caddyClosedLines(app: string): { route: string[]; check: string[] } {
   const name = `opscrew_closed_${app}`;
