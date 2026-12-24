@@ -181,8 +181,9 @@ removing one.
   restarted.
 - **The login:** the deploy writes it to `/srv/apps/<app>/app.env` on the game's server, readable
   only by `deploy`. Copy the values you need into the game's or the plugin's config yourself:
-  OpsCrew never writes a service's login into a game file. After `npx opscrew rotate`, the next
-  deploy updates `app.env`, and you copy the new values again.
+  OpsCrew never writes a service's login into a game file. `npx opscrew rotate db` changes the
+  password and writes the new one to `app.env`. The old one stops working at once and OpsCrew
+  doesn't restart the game, so copy the new value into that config and restart the game yourself.
 - **After a reboot** of the game's server, the game starts after the private network. It doesn't
   wait for the database's server, so a plugin that can't reconnect needs a game restart once the
   database is back. On a [Tailscale or Headscale network](private-network.md) the game has no such
@@ -196,18 +197,31 @@ removing one.
 
 ### Restoring the database
 
-`npx opscrew snapshot` takes a copy of the database on its server. A restore doesn't stop a
-bare-metal game, so stop it first and start it afterwards, on the game's server:
+`npx opscrew snapshot` takes a copy of the database on its server, and this puts one back:
 
 ```bash
-sudo systemctl stop opscrew-gamesrv-<app>.service
-# on your computer: npx opscrew restore <id> --allow-other-version
-sudo systemctl start opscrew-gamesrv-<app>.service
+npx opscrew restore <id> --allow-other-version
 ```
 
 `--allow-other-version` is needed because a bare-metal game has no app version for the snapshot to
-record. Deploys wait while the restore runs. The game's own world isn't in this snapshot: the
-agent's [`world-backup`](#what-the-agent-can-do-target-enforced-bounds) copies it.
+record. The game's own world isn't in this snapshot: the agent's
+[`world-backup`](#what-the-agent-can-do-target-enforced-bounds) copies it.
+
+- **The game stops meanwhile.** If it runs, OpsCrew stops it before the restore and starts it once
+  the data is back, usually after a few minutes, longer for a large database. The approval says so
+  before anything changes. A game that is already stopped stays stopped, and OpsCrew prints the
+  command that starts it.
+- **On a server of yours** OpsCrew needs its login to be root or to have passwordless `sudo` for this.
+  Otherwise it refuses while the game runs, and prints the command to stop it yourself first.
+- **If the restore fails,** OpsCrew puts the earlier data back and starts the game. If that fails too,
+  the game stays stopped and deploys stay held. The message names the command that puts the data back,
+  and that command also starts the game again.
+- **A deploy started during a restore** stops with an error and changes nothing. Run it again
+  afterwards.
+- **Don't start the game yourself** until the restore ends. With a service on another server, the
+  agent refuses to start, restart or update the game meanwhile. With every service on the game's own
+  server it doesn't, so leave those buttons in the dashboard alone. A reboot of the game's server
+  during a restore starts the game again.
 
 ### What isn't possible yet
 
@@ -216,6 +230,8 @@ OpsCrew refuses these before it changes anything:
 - **Moving a service of a live game to another server.** A move stops the app's containers while it
   copies the data. A bare-metal game has none, so it would go on writing to the old copy. A service
   that never ran can go on any server.
+- **Restore drills** (`npx opscrew restore --drill`) when all the data is on other servers. A drill
+  runs on the game's server, which keeps none of it.
 - **`npx opscrew retarget`** of a game with services on other servers. Moving both together isn't
   tested yet. The message names the game's folder and the services to back up before you move by
   hand.

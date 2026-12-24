@@ -589,6 +589,42 @@ console commands.
 
 The founder confirmed this amendment on 2026-12-17, with a permanent ban as its own grant and players' names and ids allowed in replies to the dashboard.
 
+## Amendment (2026-12-17, #370): supporting services on separate servers for bare-metal LinuxGSM
+
+**Context.** A native game may need a private database for itself or its plugins. #369 refused
+services on extra servers for bare-metal LinuxGSM, so the deploy wouldn't skip them silently.
+
+**Decision (the lead, 2026-12-17; recorded here on 2026-12-24).**
+- **The game stays on its host** under systemd, alone or beside other apps' games (feature 094). Its
+  services may run on extra servers, as ADR 0022 places them: each server set up by its own host
+  plans approved by their hashes, joined by the app's private network, each service published only
+  on its server's private address. The deploy workflow updates them before it checks the game, and
+  checks that the game host reaches each of them. A service that stays on the game host is published
+  on `127.0.0.1` only (#423).
+- **The game's login** to its services is in `app.env` on the game host (deploy, mode 0600), as for
+  any app. The owner copies it into the game's config. OpsCrew writes no service's login into a game
+  file.
+- **After a reboot** the game's unit starts after WireGuard's interfaces (`Wants=` and `After=
+  wg-quick.target`), only when a service runs on another server. On a mesh-only network (Tailscale
+  or Headscale) there are no such interfaces, and the unit gets no ordering after the mesh.
+- **A restore** of the game's data stops the game's unit first and starts it again once the data is
+  back, only when it ran. That is part of the restore's own hash-approved plan, which names the unit,
+  and it uses the way OpsCrew already becomes root on that server: no standing permission and no new
+  sudo rule. When the data may be partly changed, the game stays stopped.
+- **The agent during a restore.** With a service on another server, the agent refuses `start`,
+  `restart` and `game-update` while OpsCrew's hold is in the app's folder. With every service on the
+  game host the agent's script is unchanged, so its owner must not start the game from the dashboard
+  during a restore. A reboot during a restore starts the game on either layout, since its unit is
+  enabled.
+- **Refused before any change:** moving a live game's service between servers, and retarget of a
+  native game with extra servers.
+- **Unchanged:** the agent's bounds and reach, and its script but for the refusal above; the game host's public ports; the
+  approval kinds.
+
+**What it reaches (D7's disclosure).** The game and any mod or plugin it loads reach each service at
+its private address with the login the owner gives it, as an app's container does in ADR 0022. The
+design summary and the guide say so.
+
 ## Amendment (2026-12-18, #371): moving a game between Docker and native LinuxGSM
 
 **Context.** The bare-metal amendment (2026-12-14) refuses in-place conversion from Docker, with
@@ -721,29 +757,3 @@ files, one of them outside the data folder. The helper already runs as the game 
 files; no new user, sudo rule or folder is added.
 
 The founder confirmed this amendment on 2026-12-24.
-
-## Amendment (2026-12-17, #370): supporting services on separate servers for bare-metal LinuxGSM
-
-**Context.** A native game may need a private database for itself or its plugins. #369 refused
-services on extra servers for bare-metal LinuxGSM, so the deploy wouldn't skip them silently.
-
-**Decision (the lead, 2026-12-17).**
-- **The game stays on its host** under systemd, alone or beside other apps' games (feature 094). Its
-  services may run on extra servers, as ADR 0022 places them: each server set up by its own host
-  plans approved by their hashes, joined by the app's private network, each service published only
-  on its server's private address. The deploy workflow updates them before it checks the game, and
-  checks that the game host reaches each of them. A service that stays on the game host is published
-  on `127.0.0.1` only (#423).
-- **The game's login** to its services is in `app.env` on the game host (deploy, mode 0600), as for
-  any app. The owner copies it into the game's config. OpsCrew writes no service's login into a game
-  file.
-- **After a reboot** the game's unit starts after WireGuard's interfaces (`Wants=` and `After=
-  wg-quick.target`), only when a service runs on another server.
-- **Refused before any change:** moving a live game's service between servers, and retarget of a
-  native game with extra servers.
-- **Unchanged:** the agent, its bounds, scripts and reach; the game host's public ports; the
-  approval kinds.
-
-**What it reaches (D7's disclosure).** The game and any mod or plugin it loads reach each service at
-its private address with the login the owner gives it, as an app's container does in ADR 0022. The
-design summary and the guide say so.
