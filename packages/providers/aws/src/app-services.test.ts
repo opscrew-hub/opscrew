@@ -6,10 +6,15 @@ import { AWS_MANAGED_PROVIDER, applyAwsOverrides, designAwsTarget, renderAwsHcl 
 
 const PASSWORD = "Synthetic0Password0For0Tests0Only";
 
-function design(services: string[], preset: "lean" | "balanced" | "production-ha" = "balanced") {
+function design(
+  services: string[],
+  preset: "lean" | "balanced" | "production-ha" = "balanced",
+  workers?: { name: string }[],
+) {
   return designAwsTarget({
     facts: {
       appKind: "fullstack",
+      ...(workers === undefined ? {} : { workers: workers as never }),
       languages: ["typescript"],
       services: services.map((kind) => ({ kind, evidence: [kind] })) as never,
       cronJobs: [],
@@ -74,6 +79,50 @@ describe("the database and cache OpsCrew makes on AWS (#540)", () => {
     expect(file("outputs.tf")).toContain('output "cache_host"');
     expect(file("database.tf")).toBeUndefined();
     expect(render(design(["redis"]).target)("cache.tf")).toContain('value = "volatile-lru"');
+  });
+
+  it("makes a cache only for an app that uses Redis or a queue, not for any worker", () => {
+    const worker = [{ name: "mailer" }];
+    expect(design([], "balanced", worker).target.components.cache).toBeUndefined();
+    expect(design(["queue"], "balanced", worker).target.components.cache).toBeDefined();
+    // A worker's jobs may be in that Redis.
+    expect(design(["redis"], "balanced", worker).target.components.cache?.config).toMatchObject({
+      maxmemoryPolicy: "noeviction",
+    });
+  });
+
+  it("leaves the cache's minor version to AWS, which raises it", () => {
+    const cache = render(design(["redis"]).target)("cache.tf") ?? "";
+    expect(cache).toMatch(
+      /"aws_elasticache_replication_group"[\s\S]*ignore_changes = \[engine_version\]/,
+    );
+  });
+
+  it.each([
+    ["postgres", "rds.force_ssl", "17", "postgres17"],
+    ["mysql", "require_secure_transport", "8.4", "mysql8.4"],
+  ] as const)("asks %s for TLS as the plan says", (engine, name, version, family) => {
+    const { target } = design([engine]);
+    const file = (requireTls: boolean) =>
+      render(applyAwsOverrides(target, [`database.requireTls=${requireTls}`]).target)(
+        "database.tf",
+      ) ?? "";
+    for (const [requireTls, value] of [
+      [true, "1"],
+      [false, "0"],
+    ] as const) {
+      const database = file(requireTls);
+      expect(database).toMatch(new RegExp(`family\\s+= "${family}"`));
+      expect(database).toMatch(new RegExp(`name\\s+= "${name}"\\s+value\\s+= "${value}"`));
+      expect(database).toMatch(new RegExp(`engine_version\\s+= "${version}"`));
+      expect(database).toMatch(/parameter_group_name\s+= aws_db_parameter_group\.app\.name/);
+      // AWS raises the version itself; that must never undo it.
+      expect(database).toMatch(/ignore_changes = \[[^\]]*engine_version/);
+    }
+    // A database from before keeps its files, and so its version and its group.
+    const before = render(target)("database.tf") ?? "";
+    expect(before).not.toMatch(/parameter_group|engine_version/);
+    expect(() => applyAwsOverrides(target, ["database.requireTls=maybe"])).toThrow(/true or false/);
   });
 
   it("keeps the cache's id within AWS's 40 characters, one per app", () => {

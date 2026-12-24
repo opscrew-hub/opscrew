@@ -59,6 +59,11 @@ const VARIANTS: ReadonlyArray<{
   { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
   { name: "ecs-fargate, no NAT", preset: "lean", sets: ["compute.service=ecs-fargate"] },
   { name: "ecs-fargate production-ha", preset: "production-ha", sets: [] },
+  {
+    name: "ecs-fargate, a database that also takes connections without TLS",
+    preset: "balanced",
+    sets: ["database.requireTls=false"],
+  },
   { name: "ecs-fargate worker", preset: "balanced", sets: [], appKind: "worker" },
   { name: "ecs-ec2", preset: "balanced", sets: ["compute.service=ecs-ec2"] },
   {
