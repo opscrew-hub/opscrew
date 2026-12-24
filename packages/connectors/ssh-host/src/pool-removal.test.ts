@@ -215,8 +215,8 @@ const gone = (boot: string) =>
   `slots 1 0 ${boot} 2\nweb-2 waiting 101 used 1 2 3 0\njob-9 none - new - 2 - 0\nend\n`;
 const GONE = gone(BOOT);
 const LEFT = `slots 1 1 ${BOOT} 2\nweb-2 deleting 101 used 1 2 - 0\njob-9 none - new - 2 - 0\nend\n`;
-/** The start of `app` before this one. */
-const EARLIER = BOOT.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+/** Another start of `app`. */
+const OTHER_BOOT = BOOT.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
 const REMOVE = `remove 1 ${BOOT}\nend\n`;
 
 describe("planPoolRemoval", () => {
@@ -342,6 +342,20 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     expect(host.has("/etc/opscrew/controllers/shop")).toBe(false);
   });
 
+  it("goes on after app restarted in the middle: the rerun says for this start that the pool goes", async () => {
+    const host = await Host.create([LEFT]);
+    expect(host.run(removal()).status).toBe(1);
+    host.write("boot_id", `${OTHER_BOOT}\n`);
+    // What the program wrote before the restart is no word on now.
+    host.write("run-1", GONE);
+    expect(host.run(removal()).status).toBe(1);
+    expect(host.has("/etc/opscrew/controllers/shop/controller-token")).toBe(true);
+    host.write("run-1", gone(OTHER_BOOT));
+    expect(host.run(removal()).status).toBe(0);
+    expect(host.get("pool.wanted")).toBe(`remove 1 ${OTHER_BOOT}\nend\n`);
+    expect(host.has("/etc/opscrew/controllers/shop")).toBe(false);
+  });
+
   it("doesn't take a list from before for an empty one when the provider can't be asked", async () => {
     const host = await Host.create([undefined]);
     host.put("pool.slots", newPoolSlots(BOOT));
@@ -371,7 +385,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it.each([
     ["no record", undefined],
     ["a damaged record", `slots 1 2 ${BOOT} 2\nweb-2 none - new - 2 - 0\n`],
-    ["a record from before a restart", gone(EARLIER)],
+    ["a record from before a restart", gone(OTHER_BOOT)],
   ])("stops every copy first with %s of the slots", async (_what, slots) => {
     const host = await Host.create([GONE]);
     if (slots === undefined) rmSync(join(host.root, "fs/srv/apps/shop/.controllers/pool.slots"));
@@ -454,7 +468,7 @@ describe.runIf(SH_AVAILABLE)("the install over another pool", () => {
     host.put("pool.slots", GONE);
     expect(host.run(install(desired)).stderr).not.toContain(refused);
     // One that came back with an image of app may be from before a server was made.
-    host.put("pool.slots", gone(EARLIER));
+    host.put("pool.slots", gone(OTHER_BOOT));
     expect(host.run(install(desired)).stderr).toContain(refused);
   });
 

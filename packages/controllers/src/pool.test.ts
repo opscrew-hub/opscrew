@@ -887,6 +887,10 @@ describe("a restart of app, which may have been put back from an image", () => {
     await world.minutes(5);
     expect(world.took()).toEqual([]);
     expect(world.troubles).toContain("wanted");
+    // What goes on with it is the command, not the scaling controller.
+    expect((await world.run())?.troubles.find(({ key }) => key === "wanted")?.reason).toMatch(
+      /restarted while .*Run `npx opscrew provision`, or `npx opscrew destroy`.*again/,
+    );
     world.wanted = `remove 1 ${world.bootId}\nend\n`;
     await world.minutes(1);
     expect(world.took()).toEqual(["delete web-2"]);
