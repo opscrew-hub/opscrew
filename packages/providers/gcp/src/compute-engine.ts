@@ -165,7 +165,7 @@ if not stays_up(container, port):
     again = "No version ran before it."
     if os.path.exists(HOME + "/app.json"):
         run(*compose("app.json", "up", "-d", "--remove-orphans"))
-        again = "The version before it runs again."
+        again = "The version before it runs again. If the new version changed the database, that stays."
     sys.exit(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart. {again} What it logged is on the server, in {HOME}/failed.log.")
 os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")

@@ -420,7 +420,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
             sleep 10
           done
           use_image "$PREVIOUS"
-          echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. The function's log group in CloudWatch has what it logged."
+          echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. If the new version changed the database, that stays. The function's log group in CloudWatch has what it logged."
           exit 1`
         : ecsDeployStep(input);
 

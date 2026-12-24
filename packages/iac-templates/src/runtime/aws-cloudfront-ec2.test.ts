@@ -105,7 +105,14 @@ describe("renderCaddyfile & edge for AWS ec2-compose behind CloudFront (T3415)",
     const { app, ...plan } = await makeEc2CloudFrontPlan(false);
     const { releaseCommand: _none, ...without } = app;
     const said = (more: { releaseCommand?: string }) =>
-      renderWorkflowFiles({ ...plan, app: { ...without, ...more } })
+      renderWorkflowFiles(
+        { ...plan, app: { ...without, ...more } },
+        {
+          opscrewVersion: "0.2.17",
+          github: { owner: "acme", repo: "shop" },
+          deploySshPublicKey: "ssh-ed25519 AAAA test@opscrew",
+        },
+      )
         .map((file) => file.content)
         .join("\n");
     expect(said({})).toContain(
