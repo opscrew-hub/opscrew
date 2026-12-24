@@ -258,6 +258,39 @@ describe("what a pool that goes leaves", () => {
     await world.run();
     expect(parsePoolSlots(world.slots)?.listed).toBe(0);
   });
+
+  it.each([
+    ["a short restart", 0, 0],
+    ["a long one", 20, 0],
+    ["a long one, asked for some minutes later", 20, 3],
+  ])(
+    "takes an empty list for all gone only after five minutes of it, also after %s",
+    async (_what, minutesOff, idle) => {
+      const removing = async () => {
+        const world = new World().want();
+        await world.minutes(5);
+        world.now += minutesOff * 60;
+        world.restart();
+        await world.minutes(idle);
+        world.wanted = `remove 1 ${world.bootId}\nend\n`;
+        await world.minutes(5 - idle);
+        expect(["web-2", "w-2"].map((name) => world.state(name))).toEqual(["unsure", "unsure"]);
+        return world;
+      };
+      const gone = await removing();
+      await gone.minutes(2);
+      for (const name of ["web-2", "w-2"]) {
+        expect(["waiting", "none"]).toContain(gone.state(name));
+      }
+      expect(gone.took()).toEqual([]);
+
+      // A server that the first lists missed goes like any other.
+      const back = await removing();
+      back.server("web-2", { ready: true });
+      await back.minutes(1);
+      expect(back.took()).toEqual(["delete web-2"]);
+    },
+  );
 });
 
 describe("a create that fails", () => {
@@ -957,7 +990,7 @@ describe("a restart of app, which may have been put back from an image", () => {
     expect(world.troubles).toContain("wanted");
     // What goes on with it is the command, not the scaling controller.
     expect((await world.run())?.troubles.find(({ key }) => key === "wanted")?.reason).toMatch(
-      /restarted while .*Run `npx opscrew provision`, or `npx opscrew destroy`.*again/,
+      /restarted while .*Run `npx opscrew provision`, or `npx opscrew destroy`.*again, with `--app <key>` and `--env <name>`/,
     );
     world.wanted = `remove 1 ${world.bootId}\nend\n`;
     await world.minutes(1);

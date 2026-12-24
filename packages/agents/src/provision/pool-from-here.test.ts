@@ -17,6 +17,7 @@ import {
   POOL_RECORD,
   recordedApp,
 } from "../testing/created-servers";
+import { withCreatedCopies } from "../testing/on-demand";
 import {
   deleteCreatedServersFromHere,
   type PoolFromHereInput,
@@ -314,7 +315,19 @@ describe("readPoolHost", () => {
       // The way out by hand, for an app that is lost all the same.
       expect(error.hint).toContain("delete the servers web-9 and job-9");
       expect(error.hint).toContain("delete .opscrew/pool.json");
+      expect(error.hint).not.toContain("scaling.pool");
+      expect(`${error.message} ${error.hint}`).not.toContain("..");
     }
+  });
+
+  it("says to take the pool out of the plan too, when the plan has it", async () => {
+    const { deps, input } = await world({ app: ssh("Permission denied (publickey).") });
+    const plan = withCreatedCopies(input.plan, { installed: true });
+    const error = await caught(readPoolHost(deps, { ...input, plan }));
+    // With the record alone gone, the plan's slots with keys would name the pool again.
+    expect(error.hint).toMatch(
+      /delete \.opscrew\/pool\.json and take scaling\.pool out of opscrew\/plan\.yaml/,
+    );
   });
 
   it("says what this computer lacks, never that the server is gone", async () => {

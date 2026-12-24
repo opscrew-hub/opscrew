@@ -410,6 +410,33 @@ describe.skipIf(reason !== undefined)(
       });
     });
 
+    it("reports the alert of the program for servers on demand, and that it is over (100, T10021)", () => {
+      on({}, (sh) => {
+        const line = (time: string, action: string, alertOwner: boolean) =>
+          `${JSON.stringify({
+            time,
+            controller: "pool",
+            recipeHash: "a".repeat(64),
+            action,
+            reason: "web-9 couldn't be deleted.",
+            holder: "pool-1",
+            alertOwner,
+          })}\n`;
+        const log = `${APP_DIR}/.controllers/actions.log`;
+        const refused = line("2026-12-24T10:00:00Z", "refused-state", true);
+        sh.write(log, refused);
+        expect(only(runReport(sh)).body.controller).toEqual({
+          status: "alert",
+          controller: "pool",
+          action: "refused-state",
+          at: "2026-12-24T10:00:00Z",
+        });
+        expect(runReport(sh).sent).toEqual([]);
+        sh.write(log, `${refused}${line("2026-12-24T10:05:00Z", "server-deleted", false)}`);
+        expect(only(runReport(sh)).body.controller).toEqual({ status: "ok" });
+      });
+    });
+
     it("reads each hostname's certificate on 127.0.0.1:443 with it as SNI, and reads no file", () => {
       on({ hosts: ["a.example.com", "b.example.com", "c.example.com", "d.example.com"] }, (sh) => {
         cert(sh, "a.example.com", 15);
@@ -807,9 +834,14 @@ function verdictOf(status: unknown): string | undefined {
 }
 
 describe.skipIf(reason !== undefined)("parity with the scheduled check", () => {
-  it("reads the app's folder with CHECK_KEY_COMMAND's own reading", () => {
+  it("reads the app's folder with CHECK_KEY_COMMAND's own reading, and the servers on demand's alerts", () => {
+    const own = CHECK_KEY_COMMAND.replace(
+      "for d in /srv/apps/*/; do",
+      "for d in /srv/apps/$APP/; do",
+    );
+    expect(own).toContain("(crash-loop|autoscale)");
     expect(UPTIME_REPORT_READ).toBe(
-      CHECK_KEY_COMMAND.replace("for d in /srv/apps/*/; do", "for d in /srv/apps/$APP/; do"),
+      own.replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)"),
     );
     expect(renderUptimeReportScript()).toContain(`answer=$(${UPTIME_REPORT_READ}) || answer=''`);
   });

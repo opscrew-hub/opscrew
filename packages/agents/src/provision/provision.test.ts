@@ -1302,6 +1302,37 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(s.engine.calls).toContain("apply");
     });
 
+    it("are looked for once more when app's server is replaced after their list was empty", async () => {
+      const s = await leftBehind([
+        {
+          address: "module.server.hcloud_server.this",
+          type: "hcloud_server",
+          name: "this",
+          provider: "registry.opentofu.org/hetznercloud/hcloud",
+          action: "replace",
+        },
+      ]);
+      await writePoolRecord(s.deps.paths, { ...POOL_RECORD, emptied: true });
+      // The server that takes app's place answers, without the program.
+      const services = {
+        ...s.services,
+        remote: (host: string): RemoteExec => {
+          const old = (s.services.remote as (host: string) => RemoteExec)(host);
+          return {
+            ...old,
+            run: async (command, options) =>
+              command.includes("echo pool_program:") && s.engine.calls.includes("apply")
+                ? { exitCode: 0, stdout: "pool_program:no\n", stderr: "" }
+                : old.run(command, options),
+          };
+        },
+      };
+      await runProvision(s.deps, { services });
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      expect(s.asked()?.details).toContain("server web-9");
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+    });
+
     it("go on when provision alone runs again after their removal was cut by a restart of app", async () => {
       const pool = new FakeServerPool(createdServer("web-9", 1));
       const { app, remote: poolRemote } = appWithProgram(pool);

@@ -753,6 +753,64 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
     });
 
+    /** The program on a silent `app` makes job-9 while the rest is deleted. */
+    const makesOneMore = (s: Awaited<ReturnType<typeof withPool>>) => {
+      const check = s.engine.beforeApply;
+      s.engine.beforeApply = (hash, kind) => {
+        check?.(hash, kind);
+        if (kind === "destroy") s.pool.resources = createdServer("job-9", 21);
+      };
+    };
+
+    it("deletes one that app made after the list was empty, once app is gone", async () => {
+      const s = await withPool();
+      makesOneMore(s);
+      await runDestroy(s.deps, { services: s.services });
+      expect(s.pool.deleted).toEqual(["web-9", "job-9"]);
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+      const last = s.handler.requests.findLast((r) => r.title.includes("servers on demand"));
+      expect(last?.details).toContain("server job-9 (cx23, nbg1, id 21)");
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.approvals.map((approval) => approval.planHash)).toContain(last?.planHash);
+    });
+
+    it("finishes the rest and stops when that one isn't approved, and goes on in the next run", async () => {
+      let approve = false;
+      const s = await withPool({
+        answer: (request) => approve || !request.details.includes("server job-9"),
+      });
+      makesOneMore(s);
+      await expect(runDestroy(s.deps, { services: s.services })).rejects.toMatchObject({
+        code: "APPROVAL_REFUSED",
+        message: expect.stringMatching(/shop is torn down.*go on costing money/),
+        hint: expect.stringMatching(/opscrew destroy .*--approve [0-9a-f]{64} --confirm shop-prod/),
+      });
+      expect(s.github.deleted).toHaveLength(SECRET_NAMES.length);
+      const { deployment } = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(deployment.destroyedAt).toBeDefined();
+      expect(await readPoolRecord(s.deps.paths)).toEqual({ ...POOL_RECORD, emptied: true });
+      expect(s.pool.deleted).toEqual(["web-9"]);
+
+      approve = true;
+      s.servers.servers = [];
+      await runDestroy(s.deps, { services: s.services });
+      expect(s.pool.deleted).toEqual(["web-9", "job-9"]);
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+    });
+
+    it("asks for the typed word after app is deleted, without the token", async () => {
+      const s = await withPool();
+      await writePoolRecord(s.deps.paths, { ...POOL_RECORD, emptied: true });
+      const { serverPool: _pool, ...services } = s.services;
+      await runDestroy(s.deps, { services });
+      expect(s.pool.lists).toBe(0);
+      const titles = s.handler.requests.map((request) => request.title);
+      const word = titles.indexOf("Confirm that shop's servers on demand are gone");
+      expect(word).toBeGreaterThan(titles.findIndex((title) => title.startsWith("Delete shop on")));
+      expect(titles.filter((title) => title.includes("servers on demand"))).toHaveLength(1);
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+    });
+
     /** `app` answers and has the program; the provider has web-9. */
     const withProgram = async () => {
       const s = await setup();
