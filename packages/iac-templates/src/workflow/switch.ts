@@ -1448,7 +1448,9 @@ function encryptionSaid(plan: DeployPlan, prefix: string, end: string): string {
   if (plan.dataEncryption === undefined) return "";
   const why =
     "the app's data was moved into its encrypted volume, and no version that knows it was deployed yet: merge the pull request that turns encryption on first, or run its deploy again, then try again.";
-  return `"held encryption "*) ${said(`${prefix}${why}`)}${end} ;; `;
+  // The hold below the volume's mount point, which shows only while that is locked.
+  const locked = `the app's encrypted data is locked: unlock it with ${opscrew(plan, "unlock")}, then try again.`;
+  return `"held encryption locked") ${said(`${prefix}${locked}`)}${end} ;; "held encryption "*) ${said(`${prefix}${why}`)}${end} ;; `;
 }
 
 /** What a rotation's hold says, its `%s` the plan's hash. */
