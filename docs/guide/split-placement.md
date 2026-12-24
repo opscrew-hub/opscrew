@@ -243,7 +243,7 @@ In a script, the first run prints a hash: go on with `--approve <hash> --confirm
   extra server up first, then run `npx opscrew retarget --to <target> --server-lost app`, not
   `provision`, which needs the app's server. What the extra server left at its provider, such as its
   firewall and its key, goes with that move's plan. The approval lists it, and you type the app's
-  name.
+  name. When the new server is at that same provider, it takes the key over.
 
 ## What can go wrong
 

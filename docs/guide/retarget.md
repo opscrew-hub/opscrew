@@ -541,6 +541,11 @@ server, restore it in its console. Then you don't need this move. For
 `npx opscrew provision --server-lost <name>` instead. If both are lost, run that first, then this
 move: its plan also removes what the other server left at its provider.
 
+A [preview](previews.md) environment, and an environment that takes [promotions](environments.md) but
+never got one, has nothing to bring back. Run `npx opscrew provision --env <name>` there: its plan
+puts a new, empty server in place of the lost one, and you type the environment's app name to approve
+it. For any other app that had data, `provision` refuses and names this move.
+
 ### What must be true first
 
 - **A server OpsCrew created must be deleted at its provider.** While the provider still lists it,
@@ -675,8 +680,19 @@ which to run. Read the abort's approval: when the window had begun, the new serv
 copy of the data, and the abort removes it.
 
 If you ran `--abort`, or a switch failed, after the data was copied, OpsCrew starts the app on the old
-server again. When that server is gone, the copy on the new one stays whole:
-`npx opscrew retarget --server-lost app` starts the app there on that copy, and the move goes on.
+server again, and keeps the one on the new server stopped until the data is copied again. When the old
+server is gone, the copy on the new one stays whole: `npx opscrew retarget --server-lost app` starts
+the app there on that copy, and the move goes on. If that start fails, the app stays stopped there:
+fix what the error names, then run the same command again.
+
+- **On another computer:** only the computer that ran the move knows whether that copy is whole.
+  Elsewhere OpsCrew says that it can't tell. Run the command on the computer that ran the move, or
+  undo the move from where you are, which deletes that copy.
+- **If the new server is gone as well,** the data copied there is lost with it.
+  `npx opscrew retarget --abort --server-lost app` then ends the move. It first asks the new server in
+  full, as it asks the old one, and refuses while the new one answers or its provider still has it.
+  You type `app` once, for both. It removes only what the new server left at its provider, and gives
+  back the plan you had. From there, start a move off the lost server as above, with your copy off it.
 
 ### What this version can't replace
 

@@ -414,11 +414,14 @@ a throwaway app:
    `provision --server-lost worker1`. The next deploy must have no step for it. Then the same with the
    app's server deleted too, followed by step 1's command and no `provision` in between: what the
    worker left must go with the move's first plan, also when it was at another provider than the app.
+   Once more with the app moving to the worker's provider: the SSH key there must stay, with the new
+   server using it, and `--finish` must leave no plan for it.
 9. **A move to another Cloudflare account** with an R2 bucket, the server deleted after the switch:
    `cloudflare move --finish --server-lost app`, then step 1's command.
 10. **A server that dies during an ordinary move,** before the window (`--abort --server-lost app`) and
     after the switch (`--finish --server-lost app`), and after the copy with a plain `--abort` typed
-    first: `--server-lost app` must then go on with the copy on the new server.
+    first: `--server-lost app` must then go on with the copy on the new server. Then the same with the
+    new server deleted too: `--abort --server-lost app` must refuse until it is, and end the move after.
 11. **Servers on demand** (once feature 100's T10008 lets a plan have them): delete the app's server
     while one of them runs, then step 1's command with the pool's token set. The approval must list
     it with its cost, and it must be gone at the provider before the new server is there.
