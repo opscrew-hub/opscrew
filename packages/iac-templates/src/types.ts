@@ -217,6 +217,12 @@ export interface InfraLayout {
   live: ServerModule;
   /** Every provider whose `required_providers` entry, provider block and module are rendered. */
   providers: readonly CloudProvider[];
+  /**
+   * The provider of a lost server OpsCrew created (feature 105), which was never renamed: what it
+   * left behind is in the state at `module.server`, where the new server goes, on the same provider
+   * too.
+   */
+  lost?: CloudProvider;
 }
 
 /**

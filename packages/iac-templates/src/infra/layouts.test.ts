@@ -9,6 +9,7 @@ import type { InfraLayout, RenderedFile, ServerModule } from "../types";
 import {
   MOVE_LAYOUTS as LAYOUT_NAMES,
   type MoveLayoutName as LayoutName,
+  lostLayout,
   moveLayout,
   renderInfra,
   tfvars,
@@ -507,5 +508,39 @@ describe("renderInfra move layouts", () => {
       previous_location: "nbg1",
       location: "fra1",
     });
+  });
+});
+
+describe("the layout of a move off a server that is lost (105)", () => {
+  const lost = (from: CloudProvider, to: CloudProvider) =>
+    renderInfra(
+      movePlan(to),
+      testContext({
+        cloudflare: testCloudflare(),
+        layout: lostLayout(testTarget(from), testTarget(to)),
+      }),
+    );
+
+  it("to another provider is the layout that finishes a move: the new server, and both providers", () => {
+    for (const [from, to] of DIRECTIONS) {
+      expect(lost(from, to)).toEqual(
+        renderInfra(
+          movePlan(to),
+          testContext({ cloudflare: testCloudflare(), layout: layoutFor("finish", from, to) }),
+        ),
+      );
+    }
+  });
+
+  it("on the same provider is the plain root, so what the lost server left is used again", () => {
+    for (const provider of CLOUD_IDS) {
+      const files = lost(provider, provider);
+      const plain = renderInfra(movePlan(provider), testContext({ cloudflare: testCloudflare() }));
+      expect(files.map((f) => f.path)).toEqual(plain.map((f) => f.path));
+      for (const [i, file] of files.entries()) {
+        expect(file.content.replace(/\n# A move[^\n]*\n[^\n]*\n/, "")).toBe(plain[i]?.content);
+      }
+      expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
+    }
   });
 });

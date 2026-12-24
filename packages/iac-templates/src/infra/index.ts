@@ -79,7 +79,7 @@ export {
   workerCustomDomainAddresses,
 } from "./cloudflare-move";
 export { FIRST_BOOT_LOG } from "./first-boot";
-export { MOVE_LAYOUTS, type MoveLayoutName, moveLayout } from "./layouts";
+export { lostLayout, MOVE_LAYOUTS, type MoveLayoutName, moveLayout } from "./layouts";
 export {
   managesPortainerRecords,
   PORTAINER_WEBHOOK_PATH,
@@ -243,6 +243,7 @@ function rootShape(plan: DeployPlan, ctx: RenderContext): RootShape {
       finishing,
       // Every layout of a move renders the old cloud side's provider.
       leaving: finishing ? layout.providers.find((provider) => provider !== server) : undefined,
+      ...(layout.lost !== undefined ? { leavingFrom: "server" as const } : {}),
     },
   };
 }

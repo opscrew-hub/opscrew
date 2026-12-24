@@ -7,10 +7,8 @@ import type { InfraLayout, LayoutSide } from "../types";
  * The root-module layouts of a move (specs/005-retarget/plan.md, "Templates"), in the order a
  * move uses them: `rename` (moves-only: the live server becomes `module.server_previous`), `both`
  * (the new server is created as `module.server`), `switched` (DNS follows the new server),
- * `finish` (the old server is removed; also every step of a move off a server that is lost, feature
- * 105, whose records point at the new server from the plan that creates it), `abort-remove` (the
- * new server is removed) and `abort-rename` (moves-only: the old server becomes `module.server`
- * again).
+ * `finish` (the old server is removed), `abort-remove` (the new server is removed) and
+ * `abort-rename` (moves-only: the old server becomes `module.server` again).
  */
 export const MOVE_LAYOUTS = [
   "rename",
@@ -86,4 +84,17 @@ export function moveLayout(
         providers,
       };
   }
+}
+
+/**
+ * The layout of a move off a server that is lost (feature 105), in every step of it: `finish`, with
+ * the new server as `module.server` and the app's records pointing at it. A lost server OpsCrew
+ * created was never renamed, so what it left (its firewall, its key, its address) is still at
+ * `module.server`: the plan deletes that, or keeps it for a new server on the same provider. Throws
+ * {@link wrongTarget} for a side without a public address.
+ */
+export function lostLayout(from: DeployTarget, to: DeployTarget): InfraLayout {
+  const layout = moveLayout("finish", from, to);
+  if (!isCloud(from)) return layout;
+  return { ...layout, providers: [...new Set(layout.providers)], lost: from.provider };
 }

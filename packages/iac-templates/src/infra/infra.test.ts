@@ -29,6 +29,7 @@ import { splitPlan } from "./__fixtures__/servers";
 import { ADDRESS_PAIRS, movePlan, type SideName, sideTarget } from "./__fixtures__/sides";
 import { storagePlan } from "./__fixtures__/storage-server";
 import {
+  lostLayout,
   MOVE_LAYOUTS,
   type MoveLayoutName,
   moveLayout,
@@ -683,6 +684,27 @@ describe.skipIf(!runIt)("rendered HCL validates (integration)", () => {
               ctx({
                 cloudflare: cloudflare(),
                 layout: moveLayout(layout, testTarget(from), testTarget(to)),
+              }),
+            );
+            await initAndValidate(test, name, bin, await layoutRoot, files);
+          },
+          300_000,
+        );
+      }
+    }
+
+    // A lost server (105): every provider's own again, and each one's replaced on Hetzner.
+    for (const { id: from } of CLOUD_TARGET_PROVIDERS as readonly { id: CloudProvider }[]) {
+      for (const to of new Set<CloudProvider>([from, "hetzner"])) {
+        it.skipIf(!engine)(
+          `validates the lost layout from ${from} to ${to} with ${name}`,
+          async (test) => {
+            layoutRoot ??= mkdtemp(join(tmpdir(), `opscrew-infra-${name}-layouts-`));
+            const files = renderInfra(
+              testPlan({ provider: to, domain: "example.com", www: true }),
+              ctx({
+                cloudflare: cloudflare(),
+                layout: lostLayout(testTarget(from), testTarget(to)),
               }),
             );
             await initAndValidate(test, name, bin, await layoutRoot, files);

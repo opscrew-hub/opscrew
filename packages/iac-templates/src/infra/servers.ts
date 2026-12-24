@@ -410,6 +410,8 @@ export interface SharedLayout {
   finishing: boolean;
   /** At `--finish`, the old side's cloud provider, whose server module goes. */
   leaving?: CloudProvider | undefined;
+  /** Where that module's resources are in the state: a lost server's were never renamed (105). */
+  leavingFrom?: "server" | "server_previous" | undefined;
 }
 
 /**
@@ -479,7 +481,7 @@ export function sharedMoves(calls: readonly ExtraServerCall[], layout: SharedLay
     lines.push(
       "# The old server's deploy key (and app tag) stay for the extra servers on its provider.",
       ...sharedResources(layout.leaving as CloudProvider).flatMap((resource) =>
-        moved(`module.server_previous.${resource}[0]`, resource),
+        moved(`module.${layout.leavingFrom ?? "server_previous"}.${resource}[0]`, resource),
       ),
       "",
     );
