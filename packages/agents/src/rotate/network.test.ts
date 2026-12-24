@@ -20,7 +20,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { deployed } from "../monitoring/__fixtures__/world";
 import { allocateNetwork } from "../network";
 import {
@@ -56,12 +56,6 @@ import { rotateDevice, rotateNetwork } from "./network";
 import { rotateGrant } from "./network-grant";
 import { credentialsRecordFile } from "./record";
 import type { RotateServicesOptions } from "./server";
-
-// A plan with a pool can't be saved until T10008 turns it on.
-vi.mock("@opscrew/plan-schema", async (original) => {
-  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
-  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
-});
 
 const NOW = new Date("2026-11-08T10:00:00.000Z");
 const APP_IPV4 = "203.0.113.10";

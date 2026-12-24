@@ -573,6 +573,27 @@ describe("the servers on demand (100, T10019)", () => {
     }
   });
 
+  it("says that scaling isn't on until the first server was tried (T10008)", () => {
+    const line =
+      "    Scaling isn't on yet: once a deploy has run with these servers in the plan, `npx opscrew provision` tries one of them and turns it on.\n";
+    const none = `slots 1 0 ${BOOT} -\nend\n`;
+    const waits = shown({
+      autoscaleHash: undefined,
+      autoscaleRecipe: undefined,
+      activeCopies: [],
+      poolSlots: none,
+    });
+    expect(waits.controllers.map((each) => each.controller)).toEqual(["pool"]);
+    expect(waits.controllers[0]?.scalingWaits).toBe(true);
+    expect(waits.text).toContain(line);
+    // The controller of the kept servers it had before asks for none of these.
+    const kept = shown({ autoscaleRecipe: { policy: { poolMode: "kept" } }, poolSlots: none });
+    expect(kept.text).toContain(line);
+    const on = shown({ poolSlots: SLOTS });
+    expect(on.controllers[1]).not.toHaveProperty("scalingWaits");
+    expect(on.text).not.toContain("isn't on yet");
+  });
+
   it("rounds an older recipe's price for one server to cents", () => {
     const { controllers } = shown({ poolRecipe: undefined });
     expect(controllers[0]?.onDemand?.monthlyEach).toEqual({ amount: 10.12, currency: "EUR" });

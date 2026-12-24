@@ -42,7 +42,6 @@ async function readings(
     servers: { app: server(reading({ cpus: 2 }), history(past)) },
     prices: [await hetznerTable(), await digitaloceanTable()],
     requirements: makeRequirements({ region: "eu-central" }),
-    onDemand: true,
     ...rest,
   });
 }
@@ -61,12 +60,6 @@ describe("createsOnDemand", () => {
 });
 
 describe("onDemandRules", () => {
-  it("proposes nothing while OpsCrew refuses servers on demand", async () => {
-    const { onDemand: _off, ...rest } = await readings();
-    expect(onDemand(rest)).toEqual([]);
-    expect(onDemand({ ...rest, onDemand: false })).toEqual([]);
-  });
-
   it("gives the expected price, the most it can cost and the price of keeping the server", async () => {
     const given = await readings();
     const [proposal] = onDemand(given);
@@ -96,6 +89,11 @@ describe("onDemandRules", () => {
     expect(why).toContain("about 122 hours a month");
     expect(why).toContain("you can keep the servers instead, at any provider");
     expect(why).not.toContain("retarget");
+    // The plan needs the place of the servers too, or `design` stops.
+    expect(proposal?.apply).toMatchObject({
+      kind: "manual",
+      text: expect.stringContaining("`scaling.pool` to `provider: hetzner` and `location: nbg1`"),
+    });
   });
 
   it("names where it can be done, that nothing has to move, and a move's price, from elsewhere", async () => {

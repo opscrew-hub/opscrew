@@ -15,6 +15,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
+import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
@@ -50,6 +51,7 @@ import {
   NO_ANSWER,
   POOL_RECORD,
 } from "../testing/created-servers";
+import { withCreatedCopies } from "../testing/on-demand";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
 import { pendingPlans } from "./pending-plans";
@@ -1461,6 +1463,32 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(s.pool.deleted).toEqual(["web-9"]);
       expect(await readPoolRecord(s.deps.paths)).toMatchObject({ emptied: true });
     });
+  });
+
+  // Their credential and their project are asked about before anything is changed (100, T10008).
+  it("stops before it changes anything when servers on demand can't be made, and --plan-only says so", async () => {
+    const plan = DeployPlanSchema.parse(
+      withCreatedCopies(networked(testPlan()).plan, { worker: false }),
+    );
+    const token = fakeSecret("hcloud-token", "pool");
+    const stopped = async (env: Record<string, string>, pool: FakeServerPool, message: string) => {
+      const s = await setup({ plan, env, services: { serverPool: pool } });
+      await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+        message: expect.stringContaining(message),
+      });
+      expect(s.engine.calls).not.toContain("apply");
+      expect(s.handler.requests).toEqual([]);
+      expect([pool.deleted, s.github.secrets.size, s.github.pulls]).toEqual([[], 0, []]);
+      const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+      const open = [...(planned.later ?? []), ...(planned.notChecked ?? [])];
+      expect(open).toContainEqual(expect.stringContaining(message));
+    };
+    await stopped({}, new FakeServerPool([]), "token of their own at Hetzner Cloud");
+    await stopped(
+      { OPSCREW_CONTROLLER_HCLOUD_TOKEN: token },
+      new FakeServerPool(createdServer("web-9", 41)),
+      "server web-9",
+    );
   });
 
   it("explains which token is missing and where to create it", async () => {

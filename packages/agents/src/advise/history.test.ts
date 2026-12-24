@@ -112,6 +112,8 @@ const APP: ServerHistory = {
   memoryP95: 0.9,
   loadOverCpus: 0.08333333333333333,
   diskFullInDays: 16,
+  extraCopyHours: 56,
+  extraCopyDays: 10,
   containers: [
     {
       service: "web",
@@ -189,9 +191,7 @@ describe("readHistory", () => {
     expect(stack.commands).toHaveLength(1);
     expect(stack.commands[0]?.host).toBe(IPS.monitoring);
     for (const [figure, query] of Object.entries(settledQueries("shop", "prod"))) {
-      // The hours a pool would have run its servers are asked only where one can be proposed.
-      const asked = stack.commands[0]?.command.includes(encodeURIComponent(query));
-      expect(asked, figure).toBe(!figure.startsWith("extraCopy"));
+      expect(stack.commands[0]?.command, figure).toContain(encodeURIComponent(query));
     }
     expect(history).toEqual({ app: APP, data: DATA, monitoring: MONITORING });
     expect(r.prod.audit.entries).toEqual([
@@ -202,14 +202,6 @@ describe("readHistory", () => {
       }),
     ]);
     expectNoLeak(r.prod, history);
-  });
-
-  it("reads the hours a second web server was needed, where servers on demand can be proposed", async () => {
-    const r = await repository();
-    const stack = fakeStack(IPS.monitoring, PROD, await recorded());
-    const history = await readHistory(r.prod, r.owner, { remote: stack.remote }, true);
-    expect(history?.app).toEqual({ ...APP, extraCopyHours: 56, extraCopyDays: 10 });
-    expect(history?.data).toEqual(DATA);
   });
 
   it("a sender reads its own servers' figures on its owner's stack, with the owner's login", async () => {

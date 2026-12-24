@@ -11,9 +11,8 @@ import { testKeyPair } from "./network";
 
 /**
  * `plan` with copies on servers OpsCrew creates (100, T10017): the web copy `web-9`, the worker
- * `mailer`'s `job-9`, or both, at 0.01 and 0.02 EUR an hour. Its schema refuses such a plan until
- * T10008, so they are added to a parsed one. With `installed` each has its key, as after the
- * install.
+ * `mailer`'s `job-9`, or both, at 0.01 and 0.02 EUR an hour. They are added to a parsed plan: one
+ * without a network isn't valid with them. With `installed` each has its key, as after the install.
  */
 export function withCreatedCopies(
   plan: DeployPlan,

@@ -639,7 +639,10 @@ describe("058 controller policy schemas (plan-schema)", () => {
     // Refuses the environment of pull-request previews
     const previews = { cap: 3, lifetimeDays: 7, domain: "pr.example.com" };
     expect(
-      controllerInstallIssues({ ...onDemandPlan, environment: { name: "prod", previews } }, facts),
+      controllerInstallIssues(
+        { ...onDemandPlan, environment: { ...onDemandPlan.environment, previews } },
+        facts,
+      ),
     ).toContainEqual(expect.stringMatching(/^scaling\.pool is refused in the environment of/));
 
     // Refuses copy name colliding with persistent plan.servers
