@@ -221,7 +221,8 @@
       them before it creates anything, and goes on without them. Today it refuses an app with
       created copies and names `provision`, which needs `app`.
     - From #552's review: taking the pool away starts no copy on a server that is about to be
-      deleted, and "The servers on demand are being taken away" opens no alert.
+      deleted, and "The servers on demand are being taken away" opens no alert. After a restart
+      of `app`, the removal writes `remove 1` again with the present start.
     - From T10020 (#560): removal also deletes `.controllers/created*`, root's `slot-*`,
       `first-boot-*` and template files, and the keys of slots that left. Two created servers that
       died, with no other copy left to tell, are given up too.
