@@ -33,6 +33,7 @@ import {
   serverAddressesFile,
   updateServerAddresses,
 } from "../../shared";
+import { botPlan } from "../../shares/__fixtures__/first-apps";
 import { firstAppPaths } from "../../shares/reference";
 import {
   APP,
@@ -69,6 +70,8 @@ export interface FirstAppOptions {
   proxied?: boolean;
   /** Its server's proxy (default Caddy). */
   edge?: "caddy" | "nginx";
+  /** A bot instead: no website and no public port (feature 108). */
+  bot?: true;
   /** Its web process's memory limit in MB (default the plan's). */
   memoryMb?: number;
 }
@@ -85,12 +88,13 @@ export async function firstAppFolder(homeDir: string, o: FirstAppOptions = {}) {
   };
   const paths = firstAppPaths({ homeDir }, ref);
   const base = testPlan({ deployed: true, domain: `${FIRST}.example.com` });
-  const plan = DeployPlanSchema.parse({
+  const site = DeployPlanSchema.parse({
     ...base,
     app: { ...base.app, name: FIRST, ...(o.memoryMb === undefined ? {} : { memoryMb: o.memoryMb }) },
     dns: { ...base.dns, proxied: o.proxied ?? false },
     target: { ...base.target, ...(o.edge === undefined ? {} : { edge: o.edge }) },
   });
+  const plan = o.bot === true ? botPlan(FIRST) : site;
   await writeArtifact("plan", paths.files.plan, plan);
   await updateServerAddresses(paths, (current) => ({ ...current, deployment: FIRST_ADDRESS }));
   const key = fakeSecret("private-key-pem", "blog-deploy-key");

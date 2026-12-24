@@ -13,12 +13,16 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
-import { serverAddressesFile } from "../shared";
+import { EDGE_READ_MARK } from "../provision/origin-tls";
+import { recordOwnServer, serverAddressesFile } from "../shared";
 import { appMemoryMb } from "../shared/memory";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
+import { botPlan, gamePlan } from "../shares/__fixtures__/first-apps";
+import { exportFacts } from "../shares/facts";
 import { hostDescription } from "../shares/first-app";
 import {
   createdServerFacts,
+  ED25519_FINGERPRINT,
   FakeHostServer,
   makeRequirements,
   ScriptedRunner,
@@ -120,9 +124,9 @@ async function secondApp(
 }
 
 /** Design as the CLI runs it: the server read first, then design. */
-async function design(app: SecondApp) {
+async function design(app: SecondApp, remote = shell) {
   const ownServer = await inspectOwnServerForDesign(app.deps, {
-    services: { remote: shell, host: app.server },
+    services: { remote, host: app.server },
   });
   return runDesign(app.deps, { ownServer });
 }
@@ -266,6 +270,112 @@ describe("design for a second app on the server of another app", () => {
     });
     expect(error.hint).toContain("Set target.edge: nginx in opscrew/plan.yaml");
     expect(await readFile(app.deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
+  describe("beside a first app without a website (108)", () => {
+    /** What `edgeReadCommand` prints on a server whose reverse proxy is `proxy`. */
+    const running =
+      (proxy: string) =>
+      (connection: { host: string }): RemoteExec => ({
+        host: connection.host,
+        run: async () => ({
+          exitCode: 0,
+          stdout: `${EDGE_READ_MARK}\nproxy=${proxy}\n--origin--\n--site--\n--end--\n`,
+          stderr: "",
+        }),
+      });
+    /** Another website on the bot's server, served as `access` says. */
+    const site = (access: "web-filter" | "public"): AppRecord => ({ ...secondAppRecord(), access });
+
+    it("serves the first website as on a server of its own, from the folder and the facts", async () => {
+      for (const from of ["folder", "facts"] as const) {
+        const app = await secondApp({ plan: botPlan() });
+        if (from === "facts") {
+          const facts = await exportFacts({ ...app.deps, paths: app.first });
+          await recordOwnServer(app.deps.paths, {
+            ...app.own,
+            hostKey: ED25519_FINGERPRINT,
+            shares: { facts },
+          });
+        }
+        const result = await design(app);
+        expect(result.plan.dns, from).toMatchObject({ domain: DOMAIN, proxied: true });
+        expect(result.plan.security.httpAllowedFrom).toBe("edge");
+        expect(result.plan.target).toMatchObject({ edge: "caddy", shares: { app: "shop" } });
+        expect(result.chosen.summary).toContain(
+          `The app is served behind Cloudflare's proxy. "shop" has no website, so its plan still lets everyone reach ports 80 and 443`,
+        );
+        expect((await design(app)).plan).toEqual(result.plan);
+      }
+    });
+
+    it("serves it with DNS only without a Cloudflare domain, and keeps DNS only set in plan.yaml", async () => {
+      const elsewhere = await design(
+        await secondApp({ plan: botPlan(), requirements: { dnsProvider: "other" } }),
+      );
+      expect(elsewhere.plan.dns).toMatchObject({ provider: "none", proxied: false });
+
+      const app = await secondApp({ plan: botPlan() });
+      const { plan } = await design(app);
+      const dnsOnly = DeployPlanSchema.parse({
+        ...plan,
+        dns: { ...plan.dns, proxied: false },
+        security: { ...plan.security, httpAllowedFrom: "any" },
+      });
+      await writeArtifact("plan", app.deps.paths.files.plan, dnsOnly);
+      expect((await design(app)).plan.dns.proxied).toBe(false);
+    });
+
+    it("serves it with DNS only next to public ports, a game's or a bot's, and says why (FR-10802)", async () => {
+      for (const plan of [gamePlan(), botPlan("shop", [3000])]) {
+        const app = await secondApp({ plan, memoryGb: 8 });
+        const result = await design(app);
+        expect(result.plan.dns).toMatchObject({ provider: "cloudflare", proxied: false });
+        const why = `"shop" has public ports, so its players or callers use the server's own address, and Cloudflare's proxy couldn't hide the server`;
+        expect(app.deps.reporter.text()).toContain(`This site is served with DNS only: ${why}.`);
+        expect(result.chosen.summary).toContain(why);
+      }
+    });
+
+    it("holds a second site to the first one's way of serving, and takes the proxy that runs", async () => {
+      const direct = await secondApp({ plan: botPlan(), records: [site("public")] });
+      const joined = await design(direct, running("nginx"));
+      expect(joined.plan.dns.proxied).toBe(false);
+      expect(joined.plan.target).toMatchObject({ edge: "nginx" });
+      expect(joined.chosen.summary).toContain('The app is served with DNS only, as "inventory" is');
+
+      const proxied = await secondApp({
+        plan: botPlan(),
+        records: [site("web-filter")],
+        requirements: { dnsProvider: "other" },
+      });
+      const error = await refusal(proxied, design(proxied));
+      expect(error.message).toMatch(
+        /^"inventory" is served behind Cloudflare's proxy, so the server's firewall lets web traffic in only from Cloudflare/,
+      );
+    });
+
+    it("stops its plan's own proxy when the server runs another", async () => {
+      const app = await secondApp({ plan: botPlan(), records: [site("web-filter")] });
+      await design(app);
+      const error = await failure(design(app, running("nginx")));
+      expect(error.message).toContain(
+        'the server of "shop" runs nginx for every app on it. Nothing was changed.',
+      );
+    });
+
+    it("counts the reverse proxy the first website brings (FR-10808)", async () => {
+      const bot = hostDescription(botPlan()).memoryMb;
+      const mine = appMemoryMb(onAppServer((await design(await secondApp())).plan));
+      const need = 384 + edgeMemoryMb("caddy") + bot + mine;
+      const short = await secondApp({
+        plan: botPlan(),
+        memoryGb: Math.floor(((need - 60) / 1024) * 10) / 10,
+      });
+      const error = await refusal(short, design(short));
+      expect(error.message).toContain(`${edgeMemoryMb("caddy")} MB for OpsCrew's edge`);
+      expect(error.message).toContain(`("shop" ${bot} MB)`);
+    });
   });
 
   describe("the memory beside the first app and the other apps' records", () => {

@@ -138,6 +138,20 @@ describe.skipIf(!findExecutable("git"))(
       },
     );
 
+    it("goes beside a bot, whose server has no website yet, and brings the reverse proxy (108)", async () => {
+      const h = await besideStart("hetzner", { first: { bot: true } });
+      const session = await startMove(
+        h.deps,
+        h.plan,
+        beside(h, { confirmStart: async () => true }),
+      );
+      expect(session.plan.target).toMatchObject({
+        provider: "own",
+        shares: { app: FIRST, provider: "hetzner" },
+      });
+      expect(h.server.applies).toEqual([]);
+    });
+
     it("warns below 15% free and goes on, counting the first app's limits and the other apps' records", async () => {
       const other = secondAppRecord({ app: "wiki", memoryMb: 256 });
       const h = await besideStart("hetzner");
@@ -202,6 +216,14 @@ const REFUSALS: readonly Refusal[] = [
     first: { proxied: false },
     change: async (h) => editPlan(h, (plan) => ({ ...plan, dns: { ...plan.dns, proxied: true } })),
     says: `"${FIRST}" is served with DNS only, so its server answers everyone on ports 80 and 443, and shop is served behind Cloudflare's proxy`,
+  },
+  {
+    what: "another way of serving than the website beside a bot (108)",
+    first: { bot: true },
+    change: async (h) => {
+      h.server.facts = firstAppServer({ apps: [secondAppRecord({ app: "wiki" })] });
+    },
+    says: `"wiki" is served behind Cloudflare's proxy, so the server's firewall lets web traffic in only from Cloudflare, and shop is served with DNS only`,
   },
   {
     what: "Beszel, which watches the whole server",

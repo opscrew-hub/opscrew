@@ -265,6 +265,10 @@ describe("an app without a domain answers every name on port 80", () => {
     expect(plan.findings[0]?.message).toContain(
       'The OpsCrew app "shop" on this server has no domain',
     );
+    // A bot's record from an older OpsCrew reads the same: its next provision says it serves no web.
+    expect(plan.findings[0]?.hint).toContain(
+      'If "shop" serves no web (a bot or a worker), run opscrew provision again in its project instead',
+    );
     // Alone on its server, an app without a domain is fine, and so is its own re-run.
     expect(codes(await planFor(fake, desiredFor(fake, { hostnames: [] })))).toEqual([]);
   });
@@ -306,6 +310,38 @@ describe("access modes: the apps on a server share its firewall", () => {
     const plan = await planFor(fake, blogTunnel(fake));
     expect(codes(plan)).toEqual(["access-mode-conflict"]);
     expect(plan.findings[0]?.message).toContain("past its tunnel");
+  });
+
+  it("compares only the apps that take part: a website, or an app with public ports (108)", async () => {
+    // A bot recorded first: `web: false`, no public port. Every way of serving fits beside it.
+    const bot = { app: "bot", projectId: "bot-1", hostnames: [], web: false as const };
+    const withBot = async () => {
+      const fake = new FakeHost();
+      await provision(fake, desiredFor(fake, bot));
+      return fake;
+    };
+    for (const [site, secrets] of [
+      [(fake: FakeHost) => desiredFor(fake), {}],
+      [(fake: FakeHost) => desiredFor(fake, { webFilter: CF }), {}],
+      [(fake: FakeHost) => tunnelDesired(fake), { tunnelToken: tunnelToken() }],
+    ] as const) {
+      const first = await withBot();
+      const plan = await planFor(first, site(first));
+      expect(codes(plan)).toEqual([]);
+
+      // The other order: the bot joins the site's server.
+      const later = new FakeHost();
+      await provision(later, site(later), { secrets });
+      expect(codes(await planFor(later, desiredFor(later, bot)))).toEqual([]);
+    }
+    // A public port brings the bot in: players and callers reach the server's own address.
+    const filtered = new FakeHost();
+    await provision(filtered, desiredFor(filtered, { webFilter: CF }));
+    const ported = await planFor(
+      filtered,
+      desiredFor(filtered, { ...bot, publicPorts: ["3000/tcp"] }),
+    );
+    expect(codes(ported)).toContain("access-mode-conflict");
   });
 
   it("allows apps served the same way", async () => {
