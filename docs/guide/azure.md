@@ -19,7 +19,8 @@ Set your Azure subscription and either a short-lived access token or service pri
   - `AZURE_KEY_VAULT_ACCESS_TOKEN`, from `az account get-access-token --resource https://vault.azure.net --query accessToken -o tsv`
 
 A service principal is enough for all of OpsCrew. The tokens are for OpsCrew's own calls to Azure:
-OpenTofu then uses your `az login`. If you set OpenTofu's own `ARM_*` variables, it uses those.
+OpenTofu then uses your `az login`. If you set OpenTofu's own `ARM_*` variables, it uses those. When
+`ARM_SUBSCRIPTION_ID` names another subscription than `AZURE_SUBSCRIPTION_ID`, OpsCrew stops and says so.
 Whichever you use needs the role Owner, or Contributor with Role Based Access Control Administrator,
 on the subscription: the infrastructure gives the app and its deploys their roles. It also turns on
 the Azure services it uses in the subscription.
@@ -40,6 +41,25 @@ You can override any component before provisioning and see the exact monthly cos
 opscrew design --option azure-lean --set compute=app-service
 opscrew design --option azure-balanced --set pins.noNat=true --set observability.logsRetentionDays=60
 ```
+
+A later `design` keeps what you gave with `--set` and lists it. The settings are under
+`target.overrides` in `opscrew/plan.yaml`:
+
+- To change one, give it again with its new value.
+- To go back to OpsCrew's own choice, take its line out of `target.overrides` and run `design` again.
+- `--option` and `--set preset=...` choose a preset and aren't kept.
+- When a kept setting doesn't fit a new one, `design` stops and names what it kept. When it doesn't fit
+  the preset you choose, `design` leaves it out and says so. Read the next plan with care before you
+  approve it.
+- A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
+  there.
+
+The estimate is for the list prices of the parts OpsCrew makes, before traffic and what your app stores:
+
+- Container Apps in a network of its own comes with a load balancer and two public addresses, about $26 a
+  month beside the app's own running time.
+- The storage and the cache each have a private endpoint (about $7 a month) and a private DNS zone ($0.50).
+  The database has such a zone too.
 
 Each plan also has a container registry of the app's own (Azure Container Registry Basic, about $5 a
 month with 10 GB). A deploy pushes the image there and the app reads it with its managed identity, so
@@ -83,12 +103,33 @@ value, and the workflow's own identity can't read the vault. It can read a Conta
 values through Azure's API, though: it can also deploy code that reads them. On VM + Compose, the
 server reads the values itself at each deploy (see [below](#an-app-on-a-virtual-machine)).
 
+After a value changes in the Key Vault, start a deploy: the app gets the new value with it, on every
+kind of compute.
+
 - **Database:** OpsCrew makes a database `app` and a login `opscrew`, sets that login's password after
   the apply, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
   managed identity can sign in without a password too, as before.
 - **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis, over TLS. The
   cache has one endpoint without sharding, so any Redis client works.
 - Both are reachable only from inside the app's network.
+
+### When a deploy counts as done
+
+The workflow's run is green only once the new version runs. When it doesn't start, the run fails, says
+why as far as Azure tells, and where to read the app's own lines.
+
+| Compute | What the run waits for | When the new version doesn't start |
+| --- | --- | --- |
+| Container Apps | Azure finds the new version ready, for up to ten minutes | The old version goes on serving |
+| App Service | The app answers twice in a row at its health route, for up to about ten minutes | The app is down until a deploy works |
+| VM + Compose | The app answers for ten seconds without a restart, for up to three minutes | The app is down until a deploy works |
+
+- On App Service and VM + Compose, any answer below 500 counts, so a health route that asks for a
+  sign-in or isn't there is no problem. The route is `app.healthPath` in `opscrew/plan.yaml`.
+- On App Service, every deploy stops the old version before it starts the new one, so the app is away for
+  as long as it takes to start: usually a minute or two. Azure would otherwise go on answering with the old
+  version, and the run couldn't tell which one it was.
+- To bring the old version back, revert the commit and push.
 
 ### PostgreSQL extensions
 
@@ -118,13 +159,15 @@ queue in the cache.
 ### A network you already have
 
 `--set pins.existingVnetId=<the network's resource id>` puts the app in a virtual network of yours, in
-the same region and subscription. Several apps can share one.
+the same region and subscription. Several apps can share one. When the id names another subscription,
+`provision` says so before it asks for your approval.
 
 - Each app gets subnets of its own, named after it. Unless you choose others, their ranges are
   `10.42.0.0/23`, `10.42.10.0/24` and `10.42.12.0/24`. Choose free ones with
   `--set network.appSubnetCidr=<range>`, `network.dbSubnetCidr` and `network.privateEndpointSubnetCidr`.
   When a range is outside the network or over another subnet, `provision` says so before it asks for
-  your approval.
+  your approval. It does the same for Container Apps when the app's range is smaller than a `/27` or one
+  that Azure keeps for itself, such as `172.30.0.0/16` or `100.100.0.0/17`.
 - For the storage and the cache, OpsCrew adds a private DNS zone for that one name, never one for the
   whole service. So it doesn't collide with a zone your network has, and the names of your other
   accounts and caches stay as they are.
@@ -143,7 +186,8 @@ With `--set compute=vm-compose`, the app runs on one Ubuntu server with Docker C
   server reads the app's values from the Key Vault and its image from the registry with its own
   managed identity. The values are in no file, workflow or log; Docker keeps them on the server as the
   container's settings. When one is missing or the image can't be pulled, the run fails and says so,
-  and the app stays as it was.
+  and the app stays as it was. When the new version starts but
+  [doesn't keep answering](#when-a-deploy-counts-as-done), the old one is gone already.
 - **Nothing answers before the first deploy.** Later, a deploy that changes something restarts the app:
   Caddy holds requests for up to 30 seconds meanwhile.
 - **Data:** keep it in the database, the cache or object storage. OpsCrew keeps no volume for the app on
