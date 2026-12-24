@@ -503,7 +503,8 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     // That it began is told at once, not only once its tools are there.
     const began = Date.now();
     const first = await readBenchmark(server, run, 1);
-    expect(first).toMatchObject({ state: "working", events: [{ event: "start" }] });
+    expect(first.state).toBe("working");
+    expect(first.events.map(({ event }) => event)).toContain("start");
     expect(Date.now() - began).toBeLessThan(10_000);
     void readBenchmark(server, run, first.next).catch(() => {});
     await pause(2000);

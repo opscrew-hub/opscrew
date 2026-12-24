@@ -109,7 +109,7 @@ describe("opscrew benchmark", () => {
     });
     expect(server.working?.run).toBe(RUN);
     // A second one doesn't wait for the first.
-    server.look = { runs: `running ${RUN} ${BENCHMARK_START + 600}`, unit: "active" };
+    server.look = { runs: `${RUN} ${BENCHMARK_START + 600}`, unit: "active" };
     const second = await benchmark([...approve, "--json"]);
     expect(second.code).toBe(1);
     expect(second.json().error.running).toMatchObject({ what: "benchmark", runId: RUN });

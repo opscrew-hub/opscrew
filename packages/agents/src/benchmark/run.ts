@@ -105,6 +105,17 @@ export interface BenchmarkResult {
   details: string[];
 }
 
+/** A run that is at work on the server, by the server's clock. */
+export interface BenchmarkStarted {
+  runId: string;
+  planHash: string;
+  startedAt: string;
+  /** When it is planned to end. */
+  endsAt: string;
+  /** When the server ends it, whatever it does. */
+  latestEnd: string;
+}
+
 /** The id of a run, as `--run-id`, `--fetch` and `--stop` take it. @throws OpsCrewError. */
 export function parseRunId(text: string): string {
   const parsed = BenchmarkRunIdSchema.safeParse(text.trim().toLowerCase());
@@ -209,12 +220,14 @@ interface Followed {
   events: BenchmarkEvent[];
   /** The server had no log any more before the run's end was read. */
   lost: boolean;
+  /** It was only followed until it began, and goes on. */
+  working?: true;
 }
 
 /**
- * Reads the run's log until it ends, telling the user which test runs. When the user aborts, the
- * run is stopped and the rest of its log read. A server that doesn't answer is asked again for
- * about two minutes.
+ * Reads the run's log until it ends (with `untilBegun`, only until it began), telling the user
+ * which test runs. When the user aborts, the run is stopped and the rest of its log read. A server
+ * that doesn't answer is asked again for about two minutes.
  */
 async function follow(
   deps: PhaseDeps,
@@ -223,6 +236,7 @@ async function follow(
   runId: string,
   plan: BenchmarkPlan | undefined,
   options: BenchmarkOptions,
+  untilBegun = false,
 ): Promise<Followed> {
   const sleep = options.services?.sleep ?? wait;
   const { signal } = options;
@@ -276,6 +290,15 @@ async function follow(
     failures = 0;
     from = result.next;
     events.push(...result.events);
+    if (
+      untilBegun &&
+      !stopped &&
+      result.state === "working" &&
+      events.some((event) => event.event === "start") &&
+      !events.some((event) => event.event === "stopped")
+    ) {
+      return { events, lost: false, working: true };
+    }
     tests ??= noteIn(events)?.plan.tests;
     // The test at work now: the tools are there, and as many as ended are through.
     const through = events.filter((event) => event.event === "end").length;
@@ -429,6 +452,57 @@ export async function runBenchmark(
   offer: BenchmarkOffer,
   options: BenchmarkOptions = {},
 ): Promise<BenchmarkResult> {
+  return begin(deps, offer, options, async (root) => {
+    const { choice, file, server } = offer;
+    const followed = await follow(deps, server, root, file.runId, choice.plan, options);
+    return finish(deps, server, root, file.runId, followed, choice, options);
+  });
+}
+
+/**
+ * {@link runBenchmark} for a caller that doesn't wait (`--no-wait`): it ends once the server's log
+ * says that the run began and its unit is at work. The run ends and removes itself without this
+ * computer, whose record finds it again. A run that is over by then gives its report.
+ */
+export async function launchBenchmark(
+  deps: PhaseDeps,
+  offer: BenchmarkOffer,
+  options: BenchmarkOptions = {},
+): Promise<BenchmarkResult | { started: BenchmarkStarted }> {
+  const { choice, file, server } = offer;
+  const { plan } = choice;
+  const { runId } = file;
+  return begin(deps, offer, options, async (root) => {
+    let followed = await follow(deps, server, root, runId, plan, options, true);
+    if (followed.working === true) {
+      const running = await runningBenchmark(server.remote);
+      if (running?.run === runId) {
+        const start = followed.events.find((event) => event.event === "start")?.at ?? 0;
+        const time = (seconds: number) => new Date(seconds * 1000).toISOString();
+        return {
+          started: {
+            runId,
+            planHash: file.hash,
+            startedAt: time(start),
+            endsAt: time(running.ends ?? start + plan.totalSeconds),
+            latestEnd: time(start + plan.maxSeconds),
+          },
+        };
+      }
+      // Not confirmed, so it is followed to its end like any other.
+      followed = await follow(deps, server, root, runId, plan, options);
+    }
+    return finish(deps, server, root, runId, followed, choice, options);
+  });
+}
+
+/** Asks for the approval of `offer`, starts it on the server, then does `work`. */
+async function begin<T>(
+  deps: PhaseDeps,
+  offer: BenchmarkOffer,
+  options: BenchmarkOptions,
+  work: (root: RootCalls) => Promise<T>,
+): Promise<T> {
   const { server, choice, file, text } = offer;
   const { plan } = choice;
   const hash = benchmarkPlanHash(plan);
@@ -450,6 +524,8 @@ export async function runBenchmark(
   await deps.approvals.assertApprovedHostPlan(hash);
   const store = await readBenchmarkStore(deps.paths);
   const { runId } = file;
+  // `--no-wait` doesn't follow an earlier run first, so its record comes back when nothing starts.
+  const earlier = store.pending.filter((run) => run.server === server.name && run.runId !== runId);
   // Kept before the start: a computer that goes away right after it finds the run again.
   await writeBenchmarkStore(deps.paths, {
     ...store,
@@ -469,7 +545,8 @@ export async function runBenchmark(
   /** Nothing of the run is on the server: there is none to fetch, and M-Lab wasn't asked. */
   const forgetRun = async () => {
     const kept = await readBenchmarkStore(deps.paths);
-    await writeBenchmarkStore(deps.paths, withoutPending(kept, runId));
+    const { pending, ...others } = withoutPending(kept, runId);
+    await writeBenchmarkStore(deps.paths, { ...others, pending: [...pending, ...earlier] });
     if (measured !== undefined) await writeInternetTests(deps.paths, key, measured, now);
   };
   await deps.audit.append({
@@ -504,8 +581,7 @@ export async function runBenchmark(
       await forgetRun();
       throw await refusalOf(deps, started.refusal, runId, options);
     }
-    const followed = await follow(deps, server, root, runId, plan, options);
-    return finish(deps, server, root, runId, followed, choice, options);
+    return work(root);
   });
 }
 

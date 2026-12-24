@@ -468,7 +468,12 @@ describe("a benchmark nobody waits for", () => {
     const { deps, server, options } = await world();
     server.refuses = { line: `running ba9876543210 ${BENCHMARK_START + 600}`, exitCode: 75 };
     const offer = await offerBenchmark(deps, options);
+    const store = await readBenchmarkStore(deps.paths);
+    const pending = [{ runId: "ba9876543210", server: "app" }];
+    await writeBenchmarkStore(deps.paths, { ...store, pending });
     expect((await busy(launchBenchmark(deps, offer, options))).running.runId).toBe("ba9876543210");
+    // The one at work keeps its record here.
+    expect((await readBenchmarkStore(deps.paths)).pending).toEqual(pending);
     server.refuses = undefined;
     server.onRead = () => {
       server.silent = 100;
