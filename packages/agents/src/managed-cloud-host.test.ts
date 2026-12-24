@@ -3,6 +3,8 @@
  * (issue #540): its settings go with its deploy, as a server's do, so provision sets the database's
  * password and gives the deploy workflow their addresses. The cloud and GitHub are fakes.
  */
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -18,7 +20,7 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "./testing/managed-cloud";
-import { writeAppValues } from "./values/record";
+import { readAppValues, writeAppValues } from "./values/record";
 
 const HOST = "203.0.113.10";
 const APP_SECRET = "the-users-own-value";
@@ -269,6 +271,91 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
       await expect(
         rotateCloudAppSecrets(deps, await readPlan(), ["database"], { engine }),
       ).rejects.toMatchObject({ message: expect.stringContaining("of your own") });
+    });
+  });
+
+  describe("that has no database there and comes from ECS", () => {
+    const SET = { AUTH_SECRET: "signed-by-hand", SENTRY_DSN: "set-by-hand" };
+    /** The app on ECS, with `SET` put there outside OpsCrew. */
+    const moving = async () => {
+      const made = await project(host, {
+        facts: { envVars: Object.keys(SET).map(variable), services: [] },
+        appServices: {},
+        outputs: { instance_public_ip: HOST },
+        env: {},
+      });
+      const { deps, cloud, engine } = made;
+      await writeManagedState(deps, await made.readPlan());
+      engine.resources = ["aws_ecs_service.app"];
+      cloud.runningVariables = async () =>
+        Object.keys(SET).map((name) => ({ name, state: "only-there" as const }));
+      cloud.earlierSecrets = async ({ names }) =>
+        Object.entries(SET).flatMap(([name, value]) =>
+          names.includes(name) ? [{ name, value }] : [],
+        );
+      /** The apply deletes the ECS service, and what was set there with it. */
+      const { apply } = engine;
+      const deletes = (run: typeof apply): typeof apply => {
+        return async (...input) => {
+          engine.resources = [];
+          cloud.earlierSecrets = async () => [];
+          return run(...input);
+        };
+      };
+      engine.apply = deletes(apply);
+      const said = () =>
+        JSON.stringify([
+          (deps.approvalHandler as ScriptedApprovalHandler).requests,
+          deps.audit.entries,
+          deps.reporter.text(),
+        ]);
+      return { ...made, apply, deletes, said };
+    };
+
+    it("keeps what was set there by hand, also in place of a generated value", async () => {
+      const { settings, provision, said } = await moving();
+      await provision();
+      for (const [name, value] of Object.entries(SET)) {
+        expect(settings()).toContain(`${name}=${value}`);
+        expect(said()).not.toContain(value);
+      }
+      // The next run has them from this computer alone.
+      const before = settings();
+      await provision();
+      expect(settings()).toBe(before);
+    });
+
+    it("keeps it when the apply stops halfway, or the terminal closes after it", async () => {
+      const { engine, settings, provision, apply, deletes } = await moving();
+      engine.apply = deletes(async () => ({ ok: false, outputs: {}, log: "the line dropped" }));
+      await expect(provision()).rejects.toThrow(/the line dropped/);
+      engine.apply = apply;
+      await provision({ closes: true });
+      expect(settings()).toBe("");
+      await provision();
+      expect(settings()).toContain(`AUTH_SECRET=${SET.AUTH_SECRET}`);
+      expect(settings()).toContain(`SENTRY_DSN=${SET.SENTRY_DSN}`);
+    });
+
+    it("names one for which this computer generated another", async () => {
+      const { deps, settings, provision, said } = await moving();
+      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+      await writeFile(
+        join(deps.paths.projectHomeDir, "generated_values.json"),
+        JSON.stringify({ env: { AUTH_SECRET: "made-by-opscrew" } }),
+      );
+      await provision();
+      expect(settings()).toContain("AUTH_SECRET=made-by-opscrew");
+      expect(settings()).toContain(`SENTRY_DSN=${SET.SENTRY_DSN}`);
+      expect(said()).toMatch(/AUTH_SECRET has another value on the app's ECS service/);
+      expect(said()).toContain("OPSCREW_APP_ENV_FILE");
+      expect(said()).not.toMatch(/by-hand|made-by-opscrew/);
+    });
+
+    it("keeps nothing on this computer before the approval", async () => {
+      const { deps, provision } = await moving();
+      await provision({ planOnly: true });
+      expect(await readAppValues(deps)).toBeUndefined();
     });
   });
 
