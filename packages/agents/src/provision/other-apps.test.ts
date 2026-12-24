@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
-import type { FetchLike, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRequest, FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { edgeMemoryMb, edgeProxy, KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
@@ -178,6 +178,10 @@ async function firstAppProject(
     mainTf?: string;
     /** Whom the last apply opened the web ports to (default as the files; `null`: no record). */
     web?: "any" | "cloudflare" | null;
+    /** OpsCrew's private networks on the server, by interface (default: it couldn't read them). */
+    interfaces?: string[];
+    /** Whether the approval asked for is given (default: every one is). */
+    approves?: (request: ApprovalRequest) => boolean;
   } = {},
   scenario: FakeEngineScenario = {},
 ) {
@@ -196,7 +200,7 @@ async function firstAppProject(
   const engine = new FakeEngine(
     there ? { ...scenario, changes: [serverChange("update")] } : scenario,
   );
-  const handler = new ScriptedApprovalHandler(() => true);
+  const handler = new ScriptedApprovalHandler(look.approves ?? (() => true));
   const deps = await createTestPhaseDeps({
     root: project.root,
     env: {
@@ -213,6 +217,7 @@ async function firstAppProject(
   const server = await firstAppLook(deps.paths, records, {
     ...(look.fails !== undefined ? { fails: look.fails } : {}),
     ...(look.unreadable !== undefined ? { unreadable: look.unreadable } : {}),
+    ...(look.interfaces !== undefined ? { interfaces: look.interfaces } : {}),
   });
   let engineAsked = false;
   const provision = async (options: Omit<ProvisionOptions, "services"> = {}) => {
@@ -779,6 +784,26 @@ describe.skipIf(!findExecutable("git"))(
         expect(t.engine.applied).toHaveLength(applied);
       });
 
+      it("says it again after the plan was declined", async () => {
+        const answers = [false, true];
+        const t = await firstAppProject(
+          deployedPlan("cx33"),
+          rendered(),
+          {
+            records: [secondAppRecord()],
+            approves: ({ kind }) => kind !== "iac-apply" || answers.shift() === true,
+          },
+          resizeScenario("cx23", "cx33"),
+        );
+        const run = { planOnly: false, push: false, secrets: false };
+        expect((await t.provision(run)).error).toMatchObject({ code: "APPROVAL_REFUSED" });
+        expect(t.engine.applied).toEqual([]);
+        await t.provision(run);
+        const asked = t.handler.requests.filter((request) => request.kind === "iac-apply");
+        expect(asked).toHaveLength(2);
+        for (const { details } of asked) expect(details).toContain(RESTART);
+      });
+
       it("goes on once plan.yaml is again as the last provision left it", async () => {
         const plan = deployedPlan("cx23");
         const back = {
@@ -829,6 +854,23 @@ describe.skipIf(!findExecutable("git"))(
         );
         expect(skipped.engineAsked()).toBe(true);
         expect(skipped.deps.reporter.text()).toContain("going on as you asked");
+      });
+
+      it("refuses it by the server itself after a run that only planned it, whose files have it already (#583)", async () => {
+        const planned = { mainTf: NETWORKED_MAIN, records: [secondAppRecord()] };
+        const t = await provisionWith(plan(), before, { ...planned, interfaces: [] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toContain("putting the server on a private network would break it");
+        expect(t.server.inspections).toHaveLength(1);
+
+        // On its private network already, or with no other app there, it goes on.
+        for (const look of [
+          { ...planned, interfaces: ["wg-opscrew0"] },
+          { ...planned, records: [], interfaces: [] },
+        ]) {
+          const goesOn = await provisionWith(plan(), before, look);
+          expect(goesOn.engineAsked()).toBe(true);
+        }
       });
 
       it("looks only for the other apps' ports once the last run put the server on it, also over the network until the apply", async () => {
