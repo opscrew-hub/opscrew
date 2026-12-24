@@ -26,6 +26,7 @@ import { describe, expect, it } from "vitest";
 import { cryptMarkerText } from "./crypt-files";
 import {
   type CryptMoveInventory,
+  cryptMoveInput,
   parseCryptMoveInventory,
   planCryptMoveIn,
   planCryptMoveOut,
@@ -49,6 +50,9 @@ const CRYPT = `services:
       - /srv/crypt/shop/data/db:/data
       - /srv/crypt/shop/volumes/uploads:/uploads
 `;
+/** The two versions' `snapshot.sh`, by what `resume` does with the hold of the encryption. */
+const PLAIN_SCRIPT = "rm -f .snapshots/.held\n";
+const ENCRYPTED_SCRIPT = "echo 'merge the pull request first' >&2; exit 1\n";
 const MOUNT = "srv/crypt/shop";
 const DISK = {
   db: "srv/data/shop/db",
@@ -57,6 +61,7 @@ const DISK = {
 const VOLUME = { db: `${MOUNT}/data/db`, uploads: `${MOUNT}/volumes/uploads` } as const;
 const SNAPSHOTS = "srv/apps/shop/.snapshots";
 const LUKS = "srv/opscrew-crypt/shop.luks";
+const SCRIPT = "srv/apps/shop/snapshot.sh";
 const RECORD = "srv/apps/shop/.crypt-move";
 /** The hold that the older version's deploy finds. */
 const HOLD = `${SNAPSHOTS}/.held`;
@@ -73,6 +78,8 @@ class Server {
   readonly #base = mkdtempSync(join(tmpdir(), "opscrew-crypt-steps-"));
   readonly root = join(this.#base, "s");
   readonly #saved = join(this.#base, "saved");
+  /** The Compose file of the plan with encryption. */
+  readonly composeOf = { crypt: CRYPT };
 
   constructor() {
     mkdirSync(this.root);
@@ -140,8 +147,13 @@ class Server {
       this.read(`${DISK.db}/wal.dat`) !== undefined &&
       this.read(`${DISK.uploads}/a.bin`) !== undefined &&
       this.read(`${DISK.uploads}/b.bin`) !== undefined;
-    if (whole || this.read(HOLD)?.startsWith("encryption ") === true) return undefined;
-    return "a deploy of the version before starts the app without its data";
+    if (whole) return undefined;
+    if (this.read(HOLD)?.startsWith("encryption ") !== true) {
+      return "a deploy of the version before starts the app without its data";
+    }
+    // That deploy says to run `snapshot.sh resume`.
+    if (this.read(SCRIPT) === ENCRYPTED_SCRIPT) return undefined;
+    return "the command that the version before prints ends the hold";
   }
 
   /** What `data-crypt` leaves on every run: an open volume with its folders, and the link. */
@@ -330,7 +342,7 @@ case "$*" in
     [ "$s" = plain ] || [ -f "$R/state/mounted" ] || exit 1
     case "$*" in *--no-start*) echo "$s stopped" > "$C"; exit 0 ;; esac
     echo "$s running" > "$C"
-    [ "$(cat "$R/state/unhealthy" 2>/dev/null)" != "$s" ] || exit 1 ;;
+    ! grep -qw "$s" "$R/state/unhealthy" 2>/dev/null || exit 1 ;;
   *" stop"*) [ ! -f "$C" ] || { now | sed s/running/stopped/ > "$C.n"; mv "$C.n" "$C"; } ;;
   *" start"*) [ ! -f "$C" ] || { now | sed s/stopped/running/ > "$C.n"; mv "$C.n" "$C"; } ;;
   *" rm "*) rm -f "$C" ;;
@@ -422,13 +434,14 @@ exit 0`,
       backing: "file" as const,
       items: from.items,
       snapshotsBytes: from.snapshotsBytes,
-      composeYaml: direction === "in" ? CRYPT : PLAIN,
+      composeYaml: direction === "in" ? this.composeOf.crypt : PLAIN,
+      snapshotScript: direction === "in" ? ENCRYPTED_SCRIPT : PLAIN_SCRIPT,
     };
     const script =
       direction === "in"
         ? renderCryptMoveInScript(planCryptMoveIn(input).plan)
         : renderCryptMoveOutScript(planCryptMoveOut(input).plan);
-    return this.#script(script, `${Buffer.from(input.composeYaml).toString("base64")}\n`);
+    return this.#script(script, cryptMoveInput(input));
   }
   #present(): boolean {
     return (
@@ -467,6 +480,9 @@ exit 0`,
       found.push(`the proxy looks for another container than ${name}`);
     }
     if (direction === "out" && this.has(HOLD)) found.push("still held");
+    if (this.read(SCRIPT) !== (direction === "in" ? ENCRYPTED_SCRIPT : PLAIN_SCRIPT)) {
+      found.push("another version's snapshot.sh");
+    }
     if (direction === "in" && this.oldDeploy !== undefined) found.push(this.oldDeploy);
     if (this.has("run/opscrew/crypt-shop.below")) found.push("the volume's mount point is bound");
     for (const left of readdirSync(this.#at("srv/apps/shop"))) {
@@ -519,6 +535,7 @@ const START = {
       s.write("srv/data/shop/cache/.keep", "");
       rmSync(join(s.root, "srv/data/shop/cache/.keep"));
       s.snapshotsIn(SNAPSHOTS);
+      s.write(SCRIPT, PLAIN_SCRIPT);
       s.write("srv/apps/shop/compose.yaml", PLAIN);
       s.write("state/containers", "plain running");
       s.rolledTo("shop-app-2");
@@ -534,6 +551,7 @@ const START = {
       s.snapshotsIn(SNAPSHOTS);
       s.write(HOLD, "encryption 2026-12-24T10:00:00Z\n");
       s.write("state/under/shop/snapshots/.held", "encryption locked\n");
+      s.write(SCRIPT, ENCRYPTED_SCRIPT);
       s.write("srv/apps/shop/compose.yaml", CRYPT);
       s.write("state/containers", "crypt running");
     },
@@ -544,6 +562,7 @@ const START = {
       s.fill(VOLUME);
       s.snapshotsIn(`${MOUNT}/snapshots`);
       s.linkSnapshots();
+      s.write(SCRIPT, ENCRYPTED_SCRIPT);
       s.write("srv/apps/shop/compose.yaml", CRYPT);
       s.write("state/containers", "crypt running");
       s.write("state/unit", "1");
@@ -749,6 +768,7 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
       server.linkSnapshots();
       server.snapshotsIn(`${MOUNT}/snapshots`);
       server.write(HOLD, "encryption 2026-12-24T10:00:00Z\n");
+      server.write(SCRIPT, ENCRYPTED_SCRIPT);
       server.write("srv/apps/shop/compose.yaml", CRYPT);
       server.write("state/containers", "crypt stopped");
       server.write("state/unhealthy", "crypt");
@@ -775,8 +795,13 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
         prepare(server);
         const [from, to] = direction === "in" ? ["plain", "crypt"] : ["crypt", "plain"];
         server.write("state/unhealthy", to);
-        expect((await server.provision(direction)).code).not.toBe(0);
+        const ran = await server.provision(direction);
+        expect(ran.code).not.toBe(0);
+        expect(ran.stderr).toContain("the app is as it was before");
         expect(server.containers.trim(), move).toBe(`${from} running`);
+        expect(server.read(SCRIPT), move).toBe(
+          direction === "in" ? PLAIN_SCRIPT : ENCRYPTED_SCRIPT,
+        );
         const side = direction === "in" ? VOLUME : DISK;
         expect(files(join(server.root, side.db)), move).toEqual([]);
 
@@ -830,6 +855,78 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
         expect(server.read(HOLD)).toBe("encryption locked\n");
       },
     );
+  });
+
+  it("replaces the script whose resume ends the hold, and puts it back with the rest", async () => {
+    const resume = (server: Server) =>
+      exec("sh", [
+        "-c",
+        'cd "$1" && sh ./snapshot.sh resume',
+        "sh",
+        join(server.root, "srv/apps/shop"),
+      ]);
+    await on(START["the move in"].prepare, async (server) => {
+      server.write("state/unhealthy", "crypt");
+      expect((await server.provision("in")).code).not.toBe(0);
+      expect(server.read(SCRIPT)).toBe(PLAIN_SCRIPT);
+
+      rmSync(join(server.root, "state/unhealthy"));
+      expect((await server.provision("in")).code).toBe(0);
+      const refused = await resume(server);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toContain("merge");
+      expect(server.read(HOLD)).toMatch(/^encryption 2/);
+      // As a deploy's upload leaves it: for its owner alone, who is the app folder's.
+      const [script, folder] = [SCRIPT, "srv/apps/shop"].map((p) => statSync(join(server.root, p)));
+      expect((script?.mode ?? 0) & 0o777).toBe(0o600);
+      expect(script?.uid).toBe(folder?.uid);
+    });
+    // An app that had none has none again.
+    await on(
+      (server) => {
+        START["the move in"].prepare(server);
+        rmSync(join(server.root, SCRIPT));
+        server.write("state/unhealthy", "crypt");
+      },
+      async (server) => {
+        expect((await server.provision("in")).code).not.toBe(0);
+        expect(server.has(SCRIPT)).toBe(false);
+        expect(readdirSync(join(server.root, "srv/apps/shop")).join(" ")).not.toMatch(/\.bak/);
+      },
+    );
+  });
+
+  it("doesn't say that all is as before when the app doesn't start again either", async () => {
+    await on(START["the move in"].prepare, async (server) => {
+      server.write("state/unhealthy", "crypt plain");
+      const ran = await server.provision("in");
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).not.toContain("as it was before");
+      expect(ran.stderr).toContain("opscrew status");
+      expect(server.read(`${DISK.db}/rows.dat`)).toBe("db rows.dat");
+      expect(server.has(HOLD)).toBe(false);
+    });
+  });
+
+  it("changes nothing while the app is behind the server's shared proxy", async () => {
+    const proxied = `${CRYPT}  app-proxy:\n    image: proxy\n`;
+    await on(START["the move in"].prepare, async (server) => {
+      server.composeOf.crypt = proxied;
+      const plain = await server.inventory("in");
+      expect(plain.sharedProxy).toBe(true);
+      const before = everything(server);
+      const ran = await server.move("in", plain);
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toContain("deploy it once");
+      expect(everything(server)).toEqual(before);
+      expect(server.containers).toBe("plain running");
+      expect(server.has(RECORD)).toBe(false);
+
+      server.write("srv/apps/shop/compose.yaml", `${PLAIN}  app-proxy:\n    image: proxy\n`);
+      expect((await server.inventory("in")).sharedProxy).toBeUndefined();
+      const again = await server.provision("in");
+      expect(again.code, again.stderr).toBe(0);
+    });
   });
 
   it("changes nothing while something else holds the app, or a canary runs", async () => {
@@ -952,6 +1049,7 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
         server.linkSnapshots();
         server.snapshotsIn(`${SNAPSHOTS}.crypt-move.bak`);
         server.write(HOLD, "encryption 2026-12-24T10:00:00Z\n");
+        server.write(SCRIPT, ENCRYPTED_SCRIPT);
         server.write("srv/apps/shop/compose.yaml", CRYPT);
         server.write("state/containers", "crypt running");
       },

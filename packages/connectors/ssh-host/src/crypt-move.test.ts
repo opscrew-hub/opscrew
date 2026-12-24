@@ -34,6 +34,7 @@ import {
   applyCryptMoveIn,
   applyCryptMoveOut,
   CRYPT_MOVE_BACKUP_NOTICE,
+  cryptMoveInput,
   estimateCryptMoveMinutes,
   parseCryptMoveInventory,
   planCryptMoveIn,
@@ -64,6 +65,7 @@ afterEach(() => {
   }
 });
 
+const SCRIPT = "# snapshot.sh\n";
 const OLD_COMPOSE =
   "services:\n  db:\n    volumes:\n      - /srv/data/shop/db:/var/lib/postgresql/data\n";
 const NEW_COMPOSE =
@@ -104,6 +106,7 @@ interface MoveHarness {
   run(
     script: string,
     composeYaml: string,
+    snapshotScript: SCRIPT,
   ): { status: number | null; stdout: string; stderr: string };
 }
 
@@ -184,7 +187,7 @@ exec '${realCp}' "$@"`,
     const file = join(dir, "move.sh");
     writeFileSync(file, rootMoveScript(script, root));
     const res = spawnSync("sh", [`${root}/move.sh`], {
-      input: `${Buffer.from(composeYaml, "utf8").toString("base64")}\n`,
+      input: cryptMoveInput({ composeYaml, snapshotScript: SCRIPT }),
       encoding: "utf8",
       env: { ...process.env, MSYS: "winsymlinks:lnk" },
     });
@@ -230,6 +233,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
       ],
       snapshotsBytes: 1_000_000_000,
       composeYaml: NEW_COMPOSE,
+      snapshotScript: SCRIPT,
     });
     expect(inHash).toMatch(/^[0-9a-f]{64}$/);
     expect(inPlan.allowDestroy).toBe(false);
@@ -254,6 +258,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         },
       ],
       composeYaml: OLD_COMPOSE,
+      snapshotScript: SCRIPT,
     });
     expect(outPlan.allowDestroy).toBe(true);
     expect(outPlan.confirmPhrase).toBe("shop-encryption");
@@ -276,6 +281,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         items: [db],
         snapshotsBytes: 1_000_000,
         composeYaml: NEW_COMPOSE,
+        snapshotScript: SCRIPT,
         ...over,
       }).planHash;
     expect(hashOf({ items: [{ ...db, bytes: 99_000_000_000 }] })).toBe(hashOf());
@@ -285,6 +291,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
     expect(hashOf({ items: [{ ...db, destPath: "/srv/crypt/shop/data/db2" }] })).not.toBe(hashOf());
     expect(hashOf({ items: [db, { ...db, name: "cache" }] })).not.toBe(hashOf());
     expect(hashOf({ composeYaml: OLD_COMPOSE })).not.toBe(hashOf());
+    expect(hashOf({ snapshotScript: "# another\n" })).not.toBe(hashOf());
     // What the move leaves behind is approved too.
     const anonymous = [{ service: "db", path: "/var/cache/db" }];
     expect(hashOf({ anonymous })).not.toBe(hashOf());
@@ -297,6 +304,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
       items: [],
       anonymous: [{ service: "db", path: "/var/cache/db" }],
       composeYaml: NEW_COMPOSE,
+      snapshotScript: SCRIPT,
     };
     for (const { plan } of [planCryptMoveIn(input), planCryptMoveOut(input)]) {
       expect(plan.summary).toMatch(/NOT moved: what db keeps in \/var\/cache\/db.*empty/);
@@ -309,12 +317,14 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
       backing: "file",
       items: [],
       composeYaml: NEW_COMPOSE,
+      snapshotScript: SCRIPT,
     });
     const { plan: outPlan, planHash: outHash } = planCryptMoveOut({
       app: "shop",
       backing: "file",
       items: [],
       composeYaml: OLD_COMPOSE,
+      snapshotScript: SCRIPT,
     });
     const seenCommands: string[] = [];
     const remote: RemoteExec = {
@@ -333,6 +343,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         approvedHash: "0".repeat(64),
         confirmPhrase: "shop-encrypt",
         composeYaml: NEW_COMPOSE,
+        snapshotScript: SCRIPT,
       }),
     ).rejects.toThrow(/not the one that was approved/);
 
@@ -341,6 +352,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         approvedHash: inHash,
         confirmPhrase: "wrong",
         composeYaml: NEW_COMPOSE,
+        snapshotScript: SCRIPT,
       }),
     ).rejects.toThrow(/shop-encrypt/);
 
@@ -349,14 +361,25 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         approvedHash: inHash,
         confirmPhrase: "shop-encrypt",
         composeYaml: "different compose",
+        snapshotScript: SCRIPT,
       }),
     ).rejects.toThrow(/compose\.yaml/);
+
+    await expect(
+      applyCryptMoveIn(remote, inPlan, {
+        approvedHash: inHash,
+        confirmPhrase: "shop-encrypt",
+        composeYaml: NEW_COMPOSE,
+        snapshotScript: "# another\n",
+      }),
+    ).rejects.toThrow(/snapshot\.sh/);
 
     await expect(
       applyCryptMoveOut(remote, outPlan, {
         approvedHash: outHash,
         confirmPhrase: "shop-encryption",
         composeYaml: OLD_COMPOSE,
+        snapshotScript: SCRIPT,
       }),
     ).rejects.toThrow(/allowDestroy/);
 
@@ -366,6 +389,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         confirmPhrase: "shop-encryption",
         allowDestroy: true,
         composeYaml: OLD_COMPOSE,
+        snapshotScript: SCRIPT,
       }),
     ).resolves.toBeUndefined();
     expect(seenCommands.some((c) => c.includes("sudo-password"))).toBe(true);
@@ -388,6 +412,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         approvedHash: inHash,
         confirmPhrase: "shop-encrypt",
         composeYaml: NEW_COMPOSE,
+        snapshotScript: SCRIPT,
         rootImage,
       }),
     ).resolves.toBeUndefined();
@@ -405,6 +430,7 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         approvedHash: inHash,
         confirmPhrase: "shop-encrypt",
         composeYaml: NEW_COMPOSE,
+        snapshotScript: SCRIPT,
       }),
     ).rejects.toThrow(/cannot become root/);
   });
@@ -433,6 +459,7 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
         },
       ],
       composeYaml: NEW_COMPOSE,
+      snapshotScript: SCRIPT,
     });
     const h = createMoveHarness();
     h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
@@ -468,6 +495,7 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
         },
       ],
       composeYaml: NEW_COMPOSE,
+      snapshotScript: SCRIPT,
     });
 
     // Failing copy step.
@@ -513,6 +541,7 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
         },
       ],
       composeYaml: OLD_COMPOSE,
+      snapshotScript: SCRIPT,
     });
 
     // Case 1: last encrypted app -> tmpfiles removed too.
@@ -624,6 +653,7 @@ exit 0
         },
       ],
       composeYaml: NEW_COMPOSE,
+      snapshotScript: SCRIPT,
     }).plan;
   const dbOut = () =>
     planCryptMoveOut({
@@ -639,6 +669,7 @@ exit 0
         },
       ],
       composeYaml: OLD_COMPOSE,
+      snapshotScript: SCRIPT,
     }).plan;
 
   it("never copies over a destination that holds data, in either direction (#536)", () => {
@@ -779,6 +810,7 @@ exit 0
           },
         ],
         composeYaml: NEW_COMPOSE,
+        snapshotScript: SCRIPT,
       });
       const h = createMoveHarness();
       h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
@@ -811,6 +843,7 @@ exit 0
           },
         ],
         composeYaml: OLD_COMPOSE,
+        snapshotScript: SCRIPT,
       });
       const h = createMoveHarness();
       h.write("/srv/apps/shop/compose.yaml", NEW_COMPOSE);

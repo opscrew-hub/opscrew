@@ -40,6 +40,8 @@ import {
 } from "./data-encryption";
 
 const FIXED_KEY_BYTES = Buffer.alloc(32, 0x42);
+/** What the workflow of the plan renders; the move only puts it in the app's folder. */
+const SCRIPT = "# snapshot.sh\n";
 const FIXED_KEY_B64 = FIXED_KEY_BYTES.toString("base64");
 const FIXED_KEY_HEX = FIXED_KEY_BYTES.toString("hex");
 const SAMPLE_HEADER_B64 = Buffer.from("LUKS2-HEADER-BACKUP-BYTES").toString("base64");
@@ -345,6 +347,7 @@ describe("provision/data-encryption (081, T8114)", () => {
           },
         ],
         composeYaml: "services:\n  web:\n    image: ghcr.io/acme/shop:1\n",
+        snapshotScript: SCRIPT,
       },
     });
 
@@ -393,6 +396,7 @@ describe("provision/data-encryption (081, T8114)", () => {
         },
       ],
       composeYaml: "services:\n  web:\n    image: ghcr.io/acme/shop:1\n",
+      snapshotScript: SCRIPT,
       command: "opscrew provision",
       phase: "provision",
     });
@@ -474,6 +478,7 @@ describe("provision/data-encryption (081, T8114)", () => {
         serverKind: "created",
         items: [],
         composeYaml: "services:\n  web:\n    image: ghcr.io/acme/shop:1\n",
+        snapshotScript: SCRIPT,
         command: "opscrew provision",
         phase: "provision",
       }),

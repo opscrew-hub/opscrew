@@ -4,7 +4,7 @@
  */
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import type { OpsCrewError } from "@opscrew/core";
-import { IMAGES, runtimeDir } from "@opscrew/iac-templates";
+import { IMAGES, runtimeDir, snapshotScript } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureDeployKey, recordServerAddress } from "../shared";
@@ -345,6 +345,56 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
     const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true });
     expect(shown.move?.plan.summary).toContain("snapshots");
     s.expectOnlyRead();
+  });
+});
+
+describe("OpsCrew's own files that change with the data (#536)", () => {
+  /** The lines the move reads on standard input, decoded. */
+  const files = (text: string | undefined) =>
+    (text ?? "")
+      .trimEnd()
+      .split("\n")
+      .slice(-2)
+      .map((line) => Buffer.from(line, "base64").toString("utf8"));
+
+  it("installs the plan's own snapshot.sh, in either direction", async () => {
+    const on = await server(encrypted);
+    await dataEncryptionStep(on.deps, on.local);
+    expect(files(on.moves()[0])).toEqual([
+      on.input.files[0]?.content,
+      `${snapshotScript(encrypted).join("\n")}\n`,
+    ]);
+    expect(snapshotScript(encrypted).join("\n")).toContain("held encryption ");
+
+    const off = await server(plain, ENCRYPTED);
+    await dataEncryptionStep(off.deps, off.local);
+    expect(files(off.moves()[0])[1]).toBe(`${snapshotScript(plain).join("\n")}\n`);
+  });
+
+  it("changes nothing for an app that is still behind the server's shared proxy", async () => {
+    const inventory = `data\tdb\t${PLAIN}\t${INSIDE}\t5000\nholds\t${PLAIN}\nshared-proxy\n`;
+    const own = (content: string) => `${content}  app-proxy:\n    image: proxy\n`;
+    for (const planOnly of [true, false]) {
+      const s = await server(encrypted, { inventory: { in: inventory } });
+      const withProxy = s.input.files.map((file) => ({ ...file, content: own(file.content) }));
+      const error = await dataEncryptionStep(s.deps, {
+        ...s.local,
+        planOnly,
+        files: withProxy,
+      }).then(
+        () => undefined,
+        (thrown: OpsCrewError) => thrown,
+      );
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(error?.message).toContain("Nothing was changed on the server");
+      expect(error?.hint).toContain("opscrew design --no-encrypt-data");
+      expect(error?.hint).toContain("opscrew provision");
+      s.expectOnlyRead();
+    }
+    // An app without a proxy of its own in the new version either has nothing to wait for.
+    const without = await server(encrypted, { inventory: { in: inventory } });
+    const shown = await dataEncryptionStep(without.deps, { ...without.input, planOnly: true });
+    expect(shown.move).toMatchObject({ applied: false });
   });
 });
 

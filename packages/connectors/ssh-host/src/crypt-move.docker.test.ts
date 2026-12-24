@@ -24,6 +24,7 @@ import { CRYPT_PBKDF_MEMORY_KB } from "./crypt";
 import { cryptFilePath, cryptMapperName, cryptMarkerText, cryptMountPoint } from "./crypt-files";
 import {
   type CryptMoveItem,
+  cryptMoveInput,
   planCryptMoveIn,
   planCryptMoveOut,
   renderCryptMoveInScript,
@@ -99,6 +100,9 @@ volumes:
       : " {}"
   }
 `;
+      // The two versions' `snapshot.sh`, by what `resume` does with the hold.
+      const oldScript = "rm -f .snapshots/.held && echo resumed\n";
+      const newScript = "echo 'merge the pull request first' >&2; exit 1\n";
       const oldCompose = pgCompose("/srv/data/shop/db", false);
       const newCompose = pgCompose("/srv/crypt/shop/data/db", true);
       const { plan: inPlan } = planCryptMoveIn({
@@ -122,6 +126,7 @@ volumes:
           },
         ],
         composeYaml: newCompose,
+        snapshotScript: newScript,
       });
       const outItems: CryptMoveItem[] = [
         {
@@ -142,21 +147,36 @@ volumes:
       ];
       const moveOut = (items: CryptMoveItem[]) =>
         renderCryptMoveOutScript(
-          planCryptMoveOut({ app: "shop", backing: "file", items, composeYaml: oldCompose }).plan,
+          planCryptMoveOut({
+            app: "shop",
+            backing: "file",
+            items,
+            composeYaml: oldCompose,
+            snapshotScript: oldScript,
+          }).plan,
         );
 
       // The move is taken back: this database is never healthy.
       const badCompose = newCompose.replace(/test: .*\n/, 'test: ["CMD", "false"]\n');
+      const badNew = badCompose.replace("retries: 30", "retries: 2");
       const bad = planCryptMoveIn({
         app: "shop",
         backing: "file",
         items: inPlan.items,
-        composeYaml: badCompose.replace("retries: 30", "retries: 2"),
+        composeYaml: badNew,
+        snapshotScript: newScript,
       });
-      writeFileSync(join(dir, "bad.yaml"), badCompose.replace("retries: 30", "retries: 2"));
+      // What each move reads on standard input.
+      for (const [name, composeYaml, snapshotScript] of [
+        ["bad", badNew, newScript],
+        ["new", newCompose, newScript],
+        ["old", oldCompose, oldScript],
+      ] as const) {
+        writeFileSync(join(dir, `${name}.in`), cryptMoveInput({ composeYaml, snapshotScript }));
+      }
+      writeFileSync(join(dir, "old-snapshot.sh"), oldScript);
       writeFileSync(join(dir, "bad-in.sh"), renderCryptMoveInScript(bad.plan));
       writeFileSync(join(dir, "old.yaml"), oldCompose);
-      writeFileSync(join(dir, "new.yaml"), newCompose);
       writeFileSync(join(dir, "move-in.sh"), renderCryptMoveInScript(inPlan));
       writeFileSync(join(dir, "move-out.sh"), moveOut(outItems));
       // What the inventory makes of the volume's copies once the app was switched to the disk.
@@ -241,11 +261,11 @@ esac
 exec /usr/bin/docker "$@"
 STOP
 chmod 0755 /stop/bin/cp /stop/bin/docker
-# cut <script> <compose.yaml> <copy|start>: the move is killed there.
+# cut <script> <its input> <copy|start>: the move is killed there.
 cut_move() {
   { echo 'echo $$ > /stop/pid'; sed 's|^PATH=|PATH=/stop/bin:|' "/t/$1"; } > /stop/move.sh
   : > "/stop/$3"
-  if base64 "/t/$2" | tr -d '\\n' | sh /stop/move.sh; then echo "$1 was not cut" >&2; exit 1; fi
+  if sh /stop/move.sh < "/t/$2"; then echo "$1 was not cut" >&2; exit 1; fi
   [ ! -e "/stop/$3" ] || { echo "$1 never came to its $3" >&2; exit 1; }
 }
 # see <name> <in|out>: what the inventory says of the interrupted move.
@@ -277,6 +297,16 @@ add_row() {
   app exec -T db psql -U postgres -d shop -c "INSERT INTO items VALUES ($1, 'written since');"
 }
 
+# script <name>: which snapshot.sh is in the app's folder, whose it is, and what \`resume\` does.
+script() {
+  echo "SCRIPT $1 $(stat -c %U:%a /srv/apps/shop/snapshot.sh) $(su deploy -s /bin/sh -c 'cd /srv/apps/shop && sh snapshot.sh resume' 2>&1 || true)"
+}
+
+useradd --create-home deploy
+chown deploy:deploy /srv/apps/shop
+cp /t/old-snapshot.sh /srv/apps/shop/snapshot.sh
+chown deploy:deploy /srv/apps/shop/snapshot.sh
+chmod 0600 /srv/apps/shop/snapshot.sh
 cp /t/old.yaml /srv/apps/shop/compose.yaml
 docker compose --project-directory /srv/apps/shop up -d --wait --wait-timeout 120
 docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -c "CREATE TABLE items (id int primary key, label text); INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');"
@@ -284,19 +314,21 @@ docker compose --project-directory /srv/apps/shop exec -T db sh -c "printf 'name
 app exec -T app-proxy kamal-proxy deploy shop --target shop-app-1:3000 --health-check-path /
 roll
 reach BEFORE
-if base64 /t/bad.yaml | tr -d '\\n' | sh /t/bad-in.sh; then echo "the bad move went through" >&2; exit 1; fi
+if sh /t/bad-in.sh < /t/bad.in; then echo "the bad move went through" >&2; exit 1; fi
 reach TAKEN_BACK
 [ ! -e /srv/apps/shop/.snapshots/.held ] && echo "NOT_HELD=yes"
+script TAKEN_BACK
 roll
-cut_move move-in.sh new.yaml copy
+cut_move move-in.sh new.in copy
 see CUT_IN out
 add_row 3
-base64 /t/new.yaml | tr -d '\\n' | sh /t/move-in.sh
+sh /t/move-in.sh < /t/new.in
 ROWS_IN=$(docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -tAc "SELECT count(*) FROM items;")
 VOL_IN=$(docker compose --project-directory /srv/apps/shop exec -T db cat /var/lib/uploads/hello.txt)
 echo "ROWS_IN=$ROWS_IN VOL_IN=$VOL_IN"
 [ -f ${MOUNT}/data/db/PG_VERSION ] && [ ! -e /srv/data/shop/db ] && echo "MOVED_IN=yes"
 reach MOVED_IN
+script MOVED_IN
 echo "HELD $(cut -d ' ' -f 1 /srv/apps/shop/.snapshots/.held)"
 # Below the volume, where a deploy looks while it is locked.
 mkdir /mnt/below && mount --bind "$(dirname ${MOUNT})" /mnt/below
@@ -305,18 +337,19 @@ if touch /mnt/below/shop/file 2>/dev/null; then echo "the mount point can be wri
 umount /mnt/below
 roll
 reach DEPLOYED
-cut_move move-out.sh old.yaml copy
+cut_move move-out.sh old.in copy
 see CUT_OUT in
 add_row 4
-cut_move move-out.sh old.yaml start
+cut_move move-out.sh old.in start
 see CUT_SWITCHED out
 add_row 5
-base64 /t/old.yaml | tr -d '\\n' | sh /t/finish-out.sh
+sh /t/finish-out.sh < /t/old.in
 ROWS_OUT=$(docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -tAc "SELECT count(*) FROM items;")
 VOL_OUT=$(docker compose --project-directory /srv/apps/shop exec -T db cat /var/lib/uploads/hello.txt)
 echo "ROWS_OUT=$ROWS_OUT VOL_OUT=$VOL_OUT"
 [ -f /srv/data/shop/db/PG_VERSION ] && [ ! -e ${LUKS_FILE} ] && [ ! -e /dev/mapper/${MAPPER} ] && [ ! -e /srv/apps/shop/.crypt-move ] && [ ! -e ${MOUNT} ] && [ ! -e /srv/apps/shop/.snapshots/.held ] && echo "MOVED_OUT=yes"
 reach MOVED_OUT
+script MOVED_OUT
 roll
 reach DEPLOYED_OUT
 `;
@@ -363,6 +396,12 @@ reach DEPLOYED_OUT
         "REACHED DEPLOYED shop-app-2",
         "REACHED MOVED_OUT shop-app-1",
         "REACHED DEPLOYED_OUT shop-app-2",
+      ]);
+      // The one that ends no hold came and went with the data, for the deploy user to run.
+      expect(run.stdout.match(/^SCRIPT .*$/gm)).toEqual([
+        "SCRIPT TAKEN_BACK deploy:600 resumed",
+        "SCRIPT MOVED_IN deploy:600 merge the pull request first",
+        "SCRIPT MOVED_OUT deploy:600 resumed",
       ]);
       expect(run.stdout).toContain("NOT_HELD=yes");
       expect(run.stdout).toContain("HELD encryption\n");

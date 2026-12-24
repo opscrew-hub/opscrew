@@ -215,6 +215,62 @@ describe("encrypted snapshots and drills (081, T8111)", () => {
     }
   });
 
+  it("ends no hold of a move into the encrypted volume, and takes no snapshot while it is there (#536)", async () => {
+    const work = mkdtempSync(join(tmpdir(), "opscrew-crypt-held-"));
+    try {
+      const appDir = join(work, "apps", "shop");
+      const [binDir, unlockedDir] = [join(work, "bin"), join(work, "unlocked")];
+      for (const dir of [join(appDir, ".snapshots"), binDir, unlockedDir]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      const at = (path: string) => join(work, path).replaceAll("\\", "/");
+      writeFileSync(join(unlockedDir, "shop"), "2026-12-13T00:00:00Z user\n");
+      writeFileSync(
+        join(appDir, "snapshot.sh"),
+        snapshotScript(encryptedSnapshotPlan()).join("\n"),
+      );
+      writeFileSync(join(binDir, "flock"), "#!/bin/sh\nexit 0\n");
+      // Nothing may stop, start or read a container.
+      writeFileSync(join(binDir, "docker"), `#!/bin/sh\necho "$*" >> "${at("docker.log")}"\n`);
+      for (const name of ["flock", "docker"]) chmodSync(join(binDir, name), 0o755);
+      const held = join(appDir, ".snapshots", ".held");
+      const run = (...args: string[]) =>
+        runner.run("sh", ["snapshot.sh", ...args], {
+          cwd: appDir,
+          env: {
+            ...process.env,
+            PATH: `${binDir}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
+            OPSCREW_APPS_DIR: at("apps"),
+            OPSCREW_EDGE_DIR: at("edge"),
+            OPSCREW_UNLOCKED_DIR: at("unlocked"),
+            OPSCREW_CRYPT_DIR: at("crypt"),
+          },
+        });
+      const commands = [["hold"], ["resume"], ["restore", "20261213T000000Z"], ["take", "manual"]];
+      for (const [line, said] of [
+        ["encryption 2026-12-24T10:00:00Z\n", "merge the pull request that turns encryption on"],
+        ["encryption locked\n", "opscrew unlock"],
+      ] as const) {
+        writeFileSync(held, line);
+        for (const command of commands) {
+          const ran = await run(...command);
+          expect(ran.exitCode, `${command.join(" ")}: ${ran.stdout}${ran.stderr}`).not.toBe(0);
+          expect(ran.stderr, command.join(" ")).toContain(said);
+          expect(readFileSync(held, "utf8"), command.join(" ")).toBe(line);
+        }
+      }
+      writeFileSync(held, "encryption 2026-12-24T10:00:00Z\n");
+      const scheduled = await run("take", "scheduled");
+      expect(scheduled.exitCode, scheduled.stderr).toBe(0);
+      expect(readFileSync(join(appDir, ".snapshots", "scheduled.log"), "utf8")).toMatch(
+        /skipped this scheduled snapshot: .*merge the pull request/,
+      );
+      expect(existsSync(join(work, "docker.log"))).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("records a drill skip ('the data is locked') while locked and checks df on /srv/crypt/<app>/drill when unlocked", async () => {
     const plan = encryptedSnapshotPlan();
     const script = snapshotScript(plan).join("\n");

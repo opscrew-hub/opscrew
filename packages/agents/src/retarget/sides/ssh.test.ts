@@ -227,6 +227,28 @@ describe.skipIf(!findExecutable("git"))("a side over SSH", () => {
     expect(h.hosts.host(NEW.ipv4).marker).toBeUndefined();
   });
 
+  it("stops at data in the app's encrypted volume instead of leaving it out (#536)", async () => {
+    const h = await moveHarness();
+    const { session, docker } = await moving(h);
+    docker.addFolder("/srv/crypt/shop/data/db");
+    docker.images.add("postgres:17");
+    await dockerClient(docker).createContainer({
+      image: "postgres:17",
+      labels: {
+        "com.docker.compose.project": "shop",
+        "com.docker.compose.service": "db",
+        "com.docker.compose.project.working_dir": "/srv/apps/shop",
+      },
+      mounts: [
+        { type: "bind", source: "/srv/crypt/shop/data/db", target: "/var/lib/postgresql/data" },
+      ],
+    });
+    await expect(cloudSide("new").volumes(session)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("encrypted volume"),
+    });
+  });
+
   it("lists the app's data mounts by owner and path: volumes and its own data folders", async () => {
     const h = await moveHarness();
     const { session, docker } = await moving(h);

@@ -53,7 +53,12 @@ describe("data in two places (#536)", () => {
   });
 
   it("says how to go back to the older copy when a finished move's app doesn't start", () => {
-    const plan = { app: "shop", backing: "file" as const, composeYaml: "services: {}\n" };
+    const plan = {
+      app: "shop",
+      backing: "file" as const,
+      composeYaml: "services: {}\n",
+      snapshotScript: "",
+    };
     const back = wayBack(
       planCryptMoveIn({ ...plan, items: [{ ...uploads, finish: true }] }).plan,
       "opscrew provision",
