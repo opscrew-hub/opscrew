@@ -51,8 +51,8 @@ function asBefore(target: AzureTarget): AzureTarget {
 describe("the services an app on Azure is connected to (#540)", () => {
   const services = (target: AzureTarget) => AZURE_MANAGED_PROVIDER.appServices?.({ target });
 
-  it("are its managed database and cache, on Container Apps and App Service", () => {
-    for (const compute of ["container-apps", "app-service"]) {
+  it("are its managed database and cache, on every compute", () => {
+    for (const compute of ["container-apps", "app-service", "vm-compose"]) {
       const sets = [`compute=${compute}`];
       expect(services(design([], sets))).toEqual({});
       expect(services(design(["postgres", "redis"], sets))).toEqual({
@@ -155,6 +155,19 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     );
   });
 
+  it("gives a server a name of its own at Azure and only its web ports, with nothing on it", () => {
+    const vm = files(design([], ["compute=vm-compose"]));
+    expect(vm["compute.tf"]).toMatch(/domain_name_label\s+= "opscrew-shop-prod-\$\{substr\(/);
+    expect(vm["compute.tf"]).toContain("app_fqdn = azurerm_public_ip.app.fqdn");
+    // Azure makes the server again when this changes.
+    expect(vm["compute.tf"]).not.toContain("custom_data");
+    const ports = (rendered = "") =>
+      [...rendered.matchAll(/destination_port_range\s+= "(.+)"/g)].map((match) => match[1]);
+    expect(ports(vm["network.tf"])).toEqual(["443", "80"]);
+    expect(ports(files(design([]))["network.tf"])).toEqual(["443"]);
+    expect(vm["iam.tf"]).toContain('"AcrPull"');
+  });
+
   it("answers on the app's own port until the first deploy", () => {
     const image = (containerPort: number) =>
       /"container_image"[^}]+default\s+= "([^"]+)"/.exec(
@@ -181,6 +194,19 @@ describe("the deploy of an app on Azure (#540)", () => {
     expect(service).toContain(
       '"SESSION_KEY=@Microsoft.KeyVault(SecretUri=$VAULT_URL/secrets/SESSION-KEY)"',
     );
+  });
+
+  it("sends the server the secrets' names, and its own identity reads them", () => {
+    const vm = workflow(design([], ["compute=vm-compose"]), { secretNames, domain: "shop.test" });
+    expect(vm).toContain(
+      'SECRETS = [["DATABASE_URL","DATABASE-URL"],["SESSION_KEY","SESSION-KEY"]]',
+    );
+    expect(vm).toContain('DOMAIN: "shop.test"');
+    expect(vm).not.toMatch(/GITHUB_TOKEN|keyvault secret show/);
+    const before = workflow(asBefore(design([], ["compute=vm-compose"])));
+    expect(before).toContain("ghcr.io");
+    expect(before).not.toContain("OPSCREW_REGISTRY ");
+    expect(before).toContain("SECRETS = []");
   });
 
   it("sets no secret for an app without any", () => {

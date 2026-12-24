@@ -1,11 +1,15 @@
 /**
  * An app chosen on Azure, from its design to the settings its container starts with (issue #540),
  * with Azure's own package: its infrastructure files, its connector against a fake of Azure's APIs,
- * and its deploy workflow, whose steps run in a shell with a fake `az`. Nothing reaches Azure.
+ * and its deploy workflow, whose steps run in a shell with a fake `az`. On a virtual machine, what
+ * the workflow sends to the server runs too, with a fake `docker` (Linux only). Nothing reaches
+ * Azure.
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -35,6 +39,11 @@ const CLIENT_SECRET = fakeSecret("gitea-token", "client");
 const CACHE_KEY = `${fakeSecret("gitea-token", "cache")}+/=`;
 const APP_SECRET = "the-users-own-value";
 const ARM = "https://management.azure.com";
+const TENANT = "00000000-0000-4000-8000-00000000000b";
+const RUNTIME_IDENTITY = `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-opscrew-shop-api-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-opscrew-runtime-shop-api-prod`;
+const REGISTRY_TOKEN = fakeSecret("gitea-token", "registry");
+/** The name Azure gives the server's public address. */
+const SERVER_NAME = "shop-1.westeurope.cloudapp.azure.com";
 
 type Facts = NonNullable<ManagedCloudProjectOptions["facts"]>;
 
@@ -93,6 +102,30 @@ class FakeAzure {
     if (token !== `Bearer for ${wanted}/.default`) return json({ error: { code: "401" } }, 401);
     return url.origin === ARM ? this.arm(url, method, body) : this.keyVault(url, method, body);
   };
+
+  /** Azure as the app's own server sees it: its sign-in, the vault and the registry. */
+  server(url: URL, method: string, headers: Headers, body: string): Response {
+    this.asked.push(`${method} ${url} ${body}`);
+    if (url.hostname === "169.254.169.254") {
+      const identity = url.searchParams.get("msi_res_id");
+      return headers.get("metadata") === "true" && identity === RUNTIME_IDENTITY
+        ? json({ access_token: `server for ${url.searchParams.get("resource")}` })
+        : json({ error: "invalid_request" }, 400);
+    }
+    if (url.pathname === "/oauth2/exchange") {
+      const form = Object.fromEntries(new URLSearchParams(body));
+      expect(form).toMatchObject({ grant_type: "access_token", service: url.hostname });
+      return form.access_token === `server for ${ARM}/`
+        ? json({ refresh_token: REGISTRY_TOKEN })
+        : json({}, 401);
+    }
+    if (headers.get("authorization") !== "Bearer server for https://vault.azure.net") {
+      return json({}, 401);
+    }
+    const value = this.secrets.get(url.pathname.replace("/secrets/", ""));
+    if (url.origin !== this.vault || value === undefined) return json({}, 404);
+    return json({ value });
+  }
 
   private arm(url: URL, method: string, body: string): Response {
     const path = url.pathname.replace(`/subscriptions/${SUBSCRIPTION}`, "");
@@ -184,7 +217,7 @@ async function project(
   const env = {
     APP_SECRET,
     AZURE_SUBSCRIPTION_ID: SUBSCRIPTION,
-    AZURE_TENANT_ID: "00000000-0000-4000-8000-00000000000b",
+    AZURE_TENANT_ID: TENANT,
     AZURE_CLIENT_ID: "00000000-0000-4000-8000-00000000000c",
     AZURE_CLIENT_SECRET: CLIENT_SECRET,
     ...given,
@@ -239,18 +272,91 @@ async function project(
   return { ...made, azure, plan, provision, files, workflow, engineEnvs };
 }
 
-/** What a run of the deploy workflow does at Azure: `az`'s calls, from its steps run in a shell. */
-async function deploy(root: string, workflow: string): Promise<string[][]> {
+/** A run of the deploy workflow: `az`'s calls, and what the server did, when there is one. */
+interface Deployed {
+  failed: boolean;
+  /** What the run's log shows. */
+  log: string;
+  calls: string[][];
+  /** `docker`'s arguments on the server, one line for each call. */
+  docker: string[];
+  /** What Docker Compose started the server's containers from, and the environment it had. */
+  compose: string;
+  env: Record<string, string>;
+}
+
+/** The server's `docker`, which keeps what it is asked and fails at the command `FAILS` names. */
+const FAKE_DOCKER = `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE/docker"
+case "$*" in
+  login*) cat > "$FAKE/registry-password" ;;
+  *" up "*) env -0 > "$FAKE/env"; cp "$FAKE/opscrew/compose.yml" "$FAKE/started.yml" ;;
+esac
+case "$*" in *" $FAILS "*) echo "docker failed" >&2; exit 1 ;; esac
+`;
+
+/** The server's `python3`: every address it asks is at this test's own, and no wait takes time. */
+const FAKE_PYTHON = `#!/bin/sh
+exec "$(PATH="\${PATH#*:}" command -v python3)" "$FAKE/bin/run.py"
+`;
+const RUN_PY = `import os, sys, tempfile, time
+from urllib import request
+ask, folder = request.OpenerDirector.open, tempfile.TemporaryDirectory
+def local(self, asked, *rest, **named):
+    asked.full_url = os.environ["AT"] + "/" + asked.full_url.replace("://", "/", 1)
+    return ask(self, asked, *rest, **named)
+request.OpenerDirector.open = local
+tempfile.TemporaryDirectory = lambda dir: folder(dir=os.environ["FAKE"])
+time.sleep = lambda seconds: None
+exec(compile(sys.stdin.read(), "server", "exec"))
+`;
+
+/** Azure as {@link FakeAzure.server} answers it, at an address of this computer. */
+async function listen(azure: FakeAzure) {
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const url = new URL((request.url ?? "").replace(/^\/(https?)\//, "$1://"));
+    const headers = new Headers(request.headers as Record<string, string>);
+    const answer = azure.server(url, request.method ?? "GET", headers, body);
+    response.writeHead(answer.status);
+    response.end(await answer.text());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { at: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
+}
+
+/** Runs the deploy workflow's steps in a shell, up to one that fails. */
+async function deploy(
+  root: string,
+  workflow: string,
+  azure: FakeAzure,
+  fails = "nothing",
+): Promise<Deployed> {
   const { jobs } = parse(workflow) as {
     jobs: { deploy: { steps: { id?: string; run?: string; env?: Record<string, string> }[] } };
   };
   const known: Record<string, string> = {
     "vars.AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+    "vars.AZURE_TENANT_ID": TENANT,
     "github.sha": "c0ffee",
     "github.repository": "Acme/Shop",
     "'${{'": "${{",
   };
-  const calls: string[][] = [];
+  const fake = await mkdtemp(join(root, "run-"));
+  await mkdir(join(fake, "bin"));
+  for (const [name, content] of [
+    ["docker", FAKE_DOCKER],
+    ["python3", FAKE_PYTHON],
+    ["run.py", RUN_PY],
+    ["cloud-init", "#!/bin/sh\n"],
+  ] as const) {
+    await writeFile(join(fake, "bin", name), content, { mode: 0o755 });
+  }
+  const folder = fake.replaceAll("\\", "/");
+  const { at, server } = await listen(azure);
+  let failed = false;
+  let log = "";
   for (const [index, step] of jobs.deploy.steps.entries()) {
     if (step.run === undefined) continue;
     const filled = (text: string) =>
@@ -259,36 +365,61 @@ async function deploy(root: string, workflow: string): Promise<string[][]> {
         if (value === undefined) throw new Error(`the workflow reads ${all}, which nothing sets`);
         return value;
       });
-    const output = join(root, `step-${index}`);
+    const output = `${folder}/step-${index}`;
     await writeFile(output, "");
-    const script = `az() { printf '%s\\037' "$@"; printf '\\036'; }
+    // Azure answers alike for a script that failed on the server.
+    const script = `az() {
+  { printf '%s\\037' "$@"; printf '\\036'; } >> "$FAKE/az"
+  case "$1 $2" in
+    "network public-ip") echo "${SERVER_NAME}" ;;
+    "vm run-command")
+      while [ "$1" != --scripts ]; do shift; done
+      sed "s#/opt/opscrew#$FAKE/opscrew#" "\${2#@}" > "$FAKE/server.sh"
+      printf 'Enable succeeded: \\n%s\\n' "$(PATH="$FAKE/bin:$PATH" sh "$FAKE/server.sh" 2>&1)" ;;
+  esac
+}
 docker() { :; }
 ${filled(step.run)}`;
     const env = Object.entries(step.env ?? {}).map(([name, value]) => [
       name,
       filled(String(value)),
     ]);
-    const { stdout } = await run("bash", ["-c", script], {
+    const ran = await run("bash", ["-c", script], {
       env: {
         ...process.env,
         ...Object.fromEntries(env),
-        GITHUB_OUTPUT: output.replaceAll("\\", "/"),
+        AT: at,
+        FAKE: folder,
+        FAILS: fails,
+        GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: "77",
         GITHUB_RUN_ATTEMPT: "2",
+        RUNNER_TEMP: folder,
       },
+    }).catch((error: { stdout: string; stderr: string }) => {
+      failed = true;
+      return error;
     });
-    calls.push(
-      ...stdout
-        .split("\u001e")
-        .filter((call) => call !== "")
-        .map((call) => call.split("\u001f").slice(0, -1)),
-    );
+    log += ran.stdout + ran.stderr;
+    if (failed) break;
     for (const line of (await readFile(output, "utf8")).split("\n").filter(Boolean)) {
-      const at = line.indexOf("=");
-      known[`steps.${step.id}.outputs.${line.slice(0, at)}`] = line.slice(at + 1);
+      const [name, value] = pairOf(line);
+      known[`steps.${step.id}.outputs.${name}`] = value;
     }
   }
-  return calls;
+  server.close();
+  const kept = (file: string) => readFile(join(fake, file), "utf8").catch(() => "");
+  return {
+    failed,
+    log,
+    calls: (await kept("az"))
+      .split("\u001e")
+      .filter((call) => call !== "")
+      .map((call) => call.split("\u001f").slice(0, -1)),
+    docker: (await kept("docker")).split("\n").filter(Boolean),
+    compose: await kept("started.yml"),
+    env: Object.fromEntries((await kept("env")).split("\0").filter(Boolean).map(pairOf)),
+  };
 }
 
 /** The arguments after `flag`, up to the next one. */
@@ -301,8 +432,39 @@ function after(call: readonly string[], flag: string): string[] {
 const pairOf = (text: string) =>
   [text.slice(0, text.indexOf("=")), text.slice(text.indexOf("=") + 1)] as const;
 
+interface Compose {
+  services: Record<
+    "app" | "caddy",
+    { image: string; environment: Record<string, string>; ports?: string[] }
+  >;
+}
+
+/** What Docker Compose makes of its file on the server. */
+function composed({ compose, env }: Deployed): Compose {
+  const fill = (value: unknown): unknown =>
+    typeof value === "string"
+      ? value.replace(/\$(?:\$|\{(\w+)[^}]*\})/g, (_all, name?: string) => {
+          if (name === undefined) return "$";
+          const filled = env[name];
+          if (filled === undefined) throw new Error(`the server has no ${name}`);
+          return filled;
+        })
+      : Array.isArray(value)
+        ? value.map(fill)
+        : typeof value === "object" && value !== null
+          ? Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one)]))
+          : value;
+  return fill(parse(compose)) as Compose;
+}
+
 /** The image and the settings the container starts with, each secret read from the vault. */
-function running(compute: string, calls: readonly string[][], azure: FakeAzure) {
+function running(compute: string, deployed: Deployed, azure: FakeAzure) {
+  const { calls } = deployed;
+  if (compute === "vm-compose") {
+    const { image, environment, ports } = composed(deployed).services.app;
+    expect(ports).toBeUndefined();
+    return { image, env: environment };
+  }
   const secret = (url: string) => {
     const name = url.replace(`${azure.vault}/secrets/`, "");
     const value = azure.secrets.get(name);
@@ -327,9 +489,7 @@ function running(compute: string, calls: readonly string[][], azure: FakeAzure) 
     after(named("containerapp", "secret", "set"), "--secrets").map((text) => {
       const [, name = "", url = "", identity] =
         /^([a-z0-9-]+)=keyvaultref:([^,]+),identityref:(.+)$/.exec(text) ?? [];
-      expect(identity).toBe(
-        `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-opscrew-shop-api-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-opscrew-runtime-shop-api-prod`,
-      );
+      expect(identity).toBe(RUNTIME_IDENTITY);
       return [name, url];
     }),
   );
@@ -350,7 +510,12 @@ function running(compute: string, calls: readonly string[][], azure: FakeAzure) 
   };
 }
 
-const COMPUTES = ["container-apps", "app-service"] as const;
+/** The server's part of a deploy runs only where a server's own tools are. */
+const COMPUTES = [
+  "container-apps",
+  "app-service",
+  ...(process.platform === "linux" ? (["vm-compose"] as const) : []),
+] as const;
 const SERVICES = [
   { title: "no database", engine: undefined, cache: false },
   { title: "Postgres and a cache", engine: "postgres", cache: true },
@@ -368,14 +533,15 @@ describe.each(CASES)("an app on Azure's $compute with $title (#540)", (services)
   it("starts from its own registry with every value it needs", async () => {
     const { deps, azure, provision, workflow } = await project(options);
     expect((await provision()).applied).toBe(true);
-    const calls = await deploy(deps.paths.root, await workflow());
-    const { image, env } = running(compute, calls, azure);
+    const deployed = await deploy(deps.paths.root, await workflow(), azure);
+    expect(deployed.failed, deployed.log).toBe(false);
+    const { image, env } = running(compute, deployed, azure);
 
     const suffix = createHash("sha256")
       .update(`${SUBSCRIPTION.toLowerCase()}/shop-api/prod`)
       .digest("hex")
       .slice(0, 8);
-    expect(calls[0]).toEqual(["acr", "login", "--name", `crshopapiprod${suffix}`]);
+    expect(deployed.calls[0]).toEqual(["acr", "login", "--name", `crshopapiprod${suffix}`]);
     expect(image).toBe(`crshopapiprod${suffix}.azurecr.io/shop-api:c0ffee`);
 
     const [set] = azure.passwords;
@@ -403,10 +569,12 @@ describe.each(CASES)("an app on Azure's $compute with $title (#540)", (services)
   it("keeps every value out of the files, the approval, the log and the addresses asked", async () => {
     const { deps, azure, provision, files, workflow } = await project(options);
     await provision();
+    const { log, calls, docker, compose } = await deploy(deps.paths.root, await workflow(), azure);
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     const texts = [
       ...Object.values(await files()),
       await workflow(),
+      JSON.stringify([log, calls, docker, compose]),
       JSON.stringify([requests, deps.audit.entries, deps.reporter.text()]),
       ...azure.asked.map((one) => one.split(" ").slice(0, 2).join(" ")),
     ];
@@ -414,6 +582,7 @@ describe.each(CASES)("an app on Azure's $compute with $title (#540)", (services)
       APP_SECRET,
       CLIENT_SECRET,
       CACHE_KEY,
+      REGISTRY_TOKEN,
       ...azure.passwords.map(({ password }) => password),
       ...azure.secrets.values(),
     ];
@@ -464,6 +633,65 @@ describe("an app on Azure (#540)", () => {
     });
     await expect(provision()).rejects.toThrow(/AZURE_KEY_VAULT_ACCESS_TOKEN/);
     expect(engine.planned).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Azure (#540)", () => {
+  const vm = { setFlags: ["compute=vm-compose"], engine: "postgres" as const };
+
+  it("is reached only through Caddy, which has a certificate for its names", async () => {
+    const { deps, azure, plan, provision, files, workflow } = await project({
+      ...vm,
+      edit: (made) => ({ ...made, dns: { ...made.dns, domain: "shop.example.com" } }),
+    });
+    const { dnsRecords } = await provision();
+    // An address record, so nobody can take the domain over by the server's old name.
+    expect(plan.dns.domain).toBe("shop.example.com");
+    expect(dnsRecords).toMatchObject([
+      { type: "A", name: "shop.example.com", content: "192.0.2.10" },
+    ]);
+    const deployed = await deploy(deps.paths.root, await workflow(), azure);
+    const { caddy } = composed(deployed).services;
+    expect(caddy.ports).toEqual(["80:80", "443:443"]);
+    expect(caddy.environment.OPSCREW_SITES).toBe(`${SERVER_NAME}, shop.example.com`);
+    expect(caddy.environment.CADDYFILE).toMatch(
+      /^\{\$OPSCREW_SITES\} \{[^}]+reverse_proxy app:3000 /,
+    );
+    expect((await files())["network.tf"]).toMatch(/destination_port_range\s+= "80"/);
+  });
+
+  it("pulls its image with the server's own identity", async () => {
+    const { deps, azure, provision, workflow } = await project(vm);
+    await provision();
+    const { docker } = await deploy(deps.paths.root, await workflow(), azure);
+    expect(docker.map((line) => line.replace(/^compose --file \S+/, "compose"))).toEqual([
+      "compose version",
+      expect.stringMatching(
+        /^login crshopapiprod[0-9a-f]{8}\.azurecr\.io --username 0{8}-.* --password-stdin$/,
+      ),
+      "compose pull --quiet",
+      "compose up --detach --remove-orphans --wait --wait-timeout 180",
+      "image prune --all --force --filter until=168h",
+    ]);
+  });
+
+  it("stays as it was when a value is gone from the vault, and the run says which", async () => {
+    const { deps, azure, provision, workflow } = await project(vm);
+    await provision();
+    azure.secrets.delete("APP-SECRET");
+    const { failed, log, docker } = await deploy(deps.paths.root, await workflow(), azure);
+    expect(failed).toBe(true);
+    expect(log).toMatch(/asked for APP_SECRET, answered HTTP 404.*opscrew provision/);
+    expect(docker).toEqual(["compose version"]);
+  });
+
+  it.each(["pull", "up"])("fails the run when Docker's %s fails", async (command) => {
+    const { deps, azure, provision, workflow } = await project(vm);
+    await provision();
+    const { failed, log } = await deploy(deps.paths.root, await workflow(), azure, command);
+    expect(failed).toBe(true);
+    expect(log).toContain("docker failed");
+    expect(log).toContain(command === "pull" ? "The app stays as it was" : "The app didn't start");
   });
 });
 
