@@ -856,9 +856,10 @@ either:
 Every field is a JSON Pointer (RFC 6901) to one value: a string, a number or a boolean, never an
 array, an object or a whole file.
 
-- **JSON:** the member names from the top, 1 to 8 of them: `/game/maxPlayers`. A pointer through
-  an array (`/game/mods/0/name`) is refused, so Arma Reforger's `admins` and `mods` can't be
-  granted.
+- **JSON:** the member names from the top, 1 to 8 of them: `/game/maxPlayers`, or
+  `/1/ExpRatio` in a file whose objects are named with numbers. A pointer never leads into an array:
+  `/game/mods/0/name` reads as `invalid` and can't be changed, so Arma Reforger's `admins` and `mods`
+  stay as they are.
 - **YAML, TOML, Lua and `armacfg`:** the names from the top, 1 to 8 of them:
   `/world-settings/default/mob-spawn-range`, `/advanced/compression-threshold`,
   `/Server/MaxPlayers`, `/Missions/First/difficulty`.

@@ -1095,12 +1095,11 @@ function nameIssue(
 function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): string | undefined {
   const key = tokens[tokens.length - 1] ?? "";
   switch (format) {
-    case "json": {
-      const index = tokens.find((token) => /^(?:\d+|-)$/.test(token));
-      return index === undefined
-        ? undefined
-        : `names "${index}", an array index; a field names an object member, never an array element, so drop this field`;
-    }
+    case "json":
+      // A member may be named with digits only; the adapter goes through objects, never an array.
+      return tokens.includes("-")
+        ? 'names "-", an array index; a field names an object member, never an array element, so drop this field'
+        : undefined;
     case "ini": {
       const [section, name] = tokens.length === 1 ? ["", key] : [tokens[0] ?? "", tokens[1] ?? ""];
       const issue = lineKeyIssue(name);
