@@ -480,6 +480,11 @@ export async function planPoolDeletion(
     lines: [
       `OpsCrew deletes these at ${provider}, from this computer, with the pool's own token:`,
       ...sorted.map((resource) => `- ${resourceText(resource)}`),
+      ...(record.tried === true
+        ? []
+        : [
+            `This computer has no record that OpsCrew made them. Another app of yours with the name ${app} and the environment ${plan.environment?.name ?? "prod"} would have the same labels there: check the ids at ${provider} first, and don't approve this if one of them isn't ${app}'s.`,
+          ]),
       `They cost money until they are deleted${poolCostText(record, names)}. They run copies of the app and hold none of its data. A job a worker runs there now is cut off.`,
       `${silent ?? "The program that made them isn't on app any more."} ${token}`,
     ],

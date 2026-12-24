@@ -17,6 +17,13 @@ export const SLOTS_AWK = `
   END { if (bad || !end) exit 1; printf "%s", out }
 `;
 
+/**
+ * Prints what the program's last list had of the pool, whatever start of `app` it is from: `<name>/<server's
+ * id>` lines, with `-` as the id where there is no server, but an address, a disk or a create that may
+ * still become one.
+ */
+export const LISTED_AWK = `NR > 1 && NF == 8 && $2 != "none" && $2 != "waiting" { print $1 "/" ($2 == "asked" || $2 == "unsure" ? "-" : $3) }`;
+
 /** Prints the lines of a whole `pool.wanted` of this start, and fails for any other. */
 export const WANTED_AWK = `
   NR == 1 { if ($0 != "wanted 1 " boot) bad = 1; next }

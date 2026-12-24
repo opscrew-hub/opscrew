@@ -44,7 +44,7 @@ import {
   renderCreatedCopiesScript,
 } from "./created-copies";
 import type { AutoscaleFacts } from "./facts";
-import { POOL_REHEARSAL_FILE, POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+import { LISTED_AWK, POOL_REHEARSAL_FILE, POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -613,8 +613,9 @@ export const POOL_NAMES_SED = `sed -n 's/^      "name": "\\([a-z][a-z0-9-]*\\)",
  * <public key>` for each server it can make, `pool-token <app>` for each credential, `pool-set <app>`
  * for each app with settings for the copies on such servers, `pool-release <app>` where they have a
  * release, `pool-rehearsed <app> <provider> <location>` where an install tried one, `pool-going <app>`
- * where a removal began to take the pool away, and `pool-recipe <app> <provider> <location> <name>…`. It
- * needs the snippet's `stat_hash`.
+ * where a removal began to take the pool away, `pool-recipe <app> <provider> <location> <name>…`,
+ * `pool-asked <app>` where something asked the program for servers, and `pool-listed <app>
+ * <name>/<id>…` with what its last list had. It needs the snippet's `stat_hash`.
  */
 export const POOL_INSPECT_SNIPPET = `
 for f in ${POOL_CONTROLLER_SCRIPT} ${POOL_CONTROLLER_PROGRAM} ${POOL_SERVICE_UNIT} ${POOL_TIMER_UNIT} /etc/systemd/system/opscrew-pool@*.service.d/recipe.conf ${APPS_DIR}/*/.controllers/pool.json ${APPS_DIR}/*/.controllers/${CREATED_SLOTS_FILE} ${CREATED_COPIES_SCRIPT} ${firstBootTemplatePath("*")}; do
@@ -660,8 +661,14 @@ done
 for f in ${APPS_DIR}/*/.controllers/pool.json; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   a=\${f#${APPS_DIR}/}
+  c=\${f%/*}
+  if [ -e "$c/${POOL_WANTED_FILE}" ] || [ -e "$c/${POOL_REHEARSAL_FILE}" ]; then echo "pool-asked \${a%%/*}"; fi
+  if [ -f "$c/${POOL_SLOTS_FILE}" ] && [ ! -L "$c/${POOL_SLOTS_FILE}" ]; then echo "pool-listed \${a%%/*} $(awk '${LISTED_AWK}' "$c/${POOL_SLOTS_FILE}" | tr '\\n' ' ')"; fi
   echo "pool-recipe \${a%%/*} $(sed -n -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$f" | tr '\\n' ' ')$(${POOL_NAMES_SED} "$f" | tr '\\n' ' ')"
 done`.trim();
+
+/** A server as {@link LISTED_AWK} has it: its name, and its id at the provider or `-`. */
+const LISTED_SERVER = /^([a-z][a-z0-9-]*)\/([^\s/]+)$/;
 
 /** Reads the lines of {@link POOL_INSPECT_SNIPPET}; undefined when there are none. */
 export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
@@ -672,6 +679,8 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
   const sets: string[] = [];
   const releases: string[] = [];
   const going: string[] = [];
+  const asked: string[] = [];
+  const listed: NonNullable<NonNullable<AutoscaleFacts["pool"]>["listed"]> = {};
   const rehearsed: Record<string, string> = {};
   const recipes: NonNullable<NonNullable<AutoscaleFacts["pool"]>["recipes"]> = {};
   for (const line of text.split(/\r?\n/)) {
@@ -691,6 +700,14 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
       releases.push(name);
     } else if (kind === "pool-going" && AppNameSchema.safeParse(name).success) {
       going.push(name);
+    } else if (kind === "pool-asked" && AppNameSchema.safeParse(name).success) {
+      asked.push(name);
+    } else if (kind === "pool-listed" && AppNameSchema.safeParse(name).success) {
+      const there = words.slice(2).flatMap((word) => {
+        const [, server, id] = LISTED_SERVER.exec(word) ?? [];
+        return server === undefined ? [] : [id === "-" ? { name: server } : { name: server, id }];
+      });
+      if (there.length > 0) listed[name] = there;
     } else if (kind === "pool-rehearsed" && AppNameSchema.safeParse(name).success) {
       if (words.length === 4) rehearsed[name] = `${mode} ${owner}`;
     } else if (kind === "pool-recipe" && AppNameSchema.safeParse(name).success) {
@@ -710,6 +727,8 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
     ...(sets.length === 0 ? {} : { sets }),
     ...(releases.length === 0 ? {} : { releases }),
     ...(going.length === 0 ? {} : { going }),
+    ...(asked.length === 0 ? {} : { asked }),
+    ...(Object.keys(listed).length === 0 ? {} : { listed }),
     ...(Object.keys(rehearsed).length === 0 ? {} : { rehearsed }),
     ...(Object.keys(recipes).length === 0 ? {} : { recipes }),
   };

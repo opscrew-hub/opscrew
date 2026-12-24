@@ -15,8 +15,9 @@ import {
   CREATED_SLOTS_FILE,
   TUNNEL_DIR,
 } from "./created-copies";
+import type { AutoscaleFacts } from "./facts";
 import { controllersDir, POOL_FREE_FN, poolDropInPath } from "./pool-controller";
-import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+import { LISTED_AWK, POOL_REHEARSAL_FILE, POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 import type { ScriptParams } from "./shell";
 
 /** How long a step waits for the provider's list to be empty. */
@@ -41,6 +42,36 @@ export const LOCK_WITHIN_SEC = 240;
 export const STOP_CREATED_SEC = STOP_ALL_SEC + JOB_WITHIN_SEC + STOP_GRACE_SEC + LOOK_AGAIN_SEC;
 export const EMPTY_POOL_SEC = EMPTY_WITHIN_SEC + POOL_RUN_SEC;
 
+/** What a provider lists for an app's pool: a server, or without an id what is left of one. */
+export interface ListedServer {
+  name: string;
+  id?: string | undefined;
+}
+
+/**
+ * What the provider lists with `app`'s labels although nothing on `app` ever asked for a server. Its
+ * program didn't make that: another project of the user has the same names for its app and environment,
+ * or the program did that ran on `app` before it was lost and made anew. `app` can't tell which.
+ */
+export function serversNotAskedFor(
+  facts: AutoscaleFacts | undefined,
+  app: string,
+): readonly ListedServer[] {
+  const pool = facts?.pool;
+  return pool?.asked?.includes(app) === true ? [] : (pool?.listed?.[app] ?? []);
+}
+
+/** A listed server for people, as {@link NOT_ASKED_FN} says it. */
+export function listedServerText({ name, id }: ListedServer): string {
+  return id === undefined ? `what is left of ${name}` : `${name} (id ${id})`;
+}
+
+/** The servers from before `app` was made anew that an approval names, as a step's parameter. */
+export const LISTED_SERVERS_RE = /^[a-z][a-z0-9-]*\/[^\s/]+( [a-z][a-z0-9-]*\/[^\s/]+)*$/;
+export function listedServersParam(servers: readonly ListedServer[]): string {
+  return servers.map(({ name, id }) => `${name}/${id ?? "-"}`).join(" ");
+}
+
 /** What the functions here need of their script. It also sets `ctrl` and `recipe`, and has `note`. */
 export function poolEmptyParams(app: string): ScriptParams {
   const ctrl = controllersDir(app);
@@ -50,6 +81,7 @@ export function poolEmptyParams(app: string): ScriptParams {
     DROPIN_FILE: poolDropInPath(app),
     WANTED_FILE: `${ctrl}/${POOL_WANTED_FILE}`,
     SLOTS_FILE: `${ctrl}/${POOL_SLOTS_FILE}`,
+    MARK_FILE: `${ctrl}/${POOL_REHEARSAL_FILE}`,
     SERVICE_NAME: `opscrew-pool@${app}.service`,
     SCALING_TIMER: `opscrew-autoscale@${app}.timer`,
     SCALING_SERVICE: `opscrew-autoscale@${app}.service`,
@@ -113,6 +145,25 @@ stop_created() {
   done
   printf '%s\\n' "$_sc_said" | sed -n 's/^warning: //p' | while IFS= read -r _sc_line; do note "$_sc_line"; done
   if [ "$_sc_code" != 0 ]; then note "It isn't known whether every copy on a server made on demand has stopped first. Their servers are deleted all the same."; fi
+}
+`;
+
+/**
+ * What the program deletes, it finds by the app's labels, so a step looks at whose the servers are first.
+ *
+ * - `never_asked`: whether nothing here ever asked for a server ({@link serversNotAskedFor}). Ask it
+ *   once nothing else can ask for one, and before the mark of a try is set.
+ * - `not_approved`: what the last list has that isn't in EARLIER, which the approval named.
+ */
+export const NOT_ASKED_FN = `never_asked() { [ ! -e "$WANTED_FILE" ] && [ ! -e "$MARK_FILE" ]; }
+not_approved() {
+  awk '${LISTED_AWK}' "$SLOTS_FILE" | while IFS= read -r _na_one; do
+    case " $EARLIER " in *" $_na_one "*) continue ;; esac
+    case "$_na_one" in
+      */-) printf 'what is left of %s\\n' "\${_na_one%/-}" ;;
+      *) printf '%s (id %s)\\n' "\${_na_one%%/*}" "\${_na_one#*/}" ;;
+    esac
+  done | awk '{ printf "%s%s", sep, $0; sep = ", " }'
 }
 `;
 

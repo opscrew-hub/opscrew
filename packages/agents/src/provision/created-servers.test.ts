@@ -251,6 +251,13 @@ describe("installing the pool", () => {
           releases: on.release ? ["shop"] : [],
           rehearsed: on.rehearsed ? { shop: "hetzner nbg1" } : {},
           recipes: on.program === undefined ? {} : { shop: place(on.program) },
+          asked: on.asked ? ["shop"] : [],
+          listed: {
+            shop: [...on.slots.matchAll(/^(\S+) ready (\d+) /gm)].map(([, name, id]) => ({
+              name,
+              id,
+            })),
+          },
         },
       }) as unknown as AutoscaleFacts;
     const answer = (command: string): string => {
@@ -534,6 +541,35 @@ describe("installing the pool", () => {
     expect([trail, requests, w.pool.deleted]).toEqual([[], [], []]);
   });
 
+  const LISTED = "slots 1 2 - 1766484000\nweb-9 ready 41 used 1766484000 1766484000 - 0\nend\n";
+
+  it("refuses one that turns up after the try worked, though this computer's record has it", async () => {
+    const w = await world({ resources: createdServer("web-9", 41) });
+    const linked = withSlotKeys(poolPlan(), KEYS);
+    await writePoolRecord(w.deps.paths, { ...POOL_RECORD, tried: true });
+    // The list was empty after that try, and nothing asked for a server since.
+    const there = { token: true, program: linked, keys: KEYS, release: true, slots: LISTED };
+    Object.assign(w.on, there, { rehearsed: true });
+    const { error, trail, requests } = await w.install(linked);
+    expect(error?.message).toContain("server web-9 (cx23, nbg1, id 41)");
+    expect([trail, requests]).toEqual([[], []]);
+  });
+
+  it("deletes those from before app was made anew, once an approval named them by their ids", async () => {
+    const w = await world({ resources: createdServer("web-9", 41) });
+    await writePoolRecord(w.deps.paths, { ...POOL_RECORD, tried: true });
+    const first = await w.install(poolPlan());
+    expect(first.error).toBeUndefined();
+    expect(first.next.join()).toMatch(/server web-9 \(cx23, nbg1, id 41\).*until then they cost/s);
+    Object.assign(w.on, { slots: LISTED, release: true });
+    const { error, requests, plans } = await w.install(first.plan);
+    expect(error).toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.details).toMatch(/First it deletes.*web-9 \(id 41\)/s);
+    const step = plans.flatMap((p) => p.steps).find(({ id }) => id === "pool-rehearsal");
+    expect(step?.params).toMatchObject({ earlier: "web-9/41" });
+  });
+
   it("refuses to replace the token on app by one of another project", async () => {
     const w = await world();
     const linked = withSlotKeys(poolPlan(), KEYS);
@@ -575,9 +611,13 @@ describe("installing the pool", () => {
 
     it("in the try, names its server, the cost and how to delete it, and leaves scaling off", async () => {
       const w = await world();
-      w.on.release = true;
       const linked = withSlotKeys(poolPlan(), KEYS);
+      expect((await w.install(linked)).error).toBeUndefined();
+      expect(await readPoolRecord(w.deps.paths)).not.toHaveProperty("tried");
+      w.on.release = true;
       const cut = await w.install(linked, { cut: { step: "pool-rehearsal" } });
+      // From right before it on, these names can be this app's, whatever happens to app.
+      expect((await readPoolRecord(w.deps.paths))?.tried).toBe(true);
       expect(cut.error?.message).toContain("connection to the server was lost");
       expect(cut.error?.hint).toMatch(/web-9.*for a whole month.*console\.hetzner\.cloud/s);
       expect(w.on.scaling).toBe(false);

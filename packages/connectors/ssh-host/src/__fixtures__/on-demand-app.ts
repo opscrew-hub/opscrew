@@ -205,10 +205,14 @@ echo $(($(cat "$S/now") + $1)) > "$S/now.new"; mv "$S/now.new" "$S/now"; cut`,
 echo "curl $last" >> '${app.root}/calls.log'
 [ ! -f "$S/unhealthy" ]; code=$?; cut; exit "$code"`,
     );
-    // Only the rehearsal's own process holds its mark, for as long as it runs.
+    // Only the rehearsal's own process holds its mark, for as long as it runs. It is known by its first
+    // lock, so that it can be killed before it has the mark.
     this.stub(
       "flock",
       `case "$*" in
+  "-n 5")
+    [ ! -f "$S/locked-5" ] || exit 1
+    echo "$PPID" > "$S/held" ;;
   "-n 6")
     if [ "\${IN_POOL:-}" = 1 ]; then ! kill -0 "$(cat "$S/held" 2>/dev/null || echo 999999999)" 2>/dev/null; exit; fi
     [ ! -f "$S/locked-6" ] || exit 1
@@ -323,11 +327,7 @@ esac`,
 
   /** One script of a step, as `applyHostPlan` sends it. */
   run(step: HostStep, which: "check" | "apply" | "verify" = "apply"): ShellResult {
-    const scripts = stepScripts(
-      { schemaVersion: HOST_PLAN_SCHEMA_VERSION, purpose: "setup", app: "shop", findings: [], steps: [step] },
-      step,
-    );
-    return this.fleet.app.run(scripts[which]);
+    return this.fleet.app.run(scriptsOf(step)[which]);
   }
   /** The run is killed at its `at`-th step: right before or after one that takes time. */
   cut(step: HostStep, at: number): boolean {
@@ -337,6 +337,22 @@ esac`,
     const was = !this.fleet.app.exists("/state/cut");
     this.mark("cut", false);
     return was && status !== 0;
+  }
+  /**
+   * The step while the connection to `app` is lost after the first line it says: nobody reads what comes
+   * then, and its shell gets a hang-up at each step that takes time. What was read, and how it ended.
+   */
+  lost(step: HostStep): { said: string; status: string | undefined } {
+    const { app } = this.fleet;
+    app.write("/lost.sh", app.rooted(scriptsOf(step).apply));
+    this.mark("hang-up");
+    const { stdout } = spawnSync(
+      "sh",
+      ["-c", '{ sh "$1/lost.sh" < /dev/null; echo "$?" > "$1/state/ended"; } 2>&1 | head -n 1', "_", app.root],
+      { cwd: app.native("/work"), encoding: "utf8" },
+    );
+    this.mark("hang-up", false);
+    return { said: stdout, status: app.read("/state/ended")?.trim() };
   }
   /** What `app` does by itself: the timer of the program, every minute. */
   minutes(count: number): void {
@@ -362,10 +378,17 @@ esac`,
   }
 }
 
+const scriptsOf = (step: HostStep) =>
+  stepScripts(
+    { schemaVersion: HOST_PLAN_SCHEMA_VERSION, purpose: "setup", app: "shop", findings: [], steps: [step] },
+    step,
+  );
+
 const SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/** Kills the step that runs, at the count in `state/cut`. */
+/** Kills the step that runs, at the count in `state/cut`, or hangs up on it each time. */
 const CUT = `cut() {
+  if [ -f "$S/hang-up" ] && [ -f "$S/held" ]; then kill -HUP "$(cat "$S/held")" 2>/dev/null || true; fi
   [ -f "$S/cut" ] && [ -f "$S/held" ] || return 0
   n=$(($(cat "$S/steps" 2>/dev/null || echo 0) + 1)); echo "$n" > "$S/steps"
   if [ "$n" = "$(cat "$S/cut")" ]; then rm -f "$S/cut"; kill -9 "$(cat "$S/held")"; exit 1; fi

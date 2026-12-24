@@ -83,6 +83,7 @@ import {
   savePoolDeletion,
   showPoolDeletion,
 } from "./pool-from-here";
+import { earlierServers } from "./pool-owner";
 import type { ProvisionServices } from "./types";
 
 export interface PoolRemovalInput {
@@ -458,7 +459,13 @@ async function planOnApp(
     const { provider, location, slots } = recipe;
     if (!poolLeavesPlan({ provider, location, names: slots }, plan)) return undefined;
   }
-  const hostPlan = planPoolRemoval({ app, facts, wholeApp: what === "everything" });
+  const listed = program ? earlierServers(facts, plan, known) : undefined;
+  const hostPlan = planPoolRemoval({
+    app,
+    facts,
+    wholeApp: what === "everything",
+    earlierServers: listed?.own === true,
+  });
   if (hostPlan === undefined) return undefined;
   // An unused credential is no rotation's.
   if (what === "left" && (program || more.left))
@@ -480,31 +487,41 @@ async function planOnApp(
     approveCommand: scriptCommand,
     phase,
     secrets: async () => ({}),
-    ...(program
+    ...(listed?.own === false
       ? {
-          title: `Delete ${app}'s servers on demand`,
-          planOf: "the servers on demand",
+          title: `Remove the program that makes ${app}'s servers on demand`,
+          planOf: "the program for servers on demand",
           upToDate: `${app} has no servers on demand.`,
           intro: [
-            `Every server, address and disk of the pool is deleted at the provider${names.length === 0 ? "" : ` (at most ${listText(names)})`}. They run copies of the app and hold none of its data. Until the provider's list is empty, the program and its token stay on app and nothing else changes.`,
+            `The provider has ${listed.text} with the labels of ${app} (${plan.environment?.name ?? "prod"}), and neither this computer nor app has a record of making that. Another project of yours may have, so OpsCrew leaves it there. If nothing needs it, delete it at the provider: it costs money.`,
           ],
-          allowDestroy: true,
-          confirmPhrase: autoscaleConfirmPhrase(plan),
-          applying: `Deleting ${app}'s servers on demand; this can take some minutes`,
+          applying: `Removing the program that makes ${app}'s servers on demand`,
         }
-      : more.left
+      : program
         ? {
-            title: `Remove what is left on app of ${app}'s servers on demand`,
-            planOf: "what is left of the servers on demand",
-            upToDate: `Nothing is left on app of ${app}'s servers on demand.`,
-            applying: `Removing what is left on app of ${app}'s servers on demand`,
+            title: `Delete ${app}'s servers on demand`,
+            planOf: "the servers on demand",
+            upToDate: `${app} has no servers on demand.`,
+            intro: [
+              `Every server, address and disk of the pool is deleted at the provider${names.length === 0 ? "" : ` (at most ${listText(names)})`}. They run copies of the app and hold none of its data. Until the provider's list is empty, the program and its token stay on app and nothing else changes.`,
+            ],
+            allowDestroy: true,
+            confirmPhrase: autoscaleConfirmPhrase(plan),
+            applying: `Deleting ${app}'s servers on demand; this can take some minutes`,
           }
-        : {
-            title: `Delete the unused controller token of "${app}"`,
-            planOf: "the unused controller token",
-            upToDate: `"${app}" has no unused controller token.`,
-            applying: `Deleting the unused controller token of "${app}"`,
-          }),
+        : more.left
+          ? {
+              title: `Remove what is left on app of ${app}'s servers on demand`,
+              planOf: "what is left of the servers on demand",
+              upToDate: `Nothing is left on app of ${app}'s servers on demand.`,
+              applying: `Removing what is left on app of ${app}'s servers on demand`,
+            }
+          : {
+              title: `Delete the unused controller token of "${app}"`,
+              planOf: "the unused controller token",
+              upToDate: `"${app}" has no unused controller token.`,
+              applying: `Deleting the unused controller token of "${app}"`,
+            }),
   };
   return { by: "app", step, known, names, ends: program || known !== undefined };
 }

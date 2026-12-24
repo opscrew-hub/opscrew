@@ -112,6 +112,17 @@ describe("deleteCreatedServersFromHere", () => {
     expect(said).not.toContain(POOL_TOKEN);
   });
 
+  it("says when this computer has no record that OpsCrew made them", async () => {
+    for (const tried of [false, true]) {
+      const w = await world();
+      const record = { ...POOL_RECORD, ...(tried ? { tried: true as const } : {}) };
+      await deleteCreatedServersFromHere(w.deps, { ...w.input, record });
+      const caution = /no record that OpsCrew made them.*check the ids at Hetzner Cloud first/s;
+      expect(caution.test(w.handler.requests[0]?.details ?? "")).toBe(!tried);
+      expect(await readPoolFile(w.deps.paths)).toEqual({ ...record, emptied: true });
+    }
+  });
+
   it("forgets the pool once app was seen without the program, or was deleted", async () => {
     for (const options of [{ app: NO_PROGRAM }, { appDeleted: true }]) {
       const w = await world(options);

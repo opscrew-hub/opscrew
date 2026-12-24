@@ -70,7 +70,7 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared";
-import { poolRecordOf, requireNoLeftPool, writePoolRecord } from "../shared/pool-record";
+import { poolRecordOf, readPoolRecord, recordPool, requireNoLeftPool } from "../shared/pool-record";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -96,6 +96,7 @@ import {
   preparePool,
   rehearsalError,
 } from "./pool-install";
+import { earlierServers, strangersError } from "./pool-owner";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
 
@@ -965,7 +966,7 @@ function poolProgramStep(input: {
       confirmPhrase: autoscaleConfirmPhrase(plan),
       secrets: async (changes) => {
         // On record before the first server can be made, so that none is ever forgotten.
-        if (record !== undefined) await writePoolRecord(deps.paths, record);
+        if (record !== undefined) await recordPool(deps.paths, record);
         return credential !== undefined && changes.some(({ id }) => id === "autoscale-pool")
           ? { controllerToken: credential }
           : {};
@@ -1301,6 +1302,21 @@ export async function applyAutoscaleController(
   ) {
     throw missingPoolCredential(plan, prepared.access, input.command);
   }
+  const at = plan.scaling?.pool;
+  if (
+    prepared?.earlier !== undefined &&
+    at !== undefined &&
+    poolRehearsed(appCtx.autoscaleFacts, plan.app.name, at)
+  ) {
+    // This very `app` tried a server and saw the list empty after it, so these aren't from before.
+    throw strangersError({
+      plan,
+      access: prepared.access,
+      others: prepared.earlier,
+      command: input.command,
+      unchanged: "Nothing was changed.",
+    });
+  }
 
   const copies = controlledCopies(plan);
   // Inspect every declared copy server so isolation holds across the WHOLE pool (ADR 0042 D4).
@@ -1479,7 +1495,14 @@ export async function applyAutoscaleController(
       ({ id, state }) => id === "autoscale-pool" && state === "change",
     );
     if (prepared?.api !== undefined && credentialChanges) {
-      await requireListsServers(plan, prepared.access, prepared.api, appRemote, input.command);
+      await requireListsServers(
+        deps,
+        plan,
+        prepared.access,
+        prepared.api,
+        appRemote,
+        input.command,
+      );
     }
     const changes = poolPlan.steps.some(({ state }) => state === "change");
     const released = hasPoolRelease(facts, plan.app.name);
@@ -1515,7 +1538,9 @@ export async function applyAutoscaleController(
     facts = (await inspectApp(appRemote, plan.app.name)).autoscaleFacts;
     if (link !== undefined && input.planOnly !== true) {
       // This computer may not have it, when another one installed the pool's program.
-      if (poolRecord !== undefined) await writePoolRecord(deps.paths, poolRecord);
+      if (poolRecord !== undefined) {
+        await recordPool(deps.paths, poolRecord, poolRehearsed(facts, plan.app.name, desired.pool));
+      }
       const text = poolRecipeText(plan.app.name, desired.environment, desired.pool);
       await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(text));
       outcomes.push(
@@ -1529,7 +1554,11 @@ export async function applyAutoscaleController(
       );
     }
     if (!hasPoolRelease(facts, plan.app.name)) {
-      const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling stays as it is.`;
+      const before =
+        prepared?.earlier === undefined
+          ? ""
+          : ` ${prepared.access.provider.displayName} still has ${prepared.earlier} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
+      const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling stays as it is.${before}`;
       if (input.planOnly === true) follows(deps, input.later, waits);
       else if (input.next !== undefined) input.next.push(waits);
       else deps.reporter.info(waits);
@@ -1537,7 +1566,26 @@ export async function applyAutoscaleController(
     }
   }
 
-  const hostPlan = planAutoscale({ app: plan.app.name, desired, facts });
+  // From before `app` was made anew: this run found them at the provider, and now the program lists them.
+  const earlier =
+    prepared?.earlier === undefined
+      ? undefined
+      : earlierServers(facts, plan, await readPoolRecord(deps.paths));
+  if (earlier !== undefined && !earlier.own && prepared !== undefined) {
+    throw strangersError({
+      plan,
+      access: prepared.access,
+      others: earlier.text,
+      command: input.command,
+      unchanged: "It wasn't touched, and scaling isn't on.",
+    });
+  }
+  const hostPlan = planAutoscale({
+    app: plan.app.name,
+    desired,
+    facts,
+    ...(earlier === undefined ? {} : { earlierServers: true }),
+  });
   const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: appRemote,
@@ -1554,7 +1602,13 @@ export async function applyAutoscaleController(
     confirmPhrase: phrase,
     ...(allowsScaleIn(plan) ? { allowDestroy: true } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => ({}),
+    secrets: async (changes) => {
+      // From here on servers of these names can be this app's, also when this run is cut.
+      if (poolRecord !== undefined && changes.some(({ id }) => id === "pool-rehearsal")) {
+        await recordPool(deps.paths, poolRecord, true);
+      }
+      return {};
+    },
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch((error: unknown) =>
     stillEarlier(stoppedInRehearsal(error, { plan, desired, hostPlan, command: input.command })),

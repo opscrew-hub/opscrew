@@ -53,6 +53,12 @@ const PoolRecordSchema = z.object({
    * again, until `app` was seen without it, was deleted, or the user confirms that it is gone.
    */
   emptied: z.literal(true).optional(),
+  /**
+   * A plan with the try of a server was applied, or is about to be: from then on servers of these names
+   * can be this app's. Before that the names alone say nothing, as another project of the user may have
+   * servers with the same labels.
+   */
+  tried: z.literal(true).optional(),
 });
 export type PoolRecord = z.infer<typeof PoolRecordSchema>;
 
@@ -148,6 +154,37 @@ export async function writePoolRecord(
   record: PoolRecord,
 ): Promise<void> {
   await writeFileAtomic(poolRecordFile(paths), `${JSON.stringify(record, null, 2)}\n`);
+}
+
+/**
+ * Puts the pool that is approved now on record. `tried`: see {@link PoolRecord}; what an earlier run knew
+ * of that stays while the pool stays where it is.
+ */
+export async function recordPool(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  record: PoolRecord,
+  tried = false,
+): Promise<void> {
+  const before = await readPoolRecord(paths);
+  const same = before?.provider === record.provider && before.location === record.location;
+  const known = tried || (same && before.tried === true);
+  await writePoolRecord(paths, { ...record, ...(known ? { tried: true } : {}) });
+}
+
+/**
+ * Whether servers of `names` at `provider`, which nothing on `app` asked for, can be this app's: from
+ * before `app` was lost and made anew.
+ */
+export function mayHaveMade(
+  record: PoolRecord | undefined,
+  provider: string,
+  names: readonly string[],
+): boolean {
+  return (
+    record?.tried === true &&
+    record.provider === provider &&
+    names.every((name) => record.servers.some((server) => server.name === name))
+  );
 }
 
 /**

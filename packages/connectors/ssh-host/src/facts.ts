@@ -486,6 +486,12 @@ export const AutoscaleFactsSchema = z.object({
       rehearsed: z.record(z.string(), z.string()).optional(),
       /** The apps whose pool a removal began to take away. */
       going: z.array(AppNameSchema).optional(),
+      /** The apps whose program was asked for a server, or for all of them to go. */
+      asked: z.array(AppNameSchema).optional(),
+      /** By app, what the program's last list had of the pool; no id where only an address or a disk is there. */
+      listed: z
+        .record(z.string(), z.array(z.object({ name: z.string(), id: z.string().optional() })))
+        .optional(),
       keys: z.record(z.string(), z.record(z.string(), z.string())).optional(),
       /** Where each app's installed recipe has its servers, and their names. */
       recipes: z

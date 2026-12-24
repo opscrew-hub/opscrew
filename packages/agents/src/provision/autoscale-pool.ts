@@ -6,14 +6,11 @@
  * The pool's provider is the one `scaling.pool` names, which need not be the app's. What it needs
  * and how it is checked is its package's (`controllerToken` and `serverPool`).
  */
-import { posix } from "node:path";
 import {
   AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   applyHostPlan,
-  POOL_SLOTS_FILE,
   planPoolCredential,
   poolCredentialText,
-  poolRecipePath,
 } from "@opscrew/connector-ssh-host";
 import {
   CLOUD_PROVIDER_DECLARATIONS,
@@ -22,7 +19,6 @@ import {
   type RemoteExec,
   type ServerPoolApi,
 } from "@opscrew/contracts";
-import { type PoolSlotState, parsePoolSlots } from "@opscrew/controllers";
 import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan, Pool } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -31,6 +27,13 @@ import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } fr
 import { readPoolRecord, requireSamePoolApp } from "../shared/pool-record";
 import { deployShell } from "../status/certificates";
 import { autoscaleConfirmPhrase } from "./autoscale";
+import {
+  askPoolProgram,
+  listedSlots,
+  poolSlotsFile,
+  strangers,
+  strangersError,
+} from "./pool-owner";
 
 /** An app's pool, the provider it is at, and the variables that hold its credential. */
 export interface PoolAccess {
@@ -121,45 +124,47 @@ export interface PoolCredentialOptions {
   verifyLogin?: (() => Promise<boolean>) | undefined;
 }
 
-/** The states of a slot whose server the program saw in the provider's list. */
-const LISTED: readonly PoolSlotState[] = [
-  "making",
-  "ready",
-  "spare",
-  "down",
-  "leaving",
-  "deleting",
-];
-
 /**
- * Stops when the new credential lists none of the servers the program on `app` has: it is another
- * project's, and with it the program would take them for gone while they exist and cost money.
+ * Stops when the new credential is another project's: it lists none of the servers the program on `app`
+ * has, which it would take for gone while they exist and cost money, or it lists servers that the
+ * program never made, which it would take for its own and delete.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
 export async function requireListsServers(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
   plan: DeployPlan,
-  { provider, envVars }: PoolAccess,
+  access: PoolAccess,
   pool: ServerPoolApi,
   remote: RemoteExec,
   command: string,
 ): Promise<void> {
-  const file = `${posix.dirname(poolRecipePath(plan.app.name))}/${POOL_SLOTS_FILE}`;
-  const read = await remote.run(`cat '${file}' 2>/dev/null`, { timeoutMs: 30_000 });
-  // Without a whole record there is nothing to compare: the program starts again from the list.
-  const known = (parsePoolSlots(read.stdout)?.slots ?? []).filter(
-    ({ state, id }) => id !== undefined && LISTED.includes(state),
-  );
-  if (known.length === 0) return;
+  const { provider, envVars } = access;
+  const unchanged = "The token on app wasn't changed.";
+  // The list first: what the program makes meanwhile is in its record by then.
   const { resources } = await pool.list();
+  const program = await askPoolProgram(remote, plan.app.name).catch((error: unknown) => {
+    if (!isUserFacingError(error)) throw error;
+    const why = deps.redactor.redact(error.message).replace(/\.$/, "");
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew couldn't ask app which servers on demand it has, and without that it can't tell whether the new token is one for their project: ${why}. ${unchanged}`,
+      { hint: `Run \`${command}\` again once app answers over SSH.`, cause: error },
+    );
+  });
+  const known = listedSlots(program);
   const listed = new Set(resources.map((resource) => encodeURIComponent(resource.id)));
-  if (known.some(({ id }) => listed.has(id as string))) return;
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `The new token lists none of ${plan.app.name}'s servers on demand (${listText(known.map((slot) => slot.name))}), so it isn't one for their project at ${provider.displayName}. With it OpsCrew would take them for deleted while they cost money. The token on app wasn't changed.`,
-    {
-      hint: `Create the token in the project that has these servers, set ${listText(envVars)} to it, and run \`${command}\` again. If you deleted them at ${provider.displayName} yourself, first remove ${file} on app: the program there makes it again from the provider's list.`,
-    },
-  );
+  if (known.length > 0 && !known.some(({ id }) => id !== undefined && listed.has(id))) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The new token lists none of ${plan.app.name}'s servers on demand (${listText(known.map((slot) => slot.name))}), so it isn't one for their project at ${provider.displayName}. With it OpsCrew would take them for deleted while they cost money. ${unchanged}`,
+      {
+        hint: `Create the token in the project that has these servers, set ${listText(envVars)} to it, and run \`${command}\` again. If you deleted them at ${provider.displayName} yourself, first remove ${poolSlotsFile(plan.app.name)} on app: the program there makes it again from the provider's list.`,
+      },
+    );
+  }
+  const record = await readPoolRecord(deps.paths);
+  const others = strangers(resources, { program, record, provider: provider.id });
+  if (others.length > 0) throw strangersError({ plan, access, others, command, unchanged });
 }
 
 /**
@@ -203,7 +208,7 @@ export async function rotateAutoscaleControllerToken(
       `OpsCrew has no recorded SSH connection to "app" for "${plan.app.name}". Run \`opscrew provision\` from this computer first.`,
     );
   }
-  await requireListsServers(plan, access, pool, remote, options.command);
+  await requireListsServers(deps, plan, access, pool, remote, options.command);
   const text = poolCredentialText(credential);
   return approveAndApplyHostPlan(deps, {
     plan: planPoolCredential({ app: plan.app.name, credential: text }),

@@ -72,10 +72,17 @@ async function prepare(
     /** What `app` answers; null while it can't be reached, undefined while there is none. */
     app?: string | null;
     record?: boolean;
+    /** The record says that a plan with the try of a server was applied. */
+    tried?: boolean;
   } = {},
 ) {
   const deps = await createTestPhaseDeps({ env: o.env ?? ENV });
-  if (o.record === true) await writePoolRecord(deps.paths, POOL_RECORD);
+  if (o.record === true || o.tried === true) {
+    await writePoolRecord(deps.paths, {
+      ...POOL_RECORD,
+      ...(o.tried === true ? { tried: true } : {}),
+    });
+  }
   const asked: string[] = [];
   const pool = o.pool ?? new FakeServerPool(o.resources ?? []);
   const { app } = o;
@@ -204,6 +211,42 @@ describe("preparing an app's pool", () => {
       });
       expect(pool.deleted).toEqual([]);
     }
+  });
+
+  // `app` was lost and is made anew: nothing there knows its servers any more, and they cost money.
+  it("goes on with those from before app was made anew, once this computer tried one", async () => {
+    const resources = createdServer("web-9", 41);
+    for (const app of [undefined, null, NOTHING, program({ asked: false })]) {
+      const { prepared, error } = await prepare({ app, resources, tried: true });
+      expect(error).toBeUndefined();
+      expect(prepared?.earlier).toMatch(/^server web-9 \(cx23, nbg1, id 41\) and address/);
+    }
+    // Without the token here, by what the program on app has listed.
+    const app = program({ asked: false });
+    expect((await prepare({ env: {}, app, tried: true })).prepared?.earlier).toBe(
+      "server web-9 (id 41)",
+    );
+    expect((await prepare({ env: {}, app, record: true })).error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("server web-9 (id 41)"),
+    });
+    // The program knows its own.
+    expect((await prepare({ app: program(), resources })).prepared).not.toHaveProperty("earlier");
+    // A name that this computer never had is another project's in any case.
+    const other = await prepare({ resources: createdServer("web-7", 61), tried: true });
+    expect(other.error?.message).toContain("server web-7 (cx23, nbg1, id 61)");
+  });
+
+  it("changes nothing while the program's record of its servers can't be read", async () => {
+    const resources = createdServer("web-9", 41);
+    const app = program().replace("end\n", "");
+    expect((await prepare({ resources, app, tried: true })).error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringMatching(/web-9.*can't be read.*Nothing was changed/s),
+    });
+    // A server on its way has no id yet.
+    const slots = ["web-9 unsure - new 1766484000 1766484000 1766484300 1"];
+    expect((await prepare({ resources, app: program({ slots }) })).error).toBeUndefined();
   });
 
   it("goes on with the servers that the program on app made, and names any other by its id", async () => {

@@ -55,6 +55,9 @@ const PROGRAM: Partial<CommandResult> = { stdout: "pool_program:yes\n" };
 /** The record while the program on a silent `app` may still make servers. */
 const EMPTIED: PoolRecord = { ...POOL_RECORD, emptied: true };
 
+/** The record once a plan with the try of a server was applied. */
+const TRIED: PoolRecord = { ...POOL_RECORD, tried: true };
+
 /** The hash of a rotation's plan. */
 const ROTATION = "b".repeat(64);
 const PAUSED = { reason: "rotation", since: "2026-12-24T08:00:00.000Z", hash: ROTATION } as const;
@@ -420,6 +423,38 @@ describe("removeCreatedServers", () => {
     expect(kept.applied).toEqual([]);
     const moved = await world({ record: null, location: "fsn1" });
     expect(await moved.run(withCreatedCopies(PLAN))).toHaveLength(1);
+  });
+
+  // Another project of the user can have servers with the same labels (T10008).
+  it("leaves what the provider lists when nothing here ever asked for it, and names it", async () => {
+    const facts = [
+      `pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}`,
+      "pool-token shop",
+      "pool-recipe shop hetzner nbg1 web-9 job-9",
+      "pool-listed shop web-9/41",
+    ].join("\n");
+    // Also when a try from this very app ended with an empty list.
+    const later = { facts: `${facts}\npool-rehearsed shop hetzner nbg1`, record: TRIED };
+    for (const options of [{ facts }, later]) {
+      for (const what of ["left", "everything"] as const) {
+        const w = await world(options);
+        expect(await w.run(PLAN, what)).toHaveLength(1);
+        expect(w.applied[0]?.steps[0]?.params).toMatchObject({ leaves: true });
+        const [request] = w.handler.requests;
+        expect(request?.title).toContain("Remove the program that makes shop's servers on demand");
+        expect(request?.details).toMatch(/has web-9 \(id 41\) with the labels of shop.*leaves it/s);
+        expect(request?.details).not.toMatch(/is deleted at the provider/);
+        expect(request?.allowDestroy).not.toBe(true);
+        expect(await readPoolFile(w.deps.paths)).toBe("gone");
+      }
+    }
+    // From before app was lost and made anew, once this computer tried one of these names.
+    const own = await world({ facts, record: TRIED });
+    await own.run(PLAN);
+    expect(own.applied[0]?.steps[0]?.params).toMatchObject({ earlier: "web-9/41" });
+    expect(own.handler.requests).toMatchObject([
+      { allowDestroy: true, details: expect.stringContaining("web-9 (id 41)") },
+    ]);
   });
 
   it("asks an app without a pool one question, and changes nothing", async () => {

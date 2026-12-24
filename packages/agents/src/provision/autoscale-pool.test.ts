@@ -9,7 +9,7 @@ import type {
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { writePoolRecord } from "../shared/pool-record";
+import { type PoolRecord, writePoolRecord } from "../shared/pool-record";
 import { CONTROLLERS_MARK } from "../status/controllers";
 import { controllerStatusReport } from "../status/controllers-report";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
@@ -47,22 +47,34 @@ function fakePool(result: PoolProbeResult | Error, resources: readonly PoolResou
   return { pool, probed };
 }
 
-/** `app`, with `slots` as what the program there knows of its servers. */
-const remoteWith = (slots: string): RemoteExec => ({
-  host: "203.0.113.10",
-  run: async (command) => ({
-    exitCode: 0,
-    stdout: command.includes("pool.slots") ? slots : "",
-    stderr: "",
-  }),
-});
-const remote = remoteWith("");
+/** `app`, with `slots` as what the program there knows of the servers it was asked for; else none. */
+const remoteWith = (slots?: string, asked = true): RemoteExec => {
+  const recipe = JSON.stringify({ ...POOL_RECORD, slots: POOL_RECORD.servers });
+  const said = slots === undefined ? [] : ["yes", recipe, asked ? "yes" : "", slots];
+  const stdout = ["program", "recipe", "asked", "slots", "end"]
+    .map((name, i) => `==opscrew-pool:${name}\n${said[i] ?? ""}\n`)
+    .join("");
+  return {
+    host: "203.0.113.10",
+    run: async (command) => ({
+      exitCode: 0,
+      stdout: command.includes("==opscrew-pool:") ? stdout : "",
+      stderr: "",
+    }),
+  };
+};
+const remote = remoteWith();
 
 describe("rotateAutoscaleControllerToken", () => {
   async function rotate(
     result: PoolProbeResult | Error,
     env: Record<string, string> = ENV,
-    app: { slots?: string; resources?: readonly PoolResource[] } = {},
+    app: {
+      slots?: string;
+      asked?: boolean;
+      resources?: readonly PoolResource[];
+      record?: PoolRecord;
+    } = {},
   ) {
     const requests: ApprovalRequest[] = [];
     const applies: { plan: HostPlan; options: ApplyOptions }[] = [];
@@ -73,11 +85,12 @@ describe("rotateAutoscaleControllerToken", () => {
         return true;
       }),
     });
+    if (app.record !== undefined) await writePoolRecord(deps.paths, app.record);
     const { pool, probed } = fakePool(result, app.resources);
     const outcome = rotateAutoscaleControllerToken(deps, planWithPool(), {
       command: "opscrew rotate controller-token",
       phase: "provision",
-      remote: remoteWith(app.slots ?? ""),
+      remote: remoteWith(app.slots, app.asked),
       pool,
       apply: async (_remote, plan, options) => {
         applies.push({ plan, options });
@@ -162,6 +175,18 @@ describe("rotateAutoscaleControllerToken", () => {
       });
       expect([requests, applies]).toEqual([[], []]);
     }
+  });
+
+  it("takes the servers of an app that was lost, once this computer tried one of these names", async () => {
+    const slots = "slots 1 2 - 1766484000\nweb-9 ready 1 used 1766484000 1766484000 - 0\nend\n";
+    const app = { slots, asked: false, resources: createdServer("web-9", 1) };
+    const { outcome, applies } = await rotate({ ok: true }, ENV, { ...app, record: POOL_RECORD });
+    await expect(outcome).rejects.toMatchObject({
+      message: expect.stringMatching(/web-9 \(cx23, nbg1, id 1\).*token on app wasn't changed/s),
+    });
+    expect(applies).toEqual([]);
+    const known = { ...app, record: { ...POOL_RECORD, tried: true as const } };
+    expect((await (await rotate({ ok: true }, ENV, known)).outcome).applied).toBe(true);
   });
 
   it("names the variable that is missing", async () => {

@@ -4,27 +4,31 @@
  * 13, 14 and 16).
  *
  * The questions are read-only and come before the run changes anything: does the credential reach the
- * pool alone, and is the pool's project free of servers that belong to somebody else. The provider
- * knows an app's servers by the labels with its name and environment, so two projects of the user with
- * the same names would each take the other's servers for their own, and delete them.
+ * pool alone, and is the pool's project free of servers that belong to somebody else (`./pool-owner`).
  */
-import { poolCredentialText, poolDropInPath, poolRecipePath } from "@opscrew/connector-ssh-host";
+import { poolCredentialText } from "@opscrew/connector-ssh-host";
 import type { RemoteExec, ServerPoolApi } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import {
-  type PoolPlace,
+  mayHaveMade,
   poolCostText,
   poolLeavesPlan,
   poolRecordOf,
   readPoolRecord,
 } from "../shared/pool-record";
-import { sections } from "../shared/server-output";
 import { type PoolAccess, poolAccess, poolTokenVariables, probePool } from "./autoscale-pool";
 import { resourceText } from "./pool-from-here";
+import {
+  askedFor,
+  askPoolProgram,
+  listedSlots,
+  type PoolProgram,
+  strangers,
+  strangersError,
+} from "./pool-owner";
 
 /** An app's pool whose credential and project were looked at. */
 export interface PreparedPool {
@@ -33,6 +37,8 @@ export interface PreparedPool {
   credential: string | undefined;
   /** The pool's calls with that credential. */
   api: ServerPoolApi | undefined;
+  /** This app's servers from before `app` was lost and made anew, for people; undefined for none. */
+  earlier?: string | undefined;
 }
 
 export interface PreparePoolInput {
@@ -43,51 +49,6 @@ export interface PreparePoolInput {
   remote: () => Promise<RemoteExec | undefined>;
   /** The pool's calls (tests; default the provider's). */
   pool?: ServerPoolApi | undefined;
-}
-
-const MARK = "==opscrew-pool:";
-
-/** What {@link askProgram} needs of the recipe on `app` (`pool.json`). */
-const PlaceSchema = z.object({
-  provider: z.string(),
-  location: z.string(),
-  slots: z.array(z.object({ name: z.string() })),
-});
-
-/** Where the program on `app` makes its servers; undefined without one. */
-async function askProgram(
-  shell: PreparePoolInput["remote"],
-  app: string,
-): Promise<PoolPlace | undefined> {
-  const remote = await shell();
-  if (remote === undefined) return undefined;
-  const command = [
-    `echo '${MARK}program'`,
-    `if [ -e '${poolDropInPath(app)}' ]; then echo yes; fi`,
-    `echo '${MARK}recipe'`,
-    `cat '${poolRecipePath(app)}' 2>/dev/null`,
-    "echo",
-    `echo '${MARK}end'`,
-  ].join("; ");
-  const result = await remote.run(command, { timeoutMs: 30_000 });
-  const read = sections(result.stdout, MARK);
-  if (result.exitCode !== 0 || !read.has("end")) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      result.stderr.trim().split(/\r?\n/).at(-1)?.slice(0, 300) || "its answer was cut off",
-    );
-  }
-  if (read.get("program")?.[0] !== "yes") return undefined;
-  let recipe: unknown;
-  try {
-    recipe = JSON.parse((read.get("recipe") ?? []).join("\n"));
-  } catch {
-    return undefined;
-  }
-  const place = PlaceSchema.safeParse(recipe).data;
-  if (place === undefined) return undefined;
-  const { provider, location, slots } = place;
-  return { provider, location, names: slots.map((slot) => slot.name) };
 }
 
 /** `reason` as a sentence of its own, without a secret. */
@@ -129,7 +90,7 @@ export function missingPoolCredential(
  * Read-only: it may run any number of times before the first approval.
  * @throws OpsCrewError `CREDENTIALS_MISSING` when neither this computer nor `app` has the credential;
  * `PHASE_PRECONDITION` when it reaches more than the pool, or its project has servers with this app's
- * labels that neither this computer's record nor the program on `app` knows; the provider's own error
+ * labels that neither this computer nor the program on `app` made; the provider's own error
  * when it can't be asked.
  */
 export async function preparePool(
@@ -141,16 +102,33 @@ export async function preparePool(
   if (at === undefined || access === undefined) return undefined;
   const { provider, envVars, credential } = access;
   const app = plan.app.name;
+  const record = await readPoolRecord(deps.paths);
+  const ask = async () => {
+    const shell = await remote();
+    return shell === undefined ? undefined : askPoolProgram(shell, app);
+  };
+  const unchanged = "Nothing was changed.";
   if (credential === undefined) {
     // `app` keeps the one it has as long as its pool stays where it is.
-    const there = await askProgram(remote, app).catch(() => undefined);
-    if (there === undefined || poolLeavesPlan(there, plan)) {
+    const there = await ask().catch(() => undefined);
+    if (there === undefined || poolLeavesPlan(there.place, plan)) {
       throw missingPoolCredential(plan, access, command);
+    }
+    const listed = there.asked ? [] : listedSlots(there);
+    const names = listed.map((slot) => slot.name);
+    const earlier = listText(listed.map(({ name, id }) => `server ${name} (id ${id})`));
+    if (listed.length > 0 && !mayHaveMade(record, provider.id, names)) {
+      throw strangersError({ plan, access, others: earlier, command, unchanged });
     }
     deps.reporter.info(
       `${listText(envVars)} isn't set here, so OpsCrew didn't check the token of ${app}'s servers on demand again. The one on app stays.`,
     );
-    return { access, credential: undefined, api: undefined };
+    return {
+      access,
+      credential: undefined,
+      api: undefined,
+      ...(listed.length === 0 ? {} : { earlier }),
+    };
   }
 
   const api = pool ?? access.open(credential);
@@ -166,37 +144,33 @@ export async function preparePool(
   }
 
   const { resources } = await asked(deps, () => api.list());
-  const record = await readPoolRecord(deps.paths);
-  const known = new Set(
-    record?.provider === at.provider ? record.servers.map((server) => server.name) : [],
-  );
-  const unknown = resources.filter((resource) => !known.has(resource.name));
-  if (unknown.length > 0) {
-    const what = listText(unknown.map(resourceText));
-    const whose = `the labels of ${app} (${plan.environment?.name ?? "prod"})`;
-    let there: PoolPlace | undefined;
+  let earlier: string | undefined;
+  if (resources.length > 0) {
+    let program: PoolProgram | undefined;
     try {
-      there = await askProgram(remote, app);
+      program = await ask();
     } catch (error) {
-      const why = sentence(deps, error instanceof Error ? error.message : String(error));
-      throw new OpsCrewError(
-        "COMMAND_FAILED",
-        `${provider.displayName} has ${what} with ${whose}. This computer has no record of that, and app couldn't be asked: ${why} Nothing was changed.`,
-        { hint: `Run \`${command}\` again once app answers over SSH.` },
-      );
+      // An app that is lost answers nobody, and its servers go on: the plan that makes it anew comes first.
+      const names = resources.map((resource) => resource.name);
+      if (!mayHaveMade(record, provider.id, names)) {
+        const why = sentence(deps, error instanceof Error ? error.message : String(error));
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `${provider.displayName} has ${listText(resources.map(resourceText))} with the labels of ${app} (${plan.environment?.name ?? "prod"}). This computer has no record of making that, and app couldn't be asked: ${why} ${unchanged}`,
+          { hint: `Run \`${command}\` again once app answers over SSH.` },
+        );
+      }
     }
-    // A program there took everything with these labels for its own long ago.
-    if (there?.provider !== at.provider) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `${provider.displayName} has ${what} with ${whose}, and neither this computer nor app has a record of that. With the pool installed, app would take it for its own and delete it. Nothing was changed.`,
-        {
-          hint: `If another app of yours has the same name and environment, make a project of its own at ${provider.displayName} (${provider.consoleUrl}) for this app's servers on demand and set ${listText(envVars)} to a token of that project. If nothing needs them, delete them there. If you set this app up on another computer, go on there. Then run \`${command}\` again.`,
-        },
-      );
-    }
+    const others = strangers(resources, { program, record, provider: provider.id });
+    if (others.length > 0) throw strangersError({ plan, access, others, command, unchanged });
+    if (!askedFor(program, provider.id)) earlier = listText(resources.map(resourceText));
   }
-  return { access, credential: poolCredentialText(credential), api };
+  return {
+    access,
+    credential: poolCredentialText(credential),
+    api,
+    ...(earlier === undefined ? {} : { earlier }),
+  };
 }
 
 /** What the step says when no server of the try can be left. */
