@@ -72,19 +72,6 @@ function elsewhere(
 }
 
 /**
- * Servers the autoscaler made on demand (feature 100's pool) may still run and bill, and only the
- * lost server knew them. Refused until T10021, which replaces this with: delete them with the
- * pool's own token, then go on.
- */
-export function requireNoPoolServers(plan: Pick<DeployPlan, "app" | "scaling">): void {
-  if (plan.scaling?.pool === undefined) return;
-  throw refused(
-    `The autoscaler on the lost server also made servers for ${plan.app.name} (scaling.pool), and this version can't look after them without it.`,
-    "Delete the servers it made in your provider's console, take scaling.pool out of opscrew/plan.yaml with the policy that uses it, then run the same command again.",
-  );
-}
-
-/**
  * Every refusal of a lost server that needs no question to anyone, before any connection or change
  * (plan "Not in this version"). `flags` are the environment's command flags.
  */
@@ -99,7 +86,6 @@ export function refuseUnsupportedLost(plan: DeployPlan, name: string, flags: str
     );
   }
   refuseLostForGood(plan, flags);
-  requireNoPoolServers(plan);
   if (plan.environment?.runner === "server") {
     throw refused(
       `${plan.app.name}'s deploys ran on the lost server itself (environment.runner: server), so nothing can deploy to a new one.`,

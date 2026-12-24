@@ -63,6 +63,7 @@ import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
 import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
+import type { LostPool } from "./lost-pool";
 import { askProvider, endItHint } from "./lost-provider";
 import {
   EXTRA_LOST_TITLE,
@@ -333,6 +334,31 @@ export async function requireLost(
 }
 
 /**
+ * The same look once more, right before the servers on demand are deleted (`lost-pool.ts`): the first
+ * approval may have waited for hours. Needs the sides' addresses on this computer's record.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, with nothing changed, when anything answers or OpsCrew
+ * can't tell.
+ */
+export async function lostSinceApproval(
+  session: MoveSession,
+  state: () => Promise<StateEngine>,
+): Promise<LostProof["proof"]> {
+  // What answers at its address is the new side.
+  if (await inPlace(session)) return "silent";
+  const { deps, plan, services, confirmedOff } = session;
+  const words = sideWords(moveOf(session).from.target, "old");
+  deps.reporter.step(`Asking once more whether ${words} still exists, before anything is deleted`);
+  const answer = await askFor(deps, plan, services, {
+    tries: FULL_TRIES,
+    domain: true,
+    confirmedOff,
+    state,
+  });
+  if (answer.kind === "lost") return answer.proof;
+  throw notLost(words, answer, NOTHING);
+}
+
+/**
  * The same look during a move that began with its old side, for `gave-up.ts`: `domain` is false once
  * the app's domain leads to the new side.
  * @throws OpsCrewError `PHASE_PRECONDITION` when its provider can't be asked.
@@ -571,6 +597,7 @@ async function versionLine(session: MoveSession): Promise<string> {
  * The one approval that gives the lost server up, before anything is created or recorded: a
  * `remote-exec` request bound to the SHA-256 of all it says, with `app` typed. The plans after it
  * are approved by their own hashes as in any move.
+ * @returns the approval's hash, under which the servers on demand it lists (`pool`) are deleted.
  * @throws OpsCrewError `APPROVAL_REFUSED`, naming how to give it, with nothing changed.
  */
 export async function approveLost(
@@ -585,8 +612,10 @@ export async function approveLost(
     startFlags?: readonly string[] | undefined;
     /** More about the new side: its builder, the bucket that stays, the apps beside it. */
     notes: readonly string[];
+    /** The servers on demand that go first. */
+    pool?: LostPool | undefined;
   },
-): Promise<void> {
+): Promise<string> {
   const { deps, plan } = session;
   const { proof, data, flags } = input;
   const { empty, copy } = data;
@@ -621,6 +650,7 @@ export async function approveLost(
         ]
       : []),
     ...input.notes,
+    ...(input.pool === undefined ? [] : ["", ...input.pool.lines, ""]),
     managedDns(plan)
       ? `The DNS records of ${plan.dns.domain} point to the new address as soon as OpsCrew has it.`
       : "OpsCrew shows you the new address for your DNS records as soon as it has it.",
@@ -655,6 +685,7 @@ export async function approveLost(
     decision: "approved",
     detail: `${old} counts as lost (proof: ${proof.proof}). ${proof.lines.join(" ")}${copy === undefined ? "" : ` Its data comes back from the copy ${copy.id} (record ${copy.sha256}).`}`,
   });
+  return hash;
 }
 
 /**

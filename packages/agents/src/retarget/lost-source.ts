@@ -15,9 +15,9 @@ import { listText, OpsCrewError, sha256Hex, upperFirst, writeFileAtomic } from "
 import { offsiteExpires, type SnapshotPart, snapshotParts } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  appCopyServers,
   type DeployPlan,
   giteaOf,
-  hasRemoteAppCopies,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -427,7 +427,8 @@ async function chooseCopy(
       `Set the app up on a server first (\`--to own\`, or a cloud provider), with its data. After \`--finish\` you can move it into your Portainer. ${without}`,
     );
   }
-  if (hasRemoteAppCopies(plan)) {
+  // Servers on demand are deleted before anything is created (`lost-pool.ts`).
+  if (appCopyServers(plan).length > 0) {
     throw refused(
       `${name} also runs on other servers, whose copies of the app would write to the database while it is brought back.`,
       `Stop the app on each of them (as deploy, in the app's folder: \`docker compose stop\`), and take app.servers, the workers' servers and scaling out of opscrew/plan.yaml. Then run the same command again. After the move, put them back and run \`opscrew provision${flags}\`.`,

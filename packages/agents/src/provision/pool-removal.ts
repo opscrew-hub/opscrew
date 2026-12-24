@@ -113,7 +113,7 @@ type Removal =
  * The pool that goes with the whole app: this computer's record. Without one another computer may have
  * installed the plan's: from then on its slots have keys.
  */
-async function wholePool(
+export async function wholePool(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
 ): Promise<PoolRecord | undefined> {

@@ -78,6 +78,8 @@ export interface RetargetServices
     | "firewalls"
     // OpsCrew Managed DNS (#187): the domain's records at the cutover.
     | "dnssrv"
+    // A lost app server's servers on demand, deleted from this computer (100, 105).
+    | "serverPool"
   > {
   /** Credential checks per provider (default: `vpsConnector(id).verifyCredentials`). */
   providers?: Partial<

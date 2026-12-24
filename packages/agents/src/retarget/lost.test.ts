@@ -702,12 +702,6 @@ describe("what this version can't replace", () => {
         "run `opscrew provision --env staging`: once you type the app's name",
       ],
       [
-        "servers the autoscaler made",
-        { ...plan, scaling: { pool: { max: 3 } } },
-        "scaling.pool",
-        "Delete the servers it made",
-      ],
-      [
         "a database moved to a newer PostgreSQL",
         { ...plan, deployment: { ...plan.deployment, postgresDataGenerations: { db: 2 } } },
         "PostgreSQL was moved to a newer version",

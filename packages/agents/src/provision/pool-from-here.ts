@@ -84,6 +84,14 @@ export interface PoolFromHereInput {
   scriptCommand?: string | undefined;
   /** The infrastructure's state says that OpsCrew deleted `app`. */
   appDeleted?: boolean | undefined;
+  /**
+   * What `app` is, where the caller asks for it in a way of its own instead of over SSH: `retarget
+   * --server-lost app`, during which this computer's record of `app` may be the new server's. It is
+   * called again right before anything is deleted, and throws when `app` isn't gone.
+   */
+  look?: (() => Promise<PoolHost>) | undefined;
+  /** The name a larger plan's approval has typed (default: the pool's own). */
+  confirmPhrase?: string | undefined;
   services?: Pick<ProvisionServices, "remote" | "serverPool" | "sleep"> | undefined;
 }
 
@@ -125,9 +133,10 @@ function byHand(
  */
 export async function readPoolHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "redactor">,
-  input: Pick<PoolFromHereInput, "plan" | "record" | "appDeleted" | "services">,
+  input: Pick<PoolFromHereInput, "plan" | "record" | "appDeleted" | "look" | "services">,
 ): Promise<PoolHost> {
   const { plan, services = {} } = input;
+  if (input.look !== undefined) return input.look();
   if (input.appDeleted === true) return { state: "deleted" };
   const unknown = (why: string, first: string) =>
     new OpsCrewError(
@@ -401,7 +410,7 @@ export async function requireNoneListed(
  * the token's own project, so the approval then is the user's word that the pool's project is empty.
  *
  * `retarget --server-lost app` (feature 105) puts the lines and the hash into its first approval and
- * gives that approval's hash to {@link runPoolDeletion}.
+ * gives that approval to {@link runPoolDeletion}.
  * @throws OpsCrewError when the program on `app` can do it or OpsCrew can't look at `app`, the token
  * is missing or reaches more than the pool, or the provider can't be read.
  */
@@ -411,7 +420,7 @@ export async function planPoolDeletion(
 ): Promise<PoolDeletion> {
   const { plan, record } = input;
   const app = plan.app.name;
-  const confirmPhrase = autoscaleConfirmPhrase(plan);
+  const confirmPhrase = input.confirmPhrase ?? autoscaleConfirmPhrase(plan);
   const host = await requireNoProgram(deps, input);
   const { resources, provider } = await readPoolList(deps, input);
   const silent =
@@ -460,7 +469,7 @@ export function planAppGone(
   why: string | undefined,
 ): PoolDeletion {
   const app = input.plan.app.name;
-  const confirmPhrase = autoscaleConfirmPhrase(input.plan);
+  const confirmPhrase = input.confirmPhrase ?? autoscaleConfirmPhrase(input.plan);
   const { displayName } = cloudProvider(input.record.provider);
   if (why === undefined) {
     const envVars = poolTokenVariables(input.record);
@@ -490,8 +499,44 @@ export function planAppGone(
   };
 }
 
+/** A larger plan's approval with a deletion's lines and hash in it, when it is a `remote-exec`. */
+export interface LargerApproval {
+  hash: string;
+  kind: "remote-exec";
+}
+
 /**
- * Deletes what an approval of `approvedHash` named: `deletion`'s own hash, or that of a larger plan
+ * Stops unless the user approved `approved` with deletions: an infrastructure plan's hash, or the
+ * `remote-exec` approval a caller names as such.
+ * @throws OpsCrewError `PLAN_NOT_APPROVED` or `DESTROY_NOT_APPROVED`.
+ */
+export async function assertPoolApproval(
+  deps: Pick<PhaseDeps, "approvals" | "audit">,
+  approved: string | LargerApproval,
+): Promise<void> {
+  if (typeof approved === "string") {
+    await deps.approvals.assertApprovedPlan(approved, { allowDestroy: true });
+    return;
+  }
+  const { allowDestroy } = await deps.approvals.assertApprovedRemoteExec(approved.hash);
+  if (allowDestroy === true) return;
+  await deps.audit.append({
+    kind: "approval",
+    actor: "opscrew",
+    action: approved.kind,
+    target: approved.hash,
+    decision: "refused",
+    detail: "the approval didn't allow deleting servers on demand",
+  });
+  throw new OpsCrewError(
+    "DESTROY_NOT_APPROVED",
+    "This deletes servers on demand, but the approval did not allow deleting anything. Nothing was deleted.",
+    { hint: "Run the command again and type the name it asks for to approve the deletion." },
+  );
+}
+
+/**
+ * Deletes what the approval `approved` named: `deletion`'s own hash, or that of a larger plan
  * whose approval had `deletion`'s lines and hash in it. Once the provider's list is empty it forgets
  * the pool, or, while `app` never answered, notes that the program there may make servers again.
  * @throws OpsCrewError naming what is left, what it costs and the command that goes on; the record
@@ -501,16 +546,16 @@ export async function runPoolDeletion(
   deps: PhaseDeps,
   input: PoolFromHereInput,
   deletion: PoolDeletion,
-  approvedHash: string = deletion.hash,
+  approved: string | LargerApproval = deletion.hash,
 ): Promise<void> {
   const { plan, record } = input;
-  await deps.approvals.assertApprovedPlan(approvedHash, { allowDestroy: true });
+  await assertPoolApproval(deps, approved);
   // The approval may have waited for hours: `app` may be back.
   const host = await requireNoProgram(deps, input);
   const { pool, provider, again } = await openPool(deps, input);
   const sleep =
     input.services?.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-  const approved = new Set(deletion.resources.map(keyOf));
+  const named = new Set(deletion.resources.map(keyOf));
   deps.reporter.step(`Deleting ${plan.app.name}'s servers on demand at ${provider}`);
 
   let left: readonly PoolResource[] = deletion.resources;
@@ -537,7 +582,7 @@ export async function runPoolDeletion(
       continue;
     }
     if (left.length === 0) break;
-    const made = left.filter((resource) => !approved.has(keyOf(resource)));
+    const made = left.filter((resource) => !named.has(keyOf(resource)));
     if (made.length > 0) {
       throw stop(
         `${listText(made.map(resourceText))} ${made.length === 1 ? "wasn't" : "weren't"} there when you approved, so something still makes servers with the pool's token: OpsCrew stopped.`,

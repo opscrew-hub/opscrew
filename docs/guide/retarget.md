@@ -556,6 +556,9 @@ server, restore it in its console. Then you don't need this move. For
   missing before it changes anything.
 - **A database with a [standby](databases.md#read-replicas-and-a-standby) on another server** moves
   there first, with `npx opscrew db promote <name>`. The standby has newer data than any copy.
+- **Servers that OpsCrew made on demand** for the app would run on and cost money, as only the lost
+  server deleted them. The move deletes them, and needs their pool's own token on this computer. The
+  refusal names the variable to set, and how to delete them by hand without the token.
 - **Public SSH must be open** on the app's other servers. The refusal says how to open it by hand.
 
 **When OpsCrew can't tell** whether the server is gone, it stops and says what it saw. A machine that
@@ -577,7 +580,10 @@ name: make sure yourself that it wasn't renamed.
 
 Before anything changes, one approval lists what OpsCrew asked and what answered, which data comes
 back and from when, what is lost, and the passwords the lost server's disk held. You type `app` to
-give the server up. Nothing is created before that.
+give the server up. Nothing is created before that. If the app has servers made on demand, the same
+approval lists each one with its addresses, disks and cost. OpsCrew deletes them right after you
+approve, before it creates anything. If that breaks off, no move has begun: run the same command
+again, and it asks only for what is left.
 
 | Part | Where it comes from |
 |---|---|
@@ -622,6 +628,8 @@ maintenance window.
   `opscrew/plan.yaml` before the move. Right after it, run `npx opscrew provision`. Until then the
   database keeps up to 10 GB of its log for that standby. The database may restart once more at the
   next deploy. Then put `replica` back and run `provision` again for a new standby.
+- **Servers made on demand:** delete their pool's token at the provider. Otherwise the old server
+  could make some again if it ever came back.
 - **Other apps on the lost server** each need their own move.
 
 ### If the old server comes back
@@ -677,7 +685,6 @@ The move is refused, with nothing changed and another way named, for:
   [netcup](netcup.md) or [Proxmox VE](proxmox.md));
 - an app behind its provider's load balancer, or behind your own proxy with Portainer and Cloudflare
   DNS;
-- a server whose autoscaler made servers on demand (`scaling.pool`): delete those first;
 - an app whose deploys ran on the lost server (`runner: server`): switch to `runner: github` first;
 - an app with copies on other servers, when its data comes back from a copy: the refusal says how to
   stop them first;

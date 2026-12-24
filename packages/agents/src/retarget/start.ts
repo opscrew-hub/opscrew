@@ -88,9 +88,16 @@ import {
   syncMinutes,
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
-import { approveLost, type LostProof, requireLost, requireLostValues } from "./lost";
+import {
+  approveLost,
+  type LostProof,
+  lostSinceApproval,
+  requireLost,
+  requireLostValues,
+} from "./lost";
 import { recordedKeys } from "./lost-check";
 import { lostLeftovers } from "./lost-leftovers";
+import { type LostPool, planLostPool, withoutPoolKeys } from "./lost-pool";
 import { lostParts, startCommand } from "./lost-refusals";
 import {
   forgetRestoreRecord,
@@ -1247,7 +1254,7 @@ export async function startMove(
   const fromOwn = from.provider === "own" ? (await readServerAddresses(deps.paths)).own : undefined;
 
   // A lost server (105): what this computer lacks, whether it is really gone, what starts empty.
-  let lost: { proof: LostProof; data: LostData } | undefined;
+  let lost: { proof: LostProof; data: LostData; pool?: LostPool | undefined } | undefined;
   if (isLost) {
     await requireLostValues(deps, plan, flags);
     const proof = await requireLost(deps, plan, services, {
@@ -1256,30 +1263,28 @@ export async function startMove(
       state: () => stateEngine(deps, plan, options),
     });
     const { empty: named = [], option } = options;
+    const again = ({ empty = named, more = "" }: { empty?: readonly string[]; more?: string }) =>
+      `${startCommand(
+        { ...options, to },
+        {
+          empty,
+          option,
+          // With every part named, nothing is left to bring back.
+          restore: lostParts(plan).every((part) => empty.includes(part))
+            ? undefined
+            : options.restore,
+        },
+      )}${more}${flags}`;
+    const data = await lostData(deps, plan, services, { ...options, to, again }, flags);
     lost = {
       proof,
-      data: await lostData(
-        deps,
-        plan,
-        services,
-        {
-          ...options,
-          to,
-          again: ({ empty = named, more = "" }) =>
-            `${startCommand(
-              { ...options, to },
-              {
-                empty,
-                option,
-                // With every part named, nothing is left to bring back.
-                restore: lostParts(plan).every((part) => empty.includes(part))
-                  ? undefined
-                  : options.restore,
-              },
-            )}${more}${flags}`,
-        },
+      data,
+      pool: await planLostPool(deps, plan, {
+        proof: proof.proof,
+        command: again({ empty: data.empty }),
         flags,
-      ),
+        services,
+      }),
     };
   }
 
@@ -1340,6 +1345,9 @@ export async function startMove(
       deploy: next.deploy,
       ...(moves !== undefined ? { storage: { ...plan.storage, objectStorage: moves.next } } : {}),
       ...(network !== undefined ? { network: network.network } : {}),
+      ...(lost === undefined || plan.scaling === undefined
+        ? {}
+        : { scaling: withoutPoolKeys(plan.scaling) }),
       retarget,
     };
     // Both buckets' keys, before any change: the new one's is asked once in a terminal.
@@ -1391,6 +1399,7 @@ export async function startMove(
       });
     }
     let empty: string[];
+    let approved: string | undefined;
     if (lost !== undefined) {
       empty = lost.data.empty;
       // Each file twice: the copy beside what it restores, which is larger than its dump.
@@ -1399,7 +1408,7 @@ export async function startMove(
           { owner: "app", key: copy.id, bytes: copy.bytes * 2, copy: true },
         ]);
       }
-      await approveLost(session, {
+      approved = await approveLost(session, {
         ...lost,
         flags,
         to,
@@ -1459,6 +1468,13 @@ export async function startMove(
     if (lost !== undefined) await forgetDeploySecretsServer(deps);
     // The sides' addresses go to the local state, never into opscrew/plan.yaml.
     await startMoveServers(deps, session.servers);
+    // The lost server's servers on demand go before anything is created, and before the move is
+    // recorded: a run that stops here leaves no move, and the next one asks for what is left.
+    if (lost?.pool !== undefined && approved !== undefined) {
+      await lost.pool.run(approved, () =>
+        lostSinceApproval(session, () => stateEngine(deps, plan, options)),
+      );
+    }
     if (copy !== undefined) {
       await writeRestoreRecord(deps, newRestoreRecord(retarget.startedAt, copy));
     }

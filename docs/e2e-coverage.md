@@ -416,6 +416,9 @@ a throwaway app:
    `cloudflare move --finish --server-lost app`, then step 1's command.
 10. **A server that dies during an ordinary move,** before the window (`--abort --server-lost app`) and
     after the switch (`--finish --server-lost app`).
+11. **Servers on demand** (once feature 100's T10008 lets a plan have them): delete the app's server
+    while one of them runs, then step 1's command with the pool's token set. The approval must list
+    it with its cost, and it must be gone at the provider before the new server is there.
 
 Also not known from a live run: how each provider's Terraform plugin reports a server that was deleted
 outside it (a refresh-only plan is expected to show it as deleted), and whether a provider gives the
