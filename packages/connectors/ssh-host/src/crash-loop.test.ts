@@ -1193,6 +1193,7 @@ describe.runIf(SH_AVAILABLE)("the mark every crash-loop run leaves (T10015)", ()
     ["canary", { canaryRunning: true }],
     ["paused", { files: { ".controllers/paused": "{}" } }],
     ["stopped", { stopped: true }],
+    ["stopped", { files: { ".maintenance": "{}" } }],
     // A promotion marks the app as stopped too while it runs, so the hold is what it says.
     ["held", { stopped: true, files: { ".snapshots/.held": "promotion db:1" } }],
   ] satisfies [string, FixtureRunOptions][])(

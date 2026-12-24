@@ -600,6 +600,7 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
   it.each([
     ["held", ".snapshots/.held", ""],
     ["stopped", ".stopped", ""],
+    ["stopped", ".maintenance", "{}"],
     ["paused", ".controllers/paused", "{}"],
   ])(
     "leaves its word alone while the app is %s: a server on its way gets ready and waits",

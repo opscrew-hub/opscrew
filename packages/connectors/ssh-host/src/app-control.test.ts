@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   type AppControlContainer,
   applyAppControl,
+  ClosedMarkerSchema,
   containersFingerprint,
   parseReadAppControlOutput,
   readAppControl,
@@ -195,6 +196,46 @@ describe("StoppedMarkerSchema and STOPPED_MARKER (T7901)", () => {
       expect(StoppedMarkerSchema.safeParse(bad).success).toBe(false);
     }
   });
+});
+
+describe("the marker of a closed app (feature 107)", () => {
+  const marker = { closedAt: "2026-12-24T10:00:00Z", runId: "1-1" };
+
+  it("takes one line of at most 200 characters as the reason", () => {
+    for (const reason of [undefined, "A migration", "é".repeat(200), "🛠".repeat(200)]) {
+      const text = JSON.stringify({ ...marker, ...(reason === undefined ? {} : { reason }) });
+      expect(ClosedMarkerSchema.safeParse(JSON.parse(text)).success, reason).toBe(true);
+    }
+    for (const reason of ["", "a".repeat(201), "two\nlines", "a\u0007bell", "a\u2028b"]) {
+      expect(ClosedMarkerSchema.safeParse({ ...marker, reason }).success, reason).toBe(false);
+    }
+  });
+
+  it.skipIf(!SH_AVAILABLE)(
+    "is read beside the stopped marker, and stops start and stop",
+    async () => {
+      const env = createShellEnv();
+      env.writeStub("docker", "exit 0");
+      env.writeStub("flock", "exit 0");
+      expect((await readAppControl(env.remote, "shop")).closed).toBeUndefined();
+      const file = join(env.appDir, ".maintenance");
+      writeFileSync(file, `${JSON.stringify({ ...marker, reason: "A migration" })}\n`, "utf8");
+      const facts = await readAppControl(env.remote, "shop");
+      expect(facts.closed).toEqual({ ...marker, reason: "A migration" });
+      expect(facts.marker).toBeUndefined();
+      await expect(
+        applyAppControl(env.remote, {
+          app: "shop",
+          steps: [],
+          expected: containersFingerprint([]),
+        }),
+      ).rejects.toThrow(
+        "The app is closed for maintenance; nothing else was changed on this server.",
+      );
+      writeFileSync(file, "not JSON", "utf8");
+      expect((await readAppControl(env.remote, "shop")).closed).toBe("unreadable");
+    },
+  );
 });
 
 describe("input validation before any remote command (T7901)", () => {

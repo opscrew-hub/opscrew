@@ -104,7 +104,6 @@ function createFixture(
     statMeta?: string;
     marker?: string | null;
     alreadyUnlocked?: boolean;
-    stopped?: boolean;
     cryptsetupExit?: number;
     unitActive?: boolean;
   } = {},
@@ -158,13 +157,6 @@ function createFixture(
       }),
     );
   }
-  if (opts.stopped) {
-    write(
-      `/srv/apps/${app}/.stopped`,
-      '{"stoppedAt":"2026-12-13T00:00:00Z","runId":"local-abc"}\n',
-    );
-  }
-
   // Default state files for stubs.
   if (opts.marker !== null) {
     write("/state/volume-marker", `${opts.marker ?? cryptMarkerText(app)}\n`);
@@ -479,19 +471,26 @@ describe.skipIf(!SH_OK)("opscrew-unlock in a real POSIX shell (T8103)", () => {
     }
   });
 
-  it("mounts and writes tmpfs marker without starting the unit when 079 .stopped is present", () => {
-    const key = randomBytes(32).toString("base64");
-    const fx = createFixture({ stopped: true });
-    const res = fx.runUnlock([APP, "check"], `${key}\n`);
-    expect(res.status, res.stderr).toBe(0);
-    expect(fx.exists(`/state/mounted-${APP}`)).toBe(true);
-    expect(fx.exists(`/run/opscrew/unlocked/${APP}`)).toBe(true);
-    expect(fx.calls().some((c) => c.startsWith("systemctl start"))).toBe(false);
-    const logLines = (fx.read(`/srv/apps/${APP}/.crypt/unlock.log`) ?? "")
-      .split("\n")
-      .filter(Boolean);
-    expect(logLines[0]).toMatch(/ check unlocked$/);
-  });
+  it.each([
+    [".stopped", "{}"],
+    [".maintenance", "{}"],
+  ])(
+    "mounts and writes tmpfs marker without starting the unit when %s is present",
+    (marker, text) => {
+      const key = randomBytes(32).toString("base64");
+      const fx = createFixture();
+      fx.write(`/srv/apps/${APP}/${marker}`, text);
+      const res = fx.runUnlock([APP, "check"], `${key}\n`);
+      expect(res.status, res.stderr).toBe(0);
+      expect(fx.exists(`/state/mounted-${APP}`)).toBe(true);
+      expect(fx.exists(`/run/opscrew/unlocked/${APP}`)).toBe(true);
+      expect(fx.calls().some((c) => c.startsWith("systemctl start"))).toBe(false);
+      const logLines = (fx.read(`/srv/apps/${APP}/.crypt/unlock.log`) ?? "")
+        .split("\n")
+        .filter(Boolean);
+      expect(logLines[0]).toMatch(/ check unlocked$/);
+    },
+  );
 
   it("serializes two concurrent unlocks on the lock: the second waits and then records already", async () => {
     const key = randomBytes(32).toString("base64");
