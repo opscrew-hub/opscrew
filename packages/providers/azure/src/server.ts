@@ -64,14 +64,25 @@ volumes:
   caddy_data:`;
 }
 
-const deployProgram = (secrets: readonly AzureSecretReference[]) => `import json
+/** `text` for the program in the workflow, where `${{` would be an expression of GitHub's. */
+const quoted = (text: string) => JSON.stringify(text).replaceAll("${{", "$\\u007b{");
+
+const deployProgram = (
+  port: number,
+  healthPath: string,
+  secrets: readonly AzureSecretReference[],
+) => `import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from http import client
 from urllib import error, parse, request
 
+PORT = ${port}
+HEALTH_PATH = ${quoted(healthPath)}
+DOWN = " The old version is gone already, so the app is down until a deploy works. Its last lines: in the Azure portal, open the server's Run command, and run \`docker logs --tail 50 opscrew-app-1\` with RunShellScript."
 SECRETS = ${JSON.stringify(secrets.map(({ variable, vaultName }) => [variable, vaultName]))}
 given = os.environ
 web = request.build_opener(request.ProxyHandler({}))
@@ -110,6 +121,25 @@ def token(resource):
     url = "http://169.254.169.254/metadata/identity/oauth2/token?" + query
     who = "Azure's sign-in for this server"
     return ask(who, url, {"Metadata": "true"}, None, (404, 410, 429))["access_token"]
+
+
+def running_app():
+    """Since when the app's container runs, and its address: a container that stops starts again."""
+    form = "{{.State.StartedAt}} {{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
+    inspect = ["docker", "inspect", "--format", form, "opscrew-app-1"]
+    done = subprocess.run(inspect, text=True, stdout=subprocess.PIPE)
+    since, _, address = done.stdout.strip().partition(" ")
+    return since, address
+
+
+def app_answers(address):
+    """Any answer counts, also "not found" or "sign in first", but none that says the app failed."""
+    try:
+        app = client.HTTPConnection(address, PORT, timeout=10)
+        app.request("GET", HEALTH_PATH)
+        return app.getresponse().status < 500
+    except (OSError, client.HTTPException):
+        return False
 
 
 with tempfile.TemporaryDirectory(dir="/run") as config:
@@ -151,8 +181,22 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
     if not docker(*compose, "pull", "--quiet"):
         stop("The server couldn't pull the images. The app stays as it was.")
     if not docker(*compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"):
+        stop("The app didn't start." + DOWN)
+    # Docker is content as soon as the app's process runs, so the app itself is asked: three times
+    # over ten seconds, all of the same start.
+    first, answered = "", 0
+    for _ in range(36):
+        since, address = running_app()
+        if since != first:
+            first, answered = since, 0
+        answered = answered + 1 if address and app_answers(address) else 0
+        if answered == 3:
+            break
+        time.sleep(5)
+    else:
         stop(
-            "The app didn't start. Its last lines: in the Azure portal, open the server's Run command, and run \`docker logs --tail 50 opscrew-app-1\` with RunShellScript."
+            f"The app didn't keep answering on port {PORT} at {HEALTH_PATH} for ten seconds, over three minutes: it stops by itself, listens elsewhere or answers with an error."
+            + DOWN
         )
     # Old releases' images, so the disk doesn't fill up.
     docker("image", "prune", "--all", "--force", "--filter", "until=168h")
@@ -163,9 +207,14 @@ print("opscrew-ready " + given["OPSCREW_DEPLOY"])`;
  * The script for the server, which reads \`OPSCREW_IMAGE\`, \`OPSCREW_SITES\`, \`OPSCREW_IDENTITY\`,
  * \`OPSCREW_VAULT\`, \`OPSCREW_DEPLOY\` and, for the app's own registry, \`OPSCREW_REGISTRY\` and
  * \`OPSCREW_TENANT\`. It prints \`opscrew-ready <OPSCREW_DEPLOY>\` once the app runs: Azure reports a
- * script that failed as a success.
+ * script that failed as a success. The app runs once it answers on \`port\` at \`healthPath\` and
+ * goes on doing so.
  */
-export function serverDeployScript(port: number, secrets: readonly AzureSecretReference[]): string {
+export function serverDeployScript(
+  port: number,
+  healthPath: string,
+  secrets: readonly AzureSecretReference[],
+): string {
   return `set -eu
 # The first deploy can come while the server is still starting for the first time.
 cloud-init status --wait >/dev/null 2>&1 || true
@@ -180,6 +229,6 @@ cat >/opt/opscrew/compose.yml <<'OPSCREW_COMPOSE'
 ${composeFile(port, secrets)}
 OPSCREW_COMPOSE
 exec python3 - <<'OPSCREW_PROGRAM'
-${deployProgram(secrets)}
+${deployProgram(port, healthPath, secrets)}
 OPSCREW_PROGRAM`;
 }

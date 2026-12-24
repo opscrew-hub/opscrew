@@ -177,6 +177,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
     }),

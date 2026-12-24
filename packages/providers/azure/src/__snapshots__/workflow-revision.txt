@@ -1,3 +1,3 @@
-container-apps:.github/workflows/opscrew-deploy.yml azure-deploy@2 sha256:2163d7e762be72c9efd000ccf18d72d063c5aaef60af598abcdca98036b5003d
-app-service:.github/workflows/opscrew-deploy.yml azure-deploy@2 sha256:eeec1bdf3ada80560d3ee9298fa4c19f24854791b696372f9b3e7dc7afe14442
-vm-compose:.github/workflows/opscrew-deploy.yml azure-deploy@2 sha256:468592287a8170f861b12122ed8b93896b5f6c6aec4fa38188dd1bcd9dd5de8e
+container-apps:.github/workflows/opscrew-deploy.yml azure-deploy@2 sha256:60fffb919c467e036fa39be91dbc85841d5cd1180c0fac2d23676e973ef208a8
+app-service:.github/workflows/opscrew-deploy.yml azure-deploy@2 sha256:4430944a0f50e1481e1bd765ee2b6a358a7aa8eb9faaec31d62d4c187a37d3c3
+vm-compose:.github/workflows/opscrew-deploy.yml azure-deploy@2 sha256:1531ffa8ab91b552cf372fa5f135c722ac48ef9fcba5023d98aa75547a2501fd

@@ -312,6 +312,7 @@ export async function runAzureProvision(
   // Render and approve the deploy workflow ONCE before any infra write or removal, and before
   // `round()` runs (since `round()` can run twice when binding a custom domain, a declined
   // hand-edited workflow must not be asked about a second time).
+  const web = requireWebProcess(plan, "the Azure render");
   const workflowFile = plugin.renderWorkflow({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -320,7 +321,8 @@ export async function runAzureProvision(
     ...(domain === undefined ? {} : { domain }),
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...managedBuildInputs(plan, values),
-    containerPort: requireWebProcess(plan, "the Azure render").port,
+    containerPort: web.port,
+    healthPath: web.healthPath,
     ...managedRenderInputs(plan),
     imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
@@ -352,7 +354,7 @@ export async function runAzureProvision(
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
-      containerPort: requireWebProcess(plan, "the Azure render").port,
+      containerPort: web.port,
       secretNames: values.names,
       ...managedRenderInputs(plan),
     });
