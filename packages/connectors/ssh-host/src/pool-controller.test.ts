@@ -295,6 +295,16 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     },
   );
 
+  it("keeps the servers of a promotion, which marks the app as stopped while it runs", async () => {
+    const app = await App.create();
+    const wanted = wantedFile("web-2 new", "web-3 used");
+    app.put("pool.wanted", wanted);
+    app.write("apps/shop/.snapshots/.held", "promotion db:2026-12-24T05:00:00.000Z\n");
+    app.write("apps/shop/.stopped", "{}");
+    app.run(0, [says([])]);
+    expect(app.got(1, "wanted")).toBe(wanted);
+  });
+
   it("writes what comes next before the round that does it, and reads the files again", async () => {
     const app = await App.create();
     expect(app.run(0, [says([SLOT("asked")], ["again"]), says([SLOT("making")])])).toBe(2);

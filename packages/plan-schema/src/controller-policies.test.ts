@@ -127,10 +127,15 @@ describe("058 controller policy schemas (plan-schema)", () => {
     for (const refused of [
       { ...web, maxCopies: 1 },
       { ...web, poolMode: "on-demand", maxCopies: 2, minCopies: 2 },
+      { ...web, poolMode: "on-demand", maxCopies: 1, minCopies: 2 },
       { ...web, poolMode: "on-demand", maxCopies: 0 },
     ]) {
       expect(() => AutoscalePolicySchema.parse(refused)).toThrow(/maxCopies/);
     }
+    // Who lowers only the maximum reads what else to change.
+    expect(() =>
+      AutoscalePolicySchema.parse({ ...web, poolMode: "on-demand", maxCopies: 1, minCopies: 2 }),
+    ).toThrow(/set minCopies to 1 too/);
 
     // Rejects primary "app" in statelessCopies
     expect(() =>

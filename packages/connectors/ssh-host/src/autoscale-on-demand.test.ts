@@ -7,7 +7,7 @@ import { type PoolRecipe, parsePoolSlots, parsePoolWanted } from "@opscrew/contr
 import { BOOT, NOON, RECIPE, World } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
-import { Fleet, posix, T0, WEB, workersOf } from "./__fixtures__/fleet";
+import { Fleet, IMAGE, posix, T0, WEB, workersOf } from "./__fixtures__/fleet";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
   AUTOSCALE_POOL_SCRIPT_VERSION,
@@ -619,6 +619,26 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
       rmSync(join(pool.fleet.root, "apps/shop", file));
       expect(pool.fleet.run(7260)).toEqual(["start web-2", "curl", "edge upstreams"]);
       expect(pool.wanted).toEqual(["web-2 used"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "asks for no server while app has no release for its copy, and takes back what it asked for",
+    async () => {
+      const pool = await Pool.create(web(true), { "web-3": "spare 12", "w-2": "spare 13" });
+      rmSync(join(pool.fleet.ctrl, "created"), { recursive: true });
+      pool.says("web-2 new");
+      pool.cpu(95);
+      pool.fleet.backlog("mailer", "echo 500");
+      for (const at of [0, 300, 600]) {
+        expect(pool.fleet.run(at).filter((event) => event.startsWith("start"))).toEqual([]);
+        expect([pool.wanted, pool.said]).toEqual([[], []]);
+      }
+      // A deploy gave app one.
+      pool.fleet.write("apps/shop/.controllers/created/image", `${IMAGE}\n`);
+      expect(pool.fleet.run(900)).toContain("start web-3");
+      expect(pool.wanted).toEqual(["web-3 used"]);
     },
     SLOW,
   );

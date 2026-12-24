@@ -385,7 +385,7 @@ describe.skipIf(!SH_OK)("a canary with a pool", () => {
     const res = host.deploy(plan, [NEW, "canary", "10"], { FAKE_IDS: "p1" });
     expect(res.status).toBe(1);
     expect(res.stdout).toMatch(
-      /^::error::A server the autoscaling controller created \(web-9\) gets visitors, and a canary can't run there, so OpsCrew changed nothing\. Wait until .* set scaling\.autoscale\.maxCopies to 1, with allowScaleInRemoval: true, in opscrew\/plan\.yaml, run opscrew provision/m,
+      /^::error::A server the autoscaling controller created \(web-9\) gets visitors, and a canary can't run there, so OpsCrew changed nothing\. Wait until .* set scaling\.autoscale\.minCopies and maxCopies to 1, with allowScaleInRemoval: true, in opscrew\/plan\.yaml, run opscrew provision, .* set both back after it\./m,
     );
     expect(host.log()).not.toMatch(/ pull| up /);
   });

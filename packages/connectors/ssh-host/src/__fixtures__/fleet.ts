@@ -209,6 +209,7 @@ export class Fleet {
     this.write(`apps/shop/${COPY_CONTROL_KNOWN_HOSTS_REL}`, "known\n");
     this.write("apps/shop/.env", `APP_IMAGE=${IMAGE}\n`);
     this.write("apps/shop/compose.yaml", "services: {}\n");
+    if (this.pool) this.write("apps/shop/.controllers/created/image", `${IMAGE}\n`);
     this.write(
       "apps/shop/.controllers/start.sh",
       `echo "edge $*" >> '${posix(this.root)}/events'\n`,

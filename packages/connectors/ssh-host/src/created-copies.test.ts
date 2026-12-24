@@ -2,6 +2,7 @@
 // and the settings `app` runs, in a real shell against the real command of each created server (ADR
 // 0042, amendment of 2026-12-23, points 6, 10 and 11).
 import { spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
 import { BOOT } from "@opscrew/controllers/testing";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -113,6 +114,28 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
       expect(digit(fleet, "web-9")).toBe("2");
       expect(fleet.round).toMatchObject({ "web-8": "current", "web-9": "current" });
       expect(fleet.file("active-copies")).toBe("web-8\n");
+    },
+    SLOW,
+  );
+
+  it(
+    "starts no copy again when sending it the image took the time that was left",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.release("2");
+      const now = fleet.app.posix("/state/now");
+      const later = `echo $(($(cat '${now}') + 95)) > '${now}.new'; mv '${now}.new' '${now}'\n`;
+      fleet.app.write("/state/then-load.sh", later);
+      const calls = fleet.calls(() => {
+        expect(fleet.run(["bring-all", "110"]).said.join("\n")).toContain("no time left");
+      });
+      expect(calls).toContain("web-8 load");
+      expect(calls).not.toContain("web-8 use keep");
+      expect(digit(fleet, "web-8")).toBe("1");
+      expect(fleet.file("active-copies")).toBe("");
+      fleet.pass(110);
+      expect(fleet.calls(() => fleet.run(["round"]))).not.toContain("web-8 load");
+      expect(digit(fleet, "web-8")).toBe("2");
     },
     SLOW,
   );
@@ -246,6 +269,30 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
       expect(held("1")).toEqual([]);
       expect(held("runs")).toContain("web-8 use keep");
       expect(digit(fleet, "web-8")).toBe("2");
+    },
+    SLOW,
+  );
+
+  it(
+    "leaves every copy, its requests and its server alone in the controller's runs during a promotion",
+    () => {
+      const fleet = running({ "web-8": "app", "web-9": "app", "job-8": "mailer" });
+      const files = () => [fleet.file("active-copies"), fleet.file("pool.wanted")];
+      const [before, up] = [files(), fleet.server("web-8").runs];
+      // The app runs on, and counts as stopped for the controllers.
+      fleet.release("2");
+      fleet.app.write("/srv/apps/shop/.snapshots/.held", "promotion db:2026-12-24T05:00:00.000Z\n");
+      fleet.app.write("/srv/apps/shop/.stopped", "{}\n");
+      expect(fleet.calls(() => expect(fleet.run(["round"]).status).toBe(0))).toEqual([]);
+      expect(files()).toEqual(before);
+      expect(fleet.server("web-8").runs).toEqual(up);
+      expect(digit(fleet, "job-8")).toBe("1");
+      // Its end takes the marker away before the hold.
+      rmSync(fleet.app.native("/srv/apps/shop/.stopped"));
+      expect(fleet.calls(() => fleet.run(["round"]))).toEqual([]);
+      rmSync(fleet.app.native("/srv/apps/shop/.snapshots/.held"));
+      fleet.run(["round"]);
+      expect(fleet.round).toEqual({ "web-8": "current", "web-9": "current", "job-8": "current" });
     },
     SLOW,
   );
@@ -515,6 +562,27 @@ describe.skipIf(!SH_OK)("while the app is stopped", () => {
       fleet.run(["round"]);
       expect(fleet.file("pool.wanted")).toBe(`wanted 1 ${BOOT}\nweb-9 failed 13\nend\n`);
       expect(fleet.run(["bring-all"])).toEqual({ status: 0, said: [] });
+    },
+    SLOW,
+  );
+
+  it(
+    "waits for what holds a stopped app, also when the hold comes while the copies stop",
+    () => {
+      const fleet = running();
+      const held = fleet.app.posix("/srv/apps/shop/.snapshots/.held");
+      const files = () => [fleet.file("active-copies"), fleet.file("pool.wanted")];
+      const before = files();
+      fleet.app.write("/srv/apps/shop/.stopped", "{}\n");
+      fleet.app.write("/srv/apps/shop/.snapshots/.held", "restore\n");
+      expect(fleet.calls(() => fleet.run(["round"]))).toEqual([]);
+      rmSync(fleet.app.native("/srv/apps/shop/.snapshots/.held"));
+      fleet.app.write("/state/then-stop.sh", `echo restore > '${held}'\n`);
+      expect(fleet.calls(() => fleet.run(["round"]))).toContain("web-8 stop");
+      expect(files()).toEqual(before);
+      rmSync(fleet.app.native("/srv/apps/shop/.snapshots/.held"));
+      fleet.run(["round"]);
+      expect(files()).toEqual(["", `wanted 1 ${BOOT}\nend\n`]);
     },
     SLOW,
   );

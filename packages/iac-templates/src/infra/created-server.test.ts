@@ -7,6 +7,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { IMAGES } from "../pins";
 import { renderCloudInit } from "./cloud-init";
 import { CREATED_BOOT_MAX_BYTES, renderCreatedServerBoot } from "./created-server";
 
@@ -74,6 +75,20 @@ describe("the first-boot file of a created server", () => {
       at("opscrew-install-docker"),
     );
     expect(at("/srv/apps/shop")).toBe(at("/srv/edge /srv/apps") + 1);
+  });
+
+  it("pulls the web copy's proxy before the server is ready, and never waits long for it", () => {
+    const pulls = config.runcmd.filter((words) => words.join(" ").includes("docker pull"));
+    expect(pulls).toEqual([
+      [
+        "sh",
+        "-c",
+        `test ${CREATED_BOOT_FIELDS.service} != app || timeout 120 docker pull -q ${IMAGES.kamalProxy.ref} || true`,
+      ],
+    ]);
+    const at = (part: string) => commands(config).findIndex((c) => c.includes(part));
+    expect(at("docker pull")).toBeGreaterThan(at("enable --now docker"));
+    expect(at("docker pull")).toBeLessThan(at("touch /var/lib/opscrew-ready"));
   });
 
   it("has nobody's key but app's, and no secret but the server's own key for the network", () => {
