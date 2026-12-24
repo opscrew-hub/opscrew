@@ -762,6 +762,48 @@ runs:
 - **Limits:** at most 8 typed files per plan and 200 fields per file, and all of `writableConfigs`
   under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above).
 
+### Finding a game's settings (`opscrew game settings`)
+
+You don't have to know a game's files or write the fields by hand. This works for any game, also one no
+template describes:
+
+```bash
+npx opscrew game settings
+npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini
+npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini \
+  --allow /ServerSettings/DifficultyOffset --allow /ServerSettings/ServerPVE
+```
+
+1. **Without a file** it lists the files that could hold settings: at most 500, up to eight folders deep.
+   For a bare-metal game it looks in the game user's home folder too and marks those files `--root home`.
+   Pass that flag with them.
+2. **With a file** it lists the settings in it: the name a grant uses, the type, and whether a plan may let
+   owners change it or only see it. It never shows a value. Settings that are named or shaped like a
+   secret are only counted, and so are lists and blocks.
+3. **`--allow <setting>`** (repeat it for more) or **`--allow-all`** adds the chosen settings to your
+   configuration by name, with their types. There is no grant for a whole file: a setting that a game's
+   update adds needs a new grant.
+
+Nothing changes on the server until the next plan, which lists each setting for you to approve:
+
+- **Bare-metal LinuxGSM:** the grant goes into `opscrew/declared.yaml`. Run `opscrew design`, then
+  `opscrew provision`.
+- **Docker:** it goes into `opscrew/plan.yaml`. Run `opscrew provision`. The game needs the agent
+  (`gameServer.agent`) first, because its `dataDir` says where the files are.
+
+**What it does on the server.** It reads the file once, as the game's own user, in a small container that
+has no network, can't write, and is removed at once. Nothing of the app or the game changes. The first time,
+the server downloads the container's image, and the command says so. A file over 1 MiB, a link, or a file
+that belongs to another user is refused, as the agent would refuse it.
+
+**The limits it writes** are wide, because nobody described the game: text up to 256 bytes, and any
+number the format keeps exactly. Narrow `maxLength`, `min` and `max` in the entry when you know better.
+Add `requireStopped: true` yourself for a file [the game writes back](#restarts-and-files-the-game-rewrites).
+
+When a file fits several formats that read it differently, the command names them, and you choose with
+`--format`. `--json` prints the list for programs. In an AI assistant, the MCP tool
+`opscrew_game_settings` gives the same list and never grants anything.
+
 ### Files in the home folder
 
 Some games write their settings in their user's home folder instead of the game's own: Euro Truck
@@ -1016,8 +1058,9 @@ in memory only, so a revision changes whenever the file changes or the agent res
 - The whole patch is refused when one field is refused. Nothing is half-written.
 - A missing field is added when its parent is there: a member of its JSON object or Lua table, a line
   in its YAML mapping, INI section, TOML table or `armacfg` or `sii` block, or a line at the end of a
-  flat file. A missing parent or section is refused, and so is a missing XML attribute or element: add
-  it by hand once.
+  flat file. A missing INI section is added too, at the end of the file. Any other missing parent is
+  refused, and so is a missing XML attribute or element: add it by hand once.
+- A patch creates a file that isn't there (see [Files that aren't there yet](#files-that-arent-there-yet)).
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
 - **What the agent keeps and refuses.** It keeps how a value is written: quotes stay, and a text a
   YAML, XML or Lua file would read as something else is quoted or escaped. It refuses a character its
@@ -1030,6 +1073,23 @@ in memory only, so a revision changes whenever the file changes or the agent res
   value may not hold `"`, `;` or `#`, or start or end with a space. A `key=value` value is at most
   1024 characters, may not start or end with a space, and may not hold `$`, `` ` `` or `;`, or end
   with `\`.
+
+#### Files that aren't there yet
+
+Some games never write the settings file they read, or start with an empty one. A read of a granted file that
+isn't there gives every field as `missing`, with `"fileMissing": true` and a revision that stands for no
+file. A patch against that revision creates the file:
+
+- It holds only the settings of that patch, and the sections or blocks they are in.
+- Its folder must exist, belong to the user the agent writes as, and be reached without a link. The agent
+  creates no folder: without one, the read answers `missing-folder`. Start the game once so it makes the
+  folder.
+- It belongs to that same user, with the folder's permissions but no right to run it.
+- A file that appears meanwhile is never replaced: the patch answers `stale-revision`.
+- A rollback of that patch removes the file, only while it is still exactly what the agent wrote.
+
+`json`, `xml`, `lua` and `sii` files need a structure around their settings, so a missing one answers
+`missing-file`. In a file that is there, the agent adds a missing section only in the `ini` format.
 
 **Rollback** puts back the file as it was before the agent's last patch of it (see
 [Recovery and rollback](#recovery-and-rollback)):
@@ -1054,9 +1114,10 @@ the file's content.
 on legacy entries, and a typed request only on typed entries.
 
 **The hello.** An agent serving typed grants announces them when it connects:
-`config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1, cvars: 1, … }, readPointers: 50 }`,
+`config: { protocol: 1, formats: { json: 1, ini: 2, properties: 1, keyvalue: 1, cvars: 1, … }, readPointers: 50, newFiles: ["ini", …] }`,
 with every format above. `readPointers` is the most fields a read may name; an agent that leaves it out
-takes no `pointers`. The numbers are each format reader's version, which every reply names too
+takes no `pointers`. `newFiles` has the formats whose missing file a patch creates; an agent that leaves it
+out creates none. From version 2, `ini` adds missing sections. The numbers are each format reader's version, which every reply names too
 (`"adapter": "json@1"`). A caller sends typed requests only to an agent that announces them, and
 only for files whose format is in the list.
 
@@ -1069,7 +1130,7 @@ restart is needed. It never holds a value.
 | Code | What it means | What to do |
 |---|---|---|
 | `unsupported-format` | The agent has no reader for this format. | Apply the newest plan with an OpsCrew version that supports it. |
-| `unsupported-content` | The file holds something its format's reader doesn't accept (a comment in JSON, an anchor in YAML, an INI line that is neither a section, a comment nor `key=value`, a granted key on a continued properties line; see [Formats](#formats)), or a field to add has no parent object, block or section. The reply gives the line. | Fix the file by hand at that line, then read it again. |
+| `unsupported-content` | The file holds something its format's reader doesn't accept (a comment in JSON, an anchor in YAML, an INI line that is neither a section, a comment nor `key=value`, a granted key on a continued properties line; see [Formats](#formats)), or a field to add has no parent object or block. The reply gives the line. | Fix the file by hand at that line, then read it again. |
 | `ambiguous` | A granted field appears more than once, in INI with other letter case, or in `cvars` on a line with several commands. | Remove the extra one by hand, then read the file again. |
 | `not-granted` | The plan doesn't grant this file or field. | Use a granted one, or grant it in `writableConfigs` and apply the plan. |
 | `read-only` | The plan grants this field `access: read`. | Change it by hand, or grant it read-write in a new plan. |
@@ -1077,7 +1138,8 @@ restart is needed. It never holds a value.
 | `invalid-value` | A new value has the wrong type, is outside its limits, or holds a control character, a line break or a character its format can't write. | Send a value within the field's limits. |
 | `stale-revision` | The file changed since you read it, or the agent restarted. | Read it again, then repeat the change. |
 | `bad-request` | The request's shape is wrong (see Strict shapes above). | Fix the request, then send it again. |
-| `missing-file` | The file doesn't exist. | Start the game once so it writes its config, then try again. |
+| `missing-file` | The file doesn't exist, and its format can't start from nothing. | Start the game once so it writes its config, then try again. |
+| `missing-folder` | The file doesn't exist, and its folder isn't there or belongs to another user. | Start the game once so it makes the folder, or make the folder belong to the user the agent writes as, then try again. |
 | `path-escape` | The path leaves the folder it starts in, passes through a link, or names a file LinuxGSM or the system reads, or with `root: home` one that is no game's settings. | Make every folder on the way a real folder, or remove the entry from the plan. |
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
@@ -1183,6 +1245,8 @@ ADR 0043's amendments of 2026-12-16 and 2026-12-24 state it:
 - **A leaked token** can now read the granted fields' values, read-only fields included, not only
   set allowlisted keys. It can also undo the agent's last write to a file. Values it sets are typed
   and bounded.
+- **It can also bring a granted file, or a missing section of an INI file, into being.** It can't choose the
+  path, the section or the setting: the plan names them.
 - **In Docker,** the agent gets one more writable folder. It holds copies of config files, which
   may contain the game's secrets, and the game can't reach it. A tampered agent's reach is
   otherwise unchanged: it could already write the data folder.
