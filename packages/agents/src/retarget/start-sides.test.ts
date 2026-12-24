@@ -96,6 +96,7 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
     {
       what: "a companion's public port",
       has: {
+        deploy: { strategy: "recreate", drainSeconds: 30 },
         companions: [
           {
             name: "mail",
