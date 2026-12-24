@@ -591,7 +591,7 @@ describe("rebootServer", () => {
     await expect(reboot()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("OpsCrew does not reboot the server"),
-      hint: expect.stringContaining("`opscrew restore 20261107T120000Z --env staging` (db)"),
+      hint: expect.stringContaining("`opscrew restore 20261107T120000Z` (db)"),
     });
     expect(world.handler.requests).toEqual([]);
     // Another's hold is no reason, and a restore that begins while the approval waits is.

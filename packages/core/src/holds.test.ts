@@ -196,7 +196,7 @@ describe("who holds the app", () => {
     expect(parseHold(text)).toEqual({ by: "restore", game: true, unfinished });
     const { end } = describeHold(parseHold(text), " --env staging");
     expect(end).toContain(
-      "on server data, `opscrew restore 20261107T120000Z --env staging` (db, stats)",
+      "on server data, `opscrew restore 20261107T120000Z --env staging --allow-other-version` (db, stats)",
     );
     expect(end).toContain(
       "on the app's server, a snapshot of cache from before 2026-11-08 09:30 UTC",
