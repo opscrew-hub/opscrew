@@ -37,7 +37,8 @@ through `opscrew provision` and your approval (see [Applying a proposal](#applyi
   or another one: what waits and how long, as [the database check](#the-database-check) reads it,
   and, with a [replica](databases.md#read-replicas-and-a-standby), how its standby does.
 - **A [benchmark](benchmark.md) of the last year,** when this computer keeps one of that server or you give
-  one with `--benchmark`, and the server's hardware is still the same.
+  one with `--benchmark`, and the server's hardware is still the same. It also says so when a benchmark
+  that was cut off left something there, with the command that removes it.
 - **[Autoscaling and a canary](scaling.md),** when your plan has them: the autoscaler's state and the
   latest entries of its log on the app's server, and when a running canary started.
 
@@ -84,7 +85,7 @@ stays the same from one run to the next.
 | **A smaller server** | With at least 7 days of history only, and only when nothing else is proposed for the server: the next cheaper type that keeps the CPU and memory at the 95th percentile at or under 60% of it (40% to spare), still holds the memory limits of the containers OpsCrew gives the server, and has at least the current disk |
 | **The disk** | The disk is 85% full or more, or at the pace of the last 7 days it is full within 30 days. A type with a larger disk that brings it under 85%, or, when there is none or the server is your own, freeing space with `docker image prune` |
 | **A faster disk** | A [benchmark](benchmark.md) measured fewer than 100 writes a second that wait until the disk has them, and a PostgreSQL, MySQL, MariaDB or MongoDB runs there |
-| **CPU time the host gives to others** | In a benchmark it was more than 2%, and more than the runs of the one-core test differed among themselves |
+| **CPU time the host gives to others** | In a benchmark it was more than 2% of the time the CPU tests asked for, and more than the runs of the one-core test differed among themselves |
 | **A game that misses its steps** | In a benchmark the server woke a waiting program 50 ms late or more, or the game's slowest answers took 50 ms or more longer while another core was busy |
 
 The thresholds of the three from a benchmark are OpsCrew's own; no official source gives any.

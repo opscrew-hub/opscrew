@@ -18,7 +18,7 @@ import { type BenchmarkPlan, BenchmarkPlanSchema, benchmarkPlanHash } from "./be
 import { CLEAN_FUNCTIONS, REPORT_UNIT_PREFIX, renderBenchmarkScript } from "./benchmark-script";
 import { APPS_DIR } from "./constants";
 import { linesOf } from "./parse";
-import { readFailure, runAsRoot } from "./privilege";
+import { readFailure, requireRootImage, runAsRoot } from "./privilege";
 import { asLogin, buildScript, FAIL_FUNCTION } from "./shell";
 
 /** What the runner's own processes, and the tools without Docker, may use together. */
@@ -61,6 +61,9 @@ settle() {
   while working && [ -z "$(running)" ] && [ "$m" -lt 30 ]; do m=$((m + 1)); sleep 1; done
 }`;
 
+/** The lock of a start and a removal, on a folder every systemd has, so that it leaves no file. */
+const ONE_AT_A_TIME = "[ ! -d /run/systemd/system ] || exec 8< /run/systemd/system";
+
 /** A benchmark at work: its run's id, and when it was planned to end, in seconds since 1970. */
 export interface RunningBenchmark {
   run: string;
@@ -74,7 +77,12 @@ function runningIn(line: string): RunningBenchmark | undefined {
 }
 
 /** The start: it refuses beside anything else, writes the runner and hands it to systemd. */
-export function startBenchmarkScript(plan: BenchmarkPlan, run: string): string {
+export function startBenchmarkScript(
+  plan: BenchmarkPlan,
+  run: string,
+  /** The image OpsCrew becomes root in, when the run has to remove it at its end. */
+  rootImage = "",
+): string {
   return buildScript(
     "benchmark-start",
     {
@@ -85,6 +93,7 @@ export function startBenchmarkScript(plan: BenchmarkPlan, run: string): string {
       MODE: plan.mode,
       TOTAL: plan.totalSeconds,
       MAX: plan.maxSeconds,
+      ROOT_IMAGE: rootImage,
     },
     `${FAIL_FUNCTION}
 ${CLEAN_FUNCTIONS}
@@ -100,6 +109,9 @@ done
 if [ "$MODE" = docker ]; then
   docker info > /dev/null 2>&1 || fail "Docker doesn't answer on this server. Nothing was changed."
 fi
+${ONE_AT_A_TIME}
+# Another start that takes this long is one at work.
+flock -w 120 8 || exit 75
 settle
 if working; then
   running
@@ -130,6 +142,7 @@ if mkdir -m 0755 "$BASE" 2>/dev/null; then made=1; fi
 [ -d "$BASE" ] && [ ! -L "$BASE" ] || fail "OpsCrew could not make its folder $BASE. Nothing was changed."
 mkdir -m 0711 "$DIR" || fail "OpsCrew could not make its folder $DIR. Nothing was changed."
 printf '%s\\n' "$RUN" > "$DIR/run"
+if [ -n "$ROOT_IMAGE" ]; then printf '%s\\n' "$ROOT_IMAGE" > "$DIR/pulled"; fi
 if [ -n "$made" ]; then : > "$DIR/made-base"; fi
 ( umask 077; cat > "$DIR/run.sh" )
 [ -s "$DIR/run.sh" ] || { clean_folder "$RUN"; fail "The benchmark's script did not reach the server. Nothing was changed."; }
@@ -188,6 +201,8 @@ export async function startBenchmark(
     run: string;
     approvedHash: string;
     rootImage?: string;
+    /** The server didn't have `rootImage` ({@link rootImageMissing}): the run removes it at its end. */
+    dropRootImage?: boolean;
     /** What `readBenchmark` gives back as its `note` event, on any computer. It is no secret. */
     note?: string;
   },
@@ -200,7 +215,8 @@ export async function startBenchmark(
       { hint: "Run the command again and approve the plan it shows." },
     );
   }
-  const result = await runAsRoot(remote, startBenchmarkScript(plan, input.run), {
+  const drop = input.dropRootImage === true ? input.rootImage : undefined;
+  const result = await runAsRoot(remote, startBenchmarkScript(plan, input.run, drop), {
     input: renderBenchmarkScript(plan, input.run, input.note),
     timeoutMs: (REMOVAL_SECONDS + 60) * 1000,
     privilegeError: ROOT_ERROR,
@@ -227,6 +243,34 @@ export async function startBenchmark(
   return { started: true };
 }
 
+/**
+ * Whether the server lacks `image`, which the login becomes root in, before the first call that
+ * brings it. `false` when it can't say: an image nobody is sure of stays.
+ */
+export async function rootImageMissing(remote: RemoteExec, image: string): Promise<boolean> {
+  const script = buildScript(
+    "benchmark-image",
+    { IMAGE: requireRootImage(image) },
+    `if ! docker info > /dev/null 2>&1; then echo unknown
+elif docker image inspect "$IMAGE" > /dev/null 2>&1; then echo there
+else echo missing; fi`,
+    { tolerant: true },
+  );
+  const result = await remote.run(asLogin(script), { timeoutMs: 60_000 }).catch(() => undefined);
+  return result?.exitCode === 0 && result.stdout.trim() === "missing";
+}
+
+/** Removes `image` as the login, after the last root call; one that something uses stays. */
+export async function dropRootImage(remote: RemoteExec, image: string): Promise<void> {
+  const script = buildScript(
+    "benchmark-image-drop",
+    { IMAGE: requireRootImage(image) },
+    `docker image rm "$IMAGE" > /dev/null 2>&1 || true`,
+    { tolerant: true },
+  );
+  await remote.run(asLogin(script), { timeoutMs: 60_000 }).catch(() => undefined);
+}
+
 const SKIPS = ["memory", "disk", "tool", "image", "container"] as const;
 /** Why the runner's guard, or the unit's end, ended a run. */
 export const BENCHMARK_STOPS = [
@@ -249,7 +293,7 @@ export type BenchmarkEvent = {
   /** What the start was given to keep. */
   | { event: "note"; text: string }
   | { event: "tools"; names: string[] }
-  /** The first line of `/proc/stat` at the start and at the end. */
+  /** The first line of `/proc/stat`, before and after each CPU test. */
   | { event: "steal"; line: string }
   /** The kernel's counter of UDP packets it could not deliver, at the start and at the end. */
   | { event: "udp"; errors: number }
@@ -443,6 +487,9 @@ ${CLEAN_EARLIER}
 ${WORKING}
 ${RUNNING}
 found=''
+${ONE_AT_A_TIME}
+# A start that is on its way first gets there, so its folder isn't taken from under it.
+flock -w 120 8 2>/dev/null || true
 settle
 if working; then
   if [ -n "$ONLY" ] && ! own "$BASE/$ONLY" "$ONLY"; then running; echo other; exit 0; fi

@@ -110,7 +110,7 @@ export function meaningOf(test: BenchmarkTest, figure: string, value: number, al
     case "wake":
       return figure === "mean"
         ? "A game or a stream that waits for its next step starts it this much late, usually."
-        : `A game with 20 steps a second has 50,000 µs for each; this one came ${amount(value)} µs late at worst.`;
+        : `A game with 20 steps a second has 50,000 µs for each. In the middle one of the runs the latest step came ${amount(value)} µs late.`;
     case "web":
       return web(figure);
     case "game":

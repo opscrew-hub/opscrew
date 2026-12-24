@@ -145,9 +145,11 @@ export {
   type BenchmarkRefusal,
   type BenchmarkRemoval,
   type BenchmarkStart,
+  dropRootImage,
   parseBenchmarkEvent,
   type RunningBenchmark,
   readBenchmark,
+  rootImageMissing,
   runningBenchmark,
   startBenchmark,
   stopBenchmark,
@@ -160,9 +162,9 @@ export {
   type BenchmarkFacts,
   BenchmarkFactsSchema,
   BenchmarkRunIdSchema,
+  busyStealPercent,
   inspectBenchmark,
   parseBenchmarkLook,
-  stealPercent,
 } from "./benchmark-look";
 export {
   type BenchmarkPlan,

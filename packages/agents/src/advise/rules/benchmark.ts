@@ -15,11 +15,33 @@ import { type Basis, type Proposal, type Readings, THRESHOLDS } from "../types";
 const DATABASES: ReadonlySet<string> = new Set(["postgres", "mysql", "mariadb", "mongodb"]);
 
 export function benchmarkRules(readings: Readings): Proposal[] {
-  return Object.entries(readings.benchmarks ?? {}).flatMap(([server, report]) => [
-    ...slowDisk(readings.plan, server, report),
-    ...stolenCpu(readings.plan, server, report),
-    ...lateGame(readings.plan, server, report),
-  ]);
+  return [
+    ...Object.entries(readings.benchmarks ?? {}).flatMap(([server, report]) => [
+      ...slowDisk(readings.plan, server, report),
+      ...stolenCpu(readings.plan, server, report),
+      ...lateGame(readings.plan, server, report),
+    ]),
+    ...(readings.benchmarkLeftovers ?? []).map((server) => leftBehind(readings, server)),
+  ];
+}
+
+/** A benchmark that was cut off, as by a power cut, before it removed what it brought. */
+function leftBehind({ at, flags }: Readings, server: string): Proposal {
+  const which = server === APP_SERVER ? "" : ` --server-name ${server}`;
+  return {
+    id: `upkeep.${server}.benchmark-left`,
+    category: "upkeep",
+    urgency: "when-convenient",
+    server,
+    title: `Remove what a benchmark left on ${serverWords(server)}`,
+    reasons: [
+      {
+        text: "A benchmark was cut off there, as by a restart, before it removed its throwaway containers and files; they take space and do nothing",
+        basis: { kind: "one-reading", at },
+      },
+    ],
+    apply: { kind: "command", command: `opscrew benchmark --stop${which}${flags}` },
+  };
 }
 
 const day = (report: BenchmarkReport): string => report.startedAt.slice(0, 10);
@@ -83,7 +105,7 @@ function stolenCpu(plan: DeployPlan, server: string, report: BenchmarkReport): P
       title: `Ask why the host of ${serverWords(server)} gives its CPU time to others`,
       reasons: [
         {
-          text: `During the benchmark of ${day(report)} the host gave more of the server's CPU time to others than the runs differed among themselves, so the apps there get less than the server's size says`,
+          text: `In the benchmark of ${day(report)} the host gave more of the CPU time the tests asked for to others than the runs differed among themselves, so the apps there get less than the server's size says`,
           figure: `${steal.toFixed(1)} %`,
           basis: basisOf(report),
         },

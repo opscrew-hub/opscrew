@@ -11,9 +11,11 @@ import {
   type BenchmarkRemoval,
   BenchmarkRunIdSchema,
   benchmarkPlanHash,
+  dropRootImage,
   probePrivilege,
   REPORT_WAIT_SECONDS,
   readBenchmark,
+  rootImageMissing,
   runningBenchmark,
   startBenchmark,
   stopBenchmark,
@@ -21,7 +23,6 @@ import {
 import { describeHold, OpsCrewError, parseHold } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { commandFlags } from "../environments/choice";
 import { refusedBeforeChange } from "../previews/host";
 import { moveInProgress } from "../provision/guard";
 import {
@@ -30,7 +31,13 @@ import {
   benchmarkServer,
   readBenchmarkFacts,
 } from "./look";
-import { besideBenchmark, ServerBusyError } from "./refusal";
+import {
+  benchmarkRunning,
+  besideBenchmark,
+  endText,
+  benchmarkFlags as flagsOf,
+  ServerBusyError,
+} from "./refusal";
 import {
   type BenchmarkPlanFile,
   type BenchmarkReport,
@@ -39,13 +46,19 @@ import {
   planFileOf,
   reportOf,
 } from "./report";
-import { readBenchmarkStore, withReport, writeBenchmarkStore } from "./store";
+import {
+  internetTests,
+  readBenchmarkStore,
+  withoutPending,
+  withReport,
+  writeBenchmarkStore,
+  writeInternetTests,
+} from "./store";
 import { type BenchmarkJob, chooseTests, type TestChoice, testTitle } from "./tests";
 import { planText } from "./text";
 
 /** M-Lab asks for no more tests a day from one client (FR-10619, decision 14). */
 export const INTERNET_TESTS_A_DAY = 4;
-const DAY_MS = 86_400_000;
 
 /** How often a server that doesn't answer is asked again, and after how long. */
 const RETRIES = 8;
@@ -99,17 +112,19 @@ export function parseRunId(text: string): string {
   });
 }
 
-const flagsOf = async (deps: PhaseDeps, server: string | undefined): Promise<string> =>
-  `${server === undefined ? "" : ` --server-name ${server}`}${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}`;
+/** Whose internet tests count together: the server's id, or its name here when it has none. */
+const internetKey = ({ paths }: PhaseDeps, server: string, id: string | null | undefined): string =>
+  id ?? `${paths.projectId} ${paths.app ?? ""} ${paths.environment} ${server}`;
 
 /** The refusal while the app moves between servers: what is measured would soon be another place. */
-function requireNoMove(plan: DeployPlan | undefined): void {
+function requireNoMove(plan: DeployPlan | undefined, flags: string): void {
   const move = plan === undefined ? undefined : moveInProgress(plan);
   if (plan === undefined || (move === undefined && plan.move === undefined)) return;
   throw new ServerBusyError(
     `${move?.message ?? `${plan.move?.service} moves between the app's servers.`} OpsCrew runs no benchmark meanwhile. Nothing was changed.`,
     { what: "move", app: plan.app.name },
-    move?.hint ?? "`opscrew status` names the move's next command. Finish it, then try again.",
+    move?.hint ??
+      `\`opscrew status${flags}\` names the move's next command. Finish it, then try again.`,
   );
 }
 
@@ -123,19 +138,8 @@ export async function offerBenchmark(
   options: BenchmarkOptions = {},
 ): Promise<BenchmarkOffer> {
   const now = deps.clock.now();
-  if (options.internet === true) {
-    const store = await readBenchmarkStore(deps.paths);
-    const today = store.internet.filter((at) => now.getTime() - Date.parse(at) < DAY_MS);
-    if (today.length >= INTERNET_TESTS_A_DAY) {
-      throw refusedBeforeChange(
-        "PHASE_PRECONDITION",
-        `The internet speed was measured ${INTERNET_TESTS_A_DAY} times in the last 24 hours, and M-Lab asks for no more than that.`,
-        "Leave --internet out, or try again tomorrow.",
-      );
-    }
-  }
   const server = await benchmarkServer(deps, options.server, options.services);
-  requireNoMove(server.plan);
+  requireNoMove(server.plan, await flagsOf(deps, undefined));
   await requireRoot(server);
   const facts = await readBenchmarkFacts(deps, server);
   if (facts.running !== undefined) {
@@ -146,6 +150,16 @@ export async function offerBenchmark(
       now,
       await flagsOf(deps, options.server),
     );
+  }
+  if (options.internet === true) {
+    const key = internetKey(deps, server.name, facts.serverId);
+    if ((await internetTests(deps.paths, key, now)).length >= INTERNET_TESTS_A_DAY) {
+      throw refusedBeforeChange(
+        "PHASE_PRECONDITION",
+        `The internet speed of this server was measured ${INTERNET_TESTS_A_DAY} times in the last 24 hours, and M-Lab asks for no more than that.`,
+        "Leave --internet out, or try again tomorrow.",
+      );
+    }
   }
   if (options.previous !== undefined) {
     if (options.previous.serverId === null || options.previous.serverId !== facts.serverId) {
@@ -284,6 +298,23 @@ async function follow(
 const rootOf = (server: BenchmarkServer) =>
   server.rootImage === undefined ? {} : { rootImage: server.rootImage };
 
+/**
+ * Does `work`, which becomes root on the server, and removes the image that takes there when the
+ * server didn't have it before (`brought`) and nothing else uses it.
+ */
+async function asRootOn<T>(
+  server: BenchmarkServer,
+  work: (brought: boolean) => Promise<T>,
+): Promise<T> {
+  const { remote, rootImage } = server;
+  if (rootImage === undefined || !(await rootImageMissing(remote, rootImage))) return work(false);
+  try {
+    return await work(true);
+  } finally {
+    await dropRootImage(remote, rootImage);
+  }
+}
+
 /** Checks that nothing is left, makes the report, keeps it here, and lets go of the server's copy. */
 async function finish(
   deps: PhaseDeps,
@@ -299,7 +330,9 @@ async function finish(
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `OpsCrew can't read the report of the benchmark ${runId} on the server.`,
-      { hint: "Run `opscrew benchmark` again for a new one." },
+      {
+        hint: `Run \`opscrew benchmark${await flagsOf(deps, server.name)}\` again for a new one.`,
+      },
     );
   }
   let removal: Pick<BenchmarkRemoval, "clean" | "left">;
@@ -373,18 +406,29 @@ export async function runBenchmark(
   }
   await deps.approvals.assertApprovedHostPlan(hash);
   const store = await readBenchmarkStore(deps.paths);
-  const internet = plan.tests.some((test) => test.kind === "internet");
   const { runId } = file;
   // Kept before the start: a computer that goes away right after it finds the run again.
   await writeBenchmarkStore(deps.paths, {
     ...store,
-    pending: { runId, server: server.name },
-    internet: [
-      ...store.internet.filter((at) => deps.clock.now().getTime() - Date.parse(at) < DAY_MS),
-      ...(internet ? [deps.clock.now().toISOString()] : []),
+    pending: [
+      ...store.pending.filter((run) => run.server !== server.name),
+      { runId, server: server.name },
     ],
   });
-  const forgetPending = () => writeBenchmarkStore(deps.paths, store);
+  const now = deps.clock.now();
+  const key = internetKey(deps, server.name, plan.server.id);
+  const measured = plan.tests.some((test) => test.kind === "internet")
+    ? await internetTests(deps.paths, key, now)
+    : undefined;
+  if (measured !== undefined) {
+    await writeInternetTests(deps.paths, key, [...measured, now.toISOString()], now);
+  }
+  /** Nothing of the run is on the server: there is none to fetch, and M-Lab wasn't asked. */
+  const forgetRun = async () => {
+    const kept = await readBenchmarkStore(deps.paths);
+    await writeBenchmarkStore(deps.paths, withoutPending(kept, runId));
+    if (measured !== undefined) await writeInternetTests(deps.paths, key, measured, now);
+  };
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -394,42 +438,41 @@ export async function runBenchmark(
     detail: `${runId}, plan ${hash}`,
   });
   deps.reporter.step("Starting the benchmark: its tools come first (about a minute)");
-  let started: Awaited<ReturnType<typeof startBenchmark>>;
-  try {
-    started = await startBenchmark(server.remote, {
-      plan,
-      run: runId,
-      approvedHash: hash,
-      note: noteOf(choice),
-      ...rootOf(server),
-    });
-  } catch (error) {
-    // A start that was cut off may have got further than its answer.
-    const removal = await stopBenchmark(server.remote, {
-      ...rootOf(server),
-      run: runId,
-      forget: runId,
-    }).catch(() => undefined);
-    if (removal?.clean === true) await forgetPending();
-    throw error;
-  }
-  if (!started.started) {
-    await forgetPending();
-    throw await refusalOf(deps, started.refusal, options);
-  }
-  return finish(
-    deps,
-    server,
-    runId,
-    await follow(deps, server, runId, plan, options),
-    choice,
-    options,
-  );
+  return asRootOn(server, async (brought) => {
+    let started: Awaited<ReturnType<typeof startBenchmark>>;
+    try {
+      started = await startBenchmark(server.remote, {
+        plan,
+        run: runId,
+        approvedHash: hash,
+        note: noteOf(choice),
+        ...rootOf(server),
+        // The run removes it as well, in case nobody comes back for its report.
+        dropRootImage: brought,
+      });
+    } catch (error) {
+      // A start that was cut off may have got further than its answer.
+      const removal = await stopBenchmark(server.remote, {
+        ...rootOf(server),
+        run: runId,
+        forget: runId,
+      }).catch(() => undefined);
+      if (removal?.clean === true) await forgetRun();
+      throw error;
+    }
+    if (!started.started) {
+      await forgetRun();
+      throw await refusalOf(deps, started.refusal, runId, options);
+    }
+    const followed = await follow(deps, server, runId, plan, options);
+    return finish(deps, server, runId, followed, choice, options);
+  });
 }
 
 async function refusalOf(
   deps: PhaseDeps,
   refusal: Extract<Awaited<ReturnType<typeof startBenchmark>>, { started: false }>["refusal"],
+  runId: string,
   options: BenchmarkOptions,
 ): Promise<OpsCrewError> {
   const flags = await flagsOf(deps, options.server);
@@ -448,7 +491,7 @@ async function refusalOf(
             flags,
           );
     case "held": {
-      const { who, end } = describeHold(parseHold(refusal.line), flags);
+      const { who, end } = describeHold(parseHold(refusal.line), await flagsOf(deps, undefined));
       return new ServerBusyError(
         `${who} holds the app ${refusal.app} on the server, so no benchmark was started. Nothing was changed.`,
         { what: "hold", app: refusal.app },
@@ -464,9 +507,9 @@ async function refusalOf(
     case "used":
       return new OpsCrewError(
         "INVALID_INPUT",
-        "There was a benchmark with this run id already, and its report waits on the server. Nothing was changed.",
+        `There was a benchmark with the run id ${runId} already, and its report waits on the server. Nothing was changed.`,
         {
-          hint: "Fetch it with `opscrew benchmark --fetch <run id>`, or run the benchmark without --run-id.",
+          hint: `Fetch it with \`opscrew benchmark --fetch ${runId}${flags}\`, or run the benchmark without --run-id.`,
         },
       );
   }
@@ -482,19 +525,14 @@ export async function resumeBenchmark(
   options: BenchmarkOptions = {},
 ): Promise<BenchmarkResult | undefined> {
   const store = await readBenchmarkStore(deps.paths);
-  const { pending } = store;
-  if (
-    pending === undefined ||
-    pending.server !== (options.server ?? APP_SERVER) ||
-    (options.runId !== undefined && options.runId !== pending.runId)
-  ) {
+  const pending = store.pending.find((run) => run.server === (options.server ?? APP_SERVER));
+  if (pending === undefined || (options.runId !== undefined && options.runId !== pending.runId)) {
     return undefined;
   }
   const server = await benchmarkServer(deps, pending.server, options.services);
   const first = await readBenchmark(server.remote, pending.runId, 1);
   if (first.state === "gone") {
-    const { pending: _pending, ...rest } = store;
-    await writeBenchmarkStore(deps.paths, rest);
+    await writeBenchmarkStore(deps.paths, withoutPending(store, pending.runId));
     deps.reporter.warn(
       "The report of your last benchmark is no longer on the server: it waits there for a day, and not over a restart.",
     );
@@ -506,8 +544,10 @@ export async function resumeBenchmark(
       : "Your last benchmark ended without this computer: here is its report",
   );
   const plan = noteIn(first.events)?.plan;
-  const followed = await follow(deps, server, pending.runId, plan, options);
-  return finish(deps, server, pending.runId, followed, undefined, options);
+  return asRootOn(server, async () => {
+    const followed = await follow(deps, server, pending.runId, plan, options);
+    return finish(deps, server, pending.runId, followed, undefined, options);
+  });
 }
 
 /**
@@ -524,22 +564,25 @@ export async function fetchBenchmark(
   if (kept !== undefined) return { report: kept, details: [] };
   const server = await benchmarkServer(deps, options.server, options.services);
   const first = await readBenchmark(server.remote, runId, 1);
+  const flags = await flagsOf(deps, options.server);
   if (first.state === "gone") {
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `The server has no report of a benchmark ${runId}.`,
-      "A report waits there for a day, until it is fetched or the server restarts. Run `opscrew benchmark` for a new one.",
+      `A report waits there for a day, until it is fetched or the server restarts. Run \`opscrew benchmark${flags}\` for a new one.`,
     );
   }
   if (first.state === "working") {
     const running = (await runningBenchmark(server.remote)) ?? { run: runId };
     throw new ServerBusyError(
-      `The benchmark ${runId} still runs, so there is no report yet.`,
-      besideBenchmark(running, "", deps.clock.now()).running,
-      `Fetch it when it's through, or stop it with \`opscrew benchmark --stop ${runId}\`: what was measured until then is reported.`,
+      `The benchmark ${runId} still runs, so there is no report yet.${endText(running.ends, deps.clock.now())}`,
+      benchmarkRunning(running),
+      `Fetch it when it's through, or stop it with \`opscrew benchmark --stop ${runId}${flags}\`: what was measured until then is reported.`,
     );
   }
-  return finish(deps, server, runId, { events: first.events, lost: false }, undefined, options);
+  return asRootOn(server, () =>
+    finish(deps, server, runId, { events: first.events, lost: false }, undefined, options),
+  );
 }
 
 /** What {@link endBenchmark} did. */
@@ -562,10 +605,12 @@ export async function endBenchmark(
   const server = await benchmarkServer(deps, options.server, options.services);
   const running = await runningBenchmark(server.remote);
   deps.reporter.step("Stopping the benchmark on the server and removing what it brought");
-  const removal = await stopBenchmark(server.remote, {
-    ...rootOf(server),
-    ...(runId === undefined ? {} : { run: runId }),
-  });
+  const removal = await asRootOn(server, () =>
+    stopBenchmark(server.remote, {
+      ...rootOf(server),
+      ...(runId === undefined ? {} : { run: runId }),
+    }),
+  );
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",

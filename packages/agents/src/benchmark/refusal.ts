@@ -6,8 +6,9 @@
 import { type RunningBenchmark, runningBenchmark } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { appServers, loginShell } from "../shared/servers";
 import { noServerToMeasure } from "./look";
@@ -61,45 +62,37 @@ export function besideBenchmark(
   flags = "",
 ): ServerBusyError {
   return new ServerBusyError(
-    `A benchmark is at work on the server, so OpsCrew does not ${what} now.${endText(running.ends, now)} ${NOTHING_CHANGED}`,
+    `The benchmark ${running.run} is at work on the server, so OpsCrew does not ${what} now.${endText(running.ends, now)} ${NOTHING_CHANGED}`,
     benchmarkRunning(running),
-    `Wait until it ends, or stop it with \`opscrew benchmark --stop${flags}\`, then try again.`,
+    `Wait until it ends, or stop it with \`opscrew benchmark --stop ${running.run}${flags}\`, then try again.`,
   );
 }
 
-/**
- * Refuses `what` while a benchmark is at work on one of `servers`. A server that doesn't answer
- * says nothing here: the command itself reports that, and takes the app's start lock, which the
- * benchmark holds.
- * @throws ServerBusyError while one is at work.
- */
-export async function refuseDuringBenchmark(
-  servers: readonly RemoteExec[],
-  what: string,
-  options: { now: Date; flags?: string },
-): Promise<void> {
-  for (const remote of servers) {
-    const running = await runningBenchmark(remote);
-    if (running !== undefined) throw besideBenchmark(running, what, options.now, options.flags);
-  }
-}
+/** What a command about the benchmark on `server` adds: ` --server-name …`, ` --app …`, ` --env …`. */
+export const benchmarkFlags = async (
+  { paths }: PhaseDeps,
+  server: string | undefined,
+): Promise<string> =>
+  `${server === undefined || server === APP_SERVER ? "" : ` --server-name ${server}`}${await commandFlags(paths.root, paths.environment, paths.app)}`;
 
 /**
- * {@link refuseDuringBenchmark} for the servers of an app's plan, before a command changes them. A
- * server OpsCrew has no login to from here is skipped: the command says that itself.
+ * Refuses `what` while a benchmark is at work on one of the servers of an app's plan, before the
+ * command changes them. A server that doesn't answer, or that OpsCrew has no login to from here,
+ * says nothing: the command itself reports that, and takes the app's start lock, which the
+ * benchmark holds.
  * @throws ServerBusyError while a benchmark is at work on one of them.
  */
 export async function refuseBesideBenchmark(
   deps: PhaseDeps,
   plan: DeployPlan,
   what: string,
-  options: { flags?: string; services?: { remote?: (host: string) => RemoteExec } } = {},
+  options: { services?: { remote?: (host: string) => RemoteExec } } = {},
 ): Promise<void> {
-  const servers: RemoteExec[] = [];
   for (const name of appServers(plan)) {
     if (noServerToMeasure(plan, name) !== undefined) continue;
     const shell = await loginShell(deps, plan, name, options.services ?? {}).catch(() => undefined);
-    if (shell !== undefined) servers.push(shell.remote);
+    const running = shell === undefined ? undefined : await runningBenchmark(shell.remote);
+    if (running === undefined) continue;
+    throw besideBenchmark(running, what, deps.clock.now(), await benchmarkFlags(deps, name));
   }
-  await refuseDuringBenchmark(servers, what, { now: deps.clock.now(), flags: options.flags });
 }

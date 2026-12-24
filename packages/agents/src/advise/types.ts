@@ -199,7 +199,7 @@ export const THRESHOLDS = Object.freeze({
   dbIndexScanShare: 0.1,
   /** A benchmark's writes that wait for the disk, a second, below which a database waits long. */
   syncedWrites: 100,
-  /** The CPU time a host may give to others during a benchmark, in percent. */
+  /** What a host may give to others of the CPU time a benchmark's CPU tests ask for, in percent. */
   stealPercent: 2,
   /** One step of a game with 20 steps a second, in ms. */
   gameStepMs: 50,
@@ -403,6 +403,8 @@ export interface Readings {
   check?: IssueDates[];
   /** By server, its benchmark of the last year, while its hardware is the same (feature 106). */
   benchmarks?: Record<string, BenchmarkReport>;
+  /** The servers on which a benchmark was cut off and left something. */
+  benchmarkLeftovers?: string[];
   /** Each PostgreSQL service read over SSH; absent when there is none to read. */
   databases?: DatabaseReading[];
   /** Each streaming standby as its primary reports it (057); absent when there is none read. */

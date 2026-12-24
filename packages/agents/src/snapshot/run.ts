@@ -117,7 +117,7 @@ export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Pro
     );
   }
   if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what);
-  await refuseBesideBenchmark(deps, plan, what, { flags, services });
+  await refuseBesideBenchmark(deps, plan, what, { services });
 }
 
 /** The part of {@link requireNoDeployOrMove} that asks GitHub. */

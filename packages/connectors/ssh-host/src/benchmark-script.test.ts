@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell parameter expansion in scripts.
 /** The benchmark's scripts and plan (feature 106): what they may contain, and that `sh` reads them. */
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";

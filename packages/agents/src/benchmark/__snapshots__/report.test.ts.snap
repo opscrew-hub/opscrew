@@ -14,9 +14,9 @@ The tests, one at a time:
 - PostgreSQL (db): 95 s, 512 MB of memory, writes up to 2.4 GB
 - CPU, one core again at the end: 21 s, 64 MB of memory
 
-shop stays online, but answers more slowly meanwhile. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start.
+shop stays online, but answers more slowly meanwhile. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start. Until then automatic scaling, the rollback after a crash loop and scheduled restore drills pause.
 No test touches an app's database, cache, files or volumes. Each service is measured in a throwaway copy of the same image, with made-up data and the same memory limit. Of what runs there it calls only an app's own health address.
-It stops by itself when less than 200 MB of memory or 2 GB of disk is free, when programs wait for memory, when the server ends a program because its memory is used up, or when an app that was healthy stops answering. Ctrl+C stops it too.
+It stops by itself when less than 200 MB of memory or 2 GB of disk is free, when programs wait for memory, when the kernel ends another program for lack of memory, or when an app that was healthy stops answering. Ctrl+C stops it too.
 It brings ca-certificates, curl, fio, openssl, python3, sysbench and oha, and images the server doesn't have yet. Nothing is installed, and everything it brought is removed at the end, also after a failure or a stop.
 When the connection drops it goes on. Its report, without any address or secret, then waits in the server's memory until OpsCrew fetches it, for 24 hours at most."
 `;
@@ -87,7 +87,7 @@ CPU, one core again at the end
   Rounds of a fixed calculation: 1,272 per second (1,272 to 1,272 in 3 runs)
     After the server worked for a while one core still did 100 % of what it did at the start; much less than 100 % means that it slows down under steady load.
 
-During the run the host gave 0.5 % of the server's CPU time to others; the CPU figures would have been better by about that much. A share that stays high is the provider's to explain.
+While the CPU tests were at work, the host gave 2.0 % of the CPU time they asked for to others; without that their figures would have been higher by about as much. A share that stays high is the provider's to explain.
 The server dropped 3 UDP packets during the run; a game, a call or a stream would have missed them.
 
 The internet speed wasn't measured: M-Lab publishes each result, so OpsCrew measures it only when you ask for it.

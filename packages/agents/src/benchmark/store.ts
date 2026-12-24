@@ -1,38 +1,39 @@
 /**
  * What `opscrew benchmark` keeps on the user's computer (feature 106, FR-10610), in the app's
- * private state folder: the run it still has to fetch, the times of the internet tests, and the
- * last reports. It holds no secret and no address, and a file that can't be read counts as none.
+ * private state folder: the runs it still has to fetch and the last reports. The times of the
+ * internet tests are in the user's own folder, as M-Lab's limit is for a server, whichever app the
+ * test was asked for. Neither file holds a secret or an address, and one that can't be read counts
+ * as none.
  */
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { BenchmarkRunIdSchema } from "@opscrew/connector-ssh-host";
 import { ensureStateDir, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { z } from "zod";
+import { readValidJson } from "../shared/files";
 import { type BenchmarkReport, BenchmarkReportSchema } from "./report";
 
 /** The reports kept, for comparing and for `advise`. */
 const KEPT_REPORTS = 10;
+const DAY_MS = 86_400_000;
 
 const StoreSchema = z.object({
   schemaVersion: z.literal(1),
-  /** A run this computer started and has no report of yet. */
-  pending: z.object({ runId: BenchmarkRunIdSchema, server: z.string() }).optional(),
-  /** When this computer started an internet test, in the last day (M-Lab's limit). */
-  internet: z.array(z.iso.datetime()).default([]),
+  /** The runs this computer started and has no report of yet, one for each server. */
+  pending: z.array(z.object({ runId: BenchmarkRunIdSchema, server: z.string() })).default([]),
   /** The newest last. One of a later version is left out. */
   reports: z.array(z.unknown()).default([]),
 });
 
 export interface BenchmarkStore {
-  pending?: { runId: string; server: string } | undefined;
-  internet: string[];
+  pending: { runId: string; server: string }[];
   reports: BenchmarkReport[];
 }
 
 const fileOf = (paths: ProjectPaths): string => path.join(paths.stateDir, "benchmark.json");
 
 export async function readBenchmarkStore(paths: ProjectPaths): Promise<BenchmarkStore> {
-  const none: BenchmarkStore = { internet: [], reports: [] };
+  const none: BenchmarkStore = { pending: [], reports: [] };
   let value: unknown;
   try {
     value = JSON.parse(await readFile(fileOf(paths), "utf8"));
@@ -41,10 +42,9 @@ export async function readBenchmarkStore(paths: ProjectPaths): Promise<Benchmark
   }
   const parsed = StoreSchema.safeParse(value);
   if (!parsed.success) return none;
-  const { pending, internet, reports } = parsed.data;
+  const { pending, reports } = parsed.data;
   return {
-    ...(pending === undefined ? {} : { pending }),
-    internet,
+    pending,
     reports: reports.flatMap((report) => {
       const known = BenchmarkReportSchema.safeParse(report);
       return known.success ? [known.data] : [];
@@ -63,10 +63,49 @@ export async function writeBenchmarkStore(
 
 /** The store with `report` as its newest one. */
 export function withReport(store: BenchmarkStore, report: BenchmarkReport): BenchmarkStore {
-  const { pending, internet, reports } = store;
   return {
-    ...(pending === undefined || pending.runId === report.runId ? {} : { pending }),
-    internet,
-    reports: [...reports.filter((one) => one.runId !== report.runId), report],
+    ...withoutPending(store, report.runId),
+    reports: [...store.reports.filter((one) => one.runId !== report.runId), report],
   };
+}
+
+/** The store once there is nothing more to fetch of `runId`. */
+export function withoutPending(store: BenchmarkStore, runId: string): BenchmarkStore {
+  return { ...store, pending: store.pending.filter((run) => run.runId !== runId) };
+}
+
+/** When an internet test was started, by the server's id. */
+const InternetTestsSchema = z.record(z.string(), z.array(z.iso.datetime()));
+
+/** The file of {@link internetTests}, for every app of this computer's user. */
+const internetFile = (paths: ProjectPaths): string =>
+  path.join(paths.homeDir, "benchmark-internet.json");
+
+/** The internet tests this computer started on `server` in the last day, for any app there. */
+export async function internetTests(
+  paths: ProjectPaths,
+  server: string,
+  now: Date,
+): Promise<string[]> {
+  const tests = await readValidJson(internetFile(paths), InternetTestsSchema);
+  return (tests?.[server] ?? []).filter((at) => now.getTime() - Date.parse(at) < DAY_MS);
+}
+
+/** Keeps `times` as the internet tests of `server`, and lets go of what is older than a day. */
+export async function writeInternetTests(
+  paths: ProjectPaths,
+  server: string,
+  times: readonly string[],
+  now: Date,
+): Promise<void> {
+  const tests = (await readValidJson(internetFile(paths), InternetTestsSchema)) ?? {};
+  const kept = Object.entries({ ...tests, [server]: times }).flatMap(([id, all]) => {
+    const recent = all.filter((at) => now.getTime() - Date.parse(at) < DAY_MS);
+    return recent.length === 0 ? [] : [[id, recent] as const];
+  });
+  await mkdir(paths.homeDir, { recursive: true });
+  await writeFileAtomic(
+    internetFile(paths),
+    `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`,
+  );
 }

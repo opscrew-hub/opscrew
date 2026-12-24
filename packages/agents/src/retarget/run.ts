@@ -342,7 +342,7 @@ export async function runRetarget(
         skip: options.skipOtherAppsCheck,
         services: services.otherApps,
       });
-      await refuseBesideBenchmark(deps, plan, "move the app", { flags, services });
+      await refuseBesideBenchmark(deps, plan, "move the app", { services });
     }
     const session =
       plan.retarget === undefined

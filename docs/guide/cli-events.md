@@ -147,7 +147,7 @@ app, or `move`) and, when known, `app`, `runId` and `endsAt` (UTC). Your client 
 and when to try again:
 
 ```json
-{"type":"result","ok":false,"exitCode":1,"code":"PHASE_PRECONDITION","message":"A benchmark runs on the server, …","hint":"…","running":{"what":"benchmark","runId":"0123456789ab","endsAt":"2026-12-24T12:10:00.000Z"}}
+{"type":"result","ok":false,"exitCode":1,"code":"PHASE_PRECONDITION","message":"The benchmark 0123456789ab is at work on the server, …","hint":"…","running":{"what":"benchmark","runId":"0123456789ab","endsAt":"2026-12-24T12:10:00.000Z"}}
 ```
 
 With `--plan-only`, a success lists every plan the run stopped before, each needing its own

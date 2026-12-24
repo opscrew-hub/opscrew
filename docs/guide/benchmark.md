@@ -43,8 +43,9 @@ measured until then.
   the benchmark calls only an app's own health address, at a fixed rate any app should answer with
   ease, and a game's own status query.
 - **It stops by itself** when less than 200 MB of memory or 2 GB of disk is free, when programs wait
-  for memory, when the server ends a program because its memory is used up, or when an app that was
-  healthy stops answering.
+  for memory, when the kernel ends another program for lack of memory, or when an app that was
+  healthy stops answering; the report names the app. A throwaway copy that reaches its own memory
+  limit loses only its own test.
 - **A test that doesn't fit is left out,** and the plan says which one and why. Below 1 GB of memory
   only the CPU, the disk and the network are tested.
 - **Other work on the server waits or refuses.** A deploy waits until the benchmark ends, an app's
@@ -52,6 +53,8 @@ measured until then.
   and its first deploy is best merged after the benchmark. A restore,
   a snapshot, a rotation, a rollback, a move, a restart or `opscrew stop` refuses to start, and says
   when the benchmark is planned to end. A benchmark refuses to start beside any of those, too.
+- **What OpsCrew does by itself pauses:** [automatic scaling](scaling.md), the rollback after a
+  crash loop and scheduled restore drills leave the apps alone until the benchmark ends.
 
 ## What is brought and removed
 
@@ -62,10 +65,11 @@ Nothing is installed. The tools ([sysbench](https://github.com/akopytov/sysbench
 native game server, they are unpacked into the run's own folder.
 
 At the end, also after a failure, a stop or a lost connection, OpsCrew removes the containers and their
-volumes, the folder, and the images the server didn't have before. It removes only what
+volumes, the folder, and the images the server didn't have before, the one it becomes root in on a
+server it created included. An image that something else uses by then stays. It removes only what
 carries this run's own mark, never something of yours with a similar name. If the server restarts in
 the middle, the next benchmark first removes what was left; `npx opscrew benchmark --stop` does it
-at once.
+at once, and [`opscrew advise`](advise.md) names it.
 
 One empty file can stay: the lock a deploy takes in the app's folder, `.start.lock`. The app's first
 deploy makes it anyway; before that one, the benchmark makes it to hold the deploy back.
@@ -97,8 +101,9 @@ A service's figure is the most it did with made-up data. Your app's own queries 
 count on a part of it.
 
 **CPU time given to others.** On a virtual server, the host can give some of the CPU time to its other
-customers. The report says how much it was during the run. A share that stays high at different times
-of day is the provider's to explain.
+customers. The report says how much it was of the time the CPU tests asked for, while they were at
+work: about that much lower are their figures. Some hosts don't tell, and then it reads as none. A
+share that stays high at different times of day is the provider's to explain.
 
 **Dropped UDP packets.** Games, calls and streams use UDP; packets the server dropped during the run
 are named.
@@ -115,7 +120,8 @@ without this flag, because:
   count or bill it.
 
 The plan repeats both before you approve. `npx opscrew benchmark --internet-terms` prints them
-without running anything. OpsCrew starts at most four internet tests in 24 hours, as M-Lab asks.
+without running anything. OpsCrew starts at most four internet tests of a server in 24 hours, as
+M-Lab asks. It counts those of every app on this computer, not those started elsewhere.
 
 ## Comparing, and what OpsCrew does with a report
 
@@ -127,11 +133,12 @@ For a year, or until the server's hardware changes:
 
 - **[`opscrew advise`](advise.md)** uses the newest report. It proposes a faster disk when a
   database runs on one with fewer than 100 writes a second that wait for the disk; asks you to talk
-  to the provider when the host gave more than 2 % of the CPU time to others and more than the runs
-  differed among themselves; and proposes a server with cores of its own when a game misses a whole
+  to the provider when the host gave more than 2 % of the CPU time the CPU tests asked for to others,
+  and more than the runs differed among themselves; and proposes a server with cores of its own when a game misses a whole
   step (50 ms). These thresholds are OpsCrew's own. `--benchmark <file>` gives advise a report from
   somewhere else.
-- **`opscrew design`** names the figures when it proposes a server of your own.
+- **`opscrew design`** names the figures when it proposes a server of your own of the same size, with
+  their date: it knows only the size, not whether they are from that very server.
 
 A report holds no address, domain or secret. An opaque id tells that two reports are of the same
 server.

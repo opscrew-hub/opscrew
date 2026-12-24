@@ -13,7 +13,7 @@ import {
   BenchmarkRunIdSchema,
   type BenchmarkTest,
   benchmarkPlanHash,
-  stealPercent,
+  busyStealPercent,
 } from "@opscrew/connector-ssh-host";
 import { canonicalJson, isUserFacingError, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
@@ -139,7 +139,10 @@ export const BenchmarkReportSchema = z.object({
   reason: z.object({ code: z.enum(OUTCOME_CODES), message: z.string() }).nullable(),
   figures: z.array(FigureSchema),
   skipped: z.array(SkippedSchema),
-  /** The CPU time the host gave to others during the whole run; `null` when it isn't known. */
+  /**
+   * What the host gave to others of the CPU time the CPU tests asked for, while they were at work;
+   * `null` when it isn't known.
+   */
   stealPercent: z.number().min(0).max(100).nullable(),
   /** UDP packets the server dropped during the run. */
   udpErrors: Whole.nullable(),
@@ -265,9 +268,9 @@ const STOP_WORDS: Record<OutcomeCode, string> = {
   pressure:
     "Programs on the server waited for memory for several seconds, so OpsCrew stopped the benchmark.",
   killed:
-    "The server ended a program because its memory was used up, so OpsCrew stopped the benchmark.",
+    "The kernel ended a program on the server for lack of memory, and it wasn't the benchmark's, so OpsCrew stopped the benchmark.",
   disk: "The server's free disk fell below 2 GB, so OpsCrew stopped the benchmark.",
-  app: "An app on the server that was healthy stopped answering, so OpsCrew stopped the benchmark.",
+  app: "A container on the server that was healthy stopped answering, so OpsCrew stopped the benchmark.",
   asked: "The benchmark was stopped before it was through.",
   folder: "OpsCrew could not make the benchmark's folder on the server.",
   time: "The benchmark took far longer than planned, so the server stopped it.",
@@ -276,6 +279,11 @@ const STOP_WORDS: Record<OutcomeCode, string> = {
   "log-lost":
     "The benchmark's report is no longer on the server, as after a restart, so only what was read before is known.",
 };
+/** Why the run ended, in a sentence; `app` is whose answer stopped. */
+const stopWords = (code: OutcomeCode, app: string | undefined): string =>
+  code === "app" && app !== undefined
+    ? `The app ${app} on the server was healthy and stopped answering, so OpsCrew stopped the benchmark.`
+    : STOP_WORDS[code];
 const FAILED: ReadonlySet<OutcomeCode> = new Set([
   "folder",
   "interrupted",
@@ -290,6 +298,29 @@ const SKIP_WORDS = {
   image: { code: "not-brought", why: "Its container image could not be brought to the server." },
   container: { code: "not-running", why: "What it measures doesn't run on the server." },
 } as const;
+
+/** What a load ends with when its own container reached its memory limit. */
+const OWN_LIMIT = 137;
+
+/** The first lines of `/proc/stat` from before and after each CPU test that came to its end. */
+function cpuReadings(
+  events: readonly BenchmarkEvent[],
+  plan: BenchmarkPlan,
+): [first: string, last: string][] {
+  const cpu = new Set(plan.tests.flatMap((test) => (test.kind === "cpu" ? [test.id] : [])));
+  const pairs: [string, string][] = [];
+  let lines: string[] | undefined;
+  for (const event of events) {
+    if (event.event === "begin") lines = cpu.has(event.test) ? [] : undefined;
+    if (event.event === "steal") lines?.push(event.line);
+    if (event.event === "end") {
+      const [first, last] = lines ?? [];
+      if (first !== undefined && last !== undefined) pairs.push([first, last]);
+      lines = undefined;
+    }
+  }
+  return pairs;
+}
 
 const round = (value: number): number => Number(value.toPrecision(5));
 
@@ -339,6 +370,7 @@ export function reportOf(
   };
 
   const readings = new Map<string, number[]>();
+  const spent = new Set<string>();
   for (const event of events) {
     if (event.event === "skipped" && titles.has(event.test)) {
       const { code, why } = SKIP_WORDS[event.why];
@@ -346,6 +378,7 @@ export function reportOf(
     }
     if (event.event === "failed" && titles.has(event.test)) {
       details.push(`${titles.get(event.test)}: ${event.error.trim()}`);
+      if (event.code === OWN_LIMIT) spent.add(event.test);
     }
     if (event.event !== "result") continue;
     const test = plan.tests.find((one) => one.id === event.test);
@@ -406,15 +439,17 @@ export function reportOf(
   const ended = new Set(events.flatMap((event) => (event.event === "end" ? [event.test] : [])));
   for (const test of plan.tests) {
     if (measured.has(test.id)) continue;
-    if (ended.has(test.id)) {
+    if (spent.has(test.id)) {
+      skip(test.id, "failed", "Its throwaway container reached its own memory limit.");
+    } else if (ended.has(test.id)) {
       skip(test.id, "failed", "Its load ended with an error or gave no figure.");
     } else skip(test.id, "not-reached", "The benchmark ended before its turn.");
   }
 
-  const stops = events.flatMap((event) => (event.event === "stopped" ? [event.why] : []));
+  const stopped = events.findLast((event) => event.event === "stopped");
   const finished = events.some((event) => event.event === "measured");
   const code: OutcomeCode | undefined =
-    stops.at(-1) ??
+    stopped?.why ??
     (o.lost === true && !finished
       ? "log-lost"
       : !finished
@@ -422,8 +457,7 @@ export function reportOf(
         : figures.length === 0
           ? "nothing-measured"
           : undefined);
-  const steals = events.flatMap((event) => (event.event === "steal" ? [event.line] : []));
-  const steal = stealPercent(steals[0] ?? "", steals.length > 1 ? (steals.at(-1) ?? "") : "");
+  const steal = busyStealPercent(cpuReadings(events, plan));
   const udp = events.flatMap((event) => (event.event === "udp" ? [event.errors] : []));
   const times = events.map((event) => event.at * 1000);
   const internet = plan.tests.some((test) => test.kind === "internet");
@@ -437,7 +471,7 @@ export function reportOf(
     startedAt: new Date(times[0] ?? o.now.getTime()).toISOString(),
     endedAt: new Date(times.at(-1) ?? o.now.getTime()).toISOString(),
     outcome: code === undefined ? "completed" : FAILED.has(code) ? "failed" : "stopped",
-    reason: code === undefined ? null : { code, message: STOP_WORDS[code] },
+    reason: code === undefined ? null : { code, message: stopWords(code, stopped?.app) },
     figures,
     skipped: [...skipped.values()],
     stealPercent: steal === undefined ? null : round(steal),

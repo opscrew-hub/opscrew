@@ -766,29 +766,32 @@ async function readEmailDns(
 
 /**
  * Each server's benchmark of the last year, kept on this computer or given with `--benchmark`,
- * while the server is the one it measured: only a server with such a report is looked at.
+ * while the server is the one it measured, and where a benchmark that was cut off left something:
+ * only a server with such a report, or with a run this computer has no report of yet, is looked at.
  * @throws OpsCrewError `INVALID_INPUT` when the report given is of none of the servers.
  */
 async function readBenchmarks(
   deps: PhaseDeps,
   names: readonly string[],
   options: ReadingsOptions,
-): Promise<Lines & { benchmarks: Record<string, BenchmarkReport> }> {
+): Promise<Lines & { benchmarks: Record<string, BenchmarkReport>; leftovers: string[] }> {
   const { benchmark: given, services } = options;
-  const { reports } = await readBenchmarkStore(deps.paths);
+  const { pending, reports } = await readBenchmarkStore(deps.paths);
   const benchmarks: Record<string, BenchmarkReport> = {};
+  const leftovers: string[] = [];
   const lines: Lines = { checked: [], notRead: [] };
   for (const name of names) {
     const known = [
       ...reports.filter((report) => report.server === name),
       ...(given === undefined ? [] : [given]),
     ];
-    if (known.length === 0) continue;
+    if (known.length === 0 && !pending.some((run) => run.server === name)) continue;
     const what = `the benchmark of ${serverWords(name)}`;
     const { value: facts, notRead } = await attempt(deps, what, async () =>
       readBenchmarkFacts(deps, await benchmarkServer(deps, name, services)),
     );
     lines.notRead.push(...notRead);
+    if (facts !== undefined && facts.leftovers.length > 0) leftovers.push(name);
     if (facts?.serverId === undefined) continue;
     const report = knownReport(
       known,
@@ -815,7 +818,7 @@ async function readBenchmarks(
       { hint: "Leave --benchmark out, or run `opscrew benchmark` for a new report." },
     );
   }
-  return { ...lines, benchmarks };
+  return { ...lines, benchmarks, leftovers };
 }
 
 /**
@@ -939,6 +942,7 @@ export async function readAdvice(
     ...(Object.keys(benchmarks.benchmarks).length === 0
       ? {}
       : { benchmarks: benchmarks.benchmarks }),
+    ...(benchmarks.leftovers.length === 0 ? {} : { benchmarkLeftovers: benchmarks.leftovers }),
     ...(onDemand ? { onDemand } : {}),
     notRead: read.flatMap((r) => r.notRead),
     flags,

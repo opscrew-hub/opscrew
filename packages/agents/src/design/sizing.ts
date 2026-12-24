@@ -136,7 +136,10 @@ const SIZE_FIGURES: Record<string, string> = {
   "disk.synced-write": "writes a second that wait until the disk has them",
 };
 
-/** What `report` measured on the server, in a sentence for the option that proposes it (106). */
+/**
+ * What `report` measured, in a sentence for the option that proposes a server like it (106).
+ * Design knows only the server's size, so this never says that it was the same server.
+ */
 export function benchmarkText(report: BenchmarkReport): string {
   const said = Object.entries(SIZE_FIGURES).flatMap(([id, words]) => {
     const figure = report.figures.find((one) => one.id === id);
@@ -144,8 +147,8 @@ export function benchmarkText(report: BenchmarkReport): string {
       ? []
       : [`${Math.round(figure.value).toLocaleString("en-US")} ${words}`];
   });
-  return `Its benchmark of ${report.startedAt.slice(0, 10)} (run ${report.runId}) ${
-    said.length === 0 ? "didn't measure its CPU or disk" : `measured ${listText(said)}`
+  return `A server of the same size, measured on ${report.startedAt.slice(0, 10)} (run ${report.runId}), ${
+    said.length === 0 ? "had no figure for its CPU or disk" : `managed ${listText(said)}`
   }.`;
 }
 

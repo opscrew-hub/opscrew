@@ -219,13 +219,17 @@ function counter(text: string, prefix: string, name: string): number {
 }
 
 /** The first line of `/proc/stat`: the time taken by the host, and all of it. */
-export function cpuTimes(line: string): { steal: number; total: number } | undefined {
+export function cpuTimes(line: string): { steal: number; idle: number; total: number } | undefined {
   const fields = line.trim().split(/\s+/);
   if (fields[0] !== "cpu" || fields.length < 9) return undefined;
   // user nice system idle iowait irq softirq steal; guest time is in user already.
   const times = fields.slice(1, 9).map(Number);
   if (times.some((time) => !Number.isFinite(time))) return undefined;
-  return { steal: times[7] ?? 0, total: times.reduce((sum, time) => sum + time, 0) };
+  return {
+    steal: times[7] ?? 0,
+    idle: (times[3] ?? 0) + (times[4] ?? 0),
+    total: times.reduce((sum, time) => sum + time, 0),
+  };
 }
 
 /** The share of the CPU time between two of `/proc/stat`'s first lines that the host took. */
@@ -233,6 +237,24 @@ export function stealPercent(first: string, last: string): number | undefined {
   const [a, b] = [cpuTimes(first), cpuTimes(last)];
   if (a === undefined || b === undefined || b.total <= a.total) return undefined;
   return Math.min(100, Math.max(0, ((b.steal - a.steal) / (b.total - a.total)) * 100));
+}
+
+/**
+ * The share the host took of the CPU time that was asked for while something was at work, over
+ * pairs of `/proc/stat`'s first line: the work done and the time taken, without the idle time.
+ */
+export function busyStealPercent(
+  readings: readonly (readonly [first: string, last: string])[],
+): number | undefined {
+  let taken = 0;
+  let asked = 0;
+  for (const [first, last] of readings) {
+    const [a, b] = [cpuTimes(first), cpuTimes(last)];
+    if (a === undefined || b === undefined) continue;
+    taken += Math.max(0, b.steal - a.steal);
+    asked += Math.max(0, b.total - b.idle - (a.total - a.idle));
+  }
+  return asked === 0 ? undefined : Math.min(100, (taken / asked) * 100);
 }
 
 const LOOPBACK = String.raw`\bhttp:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):`;

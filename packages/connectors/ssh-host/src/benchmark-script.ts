@@ -6,7 +6,7 @@
  * - `run`: the runner, in the transient systemd unit. It takes the apps' start locks, brings the
  *   tools, makes one test at a time and writes each result to its log. Every second it looks at the
  *   memory, the kernel's kills, the disk and the apps' health, and stops the run when one of them is
- *   in trouble.
+ *   in trouble. Only a kill in the run's own container ends no more than its test.
  * - `clean`: the unit's `ExecStopPost=`, so it runs however the runner ended: finished, failed,
  *   stopped, out of time or killed. It removes what carries the run's own label or is in the run's
  *   own lists, and nothing else. It ends the log, which waits in /run to be fetched, and sets a
@@ -165,12 +165,41 @@ apps_answer() {
     done < "$DIR/watched"
     if [ -n "$bad" ]; then
       SICK=$((SICK + 1))
-      if [ "$SICK" -ge 2 ]; then end_run app "$bad"; return 1; fi
+      if [ "$SICK" -ge 2 ]; then
+        # A container that is no app's has no name here.
+        if [ "$bad" = - ]; then end_run app; else end_run app "$bad"; fi
+        return 1
+      fi
     else SICK=0; fi
   fi
   for unit in $RUNNING_UNITS; do
-    if ! systemctl is-active --quiet "$unit"; then end_run app "\${unit#opscrew-gamesrv-}"; return 1; fi
+    if ! systemctl is-active --quiet "$unit"; then app=\${unit#opscrew-gamesrv-}; end_run app "\${app%.service}"; return 1; fi
   done
+}
+# Whether the kernel ended programs only in the run's own containers since the last look. Docker
+# tells whose memory ran out a moment later; a program outside Docker's containers is in no event.
+own_kill() {
+  [ "$MODE" = docker ] || return 1
+  for try in 1 2 3; do
+    sleep 1 &
+    wait $!
+    whose=$(timeout 10 docker events --since "$LOOKED" --until "$(date +%s)" --filter type=container --filter event=oom \\
+      --format '{{index .Actor.Attributes "${BENCHMARK_LABEL}"}}.' 2>/dev/null) || return 1
+    [ -z "$whose" ] || break
+  done
+  [ -n "$whose" ] && ! printf '%s\\n' "$whose" | grep -qvxF "$RUN."
+}
+# Ends the run after a kill, but for one in its own container: that costs only the test at work.
+no_kill() {
+  kills=0
+  while read -r key value; do
+    if [ "$key" = oom_kill ]; then kills=$value; break; fi
+  done < /proc/vmstat
+  [ "$kills" -gt "$KILLS" ] || return 0
+  if ! own_kill; then end_run killed; return 1; fi
+  KILLS=$kills
+  LOOKED=$(date +%s)
+  SPENT=1
 }
 guard() {
   if [ -n "$ENDING" ]; then return 1; fi
@@ -188,11 +217,7 @@ guard() {
     done < /proc/pressure/memory
     if [ "$PRESSED" -ge 5 ]; then end_run pressure; return 1; fi
   fi
-  kills=0
-  while read -r key value; do
-    if [ "$key" = oom_kill ]; then kills=$value; break; fi
-  done < /proc/vmstat
-  if [ "$kills" -gt "$KILLS" ]; then end_run killed; return 1; fi
+  no_kill || return 1
   TICK=$((TICK + 1))
   if [ $((TICK % 5)) = 0 ]; then
     disk_free || { end_run disk; return 1; }
@@ -207,9 +232,11 @@ disk_free() {
   done
   return 0
 }
-# Runs a command beside the guard; its output goes to $DIR/out and $DIR/err.
+# Runs a command beside the guard; its output goes to $DIR/out and $DIR/err. It fails with 137, as
+# a killed program does, when the run's own container reached its memory limit meanwhile.
 watched() { # <limit in seconds> <command...>
   end=$(($(date +%s) + $1)); shift
+  SPENT=''
   rm -f "$DIR/code"
   ( "$@" > "$DIR/out" 2> "$DIR/err" < /dev/null; echo $? > "$DIR/code.new"; mv "$DIR/code.new" "$DIR/code" ) &
   job=$!
@@ -230,6 +257,9 @@ watched() { # <limit in seconds> <command...>
     return "$code"
   done
   wait "$job" 2>/dev/null
+  # The last kill may be younger than the guard's last look.
+  no_kill || return 99
+  if [ -n "$SPENT" ]; then return 137; fi
   return "$(cat "$DIR/code")"
 }
 # Room for a test: the memory it needs above what has to stay free.
@@ -319,6 +349,8 @@ function toolTest(test: BenchmarkTest, plan: BenchmarkPlan): string[] {
     }
     lines.push("net=none");
   }
+  // Around the CPU tests alone: while they work, every bit of time the host takes is missed.
+  if (test.kind === "cpu") lines.push("steal");
   const loads = loadsOf(test, cores);
   // A game answers its own status query, so its limit is small; a memory test needs its block.
   const memoryMb = Math.max(64, test.memoryMb);
@@ -337,6 +369,7 @@ function toolTest(test: BenchmarkTest, plan: BenchmarkPlan): string[] {
       ...(test.kind === "disk" && load.id === "fill" ? ['[ "$code" = 0 ] || return 0'] : []),
     );
   }
+  if (test.kind === "cpu") lines.push("steal");
   if (test.kind === "disk") lines.push('rm -f "$WORK/disk"');
   if (test.kind === "sqlite") lines.push('rm -f "$WORK"/app.db*');
   return lines;
@@ -387,7 +420,8 @@ function serviceTest(n: number, test: BenchmarkServiceTest, plan: BenchmarkPlan)
       `printf 's|@@%s@@|%s|g\\n' ${q(name)} "$value" >> "$DIR/secret/replace"`,
     ]),
     `( umask 077; printf '%s\\n' ${words(env.length === 0 ? [""] : env)} | sed -f "$DIR/secret/replace" > "$DIR/secret/server" )`,
-    `name=opscrew-benchmark-$RUN-server`,
+    "name=opscrew-benchmark-$RUN-server",
+    "SPENT=''",
     `docker run -d --pull never --name "$name" --label "$LABEL=$RUN" --network none --hostname ${q(server.hostname)} --add-host ${q(`${server.hostname}:127.0.0.1`)} ${limits(String(server.memoryMb), String(cores), 900, 4096)} --cap-drop ALL ${server.capabilities.map((c) => `--cap-add ${c} `).join("")}${server.openFiles === undefined ? "" : `--ulimit nofile=${server.openFiles}:${server.openFiles} `}--log-opt max-size=2m --env-file "$DIR/secret/server" ${mounts.join(" ")} ${server.entrypoint === undefined ? "" : `--entrypoint ${q(server.entrypoint[0] ?? "")} `}${q(server.image)} ${words([...(server.entrypoint?.slice(1) ?? []), ...(server.command ?? [])])} > /dev/null 2> "$DIR/err" || { log "failed ${test.id} start 1 1 $(tail -c 1500 "$DIR/err" | base64 | tr -d '\\n')"; return 0; }`,
     "server=container:$name",
     `end=$(($(date +%s) + ${test.readySeconds})); began=$(date +%s); up=''`,
@@ -397,7 +431,8 @@ function serviceTest(n: number, test: BenchmarkServiceTest, plan: BenchmarkPlan)
     `if [ "$(date +%s)" -ge "$end" ] || [ "$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then break; fi`,
     "sleep 1",
     "done",
-    `if [ -z "$up" ]; then [ -n "$ENDING" ] || log "failed ${test.id} start 1 124 $(docker logs --tail 20 "$name" 2>&1 | tail -c 1500 | base64 | tr -d '\\n')"; stop_server ${n}; return 0; fi`,
+    // 124: it wasn't ready in time; 137: it reached its memory limit.
+    `if [ -z "$up" ]; then code=124; [ -z "$SPENT" ] || code=137; [ -n "$ENDING" ] || log "failed ${test.id} start 1 $code $(docker logs --tail 20 "$name" 2>&1 | tail -c 1500 | base64 | tr -d '\\n')"; stop_server ${n}; return 0; fi`,
     `log "ready ${test.id} $(($(date +%s) - began))"`,
     'ENV_FILE="--env-file $DIR/secret/load"',
   ];
@@ -503,12 +538,13 @@ ${FUNCTIONS}
 stop_server() { ENV_FILE=''; case "$1" in ${removals.filter(Boolean).join("\n")} *) ;; esac; }
 finish() { # <test>: a short pause, so that whoever reads the results doesn't disturb the next test
   log "end $1"
+  # What was killed while its server was removed belongs to this test.
+  [ -n "$ENDING" ] || no_kill || true
   if [ -n "$ENDING" ]; then finished; fi
   sleep 3 &
   wait $!
 }
 finished() {
-  steal
   counters
   kill_containers
   # Still under the apps' locks, so that no deploy starts to need an image that goes just now. The
@@ -517,7 +553,7 @@ finished() {
   log measured
   exit 0
 }
-ENDING='' MISSING='' CAPS='' ENV_FILE='' LOCKS='' TOOLS_MODE=:ro PRESSED=0 SICK=0 TICK=0 KILLS=0 RUNNING_UNITS=''
+ENDING='' MISSING='' CAPS='' ENV_FILE='' LOCKS='' TOOLS_MODE=:ro PRESSED=0 SICK=0 TICK=0 KILLS=0 SPENT='' RUNNING_UNITS=''
 trap 'end_run asked; exit 0' TERM INT HUP
 for unit in $UNITS; do
   if systemctl is-active --quiet "$unit"; then RUNNING_UNITS="$RUNNING_UNITS $unit"; fi
@@ -525,6 +561,7 @@ done
 while read -r key value; do
   if [ "$key" = oom_kill ]; then KILLS=$value; fi
 done < /proc/vmstat
+LOOKED=$(date +%s)
 # The app's own start lock: a deploy waits for it, and every timer and command of OpsCrew's that
 # would touch the app leaves it alone. The kernel lets go of it however the run ends.
 for app in $APPS; do
@@ -552,7 +589,7 @@ if [ "$MODE" = docker ]; then
       Up*) if [ -z "$project" ] || [ "$oneoff" = True ]; then continue; fi; kind=up ;;
       *) continue ;;
     esac
-    printf '%s %s %s\\n' "$id" "$kind" "\${project:-other}"
+    printf '%s %s %s\\n' "$id" "$kind" "\${project:--}"
   done > "$DIR/watched"
 fi
 WORK=$DIR/work
@@ -561,8 +598,7 @@ printf '%s\\n' "$RUN" > "$WORK/run"
 mkdir "$DIR/tools"
 if [ "$MODE" = host ]; then chown 65534:65534 "$WORK" "$DIR/tools"; chmod 0700 "$WORK"; fi
 log "start"
-${note === "" ? "" : `log 'note ${Buffer.from(note, "utf8").toString("base64")}'\n`}steal
-counters
+${note === "" ? "" : `log 'note ${Buffer.from(note, "utf8").toString("base64")}'\n`}counters
 prepared=''
 if [ "$MODE" != docker ] || image "$TOOLS_IMAGE"; then
   TOOLS_MODE=''

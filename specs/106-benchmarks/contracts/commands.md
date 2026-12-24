@@ -77,7 +77,7 @@ far below 1 MB.
     { "id": "internet", "title": "Internet speed", "seconds": 45, "memoryBytes": 268435456, "writesBytes": 0, "trafficBytes": 3300000000 }
   ],
   "totalSeconds": 402,
-  "maxSeconds": 1380,
+  "maxSeconds": 1404,
   "writesBytes": 5368709120,
   "skipped": [{ "id": "web", "title": "The app's web address", "code": "no-address", "message": "…" }],
   "skippedNow": [],
@@ -184,7 +184,8 @@ The plan's fields up to `hardware`, then:
 
 **A command that a benchmark refuses** (a snapshot, a restore, a drill, a rotation, a rollback, a move, a
 reboot, start, stop and restart) ends with exit code 1 and `PHASE_PRECONDITION`; its message and hint name
-the run's id and its planned end. In event mode (096) its `result` line has the same `running` object. **A
+the run's id and its planned end. The command in the hint is whole: it has the `--app`, `--env` and
+`--server-name` that reach that benchmark. In event mode (096) its `result` line has the same `running` object. **A
 deploy isn't refused:** it waits for the benchmark to end, up to its own time limit.
 
 ## `opscrew-benchmark-stop`
