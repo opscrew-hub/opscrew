@@ -36,18 +36,29 @@ export const GCP_REGIONS: readonly ManagedCloudRegion[] = [
 export const GCP_UNIT_RATES_USD = {
   cloudRunLeanMonthly: 5,
   cloudRunBalancedMonthly: 22,
+  /** Two warm instances. */
   cloudRunHaMonthly: 46,
-  computeEngineSmallMonthly: 16,
+  /** A server's 30 GB disk ($1.20) and its public IPv4 address ($3.65). */
+  computeEngineDiskAndAddressMonthly: 4.85,
   cloudSqlMicroMonthly: 11,
   cloudSqlDedicatedSingleMonthly: 52,
   /** One node; each replica is one more. */
-  memorystoreValkeyNanoMonthly: 18,
-  memorystoreValkeySmallMonthly: 24,
+  memorystoreValkeyNanoMonthly: 23,
+  memorystoreValkeySmallMonthly: 104,
   secretManagerMonthly: 0.5,
   cloudLoggingMonthly: 1,
   globalAlbMonthly: 18,
   cloudNatMonthly: 32,
 } as const;
+
+/** The Compute Engine servers OpsCrew has a price for, a month in `us-central1`. */
+const COMPUTE_ENGINE_MONTHLY: Readonly<Record<string, number>> = {
+  "e2-micro": 6.11,
+  "e2-small": 12.23,
+  "e2-medium": 24.46,
+  "e2-standard-2": 48.92,
+};
+export const GCP_MACHINE_TYPES: readonly string[] = Object.keys(COMPUTE_ENGINE_MONTHLY);
 
 export function roundUsd(amount: number): number {
   return Math.round(amount * 100) / 100;
@@ -73,6 +84,26 @@ export function gcpRegionMultiplier(regionId: string): number {
 
 export function regionalUsd(usCentral1Usd: number, regionId: string): number {
   return roundUsd(usCentral1Usd * gcpRegionMultiplier(regionId));
+}
+
+type Config = Readonly<Record<string, string | number | boolean>>;
+
+/** The app's compute: a server with its disk and address, or Cloud Run's warm instances. */
+export function gcpComputeMonthlyUsd(service: string, config: Config, region: string): number {
+  const rates = GCP_UNIT_RATES_USD;
+  if (service === "compute-engine") {
+    const machine = COMPUTE_ENGINE_MONTHLY[String(config.machineType ?? "e2-small")];
+    // `requireGcpAppServices` refuses a type without a price.
+    return regionalUsd((machine ?? 0) + rates.computeEngineDiskAndAddressMonthly, region);
+  }
+  const warm = typeof config.minInstances === "number" ? config.minInstances : 0;
+  const base =
+    warm >= 2
+      ? (rates.cloudRunHaMonthly / 2) * warm
+      : warm === 1
+        ? rates.cloudRunBalancedMonthly
+        : rates.cloudRunLeanMonthly;
+  return regionalUsd(base, region);
 }
 
 export function estimateGcpMonthlyCost(target: GcpTarget): {

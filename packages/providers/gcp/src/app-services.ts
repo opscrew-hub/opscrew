@@ -5,7 +5,7 @@
 import type { ManagedCloudAppServices } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { GcpProviderError } from "./connector";
-import { GCP_UNIT_RATES_USD, regionalUsd } from "./pricing";
+import { GCP_MACHINE_TYPES, GCP_UNIT_RATES_USD, regionalUsd } from "./pricing";
 
 /** The user OpsCrew makes through Cloud SQL's API, never in the infrastructure files. */
 export const GCP_DATABASE_USER = "opscrew";
@@ -48,9 +48,6 @@ export function gcpCacheMonthlyUsd(config: Config, region: string): number {
   return regionalUsd(node * (1 + Number(config.replicaCount ?? 0)), region);
 }
 
-/** The machine type of the Compute Engine server, the one OpsCrew has a price for. */
-const MACHINE_TYPE = "e2-small";
-
 /**
  * Stops a target with a database, cache or server that OpsCrew doesn't make on Google Cloud, or
  * has no price for.
@@ -84,11 +81,11 @@ export function requireGcpAppServices(target: GcpTarget): void {
     [cache?.config.nodeType, CACHE_NODES, "cache.nodeType"],
     [
       target.compute === "compute-engine" ? compute?.config.machineType : undefined,
-      [MACHINE_TYPE] as readonly unknown[],
+      GCP_MACHINE_TYPES,
       "compute.machineType",
     ],
   ] as const) {
-    if (size === undefined || sizes.includes(size)) continue;
+    if (size === undefined || (sizes as readonly unknown[]).includes(size)) continue;
     throw new GcpProviderError(
       "INVALID_INPUT",
       `OpsCrew has no price for ${String(size)}, so it doesn't plan one.`,

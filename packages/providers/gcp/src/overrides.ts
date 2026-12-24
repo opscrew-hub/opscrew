@@ -6,7 +6,14 @@
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
 import { GcpProviderError } from "./connector";
-import { estimateGcpMonthlyCost, GCP_UNIT_RATES_USD, regionalUsd, roundUsd } from "./pricing";
+import {
+  estimateGcpMonthlyCost,
+  GCP_UNIT_RATES_USD,
+  gcpComputeMonthlyUsd,
+  gcpRegionMultiplier,
+  regionalUsd,
+  roundUsd,
+} from "./pricing";
 import { StandaloneGcpTargetSchema } from "./schema";
 
 export interface GcpOverrideEntry {
@@ -66,17 +73,7 @@ function repriceComponent(
       : 0;
   }
   if (name === "compute") {
-    if (service === "compute-engine") {
-      return regionalUsd(GCP_UNIT_RATES_USD.computeEngineSmallMonthly, region);
-    }
-    const min = typeof config.minInstances === "number" ? config.minInstances : 0;
-    const base =
-      min >= 2
-        ? GCP_UNIT_RATES_USD.cloudRunHaMonthly
-        : min === 1
-          ? GCP_UNIT_RATES_USD.cloudRunBalancedMonthly
-          : GCP_UNIT_RATES_USD.cloudRunLeanMonthly;
-    return regionalUsd(base, region);
+    return gcpComputeMonthlyUsd(service, config, region);
   }
   if (name === "database" && service.startsWith("cloud-sql-")) {
     return gcpDatabaseMonthlyUsd(config, region);
@@ -135,6 +132,12 @@ export function applyGcpOverrides(
       const prev = draft[head];
       if (head === "compute") switchCompute(draft, String(entry.value));
       else (draft as unknown as Record<string, unknown>)[head] = entry.value;
+      if (head === "region") {
+        const factor = gcpRegionMultiplier(String(entry.value)) / gcpRegionMultiplier(String(prev));
+        for (const component of Object.values(draft.components)) {
+          component.monthlyCostUsd = roundUsd(component.monthlyCostUsd * factor);
+        }
+      }
       changes.push(`${head}: ${String(prev)} -> ${String(entry.value)}`);
       continue;
     }
