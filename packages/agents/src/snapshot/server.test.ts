@@ -617,6 +617,68 @@ describe("opscrew restore --server", () => {
     expect(text.split(said)).toHaveLength(2);
   });
 
+  describe("of an app closed for maintenance (107)", () => {
+    const CLOSED = JSON.stringify({ closedAt: "2026-11-07T10:00:00Z", runId: "1-1" });
+    const DOWN = { exitCode: 255, stdout: "", stderr: "ssh: connect to host: timed out" };
+    /** The app's server, closed until the rebuild puts back the image from before. */
+    const closedWorld = async (o: { unread?: true; fails?: true } = {}) => {
+      const world = await keyedWorld(stagingPlan([]));
+      const provider = fakeServerApi();
+      const did: string[] = [];
+      let waking = 2;
+      (world.servers.app as FakeSnapshotServer).answer = (command) => {
+        const rebuilt = provider.events.length > 0;
+        if (command.includes("---OPSCREW-CLOSED-PRESENT---")) {
+          if (o.unread) return DOWN;
+          const stdout = rebuilt ? "" : `\n---OPSCREW-CLOSED-PRESENT---\n${CLOSED}\n`;
+          return { exitCode: 0, stdout, stderr: "" };
+        }
+        if (!command.includes("maintenance.step")) return undefined;
+        // The rebuilt server takes a while to answer.
+        if (rebuilt && waking-- > 0) return DOWN;
+        if (o.fails) return { exitCode: 1, stdout: "", stderr: "" };
+        did.push(command.includes("mktemp .maintenance") ? "close" : "stop");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      };
+      world.deps.fetch = async () => {
+        did.push("health");
+        return new Response("closed", {
+          status: 503,
+          headers: { "X-OpsCrew-Maintenance": "on" },
+        });
+      };
+      const restore = () =>
+        restoreServerSnapshot(world.deps, "770011", { services: services(world, provider.api) });
+      return { world, did, restore };
+    };
+
+    it("closes it again right after the rebuild, and says that visitors may get in until then", async () => {
+      const { world, did, restore } = await closedWorld();
+      await restore();
+      expect(world.handler.requests[0]?.details).toContain(
+        "The app is closed for maintenance, and this snapshot may be from before it closed",
+      );
+      expect(did.slice(0, 2)).toEqual(["close", "stop"]);
+    });
+
+    it("says how to close it when that fails", async () => {
+      const { did, restore } = await closedWorld({ fails: true });
+      const error = await failure(restore());
+      expect(error.message).toContain("may be open");
+      expect(error.hint).toContain("opscrew maintenance on");
+      expect(did).not.toContain("health");
+    });
+
+    it("says so when it can't tell whether the app is closed", async () => {
+      const { world, did, restore } = await closedWorld({ unread: true });
+      await restore();
+      expect(world.handler.requests[0]?.details).toContain(
+        "OpsCrew can't tell now whether the app is closed for maintenance",
+      );
+      expect(did).not.toContain("close");
+    });
+  });
+
   it("needs the provider's token, as taking one does", async () => {
     const world = await keyedWorld(stagingPlan([]));
     const error = await failure(

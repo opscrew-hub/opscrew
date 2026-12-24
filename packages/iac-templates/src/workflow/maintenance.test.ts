@@ -408,7 +408,9 @@ describe("the load balancer's page server (107)", () => {
   it("answers its health check with 200 and the header, and everything else with the page", () => {
     const text = closedPageCaddyfile(balanced);
     expect(text).toContain('header X-OpsCrew-Maintenance "on"');
-    expect(text).toMatch(/handle \/\S+ \{\n[^}]*respond 200/);
+    const health = /\thandle (\/\S*) \{\n([\s\S]*?)\n\t\}\n/.exec(text);
+    expect(health?.[2]).toContain("rewrite * /page.html");
+    expect(health?.[2]).not.toMatch(/respond|503/);
     expect(text).toContain("status 503");
   });
 });

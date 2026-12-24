@@ -17,8 +17,11 @@ export interface FakeServerState {
   closedPage?: string;
   /** Its app's site or OpsCrew's programs there don't know a closed app. */
   old?: "site" | "programs";
-  /** Ends the step of `opscrew maintenance` whose script has this text, before it does anything. */
-  failStep?: { has: string; answer: CommandResult };
+  /**
+   * Ends the step of `opscrew maintenance` whose script has this text, before it does anything or,
+   * with `after`, once it did it.
+   */
+  failStep?: { has: string; answer: CommandResult; after?: true };
   locked?: boolean;
   held?: string;
   activeCopies?: string[];
@@ -164,6 +167,7 @@ export function makeFakeHostFactory(servers: Record<string, FakeServerState>) {
         if (command.includes("maintenance.step")) {
           executed.push({ host, kind: "step", command });
           if (state?.failStep !== undefined && command.includes(state.failStep.has)) {
+            if (state.failStep.after) maintain(state, command, options?.input);
             return state.failStep.answer;
           }
           if (state !== undefined) maintain(state, command, options?.input);

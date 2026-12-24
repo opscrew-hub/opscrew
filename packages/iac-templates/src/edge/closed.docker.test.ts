@@ -12,8 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
 import { afterAll, describe, expect, it } from "vitest";
+import { testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { caddySite } from "../runtime/services";
+import { closedPageCaddyfile } from "../workflow/maintenance";
 import { CLOSED_PAGE_HTML, CLOSED_RETRY_AFTER_SECONDS, closedPageName } from "./closed";
 import { NGINX_CONF, NGINX_PORTS, nginxSite } from "./nginx";
 import {
@@ -346,6 +348,42 @@ describe.skipIf(!runDocker)("a closed app's page in Docker (107)", () => {
       expect((await ask(port, hosts.moved)).status).toBe(308);
     },
     240_000,
+  );
+
+  it.each(["/", "/up"])(
+    "behind a load balancer whose health check asks for %s, everybody reads the page there too",
+    async (healthPath) => {
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-closed-page-"));
+      dirs.push(dir);
+      chmodSync(dir, 0o755);
+      const plan = testPlan({ domain: "example.com" });
+      writeFileSync(
+        join(dir, "Caddyfile"),
+        closedPageCaddyfile({ ...plan, app: { ...plan.app, healthPath } }),
+      );
+      writeFileSync(join(dir, "page.html"), OWN_PAGE);
+      const name = `opscrew-closed-page-${id}-${healthPath.length}`;
+      containers.push(name);
+      await docker([
+        ...["run", "-d", "--name", name, "-p", "127.0.0.1::8080", "-v", `${dir}:/etc/caddy:ro`],
+        ...[IMAGES.caddy.ref, "caddy", "run", "--config", "/etc/caddy/Caddyfile"],
+        ...["--adapter", "caddyfile"],
+      ]);
+      const port = await published(name, 8080);
+      const healthy = await answers(port, "example.com", healthPath === "/" ? 200 : 503);
+      expect(healthy.body).toBe(OWN_PAGE);
+      for (const [path, status] of [
+        [healthPath, 200],
+        ["/other", 503],
+      ] as const) {
+        const reply = await ask(port, "example.com", path);
+        expect([reply.status, reply.body]).toEqual([status, OWN_PAGE]);
+        expect(reply.headers["content-type"]).toBe("text/html; charset=utf-8");
+        expect(reply.headers["cache-control"]).toBe("no-store");
+        expect(reply.headers["x-opscrew-maintenance"]).toBe("on");
+      }
+    },
+    120_000,
   );
 
   it("kamal-proxy lets no request through to a closed app after a restart or a deploy", async () => {

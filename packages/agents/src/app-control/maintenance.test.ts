@@ -382,6 +382,30 @@ describe("opscrew maintenance off (107)", () => {
     expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
   });
 
+  it.each([
+    ["the web copy", "docker compose up -d --no-deps app", ["app: stop app", "data: stop app"]],
+    [
+      "a worker",
+      "docker compose up -d --no-deps mailer",
+      ["app: stop app mailer cron", "data: stop app mailer"],
+    ],
+  ])(
+    "stops %s it can't tell the end of, not only what it knows started",
+    async (_what, has, stops) => {
+      const w = await world();
+      await w.run("on");
+      w.executed.length = 0;
+      // The server did what it was asked, and the answer never came.
+      w.data.failStep = { has, answer: { exitCode: 255, stdout: "", stderr: "" }, after: true };
+      const error = await caught(w.run("off"));
+      expect(error.message).toContain("still closed");
+      expect(error.message).not.toContain("Still running");
+      expect(w.steps().slice(-2)).toEqual(stops);
+      const own = Object.entries(w.states()).filter(([name]) => /^(app|mailer|cron)@/.test(name));
+      expect(new Set(own.map(([, state]) => state))).toEqual(new Set(["exited"]));
+    },
+  );
+
   it("opens nothing on data an unfinished restore left, and says how that goes back", async () => {
     const w = await world();
     await w.run("on");

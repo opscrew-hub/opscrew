@@ -1,0 +1,181 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell and workflow text, not templates
+// Feature 107: while `opscrew maintenance on` keeps an app closed, no deploy and no rollback leaves
+// anything of it running on any of its servers, also when a script fails or is ended on its way. The
+// scripts run in a real shell against a fake `docker`.
+import { spawnSync } from "node:child_process";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { scalingPlan } from "./__fixtures__/scaling";
+import { exited, Host, NEW, OLD, running } from "./__fixtures__/server";
+import {
+  copyServerRollbackCommands,
+  copyServerSwitchCommands,
+  renderWorkflowFiles,
+  rollbackCommands,
+  switchCommands,
+} from "./index";
+
+const SH_OK = spawnSync("sh", ["-c", "exit 0"]).status === 0;
+const SIGNALS = process.platform !== "win32";
+
+const plan = () => scalingPlan({ scaled: false });
+const recreate = (): DeployPlan => ({
+  ...plan(),
+  deploy: { ...plan().deploy, strategy: "recreate" },
+});
+const balanced = (): DeployPlan => ({ ...plan(), scaling: { loadBalancer: { kind: "provider" } } });
+
+const CLOSED = { closedAt: "2026-12-24T10:00:00Z", runId: "local-0123456789ab" };
+/** How the deploy names the app server's marker to the copy servers. */
+const WORD = `${CLOSED.closedAt}/${CLOSED.runId}`;
+const close = (host: Host, services: string[]) =>
+  host.write(".maintenance", `${JSON.stringify({ ...CLOSED, services })}\n`);
+const marker = (host: Host) => JSON.parse(host.read(".maintenance"));
+
+/** Which of the app's own containers run on `host`. */
+const runs = (host: Host) =>
+  ["app", "mailer", "reports"].filter((name) => host.container(name).startsWith("running"));
+
+describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => {
+  /** The app's server after a deploy that switched before the app closed. */
+  const switched = () => {
+    const host = new Host({ app: exited(NEW), mailer: exited(NEW), reports: exited(NEW) });
+    close(host, ["app", "mailer", "reports"]);
+    host.write(".env", `APP_IMAGE=${NEW}\n`);
+    host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+    host.write(".start.switched", "");
+    host.write(".processes.previous", "mailer\nreports\n");
+    return host;
+  };
+
+  it.each([
+    ["rolling", plan],
+    ["recreate", recreate],
+  ] as const)("a %s rollback creates the workers and starts none", (_strategy, of) => {
+    const host = switched();
+    const back = host.run(rollbackCommands(of()), [NEW]);
+    expect(back.stdout.trim().split("\n").at(-1)).toBe("restored");
+    expect(runs(host)).toEqual([]);
+    expect(host.container("mailer")).toBe("created old");
+    expect(host.container("reports")).toBe("created old");
+  });
+
+  it("a rollback on a copy server starts no worker either", () => {
+    const host = new Host({ mailer: exited(NEW) });
+    close(host, ["mailer"]);
+    host.write(".env", `APP_IMAGE=${NEW}\n`);
+    host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
+    host.write(".start.switched", "");
+    host.write(".processes.previous", "mailer\n");
+    expect(host.run(copyServerRollbackCommands(plan(), "w-2"), [NEW]).stdout).toContain("restored");
+    expect(host.container("mailer")).toBe("created old");
+  });
+
+  it.each([
+    ["rolling", plan],
+    ["recreate", recreate],
+  ] as const)("a %s rollback whose version fails too leaves nothing running", (_strategy, of) => {
+    const host = switched();
+    host.setContainer("app", running(NEW));
+    expect(host.run(rollbackCommands(of()), [NEW], { FAKE_UNHEALTHY: "1" }).status).toBe(1);
+    expect(runs(host)).toEqual([]);
+  });
+
+  it.runIf(SIGNALS).each([
+    ["rolling", plan, "kamal-proxy deploy shop"],
+    ["recreate", recreate, "kamal-proxy deploy shop"],
+    ["rolling", plan, "up --no-start"],
+  ] as const)("a %s deploy ended during its switch stops the web again (%s %s)", (_s, of, at) => {
+    const host = new Host({ app: exited(), mailer: exited(), reports: exited() });
+    close(host, ["app", "mailer", "reports"]);
+    const cut = host.run(switchCommands(of(), []), [NEW, "deploy"], { FAKE_KILL: at });
+    expect(cut.status).not.toBe(0);
+    expect(host.calls().some((call) => call.includes(at))).toBe(true);
+    expect(runs(host)).toEqual([]);
+  });
+
+  it.runIf(SIGNALS)("a deploy on a copy server ended during its switch stops the web again", () => {
+    const host = new Host({ app: exited(), mailer: exited() });
+    close(host, ["app", "mailer"]);
+    const script = copyServerSwitchCommands(plan(), "web-2");
+    const args = [NEW, "deploy", WORD];
+    expect(host.run(script, args, { FAKE_KILL: "kamal-proxy deploy shop" }).status).not.toBe(0);
+    expect(runs(host)).toEqual([]);
+  });
+
+  it("the marker names what the new version runs, for the databases an unlock starts", () => {
+    const host = new Host({ app: exited() });
+    close(host, ["app"]);
+    expect(host.run(switchCommands(plan(), []), [NEW, "deploy"]).status).toBe(0);
+    expect(marker(host)).toEqual({ ...CLOSED, services: ["app", "mailer", "reports"] });
+    expect(runs(host)).toEqual([]);
+  });
+
+  describe("a server the app gets while it is closed", () => {
+    it("is closed before anything starts there: its worker is only created", () => {
+      const host = new Host({});
+      const res = host.run(copyServerSwitchCommands(plan(), "w-2"), [NEW, WORD]);
+      expect(res.stderr).toBe("");
+      expect(res.status).toBe(0);
+      expect(marker(host)).toEqual({ ...CLOSED, services: ["mailer"] });
+      expect(host.container("mailer")).toBe("created new");
+    });
+
+    it("checks its web copy and leaves it stopped", () => {
+      const host = new Host({});
+      const res = host.run(copyServerSwitchCommands(plan(), "web-2"), [NEW, "deploy", WORD]);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(marker(host)).toEqual({ ...CLOSED, services: ["app", "mailer"] });
+      expect(host.calls().some((call) => call.includes("kamal-proxy deploy shop "))).toBe(true);
+      expect(runs(host)).toEqual([]);
+    });
+
+    it("shows the page behind a load balancer before its web copy starts", () => {
+      const host = new Host({});
+      host.write(".closed-page/page.html", "<h1>Back soon</h1>");
+      const res = host.run(copyServerSwitchCommands(balanced(), "web-2"), [NEW, WORD]);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      const at = (text: string) => host.calls().findIndex((call) => call.includes(text));
+      expect(at("run -d --name shop-closed-page")).toBeGreaterThan(-1);
+      expect(at("kamal-proxy deploy shop-closed ")).toBeGreaterThan(at("run -d --name"));
+      expect(at("--scale app=")).toBeGreaterThan(at("kamal-proxy deploy shop-closed "));
+      expect(host.read(".closed-page/page.html")).toBe("<h1>Back soon</h1>");
+      expect(runs(host)).toEqual([]);
+    });
+
+    it.each(["unread", "2026-12-24T10:00:00Z/a b", '"/x', "/"])(
+      "changes nothing when the app's server didn't say how it is closed (%s)",
+      (word) => {
+        const host = new Host({});
+        const res = host.run(copyServerSwitchCommands(plan(), "w-2"), [NEW, word]);
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain("opscrew maintenance on");
+        expect(host.container("mailer")).toBe("none");
+      },
+    );
+
+    it("runs the app as before while it is open", () => {
+      const host = new Host({});
+      expect(host.run(copyServerSwitchCommands(plan(), "w-2"), [NEW, "open"]).status).toBe(0);
+      expect(host.container("mailer")).toBe("running new");
+    });
+  });
+
+  it("the app server's start script says how the app is closed, and each copy's step passes it on", () => {
+    const host = new Host({ app: exited() });
+    close(host, ["app"]);
+    const res = host.run(switchCommands(plan(), []), [NEW, "deploy"]);
+    expect(res.stdout.split("\n")).toContain(`opscrew-closed-marker:${WORD}`);
+
+    const text = renderWorkflowFiles(plan(), {
+      opscrewVersion: "0.2.18",
+      github: { owner: "acme", repo: "shop" },
+      deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew-deploy",
+    })
+      .map((file) => file.content)
+      .join("\n");
+    expect(text).toContain("COPY_MARKER: ${{ steps.start.outputs.closed_marker }}");
+    expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MODE" "${COPY_MARKER:-unread}" <<');
+    expect(text).toContain('sh -s -- "$IMAGE" "${COPY_MARKER:-unread}" <<');
+  });
+});
