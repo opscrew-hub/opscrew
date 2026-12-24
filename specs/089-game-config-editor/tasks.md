@@ -549,7 +549,8 @@ One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's 
 
 ## Wave 6: games nobody described (#565)
 
-One pull request, `claude/565-any-game`, after wave 5 is merged. No change to the safety model (D17).
+One pull request, `claude/565-any-game`, after wave 5 is merged. T8919 to T8921 don't change the safety model
+(D17). T8922 and T8923 follow the amendment of ADR 0043 that the founder confirmed on 2026-12-24.
 
 - [ ] T8919 `list()` in every adapter, the format's detection, and the read from the server
   - **Owns:** `packages/server-agent/src/game-config/`, a new `packages/agents/src/game-settings/`
@@ -566,4 +567,15 @@ One pull request, `claude/565-any-game`, after wave 5 is merged. No change to th
     `packages/plan-schema/src/declared.ts`, `docs/guide/game-server-agent.md`
   - **Accept:** FR-8979, FR-8980, FR-8983, FR-8984, FR-8986, SC-8912; the containers test on both runtimes. The JSON's shape goes
     into `contracts/game-settings.md` here, for the hosted dashboard.
+  - **Effort:** high.
+- [ ] T8922 A missing INI section and a missing file
+  - **Owns:** `packages/server-agent/src/game-config/`, both agents' write and rollback paths, the approval note
+  - **Accept:** FR-8987, FR-8988, D18; Insurgency: Sandstorm's empty `Game.ini` and The Front's missing file.
+    Tests for a folder that is a link, a file that appears between read and write, and the rollback. The
+    containers test on both runtimes.
+  - **Effort:** high.
+- [ ] T8923 The `unturned` and `miniyaml` formats
+  - **Owns:** `packages/server-agent/src/game-config/`, the formats' list in `packages/plan-schema`, the guide
+  - **Accept:** FR-8989, FR-8990; the shapes of Unturned's `Config.txt` and OpenRA's `settings.yaml` as the games
+    write them, round trips that change only the patched values, and the heap test.
   - **Effort:** high.
