@@ -26,3 +26,10 @@ export const WANTED_AWK = `
   { out = out $0 "\\n" }
   END { if (bad || !end) exit 1; printf "%s", out }
 `;
+
+/**
+ * In `.controllers`, root's: there while an install tries one server (`./pool-rehearsal`), which holds a
+ * lock on it the whole time. When nobody holds it that try was cut off, and the pool's program takes
+ * the server away by itself.
+ */
+export const POOL_REHEARSAL_FILE = "pool.rehearsal";

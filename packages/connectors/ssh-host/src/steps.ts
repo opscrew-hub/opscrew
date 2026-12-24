@@ -195,6 +195,7 @@ import {
 import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
 import { PLATFORM_RUNNER_KINDS, platformRunnerUnitText } from "./platform-runner";
 import { poolControllerStepScripts } from "./pool-controller";
+import { poolRehearsalStepScripts } from "./pool-rehearsal";
 import { poolRemovalStepScripts } from "./pool-removal";
 import { postgresColdFenceScripts } from "./postgres-cold-fence";
 import { PINNED_IMAGE_RE } from "./privilege";
@@ -6345,6 +6346,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return autoscaleStepScripts(step);
     case "autoscale-pool":
       return autoscalePoolStepScripts(step);
+    case "pool-rehearsal":
+      return poolRehearsalStepScripts(step);
     case "pool":
       return step.params.remove === true
         ? poolRemovalStepScripts(step)

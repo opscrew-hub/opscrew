@@ -781,6 +781,7 @@ export {
   renderPoolScript,
 } from "./pool-controller";
 export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+export { hasPoolRelease, poolRehearsed, rehearsalOf } from "./pool-rehearsal";
 export {
   hasPoolProgram,
   POOL_EMPTIED_TEXT,

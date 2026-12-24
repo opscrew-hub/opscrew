@@ -34,6 +34,7 @@ import {
   POOL_WEB_LOOK,
   POOL_WEB_START,
 } from "./autoscale-on-demand";
+import { planPoolCredential } from "./autoscale-pool";
 import {
   ALERT_LINE,
   WORKER_SERVERS_AWK,
@@ -64,6 +65,7 @@ import { CONTROLLER_DECISION_BUNDLE, CRASH_LOOP_SCRIPT, CRASH_LOOP_USER } from "
 import { CREATED_COPIES_SCRIPT, CREATED_ROUND_SEC } from "./created-copies";
 import { type AutoscaleFacts, AutoscaleFactsSchema, type HostFacts } from "./facts";
 import { POOL_INSPECT_SNIPPET, parsePoolFacts, poolControllerStep } from "./pool-controller";
+import { poolRehearsalStep } from "./pool-rehearsal";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -1745,9 +1747,11 @@ export interface PlanAutoscaleOptions {
   planCopies?: PlanCopies | undefined;
   /**
    * The pool's step alone, which makes the created servers' keys. The app's servers learn those
-   * before the controller asks for the first server.
+   * before the first server is made.
    */
   only?: "pool" | undefined;
+  /** The pool's credential, when this plan puts it on `app` too: its step comes before the pool's. */
+  credential?: string | undefined;
 }
 
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
@@ -1755,8 +1759,15 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
   AppNameSchema.parse(options.app);
   const desired = options.remove === true ? undefined : options.desired;
   const steps = [
+    ...(desired === undefined || options.credential === undefined
+      ? []
+      : planPoolCredential({ app: options.app, credential: options.credential }).steps),
     // First, so the controller finds what the pool has from its first run on.
     desired === undefined ? undefined : poolStepOf(options.facts, options.app, desired),
+    // Then one server is made and deleted again, before the controller can ask for any.
+    options.only === "pool" || desired === undefined
+      ? undefined
+      : poolRehearsalStep(options.facts, options.app, desired),
     options.only === "pool"
       ? undefined
       : autoscaleStep(options.facts, options.app, desired, options.planCopies),

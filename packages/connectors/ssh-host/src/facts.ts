@@ -480,6 +480,12 @@ export const AutoscaleFactsSchema = z.object({
       tokens: z.array(AppNameSchema).optional(),
       /** The apps with settings for the copies on such servers, with or without the program. */
       sets: z.array(AppNameSchema).optional(),
+      /** The apps with a release for those copies: none before the first deploy with a pool. */
+      releases: z.array(AppNameSchema).optional(),
+      /** By app, the provider and the location where an install made, tried and deleted a server. */
+      rehearsed: z.record(z.string(), z.string()).optional(),
+      /** The apps whose pool a removal began to take away. */
+      going: z.array(AppNameSchema).optional(),
       keys: z.record(z.string(), z.record(z.string(), z.string())).optional(),
       /** Where each app's installed recipe has its servers, and their names. */
       recipes: z
