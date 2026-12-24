@@ -437,7 +437,9 @@ esac`,
         for (const state of states) {
           for (const other of [undefined, wants[0]]) {
             for (const want of [undefined, wants[1]]) {
-              h.run(`rm -rf '${h.posix("/etc/opscrew")}' '${h.posix(TUNING_SYSCTL_FILE)}'`);
+              // `run` moves these under the root itself.
+              h.run(`rm -rf /etc/opscrew ${TUNING_SYSCTL_FILE}`);
+              expect(h.exists("/etc/opscrew") || h.exists(TUNING_SYSCTL_FILE)).toBe(false);
               setLive(key, value);
               if (state !== "") h.write("/etc/opscrew/tuning/state", `${state}\n`);
               if (other !== undefined)
