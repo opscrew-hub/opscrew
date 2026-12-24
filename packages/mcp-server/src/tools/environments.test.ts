@@ -50,7 +50,7 @@ class FakePromoteGitHub implements PromoteGitHubApi {
     return { defaultBranch: "main", private: true, canPush: true };
   }
   async runAttemptJobs() {
-    return [];
+    return [{ name: "Deploy to the server", conclusion: "success" }];
   }
   async fileSha(_owner: string, _repo: string, file: string) {
     if (file !== ".github/workflows/opscrew-deploy.yml") return undefined;

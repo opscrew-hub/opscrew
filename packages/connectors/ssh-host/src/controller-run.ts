@@ -24,6 +24,11 @@ export const CONTROLLER_RUN_RESULTS = [
   "canary",
   /** Deploys are paused. */
   "paused",
+  /**
+   * The program that makes the servers on demand hasn't had the provider's list since it was installed
+   * or the server started (feature 100).
+   */
+  "unlisted",
   /** It refused to act; `actions.log` says why, when it starts and then once an hour. */
   "refused",
   /** It ended with an error. */

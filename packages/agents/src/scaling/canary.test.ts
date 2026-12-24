@@ -127,8 +127,10 @@ class FakeCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
   async pagesRuns() {
     return [];
   }
+  /** How the runs' deploy job ended. */
+  deployJob: string | null = "success";
   async runAttemptJobs() {
-    return [];
+    return [{ name: "Deploy to the server", conclusion: this.deployJob }];
   }
   async rerunWorkflowRun() {}
   override async runArtifacts() {
@@ -593,6 +595,91 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
     expect(status[0]).toMatchObject({
       server: "app",
       status: { canaryRunning: true, canaryImage: DIGEST, rolloutPercentage: 25 },
+    });
+  });
+
+  it("takes no run whose deploy job was skipped for a canary, nor for its promotion", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const plan = {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const github = new FakeCanaryGitHub();
+    await writeWorkflow(deps.paths.root, plan, github);
+    github.deployJob = "skipped";
+    let status = idleStatus(base.app.name);
+    const services: CanaryServices = {
+      github,
+      drift: cleanDrift,
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (): Promise<ApplyResult> => ({ applied: ["canary-rollout"], skipped: [] }),
+      readStatus: async () => status,
+    };
+    await expect(
+      runCanary(deps, { action: "start", percent: 10, image: DIGEST, services }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "prod's deploy run skipped its deploy job (https://github.com/acme/shop/actions/runs/100), so the canary did not start.",
+    });
+    status = runningStatus(base.app.name);
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "so the canary's version was not deployed, and the canary is stopped",
+      ),
+      hint: expect.stringContaining("opscrew canary start"),
+    });
+    expect(github.dispatchedCalls).toHaveLength(2);
+  });
+
+  it("can't tell of a canary, nor of its promotion, whose deploy job has no conclusion", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const plan = {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const github = new FakeCanaryGitHub();
+    await writeWorkflow(deps.paths.root, plan, github);
+    github.deployJob = null;
+    let status = idleStatus(base.app.name);
+    const services: CanaryServices = {
+      github,
+      drift: cleanDrift,
+      sleep: async () => {},
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (): Promise<ApplyResult> => ({ applied: ["canary-rollout"], skipped: [] }),
+      readStatus: async () => status,
+    };
+    await expect(
+      runCanary(deps, { action: "start", percent: 10, image: DIGEST, services }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("OpsCrew can't tell whether the canary runs"),
+    });
+    status = runningStatus(base.app.name);
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
+      message: expect.stringContaining("OpsCrew doesn't count the canary's version as deployed"),
+      hint: "Open the run to see it. Then look at `opscrew status`: if the canary's version runs, its promotion is done. If it doesn't, start the canary again with `opscrew canary start`, and promote it.",
     });
   });
 

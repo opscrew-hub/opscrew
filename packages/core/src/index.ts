@@ -8,6 +8,7 @@ export {
   resolveGitBashWindows,
   type ToolExecResult,
   type ToolExecutionContext,
+  UNMASKED_RESULT,
 } from "./agent-tools";
 export * from "./approvals";
 export * from "./audit";
@@ -36,10 +37,13 @@ export * from "./errors";
 export * from "./exec";
 export * from "./holds";
 export * from "./http";
+export * from "./key-lines";
 export * from "./key-permissions";
+export * from "./line-redactor";
 export * from "./mesh";
 export * from "./oidc";
 export * from "./paths";
+export * from "./placeholders";
 export * from "./plugins";
 export * from "./policy";
 export * from "./ppk";

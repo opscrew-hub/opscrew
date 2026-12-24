@@ -8,7 +8,7 @@ import type { PhaseDeps } from "../context";
 import { runGcpLogs } from "../gcp";
 import { managedCloudName } from "../shared/managed-cloud";
 import { parseSince } from "./commands";
-import { type LogRead, logRead } from "./lines";
+import { type LogRead, logRead, maskedLines } from "./lines";
 import type { LogOptions } from "./read";
 import { byTime } from "./targets";
 
@@ -71,13 +71,14 @@ export async function cloudLogs(
     const { serviceName, lines } = await runGcpLogs(deps, own);
     [store, read] = [`Google Cloud Logging (${serviceName})`, lines];
   }
-  const lines = read
+  const inOrder = read
     .map((line) => ({
       time: line.timestamp,
       service: line.stream,
       stream: "stdout" as const,
-      text: deps.redactor.redact(line.message),
+      text: line.message,
     }))
     .sort(byTime);
+  const lines = maskedLines(inOrder, deps.redactor.redact);
   return logRead(`${store}: ${plural(lines.length, "line")}`, lines);
 }

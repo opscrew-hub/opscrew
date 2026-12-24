@@ -1568,6 +1568,7 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
     ["locked", "the app's encrypted data is locked"],
     ["canary", "a canary release is running"],
     ["paused", "deploys are paused"],
+    ["unlisted", "the provider's list of its servers on demand hasn't been read yet"],
     ["failed", "its runs end with an error"],
   ])("opens an issue for one that has said %s for over 30 minutes", async (why, words) => {
     const w = world(
@@ -1629,6 +1630,15 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
     );
     await run(env(), w.io());
     expect(w.open()).toEqual([]);
+    // A server that starts again and again never gives it the time, so a day ends the wait.
+    w.disks.set(
+      SERVER_HOST,
+      `${df(40)}${controllerLine("example-app")}${lines(45, `crash-loop ${NOW - 86_401} ok ${NOW - 90_000}`)}`,
+    );
+    await run(env(), w.io());
+    expect(w.open().map((issue) => issue.title)).toEqual([
+      "OpsCrew check: example-app (prod) crash-loop controller doesn't run on hetzner-example-app",
+    ]);
   });
 
   it("still alerts for the servers on demand of a stopped app, which cost money while they stay", async () => {

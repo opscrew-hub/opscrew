@@ -433,6 +433,10 @@ export class LinodeClient {
       }
 
       const raw = await response.text().catch(() => "");
+      const redact = (text: string) =>
+        this.token
+          ? this.redactor.redact(text).replaceAll(this.token, "[REDACTED]")
+          : this.redactor.redact(text);
       let detail = `HTTP ${response.status}`;
       try {
         const parsed = LinodeErrorEnvelopeSchema.safeParse(JSON.parse(raw));
@@ -440,11 +444,10 @@ export class LinodeClient {
           detail = parsed.data.errors.map((e) => e.reason).join("; ");
         }
       } catch {
-        if (raw.trim().length > 0) detail = raw.trim().slice(0, 200);
+        // Redacted before the cut, so a cut can never split a secret.
+        if (raw.trim().length > 0) detail = redact(raw.trim()).slice(0, 200);
       }
-      const safeDetail = this.token
-        ? this.redactor.redact(detail).replaceAll(this.token, "[REDACTED]")
-        : this.redactor.redact(detail);
+      const safeDetail = redact(detail);
 
       if (response.status === 401) {
         throw new OpsCrewError(

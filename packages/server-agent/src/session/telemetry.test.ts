@@ -15,6 +15,10 @@ const SERVICES = ["app", "worker"];
 const token = fakeSecret("generic-password", "agent-token");
 const appSecret = fakeSecret("generic-password", "app-env");
 const SECRETS = [token, appSecret];
+/** The end of a key printed over several lines, its last one short. */
+const keyBody = fakeSecret("private-key-pem", "telemetry").split("\n").slice(2, 4);
+const KEY_LINES = [...keyBody, `${keyBody[0]?.slice(1, 22)}Q==`];
+const KEY_MARKS = KEY_LINES.map(() => "[REDACTED:private-key-line]");
 /** When the fake clock starts. */
 const START = Date.parse("2026-11-26T10:00:00Z");
 
@@ -337,6 +341,15 @@ describe("deploy_telemetry", () => {
 });
 
 describe("splitOutput", () => {
+  it("masks the lines of a key in the output, one by one", async () => {
+    const h = await harness({ output: ["cat key", ...KEY_LINES, "exit 1", ""].join("\n") });
+    await h.progress(["810", "start", "running", s(-50)], ["810", "start", "failed", s(1)]);
+    await until(() => h.of("deploy_output").length > 0);
+    const text = h.of("deploy_output").map((part) => part.text);
+    expect(text.join("")).toBe(["cat key", ...KEY_MARKS, "exit 1", ""].join("\n"));
+    h.close();
+  });
+
   it("keeps every part's message within 64 KiB when its JSON escapes would pass it", () => {
     for (const char of ['"', "\u001b", "é", "\u{1f600}"]) {
       const parts = splitOutput("1", char.repeat(200_000));
@@ -379,6 +392,21 @@ describe("container_event", () => {
     const logs = h.engine.calls.find((call) => call.path.includes("/logs?"));
     expect(new URLSearchParams(logs?.path.split("?")[1]).get("stdout")).toBe("0");
     expectNoLeak(h);
+    h.close();
+  });
+
+  it("masks the lines of a key in stderr's last lines", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-worker-1/logs", {
+      chunks: [...KEY_LINES, "FATAL: exiting"].map((text, i) =>
+        muxFrame(2, `2026-11-26T09:59:59.${i}00000000Z ${text}\n`),
+      ),
+    });
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+    expect(h.of("container_event")[0]?.stderrTail).toBe(
+      [...KEY_MARKS, "FATAL: exiting"].join("\n"),
+    );
     h.close();
   });
 

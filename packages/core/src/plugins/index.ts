@@ -24,7 +24,9 @@ import {
 } from "@opscrew/contracts";
 import { OpsCrewError } from "../errors";
 import { findExecutable } from "../exec";
+import { redactOutput } from "../key-lines";
 import { readTextIfExists } from "../paths";
+import { Redactor } from "../redact";
 import { isRecord } from "../values";
 
 /** Metadata file written inside each verified plugin directory. */
@@ -255,6 +257,12 @@ export function verifyProvenanceMetadata(
   return { ok: true };
 }
 
+/** The first line npm said, masked. */
+function firstLine({ stdout, stderr }: { stdout: string; stderr: string }): string {
+  const said = redactOutput(stderr || stdout, new Redactor().redact);
+  return said.trim().split("\n")[0] ?? "";
+}
+
 /**
  * Default verifier:
  * 1. Runs `npm audit signatures --prefix <dir> --json` and parses JSON strictly (`invalid: []`, `missing: []`).
@@ -268,7 +276,7 @@ export const defaultPluginSignatureVerifier: PluginSignatureVerifier = async ({
 }) => {
   const audit = await runNpm(["audit", "signatures", "--prefix", installDir, "--json"]);
   if (audit.exitCode !== 0) {
-    const reason = (audit.stderr || audit.stdout).trim().split("\n")[0] ?? "signature audit failed";
+    const reason = firstLine(audit) || "signature audit failed";
     return {
       verified: false,
       detail: `npm registry signature verification failed for ${spec.packageName}@${spec.version}: ${reason}`,
@@ -289,8 +297,7 @@ export const defaultPluginSignatureVerifier: PluginSignatureVerifier = async ({
     "--json",
   ]);
   if (view.exitCode !== 0) {
-    const reason =
-      (view.stderr || view.stdout).trim().split("\n")[0] ?? "attestation lookup failed";
+    const reason = firstLine(view) || "attestation lookup failed";
     return {
       verified: false,
       detail: `Failed to verify npm provenance attestation for ${spec.packageName}@${spec.version}: ${reason}`,

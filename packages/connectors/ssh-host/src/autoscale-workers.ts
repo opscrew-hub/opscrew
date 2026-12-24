@@ -231,8 +231,8 @@ read_clock
 
 `;
 
-/** The workers' lines of the state file, for `write_state`. */
-export const WORKERS_STATE_PART = `  if [ -n "$WORKER_STATES" ]; then
+/** The workers' lines of the state file, for `write_state`: none for a recipe that dropped them all. */
+export const WORKERS_STATE_PART = `  if [ -n "$WORKER_NAMES" ] && [ -n "$WORKER_STATES" ]; then
     _ws_workers=$(for _ws_w in $WORKER_NAMES; do printf '%s\\n' "$WORKER_STATES" | grep "^{\\"worker\\":\\"$_ws_w\\"," || true; done | sed '$!s/$/,/')
     _ws_extra="$_ws_extra,\\"workers\\":[
 $_ws_workers

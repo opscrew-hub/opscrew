@@ -898,7 +898,7 @@ function firstDeploy(session: MoveSession, inputs: Record<string, string>): Depl
 
 /** Inputs for {@link dispatchAndWaitDeployWorkflow} (session-free GitHub deploy dispatch). */
 export interface DispatchDeployWorkflowInput {
-  readonly deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">;
+  readonly deps: Pick<PhaseDeps, "audit" | "paths" | "reporter" | "redactor">;
   readonly github: {
     readonly api: Pick<
       RetargetGitHubApi,
@@ -947,7 +947,7 @@ export async function dispatchAndWaitDeployWorkflow(
     unchanged: how.still,
     next: `Then run \`${again}\` again, or \`${abort}\` to undo the move.`,
   };
-  await requireDeploysRun(input.github, plan, paused);
+  await requireDeploysRun(deps, input.github, plan, paused);
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${branch}) ${how.purpose}`);
   let run: Awaited<ReturnType<typeof githubApi.waitForWorkflowRun>>;
   try {
@@ -1001,7 +1001,7 @@ export async function dispatchAndWaitDeployWorkflow(
       { hint: how.hint },
     );
   }
-  await requireDeploysRun(input.github, plan, { ...paused, ran: true });
+  await requireDeploysRun(deps, input.github, plan, { ...paused, ran: true });
   deps.reporter.success(`The deploy workflow succeeded (${run.htmlUrl}).`);
 }
 

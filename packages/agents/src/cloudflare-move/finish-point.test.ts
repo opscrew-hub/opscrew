@@ -172,6 +172,28 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     expect(w.leaks((error as OpsCrewError).message)).toBe(false);
   });
 
+  it("deploys again after a restore put A's bucket back on the server, forward and without a second approval", async () => {
+    const w = await serverPointWorld();
+    const before = w.server.appEnv;
+    const point = await pointAtB(w.session, w.environment);
+    await point.approve();
+    await point.secrets();
+    await point.deploy();
+    w.server.appEnv = before;
+
+    const again = await pointAtB(w.session, w.environment);
+    // `pointing`: a window would copy A's older files over what the app wrote to B's bucket.
+    expect(again).toMatchObject({ done: false, pointing: true });
+    expect(again.asks).toBeUndefined();
+    await again.approve();
+    await again.secrets();
+    await again.deploy();
+    expect(w.handler.requests).toHaveLength(1);
+    expect(w.github.dispatches).toHaveLength(2);
+    expect(w.server.appEnv).toBe(appEnv(w.b.storage, w.fresh.id));
+    expect(await pointAtB(w.session, w.environment)).toMatchObject({ done: true, pointing: true });
+  });
+
   it("tells by each bucket variable whether the server reads B's bucket already", async () => {
     const w = await serverPointWorld();
     // B's key and endpoint, the lines in another order and another value beside them.

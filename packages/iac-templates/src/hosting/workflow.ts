@@ -13,6 +13,7 @@ import { wrongTarget } from "../providers";
 import { shellQuote } from "../runtime/services";
 import { siteExists, siteToolSteps } from "../serverless/site";
 import type { RenderContext, RenderedFile } from "../types";
+import { deployJobName } from "../workflow/deploy-job";
 import { pushPaths } from "../workflow/paths";
 import { pausedJob, unpaused } from "../workflow/pause";
 import {
@@ -420,7 +421,7 @@ export function renderHostingWorkflow(
   const environment = githubEnvironment(plan);
   const publish = job({
     id: "publish",
-    name: `Publish the release on ${branch}`,
+    name: deployJobName(plan),
     needs: "build",
     if: deployBranchIf(plan, unpaused(plan)),
     ...(environment === undefined ? {} : { environment }),

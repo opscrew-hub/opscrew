@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, ScriptedRunner } from "../testing";
 import { updateLockfile } from "./lockfile";
@@ -119,5 +120,18 @@ describe("updateLockfile", () => {
       status: "failed",
       note: expect.stringContaining(": Could not start npm. Run"),
     });
+  });
+
+  it("masks the package manager's output before it takes the last line of it", async () => {
+    const lines = fakeSecret("private-key-pem", "lockfile").split("\n").slice(2, 5);
+    const failing = await project({ "package-lock.json": "{}" });
+    const runner = new ScriptedRunner(() => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: lines.join("\n"),
+    }));
+    expect(
+      await updateLockfile(await createTestPhaseDeps({ ...failing, runner }), ".", "npm"),
+    ).toMatchObject({ note: expect.stringContaining("npm failed ([REDACTED:private-key-line])") });
   });
 });

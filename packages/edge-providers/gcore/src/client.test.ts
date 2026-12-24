@@ -135,3 +135,19 @@ describe("gcoreClient", () => {
     expect((err as OpsCrewError).message).not.toContain(API_TOKEN);
   });
 });
+
+describe("gcoreClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(187)} ${secret} end`;
+    const client = gcoreClient({
+      apiToken: API_TOKEN,
+      redactor: new Redactor(),
+      fetch: (async () => new Response(text, { status: 500 })) as unknown as FetchLike,
+    });
+    const error = await client.findDnsZone("example.com").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+});

@@ -7,6 +7,7 @@ import {
   CLOUDFLARE_HOSTING_PERMISSIONS,
   CloudflareClient,
   CloudflareError,
+  UnconfirmedWriteError,
   WorkerSecretsChangedError,
 } from "./client";
 import { cloudflareConnector } from "./connector";
@@ -241,6 +242,21 @@ describe("CloudflareClient Workers calls", () => {
       `Cloudflare accepted the request to activate version ${OLD} of the Worker ${WORKER}, but the Worker's latest deployment serves version ${NEW}.`,
     );
     expect(zone.writes()).toHaveLength(1);
+  });
+
+  it("tells an activation without a clear answer, or whose check failed, from a refusal", async () => {
+    const refusal = { success: false, errors: [{ code: 10021, message: "invalid deployment" }] };
+    for (const [match, reply, unconfirmed] of [
+      [`POST ${SCRIPT}/deployments`, { status: 502, body: "" }, true],
+      [`GET ${SCRIPT}/deployments`, { status: 403, body: { success: false, errors: [] } }, true],
+      [`POST ${SCRIPT}/deployments`, { status: 400, body: refusal }, false],
+    ] as const) {
+      const { zone, client } = setup();
+      zone.faults.push({ match, reply });
+      const error = await rejection(client.deployWorkerVersion(ACCOUNT_ID, WORKER, OLD, "m"));
+      expect(error instanceof UnconfirmedWriteError, `${match} ${reply.status}`).toBe(unconfirmed);
+      expect(error.code).toBe("PROVIDER_ERROR");
+    }
   });
 
   it("adds the token hint only to Cloudflare's authentication errors", async () => {

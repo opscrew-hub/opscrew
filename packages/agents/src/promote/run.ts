@@ -19,7 +19,16 @@ import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
-import { auditFinishedRun, dispatchAndFollow, NOT_RECORDED } from "../shared/deploy-run";
+import {
+  auditFailedJob,
+  auditFinishedRun,
+  deployJobResult,
+  endedLongAgo,
+  followDeploy,
+  NOT_RECORDED,
+  neverTold,
+  noDeployJob,
+} from "../shared/deploy-run";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import {
@@ -59,7 +68,7 @@ import {
   requireNotPaused,
 } from "./shared";
 import { guardText, promoteSite, reviewedEnvironment } from "./site";
-import type { PromoteOptions, PromoteResult } from "./types";
+import type { PromoteOptions, PromoteResult, PromoteServices } from "./types";
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
@@ -137,14 +146,20 @@ function stillWaiting(target: string, url: string, command: string): string {
 /**
  * The target's pending promotion, whose run was left waiting for a reviewer: recorded once that
  * run succeeded (the result, with no new dispatch), reported again while it has not finished
- * (`waiting`), and cleared when it failed or was cancelled, so a new promotion goes ahead
- * (`undefined`, as without one).
+ * (`waiting`), and cleared when it failed or was cancelled, or when GitHub never says how it ended
+ * (`endedLongAgo`), so a new promotion goes ahead (`undefined`, as without one).
  */
 async function checkPending(
   deps: PhaseDeps,
   paths: ProjectPaths,
   image: AppImage,
-  run: { target: string; command: string; services: string[] },
+  plan: DeployPlan,
+  run: {
+    target: string;
+    command: string;
+    services: string[];
+    sleep: PromoteServices["sleep"];
+  },
 ): Promise<PromoteResult | undefined> {
   const pending = await readPendingPromotion(paths);
   if (pending === undefined) return undefined;
@@ -152,7 +167,19 @@ async function checkPending(
   const { digest, source } = pending;
   deps.reporter.step(`Checking ${target}'s deploy run that waited for a reviewer`);
   const last = await image.github.getWorkflowRun(image.owner, image.repo, pending.runId);
-  if (last.status !== "completed") {
+  // Read before the pending file goes: when GitHub doesn't say, the next run asks again.
+  const result =
+    last.status === "completed" && last.conclusion === "success"
+      ? await deployJobResult(
+          { api: image.github, owner: image.owner, repo: image.repo },
+          plan,
+          { runId: last.id, attempt: last.attempt },
+          run.sleep,
+        )
+      : undefined;
+  const untold = last.conclusion === null || result?.job === "unfinished";
+  const never = untold && endedLongAgo(deps, last);
+  if (last.status !== "completed" || (untold && !never)) {
     deps.reporter.warn(
       last.status === "waiting"
         ? stillWaiting(target, last.htmlUrl, command)
@@ -160,13 +187,18 @@ async function checkPending(
     );
     return { status: "waiting", digest, runUrl: last.htmlUrl };
   }
-  const ok = last.conclusion === "success";
   await auditFinishedRun(deps, last);
+  if (result?.job === "failed") await auditFailedJob(deps, last, result.conclusion);
   await clearPendingPromotion(paths, PENDING_PROMOTION_FILE);
-  if (!ok) {
-    deps.reporter.warn(
-      `${target}'s deploy run that waited for a reviewer did not succeed (${last.conclusion ?? "no result"}): ${last.htmlUrl}. OpsCrew forgot it and goes on with a new promotion.`,
-    );
+  if (result?.job !== "deployed") {
+    const waited = `${target}'s deploy run that waited for a reviewer`;
+    // No later read finds what GitHub doesn't have, so this record goes too.
+    const why = never
+      ? neverTold(waited, last.htmlUrl)
+      : result?.job === "missing"
+        ? noDeployJob(plan, waited, last.htmlUrl)
+        : `${waited} did not succeed (${result?.job === "failed" ? result.conclusion : last.conclusion}): ${last.htmlUrl}`;
+    deps.reporter.warn(`${why}. OpsCrew forgot it and goes on with a new promotion.`);
     return undefined;
   }
   await writePromotion(paths, {
@@ -361,10 +393,11 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   const github = await githubRepository(deps, services);
   const { defaultBranch } = github;
   const image = appImageOf(deps, plan, github);
-  const followed = await checkPending(deps, targetPaths, image, {
+  const followed = await checkPending(deps, targetPaths, image, plan, {
     target,
     command,
     services: serviceNames(plan),
+    sleep: services.sleep,
   });
   if (followed !== undefined) return followed;
   await requireNotPaused({ ...deps, paths: targetPaths }, github, plan, target, command);
@@ -477,7 +510,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
 
   // 5. The target's workflow with the digest, its run, and the record.
   deps.reporter.step(`Starting ${workflowFile} on ${defaultBranch} with the image's digest`);
-  const run = await dispatchAndFollow(deps, github, {
+  const run = await followDeploy({ ...deps, paths: targetPaths }, plan, github, {
     workflowFile,
     ref: defaultBranch,
     inputs: { digest, tag: build.tag },
@@ -487,6 +520,10 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     verifies: plan.supplyChain.sign
       ? "the image's provenance and signature"
       : "the image's provenance",
+    waits: "OpsCrew did not record the image as running",
+    unknown: "OpsCrew doesn't record the image as running",
+    sleep: services.sleep,
+    next: `Then run \`${command}\` again.`,
   });
   if (run.status === "waiting") {
     await writePendingPromotion(targetPaths, {

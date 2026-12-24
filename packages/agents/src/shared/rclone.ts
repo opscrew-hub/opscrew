@@ -19,6 +19,7 @@ import {
   errorMessage,
   OpsCrewError,
   type Redactor,
+  redactOutput,
   replaceNames,
 } from "@opscrew/core";
 import { IMAGES, type ProviderBucket } from "@opscrew/iac-templates";
@@ -88,9 +89,18 @@ export interface RcloneRun {
 /** Runs rclone where the buckets are reached and returns its output. */
 export type RcloneRunner = (run: RcloneRun) => Promise<string>;
 
-/** The end of rclone's output (its last 5 lines), or the exit code when it said nothing. */
-function lastLines(stdout: string, stderr: string, exitCode: number): string {
-  const said = (stderr || stdout).trim().split("\n").slice(-5).join("\n");
+/** The end of rclone's redacted output (its last 5 lines), or the exit code when it said nothing. */
+function lastLines(
+  redactor: Pick<Redactor, "redact">,
+  stdout: string,
+  stderr: string,
+  exitCode: number,
+): string {
+  const said = redactOutput(stderr || stdout, redactor.redact)
+    .trim()
+    .split("\n")
+    .slice(-5)
+    .join("\n");
   return said || `exit code ${exitCode}`;
 }
 
@@ -138,7 +148,7 @@ export function sshRclone(
     const why =
       result.timedOut === true
         ? `it did not finish within ${durationText(run.timeoutMs)}`
-        : lastLines(result.stdout, result.stderr, result.exitCode);
+        : lastLines(redactor, result.stdout, result.stderr, result.exitCode);
     throw failed(redactor, run, words, why, remote.host);
   };
 }
@@ -242,7 +252,12 @@ export function dockerRclone(
       throw failed(redactor, run, words, `it did not finish within ${durationText(run.timeoutMs)}`);
     }
     if (result.exitCode === 0) return result.stdout;
-    throw failed(redactor, run, words, lastLines(result.stdout, result.stderr, result.exitCode));
+    throw failed(
+      redactor,
+      run,
+      words,
+      lastLines(redactor, result.stdout, result.stderr, result.exitCode),
+    );
   };
 }
 

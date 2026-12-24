@@ -1,5 +1,5 @@
 import { OpsCrewError, Redactor } from "@opscrew/core";
-import { fakeToken } from "@opscrew/core/testing";
+import { fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { readScalewayCredentials, SCALEWAY_API_URL, ScalewayClient } from "./client";
 
@@ -159,5 +159,22 @@ describe("ScalewayClient", () => {
     expect((err as OpsCrewError).code).toBe("CREDENTIALS_INVALID");
     expect((err as OpsCrewError).message).not.toContain(TEST_CREDS.secretKey);
     expect((err as OpsCrewError).hint).toContain("SCW_SECRET_KEY");
+  });
+});
+
+describe("ScalewayClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(187)} ${secret} end`;
+    const client = new ScalewayClient({
+      credentials: TEST_CREDS,
+      redactor: new Redactor(),
+      fetch: async () => new Response(text, { status: 401 }),
+      sleep: async () => {},
+    });
+    const error = await client.checkInstancesAccess().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });

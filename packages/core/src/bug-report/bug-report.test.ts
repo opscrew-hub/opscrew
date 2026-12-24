@@ -110,6 +110,20 @@ describe("bug-report form contract (.github/ISSUE_TEMPLATE/bug-report.yml)", () 
     expect(approval).toContain(prepared.title);
   });
 
+  it("masks the lines of a key whose first line is not in the text, in every field and the search", () => {
+    const lines = fakeSecret("private-key-pem", "report").split("\n").slice(3, 6);
+    const text = `the output ended with\n${lines.join("\n")}`;
+    const prepared = prepareBugReport(sampleDraft({ actual: text, redactedOutput: text }));
+    expect(prepared.hadRedactions).toBe(true);
+    const query = redactBugReportQuery(text);
+    for (const line of lines) {
+      expect(prepared.body).not.toContain(line);
+      expect(decodeURIComponent(prepared.formUrl)).not.toContain(line);
+      expect(query).not.toContain(line);
+    }
+    expect(prepared.draft.actual).toMatch(/^the output ended with\n\[REDACTED:/);
+  });
+
   it("flags oversized prefilled form URLs when content exceeds MAX_FORM_URL_LENGTH", () => {
     const bigText = "line with spaces and punctuation: <>&?=#/%\n".repeat(120);
     const prepared = prepareBugReport(

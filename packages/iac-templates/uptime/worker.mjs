@@ -682,7 +682,8 @@ function parseReport(body) {
  * and a certificate's `none`, keep the last known one, so they never post. A failing check keeps
  * `since`, when it started failing; one the report no longer holds leaves with no message. A controller
  * says an alert that lasts again every hour, and two of them take turns as the newest one: `said` holds
- * those that were posted since the last time all was well ({@link alertsSaid}).
+ * those that were posted since the last time all was well ({@link alertsSaid}), each with when its
+ * controller last said it. One that it says again after {@link ALERT_LASTS_MS} came back, so it is news.
  */
 function merge(report, stored, at) {
   const before = new Map(
@@ -706,9 +707,13 @@ function merge(report, stored, at) {
     if (kind === "controller") {
       const said = failed ? alertsSaid(last, item) : [];
       const alert = alertName(item);
-      if (said.includes(alert)) return { ...item, since, said };
-      changes.push({ kind, item, since });
-      return { ...item, since, said: [...said, alert].slice(-20) };
+      const earlier = said.find((each) => each.alert === alert);
+      const lasts =
+        earlier !== undefined &&
+        Math.abs(Date.parse(item.at) - Date.parse(earlier.at)) <= ALERT_LASTS_MS;
+      if (!lasts) changes.push({ kind, item, since });
+      const others = said.filter((each) => each !== earlier);
+      return { ...item, since, said: [...others, { alert, at: item.at }].slice(-20) };
     }
     if (last?.status !== item.status) changes.push({ kind, item, since });
     return { ...item, since };
@@ -730,6 +735,9 @@ function merge(report, stored, at) {
   return { kept, changes };
 }
 
+/** The longest time between two lines of one alert that lasts: an hour, and half of one to spare. */
+const ALERT_LASTS_MS = 90 * 60_000;
+
 /** What a controller's alert is about. Each rollback is news, and any other alert only says that it lasts. */
 function alertName({ controller, action, at }) {
   return [controller, action, ...(action === "rollback-once" ? [at] : [])].join(" ");
@@ -740,9 +748,9 @@ function alertName({ controller, action, at }) {
  * the older of the two, the other's controller has nothing open any more.
  */
 function alertsSaid(last, item) {
-  const said = last.said ?? [alertName(last)];
+  const said = last.said ?? [{ alert: alertName(last), at: last.at }];
   return item.at < last.at
-    ? said.filter((alert) => !alert.startsWith(`${last.controller} `))
+    ? said.filter(({ alert }) => !alert.startsWith(`${last.controller} `))
     : said;
 }
 

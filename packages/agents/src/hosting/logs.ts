@@ -8,7 +8,7 @@ import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import { type LogLine, type LogRead, logRead } from "../logs/lines";
+import { type LogLine, type LogRead, logRead, maskedLines } from "../logs/lines";
 import { hostingTarget } from "./provision-plans";
 import { type HostingAccountServices, reachHostingAccount, requireFiles } from "./status";
 
@@ -73,10 +73,10 @@ export async function hostingLogs(
       time,
       service: "agent",
       stream: "stdout",
-      text: deps.redactor.redact(match === null ? raw : (match[2] as string)),
+      text: match === null ? raw : (match[2] as string),
     });
   }
-  const past = lines.slice(-options.tail);
+  const past = maskedLines(lines, deps.redactor.redact).slice(-options.tail);
   const oldest = past.find((line) => line.time !== "")?.time;
   const first =
     past.length === 0

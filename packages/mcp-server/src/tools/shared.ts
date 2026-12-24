@@ -16,6 +16,8 @@ import {
   credentialsSetHint,
   isUserFacingError,
   OpsCrewError,
+  redactDeep,
+  redactKeyLines,
   replaceNames,
   resolveProjectPaths,
 } from "@opscrew/core";
@@ -215,9 +217,14 @@ async function resolveProjectDir(deps: ResolvedMcpDeps, input?: string): Promise
   return path.resolve(dir);
 }
 
+/** `text` redacted, with the lines of a key it holds only a part of (a log's end) masked too. */
+function masked(deps: ResolvedMcpDeps, text: string): string {
+  return redactKeyLines(deps.redactor.redact(text));
+}
+
 /** JSON-safe, redacted copy of `value` (drops `undefined`, class instances become plain data). */
 function clean<T>(deps: ResolvedMcpDeps, value: T): T {
-  return deps.redactor.redactDeep(JSON.parse(JSON.stringify(value)) as T);
+  return redactDeep(JSON.parse(JSON.stringify(value)) as T, (text) => masked(deps, text));
 }
 
 function warningsSection(messages: readonly ReportedMessage[], text: string): string {
@@ -235,7 +242,7 @@ function successResult(
   output: ToolOutput,
   messages: readonly ReportedMessage[],
 ): CallToolResult {
-  const text = deps.redactor.redact(output.text + warningsSection(messages, output.text));
+  const text = masked(deps, output.text + warningsSection(messages, output.text));
   return {
     content: [{ type: "text", text }],
     structuredContent: clean(deps, { ...output.data, messages }),
@@ -327,7 +334,7 @@ function errorResult(
       : `${failure.message}\n\nNext step: ${failure.hint}`;
   return {
     isError: true,
-    content: [{ type: "text", text: deps.redactor.redact(text) }],
+    content: [{ type: "text", text: masked(deps, text) }],
     structuredContent: clean(deps, {
       ...(error instanceof ToolFailure ? error.data : {}),
       error: failure,

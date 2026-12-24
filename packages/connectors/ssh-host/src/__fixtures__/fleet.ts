@@ -18,11 +18,7 @@ import { BOOT } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { tempDir } from "@opscrew/core/testing";
 import { expect } from "vitest";
-import {
-  type AutoscaleScriptOptions,
-  autoscaleRecipeText,
-  renderAutoscaleScript,
-} from "../autoscale";
+import { autoscaleRecipeText, renderAutoscaleScript } from "../autoscale";
 import { COPY_CONTROL_KNOWN_HOSTS_REL, COPY_CONTROL_PRIVATE_KEY_REL } from "../copy-control";
 import {
   type DesiredAutoscale,
@@ -136,8 +132,6 @@ export class Fleet {
   private constructor(
     readonly root: string,
     readonly desired: DesiredAutoscale,
-    /** The script on the server, when another app there needs a higher version than this one. */
-    private readonly shared?: AutoscaleScriptOptions,
   ) {}
 
   /** Whether the installed script is the one for servers on demand. */
@@ -145,21 +139,16 @@ export class Fleet {
     return this.desired.pool !== undefined;
   }
   /** Which script the plan installs. */
-  get script(): AutoscaleScriptOptions {
-    return (
-      this.shared ?? {
-        workers: !this.pool || this.desired.workers !== undefined,
-        pool: this.pool,
-      }
-    );
+  get script(): { workers: boolean; pool: boolean } {
+    return { workers: !this.pool || this.desired.workers !== undefined, pool: this.pool };
   }
   /** The web copies' servers. */
   get web(): { name: string; address: string }[] {
     return "copies" in this.desired ? this.desired.copies : WEB.copies;
   }
 
-  static async create(desired: DesiredAutoscale, shared?: AutoscaleScriptOptions): Promise<Fleet> {
-    const fleet = new Fleet(await tempDir("opscrew-workers-"), desired, shared);
+  static async create(desired: DesiredAutoscale): Promise<Fleet> {
+    const fleet = new Fleet(await tempDir("opscrew-workers-"), desired);
     fleet.install();
     return fleet;
   }

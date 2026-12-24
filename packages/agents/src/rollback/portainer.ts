@@ -316,6 +316,27 @@ export async function finishPortainerRestore(run: RollbackRun): Promise<void> {
 }
 
 /**
+ * Once nothing can say whether the rollback's run deployed: the mark on the data restored for the
+ * image `digest` names the restore of the copy `saved` again, instead of the rollback that followed
+ * the run. That restore works then, and so does the keep rollback to the image.
+ */
+export async function offerPortainerRestore(
+  run: RollbackRun,
+  saved: string,
+  digest: string,
+): Promise<void> {
+  const place = await portainerPlace(snapshotRunOf(run));
+  const mark = await readMarkIn(place);
+  // Gone, or another version's: somebody ended this one.
+  if (mark === undefined || !mark.image.endsWith(`@${digest}`)) return;
+  const marked = await box(
+    place,
+    markScript({ image: mark.image, wayOut: wayOut(run, saved), restored: true }),
+  );
+  if (marked.exitCode !== 0) throw failed(`rewrite ${RESTORED_IMAGE_FILE}`, marked.exitCode);
+}
+
+/**
  * Once the rollback's run failed or never started:
  * 1. what is there is read, changing nothing; a failure here says so, and the next
  *    `opscrew rollback` tries again;

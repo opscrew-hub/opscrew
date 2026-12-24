@@ -44,14 +44,14 @@ import {
   StorageValuesSchema,
 } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
-import type { DispatchRepository } from "../shared/deploy-run";
+import { type DispatchRepository, followDeploy } from "../shared/deploy-run";
 import { readValidJson } from "../shared/files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
 import { type LinkKey, writeLinkKeys } from "../storage-server/keys-file";
 import { buildStorageHostPlan } from "../storage-server/provision";
 import { linksServer, type StorageValues } from "../storage-server/values";
 import { bucketKeyVariable, readAppValues, recordAppEnvText } from "../values/record";
-import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
+import { type DeployReads, requireDeploysGo } from "./deploys";
 import { recordRotation } from "./record";
 
 /** Grace window (15.5 minutes = 930 seconds) kept on the old signing key after deploy health. */

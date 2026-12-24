@@ -10,7 +10,7 @@ import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { shortImage } from "../rollback/versions";
 import { dockerLogLine, isContainerName } from "./commands";
-import { type LogLine, type LogRead, logRead } from "./lines";
+import { type LogLine, type LogRead, logRead, maskedLines } from "./lines";
 import { logPart, logParts } from "./parts";
 import type { LogOptions } from "./read";
 import { appFiles } from "./targets";
@@ -109,8 +109,8 @@ export async function readFailedLogs(
       time: raw.time,
       service: part.service,
       stream: raw.stream,
-      text: deps.redactor.redact(raw.line),
+      text: raw.line,
     }),
   );
-  return logRead(first, lines);
+  return logRead(first, maskedLines(lines, deps.redactor.redact));
 }

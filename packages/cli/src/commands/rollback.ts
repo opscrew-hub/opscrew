@@ -28,7 +28,7 @@ interface RollbackFlags extends AppEnvFlags {
   resume?: boolean;
   /** `--deploy`, with `--resume`: deploy the branch's latest commit now. */
   deploy?: boolean;
-  /** `--yes`, with `--resume`: approve the resume's GitHub settings change. */
+  /** `--yes`, with `--resume`: approve the resume when it changes only the GitHub setting. */
   yes?: boolean;
   approve?: string;
   /** `--allow-old-secrets <names>`: on Cloudflare's hosting, comma-separated. */
@@ -64,8 +64,13 @@ function checkFlags(
   if (approve !== undefined && !isPlanHash(approve)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "--approve expects the 64-character SHA-256 rollback hash an earlier run showed.",
-      { hint: `Run \`${command}\` to see the rollback and its hash.` },
+      `--approve expects the 64-character SHA-256 ${flags.resume === true ? "resume" : "rollback"} hash an earlier run showed.`,
+      {
+        hint:
+          flags.resume === true
+            ? `Run \`${command} --resume --plan-only\` to see the resume and its hash.`
+            : `Run \`${command}\` to see the rollback and its hash.`,
+      },
     );
   }
   const database = flags.database?.trim();
@@ -114,7 +119,6 @@ function checkFlags(
   if (
     flags.resume === true &&
     (flags.to !== undefined ||
-      approve !== undefined ||
       flags.allowOldSecrets !== undefined ||
       database !== undefined ||
       flags.confirm !== undefined ||
@@ -122,7 +126,7 @@ function checkFlags(
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "--resume takes no --to, --approve, --allow-old-secrets, --database, --confirm or --keep-queues: it ends the pause a rollback set, and a script gives --yes.",
+      "--resume takes no --to, --allow-old-secrets, --database, --confirm or --keep-queues: it ends the pause a rollback set, and a script gives --approve <hash>.",
       {
         hint: `Run \`${command} --resume\` (add --deploy to deploy the branch's latest commit now).`,
       },
@@ -268,8 +272,8 @@ const SUMMARY =
  * is a `promote` approval bound to its hash: a terminal asks, a script gives `--approve <hash>`,
  * and `--yes` never grants it; a database choice that changes data also needs the name `destroy
  * --env` asks for, typed or given as `--confirm <name>`. Afterwards the environment's automatic
- * deploys pause until `--resume` (whose GitHub settings change `--yes` grants; `--deploy` also
- * deploys the branch's latest commit). `--list` shows the versions, read-only. Exit codes: 0
+ * deploys pause until `--resume` (approved the same way, by its hash; `--yes` grants it too unless
+ * it changes the server; `--deploy` also deploys the branch's latest commit). `--list` shows the versions, read-only. Exit codes: 0
  * rolled back, listed, resumed or waiting for a reviewer; 1 refused or not approved; 2 error.
  */
 export function register(program: Command, ctx: CliContext): void {
@@ -299,11 +303,17 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option("--resume", "Turn the environment's automatic deploys back on after a rollback")
     .option("--deploy", "With --resume: also deploy the branch's latest commit now")
-    .option("--yes", "With --resume, in a script: approve turning the deploys back on")
-    .option("--plan-only", "Show the rollback plan and its hash without changing anything")
+    .option(
+      "--yes",
+      "With --resume, in a script: approve turning the deploys back on, except when the server's crash-loop controller paused them (that needs --approve)",
+    )
+    .option(
+      "--plan-only",
+      "Show the rollback (with --resume: the resume) and its hash without changing anything",
+    )
     .option(
       "--approve <hash>",
-      "In a script: roll back exactly as the rollback with this hash, which an earlier run showed",
+      "In a script: roll back (with --resume: resume) exactly as the run that showed this hash",
     )
     .option(
       "--allow-old-secrets <names>",
@@ -336,7 +346,11 @@ export function register(program: Command, ctx: CliContext): void {
     .action(async (flags: RollbackFlags) => {
       const given = givenFlags(flags);
       const { approve, database } = checkFlags(flags, given);
-      refusePlanOnlyWithApprove(flags.planOnly, approve, `opscrew rollback${given}`);
+      refusePlanOnlyWithApprove(
+        flags.planOnly,
+        approve,
+        `opscrew rollback${given}${flags.resume === true ? " --resume" : ""}`,
+      );
       const { app, name, flag } = await chooseEnvironment(ctx, flags, "rollback");
       const confirm = flags.confirm?.trim();
       const hashes = approve === undefined ? [] : [approve];

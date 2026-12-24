@@ -770,7 +770,7 @@ export function portainerClient(
         throw new OpsCrewError("INTERNAL", "The request function returned no body bytes.");
       }
       try {
-        return logLines(response.bytes);
+        return logLines(response.bytes, redactor.redact);
       } catch (error) {
         // Docker's error frame may echo what the container printed.
         throw redactError(error, redactor);
@@ -1282,8 +1282,9 @@ function apiError(
   } catch {
     // Not JSON: the status alone is reported.
   }
-  // Portainer's messages may echo what it was sent (a Git URL, a compose error): redact them.
-  const safe = redactor.redact(detail.replace(/\s+/g, " ").trim().slice(0, 400));
+  // Portainer's messages may echo what it was sent (a Git URL, a compose error): redact them,
+  // before the cut, so a cut can never split a secret.
+  const safe = redactor.redact(detail.replace(/\s+/g, " ").trim()).slice(0, 400);
   const suffix = safe === "" ? "" : `: ${safe}`;
   if (status === 401) {
     return new PortainerApiError(

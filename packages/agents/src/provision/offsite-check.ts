@@ -19,6 +19,7 @@ import {
   type OpenSshKeyFile,
   OpsCrewError,
   openSshKeyFile,
+  redactOutput,
   upperFirst,
 } from "@opscrew/core";
 import {
@@ -135,11 +136,11 @@ interface CheckWords {
 
 /** rclone's last error line in a one-off's output, redacted. */
 function lastError(deps: Pick<PhaseDeps, "redactor">, result: OneOffResult): string {
-  const lines = `${result.stderr}\n${result.stdout}`
+  const lines = redactOutput(`${result.stderr}\n${result.stdout}`, deps.redactor.redact)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => /(ERROR|CRITICAL) *: |Failed to /.test(line));
-  return deps.redactor.redact(lines.at(-1) ?? "").slice(0, 400);
+  return (lines.at(-1) ?? "").slice(0, 400);
 }
 
 /** The network errors rclone reports when the server can't reach the storage. */

@@ -2287,16 +2287,16 @@ async function provisionFlow(
           plan.cost.monthly.currency,
         )
       : undefined;
-  const recorded = deploymentRecord(deps, {
+  const recordOf = deploymentRecord(deps, {
     plan,
     url: outputUrl === undefined ? plan.deployment.url : committableUrl(outputUrl),
     iac: applied,
     approvals,
     setupFee,
   });
-  // The keys `app` makes for its servers on demand, once it has (100).
-  let slotKeys: Readonly<Record<string, string>> = {};
-  const record = (otherApplied: boolean) => withSlotKeys(recorded(otherApplied), slotKeys);
+  // With what later steps change in the plan, such as a mesh filter, a move they record or the keys
+  // `app` makes for its servers on demand (100).
+  const record = (otherApplied: boolean) => recordOf(otherApplied, plan);
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
 
@@ -2782,7 +2782,6 @@ async function provisionFlow(
     serverReach,
     link: {
       save: async (keys) => {
-        slotKeys = keys;
         plan = withSlotKeys(plan, keys);
         await writePlanIfChanged(deps, persisted(plan));
       },

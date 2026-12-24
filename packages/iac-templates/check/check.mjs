@@ -263,6 +263,9 @@ const POOL_HINT =
 /** A controller runs every minute or oftener: one that last ran longer ago than this doesn't run. */
 export const CONTROLLER_STALE_SECONDS = 600;
 
+/** On a server that just started, one that last ran longer ago than this doesn't run either. */
+const CONTROLLER_OFF_SECONDS = 86_400;
+
 /** A controller that gives the same reason for doing nothing for longer than this is stuck. */
 export const CONTROLLER_WAITS_SECONDS = 1800;
 
@@ -277,6 +280,7 @@ export const CONTROLLER_WAITS = {
   locked: "the app's encrypted data is locked",
   canary: "a canary release is running",
   paused: "deploys are paused",
+  unlisted: "the provider's list of its servers on demand hasn't been read yet",
   refused: "it refuses to act; its last action says why",
   failed: "its runs end with an error",
 };
@@ -1343,10 +1347,10 @@ async function checkController(check, read, io) {
  * That the app's controllers run, from the mark each run leaves (ADR 0042, "one hold", point 3): a
  * failure when one last ran over 10 minutes ago or gives the same reason for doing nothing for over
  * 30, both by the server's own clock. A server that started less than 10 minutes ago says nothing of
- * one that didn't run since. Not for an app stopped on purpose, whose servers on demand still
- * cost money until `pool` deleted them, nor for a refusal, which has its own alert
- * ({@link checkController}). Unknown when the key or the controllers are an older
- * OpsCrew's.
+ * one that didn't run since, for a day at most: one that starts again and again never gives it the
+ * time. Not for an app stopped on purpose, whose servers on demand still cost money until `pool`
+ * deleted them, nor for a refusal, which has its own alert ({@link checkController}). Unknown when the
+ * key or the controllers are an older OpsCrew's.
  */
 async function checkControllerRuns(check, read, io) {
   const { server, app } = check;
@@ -1376,9 +1380,11 @@ async function checkControllerRuns(check, read, io) {
     return undefined;
   }
   // Its timers start a minute after the server, so an old mark is from before.
+  const oldest = now - Math.min(...runs.map(({ at }) => at));
   if (
     Number(uptime) < CONTROLLER_STALE_SECONDS &&
-    runs.some(({ at }) => now - at > CONTROLLER_STALE_SECONDS)
+    oldest > CONTROLLER_STALE_SECONDS &&
+    oldest <= CONTROLLER_OFF_SECONDS
   ) {
     io.log(
       `The server ${server.id} started less than ${CONTROLLER_STALE_SECONDS / 60} minutes ago, so the next check looks at ${app}'s controllers.`,
