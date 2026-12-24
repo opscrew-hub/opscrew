@@ -27,6 +27,8 @@ const FILES: Partial<Record<GameConfigFormat, string>> = {
   sii: "server_config.sii",
   toml: "velocity.toml",
   lua: "config.lua",
+  unturned: "Servers/a/Config.txt",
+  miniyaml: "settings.yaml",
 };
 
 const int = (pointer: string, extra: Record<string, unknown> = {}) => ({
@@ -63,6 +65,8 @@ describe("the files each format takes (FR-8960)", () => {
     ["sii", ["server_config.sii", "pcserver.cfg"]],
     ["toml", ["velocity.toml"]],
     ["lua", ["config.lua", "cfg/server.cfg"]],
+    ["unturned", ["Config.txt", "Servers/a/Config_NormalDifficulty.txt"]],
+    ["miniyaml", ["settings.yaml"]],
   ])("takes a %s file at %j", (format, paths) => {
     for (const path of paths) expect(issues(format, [int("/a")], path), path).toEqual([]);
   });
@@ -75,6 +79,8 @@ describe("the files each format takes (FR-8960)", () => {
     ["sii", "a.ini", ".sii, .cfg for format: sii"],
     ["toml", "a.cfg", ".toml for format: toml"],
     ["lua", "a.txt", ".lua, .cfg for format: lua"],
+    ["unturned", "Commands.dat", ".txt for format: unturned"],
+    ["miniyaml", "a.yml", ".yaml for format: miniyaml"],
     ["json", "a.cfg", ".json, .eco, .config for format: json"],
   ])("refuses a %s file at %j, saying which it takes", (format, path, takes) => {
     expect(issues(format, [int("/a")], path)).toEqual([
@@ -102,7 +108,17 @@ describe("the files each format takes (FR-8960)", () => {
 
   it("takes a boolean's spellings in every format without its own true and false", () => {
     const flag = (pointer: string) => ({ pointer, type: "boolean", text: ["1", "0"] });
-    for (const format of ["ini", "keyvalue", "cvars", "xml", "yaml", "armacfg", "sii"] as const) {
+    for (const format of [
+      "ini",
+      "keyvalue",
+      "cvars",
+      "xml",
+      "yaml",
+      "armacfg",
+      "sii",
+      "unturned",
+      "miniyaml",
+    ] as const) {
       expect(issues(format, [flag("/a")]), format).toEqual([]);
     }
     for (const format of ["json", "toml", "lua"] as const) {
@@ -130,6 +146,10 @@ describe("the shape of each format's pointer", () => {
     ["toml", "/motd"],
     ["toml", "/advanced/compression-threshold"],
     ["lua", "/Server/Name"],
+    ["unturned", "/Version"],
+    ["unturned", "/Browser/Desc_Hint"],
+    ["miniyaml", "/Server/JoinChatDelay"],
+    ["miniyaml", "/Player/Color Ramp"],
     ["ini", "/~1Script~1Pal.PalGameWorldSettings/OptionSettings/ServerName"],
   ])("takes the %s pointer %s", (format, pointer) => {
     expect(issues(format, [int(pointer)])).toEqual([]);
@@ -144,7 +164,12 @@ describe("the shape of each format's pointer", () => {
     ["lua", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a lua pointer may name"],
     ["toml", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a toml pointer may name"],
     ["armacfg", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 an armacfg pointer"],
+    ["unturned", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 an unturned pointer"],
+    ["miniyaml", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a miniyaml pointer"],
     // Names a file of the format can't hold as one value.
+    ["miniyaml", "/a:b", 'names "a:b", which isn\'t a name a miniyaml file can hold'],
+    ["miniyaml", "/a#b", 'names "a#b", which isn\'t a name'],
+    ["miniyaml", "/ a", 'names " a", which isn\'t a name'],
     ["cvars", "/a b", 'names "a b", which isn\'t a name a cvars file can hold'],
     ["cvars", "/a;quit", 'names "a;quit", which isn\'t a name'],
     ["cvars", "/~1~1a", 'names "//a", which isn\'t a name'],
@@ -176,7 +201,7 @@ describe("the shape of each format's pointer", () => {
   });
 
   it("compares cvars, armacfg and sii names without letter case, and the others with it", () => {
-    for (const format of ["cvars", "armacfg", "sii", "ini"] as const) {
+    for (const format of ["cvars", "armacfg", "sii", "ini", "unturned"] as const) {
       expect(issues(format, [int("/Name"), int("/name")]), format).toEqual([
         "fields.1.pointer: repeats /Name; keep one field for it",
       ]);
@@ -358,6 +383,8 @@ describe("the harmless Session names (FR-8966)", () => {
     "/Script/Mordhau.MordhauGameSession",
     "/Script/Engine.GameSession",
     "TIGameSession",
+    "/Script/FactoryGame.FGSaveSession",
+    "SaveSession",
     "SessionSettings",
   ])("grants a setting in a section named %j", (section) => {
     const at = `/${section.replaceAll("/", "~1")}`;
@@ -366,7 +393,14 @@ describe("the harmless Session names (FR-8966)", () => {
       expect(gameConfigPointerIssue(`${at}/Packed/MaxSlots`, "ini", access)).toBeUndefined();
     }
     for (const key of [
-      ...["ServerPassword", "AdminPassword", "SessionId", "Session", "MyGameSession"],
+      ...[
+        "ServerPassword",
+        "AdminPassword",
+        "SessionId",
+        "Session",
+        "MyGameSession",
+        "FGSaveSession",
+      ],
       ...["Packed/ServerPassword", "Packed/MyGameSession", "MyGameSession/Slots"],
     ]) {
       expect(gameConfigPointerIssue(`${at}/${key}`, "ini", "read"), key).toMatch(/looks like/);
@@ -381,6 +415,8 @@ describe("the harmless Session names (FR-8966)", () => {
     "SessionNameGameSession",
     "Session.MyGameSession",
     "/Script/Token.MyGameSession",
+    ...["SecretSaveSession", "AuthSaveSession", "Session.MySaveSession", "MySaveSessionId"],
+    ...["MySaveSessions", "MySaveSession.Key", "MysaveSession", "MySavedSession"],
     "MyGameSessionId",
     "MyGameSessionKey",
     "MyGameSessions",
@@ -396,8 +432,20 @@ describe("the harmless Session names (FR-8966)", () => {
 
   it("allows a game's own GameSession name nowhere but in an ini section", () => {
     expect(isSecretGameConfigKey("MordhauGameSession")).toBe(true);
+    expect(isSecretGameConfigKey("FGSaveSession")).toBe(true);
+    expect(gameConfigPointerIssue("/FGSaveSession/Slots", "json", "read")).toMatch(/looks like/);
     expect(gameConfigPointerIssue("/MordhauGameSession", "ini", "read")).toMatch(/looks like/);
-    for (const format of ["json", "yaml", "toml", "lua", "armacfg", "sii", "xml"] as const) {
+    for (const format of [
+      "json",
+      "yaml",
+      "toml",
+      "lua",
+      "armacfg",
+      "sii",
+      "xml",
+      "unturned",
+      "miniyaml",
+    ] as const) {
       const issue = gameConfigPointerIssue("/MordhauGameSession/Slots", format, "read");
       expect(issue, format).toMatch(/looks like/);
     }

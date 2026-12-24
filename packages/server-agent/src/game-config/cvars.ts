@@ -14,6 +14,7 @@ import {
   type GameConfigAdapter,
   ItemList,
   MAX_CONFIG_ITEMS,
+  patchOfEmpty,
   TooManyItems,
 } from "./adapter";
 import { valueFromText } from "./lines";
@@ -81,13 +82,13 @@ interface CvarValue extends Mark {
   readonly quoted: boolean;
 }
 
-interface CvarScan extends Scan {
+export interface CvarScan extends Scan {
   /** Per setting (its {@link known} name): its values, `undefined` for one that can't be placed. */
   readonly settings: ReadonlyMap<string, readonly (CvarValue | undefined)[]>;
   /** Words, as {@link known} names, of lines with `;` and of commands: a setting among them is ambiguous. */
   readonly loose: ReadonlySet<string>;
   readonly runsOtherFiles: boolean;
-  /** The file quotes a value somewhere, so its engine reads quotes. */
+  /** The file quotes a value somewhere, so its engine reads quotes, or it has no setting yet. */
   readonly quotes: boolean;
   /** The `set` or `seta` every setting of the file has in front, or `""`. */
   readonly prefix: string;
@@ -208,7 +209,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
     settings,
     loose,
     runsOtherFiles,
-    quotes,
+    quotes: quotes || settings.size === 0,
     prefix: prefixes.size === 1 && (prefix === "set" || prefix === "seta") ? `${prefix} ` : "",
   };
 }
@@ -259,5 +260,6 @@ export const cvarsAdapter: GameConfigAdapter<SpanDoc<CvarScan>> = {
       return found.quotes ? `"${plain}"` : undefined;
     },
   }),
+  create: (set, fields) => patchOfEmpty(cvarsAdapter, set, fields),
   runsOtherFiles: (doc) => doc.scan.runsOtherFiles,
 };

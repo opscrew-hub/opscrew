@@ -552,29 +552,29 @@ One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's 
 One pull request, `claude/565-any-game`, after wave 5 is merged. T8919 to T8921 don't change the safety model
 (D17). T8922 and T8923 follow the amendment of ADR 0043 that the founder confirmed on 2026-12-24.
 
-- [ ] T8919 `list()` in every adapter, the format's detection, and the read from the server
+- [x] T8919 `list()` in every adapter, the format's detection, and the read from the server
   - **Owns:** `packages/server-agent/src/game-config/`, a new `packages/agents/src/game-settings/`
   - **Accept:** FR-8979 to FR-8982; SC-8913. The list and the plan's checks agree on every setting of the
     fixtures.
   - **Effort:** high.
-- [ ] T8920 200 settings per file, and reads of named ones
+- [x] T8920 200 settings per file, and reads of named ones
   - **Owns:** `packages/plan-schema/src/game-server.ts`, `packages/server-agent/src/game-config/edit.ts`,
     both agents' request checks, SecOps' rule
   - **Accept:** FR-8985; the bounds manifest and the reply stay below their limits at the extreme.
   - **Effort:** high.
-- [ ] T8921 The command, the MCP tool, the declaration and the guide
+- [x] T8921 The command, the MCP tool, the declaration and the guide
   - **Owns:** `packages/cli/src/commands/game.ts`, `packages/mcp-server/src/tools/`,
     `packages/plan-schema/src/declared.ts`, `docs/guide/game-server-agent.md`
   - **Accept:** FR-8979, FR-8980, FR-8983, FR-8984, FR-8986, SC-8912; the containers test on both runtimes. The JSON's shape goes
     into `contracts/game-settings.md` here, for the hosted dashboard.
   - **Effort:** high.
-- [ ] T8922 A missing INI section and a missing file
+- [x] T8922 A missing INI section and a missing file
   - **Owns:** `packages/server-agent/src/game-config/`, both agents' write and rollback paths, the approval note
   - **Accept:** FR-8987, FR-8988, D18; Insurgency: Sandstorm's empty `Game.ini` and The Front's missing file.
     Tests for a folder that is a link, a file that appears between read and write, and the rollback. The
     containers test on both runtimes.
   - **Effort:** high.
-- [ ] T8923 The `unturned` and `miniyaml` formats
+- [x] T8923 The `unturned` and `miniyaml` formats
   - **Owns:** `packages/server-agent/src/game-config/`, the formats' list in `packages/plan-schema`, the guide
   - **Accept:** FR-8989, FR-8990; the shapes of Unturned's `Config.txt` and OpenRA's `settings.yaml` as the games
     write them, round trips that change only the patched values, and the heap test.

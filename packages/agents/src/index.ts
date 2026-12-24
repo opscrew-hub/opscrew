@@ -21,6 +21,7 @@ export * from "./domain";
 export * from "./drift";
 export * from "./environments";
 export * from "./game-migrate";
+export * from "./game-settings";
 export * from "./gcp";
 export * from "./gitea";
 export * from "./headscale";
