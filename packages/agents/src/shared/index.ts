@@ -16,6 +16,7 @@ export * from "./key-permissions";
 export * from "./line-diff";
 export * from "./memory";
 export * from "./plan-file";
+export * from "./pool-record";
 export * from "./portainer-stacks";
 export * from "./provider-text";
 export * from "./public-dns";

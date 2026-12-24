@@ -202,8 +202,11 @@
     - From #552's review: whatever starts a copy on a created server (deploy, start, restore,
       rotation) first has its name in `pool.wanted`, and reads `pool.slots` again after that.
       Otherwise the program may delete the server under it.
+    - From #555: two created servers that died, with no other copy left to tell, are given up while
+      the pool stays. The removal's `stop_created` uses `created-copies.sh stop-all`, and deletes
+      that script too. `requireNoLeftPool` stays where `requireNoCreatedCopies` goes.
   - **Effort:** xhigh.
-- [ ] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
+- [x] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
   - **Accept:** points 15 and 16. A deletion that fails keeps the token and names what remains.
     `verify`, `secure`, `logs` and the resource figures count created copies, or say that they
     don't. The file that 0.2.17's `opscrew rotate controller-token` could write
@@ -224,8 +227,9 @@
       deleted, and "The servers on demand are being taken away" opens no alert. After a restart
       of `app`, the removal writes `remove 1` again with the present start.
     - From T10020 (#560): removal also deletes `.controllers/created*`, root's `slot-*`,
-      `first-boot-*` and template files, and the keys of slots that left. Two created servers that
-      died, with no other copy left to tell, are given up too.
+      `first-boot-*` and template files, and the keys of slots that left.
+    - Left to others (#555): two created servers that died while the pool stays (T10020), and
+      `retarget --server-lost app` with created servers (T10504 in feature 105).
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches

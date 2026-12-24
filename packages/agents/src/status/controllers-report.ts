@@ -29,6 +29,7 @@ import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
 import { shortImage } from "../rollback/versions";
 import { recordAutoscaleAudit, recordCrashLoopAudit } from "../scaling";
 import { readValidJson } from "../shared/files";
+import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import {
   CONTROLLERS_MARK,
   type ControllerActionEntry,
@@ -87,7 +88,7 @@ const POOL_WORDS: Record<PoolServerSummary["state"], (server: PoolServerSummary)
   waiting: (s) => `none, and no new one${when("before", s.until) || " yet"}`,
   asked: () => "about to be made",
   unsure: (s) =>
-    `making it failed, and something of it may be there and cost money; no new one${when("before", s.until) || " yet"}`,
+    `making it failed or your provider doesn't list it any more, so something of it may be there and cost money; no new one${when("before", s.until) || " yet"}`,
   making: (s) => `being made${when("since", s.since)}`,
   ready: (s) => `ready${when("since", s.since)}`,
   spare: () => "ready, without a copy: it goes unless the app needs it soon",
@@ -345,6 +346,59 @@ export async function controllerStatusReport(
   optionsOrOutput: ComponentStatusOptions | string = {},
   poolOptions?: { pool?: ServerPoolApi | undefined },
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
+  const report = await readControllerStatus(deps, plan, optionsOrOutput, poolOptions);
+  // Servers on demand that no plan names any more: nothing else in the status would say so.
+  const left = await leftPoolLine(deps, plan);
+  if (left === undefined) return report;
+  return { ...report, lines: [...report.lines, deps.redactor.redact(left)] };
+}
+
+/**
+ * What this computer can say of the servers on demand while `app` couldn't be read: the pool on its
+ * record, and what the provider answers about the pool's token. Nothing, and no question to the
+ * provider, without a record.
+ */
+export async function unreadPoolReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: { pool?: ServerPoolApi | undefined } = {},
+): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
+  const read = await unreadPoolLine(deps, plan);
+  if (read === undefined) return { lines: [] };
+  const line = deps.redactor.redact(read);
+  const isolation = await poolIsolation(deps, plan, options.pool);
+  const { poolIsolationAlert, poolIsolationNote } = isolation;
+  // A damaged record says the same in both.
+  if ((poolIsolationAlert ?? poolIsolationNote ?? line) === line) return { lines: [line] };
+  const status: ControllersStatus = { controllers: [], syncedAuditCount: 0, ...isolation };
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const [, ...isolationLines] = controllerStatusLines(status, flags);
+  return {
+    lines: [line, ...isolationLines.map((each) => deps.redactor.redact(each))],
+    controllers: status,
+  };
+}
+
+/** What the provider says about the pool's token, as an alert or a note; neither when it is fine. */
+async function poolIsolation(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  pool: ServerPoolApi | undefined,
+): Promise<Pick<ControllersStatus, "poolIsolationAlert" | "poolIsolationNote">> {
+  const probed = await reprobeAutoscalePoolToken(deps, plan, { pool });
+  if (probed?.status === "failed") return { poolIsolationAlert: probed.detail };
+  if (probed?.status === "skipped") return { poolIsolationNote: probed.reason };
+  // A provider that can't be asked says nothing about the token (T10021).
+  if (probed?.status === "error") return { poolIsolationNote: probed.detail };
+  return {};
+}
+
+async function readControllerStatus(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  optionsOrOutput: ComponentStatusOptions | string,
+  poolOptions: { pool?: ServerPoolApi | undefined } | undefined,
+): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   if (!onOneServer(plan.target.provider)) {
     return { lines: [] };
   }
@@ -352,18 +406,15 @@ export async function controllerStatusReport(
   const expected =
     planHasController(plan) ||
     approvedHashes["crash-loop"] !== undefined ||
-    approvedHashes.autoscale !== undefined;
+    approvedHashes.autoscale !== undefined ||
+    approvedHashes.pool !== undefined;
 
-  const poolReprobe = await reprobeAutoscalePoolToken(deps, plan, {
-    pool:
-      poolOptions?.pool ??
+  const { poolIsolationAlert, poolIsolationNote } = await poolIsolation(
+    deps,
+    plan,
+    poolOptions?.pool ??
       (typeof optionsOrOutput === "string" ? undefined : optionsOrOutput.services?.serverPool),
-  });
-  const poolIsolationAlert =
-    poolReprobe?.status === "failed" || poolReprobe?.status === "error"
-      ? poolReprobe.detail
-      : undefined;
-  const poolIsolationNote = poolReprobe?.status === "skipped" ? poolReprobe.reason : undefined;
+  );
 
   let stdout: string;
   let openedConnection = false;

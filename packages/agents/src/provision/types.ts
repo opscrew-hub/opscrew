@@ -509,6 +509,8 @@ export interface ProvisionResult {
    */
   leaveHomeHostPlanHash?: string;
   homeRecordsPlanHash?: string;
+  /** With `--plan-only`: what the servers on demand that leave the plan need, to approve too. */
+  poolApproval?: { hash: string; confirm?: string };
   /** With `--plan-only`: the scheduled check key's host plan hash (`check-key`), to approve too. */
   checkKeyPlanHash?: string;
   /**
