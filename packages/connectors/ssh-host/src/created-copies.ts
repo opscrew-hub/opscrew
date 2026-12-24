@@ -33,6 +33,11 @@ export const CREATED_COPIES_SCRIPT = "/usr/local/lib/opscrew/created-copies.sh";
 export const CREATED_SLOTS_FILE = "created.slots";
 /** In `.controllers`: what `round` found of each server. */
 export const CREATED_ROUND_FILE = "created.round";
+/**
+ * In `.controllers`: there while the front proxy may have another list than `active-copies`, because
+ * whoever wrote that was cut off before it told the proxy, or the proxy couldn't be told.
+ */
+export const FRONT_DUE_FILE = "front.due";
 /** In `.controllers`, one file per server's id: the host key it answered with first. */
 export const CREATED_HOSTS_DIR = "created.hosts";
 
@@ -168,8 +173,9 @@ SEEN_DIR="$CTRL_DIR/created.seen"
 HOSTS_DIR="$CTRL_DIR/${CREATED_HOSTS_DIR}"
 ROUND_FILE="$CTRL_DIR/${CREATED_ROUND_FILE}"
 TRIED_FILE="$CTRL_DIR/created.tried"
+FRONT_FILE="$CTRL_DIR/${FRONT_DUE_FILE}"
 COPY_KEY="$APP_DIR/${COPY_CONTROL_PRIVATE_KEY_REL}"
-for _p in "$APP_DIR" "$CTRL_DIR" "$SET_DIR" "$TABLE" "$SLOTS_FILE" "$WANTED_FILE" "$ACTIVE_FILE" "$SEEN_DIR" "$HOSTS_DIR" "$ROUND_FILE" "$TRIED_FILE" "$COPY_KEY" "$APP_DIR/.start.lock"; do
+for _p in "$APP_DIR" "$CTRL_DIR" "$SET_DIR" "$TABLE" "$SLOTS_FILE" "$WANTED_FILE" "$ACTIVE_FILE" "$SEEN_DIR" "$HOSTS_DIR" "$ROUND_FILE" "$TRIED_FILE" "$FRONT_FILE" "$COPY_KEY" "$APP_DIR/.start.lock"; do
   if [ -L "$_p" ]; then echo "created-copies: refusing symlink $_p" >&2; exit 2; fi
 done
 # Without its table there is no pool.
@@ -275,9 +281,10 @@ seen() {
     if [ "\${_se_id:-}" = "$ID" ]; then S_BOOT=\${_se_boot:--} S_STAMP=\${_se_stamp:--} S_SINCE=\${_se_since:--}; fi
   fi
 }
-note() { # first-boot file, stamp, silent since
-  printf '%s %s %s %s\\n' "$ID" "$1" "$2" "$3" > "$SEEN_DIR/.$NAME.new"
-  mv -f "$SEEN_DIR/.$NAME.new" "$SEEN_DIR/$NAME"
+note() { # first-boot file, stamp, silent since; two runs may be at it
+  _no=$(mktemp "$SEEN_DIR/.$NAME.XXXXXX")
+  printf '%s %s %s %s\\n' "$ID" "$1" "$2" "$3" > "$_no"
+  mv -f "$_no" "$SEEN_DIR/$NAME"
 }
 
 # Sends the image by a name of the server's own, which no registry answers for.
@@ -361,32 +368,50 @@ $NAME used"; fi
   esac
 }
 active_has() { [ -f "$ACTIVE_FILE" ] && grep -qxF "$1" "$ACTIVE_FILE"; }
+# The front proxy is told after it. Until it was, the mark says that it may have another list.
 write_active() {
   _wa=$(mktemp "$CTRL_DIR/.active-copies.XXXXXX")
   awk 'NF' > "$_wa"
+  if [ -f "$ACTIVE_FILE" ] && [ "$(cat "$_wa")" = "$(cat "$ACTIVE_FILE")" ]; then rm -f "\${_wa:?}"; return 0; fi
+  : > "$FRONT_FILE"
   chmod 0640 "$_wa"
   mv -f "$_wa" "$ACTIVE_FILE"
 }
-tell_front() { OPSCREW_CONTROLLER_LOCKED=1 sh "$CTRL_DIR/start.sh" upstreams >/dev/null 2>&1 9>&-; }
+tell_front() {
+  if OPSCREW_CONTROLLER_LOCKED=1 sh "$CTRL_DIR/start.sh" upstreams >/dev/null 2>&1 9>&-; then
+    rm -f "\${FRONT_FILE:?}" "\${TRIED_FILE:?}"
+    return 0
+  fi
+  clock > "$TRIED_FILE"
+  return 1
+}
+tried_lately() {
+  _tl=$(cat "$TRIED_FILE" 2>/dev/null) || return 1
+  case "$_tl" in "" | *[!0-9]*) return 1 ;; esac
+  _tl=$(($(clock) - _tl))
+  [ "$_tl" -ge 0 ] && [ "$_tl" -lt ${RETRY_SEC} ]
+}
+# Tells the front proxy the list that an earlier run wrote.
+front_due() {
+  if [ ! -f "$FRONT_FILE" ] || tried_lately; then return 0; fi
+  lock_app || return 0
+  _fd=0
+  if [ -f "$FRONT_FILE" ] && ! waits; then tell_front || _fd=1; fi
+  exec 9>&-
+  return "$_fd"
+}
 # No more requests go to the web copies in $1. Fails when the front proxy couldn't be told, and then
 # its list stays as it was, for the next try.
 take_out() {
   _to=" "
   for _to_name in $1; do if active_has "$_to_name"; then _to="$_to$_to_name "; fi; done
   [ "$_to" != " " ] || return 0
-  if [ "$VERB" = round ] && [ -f "$TRIED_FILE" ]; then
-    _to_ago=$(($(clock) - $(cat "$TRIED_FILE")))
-    if [ "$_to_ago" -ge 0 ] && [ "$_to_ago" -lt ${RETRY_SEC} ]; then return 1; fi
-  fi
+  if [ "$VERB" = round ] && tried_lately; then return 1; fi
   lock_app || return 1
   _to_was=$(cat "$ACTIVE_FILE")
   printf '%s\\n' "$_to_was" | awk -v out="$_to" 'index(out, " " $0 " ") == 0' | write_active
   _to_code=0
-  if tell_front; then rm -f "\${TRIED_FILE:?}"; else
-    _to_code=1
-    printf '%s\\n' "$_to_was" | write_active
-    clock > "$TRIED_FILE"
-  fi
+  if ! tell_front; then _to_code=1; printf '%s\\n' "$_to_was" | write_active; fi
   exec 9>&-
   return "$_to_code"
 }
@@ -682,6 +707,7 @@ case "$VERB" in
     for _n in $OUT_FIRST; do case "$BROUGHT" in *" $_n "*) _back="$_back $_n" ;; esac; done
     if [ -n "$_back" ] && ! put_in "$_back"; then echo "warning: The front proxy couldn't be told that$_back serve again. The controller starts them again when the load asks for it."; fi
     settle
+    front_due || echo "warning: The front proxy couldn't be told which created copies serve. app tries that again every ${RETRY_SEC / 60} minutes."
     if [ "$VERB" = round ]; then
       prepare
       write_round
