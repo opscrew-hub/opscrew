@@ -681,13 +681,23 @@ const ServerAddressesSchema = z.strictObject({
        * 105), for this way on: a later run of it doesn't ask the user again.
        */
       gaveUp: z
-        .strictObject({ mode: z.enum(["run", "finish", "abort"]), confirmedAt: z.iso.datetime() })
+        .strictObject({
+          mode: z.enum(["run", "finish", "abort"]),
+          confirmedAt: z.iso.datetime(),
+          /** The new side as well, which had the whole copy: only with `abort`. */
+          both: z.literal(true).optional(),
+        })
         .optional(),
       /**
-       * The `oldAppStoppedAt` of the maintenance window whose copy on the new side was complete when
-       * OpsCrew went back to start the old app again (feature 105), until that app runs.
+       * The `oldAppStoppedAt` of the maintenance window whose copy on the new side was complete
+       * (feature 105), until the old app runs again.
        */
       copied: z.iso.datetime().optional(),
+      /**
+       * The `oldAppStoppedAt` of the maintenance window this computer ran (feature 105), until the
+       * old app runs again: without it, `copied` missing here says nothing about the copy.
+       */
+      window: z.iso.datetime().optional(),
       /** The old side's login when it is a server the user owns (its `own`, set aside). */
       fromOwn: OwnServerSchema.optional(),
       /** The old side's connection when it is the user's Portainer (its `portainer`, set aside). */

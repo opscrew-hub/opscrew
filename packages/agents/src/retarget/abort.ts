@@ -30,6 +30,7 @@ import {
 } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
+import { forgetNewSide, newSideOnRecord } from "./both-lost";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
 import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
@@ -357,6 +358,8 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   // Both buckets' keys when the move takes the bucket along, before anything is changed.
   const keys = await movingBucketKeys(session);
   const cloudLost = isLostMove(session) && isCloudProvider(from.provider);
+  // The new side is gone as well: nothing asks it, and only what is left around it goes.
+  const bothLost = session.gaveUp?.both === true;
   // The deploy secrets may point to the new side from the deploy step on. They go back before it is
   // removed: a push deploys to the old side then, and never puts the app on the new one again,
   // wherever the abort stops. Every run stores them until that step is on record.
@@ -379,10 +382,20 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
       const networkStop = await undoMoveNetwork(session, () => recordAbort(session));
       if (networkStop !== undefined) return networkStop;
     }
-    const dnsStop = await pointDnsBack(session, flags);
-    if (dnsStop !== undefined) return dnsStop;
+    // Once the state forgot the new server, a plan of the move's root would make it again; the
+    // records were pointed back before that.
+    if ((!bothLost && move.abort === undefined) || (await newSideOnRecord(session))) {
+      const dnsStop = await pointDnsBack(session, flags);
+      if (dnsStop !== undefined) return dnsStop;
+    }
     // With a created server lost, only what an apply that stopped part way made is left to remove.
-    if (move.step !== "started" && (!cloudLost || (await abortLeftovers(session)))) {
+    const anythingLeft = async () => {
+      if (cloudLost) return abortLeftovers(session);
+      if (!bothLost) return true;
+      await recordAbort(session);
+      return forgetNewSide(session);
+    };
+    if (move.step !== "started" && (await anythingLeft())) {
       const stop = await removeNewSide(session, {
         ...options,
         beforeRemoval: pointSecretsBack,
@@ -540,7 +553,8 @@ async function restoreDeployFiles(
  * moves-only plan; puts the old side's connection back; restores the plan's target and cost, the
  * original files, and forgets the new host key. Each step is recorded in `retarget.abort.step`,
  * so an interrupted abort continues. With `options.serverLost` an old side that died before the
- * data's copy is given up first, and nothing asks it any more (`gave-up.ts`).
+ * data's copy is given up first, and nothing asks it any more (`gave-up.ts`); after the copy only
+ * when the new side is gone as well (`both-lost.ts`).
  */
 export async function abortRetarget(
   deps: PhaseDeps,
@@ -589,7 +603,7 @@ export async function abortRetarget(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
-    if (gone) await giveUpOldSide(session, "abort", options);
+    if (gone) await giveUpOldSide(session, "abort", options, gone === "both");
     // A server that is lost (105) has nothing to go back to once the new side exists.
     await requireLostAbort(session);
     // A copy before the window that was killed may have left its database dumps on the old side,

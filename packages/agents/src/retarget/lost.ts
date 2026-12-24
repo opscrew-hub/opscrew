@@ -91,7 +91,7 @@ export { LOST_NAME, lostParts, refuseUnsupportedLost } from "./lost-refusals";
 /** Three tries over about a minute before silence counts; a later run asks once. */
 const FULL_TRIES = 3;
 /** The user's own word for a machine at the old address that OpsCrew can't place. */
-const offFlag = (server: string = LOST_NAME): string => `--confirm-off ${server}`;
+export const offFlag = (server: string = LOST_NAME): string => `--confirm-off ${server}`;
 
 /**
  * True for the approval that gives a lost server up (`remote-exec`, by its title). A script grants
@@ -535,12 +535,18 @@ export function clearByHand(plan: DeployPlan, target: DeployPlan["target"]): str
 }
 
 /** What the old side can still do if it is ever switched on again (plan 3), with the commands. */
-export function comesBackText(plan: DeployPlan, target: DeployPlan["target"]): string {
+export function comesBackText(
+  plan: DeployPlan,
+  target: DeployPlan["target"],
+  which: "old" | "new" = "old",
+): string {
   const { name } = plan.app;
   const portainer = target.provider === "portainer";
-  const old = portainer ? "the machine of your old Portainer environment" : "your old server";
+  const side = portainer
+    ? `the machine of your ${which} Portainer environment`
+    : `your ${which} server`;
   return [
-    `OpsCrew could not reach ${old}, so nothing was stopped or deleted there. If it is ever switched on again, it starts its old copy of ${name}: no visitor sees it, but it can send mail and run scheduled jobs with old data. Keep it off, or wipe it.`,
+    `OpsCrew could not reach ${side}, so nothing was stopped or deleted there. If it is ever switched on again, it starts its ${which === "old" ? "old " : ""}copy of ${name}: no visitor sees it, but it can send mail and run scheduled jobs with old data. Keep it off, or wipe it.`,
     portainer
       ? "To clear it by hand:"
       : "To clear it by hand, run these commands on it before it gets network access:",

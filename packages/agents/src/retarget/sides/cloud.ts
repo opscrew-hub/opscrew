@@ -236,16 +236,21 @@ async function removeNew(
     deps.reporter.info(`There is no new ${words.noun} to delete.`);
     return undefined;
   }
+  // With both servers gone (105), the new one left OpsCrew's records before this.
+  const bothLost = session.gaveUp?.both === true;
   deps.reporter.info(
     [
       isLostMove(session)
         ? `Undoing the move deletes what a run that stopped had made on ${words.name}, and what the lost server left:`
-        : `Aborting the move deletes these resources of the new ${words.noun} on ${words.name}:`,
+        : bothLost
+          ? `Undoing the move deletes what the new ${words.noun} left on ${words.name}:`
+          : `Aborting the move deletes these resources of the new ${words.noun} on ${words.name}:`,
       ...describeChanges(preview.changes),
     ].join("\n"),
   );
   // Off a server that is lost (105), what goes is what a stopped apply made, and what that one left.
-  const stays = isLostMove(session)
+  const partsOnly = isLostMove(session) || bothLost;
+  const stays = partsOnly
     ? "No server is deleted"
     : session.gaveUp !== undefined
       ? "The app is offline, since its old server is lost"
@@ -284,11 +289,11 @@ async function removeNew(
         }
       : {
           notes: [
-            isLostMove(session)
+            partsOnly
               ? `${stays}: these are parts such as firewalls and SSH keys.`
               : `${stays}; the new ${words.noun} and what it holds are deleted.`,
           ],
-          ...(isLostMove(session)
+          ...(partsOnly
             ? {}
             : {
                 costDelta: {

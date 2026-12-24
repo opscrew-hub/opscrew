@@ -4,7 +4,8 @@
  * --server-lost app` undoes it before the data's copy, and with the copy on the new side
  * `opscrew retarget --server-lost app` goes on with the switch. The old side is asked in full first,
  * and one approval bound to its hash, with `app` typed, says what is given up. Nothing after that
- * needs the old side.
+ * needs the old side. When the new side dies too, with the copy on it, `--abort --server-lost app`
+ * undoes the move without either (`both-lost.ts`).
  *
  * This computer's record keeps that approval (`retarget.gaveUp` in `.opscrew/server.json`), so a run
  * that goes on asks the old side again but not the user. `plan.retarget.lost` stays unset: it says
@@ -23,9 +24,11 @@ import { lostWritesNote } from "../move/copies";
 import { readServerAddresses, serverOfProvider, updateServerAddresses } from "../shared";
 import { codeOf } from "../shared/errors";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
-import { byItsData, hasWholeCopy } from "./copied";
+import { askNewSide, newSideNotLost } from "./both-lost";
+import { byItsData, copyKnownElsewhere, hasWholeCopy } from "./copied";
 import { oldSideTarget } from "./layouts";
 import { comesBackText, giveUpAnswer, notLost, requireConfirmOff, rotationText } from "./lost";
+import type { LostAnswer } from "./lost-check";
 import { forgetOldServer } from "./lost-provider";
 import { LOST_FLAG, LOST_NAME, NOTHING, refused, SERVER_LOST_TITLE } from "./lost-refusals";
 import { oldPrimaries } from "./old-primary";
@@ -56,17 +59,18 @@ export function giveUpCommand(move: Pick<Retarget, "step" | "abort">): string {
 
 /**
  * Checks `--server-lost` and `--confirm-off` against the recorded `move`, as its data stands
- * ({@link byItsData}), before anything is asked:
- * whether this run gives the old side up. A move that began without it needs no word for that.
+ * ({@link byItsData}), before anything is asked: whether this run gives the old side up, or `both`
+ * when the new one has the whole copy, so only its own loss can undo the move. A move that began
+ * without its old side needs no word for that.
  * @throws OpsCrewError `INVALID_INPUT` for another name, `PHASE_PRECONDITION` where the move goes on
  * with another command.
  */
 export function givesUp(
-  move: Pick<Retarget, "step" | "abort" | "lost">,
+  move: Pick<Retarget, "step" | "abort" | "lost"> & { copyUnknown?: true },
   mode: GiveUpMode,
   options: GiveUpOptions,
   flags: string,
-): boolean {
+): false | "old" | "both" {
   const { serverLost } = options;
   requireConfirmOff(options.confirmOff, serverLost !== undefined || move.lost !== undefined);
   if (serverLost === undefined || move.lost !== undefined) return false;
@@ -77,8 +81,15 @@ export function givesUp(
       { hint: `Run \`${COMMANDS[mode]} ${LOST_FLAG}${flags}\`.` },
     );
   }
+  if (mode === "abort" && move.step === "migrated" && move.abort === undefined) return "both";
   const command = giveUpCommand(move);
-  if (command === `${COMMANDS[mode]} ${LOST_FLAG}`) return true;
+  if (command === `${COMMANDS[mode]} ${LOST_FLAG}`) return "old";
+  if (move.copyUnknown) {
+    throw refused(
+      "OpsCrew can't tell from this computer whether the new side has all of the app's data: another computer ran the maintenance window.",
+      copyKnownElsewhere(flags),
+    );
+  }
   const where =
     move.step === "switched"
       ? "Traffic goes to the new side already, so the move only has to be finished."
@@ -100,8 +111,25 @@ async function oldServerId(session: MoveSession): Promise<string | undefined> {
   return outputs === undefined ? undefined : serverOfProvider(outputs, provider)?.id;
 }
 
+/** What it means that the new side, which had the whole copy, is gone as well, line by line. */
+function bothConsequences(session: MoveSession): string[] {
+  const { plan } = session;
+  const { name } = plan.app;
+  const { provider } = plan.target;
+  const old = sideWords(oldSideTarget(moveOf(session)), "old");
+  const fresh = sideWords(plan.target, "new");
+  return [
+    `The copy of ${name}'s data on ${fresh} is lost, and so is what ${old} had: OpsCrew knows of no other copy as new as that.`,
+    `The move of ${name} to ${placeWords(plan.target)} is undone, and opscrew/plan.yaml names ${old} again.`,
+    isCloudProvider(provider)
+      ? `What ${fresh} left (such as its firewall and its SSH key) goes with a plan you approve next. The server itself only leaves OpsCrew's records: OpsCrew doesn't delete it, and one that is still there keeps costing money until you do.`
+      : `OpsCrew removes nothing from ${fresh}: it only forgets it.`,
+    `${name} is offline then, until you set it up without either server: \`${RUN_COMMAND} --to <target> ${LOST_FLAG}\` looks for copies kept elsewhere, such as your snapshots off the server, and asks what may start empty.`,
+  ];
+}
+
 /** What giving the old side up means for this command, line by line. */
-function consequences(session: MoveSession, mode: GiveUpMode, wentBack: boolean): string[] {
+async function consequences(session: MoveSession, mode: GiveUpMode): Promise<string[]> {
   const { plan } = session;
   const move = moveOf(session);
   const from = oldSideTarget(move);
@@ -109,12 +137,16 @@ function consequences(session: MoveSession, mode: GiveUpMode, wentBack: boolean)
   const old = sideWords(from, "old");
   const fresh = sideWords(plan.target, "new");
   const created = isCloudProvider(from.provider);
+  const { copyUnknown } = await byItsData(session.deps, move);
+  const wentBack = await hasWholeCopy(session.deps, move);
   if (mode === "abort") {
     return [
       `The move of ${name} to ${placeWords(plan.target)} is undone: ${fresh} goes, and opscrew/plan.yaml names ${old} again.`,
       move.oldAppStoppedAt === undefined
         ? `What the move had copied to ${fresh} so far goes with it. That was only a first copy.`
-        : `The maintenance window had begun, so ${fresh} may hold the last copy of the app's data, whole or in part, and it goes too. If you have no other copy, copy it off ${fresh} before you approve this.`,
+        : copyUnknown
+          ? `The maintenance window had begun on another computer, and OpsCrew can't tell from this computer whether it copied everything: ${fresh} may hold the last copy of the app's data, and it goes too. That computer can go on with a whole copy: run \`${RUN_COMMAND} ${LOST_FLAG}\` there instead of approving this.`
+          : `The maintenance window had begun, so ${fresh} may hold the last copy of the app's data, whole or in part, and it goes too. If you have no other copy, copy it off ${fresh} before you approve this.`,
       `${name} is offline then, until you set it up without that server: \`${RUN_COMMAND} --to <target> ${LOST_FLAG}\`.`,
     ];
   }
@@ -145,7 +177,8 @@ function consequences(session: MoveSession, mode: GiveUpMode, wentBack: boolean)
 
 /**
  * Gives the old side of an ordinary move up: asks it in full (again on every run), then the user,
- * once. From then on `session.gaveUp` is set, and no step of this run needs the old side.
+ * once. From then on `session.gaveUp` is set, and no step of this run needs the old side. With
+ * `both` (or a run that goes on from that) the new side is asked first.
  * @throws OpsCrewError `PHASE_PRECONDITION` when it answers or OpsCrew can't tell, and
  * `APPROVAL_REFUSED`; nothing was changed then.
  */
@@ -153,6 +186,8 @@ export async function giveUpOldSide(
   session: MoveSession,
   mode: GiveUpMode,
   options: GiveUpOptions,
+  /** The new side has the whole copy, so it must be gone too. */
+  both = false,
 ): Promise<void> {
   const { deps, plan } = session;
   const from = oldSideTarget(moveOf(session));
@@ -161,6 +196,19 @@ export async function giveUpOldSide(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const command = `${COMMANDS[mode]} ${LOST_FLAG}`;
+  const recorded = (await readServerAddresses(deps.paths)).retarget?.gaveUp;
+  const abortStep = moveOf(session).abort?.step;
+  const without = both || (mode === "abort" && recorded?.mode === "abort" && !!recorded.both);
+  let fresh: Extract<LostAnswer, { kind: "lost" }> | undefined;
+  // Once it is out of OpsCrew's records, nothing is left to ask about.
+  if (without && (abortStep === undefined || abortStep === "started")) {
+    const asked = await askNewSide(session, options.confirmOff !== undefined);
+    if (asked.kind !== "lost") {
+      if (recorded !== undefined) await record(session, undefined);
+      throw newSideNotLost(session, asked, flags);
+    }
+    fresh = asked;
+  }
   const answer = await giveUpAnswer(session, {
     confirmedOff: options.confirmOff !== undefined,
     id: await oldServerId(session),
@@ -171,30 +219,41 @@ export async function giveUpOldSide(
       prepare: () => useLayout(session, mode === "finish" ? "switched" : "both"),
     }),
   });
-  const recorded = (await readServerAddresses(deps.paths)).retarget?.gaveUp;
   if (answer.kind !== "lost") {
     if (recorded !== undefined) await record(session, undefined);
-    const without = `Run \`${COMMANDS[mode]}${flags}\` without --server-lost`;
+    const plain = `Run \`${COMMANDS[mode]}${flags}\` without --server-lost`;
     const hint =
       mode === "finish" && created
-        ? `${without}: it deletes the server there and needs no answer from it.`
-        : `${without} if it runs. ${answer.hint}`;
+        ? `${plain}: it deletes the server there and needs no answer from it.`
+        : `${plain} if it runs. ${answer.hint}`;
     throw notLost(old, answer, NOTHING, answer.kind === "answers" ? hint : answer.hint);
   }
-  if (recorded?.mode !== mode) {
+  if (recorded?.mode !== mode || (without && recorded.both !== true)) {
     const comesBack = !(created && answer.proof === "deleted");
     const details = [
-      `${upperFirst(old)} is given up.`,
+      without
+        ? `${upperFirst(old)} and ${sideWords(plan.target, "new")} are given up.`
+        : `${upperFirst(old)} is given up.`,
       "",
       "What OpsCrew asked, and what answered:",
-      ...answer.lines.map((line) => `  - ${line}`),
+      ...[...answer.lines, ...(fresh?.lines ?? [])].map((line) => `  - ${line}`),
       "",
-      ...consequences(session, mode, await hasWholeCopy(deps, moveOf(session))),
+      ...(without ? bothConsequences(session) : await consequences(session, mode)),
       ...(comesBack ? ["", comesBackText(plan, from)] : []),
+      ...(without && !(isCloudProvider(plan.target.provider) && fresh?.proof === "deleted")
+        ? ["", comesBackText(plan, plan.target, "new")]
+        : []),
       ...rotationText(plan, flags),
     ].join("\n");
     const hash = sha256Hex(
-      canonicalJson({ environment, mode, target: plan.target, from, details }),
+      canonicalJson({
+        environment,
+        mode,
+        target: plan.target,
+        from,
+        details,
+        ...(without ? { both: true } : {}),
+      }),
     );
     const approval = await deps.approvals.request({
       kind: "remote-exec",
@@ -214,35 +273,41 @@ export async function giveUpOldSide(
       );
     }
     if (session.approve === hash) session.approve = undefined;
-    await record(session, { mode, confirmedAt: deps.clock.now().toISOString() });
+    await record(session, {
+      mode,
+      confirmedAt: deps.clock.now().toISOString(),
+      ...(without ? { both: true } : {}),
+    });
   }
   await auditMove(session, {
     kind: "phase",
     action: "retarget server lost",
     decision: "approved",
-    detail: `${old} counts as lost (proof: ${answer.proof}). ${answer.lines.join(" ")}`,
+    detail: `${old} counts as lost (proof: ${answer.proof}). ${answer.lines.join(" ")}${fresh === undefined ? "" : ` So does ${sideWords(plan.target, "new")} (proof: ${fresh.proof}). ${fresh.lines.join(" ")}`}`,
   });
   session.gaveUp = {
     proof: answer.proof,
     confirmedAt: recorded?.confirmedAt ?? deps.clock.now().toISOString(),
+    ...(without ? { both: true } : {}),
   };
   // Every command a stop names keeps the flag.
   session.command = command;
-  if (!created) return;
+  if (!created && !(without && isCloudProvider(plan.target.provider))) return;
   if (mode === "finish") {
     // One its provider cancelled ends by itself, and one that isn't proven deleted may still be
     // there: the removal takes only what is around it.
     if (answer.proof === "silent") await forgetOldServer(session);
     return;
   }
-  // The state still has that server, and an engine that looked for it would want to make it again.
+  // The state still has that server (or the new one that is gone too), and an engine that looked for
+  // it would want to make it again.
   // Until it is out of the root, plans go by the state alone.
   session.env = { ...session.env, TF_CLI_ARGS_plan: "-refresh=false" };
 }
 
 async function record(
   session: MoveSession,
-  gaveUp: { mode: GiveUpMode; confirmedAt: string } | undefined,
+  gaveUp: { mode: GiveUpMode; confirmedAt: string; both?: true } | undefined,
 ): Promise<void> {
   await updateServerAddresses(session.deps.paths, (current) => {
     const { gaveUp: _before, ...move } = current.retarget ?? {};
@@ -267,9 +332,12 @@ export async function needsOldSide<T>(
     const { root, environment, app } = session.deps.paths;
     const flags = await commandFlags(root, environment, app);
     const old = sideWords(move.from.target, "old");
+    const stands = await byItsData(session.deps, move);
     const way =
       move.lost === undefined
-        ? `If ${old} is gone for good, run \`${giveUpCommand(await byItsData(session.deps, move))}${flags}\`: it asks whether it still exists, and goes on without it.`
+        ? stands.copyUnknown
+          ? `If ${old} is gone for good: ${copyKnownElsewhere(flags)}`
+          : `If ${old} is gone for good, run \`${giveUpCommand(stands)}${flags}\`: it asks whether it still exists, and goes on without it.`
         : `Or switch that server off, which counts as gone, and run \`${FINISH_COMMAND}${flags}\` again: OpsCrew then only forgets it.`;
     throw new OpsCrewError(codeOf(error), error.message, {
       hint: `${error.hint === undefined ? "" : `${error.hint} `}${way}`,

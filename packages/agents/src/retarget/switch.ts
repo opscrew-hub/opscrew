@@ -19,7 +19,7 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
-import { noteWholeCopy } from "./copied";
+import { newSideGoneToo, noteWholeCopy } from "./copied";
 import {
   dnssrvMove,
   lowerDnssrvTtl,
@@ -155,11 +155,12 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   // Neither has one that died later: with the data on the new side, the next run only switches.
   if (isLostMove(session) || session.gaveUp !== undefined) {
     const hint = hintOf(cause).trim();
+    const goneToo = copied && !isLostMove(session) ? ` ${await goneTooHint(session)}` : "";
     return new OpsCrewError(
       codeOf(cause),
       `${what}. Your app stays offline until it goes through.`,
       {
-        hint: `${hint === "" || /[.!?]$/.test(hint) ? hint : `${hint}.`} When you are ready, run \`${session.command}\` again.`.trim(),
+        hint: `${hint === "" || /[.!?]$/.test(hint) ? hint : `${hint}.`} When you are ready, run \`${session.command}\` again.${goneToo}`.trim(),
       },
     );
   }
@@ -169,7 +170,7 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   await saveMove(session, { ...moveOf(session), step: "deployed" });
   await auditStep(session, "deployed", "back to the step before the maintenance window");
   try {
-    await needsOldSide(session, () => restartOldApp(session, `${what}, and `, copied));
+    await needsOldSide(session, () => restartOldApp(session, `${what}, and `));
   } catch (error) {
     return asOpsCrewError(error);
   }
@@ -191,6 +192,15 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
     {
       hint: `${before === "" ? "" : `${before} `}When you are ready, ${again}, or \`${ABORT_COMMAND}\` to undo the move.`,
     },
+  );
+}
+
+/** The way out of a move that goes on from the whole copy when the new side is gone as well. */
+async function goneTooHint(session: MoveSession): Promise<string> {
+  const { root, environment, app } = session.deps.paths;
+  return newSideGoneToo(
+    sideWords(session.plan.target, "new"),
+    await commandFlags(root, environment, app),
   );
 }
 
@@ -288,10 +298,9 @@ async function switchManagedDns(
   deps.reporter.step(`Planning the switch of ${plan.dns.domain} to ${fresh}`);
   const lost = isLostMove(session);
   // An old server that was deleted at its provider is one the plan would make again.
+  const givenUp = session.gaveUp !== undefined;
   const goneHint =
-    move.step === "migrated" &&
-    session.gaveUp === undefined &&
-    isCloudProvider(move.from.target.provider)
+    move.step === "migrated" && !givenUp && isCloudProvider(move.from.target.provider)
       ? ` If ${old} was deleted or is gone for good, run \`${giveUpCommand(move)}\` instead: the new side has all the data already.`
       : "";
   const files = await useLayout(session, lost ? "finish" : "switched");
@@ -299,8 +308,8 @@ async function switchManagedDns(
     session,
     "new",
     "DNS switch",
-    lost
-      ? `The infrastructure no longer matches what OpsCrew applied. Look at the changes above and at the records in the Cloudflare dashboard (DNS → Records), put back what someone changed there, then run \`${RUN_COMMAND}\` again.`
+    lost || givenUp
+      ? `The infrastructure no longer matches what OpsCrew applied. Look at the changes above and at the records in the Cloudflare dashboard (DNS → Records), put back what someone changed there, then run \`${givenUp ? session.command : RUN_COMMAND}\` again.${givenUp ? ` ${await goneTooHint(session)}` : ""}`
       : `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.${goneHint}`,
   );
   const adopted =
