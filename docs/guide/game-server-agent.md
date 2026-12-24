@@ -728,11 +728,15 @@ runs:
 - **Where the path starts.** On bare-metal LinuxGSM, paths start in the game's `serverfiles`
   folder (`/srv/gamesrv/<app>/serverfiles`). In Docker they start in `dataDir`, like a legacy
   entry. A LinuxGSM Docker image keeps its files in `serverfiles` there, so the same Arma
-  Reforger file is `serverfiles/armarserver_config.json` in Docker.
-- **Where the grants come from.** A declared app's `game.agent.writableConfigs` in
-  [`opscrew/declared.yaml`](declared-app.md) may hold typed entries for the bare-metal runtime;
-  design copies them into the plan unchanged. For Docker, typed entries come only from
-  `opscrew/plan.yaml`. A game template or the dashboard may propose fields; only the plan you
+  Reforger file is `serverfiles/armarserver_config.json` in Docker. For a bare-metal game,
+  `opscrew/declared.yaml` refuses a path that begins with `serverfiles/`, `worldDir` and
+  `buildMarkerPath` included, and names the path to write instead.
+- **Where the grants come from.** On bare-metal LinuxGSM,
+  [`opscrew/declared.yaml`](declared-app.md#game) can grant files in one of two fields, never both.
+  `game.writableConfigs` replaces only the plan's list and allows `config-edit`; the agent's other
+  settings stay as they are in the plan. `game.agent.writableConfigs` is part of a complete agent,
+  which replaces all of them. Design copies the entries into the plan unchanged. For Docker, typed
+  entries come only from `opscrew/plan.yaml`. A game template or the dashboard may propose fields; only the plan you
   approve grants them.
 - **What the approval shows.** The approval note and a line of the design summary list every
   typed file with its format and the fields owners may change, and say which files change only
