@@ -19,6 +19,7 @@ import {
   errorMessage,
   OpsCrewError,
   type Redactor,
+  redactOutput,
   replaceNames,
 } from "@opscrew/core";
 import { IMAGES, type ProviderBucket } from "@opscrew/iac-templates";
@@ -95,8 +96,7 @@ function lastLines(
   stderr: string,
   exitCode: number,
 ): string {
-  const said = redactor
-    .redact(stderr || stdout)
+  const said = redactOutput(stderr || stdout, redactor.redact)
     .trim()
     .split("\n")
     .slice(-5)

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type HostFacts, inspectHost, isPublicAddress } from "@opscrew/connector-ssh-host";
 import type { CommandResult, PhaseName, RemoteExec } from "@opscrew/contracts";
-import { errorMessage, OpsCrewError, upperFirst } from "@opscrew/core";
+import { errorMessage, OpsCrewError, redactOutput, upperFirst } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -563,8 +563,7 @@ export async function connectAndInspectOwnServer(
 
 /** ssh's own words about a failed login: the last lines of its redacted output, for a hint. */
 function sshSaid(deps: Pick<OwnServerDeps, "redactor">, stderr: string): string {
-  const lines = deps.redactor
-    .redact(stderr)
+  const lines = redactOutput(stderr, deps.redactor.redact)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("**") && !/^@+$/.test(line));

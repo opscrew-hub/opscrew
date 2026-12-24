@@ -27,6 +27,7 @@ import {
   listText,
   OpsCrewError,
   readTextIfExists,
+  redactOutput,
   sha256Hex,
   tfstateFile,
   toPosixRelative,
@@ -506,7 +507,7 @@ async function applyRotationPlan(
     return result.outputs;
   }
   await discardSaved(saved.planFile);
-  const log = deps.redactor.redact(result.log);
+  const log = redactOutput(result.log, deps.redactor.redact);
   if (/Saved plan is stale/i.test(log)) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",

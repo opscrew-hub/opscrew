@@ -4,7 +4,14 @@
  * not the approved one. Idempotent and resumable: steps already in place are skipped.
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, isBcryptHash, isPlanHash, OpsCrewError, Redactor } from "@opscrew/core";
+import {
+  canonicalJson,
+  isBcryptHash,
+  isPlanHash,
+  OpsCrewError,
+  Redactor,
+  redactOutput,
+} from "@opscrew/core";
 import { z } from "zod";
 import {
   addonTaken,
@@ -467,7 +474,7 @@ function nextStep(command: string): string {
  */
 function detail(result: CommandResult, redactor: Redactor): string {
   if (result.timedOut) return "it took too long";
-  const lines = linesOf(redactor.redact(result.stderr));
+  const lines = linesOf(redactOutput(result.stderr, redactor.redact));
   const own = lines.filter((line) => line.startsWith("opscrew: ")).map((line) => line.slice(9));
   const text = own.length > 0 ? own.join(" ") : lines.slice(-3).join(" / ");
   const clipped = text.length > 500 ? `${text.slice(0, 500)}…` : text;

@@ -1,5 +1,5 @@
 import type { CommandResult, Finding, ScanContext, Scanner } from "@opscrew/contracts";
-import { findExecutable, isRecord, Redactor } from "@opscrew/core";
+import { findExecutable, isRecord, Redactor, redactOutput } from "@opscrew/core";
 
 /** Options shared by the external scanner adapters. */
 export interface ExternalScannerOptions {
@@ -90,7 +90,7 @@ export function parseJsonOutput(tool: string, stdout: string): unknown {
 
 /** Last few lines of a failed command's output, redacted first, for the scanner's failure reason. */
 export function failure(tool: string, result: CommandResult): Error {
-  const said = new Redactor().redact(result.stderr || result.stdout);
+  const said = redactOutput(result.stderr || result.stdout, new Redactor().redact);
   const detail = said.trim().split(/\r?\n/).slice(-3).join(" ");
   const why = result.timedOut ? "timed out" : `exited with code ${result.exitCode}`;
   return new Error(`${tool} ${why}${detail ? `: ${detail}` : "."}`);

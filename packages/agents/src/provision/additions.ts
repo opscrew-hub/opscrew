@@ -14,6 +14,7 @@ import {
   OpsCrewError,
   type Redactor,
   readTextIfExists,
+  redactOutput,
   selfSignedClientCertificate,
   toPosixRelative,
 } from "@opscrew/core";
@@ -48,8 +49,7 @@ const PULL_TIMEOUT_MS = 30 * 60_000;
 
 /** The last lines of a command's redacted answer, its errors last. */
 function lastLines(redactor: Pick<Redactor, "redact">, result: CommandResult): string {
-  return redactor
-    .redact(`${result.stdout}\n${result.stderr}`)
+  return redactOutput(`${result.stdout}\n${result.stderr}`, redactor.redact)
     .trim()
     .split("\n")
     .slice(-8)

@@ -19,6 +19,7 @@ import {
   OpsCrewError,
   plural,
   readTextIfExists,
+  redactOutput,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -226,7 +227,7 @@ export async function applyApprovedPlan(
   }
   await audit(result.ok);
   if (!result.ok) {
-    const log = lastLines(deps.redactor.redact(result.log));
+    const log = lastLines(redactOutput(result.log, deps.redactor.redact));
     throw new OpsCrewError("ENGINE_FAILED", `${upperFirst(options.what)} failed:\n${log}`, {
       hint: options.hint,
     });
