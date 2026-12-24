@@ -1,5 +1,6 @@
 // Feature 100, T10021 (ADR 0042, amendment of 2026-12-23, points 15 and 16): taking away the servers
 // on demand that the plan doesn't have (any more), or all of them.
+import { join } from "node:path";
 import {
   HostApplyError,
   type HostPlan,
@@ -459,7 +460,7 @@ describe("removeCreatedServers", () => {
 describe("while a credential rotation is unfinished", () => {
   const HELD: Partial<CommandResult> = { stdout: "pool_program:yes\npool_held:rotation\n" };
   const PUT_BACK =
-    /Put scaling\.pool back in opscrew\/plan\.yaml as it was when the rotation began/;
+    /^Put opscrew\/ back as it was when the rotation began.*with scaling\.pool out of opscrew\/plan\.yaml, run/;
 
   /** Each way OpsCrew learns of one, and what it says to do. */
   const ways: [string, Parameters<typeof world>[0], RegExp, RegExp][] = [
@@ -514,6 +515,17 @@ describe("while a credential rotation is unfinished", () => {
       expect([w.applied, w.handler.requests, w.deps.reporter.text()]).toEqual([[], [], ""]);
     },
   );
+
+  it("names the plan of the environment it runs for", async () => {
+    const w = await world({ rotation: {}, app: HELD });
+    const plan = join(w.deps.paths.root, "opscrew", "environments", "staging", "plan.yaml");
+    const paths = { ...w.deps.paths, files: { ...w.deps.paths.files, plan } };
+    await expect(
+      requireNoRotationNeedsPool({ ...w.deps, paths }, w.input(PLAN)),
+    ).rejects.toMatchObject({
+      hint: expect.stringContaining("out of opscrew/environments/staging/plan.yaml, run"),
+    });
+  });
 
   it.each(ways)("shows no plan during one %s", async (_what, options, message) => {
     const w = await world(options);

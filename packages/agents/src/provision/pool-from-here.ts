@@ -134,7 +134,9 @@ function byHand(
 ): string {
   // Without the record, slots with keys in the plan would name the pool again.
   const fromPlan =
-    plan.scaling?.pool === undefined ? "" : " and take scaling.pool out of opscrew/plan.yaml";
+    plan.scaling?.pool === undefined
+      ? ""
+      : ` and take scaling.pool out of ${toPosixRelative(deps.paths.root, deps.paths.files.plan)}`;
   const { displayName, consoleUrl } = cloudProvider(record.provider);
   return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))}${fromPlan}.`;
 }
@@ -286,7 +288,7 @@ async function requireNoProgram(
     "PHASE_PRECONDITION",
     `The server app of ${input.plan.app.name} answers and has the program that makes and deletes its servers on demand, so OpsCrew doesn't delete them from this computer. Nothing was deleted.`,
     {
-      hint: "Take the pool out of opscrew/plan.yaml and run `opscrew provision`: the program deletes them.",
+      hint: `Take the pool out of ${toPosixRelative(deps.paths.root, deps.paths.files.plan)} and run \`opscrew provision\`: the program deletes them.`,
     },
   );
 }

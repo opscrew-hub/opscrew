@@ -27,7 +27,13 @@ import type {
   Reporter,
   UserFacingError,
 } from "@opscrew/contracts";
-import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
+import {
+  errorText,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  toPosixRelative,
+} from "@opscrew/core";
 import { checkEnvironmentKey, IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, onOneServer, poolServers } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -228,7 +234,7 @@ async function requireNoRotation(
       pending.step === "switched" ? "" : `, or put the old values back with \`${rotate} --undo\``;
     throw new RotationNeedsPoolError(
       `The rotation of ${listText(pending.names)} in ${environment} is unfinished, and ${why}`,
-      `Put scaling.pool back in opscrew/plan.yaml as it was when the rotation began, then finish it with \`${rotate}\`${undo}. After that take scaling.pool out again and run \`${command}\`.`,
+      `Put opscrew/ back as it was when the rotation began, then finish it with \`${rotate}\`${undo}. After that, with scaling.pool out of ${toPosixRelative(root, deps.paths.files.plan)}, run \`${command}\`.`,
     );
   }
   const pause = pausedByRotation(deps, input);
@@ -606,7 +612,7 @@ async function removeOnApp(
     // `rotate` takes the pool from this computer's record or from the plan.
     const elsewhere =
       known === undefined && (what === "left" || plan.scaling?.pool === undefined)
-        ? `, on the computer that set the pool up: ${rotate}. This computer has no record of the pool, so here that command works only once you put scaling.pool back in opscrew/plan.yaml as it was; take it out again afterwards.`
+        ? `, on the computer that set the pool up: ${rotate}. This computer has no record of the pool, so here that command works only once you put scaling.pool back in ${toPosixRelative(root, deps.paths.files.plan)} as it was; take it out again afterwards.`
         : `: ${rotate}.`;
     throw new OpsCrewError(
       "COMMAND_FAILED",
