@@ -657,7 +657,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     ];
     const looks = projects.flatMap((project) => [
       ...INSTANCE_KINDS.map((kind) => async () => {
-        const filter = project === undefined ? {} : { project };
+        const filter: Record<string, string> = project === undefined ? {} : { project };
         const things = await listEverywhere(client, kind, instanceThingSchema, filter);
         for (const thing of things ?? []) {
           const pools =
@@ -673,7 +673,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
       }),
       ...PRODUCTS.map(({ what, path, needsProject }) => async () => {
         if (project === undefined && needsProject) return;
-        const query = project === undefined ? {} : { project_id: project };
+        const query: Record<string, string> = project ? { project_id: project } : {};
         if (await isAllowed(path, query)) products.add(what);
       }),
     ]);
