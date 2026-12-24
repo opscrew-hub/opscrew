@@ -9,6 +9,7 @@
 import { join } from "node:path";
 import type { ServerPoolApi } from "@opscrew/contracts";
 import {
+  bootIdOf,
   type PoolRecipe,
   PoolRecipeSchema,
   type PoolSlotState,
@@ -321,6 +322,8 @@ export const CONTROLLERS_READ_SNIPPET = [
   'sha256sum .controllers/pool.json 2>/dev/null | cut -d " " -f 1;',
   `echo '${CONTROLLERS_MARK}pool-recipe';`,
   'head -c 32768 .controllers/pool.json 2>/dev/null; echo "";',
+  `echo '${CONTROLLERS_MARK}pool-boot';`,
+  'head -n 1 /proc/sys/kernel/random/boot_id 2>/dev/null; echo "";',
   `echo '${CONTROLLERS_MARK}pool-slots';`,
   // The next mark keeps a line of its own, also after a file that was cut short.
   "awk 1 .controllers/pool.slots 2>/dev/null; fi;",
@@ -423,15 +426,14 @@ function lastRuns(lines: readonly string[] | undefined): Map<string, ControllerL
     const match = /^([a-z-]+) (\d{1,12}) ([a-z][a-z-]{0,31}) (\d{1,12})$/.exec(line.trim());
     if (match === null) continue;
     const [, controller = "", at, result = "", since] = match;
-    const waits = !["ok", "new", "refused"].includes(result);
+    // The timers go on while the app is stopped on purpose, and then the runs do nothing.
+    const waits = !["ok", "new", "refused", "stopped"].includes(result);
     const alert =
-      result === "stopped"
-        ? undefined
-        : now - Number(at) > CONTROLLER_STALE_SECONDS
-          ? "stale"
-          : waits && now - Number(since) > CONTROLLER_WAITS_SECONDS
-            ? "waits"
-            : undefined;
+      now - Number(at) > CONTROLLER_STALE_SECONDS
+        ? "stale"
+        : waits && now - Number(since) > CONTROLLER_WAITS_SECONDS
+          ? "waits"
+          : undefined;
     const iso = (seconds: string | undefined) => new Date(Number(seconds) * 1000).toISOString();
     runs.set(controller, {
       at: iso(at),
@@ -519,7 +521,7 @@ const POOL_WORDS: Record<PoolServerSummary["state"], (server: PoolServerSummary)
 /** `status`'s line on the servers on demand. */
 function poolLine(pool: PoolServerSummary[] | "unreadable"): string {
   if (pool === "unreadable") {
-    return "    Servers: not known: .controllers/pool.slots can't be read. Its program writes it again when it next runs; until then, look at your provider for what exists.";
+    return "    Servers: not known: .controllers/pool.slots is missing, damaged or from before the server's last restart. Its program writes it again when it next runs; until then, look at your provider for what exists.";
   }
   if (pool.length === 0) return "    Servers: none now, so they cost nothing";
   return `    Servers: ${listText(pool.map((s) => `${s.name} (${POOL_WORDS[s.state](s)})`))}`;
@@ -597,7 +599,7 @@ export function parseControllersOutput(
 
   const poolHash = parseHashSection(parts.get("pool-hash"));
   const poolRecipe = parseJsonSection(parts.get("pool-recipe"), PoolRecipeSchema);
-  const pool = poolSummary(parts.get("pool-slots"));
+  const pool = poolSummary(parts.get("pool-slots"), parts.get("pool-boot"));
 
   const controllers: ControllerStateSummary[] = [];
   const runs = lastRuns(parts.get("runs"));
@@ -776,10 +778,16 @@ export function parseControllersOutput(
   return { present: true, entries, controllers };
 }
 
-/** The `pool-slots` section, without the slots that are simply free. */
-function poolSummary(lines: readonly string[] | undefined): PoolServerSummary[] | "unreadable" {
+/**
+ * The `pool-slots` section, without the slots that are simply free. One from an earlier start of the
+ * server (`pool-boot`) may have come back with an image of it, so it says nothing.
+ */
+function poolSummary(
+  lines: readonly string[] | undefined,
+  boot: readonly string[] | undefined,
+): PoolServerSummary[] | "unreadable" {
   const record = parsePoolSlots(`${lines?.join("\n").trimEnd() ?? ""}\n`);
-  if (record === undefined) return "unreadable";
+  if (record === undefined || record.boot !== bootIdOf(boot?.[0])) return "unreadable";
   const iso = (seconds: number | undefined) =>
     seconds === undefined || seconds * 1000 > MAX_DATE_MS
       ? undefined

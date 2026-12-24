@@ -30,6 +30,13 @@ export const CONTROLLER_RUN_RESULTS = [
   "failed",
 ] as const;
 
+/**
+ * Sets `BOOT` to what names the server's present start, or `-` where nothing does. `pool.wanted` and
+ * `pool.slots` have it, so what came back with an image of `app` isn't taken for this start's.
+ */
+export const BOOT_ID_SH = `BOOT=$(head -n 1 "\${OPSCREW_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null) || BOOT=""
+case "$BOOT" in ''|*[!0-9a-f-]*) BOOT=- ;; esac`;
+
 /** A refusal that lasts is logged again after this many seconds. */
 export const REFUSAL_REPEAT_SEC = 3600;
 

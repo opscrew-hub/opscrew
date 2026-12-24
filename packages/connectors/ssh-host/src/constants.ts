@@ -383,6 +383,21 @@ export function drillProject(app: string): { name: string; data: string } {
 /** The controllers' append-only action log in the app's folder (ADR 0042 D9). */
 export const CONTROLLER_ACTIONS_LOG = ".controllers/actions.log";
 
+/** In {@link CONTROLLER_READ}: the newest open alert, where each controller's newest line counts. */
+const NEWEST_ALERT =
+  "{last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}";
+
+/**
+ * The same in the longer form of the check key's command: of the alerts that are open, always the same
+ * one, so two that last, each said again every hour, never take turns. First a crash loop, then the
+ * servers on demand, which cost money, then the scaling; of one controller `refused-state` first.
+ * - A line that is no alert closes all of its controller's alerts.
+ * - Of a crash loop only the newest counts, and `recipe-changed` ends what its controller said before.
+ * - Another alert is over when its controller said something else an hour and a half after it.
+ */
+const LASTING_ALERT =
+  "{split(t,p,/[^0-9]/); y=p[1]; m=p[2]-3; if (m<0) {m+=12; y--} n=1440*(365*y+int(y/4)-int(y/100)+int(y/400)+int((153*m+2)/5)+p[3])+60*p[4]+p[5]; if (c ~ /^crash/ || (act s was[c]) ~ /^recipe| recipe/) from[c]=NR; was[c]=act; newest[c]=n; k=c s act; at[k]=n; seq[k]=NR; last[k]=t} else {from[c]=NR+1; was[c]=z}}} END {out=z; for (k in last) {split(k,q,s); c=q[1]; n=newest[c]-at[k]; if (seq[k]<from[c] || n>=90 || n<=-90) continue; r=(c ~ /^crash/ ? 1 : c ~ /^pool/ ? 2 : 3) (q[2] ~ /^refused-state/ ? 1 : q[2] ~ /^refused-budget/ ? 2 : 3) s k; if (out==z || r<best) {best=r; out=last[k] s k}} if (out!=z) print out}";
+
 /**
  * The part of {@link CHECK_KEY_COMMAND} that reads an app's latest unresolved alerting line from
  * `.controllers/actions.log` (ADR 0042 D9). Bounded to the last 200 lines; prints only
@@ -390,7 +405,7 @@ export const CONTROLLER_ACTIONS_LOG = ".controllers/actions.log";
  * after `controller` when no alert is open. Uses zero double quotes so it sits inside OpenSSH's
  * `command="..."`.
  */
-const CONTROLLER_READ = `echo scheduled $a controller $(test -f $d${CONTROLLER_ACTIONS_LOG} && tail -n 200 $d${CONTROLLER_ACTIONS_LOG} 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');`;
+const CONTROLLER_READ = `echo scheduled $a controller $(test -f $d${CONTROLLER_ACTIONS_LOG} && tail -n 200 $d${CONTROLLER_ACTIONS_LOG} 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) ${NEWEST_ALERT}');`;
 
 /**
  * The part of {@link CHECK_KEY_COMMAND} that reads an app's `.stopped` marker (feature 079,
@@ -509,14 +524,14 @@ const STOPPED_CHECK_KEY_TAIL = [
 
 /**
  * What the scheduled check reads of the marks the controllers' runs leave (`controller-run.ts`):
- * `scheduled <app> runs <the server's clock>`, then for each controller `scheduled <app> run
- * <controller> <when it last ran> <result> <since>`, only from a line in that form. With
+ * `scheduled <app> runs <the server's clock> <seconds since it started>`, then for each controller
+ * `scheduled <app> run <controller> <when it last ran> <result> <since>`, only from a line in that form. With
  * {@link STANDBY_READ} it is all that the longer form of the check key's command has, which a
  * server of an app with a PostgreSQL standby or a scaling controller gets: one form for both, so
  * two apps on one server never put each other's key line back.
  */
 const RUNS_READ =
-  "echo scheduled $a runs $(date +%s); for c in crash-loop autoscale pool; do sed -nE '1s/^([0-9]{1,12} [a-z][a-z-]{0,31} [0-9]{1,12})$/scheduled '$a' run '$c' \\1/p' $d.controllers/$c.run 2>/dev/null || true; done;";
+  "echo scheduled $a runs $(date +%s) $(cut -d. -f1 /proc/uptime 2>/dev/null); for c in crash-loop autoscale pool; do sed -nE '1s/^([0-9]{1,12} [a-z][a-z-]{0,31} [0-9]{1,12})$/scheduled '$a' run '$c' \\1/p' $d.controllers/$c.run 2>/dev/null || true; done;";
 
 /** The end of {@link checkKeyCommand}, up to the loop's `done`. */
 const CHECK_KEY_LOOP = [
@@ -536,9 +551,9 @@ const CHECK_KEY_TAIL = `${CHECK_KEY_LOOP} done`;
 
 /**
  * The end of the longer form ({@link checkKeyCommand}'s `standby`). It also takes the alerts of the
- * program that makes and deletes servers on demand (feature 100).
+ * program that makes and deletes servers on demand (feature 100), and chooses among those that last.
  */
-const LONG_CHECK_KEY_TAIL = `${CHECK_KEY_LOOP.replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)")} ${RUNS_READ} ${STANDBY_READ} done`;
+const LONG_CHECK_KEY_TAIL = `${CHECK_KEY_LOOP.replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)").replace(NEWEST_ALERT, LASTING_ALERT)} ${RUNS_READ} ${STANDBY_READ} done`;
 
 /** The check key's command before it read encrypted data lock state (feature 079). */
 export const STOPPED_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
