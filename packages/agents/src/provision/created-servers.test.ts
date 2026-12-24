@@ -49,11 +49,17 @@ const DATA_IP = "203.0.113.20";
 const ENDPOINTS = { app: APP_IP, data: DATA_IP };
 const KEYS = { "web-9": testKeyPair("web-9").publicKey, "job-9": testKeyPair("job-9").publicKey };
 
+const WEB_KEY = { "web-9": KEYS["web-9"] };
+
 const NETWORKED = networked(splitPlan());
 
 /** The database on its own server `data`, with a web copy and a worker's on demand. */
 function poolPlan(): DeployPlan {
   return withCreatedCopies(NETWORKED.plan);
+}
+/** With the web copy only: the recipe can't have a worker's on demand until T10008 either. */
+function webPlan(): DeployPlan {
+  return withCreatedCopies(NETWORKED.plan, { worker: false });
 }
 
 describe("what a server the pool creates starts with", () => {
@@ -137,7 +143,13 @@ describe("installing the pool", () => {
   /** Provision's step on `plan`, with everything it did in order. */
   const install = async (
     plan: DeployPlan,
-    o: { keys?: Record<string, string>; decline?: string; planOnly?: boolean } = {},
+    o: {
+      keys?: Record<string, string>;
+      /** The keys `app` had before. */
+      held?: Record<string, string>;
+      decline?: string;
+      planOnly?: boolean;
+    } = {},
   ) => {
     const project = await createProject();
     const workflow = join(project.root, plan.cicd.workflowPath);
@@ -170,7 +182,16 @@ describe("installing the pool", () => {
     writeFileSync(values, JSON.stringify({ network: NETWORKED.privateKeys }));
     const trail: string[] = [];
     const plans: HostPlan[] = [];
-    let facts: AutoscaleFacts | undefined;
+    const factsOf = (keys: Record<string, string>) =>
+      ({
+        script: null,
+        bundle: null,
+        service: null,
+        timer: null,
+        instances: [],
+        pool: { files: {}, timers: {}, keys: { shop: keys } },
+      }) as unknown as AutoscaleFacts;
+    let facts = o.held === undefined ? undefined : factsOf(o.held);
     const remote = (host: string): RemoteExec => ({
       host,
       run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
@@ -197,8 +218,8 @@ describe("installing the pool", () => {
             apply: async (_remote, p) => {
               trail.push(`${name}: ${p.steps.map((step) => step.id).join(" ")}`);
               const network = p.steps.find((step) => step.id === "network");
-              for (const key of Object.values(KEYS)) {
-                expect(JSON.stringify(network?.params)).toContain(key);
+              for (const slot of linked.scaling?.pool?.slots ?? []) {
+                expect(JSON.stringify(network?.params)).toContain(slot.publicKey);
               }
               return { applied: p.steps.map((step) => step.id), skipped: [] };
             },
@@ -222,14 +243,7 @@ describe("installing the pool", () => {
           trail.push(`app: ${p.steps.map((step) => step.id).join(" ")}`);
           plans.push(p);
           if (p.steps.some((step) => step.id === "pool")) {
-            facts = {
-              script: null,
-              bundle: null,
-              service: null,
-              timer: null,
-              instances: [],
-              pool: { files: {}, timers: {}, keys: { shop: o.keys ?? KEYS } },
-            } as unknown as AutoscaleFacts;
+            facts = factsOf(o.keys ?? KEYS);
           }
           return { applied: p.steps.map((step) => step.id), skipped: [] };
         },
@@ -243,11 +257,11 @@ describe("installing the pool", () => {
   };
 
   it("makes the keys, has the app's servers learn them, and only then asks for servers", async () => {
-    const { trail, plans, requests, error } = await install(poolPlan());
+    const { trail, plans, requests, error } = await install(webPlan(), { keys: WEB_KEY });
     expect(error).toBeUndefined();
     expect(trail.map((line) => line.replace(/ network-filter$/, ""))).toEqual([
       "app: pool",
-      "saved web-9 job-9",
+      "saved web-9",
       "app: network",
       "data: network",
       "app: pool autoscale",
@@ -262,11 +276,21 @@ describe("installing the pool", () => {
   });
 
   it("asks nothing about the network again once the plan has the keys", async () => {
-    const { trail, requests, error } = await install(withSlotKeys(poolPlan(), KEYS));
+    const { trail, requests, error } = await install(withSlotKeys(webPlan(), WEB_KEY), {
+      keys: WEB_KEY,
+    });
     expect(error).toBeUndefined();
     expect(trail).toEqual(["app: pool", "app: pool autoscale"]);
     expect(requests).toHaveLength(2);
     expect(requests.every((request) => request.confirmPhrase === "shop-prod")).toBe(true);
+  });
+
+  it("gives up a key on app that the plan doesn't have: a rotation of them stopped there", async () => {
+    const old = testKeyPair("web-9 before").publicKey;
+    const { plans } = await install(webPlan(), { keys: WEB_KEY, held: { "web-9": old } });
+    expect(plans[0]?.steps[0]?.params.retiredKeys).toBe(old);
+    const same = await install(withSlotKeys(webPlan(), WEB_KEY), { keys: WEB_KEY, held: WEB_KEY });
+    expect(same.plans[0]?.steps[0]?.params).not.toHaveProperty("retiredKeys");
   });
 
   it("installs no controller while a server has no key, or when the program is declined", async () => {

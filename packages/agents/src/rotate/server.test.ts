@@ -72,7 +72,7 @@ const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" })
 
 /** How a rotation asks the app's server for its created copies: it holds the app meanwhile. */
 const BRING =
-  "if [ ! -f /usr/local/lib/opscrew/created-copies.sh ]; then exit 0; fi; OPSCREW_CREATED_HELD=1 sh /usr/local/lib/opscrew/created-copies.sh shop bring-all 900 out-first";
+  "if [ ! -f /usr/local/lib/opscrew/created-copies.sh ]; then exit 0; fi; OPSCREW_CREATED_HELD=1 sh /usr/local/lib/opscrew/created-copies.sh shop-staging bring-all 900 out-first";
 
 /** One run of `rotate.sh` a fake server got. */
 interface ScriptRun {
@@ -1289,6 +1289,7 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     w.log.length = 0;
     await run(["db"], { undo: true });
     expect(w.log.filter((line) => !line.startsWith("github secret"))).toEqual([
+      "github pause",
       "app undo",
       "data undo",
       "app brings the created copies",
