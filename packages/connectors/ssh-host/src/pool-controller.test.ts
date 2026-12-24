@@ -604,6 +604,14 @@ describe("the step that installs it", () => {
     expect(poolControllerStep(mine, options).state).toBe("change");
   });
 
+  it("takes back a removal that began, when the pool is in the plan again", () => {
+    const going = facts("pool-timer shop\npool-going shop");
+    expect(poolControllerStep(going, options).state).toBe("change");
+    expect(poolControllerStep(facts("pool-timer shop\npool-going blog"), options).state).toBe(
+      "in-place",
+    );
+  });
+
   it("makes a key for each server on app, once, and new ones for those that are given up", () => {
     const { "web-3": _gone, ...one } = KEYS;
     expect(poolControllerStep(facts(undefined, one), options).state).toBe("change");
