@@ -1,5 +1,6 @@
 /** The commands that don't run beside a benchmark (feature 106, FR-10608). */
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { resolveProjectPaths } from "@opscrew/core";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runMove } from "../move";
 import { requireNoDeployRunning } from "../rollback/server";
@@ -11,7 +12,7 @@ import {
 } from "../snapshot/__fixtures__/world";
 import { restoreSnapshot } from "../snapshot/restore";
 import { takeSnapshot } from "../snapshot/take";
-import { BENCHMARK_START, BenchmarkTestServer } from "../testing";
+import { BENCHMARK_START, BenchmarkTestServer, testPlan } from "../testing";
 import { refuseBesideBenchmark, ServerBusyError } from "./refusal";
 
 const RUN = "0123456789ab";
@@ -20,6 +21,9 @@ const clock = { now: () => new Date(BENCHMARK_START * 1000) };
 /** A split app: its own server is idle, and a benchmark is at work on the one of its database. */
 async function world() {
   const { deps, plan, handler } = await snapshotWorld(splitStagingPlan(), { clock });
+  // Beside prod, so that a command has to name its environment.
+  const prod = resolveProjectPaths(deps.paths.root, { env: {} });
+  await writeArtifact("plan", prod.files.plan, testPlan());
   const servers = { app: new BenchmarkTestServer(), data: new BenchmarkTestServer() };
   servers.data.working = { run: RUN, written: 1, ends: BENCHMARK_START + 360 };
   const remote = (host: string) => (host === DATA_IPV4 ? servers.data : servers.app).remote(host);

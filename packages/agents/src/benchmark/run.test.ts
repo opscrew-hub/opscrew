@@ -1,6 +1,7 @@
 /** `opscrew benchmark` against a server that answers as a real one did (feature 106, T10603). */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../advise/__fixtures__/environment";
@@ -40,6 +41,9 @@ async function world(answer?: () => boolean) {
       ...(answer === undefined ? {} : { answer }),
     },
   );
+  // Beside prod, so that a command has to name its environment.
+  const prod = resolveProjectPaths(deps.paths.root, { env: {} });
+  await writeArtifact("plan", prod.files.plan, testPlan());
   const server = new BenchmarkTestServer();
   const options: BenchmarkOptions = {
     services: { remote: server.remote, sleep: async () => {}, runId: () => RUN },
