@@ -569,9 +569,9 @@ one that was renamed is found too. It counts as deleted only when that id is gon
 still sees something else of the app there, such as its firewall or SSH key. Otherwise your token may
 be one of another account, so OpsCrew treats the server as one that doesn't answer: the move goes on,
 but it also says what to do if the server comes back, and later runs ask it again. That is always so
-at Kamatera and UpCloud, where a server leaves nothing else behind. Where OpsCrew has no id of the
-server, or the provider has no look by id (netcup), it finds the server only by its name: make sure
-yourself that you didn't rename it.
+at Kamatera and UpCloud, unless another server of the app is there too, since a server leaves nothing
+else behind. When this computer's records have no id of the server, OpsCrew finds it only by its
+name: make sure yourself that it wasn't renamed.
 
 ### What comes back, and what is lost
 
@@ -591,9 +591,9 @@ give the server up. Nothing is created before that.
   if you turned them on with `npx opscrew snapshot offsite on` before the server was lost. Your key
   stays on this computer, which needs [Docker](https://www.docker.com/) or
   [rclone](https://rclone.org/install/) for the download.
-- **A part the copy doesn't have** stops the move. The refusal names another copy that has it, if
-  there is one, and the `--empty <part>` that starts it with no data. OpsCrew never starts a part
-  empty without your word.
+- **A part the copy doesn't have:** when another copy has it, the move stops and names that copy.
+  Otherwise a terminal asks you to type the part's name to start it with no data, and a script stops
+  and names the `--empty <part>` to add. OpsCrew never starts a part empty without your word.
 - **The app stays off until all of its data is back.** If the restore breaks off, run
   `npx opscrew retarget --key-file <file>` again: it restores from the start. Add `--restore <id>` for
   another copy, or `--empty <part>` to go on without a part.
@@ -670,8 +670,10 @@ The move is refused, with nothing changed and another way named, for:
 - [data encrypted at rest](encryption-at-rest.md), and a PostgreSQL that was moved to a newer version
   in place. The refusal says how to put the copy back by hand;
 - a [mail server](mail-server.md), a game server, and an app without a web process;
-- a [server at home](home-hosting.md), a [Docker Swarm](docker-swarm.md), a server OpsCrew made on
-  your own hardware or adopted, and another app's server that this app shares;
+- a [server at home](home-hosting.md), a [Docker Swarm](docker-swarm.md), and another app's server
+  that this app shares;
+- a server at [netcup](netcup.md) or [OVHcloud VPS](ovhcloudvps.md), or one OpsCrew made on your own
+  [Proxmox VE](proxmox.md);
 - an app behind its provider's load balancer, or behind your own proxy with Portainer and Cloudflare
   DNS;
 - a server whose autoscaler made servers on demand (`scaling.pool`): delete those first;
