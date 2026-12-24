@@ -40,6 +40,7 @@ import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { backupsStateFile } from "../provision/storage";
 import { applyMarkerFile } from "../provision/takeover";
 import { ensureStatePassphrase, readServerAddresses, recordServerAddress } from "../shared";
+import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import {
   createProject,
   createTestPhaseDeps,
@@ -61,6 +62,13 @@ import {
   testPlan,
   unprotectPlan,
 } from "../testing";
+import {
+  createdServer,
+  FakeServerPool,
+  NO_ANSWER,
+  POOL_RECORD,
+  recordedApp,
+} from "../testing/created-servers";
 import { scriptedConfirm } from "./__fixtures__/confirm";
 import { runDestroy } from "./run";
 import type { DestroyPreview, DestroyServices } from "./types";
@@ -711,6 +719,48 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(text).toContain("The teardown deletes these resources:");
     expect(text).toContain("the PostgreSQL database");
     expect(text).toContain("What remains:");
+  });
+
+  describe("the servers autoscaling made (100, T10021)", () => {
+    /** `app` never answers; the provider has web-9. */
+    const withPool = async (options: SetupOptions = {}) => {
+      const s = await setup(options);
+      const pool = new FakeServerPool(createdServer("web-9", 1));
+      const { remote } = await recordedApp(s.deps.paths, NO_ANSWER);
+      await writePoolRecord(s.deps.paths, POOL_RECORD);
+      return { ...s, pool, services: { ...s.services, remote, serverPool: pool } };
+    };
+
+    it("deletes nothing else while one of them is left", async () => {
+      const s = await withPool();
+      s.pool.keeps.add("1");
+      await expect(runDestroy(s.deps, { services: s.services })).rejects.toMatchObject({
+        message: expect.stringContaining("server web-9"),
+        hint: expect.stringContaining("Then run `opscrew destroy` again"),
+      });
+      expect(s.engine.applied).toEqual([]);
+      expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+      await expectNothingCleanedUp(s);
+    });
+
+    it("deletes them from this computer when the server never answers, then goes on", async () => {
+      const s = await withPool();
+      const result = await runDestroy(s.deps, { services: s.services });
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      expect(result.destroyed).toEqual(deployedResources());
+      expect(s.deps.reporter.text()).toContain("Servers on demand at hetzner, deleted first");
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+    });
+
+    it("deletes them when nothing is deployed any more", async () => {
+      const s = await withPool({ plan: testPlan(), state: false });
+      await runDestroy(s.deps, { services: s.services });
+      expect(s.pool.deleted).toEqual(["web-9"]);
+      expect(s.engine.applied).toEqual([]);
+      await expect(runDestroy(s.deps, { services: s.services })).rejects.toThrow(
+        "Nothing is deployed",
+      );
+    });
   });
 
   it("removes the marker of a provision that stopped mid-apply once the teardown is done", async () => {

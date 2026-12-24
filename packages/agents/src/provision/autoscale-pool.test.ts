@@ -8,8 +8,10 @@ import type {
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import { writePoolRecord } from "../shared/pool-record";
 import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { reprobeAutoscalePoolToken, rotateAutoscaleControllerToken } from "./autoscale-pool";
 
@@ -125,6 +127,40 @@ describe("rotateAutoscaleControllerToken", () => {
   });
 });
 
+describe("the token of a pool that left the plan (T10021)", () => {
+  it("can still be replaced and is still checked, at the provider it was made for", async () => {
+    const applied: string[] = [];
+    const deps = await createTestPhaseDeps({ env: ENV });
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const outcome = await rotateAutoscaleControllerToken(deps, testPlan(), {
+      command: "opscrew rotate controller-token",
+      phase: "provision",
+      remote,
+      pool: fakePool({ ok: true }).pool,
+      apply: async (_remote, plan) => {
+        applied.push(...plan.steps.map((step) => step.id));
+        return { applied: plan.steps.map((step) => step.id), skipped: [] };
+      },
+    });
+    expect(outcome.applied).toBe(true);
+    expect(applied).toHaveLength(1);
+    expect(
+      await reprobeAutoscalePoolToken(deps, testPlan(), { pool: fakePool({ ok: true }).pool }),
+    ).toEqual({ status: "ok" });
+  });
+
+  it("is said by status with the servers it may have made and what deletes them", async () => {
+    const deps = await createTestPhaseDeps({ env: ENV });
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const { lines } = await controllerStatusReport(deps, testPlan(), "", {
+      pool: fakePool({ ok: true }).pool,
+    });
+    expect(lines.at(-1)).toMatch(
+      /^Servers on demand that the plan doesn't have any more may still exist at hetzner, and cost money: web-9 and job-9, at most .* `opscrew provision` deletes them\.$/,
+    );
+  });
+});
+
 describe("reprobeAutoscalePoolToken", () => {
   it("asks nothing for an app without a pool", async () => {
     const deps = await createTestPhaseDeps({ env: ENV });
@@ -186,5 +222,14 @@ describe("reprobeAutoscalePoolToken", () => {
     expect(lines.join("\n")).toContain("Pool token isolation alert:");
     expect(lines.join("\n")).toContain("opscrew rotate");
     expect(JSON.stringify([lines, controllers])).not.toContain(POOL_TOKEN);
+
+    // A provider that is down says nothing about the token: a note, no alert (T10021).
+    const down = await controllerStatusReport(deps, withCreatedCopies(testPlan()), statusOut, {
+      pool: fakePool(new OpsCrewError("PROVIDER_ERROR", "HTTP 503")).pool,
+    });
+    expect(down.controllers?.poolIsolationAlert).toBeUndefined();
+    expect(down.controllers?.poolIsolationNote).toContain("HTTP 503");
+    expect(down.lines.join("\n")).toContain("Pool token isolation: OpsCrew could not check");
+    expect(down.lines.join("\n")).not.toContain("alert: OpsCrew");
   });
 });

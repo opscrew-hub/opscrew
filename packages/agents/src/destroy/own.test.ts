@@ -11,7 +11,7 @@ import {
   snapshotScheduleTag,
   uptimeReportInstance,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRequest, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
@@ -35,7 +35,9 @@ import {
   provisionOwn,
 } from "../drift/__fixtures__/own-project";
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
+import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { ED25519, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
+import { createdServer, FakeServerPool, NO_ANSWER, POOL_RECORD } from "../testing/created-servers";
 import { scriptedConfirm } from "./__fixtures__/confirm";
 import { applyHostPlanApproved, savedHostPlanPurpose } from "./own";
 import { runDestroy } from "./run";
@@ -109,6 +111,34 @@ async function expectError(promise: Promise<unknown>, code: string): Promise<Ops
 }
 
 describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", () => {
+  it("deletes the servers on demand of a server that never answers, and says the app is still there (100, T10021)", async () => {
+    const s = await deployed();
+    const pool = new FakeServerPool(createdServer("web-9", 1));
+    const silent = (host: string): RemoteExec => ({
+      host,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "", ...NO_ANSWER }),
+    });
+    const lost: DestroyServices = {
+      ...services(s),
+      remote: silent,
+      own: { ...s.services.own, remote: () => silent("203.0.113.10") },
+      serverPool: pool,
+      sleep: async () => undefined,
+    };
+    const applies = s.host.applies.length;
+    // Without a pool on record nothing is asked of its provider.
+    await expect(runDestroy(s.deps, { services: lost })).rejects.toThrow("could not reach SSH");
+    expect(pool.lists).toBe(0);
+
+    await writePoolRecord(s.deps.paths, POOL_RECORD);
+    await expect(runDestroy(s.deps, { services: lost })).rejects.toThrow(
+      "The servers on demand of shop are deleted. The app itself is still on your server.",
+    );
+    expect(pool.deleted).toEqual(["web-9"]);
+    expect(s.host.applies).toHaveLength(applies);
+    expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+  });
+
   it("removes the Cloudflare records and the app (teardown plan), never the server, and keeps the data by default", async () => {
     const s = await deployed();
     const previews: DestroyPreview[] = [];

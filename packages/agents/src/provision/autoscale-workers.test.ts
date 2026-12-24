@@ -32,12 +32,15 @@ import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
 import { evaluateAutoscaleDecision } from "../scaling";
 import { appMemoryLimits } from "../shared/memory";
+import { readPoolRecord } from "../shared/pool-record";
 import {
   CONTROLLERS_MARK,
   controllerStatusLines,
   parseControllersOutput,
+  readApprovedControllerHashes,
 } from "../status/controllers";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyAutoscaleController,
@@ -286,8 +289,27 @@ describe("installing it", () => {
       (e: unknown) => e,
     );
     if (error !== undefined && o.decline === undefined) throw error;
-    return { plans, requests, inspected, said: deps.reporter.text() };
+    return { plans, requests, inspected, deps, said: deps.reporter.text() };
   };
+
+  it("has a pool on record with its recipe's hash once it is approved (T10021)", async () => {
+    const plan = withCreatedCopies(
+      { ...testPlan(), cost: workersPlan().cost },
+      { installed: true },
+    );
+    const { deps } = await install(plan, BOTH_NOTICES);
+    expect(await readPoolRecord(deps.paths)).toEqual(POOL_RECORD);
+    const pool = desiredPoolOf(plan);
+    if (pool === undefined) throw new Error("no pool");
+    expect((await readApprovedControllerHashes(deps.paths)).pool).toBe(
+      sha256Hex(poolRecipeText(plan.app.name, "prod", pool)),
+    );
+
+    const declined = await install(plan, BOTH_NOTICES, { decline: "autoscaling controller" });
+    expect(await readPoolRecord(declined.deps.paths)).toBeUndefined();
+    const kept = await install(workersPlan());
+    expect(await readPoolRecord(kept.deps.paths)).toBeUndefined();
+  });
 
   it("inspects the worker's servers, limits the key there to the worker, and asks for one approval", async () => {
     const { plans, requests, inspected } = await install(workersPlan());
