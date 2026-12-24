@@ -36,7 +36,7 @@ import {
 } from "../drift/__fixtures__/own-project";
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
-import { ED25519, freshTuning, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
+import { ED25519, newerTuning, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
 import {
   appWithProgram,
   createdServer,
@@ -976,12 +976,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
 
   it("removes the app beside tuning only a newer version knows, and --undo-host refuses (106)", async () => {
     const s = await deployed();
-    const tuning = {
-      ...freshTuning({ "vm.swappiness": "10" }),
-      apps: [{ app: "shop", settings: { "vm.swappiness": "10" } }],
-      state: [{ key: "vm.swappiness", before: "60", set: ["10"] }],
-      unknown: ["net.core.busy_poll"],
-    };
+    const tuning = newerTuning("shop");
     s.host.facts = { ...s.host.facts, tuning };
     await runDestroy(s.deps, { services: services(s) });
     expect(s.host.facts.containers.some((one) => one.project === "shop")).toBe(false);

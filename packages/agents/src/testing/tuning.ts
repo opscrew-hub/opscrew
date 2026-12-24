@@ -15,6 +15,14 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 
+/** A server where `app` asked for tuning, with a setting that only a newer OpsCrew knows. */
+export const newerTuning = (app: string): TuningFacts => ({
+  ...freshTuning({ "vm.swappiness": "10" }),
+  apps: [{ app, settings: { "vm.swappiness": "10" } }],
+  state: [{ key: "vm.swappiness", before: "60", set: ["10"] }],
+  unknown: ["net.core.busy_poll in /etc/opscrew/tuning/state"],
+});
+
 /** The settings of a new Ubuntu server, before OpsCrew. */
 export function freshTuning(live: Record<string, string> = {}): TuningFacts {
   return {

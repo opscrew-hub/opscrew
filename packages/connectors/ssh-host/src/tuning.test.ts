@@ -12,6 +12,7 @@ import {
   TUNING_SYSCTL_FILE,
   TUNING_UNIT_PATH,
   tuningDifferences,
+  tuningNewer,
   tuningNotes,
   tuningOutcome,
   tuningStep,
@@ -22,6 +23,7 @@ import {
 import type { DesiredTuning } from "./tuning-settings";
 import type { HostStep } from "./types";
 
+const MODULES = "/etc/modules-load.d/opscrew-tuning.conf";
 const THP = "/sys/kernel/mm/transparent_hugepage/enabled";
 const governor = (cpu: number) => `/sys/devices/system/cpu/cpu${cpu}/cpufreq/scaling_governor`;
 
@@ -196,14 +198,37 @@ describe("what a newer version of OpsCrew left", () => {
     expect(tuningStep(newer, "blog", undefined)).toBeUndefined();
   });
 
-  it("doesn't stop the app's removal, which leaves the tuning and says how to finish", () => {
-    expect(tuningTeardownStep(newer, "shop")).toMatchObject({
+  it("stops an undo also when a cut removal left nothing else, and holds up no app without wishes", () => {
+    const cut = facts({ unknown: ["net.core.busy_poll in /etc/opscrew/tuning/state"] });
+    expect(tuningUndoStep(cut)).toMatchObject({ step: { state: "blocked" }, findings: refused });
+    // A setting of ours that no app asks for: another's cut removal, for the newer version to end.
+    const left = {
+      ...cut,
+      live: { ...cut.live, "vm.swappiness": "10" },
+      state: [{ key: "vm.swappiness", before: "60", set: ["10"] }],
+    };
+    expect(tuningStep(left, "blog", undefined)).toBeUndefined();
+    expect(tuningTeardownStep(left, "blog")).toBeUndefined();
+    expect(tuningStep(left, "blog", { "vm.swappiness": "10" })?.step.state).toBe("blocked");
+  });
+
+  it("says what to do with a line the owner wrote in OpsCrew's file", () => {
+    const words = `If you wrote that line in ${TUNING_SYSCTL_FILE} yourself, move it to a file of your own`;
+    const own = facts({ unknown: [`kernel.panic in ${TUNING_SYSCTL_FILE}`] });
+    expect(tuningNewer(own)?.message).toContain(`kernel.panic in ${TUNING_SYSCTL_FILE}`);
+    expect(tuningNewer(own)?.hint).toContain(words);
+    expect(tuningNewer(newer)?.hint).not.toContain("yourself");
+  });
+
+  it("doesn't stop the app's removal, which leaves the tuning and names no command", () => {
+    const step = tuningTeardownStep(newer, "shop");
+    expect(step).toMatchObject({
       state: "in-place",
-      reason: expect.stringMatching(
-        /busy_poll.*update OpsCrew and run `opscrew destroy --undo-host`/,
-      ),
+      reason: expect.stringContaining("busy_poll"),
       params: { keep: true },
     });
+    // The step doesn't know whether the plan still points at this server: its callers do.
+    expect(step?.reason).not.toMatch(/`|destroy/);
     expect(tuningTeardownStep(newer, "blog")).toBeUndefined();
     const { unknown: _known, ...known } = newer;
     expect(tuningTeardownStep(known, "shop")?.state).toBe("change");
@@ -546,10 +571,14 @@ esac`,
 
   it("works out on the server what the plan says, for every mix of values", () => {
     const cases: [string, string[], string[]][] = [
-      ["net.core.somaxconn", ["128", "8192", "16384"], ["4096", "8192"]],
+      ["net.netfilter.nf_conntrack_max", ["128", "8192", "16384"], ["4096", "8192"]],
       ["vm.swappiness", ["60", "10", "20"], ["10", "20"]],
     ];
-    for (const [key, lives, wants] of cases) {
+    const mine = "/etc/sysctl.d/10-mine.conf";
+    for (const [key, lives, wants, file] of cases.flatMap(([key, lives, wants]) =>
+      [undefined, lives[1]].map((file) => [key, lives, wants, file] as const),
+    )) {
+      h.write(mine, file === undefined ? "" : `${key} = ${file}\n`);
       const states = [
         "",
         ...lives.flatMap((before) => wants.map((set) => `${key} ${before} ${set}`)),
@@ -559,7 +588,7 @@ esac`,
           for (const other of [undefined, wants[0]]) {
             for (const want of [undefined, wants[1]]) {
               // `run` moves these under the root itself.
-              h.run(`rm -rf /etc/opscrew ${TUNING_SYSCTL_FILE}`);
+              h.run(`rm -rf /etc/opscrew ${TUNING_SYSCTL_FILE} ${MODULES}`);
               expect(h.exists("/etc/opscrew") || h.exists(TUNING_SYSCTL_FILE)).toBe(false);
               setLive(key, value);
               if (state !== "") h.write("/etc/opscrew/tuning/state", `${state}\n`);
@@ -568,7 +597,7 @@ esac`,
               const found = read();
               const desired = want === undefined ? undefined : { [key]: want };
               const { changes, texts } = tuningOutcome(found, "shop", desired);
-              const about = JSON.stringify({ key, value, state, other, want });
+              const about = JSON.stringify({ key, value, state, other, want, file });
               const step = tuningStep(found, "shop", desired)?.step ?? {
                 id: "sysctl",
                 title: "",
@@ -593,6 +622,7 @@ esac`,
               );
               expect(h.read("/etc/opscrew/tuning/state") ?? "", about).toBe(texts.state);
               expect(h.read(TUNING_SYSCTL_FILE) ?? null, about).toBe(texts.sysctl);
+              expect(h.read(MODULES) ?? null, about).toBe(texts.modules);
               expect(done.stdout.includes("opscrew.note="), about).toBe(change?.outcome === "left");
             }
           }
@@ -609,7 +639,12 @@ esac`,
       "net.core.busy_poll 50\n",
       "net.core.busy_poll",
     ],
-    ["a setting in OpsCrew's sysctl file", "", "net.core.busy_poll = 50\n", "net.core.busy_poll"],
+    [
+      "a line in OpsCrew's sysctl file",
+      "",
+      "; a comment\nkernel.panic = 10\n",
+      `kernel.panic in ${TUNING_SYSCTL_FILE}`,
+    ],
     [
       "a value that could run something in the unit",
       "apps/blog",
@@ -617,8 +652,14 @@ esac`,
       "transparent-hugepages",
     ],
     ["a number that isn't one", "state", "net.core.somaxconn 4096 8k\n", "net.core.somaxconn"],
-    ["a file that is no app's", "apps/Blog.new", "vm.swappiness 10\n", "Blog.new"],
-  ])("changes nothing where it finds %s", (_what, file, line, named) => {
+    [
+      "a file that is no app's",
+      "apps/Blog.new",
+      "vm.swappiness 10\n",
+      "Blog.new in /etc/opscrew/tuning/apps",
+    ],
+  ])("changes nothing where it finds %s", (_what, file, line, what) => {
+    const named = what.includes(" in ") ? what : `${what} in /etc/opscrew/tuning/${file}`;
     provision("shop", { "vm.swappiness": "10" });
     const before = read();
     // The plans were made before the newer version came.
@@ -638,7 +679,10 @@ esac`,
       expect(h.run(scripts.check).stdout).toContain("state=change");
       const done = h.run(scripts.apply);
       expect(done.status).toBe(3);
-      expect(done.stderr).toContain(`${named}. OpsCrew changed nothing of it. Update OpsCrew`);
+      expect(done.stderr.replaceAll(h.root, "")).toContain(
+        `${named}. OpsCrew changed nothing of it. Update OpsCrew`,
+      );
+      expect(done.stderr.includes("If you wrote that line")).toBe(file === "");
       expect(seen.map((one) => h.read(one))).toEqual(kept);
       expect(live("vm.swappiness")).toBe("10");
     }
@@ -648,7 +692,10 @@ esac`,
     provision("shop", { "vm.swappiness": "10" });
     h.write("/elsewhere", "vm.swappiness 20\n");
     symlinkSync(h.native("/elsewhere"), h.native("/etc/opscrew/tuning/apps/blog"));
-    expect(read()).toMatchObject({ unknown: ["blog"], apps: [{ app: "shop" }] });
+    expect(read()).toMatchObject({
+      unknown: ["blog in /etc/opscrew/tuning/apps"],
+      apps: [{ app: "shop" }],
+    });
   });
 
   it("refuses a setting that went since the plan, and a server another command is tuning", () => {
@@ -742,6 +789,41 @@ esac`,
     expect(tuningDifferences(read(), "shop", desired)).toEqual([]);
     undo();
     expect(live("net.core.somaxconn")).toBe("16384");
+    expect(live("vm.swappiness")).toBe("60");
+    nothingLeft();
+  });
+
+  it("loads the connection table early also while the limit is in the owner's file", () => {
+    const desired: DesiredTuning = { "net.netfilter.nf_conntrack_max": "131072" };
+    h.write("/etc/sysctl.d/10-mine.conf", "net.netfilter.nf_conntrack_max = 262144\n");
+    provision("shop", desired);
+    expect(h.exists(TUNING_SYSCTL_FILE)).toBe(false);
+    expect(h.read(MODULES)).toContain("\nnf_conntrack\n");
+    boot();
+    // The owner's value holds from then on, and still needs the module.
+    expect(live("net.netfilter.nf_conntrack_max")).toBe("262144");
+    provision("shop", desired);
+    expect(h.exists(MODULES)).toBe(true);
+    expect(tuningDifferences(read(), "shop", desired)).toEqual([]);
+    h.run(`rm ${MODULES}`);
+    expect(tuningDifferences(read(), "shop", desired)).toMatchObject([
+      { detail: expect.stringContaining(MODULES), restored: true },
+    ]);
+  });
+
+  it("an undo leaves a value that the owner's file sets, and says so", () => {
+    provision("shop", { "net.core.somaxconn": "8192", "vm.swappiness": "10" });
+    const mine = "/etc/sysctl.d/10-mine.conf";
+    h.write(mine, "net.core.somaxconn = 8192\n");
+    expect(tuningUndoStep(read())?.step).toMatchObject({
+      title: "Undo the server's tuning: vm.swappiness from 10 back to 60",
+      reason: expect.stringContaining(`${mine} sets net.core.somaxconn to 8192`),
+    });
+    const done = undo();
+    expect(done.verified.status).toBe(0);
+    expect(done.stdout).toContain("opscrew.note=net.core.somaxconn stays 8192");
+    expect(done.stdout).not.toContain("someone changed it");
+    expect(live("net.core.somaxconn")).toBe("8192");
     expect(live("vm.swappiness")).toBe("60");
     nothingLeft();
   });
