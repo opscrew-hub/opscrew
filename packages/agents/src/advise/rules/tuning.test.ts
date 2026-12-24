@@ -17,7 +17,7 @@ const withRedis = (plan: DeployPlan, name = "cache"): DeployPlan => {
   if (db === undefined) throw new Error("the fixture has a database");
   return {
     ...plan,
-    services: [...plan.services, { ...db, name, kind: "valkey", mode: "cache" } as typeof db],
+    services: [...plan.services, { ...db, name, kind: "valkey" } as typeof db],
   };
 };
 const { port: _port, healthPath: _health, ...noWeb } = base.app;

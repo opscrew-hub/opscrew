@@ -21,6 +21,7 @@ import { serverFiguresCommand } from "../status/resources";
 import {
   fakeCertificate,
   figuresOutput,
+  freshTuning,
   makeRequirements,
   movingPlan,
   OWN_IPV4,
@@ -28,10 +29,12 @@ import {
   PORTAINER_HOST,
   PORTAINER_URL,
   portainerPlan,
+  quietLook,
   type TestPhaseDeps,
   testPlan,
 } from "../testing";
 import { sitePlan } from "../testing/serverless";
+import { tunable } from "../tuning";
 import { row, rows, STATEMENT_TIMEOUT, TROUBLED } from "./__fixtures__/database";
 import {
   deployed,
@@ -109,6 +112,10 @@ function valid(report: AdviceReport): AdviceReport {
   for (const proposal of report.proposals) expect(ProposalSchema.parse(proposal)).toEqual(proposal);
   return report;
 }
+
+/** The fixed host script `c` runs, by its header: only the kernel settings' reads have one. */
+const kernelScript = (c: { command: string; input?: string }): string | undefined =>
+  /# opscrew-host: ([a-z.-]+)/.exec(`${c.command}\n${c.input ?? ""}`)?.[1];
 
 /** No address, token or secret in what advise said, audited or returned. */
 function expectNoLeak(deps: TestPhaseDeps, secrets: string[], ...more: unknown[]) {
@@ -544,6 +551,57 @@ describe("runAdvise: each source on its own", () => {
   });
 });
 
+describe("runAdvise: kernel settings (106)", () => {
+  const troubled = {
+    facts: freshTuning({ "vm.swappiness": "30" }),
+    look: quietLook({ packetsDropped: 5, swappedPages: 5000 }),
+  };
+
+  it("proposes one with its evidence, and says why another isn't", async () => {
+    const s = await oneServer({ host: { ...SHORT, tuning: troubled } });
+    const report = valid(await runAdvise(s.deps, s.plan, s.options));
+    expect(byId(report, "reliability.app.tuning-packet-queue")?.apply).toEqual({
+      kind: "plan",
+      change: {
+        kind: "tuning",
+        entries: [{ setting: "net.core.netdev_max_backlog", value: 2000 }],
+      },
+    });
+    expect(report.notProposed).toEqual([expect.stringContaining("vm.swappiness")]);
+    expectNoLeak(s.deps, [], report);
+  });
+
+  it("proposes none during a move", async () => {
+    const plan = movingPlan();
+    const s = await oneServer({ plan, host: { ...SHORT, tuning: troubled } });
+    const report = await runAdvise(s.deps, plan, s.options);
+    expect(ids(report)).toContain("moving.env.retarget");
+    expect(ids(report).filter((id) => id.includes("tuning"))).toEqual([]);
+    expect(report.notProposed).toBeUndefined();
+  });
+
+  it("removes the image its login becomes root in, when the look brought it", async () => {
+    const asked: string[] = [];
+    const host: FakeHost = {
+      ...SHORT,
+      other: (command, input) => {
+        const script = kernelScript({ command, input: input ?? "" });
+        if (script !== undefined) asked.push(script);
+        return script === "benchmark-image" ? "missing\n" : undefined;
+      },
+    };
+    const s = await oneServer({ host });
+    await runAdvise(s.deps, s.plan, s.options);
+    expect(asked.at(-1)).toBe("benchmark-image-drop");
+  });
+
+  it("is not read where OpsCrew sets none", () => {
+    const plan = portainerPlan({ deployed: true });
+    expect(tunable(plan)).toBe(false);
+    expect(tunable(onePlan())).toBe(true);
+  });
+});
+
 describe("runAdvise: changes nothing", () => {
   it("writes no file, and audits only reads", async () => {
     const s = await oneServer();
@@ -564,10 +622,8 @@ describe("runAdvise: changes nothing", () => {
       ...[...HOST_CHECKS, ...serverServiceChecks(s.plan)].map((check) => check.command),
     ]);
     expect(s.servers.commands.length).toBeGreaterThan(1);
-    const script = (c: { command: string; input?: string }) =>
-      /# opscrew-host: ([a-z.-]+)/.exec(`${c.command}\n${c.input ?? ""}`)?.[1];
-    const kernel = s.servers.commands.filter((c) => script(c) !== undefined);
-    expect(kernel.map(script)).toEqual([
+    const kernel = s.servers.commands.filter((c) => kernelScript(c) !== undefined);
+    expect(kernel.map(kernelScript)).toEqual([
       "benchmark-image",
       "privilege",
       "tuning.inspect",
@@ -855,8 +911,10 @@ describe("runAdvise: a proposal the plan already holds", () => {
 
 describe("runAdvise: the database check", () => {
   /** The commands with a script on standard input, by host. */
-  const sqlHosts = (servers: Scenario["servers"]) =>
-    servers.commands.filter((c) => c.input !== undefined).map((c) => c.host);
+  // The other input is the fixed script that reads the kernel's settings and counters.
+  const sql = (servers: Scenario["servers"]) =>
+    servers.commands.filter((c) => c.input !== undefined && kernelScript(c) === undefined);
+  const sqlHosts = (servers: Scenario["servers"]) => sql(servers).map((c) => c.host);
 
   it("finds a lock wait and an open transaction on the app's server, read once and audited", async () => {
     const s = await oneServer({ host: { ...SHORT, database: TROUBLED } });
@@ -990,8 +1048,8 @@ describe("runAdvise: the database check", () => {
     expectNoLeak(s.deps, [secret], report);
     // The SQL reaching the server is OpsCrew's own, fixed.
     for (const { command, input } of s.servers.commands) {
-      expect(command).not.toContain(secret);
-      if (input !== undefined) expect(input).toBe(databaseScript(17));
+      expect(`${command}\n${input ?? ""}`).not.toContain(secret);
     }
+    for (const { input } of sql(s.servers)) expect(input).toBe(databaseScript(17));
   });
 });
