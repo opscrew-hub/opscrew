@@ -86,9 +86,50 @@ export function appliedProject(outputs: Record<string, unknown>): string | undef
   return typeof repository === "string" ? projectOf(repository) : undefined;
 }
 
+/** The id of one of the app's secrets, as the rendered files name it. */
+export function gcpSecretId(appName: string, environment: string, name: string): string {
+  return `opscrew_${appName}_${environment}_${name}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+/** What an earlier OpsCrew made in the app's project and this one lets go of, by address. */
+const EARLIER_SECRET = /^google_secret_manager_secret\.app\["(.+)"\]$/;
+const EARLIER_CACHE = "google_memorystore_instance.app";
+
 /**
- * Stops a change of the secrets `names` unless this environment's own state holds each of them: two
- * environments in one project share a secret's name, and it may be the other one's.
+ * What the next apply takes out of the state and leaves in the project: for its approval, and for
+ * after it. Nothing without any.
+ */
+export function earlierResources(held: readonly string[]): { before: string; after: string[] } {
+  const secrets = held.flatMap((address) => EARLIER_SECRET.exec(address)?.[1] ?? []).sort();
+  const cache = held.includes(EARLIER_CACHE);
+  const one = secrets.length === 1;
+  const parts = [
+    ...(secrets.length === 0 ? [] : [`the secret${one ? "" : "s"} ${listText(secrets)}`]),
+    ...(cache ? ["the app's old Memorystore cache"] : []),
+  ];
+  return {
+    before:
+      parts.length === 0
+        ? ""
+        : ` Of what is to delete, ${parts.join(" and ")}, which an earlier OpsCrew made, only ${parts.length === 1 && (cache || one) ? "leaves" : "leave"} OpsCrew's state: nothing of it is deleted in Google Cloud.`,
+    after: [
+      ...(secrets.length === 0
+        ? []
+        : [
+            `The app's secrets have its name and environment in their names now, and the running app reads the old ${one ? "one" : "ones"} (${listText(secrets)}) until its next deploy. After it, delete ${one ? "it" : "them"} in Secret Manager, unless another app in the project reads ${one ? "it" : "them"}.`,
+          ]),
+      ...(cache
+        ? [
+            "The app has a new cache, which any Redis client can use. The old one, whose name starts with valkey-, stays in your project and still costs: after the next deploy, delete it in the Google Cloud console (Memorystore). `opscrew destroy` can't delete the app's network while it is there.",
+          ]
+        : []),
+    ],
+  };
+}
+
+/**
+ * Stops a change of the secrets `names` unless this environment's own state holds each of them:
+ * before its first provision, one of that name would be another app's.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing changed.
  */
 export async function requireOwnSecrets(
@@ -97,7 +138,7 @@ export async function requireOwnSecrets(
   names: readonly string[],
   engine?: IacEngine,
 ): Promise<void> {
-  const { root, environment, app } = deps.paths;
+  const { root, environment } = deps.paths;
   let held: readonly string[];
   try {
     const reader = engine ?? (await chooseEngine(deps, plan.infra.engine));
@@ -115,14 +156,14 @@ export async function requireOwnSecrets(
     );
   }
   const others = names.filter(
-    (name) => !held.includes(`google_secret_manager_secret.app["${name}"]`),
+    (name) => !held.includes(`google_secret_manager_secret.env["${name}"]`),
   );
   if (others.length === 0) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${environment}'s infrastructure doesn't hold ${listText(others)}, so ${others.length === 1 ? "a secret of that name" : "secrets of those names"} in its Google Cloud project may be another environment's. Nothing was changed.`,
+    `${environment}'s infrastructure has no secret for ${listText(others)} yet. Nothing was changed.`,
     {
-      hint: `Run \`${await provisionCommand(deps)}\` first. If it stops because the secret already exists, another environment uses the same project: give this one its own with \`opscrew design${await commandFlags(root, environment, app)} --set pins.projectId=<project id>\`.`,
+      hint: `Run \`${await provisionCommand(deps)}\` first: it makes ${others.length === 1 ? "it" : "them"} and writes ${others.length === 1 ? "its value" : "their values"}.`,
     },
   );
 }

@@ -11,7 +11,7 @@
  *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
  */
 import { resolveCname } from "node:dns/promises";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import type {
@@ -67,7 +67,7 @@ import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { previousOutputs, provisionCommand } from "../shared/managed-cloud";
+import { previousOutputs, provisionCommand, stateAddresses } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -324,13 +324,7 @@ export async function oidcProviderInState(
   infraDir: string,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<boolean | undefined> {
-  const state = path.join(infraDir, "terraform.tfstate");
-  const exists = await stat(state).then(
-    (info) => info.isFile(),
-    () => false,
-  );
-  if (!exists) return undefined;
-  return (await engine.stateResources(state, { env })).includes(OIDC_PROVIDER_ADDRESS);
+  return (await stateAddresses(engine, infraDir, env))?.includes(OIDC_PROVIDER_ADDRESS);
 }
 
 /**

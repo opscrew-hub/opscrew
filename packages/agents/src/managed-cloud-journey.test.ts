@@ -69,7 +69,9 @@ function fakeStore() {
   const values = new Map<string, string>();
   const passwords: string[] = [];
   let failing: "password" | "write" | undefined;
-  const last = (name: string) => name.split("/").at(-1) ?? name;
+  // AWS's path, and Google Cloud's id with the app and environment.
+  const last = (name: string) =>
+    (name.split("/").at(-1) ?? name).replace(/^opscrew_shop-api_prod_/, "");
   const cloud: Partial<ManagedCloudConnector> = {
     storedSecrets: async ({ names }) => names.filter((name) => values.has(name)),
     setDatabasePassword: async ({ password }) => {
@@ -126,7 +128,7 @@ async function project(id: ManagedCloudProviderId, options: ManagedCloudProjectO
       await writeManagedState(deps, plan);
       if (id === "gcp") {
         engine.resources = [...store.values.keys()].map(
-          (name) => `google_secret_manager_secret.app["${name}"]`,
+          (name) => `google_secret_manager_secret.env["${name}"]`,
         );
       }
     }
@@ -155,6 +157,106 @@ describe("the Google Cloud project of a first provision (#540)", () => {
     expect(engine.applied).toBe(0);
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     expect(requests.map(({ kind }) => kind)).not.toContain("iac-apply");
+  });
+});
+
+/** The addresses an earlier OpsCrew's infrastructure on Google Cloud held. */
+const EARLIER = [
+  'google_secret_manager_secret.app["APP_SECRET"]',
+  'google_secret_manager_secret.app["AUTH_SECRET"]',
+  'google_secret_manager_secret_iam_member.runtime_accessor["APP_SECRET"]',
+  "google_memorystore_instance.app",
+];
+
+describe("an app an earlier OpsCrew deployed on Google Cloud (#540)", () => {
+  async function earlierApp(env: Record<string, string> = {}) {
+    const old: Record<string, string> = {
+      APP_SECRET: "the-old-app-secret",
+      AUTH_SECRET: "the-old-auth-secret",
+      DATABASE_URL: "postgresql://me@10.0.0.9/shop",
+    };
+    const made = await project("gcp", {
+      env: { SUPPORT_EMAIL: "help@example.com", ...env },
+      appServices: { ...APP_SERVICES, cache: { tls: false } },
+    });
+    const { cloud } = made;
+    cloud.earlierSecrets = async ({ names }) =>
+      Object.entries(old).flatMap(([name, value]) => (names.includes(name) ? { name, value } : []));
+    await writeManagedState(made.deps, made.plan);
+    made.engine.resources = [...EARLIER];
+    return made;
+  }
+
+  it("keeps its values, which move to the app's own secrets; the old ones stay", async () => {
+    const { deps, store, provision, plan } = await earlierApp();
+    await provision();
+    expect(store.values.get("APP_SECRET")).toBe("the-old-app-secret");
+    expect(store.values.get("AUTH_SECRET")).toBe("the-old-auth-secret");
+    // The address the user gave it stays, with its password.
+    expect(store.values.get("DATABASE_URL")).toBe("postgresql://me@10.0.0.9/shop");
+    expect(store.passwords).toEqual([]);
+    const infra = join(deps.paths.root, plan.infra.dir);
+    expect(await readFile(join(infra, "earlier.tf"), "utf8")).toContain("destroy = false");
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    const { details = "" } = requests.find(({ kind }) => kind === "iac-apply") ?? {};
+    expect(details).toMatch(
+      /secrets APP_SECRET and AUTH_SECRET.*old Memorystore cache.*only leave/,
+    );
+    expect(details).toContain("writes APP_SECRET, AUTH_SECRET");
+    const said = deps.reporter.text();
+    expect(said).toMatch(/until its next deploy[\s\S]*still costs/);
+    for (const text of [details, said, JSON.stringify(deps.audit.entries)]) {
+      expect(text).not.toContain("the-old-");
+    }
+    // Once done, the file goes, and nobody is told that it deletes anything.
+    await provision();
+    await expect(readFile(join(infra, "earlier.tf"), "utf8")).rejects.toThrow();
+    expect(deps.reporter.text()).not.toContain("Removed earlier.tf");
+  });
+
+  it("finishes a run that stopped before the values moved", async () => {
+    const { engine, store, provision } = await earlierApp();
+    store.fail("write");
+    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    engine.pending = [];
+    engine.resources = [];
+    store.fail(undefined);
+    await provision();
+    expect(store.values.get("APP_SECRET")).toBe("the-old-app-secret");
+  });
+
+  it("takes the terminal's value over the old one", async () => {
+    const { store, provision } = await earlierApp({ APP_SECRET });
+    await provision();
+    expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
+  });
+
+  it("keeps its bucket at a new design", async () => {
+    const { deps, plan } = await earlierApp();
+    const storage = { service: "gcs", why: "x", alternatives: [], monthlyCostUsd: 1, config: {} };
+    if (plan.target.provider !== "gcp") throw new Error("not Google Cloud's plan");
+    const components = { ...plan.target.components, storage };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      target: { ...plan.target, components },
+    });
+    const again = await runDesign(deps, { optionId: "gcp-balanced" });
+    expect(again.plan.target).toMatchObject({ components: { storage } });
+  });
+});
+
+describe("an app on a Compute Engine server (#540)", () => {
+  it("gets the same values, and its deploy only their names", async () => {
+    const { deps, plan, store, provision } = await project("gcp", {
+      setFlags: ["compute=compute-engine"],
+      outputs: { ...outputsOf("gcp"), app_endpoint: "203.0.113.10" },
+    });
+    await provision();
+    const [password = "?"] = store.passwords;
+    expect(store.values.get("DATABASE_URL")).toContain(`:${password}@db.internal`);
+    const workflow = await readFile(join(deps.paths.root, plan.cicd.workflowPath), "utf8");
+    expect(workflow).toContain('"DATABASE_URL":"opscrew_shop-api_prod_DATABASE_URL"');
+    expect(workflow).not.toContain(password);
   });
 });
 
@@ -254,6 +356,16 @@ describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (i
       expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
     },
   );
+
+  it("writes what the store lost, a new database's password with it", async () => {
+    const { store, provision } = await project(id);
+    await provision();
+    store.values.clear();
+    await provision();
+    expect(store.passwords).toHaveLength(2);
+    expect(store.values.get("DATABASE_URL")).toContain(`:${store.passwords[1]}@db.internal`);
+    expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
+  });
 
   it("stops before anything when a value is missing, naming it", async () => {
     const { deps, engine, cloud, provision } = await project(id, { env: { APP_SECRET } });

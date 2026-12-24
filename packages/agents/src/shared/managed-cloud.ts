@@ -449,6 +449,23 @@ export async function previousOutputs(
 }
 
 /**
+ * The addresses in the app's local `terraform.tfstate`; `undefined` without one (none yet, or a
+ * remote backend).
+ */
+export async function stateAddresses(
+  engine: Pick<IacEngine, "stateResources">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<readonly string[] | undefined> {
+  const state = join(infraDir, "terraform.tfstate");
+  const exists = await stat(state).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+  return exists ? await engine.stateResources(state, { env }) : undefined;
+}
+
+/**
  * The GitHub repository (`owner/repo`) the deploy role is pinned to, from the app's analysis, and
  * whether it is known: without it `owner/<app>` stands in.
  */

@@ -5,6 +5,7 @@ import {
   type AwsTarget,
   AzureComputeKindSchema,
   GcpComputeKindSchema,
+  type GcpTarget,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { awsHostFiles } from "../aws/host";
@@ -143,11 +144,20 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
     const gcp = await loadGcpPlugin(deps, options);
     const gcpSets: ManagedCloudRenderedFile[][] = [];
     for (const preset of PRESETS) {
-      const base = gcp.designTarget?.({
+      const designed = gcp.designTarget?.({
         facts,
         requirements: { provider: "gcp", region: "eu-central", domain: "shop.example.com" },
         preset,
-      }).target;
+      }).target as GcpTarget;
+      // The bucket of an app an earlier OpsCrew made one for.
+      const storage = {
+        service: "gcs",
+        why: "kept",
+        alternatives: [],
+        monthlyCostUsd: 1,
+        config: {},
+      };
+      const base = { ...designed, components: { ...designed.components, storage } };
       for (const compute of GcpComputeKindSchema.options) {
         const target = gcp.applyOverrides?.({
           target: base,
@@ -162,6 +172,8 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             dnsProvider: "cloudflare",
             githubRepo: "acme/shop",
             containerPort: 3000,
+            secretNames: ["APP_SECRET"],
+            stateResources: ['google_secret_manager_secret.app["APP_SECRET"]'],
           }) ?? []),
         ]);
       }

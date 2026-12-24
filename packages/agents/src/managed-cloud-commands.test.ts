@@ -719,7 +719,7 @@ describe("opscrew advise with a cloud's own advice on the plan", () => {
 const SECRET_AT: Record<ManagedCloudProviderId, { store: string; name: string }> = {
   aws: { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET" },
   azure: { store: "key-vault", name: "APP_SECRET" },
-  gcp: { store: "secret-manager", name: "APP_SECRET" },
+  gcp: { store: "secret-manager", name: "opscrew_shop-api_prod_APP_SECRET" },
 };
 
 /** `plan` with `APP_SECRET` and the secrets `more`. */
@@ -952,11 +952,11 @@ describe("opscrew rotate on Google Cloud", () => {
     });
     const asked = asks(deps).length;
     const rotate = () => rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
-    engine.resources = ['google_secret_manager_secret.app["OTHER_KEY"]'];
+    engine.resources = ['google_secret_manager_secret.env["OTHER_KEY"]'];
     await expect(rotate()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/APP_SECRET.*another environment.*Nothing was changed\./),
-      hint: expect.stringContaining("pins.projectId"),
+      message: expect.stringMatching(/no secret for APP_SECRET yet.*Nothing was changed\./),
+      hint: expect.stringContaining("opscrew provision"),
     });
     engine.stateResources = async () => {
       throw Object.assign(new Error("The state is damaged."), { code: "ENGINE_FAILED" });

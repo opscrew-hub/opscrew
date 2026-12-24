@@ -51,7 +51,7 @@ import {
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
-import { requireOwnSecrets, withOwnProject } from "./project";
+import { gcpSecretId, requireOwnSecrets, withOwnProject } from "./project";
 
 export interface GcpPlanInput extends GcpPluginOptions {
   readonly plan?: DeployPlan;
@@ -445,7 +445,10 @@ export async function runGcpRotateSecrets(
     connector,
     region: target.region,
     store,
-    writes: secrets,
+    writes: secrets.map((secret) => ({
+      ...secret,
+      name: gcpSecretId(plan.app.name, deps.paths.environment, secret.name),
+    })),
     names,
     action: "gcp-rotate-secrets",
     hash: planHash,
@@ -633,7 +636,7 @@ export async function planGcpRetarget(
     target,
     estimatedMonthlyUsd: monthlyUsd,
     steps: [
-      `Install GCP plugin if absent (\`opscrew plugin add gcp\`) and authenticate with Google Cloud.`,
+      `Authenticate with Google Cloud.`,
       `Provision GCP ${target.preset} (${target.compute} in ${target.region}, ~$${monthlyUsd.toFixed(2)}/mo USD) alongside your existing ${options.currentPlan.target.provider} deployment.`,
       `Replicate data / restore latest backup into GCP and verify health via \`opscrew verify\`.`,
       `Switch DNS to GCP (keep Cloudflare \`_acme-challenge\` CNAME records DNS-only / proxied=false when using Certificate Manager).`,
