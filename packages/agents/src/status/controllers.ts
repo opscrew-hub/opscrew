@@ -9,6 +9,13 @@
 import { join } from "node:path";
 import type { ServerPoolApi } from "@opscrew/contracts";
 import {
+  bootIdOf,
+  type PoolRecipe,
+  PoolRecipeSchema,
+  type PoolSlotState,
+  parsePoolSlots,
+} from "@opscrew/controllers";
+import {
   errorText,
   formatMoney,
   isUserFacingError,
@@ -17,11 +24,17 @@ import {
   plural,
   writeFileAtomic,
 } from "@opscrew/core";
-import { appDir } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
+import {
+  appDir,
+  CONTROLLER_STALE_SECONDS,
+  CONTROLLER_WAITS,
+  CONTROLLER_WAITS_SECONDS,
+} from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan, onOneServer, POOL_HOURS_A_MONTH } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { roundCents } from "../design/cost";
 import { commandFlags } from "../environments/choice";
 import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
 import { shortImage } from "../rollback/versions";
@@ -30,8 +43,11 @@ import { readValidJson } from "../shared/files";
 import { appServerCommand, sections } from "./resources";
 import type { ComponentStatusOptions } from "./run";
 
-/** The controllers supported under `/srv/apps/<app>/.controllers/`. */
-export const CONTROLLER_NAMES = ["crash-loop", "autoscale"] as const;
+/**
+ * The controllers supported under `/srv/apps/<app>/.controllers/`. `pool` makes and deletes the
+ * servers on demand that `autoscale` asks for (feature 100).
+ */
+export const CONTROLLER_NAMES = ["crash-loop", "autoscale", "pool"] as const;
 export type ControllerName = (typeof CONTROLLER_NAMES)[number];
 
 /** Actions in `.controllers/actions.log` that always open an owner alert (ADR 0042 D9). */
@@ -163,6 +179,16 @@ export interface ScaledWorkerSummary {
   lastScaleAt?: string;
 }
 
+/** A server on demand as the program that makes it last wrote it down (`.controllers/pool.slots`). */
+export interface PoolServerSummary {
+  name: string;
+  state: Exclude<PoolSlotState, "none">;
+  /** Since when, by the provider's clock. */
+  since?: string;
+  /** No new one is made before this. */
+  until?: string;
+}
+
 /**
  * The servers the controller created that run now (feature 100): the user pays for each while it
  * runs. `opscrew secure` and the scheduled disk check don't look at them.
@@ -177,6 +203,8 @@ export interface ServersOnDemand {
   monthlyEach?: { amount: number; currency: "EUR" | "USD" };
   /** The date of that price. */
   asOf?: string;
+  /** What all of `servers` cost at most in a whole month, at the prices approved for each. */
+  monthlyAll?: { amount: number; currency: "EUR" | "USD" };
 }
 
 /** `/srv/apps/<app>/.controllers/paused`. */
@@ -192,6 +220,7 @@ export type ControllerPauseFile = z.infer<typeof ControllerPauseFileSchema>;
 const ApprovedControllerHashesSchema = z.object({
   "crash-loop": z.string().regex(SHA256_HEX).optional(),
   autoscale: z.string().regex(SHA256_HEX).optional(),
+  pool: z.string().regex(SHA256_HEX).optional(),
 });
 export type ApprovedControllerHashes = z.infer<typeof ApprovedControllerHashesSchema>;
 
@@ -207,6 +236,17 @@ const MAX_DATE_MS = 8.64e15;
 /** Maximum `(time, holder)` keys retained in the local deduplication cursor. */
 const MAX_SEEN_KEYS = 2000;
 
+/** The mark a controller's last run left on the server (ADR 0042, "one hold", point 3). */
+export interface ControllerLastRun {
+  at: string;
+  /** `ok`, `new` (installed, not run yet) or why it did nothing, a key of `CONTROLLER_WAITS`. */
+  result: string;
+  /** Since when it gives that result. */
+  since: string;
+  /** `stale`: it doesn't run; `waits`: it has done nothing for too long. Absent when all is well. */
+  alert?: "stale" | "waits";
+}
+
 /** Status of one controller on the app's primary server (ADR 0042 D9). */
 export interface ControllerStateSummary {
   controller: ControllerName;
@@ -220,6 +260,8 @@ export interface ControllerStateSummary {
   installedRecipeHash?: string;
   approvedRecipeHash?: string;
   recipeHashMatches?: boolean;
+  /** Absent when the installed controller is an older OpsCrew's, which leaves no mark. */
+  lastRun?: ControllerLastRun;
   activeCopies?: string[];
   cooldownLeftSeconds?: number;
   /** When the autoscaler last started or stopped a web copy. */
@@ -228,6 +270,8 @@ export interface ControllerStateSummary {
   onDemand?: ServersOnDemand;
   /** The autoscaler's workers (feature 100); absent without them. */
   workers?: ScaledWorkerSummary[];
+  /** The servers on demand that exist or that wait; only for `pool`. */
+  pool?: PoolServerSummary[] | "unreadable";
   openAlert?: ControllerActionEntry;
   /** Up to the last 5 actions recorded for this controller in `actions.log`, newest first. */
   recentActions: ControllerActionEntry[];
@@ -271,6 +315,18 @@ export const CONTROLLERS_READ_SNIPPET = [
   'if [ -f .controllers/paused ]; then head -c 8192 .controllers/paused 2>/dev/null; echo ""; fi;',
   `echo '${CONTROLLERS_MARK}active-copies';`,
   "if [ -f .controllers/active-copies ]; then head -n 64 .controllers/active-copies 2>/dev/null; fi;",
+  `echo '${CONTROLLERS_MARK}runs';`,
+  'date -u +%s; for c in crash-loop autoscale pool; do if [ -f .controllers/$c.run ]; then echo "$c $(head -c 80 .controllers/$c.run 2>/dev/null | head -n 1)"; fi; done;',
+  "if [ -f .controllers/pool.json ]; then",
+  `echo '${CONTROLLERS_MARK}pool-hash';`,
+  'sha256sum .controllers/pool.json 2>/dev/null | cut -d " " -f 1;',
+  `echo '${CONTROLLERS_MARK}pool-recipe';`,
+  'head -c 32768 .controllers/pool.json 2>/dev/null; echo "";',
+  `echo '${CONTROLLERS_MARK}pool-boot';`,
+  'head -n 1 /proc/sys/kernel/random/boot_id 2>/dev/null; echo "";',
+  `echo '${CONTROLLERS_MARK}pool-slots';`,
+  // The next mark keeps a line of its own, also after a file that was cut short.
+  "awk 1 .controllers/pool.slots 2>/dev/null; fi;",
   `echo '${CONTROLLERS_MARK}actions';`,
   "if [ -f .controllers/actions.log ]; then tail -n 200 .controllers/actions.log 2>/dev/null; fi;",
   `else echo '${CONTROLLERS_MARK}absent'; fi`,
@@ -359,6 +415,118 @@ function parseHashSection(lines: readonly string[] | undefined): string | undefi
   return value !== undefined && SHA256_HEX.test(value) ? value : undefined;
 }
 
+/**
+ * Each controller's last run from the `runs` section: the server's clock, then its mark. Both
+ * limits are the scheduled check's, by the server's own clock.
+ */
+function lastRuns(lines: readonly string[] | undefined): Map<string, ControllerLastRun> {
+  const runs = new Map<string, ControllerLastRun>();
+  const now = Number(lines?.[0]?.trim());
+  for (const line of lines?.slice(1) ?? []) {
+    const match = /^([a-z-]+) (\d{1,12}) ([a-z][a-z-]{0,31}) (\d{1,12})$/.exec(line.trim());
+    if (match === null) continue;
+    const [, controller = "", at, result = "", since] = match;
+    // The timers go on while the app is stopped on purpose, and then the runs do nothing.
+    const waits = !["ok", "new", "refused", "stopped"].includes(result);
+    const alert =
+      now - Number(at) > CONTROLLER_STALE_SECONDS
+        ? "stale"
+        : waits && now - Number(since) > CONTROLLER_WAITS_SECONDS
+          ? "waits"
+          : undefined;
+    const iso = (seconds: string | undefined) => new Date(Number(seconds) * 1000).toISOString();
+    runs.set(controller, {
+      at: iso(at),
+      result,
+      since: iso(since),
+      ...(alert === undefined ? {} : { alert }),
+    });
+  }
+  return runs;
+}
+
+/** `status`'s line on a controller's last run, with what to do when it doesn't run or waits for long. */
+function lastRunLine(
+  controller: ControllerName,
+  run: ControllerLastRun | undefined,
+  flags: string,
+): string {
+  const provision = `\`npx opscrew provision${flags}\``;
+  if (run === undefined) return `    Last run: not known until ${provision} updates it`;
+  const { at, result, since, alert } = run;
+  const why = Object.hasOwn(CONTROLLER_WAITS, result) ? CONTROLLER_WAITS[result] : undefined;
+  const said =
+    result === "new"
+      ? `none yet, installed ${formatUtc(at)}`
+      : why === undefined
+        ? `${formatUtc(at)}, ${result}`
+        : `${formatUtc(at)}. It did nothing: ${why} (since ${formatUtc(since)})`;
+  if (alert === undefined) return `    Last run: ${said}`;
+  const todo =
+    alert === "stale"
+      ? `It last ran over ${CONTROLLER_STALE_SECONDS / 60} minutes ago, so it doesn't run now. ${provision} starts its timer again; on the server, \`systemctl status 'opscrew-${controller}@*'\` says why it stopped.`
+      : `It has done nothing for over ${CONTROLLER_WAITS_SECONDS / 60} minutes.`;
+  return `    Last run: ${said}. ${todo}`;
+}
+
+/** The states of a slot whose server exists, and is billed. */
+const EXISTS: readonly PoolSlotState[] = [
+  "making",
+  "ready",
+  "spare",
+  "down",
+  "leaving",
+  "deleting",
+];
+
+/** The servers on demand from their program's own record and recipe, which know what exists. */
+function poolServersNow(
+  servers: readonly PoolServerSummary[],
+  recipe: PoolRecipe,
+): ServersOnDemand {
+  const names = servers.filter((s) => EXISTS.includes(s.state)).map((s) => s.name);
+  const prices = names.map((name) => recipe.slots.find((s) => s.name === name)?.hourlyPrice);
+  const [first] = prices;
+  const known = prices.every((price) => price !== undefined && price.currency === first?.currency);
+  const hour = prices.reduce((sum, price) => sum + (price?.amount ?? 0), 0);
+  return {
+    servers: names,
+    provider: recipe.provider,
+    ...(first === undefined || !known
+      ? {}
+      : {
+          monthlyAll: { amount: roundCents(hour * POOL_HOURS_A_MONTH), currency: first.currency },
+        }),
+  };
+}
+
+/** ` since <time>` and the like; empty without a time. */
+const when = (word: string, time: string | undefined) =>
+  time === undefined ? "" : ` ${word} ${formatUtc(time)}`;
+
+/** What `status` says of each state. */
+const POOL_WORDS: Record<PoolServerSummary["state"], (server: PoolServerSummary) => string> = {
+  waiting: (s) => `none, and no new one${when("before", s.until) || " yet"}`,
+  asked: () => "about to be made",
+  unsure: (s) =>
+    `making it failed, and something of it may be there and cost money; no new one${when("before", s.until) || " yet"}`,
+  making: (s) => `being made${when("since", s.since)}`,
+  ready: (s) => `ready${when("since", s.since)}`,
+  spare: () => "ready, without a copy: it goes unless the app needs it soon",
+  down: (s) => `made, but not running${when("since", s.since)}`,
+  leaving: () => "about to be deleted",
+  deleting: (s) => `being deleted${when("since", s.since)}`,
+};
+
+/** `status`'s line on the servers on demand. */
+function poolLine(pool: PoolServerSummary[] | "unreadable"): string {
+  if (pool === "unreadable") {
+    return "    Servers: not known: .controllers/pool.slots is missing, damaged or from before the server's last restart. Its program writes it again when it next runs; until then, look at your provider for what exists.";
+  }
+  if (pool.length === 0) return "    Servers: none now, so they cost nothing";
+  return `    Servers: ${listText(pool.map((s) => `${s.name} (${POOL_WORDS[s.state](s)})`))}`;
+}
+
 /** The created servers among `active`, `app`'s copy left out, with the recipe's price for one. */
 function serversOnDemand(
   active: readonly string[],
@@ -372,7 +540,7 @@ function serversOnDemand(
       : {
           provider: pricing.provider,
           serverType: pricing.serverType,
-          monthlyEach: { amount: pricing.unitMonthlyCost, currency: pricing.currency },
+          monthlyEach: { amount: roundCents(pricing.unitMonthlyCost), currency: pricing.currency },
           ...(pricingAsOf === undefined ? {} : { asOf: pricingAsOf }),
         }),
   };
@@ -388,14 +556,16 @@ export function serversOnDemandText(o: ServersOnDemand): string {
     count === 0
       ? "none run now, so they cost nothing now"
       : `${plural(count, "server")} ${count === 1 ? "runs" : "run"} now (${listText(o.servers)})`;
-  const each = o.monthlyEach;
+  const { monthlyEach: each, monthlyAll: all } = o;
   const dated = o.asOf === undefined ? "" : `, prices of ${o.asOf.slice(0, 10)}`;
   const cost =
     count === 0
       ? ""
-      : each === undefined
-        ? "; what they cost is not known: the installed recipe has no price for them"
-        : `, each billed for the hours it runs: ${formatMoney(each)} for a whole month${count === 1 ? "" : `, ${formatMoney({ ...each, amount: each.amount * count })} for all of them`} (${o.serverType}${dated})`;
+      : all !== undefined
+        ? `, each billed for the hours it runs: at most ${formatMoney(all)} for ${count === 1 ? "" : "all of them for "}a whole month`
+        : each === undefined
+          ? "; what they cost is not known: the installed recipe has no price for them"
+          : `, each billed for the hours it runs: ${formatMoney(each)} for a whole month${count === 1 ? "" : `, ${formatMoney({ ...each, amount: each.amount * count })} for all of them`} (${o.serverType}${dated})`;
   return `Servers on demand: ${what}${cost}. \`opscrew secure\` and the scheduled disk check don't look at them: autoscaling deletes each one and makes a new one instead`;
 }
 
@@ -427,7 +597,16 @@ export function parseControllersOutput(
     .map((line) => line.trim())
     .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
 
+  const poolHash = parseHashSection(parts.get("pool-hash"));
+  const poolRecipe = parseJsonSection(parts.get("pool-recipe"), PoolRecipeSchema);
+  const pool = poolSummary(parts.get("pool-slots"), parts.get("pool-boot"));
+
   const controllers: ControllerStateSummary[] = [];
+  const runs = lastRuns(parts.get("runs"));
+  const lastRun = (controller: ControllerName) => {
+    const run = runs.get(controller);
+    return run === undefined ? {} : { lastRun: run };
+  };
 
   const crashEntries = entries.filter((entry) => entry.controller === "crash-loop");
   const paused = pausedPresent || pause !== undefined;
@@ -468,6 +647,7 @@ export function parseControllersOutput(
       ...(crashLoopHash !== undefined && approvedRecipeHash !== undefined
         ? { recipeHashMatches: crashLoopHash === approvedRecipeHash }
         : {}),
+      ...lastRun("crash-loop"),
       ...(openAlert !== undefined ? { openAlert } : {}),
       recentActions: crashEntries.slice(-5).reverse(),
     });
@@ -535,16 +715,20 @@ export function parseControllersOutput(
     const lastScaleAtMs = autoscaleState?.lastScaleAtMs;
     const pools = [autoscaleRecipe?.policy, autoscaleRecipe?.workers?.policy];
     const onDemand =
-      autoscaleRecipe === undefined || !pools.some((pool) => pool?.poolMode === "on-demand")
+      autoscaleRecipe === undefined ||
+      !pools.some((each) => each?.poolMode === "on-demand") ||
+      (poolRecipe !== undefined && pool === "unreadable")
         ? undefined
-        : serversOnDemand(
-            [
-              ...(activeCopies ?? []),
-              ...(workers ?? []).flatMap((w) => w.activeCopies),
-              ...(workers ?? []).flatMap((w) => w.draining ?? []),
-            ],
-            autoscaleRecipe,
-          );
+        : poolRecipe !== undefined && pool !== "unreadable"
+          ? poolServersNow(pool, poolRecipe)
+          : serversOnDemand(
+              [
+                ...(activeCopies ?? []),
+                ...(workers ?? []).flatMap((w) => w.activeCopies),
+                ...(workers ?? []).flatMap((w) => w.draining ?? []),
+              ],
+              autoscaleRecipe,
+            );
     controllers.push({
       controller: "autoscale",
       state,
@@ -558,6 +742,7 @@ export function parseControllersOutput(
       ...(autoscaleHash !== undefined && approvedRecipeHash !== undefined
         ? { recipeHashMatches: autoscaleHash === approvedRecipeHash }
         : {}),
+      ...lastRun("autoscale"),
       ...(activeCopies !== undefined ? { activeCopies } : {}),
       ...(cooldownLeftSeconds !== undefined ? { cooldownLeftSeconds } : {}),
       ...(lastScaleAtMs !== undefined && lastScaleAtMs > 0 && lastScaleAtMs <= MAX_DATE_MS
@@ -570,7 +755,55 @@ export function parseControllersOutput(
     });
   }
 
+  const poolEntries = entries.filter((entry) => entry.controller === "pool");
+  const approvedPoolHash = input.approvedHashes?.pool;
+  if (poolHash !== undefined || poolEntries.length > 0 || approvedPoolHash !== undefined) {
+    const openAlert = openControllerAlert(poolEntries, "pool");
+    controllers.push({
+      controller: "pool",
+      state: "armed",
+      armed: true,
+      paused: false,
+      ...(poolHash !== undefined ? { installedRecipeHash: poolHash, pool } : {}),
+      ...(approvedPoolHash !== undefined ? { approvedRecipeHash: approvedPoolHash } : {}),
+      ...(poolHash !== undefined && approvedPoolHash !== undefined
+        ? { recipeHashMatches: poolHash === approvedPoolHash }
+        : {}),
+      ...lastRun("pool"),
+      ...(openAlert !== undefined ? { openAlert } : {}),
+      recentActions: poolEntries.slice(-5).reverse(),
+    });
+  }
+
   return { present: true, entries, controllers };
+}
+
+/**
+ * The `pool-slots` section, without the slots that are simply free. One from an earlier start of the
+ * server (`pool-boot`) may have come back with an image of it, so it says nothing.
+ */
+function poolSummary(
+  lines: readonly string[] | undefined,
+  boot: readonly string[] | undefined,
+): PoolServerSummary[] | "unreadable" {
+  const record = parsePoolSlots(`${lines?.join("\n").trimEnd() ?? ""}\n`);
+  if (record === undefined || record.boot !== bootIdOf(boot?.[0])) return "unreadable";
+  const iso = (seconds: number | undefined) =>
+    seconds === undefined || seconds * 1000 > MAX_DATE_MS
+      ? undefined
+      : new Date(seconds * 1000).toISOString();
+  return record.slots.flatMap(({ name, state, since, until }) => {
+    if (state === "none") return [];
+    const [from, before] = [iso(since), iso(until)];
+    return [
+      {
+        name,
+        state,
+        ...(from === undefined ? {} : { since: from }),
+        ...(before === undefined ? {} : { until: before }),
+      },
+    ];
+  });
 }
 
 /** Local state file storing approved controller recipe hashes. */
@@ -663,6 +896,16 @@ export async function syncControllerActionsToAudit(
     const decision = { action: entry.action, reason: deps.redactor.redact(entry.reason) };
     if (entry.controller === "crash-loop") {
       await recordCrashLoopAudit(deps.audit, policy, decision, meta);
+    } else if (entry.controller === "pool") {
+      await deps.audit.append({
+        at: meta.at,
+        kind: "provider-call",
+        actor: "opscrew",
+        action: `pool:${decision.action}`,
+        target: `${policy.app}:${policy.environment}`,
+        decision: isControllerAlertAction(entry) ? "deny" : "allow",
+        detail: `[target holder=${meta.holder} recipe=${meta.recipeHash.slice(0, 12)}] ${decision.reason}`,
+      });
     } else {
       await recordAutoscaleAudit(deps.audit, policy, decision, meta);
     }
@@ -694,6 +937,12 @@ function formatActionLine(entry: ControllerActionEntry): string {
   return `      ${formatUtc(entry.time)}  ${entry.action}  ${entry.reason}${suffix}`;
 }
 
+const CONTROLLER_TITLES: Record<ControllerName, string> = {
+  "crash-loop": "Crash-loop rollback",
+  autoscale: "Autoscaler",
+  pool: "Servers on demand",
+};
+
 /** Formats the human-readable `Controllers` section for `opscrew status` and `opscrew_status`. */
 export function controllerStatusLines(status: ControllersStatus, flags: string): string[] {
   if (
@@ -705,14 +954,16 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
   }
   const lines: string[] = ["Controllers (read from the server now):"];
   for (const ctrl of status.controllers) {
-    const title = ctrl.controller === "crash-loop" ? "Crash-loop rollback" : "Autoscaler";
+    const title = CONTROLLER_TITLES[ctrl.controller];
     const stateWords =
       ctrl.paused && !ctrl.armed
         ? "paused and disarmed"
         : ctrl.paused
           ? "paused"
           : ctrl.armed
-            ? "armed"
+            ? ctrl.controller === "pool"
+              ? "on"
+              : "armed"
             : "disarmed";
     const reasonSuffix = ctrl.disarmedReason === undefined ? "" : ` (${ctrl.disarmedReason})`;
     lines.push(`  ${title}: ${stateWords}${reasonSuffix}`);
@@ -742,6 +993,10 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
       lines.push(
         `    Recipe: missing on server (approved sha256:${ctrl.approvedRecipeHash.slice(0, 12)})`,
       );
+    }
+
+    if (ctrl.installedRecipeHash !== undefined || ctrl.lastRun !== undefined) {
+      lines.push(lastRunLine(ctrl.controller, ctrl.lastRun, flags));
     }
 
     if (ctrl.activeCopies !== undefined || ctrl.cooldownLeftSeconds !== undefined) {
@@ -777,6 +1032,7 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
     }
 
     if (ctrl.onDemand !== undefined) lines.push(`    ${serversOnDemandText(ctrl.onDemand)}.`);
+    if (ctrl.pool !== undefined) lines.push(poolLine(ctrl.pool));
 
     if (ctrl.openAlert !== undefined) {
       lines.push(

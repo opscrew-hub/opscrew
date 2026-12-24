@@ -66,6 +66,7 @@ import {
   ENABLED_PYTHON_RUNTIMES,
   EnvironmentSchema,
   environmentsOf,
+  GameServerAgentSchema,
   gameServerAgentOf,
   type HealthCheck,
   infraDirFor,
@@ -2643,7 +2644,10 @@ async function design(
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
   // Reject grants the native backend cannot enforce before replacing a working plan.
-  if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
+  const declaredGame = inputs.declared?.game;
+  if (declaredGame?.agent?.enabled || declaredGame?.writableConfigs !== undefined) {
+    checkGameServerAgent(plan);
+  }
   checkPoolSize(plan, {
     planFile: toPosixRelative(paths.root, paths.files.plan),
     flags,
@@ -3829,7 +3833,41 @@ function declaredGameAgent(
 }
 
 /**
- * Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`,
+ * `agent` with a declared `game.writableConfigs` in place of its own list (#559). A non-empty list
+ * allows `config-edit`, and without an enabled agent creates one that allows only `status` beside
+ * it. An empty list takes `config-edit` away too, leaving `status`, which changes nothing, when it
+ * was the only action (an agent needs one). Left out, `agent` stays as it is.
+ */
+function withDeclaredConfigs(
+  agent: GameAgent | undefined,
+  writableConfigs: NonNullable<DeclaredApp["game"]>["writableConfigs"],
+): GameAgent | undefined {
+  if (writableConfigs === undefined) return agent;
+  if (writableConfigs.length === 0) {
+    if (agent === undefined) return undefined;
+    const { writableConfigs: _writableConfigs, ...rest } = agent;
+    const allowed = agent.allowedActions.filter((action) => action !== "config-edit");
+    return { ...rest, allowedActions: allowed.length === 0 ? ["status"] : allowed };
+  }
+  if (agent === undefined || !agent.enabled) {
+    return GameServerAgentSchema.parse({
+      enabled: true,
+      console: "linuxgsm",
+      allowedActions: ["status", "config-edit"],
+      writableConfigs,
+    });
+  }
+  return {
+    ...agent,
+    allowedActions: agent.allowedActions.includes("config-edit")
+      ? agent.allowedActions
+      : [...agent.allowedActions, "config-edit"],
+    writableConfigs,
+  };
+}
+
+/**
+ * Merges `declared.game` (runtime, linuxgsm, agent console/rcon, writableConfigs) into `existing` `gameServer`,
  * keeping any active `migration` record. A native game's declared `ports` keep `existing`'s
  * `portOffset`, which is design's (feature 094), and a declared agent's query and RCON ports move
  * with it ({@link movedAgentPorts}), so the plan's ports stay where the previous plan put them
@@ -3855,7 +3893,7 @@ function withDeclaredGameServer(
     );
   }
   const runtime = game.runtime ?? existing?.runtime;
-  const agent = declaredGameAgent(existing?.agent, game);
+  const agent = withDeclaredConfigs(declaredGameAgent(existing?.agent, game), game.writableConfigs);
   const migration = existing?.migration;
   if (runtime === "linuxgsm") {
     const offset = existing?.linuxgsm?.portOffset;

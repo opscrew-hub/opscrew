@@ -149,6 +149,18 @@ describe("scaling a worker out", () => {
     ).toMatchObject({ action: "refused-state" });
   });
 
+  it("takes the next copy from those that can start now", () => {
+    const next = (available: string[], activeCopies = ["app"]) => {
+      const { decision } = run({ states: { mailer: { activeCopies, available } } });
+      return "ensureCopy" in decision ? decision.ensureCopy : decision.action;
+    };
+    expect(next(["app", "w-3", "w-2"])).toBe("w-3");
+    expect(next(["app", "w-3", "w-2"], ["app", "w-3"])).toBe("w-2");
+    expect(next(["app", "w-3"], [])).toBe("app");
+    expect(next(["app"])).toBe("noop");
+    expect(next(["app", "w-9"])).toBe("noop");
+  });
+
   it("waits for the worker's own cooldown", () => {
     expect(run({ states: { mailer: { scaledAtMs: NOW - 299_000 } } }).decision).toMatchObject({
       action: "cooldown",

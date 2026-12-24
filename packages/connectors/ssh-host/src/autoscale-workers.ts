@@ -12,6 +12,8 @@
  *   a later one sees the worker stopped. Nothing waits in between, and nothing else changes for
  *   that worker until then.
  */
+import { POOL_WORKER_ACT, POOL_WORKER_LOOK } from "./autoscale-on-demand";
+import { REFUSAL_REPEAT_SEC } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import type { DesiredWorkerScaling } from "./types";
 
@@ -146,16 +148,18 @@ fi
 WORKERS_TABLE=$(awk '${WORKERS_TABLE_AWK}' "$RECIPE_FILE")
 WORKER_SERVERS=$(awk '${WORKER_SERVERS_AWK}' "$RECIPE_FILE")
 READING_GAP_SEC=$(sed -n 's/^    "readingGapSeconds": \\([0-9][0-9]*\\),$/\\1/p' "$RECIPE_FILE")
-case "
-$WORKERS_TABLE" in
-  "
-" | *"
-invalid"*) append_action "refused-state" "Recipe's workers can't be read." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;;
-esac
-[ -n "$READING_GAP_SEC" ] || READING_GAP_SEC=540
-WORKER_NAMES=$(printf '%s\\n' "$WORKERS_TABLE" | cut -d ' ' -f 1)
 WEB=no
 if grep -q '^  "policy": {$' "$RECIPE_FILE"; then WEB=yes; fi
+case "
+$WORKERS_TABLE" in *"
+invalid"*) WORKERS_TABLE="" ;; esac
+# The recipe of an app with web copies alone has no workers, and that is fine.
+if [ -z "$WORKERS_TABLE" ] && { [ "$WEB" = no ] || grep -q '^  "workers": {$' "$RECIPE_FILE"; }; then
+  append_action "refused-state" "Recipe's workers can't be read." "" true "$EXPECTED_RECIPE_SHA"
+  exit 1
+fi
+[ -n "$READING_GAP_SEC" ] || READING_GAP_SEC=540
+WORKER_NAMES=$(printf '%s\\n' "$WORKERS_TABLE" | cut -d ' ' -f 1)
 
 read_clock() {
   NOW_PAIR=$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')
@@ -174,7 +178,7 @@ load_worker() {
 }
 
 # Nothing to read for while something else has the app's containers.
-if app_waits "$APP_DIR" "$APP"; then exit 0; fi
+if see_waits || paused; then exit 0; fi
 release_image() { sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1; }
 READ_IMAGE=$(release_image)
 [ -n "$READ_IMAGE" ] || exit 0
@@ -182,12 +186,10 @@ READ_IMAGE=$(release_image)
 # One reading per worker, before the lock, so a slow queue never holds a deploy. The command runs
 # in the worker's own service: its image, values, network and memory limit. At most 64 bytes of
 # what it prints are read, only one plain number counts, and nothing of it is written anywhere.
-_copies_tmp=""
 BACKLOG_FILE=$(mktemp "$CTRL_DIR/.backlog.XXXXXX")
-trap 'rm -f "$BACKLOG_FILE" "$BACKLOG_FILE.code" "$_copies_tmp"' EXIT
 READINGS=""
 for _r_worker in $WORKER_NAMES; do
-  if app_waits "$APP_DIR" "$APP"; then exit 0; fi
+  if see_waits || paused; then exit 0; fi
   load_worker "$_r_worker"
   _r_name="opscrew-backlog-$APP-$W"
   TARGET="$W" awk '
@@ -228,8 +230,8 @@ read_clock
 
 `;
 
-/** The workers' lines of the state file, for `write_state`. */
-export const WORKERS_STATE_PART = `  if [ -n "$WORKER_STATES" ]; then
+/** The workers' lines of the state file, for `write_state`: none for a recipe that dropped them all. */
+export const WORKERS_STATE_PART = `  if [ -n "$WORKER_NAMES" ] && [ -n "$WORKER_STATES" ]; then
     _ws_workers=$(for _ws_w in $WORKER_NAMES; do printf '%s\\n' "$WORKER_STATES" | grep "^{\\"worker\\":\\"$_ws_w\\"," || true; done | sed '$!s/$/,/')
     _ws_extra="$_ws_extra,\\"workers\\":[
 $_ws_workers
@@ -265,18 +267,34 @@ const STATE_FILE_AWK = `
   END { exit (NR == 0 || bad || inside || last !~ /}$/) ? 1 : 0 }
 `;
 
+/** The loop over one worker's servers, up to the first that doesn't answer. */
+const WORKER_LOOK = `  for _ow_s in $W_SERVERS; do
+    if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
+    if [ "$_ow_s" = "$S_DRAIN" ]; then
+      _ow_drain_up=$UP _ow_drain_code=$CODE
+    elif [ "$UP" -gt 0 ]; then
+      _ow_up="\${_ow_up:+$_ow_up,}$_ow_s"
+    fi
+  done
+`;
+
 /**
  * The shell pattern of an autoscale line that alerts the owner. The checks and the server report also
  * take these actions for alerts without `alertOwner` (`CONTROLLER_READ`), so what closes an alert must.
  */
 export const ALERT_LINE = `*'"alertOwner":true'* | *'"action":"refused-state"'* | *'"action":"refused-budget"'* | *'"action":"recipe-changed"'*`;
 
-/** Defines everything the workers' steps use, and sees each worker on each of its servers. */
-export function workersObserve(): string {
+/**
+ * Defines everything the workers' steps use, and sees each worker on each of its servers. `pool`:
+ * the servers are made on demand.
+ */
+export function workersObserve(pool: boolean): string {
   return `# Workers: see every copy on every server, end finished stops, and time the readings (feature 100).
 worker_log() { # action, reason, alertOwner
-  ( HOLDER="$HOLDER:$W"; append_action "$1" "$2" "$(csv_json "$S_ACTIVE")" "$3" "$EXPECTED_RECIPE_SHA" )
+  ( HOLDER="$HOLDER:$W"; log_action "$1" "$2" "$(csv_json "$S_ACTIVE")" "$3" "$EXPECTED_RECIPE_SHA" )
 }
+# lately <time in ms>: a refusal said then isn't said again yet, only once an hour while it lasts.
+lately() { [ -n "$1" ] && [ "$1" -le "$NOW_MS" ] && [ $((NOW_MS - $1)) -lt ${REFUSAL_REPEAT_SEC}000 ]; }
 csv_json() {
   if [ -z "$1" ]; then printf '[]'; else printf '["%s"]' "$(printf '%s' "$1" | sed 's/,/","/g')"; fi
 }
@@ -420,15 +438,7 @@ observe_worker() {
   fi
   # A new recipe no longer names the server a stop went to, and with the stop goes what was said of it.
   case " $W_SERVERS " in *" \${S_DRAIN:-app} "*) ;; *) S_DRAIN="" S_DRAIN_SINCE="" S_REFUSED="" ;; esac
-  for _ow_s in $W_SERVERS; do
-    if ! worker_on "$W" "$_ow_s"; then _ow_silent=$_ow_s; break; fi
-    if [ "$_ow_s" = "$S_DRAIN" ]; then
-      _ow_drain_up=$UP _ow_drain_code=$CODE
-    elif [ "$UP" -gt 0 ]; then
-      _ow_up="\${_ow_up:+$_ow_up,}$_ow_s"
-    fi
-  done
-
+${pool ? POOL_WORKER_LOOK : WORKER_LOOK}
   if [ -n "$_ow_silent" ]; then
     # Without a list yet, only what this run saw: servers after the silent one weren't asked.
     if [ "$_ow_file" = yes ]; then S_ACTIVE=$_ow_listed; elif [ -n "$_ow_up" ]; then S_ACTIVE=$_ow_up; fi
@@ -445,7 +455,13 @@ observe_worker() {
     S_ACTIVE=$_ow_up
     if [ -n "$S_DRAIN" ]; then
       if [ "$_ow_drain_up" -eq 0 ]; then
-        if [ "$_ow_drain_code" = 137 ]; then
+        if ${
+          pool
+            ? `[ "$_ow_gone" = yes ]; then
+          worker_log drained "The server of worker \\"$W\\" on $S_DRAIN is gone, so its stop is over." false
+        elif `
+            : ""
+        }[ "$_ow_drain_code" = 137 ]; then
           worker_log drained "Worker \\"$W\\" on $S_DRAIN was still busy after its grace period (\${W_GRACE}s), so Docker stopped it, as a deploy would." false
         else
           worker_log drained "Worker \\"$W\\" on $S_DRAIN finished its job and stopped." false
@@ -454,7 +470,9 @@ observe_worker() {
       elif [ $(( (NOW_MS - \${S_DRAIN_SINCE:-0}) / 1000 )) -gt $(( W_GRACE + ${RESEND_AFTER_SECONDS} )) ]; then
         _ow_code=0
         send_stop "$W" "$S_DRAIN" || _ow_code=$?
-        if [ "$_ow_code" != ${COPY_CONTROL_BUSY_EXIT} ]; then
+        if [ "$_ow_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+          busy_server
+        else
           S_DRAIN_SINCE=$NOW_MS
           worker_log refused-state "Worker \\"$W\\" on $S_DRAIN still runs after its stop; it was sent again." true
         fi
@@ -477,17 +495,22 @@ observe_worker() {
 
   _ow_trouble=""
   if [ -n "$_ow_silent" ]; then
-    _ow_trouble="Worker \\"$W\\" on $_ow_silent doesn't answer, so none of its copies are changed."
+    _ow_trouble="Worker \\"$W\\" on $_ow_silent doesn't answer, so none of its copies are changed.${pool ? "$POOL_HINT" : ""}"
   elif [ -z "$_ow_value" ]; then
     _ow_trouble="Worker \\"$W\\"'s backlog command failed, ran too long or didn't print one number, so its copies stay as they are."
   fi
   if [ -z "$_ow_trouble" ]; then
     S_BAD_SINCE=""
     S_ALERTED=""
-    WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
-  else
+${
+  pool
+    ? '    # While one of its servers is made or deleted, nothing else changes for it.\n    if [ "$POOL_BUSY" = no ]; then\n  '
+    : ""
+}    WORKER_READINGS="\${WORKER_READINGS:+$WORKER_READINGS,}\\"$W\\":{\\"value\\":$_ow_value,\\"sustainedSeconds\\":$(( (NOW_MS - S_SINCE) / 1000 ))}"
+${pool ? "    fi\n" : ""}  else
+    RUN=refused
     S_BAD_SINCE=\${S_BAD_SINCE:-$NOW_MS}
-    if [ -z "$S_ALERTED" ] && [ $(( (NOW_MS - S_BAD_SINCE) / 1000 )) -ge "$W_COOLDOWN" ]; then
+    if ! lately "$S_ALERTED" && [ $(( (NOW_MS - S_BAD_SINCE) / 1000 )) -ge "$W_COOLDOWN" ]; then
       S_ALERTED=$NOW_MS
       worker_log refused-state "$_ow_trouble" true
     fi
@@ -495,19 +518,24 @@ observe_worker() {
   put_worker
 }
 for _o_worker in $WORKER_NAMES; do observe_worker "$_o_worker"; done
-
+${pool ? 'if [ "$WEB" != yes ]; then write_wanted; fi\n' : ""}
 `;
 }
 
 /** The decision request: the web copies' part when they were seen, and every worker's. */
-export const WORKERS_REQUEST = `WORKERS_REQ_STATE=""
+export function workersRequest(pool: boolean): string {
+  return `WORKERS_REQ_STATE=""
 for _q_worker in $WORKER_NAMES; do
   get_worker "$_q_worker"
   _q="{\\"worker\\":\\"$W\\",\\"activeCopies\\":$(csv_json "$S_ACTIVE")"
   if [ -n "$S_DRAIN" ]; then _q="$_q,\\"draining\\":\\"$S_DRAIN\\""; fi
   if [ -n "$S_SCALED" ]; then _q="$_q,\\"scaledAtMs\\":$S_SCALED"; fi
   if [ -n "$S_LAST" ]; then _q="$_q,\\"lastChange\\":\\"$S_LAST\\""; fi
-  WORKERS_REQ_STATE="\${WORKERS_REQ_STATE:+$WORKERS_REQ_STATE,}$_q}"
+${
+  pool
+    ? '  if [ "$POOL" = yes ]; then _q="$_q,\\"available\\":$(names_to_json_array "$(free_of "$WORKER_FREE")")"; fi\n'
+    : ""
+}  WORKERS_REQ_STATE="\${WORKERS_REQ_STATE:+$WORKERS_REQ_STATE,}$_q}"
 done
 workers_block() {
   KEY="$1" awk '
@@ -525,9 +553,11 @@ fi
 DECISION_REQ=$(printf '{"controller":"autoscale",%s"workers":{"policy":%s,"state":{"lease":%s,"workers":[%s]},"readings":{%s},"costs":%s},"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
   "$WEB_REQ" "$(workers_block policy)" "$_state_lease" "$WORKERS_REQ_STATE" "$WORKER_READINGS" "$(workers_block costs)" "$NOW_MS" "$_esc_caller_lh" "$_caller_exp")
 `;
+}
 
 /** Acts on the decisions for the workers: at most one change, each bound checked again here. */
-export const WORKERS_ACT = `# Workers' decisions: at most one change in a run, checked against the recipe again here.
+export function workersAct(pool: boolean): string {
+  return `# Workers' decisions: at most one change in a run, checked against the recipe again here.
 DECISIONS=$DECISION_OUT
 if [ "$(printf '%s\\n' "$DECISIONS" | grep -c '"action":"scale-')" -gt 1 ]; then
   append_action "refused-state" "Decision program asked for more than one change." "" true "$EXPECTED_RECIPE_SHA"
@@ -535,6 +565,7 @@ if [ "$(printf '%s\\n' "$DECISIONS" | grep -c '"action":"scale-')" -gt 1 ]; then
 fi
 
 refuse_worker() {
+  RUN=refused
   S_REFUSED=$NOW_MS
   worker_log "\${2:-refused-state}" "$1" true
 }
@@ -549,7 +580,7 @@ start_worker() { # server, reason
     refuse_worker "Decision asked for a copy of worker \\"$W\\" outside the approved recipe."
     return 0
   fi
-  # The attempt counts for the cooldown, however it ends; only a busy server's doesn't.
+${pool ? '  if [ "$1" != app ] && ! pool_claim "$1"; then S_REFUSED=$_d_was; return 0; fi\n' : ""}  # The attempt counts for the cooldown, however it ends; only a busy server's doesn't.
   keep_worker
   S_SCALED=$NOW_MS S_LAST=start S_SIDE="" S_SINCE=""
   put_worker
@@ -559,7 +590,7 @@ start_worker() { # server, reason
   else
     _sw_code=0
     worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
-    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then back_worker; S_REFUSED=$_d_was; return 0; fi
+    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then busy_server; back_worker; S_REFUSED=$_d_was; return 0; fi
     if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; fi
   fi
   sleep 5
@@ -595,6 +626,7 @@ stop_worker() { # server, reason
   if [ "$_pw_code" = 0 ]; then
     worker_log scale-in "\${2:-Stopping worker $W on $1.}" false
   elif [ "$_pw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+    busy_server
     back_worker
     S_REFUSED=$_d_was
     write_active_workers "$W" "$(told "$S_ACTIVE")"
@@ -605,9 +637,16 @@ stop_worker() { # server, reason
   fi
 }
 
-# What was refused may be so still: a stop is pending, no reading came, or the queue asks for a copy.
+still_refused() { S_REFUSED=$_d_was RUN=refused; }
+${
+  pool
+    ? `# A server of worker $W that no copy uses may still be there.
+server_left() { case "$WORKER_LEFT" in *" $W "*) return 0 ;; *) return 1 ;; esac; }
+`
+    : ""
+}# What was refused may be so still: a stop is pending, no reading came, or the queue asks for a copy.
 still_due() {
-  _sd_count=$(count_csv "$S_ACTIVE")
+${pool ? "  if server_left; then return 0; fi\n" : ""}  _sd_count=$(count_csv "$S_ACTIVE")
   if [ -n "$S_DRAIN" ] || [ -z "$S_SIDE" ] || [ "$_sd_count" -lt "$W_MIN" ]; then return 0; fi
   if [ "$S_SIDE" = high ] && [ "$_sd_count" -lt "$W_MAX" ]; then return 0; fi
   # Without a copy, any job starts one.
@@ -622,16 +661,15 @@ for _d_worker in $WORKER_NAMES; do
   _d_reason=$(json_str "$_d_line" reason)
   _d_was=$S_REFUSED
   S_REFUSED=""
-  case "$(json_str "$_d_line" action)" in
+${pool ? POOL_WORKER_ACT : ""}  case "$(json_str "$_d_line" action)" in
     noop) if still_due; then S_REFUSED=$_d_was; fi ;;
     # It only puts off an attempt, perhaps one that failed before.
     cooldown) S_REFUSED=$_d_was ;;
     scale-out) start_worker "$(json_str "$_d_line" ensureCopy)" "$_d_reason" ;;
     scale-in) stop_worker "$(json_str "$_d_line" removeCopy)" "$_d_reason" ;;
-    # Said once, not in every run, while it lasts.
-    refused-budget) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason" refused-budget; fi ;;
-    refused-state) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "$_d_reason"; fi ;;
-    *) if [ -n "$_d_was" ]; then S_REFUSED=$_d_was; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
+    refused-budget) if lately "$_d_was"; then still_refused; else refuse_worker "$_d_reason" refused-budget; fi ;;
+    refused-state) if lately "$_d_was"; then still_refused; else refuse_worker "$_d_reason"; fi ;;
+    *) if lately "$_d_was"; then still_refused; else refuse_worker "Decision program gave no valid answer for worker \\"$W\\"."; fi ;;
   esac
   put_worker
 done
@@ -653,7 +691,7 @@ settle_alerts() {
   if ! alert_open; then return 0; fi
   if scaled_worker "$ALERT_WORKER"; then
     get_worker "$ALERT_WORKER"
-    if [ -z "$S_DRAIN" ]; then worker_log resumed "Worker \\"$W\\" can be scaled again." false; fi
+    if [ -z "$S_DRAIN" ]${pool ? " && ! server_left" : ""}; then worker_log resumed "Worker \\"$W\\" can be scaled again." false; fi
   elif [ "$WEB" = no ] || [ -n "$ALERT_WORKER" ]; then
     close_alert
   fi
@@ -670,14 +708,17 @@ DECISION_OUT=$(printf '%s\\n' "$DECISIONS" | grep -vF '"worker":"' | head -n 1) 
 # The web copies' own decision, exactly as for an app without scaled workers.
 set +e
 (
+trap 'printf "%s\\n" "$RUN" > "$BACKLOG_FILE.run"' EXIT
 set -e
 `;
+}
 
-/** Ends the web copies' part that {@link WORKERS_ACT} opened. */
+/** Ends the web copies' part that {@link workersAct} opened. */
 export const WORKERS_END = `
 )
 _web_code=$?
 set -e
+read -r RUN < "$BACKLOG_FILE.run" || true
 settle_alerts
 exit "$_web_code"
 `;

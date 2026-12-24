@@ -27,7 +27,18 @@ const DIGEST = `sha256:${"a".repeat(64)}`;
 /** Where a script takes the app's start lock for the rest of its run. */
 const LOCK = /exec \d ?> ?"?(?:(?:\$APP_DIR\/)?\.start\.lock|\$LOCK_FILE)/;
 /** The one check: the hold's own test, or the controllers' functions made of it. */
-const CHECKS = [holdTest(), holdTest("$APP_DIR"), 'app_held "$APP_DIR"', 'app_waits "$APP_DIR"'];
+const CHECKS = [
+  holdTest(),
+  holdTest("$APP_DIR"),
+  'app_held "$APP_DIR"',
+  'app_waits "$APP_DIR"',
+  "if see_waits",
+];
+/** What `see_waits`, which also says why, does first of all. */
+const SEE_WAITS = `see_waits() {
+  if app_stopped "$APP_DIR"; then RUN=stopped
+  elif app_held "$APP_DIR"; then RUN=held
+`;
 /** How soon it comes: past the lines that wait for the lock, and before anything else happens. */
 const SOON = 12;
 
@@ -164,8 +175,10 @@ describe("the one hold", () => {
       },
     ],
   ])("is asked after for by %s", (_name, render) => {
-    const found = locks(render());
+    const script = render();
+    const found = locks(script);
     expect(found.length).toBeGreaterThan(0);
+    if (script.includes("if see_waits")) expect(script).toContain(SEE_WAITS);
     expect(found.filter((lock) => !lock.checked)).toEqual([]);
   });
 

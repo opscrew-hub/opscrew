@@ -27,7 +27,8 @@ interface FakeServerState {
   held?: string;
   activeCopies?: string[];
   activeWorkers?: Record<string, string[]>;
-  provisionedPoolCopies?: string[];
+  /** `pool.slots`, for an app with a pool. */
+  poolSlots?: string;
   controllers?: { autoscale?: number; crashLoop?: number };
   unreachable?: boolean;
   failApplyExit?: number;
@@ -60,7 +61,8 @@ function readOutput(state: FakeServerState): string {
     "===ACTIVE_WORKERS===",
     ...Object.entries(state.activeWorkers ?? {}).map(([name, on]) => `${name} ${on.join(" ")}`),
   );
-  lines.push("===POOL_COPIES===", ...(state.provisionedPoolCopies ?? []));
+  lines.push("===POOL_COPIES===");
+  if (state.poolSlots !== undefined) lines.push("present", ...state.poolSlots.split("\n"));
   lines.push("===CONTROLLERS===");
   if (state.controllers?.autoscale !== undefined) {
     lines.push(`autoscale=${state.controllers.autoscale}`);
@@ -399,32 +401,38 @@ describe("controlApp on servers and localhost (T7903)", () => {
       }),
     ).rejects.toThrow(/containers on app are gone/);
 
-    // 4. On-demand pool has active copies -> whole-app stop refused (plan Q5).
-    const poolActive = makeFakeHostFactory({
-      [SERVER_IPV4]: {
-        containers: [
-          {
-            id: "aaaaaaaaaaaa111111111111",
-            service: "app",
-            state: "running",
-            startedAt: "2026-12-11T08:00:00Z",
-            image: "sha256:111111111111",
-          },
-        ],
-        provisionedPoolCopies: ["pool-1"],
-      },
-      [DATA_IPV4]: { containers: [] },
-    });
-    await expect(
-      controlApp(deps, {
+    // 4. A copy may run on a server made on demand -> whole-app stop refused (plan Q5).
+    const withPool = (poolSlots: string) => {
+      const hosts = makeFakeHostFactory({
+        [SERVER_IPV4]: {
+          containers: [
+            {
+              id: "aaaaaaaaaaaa111111111111",
+              service: "app",
+              state: "running",
+              startedAt: "2026-12-11T08:00:00Z",
+              image: "sha256:111111111111",
+            },
+          ],
+          poolSlots,
+        },
+        [DATA_IPV4]: { containers: [] },
+      });
+      return controlApp(deps, {
         verb: "stop",
         services: {
-          remote: poolActive.remote,
-          otherApps: otherAppsStub(poolActive.remote),
+          remote: hosts.remote,
+          otherApps: otherAppsStub(hosts.remote),
           github: world.services.github,
         },
-      }),
-    ).rejects.toThrow(/on-demand autoscaling pool has active copies/);
+      });
+    };
+    await expect(
+      withPool("slots 1 2 - 5\nweb-2 ready 12 used 1 2 - 0\nweb-3 spare 13 used 1 2 - 0\nend"),
+    ).rejects.toThrow(/on-demand autoscaling pool has active copies \(web-2\)/);
+    await expect(withPool("slots 1 2 - 5\nweb-2 rea")).rejects.toThrow(
+      /can't read which servers on demand/,
+    );
 
     // 5. Partial failure on second server stops and names changed vs remaining.
     const partialFail = makeFakeHostFactory({

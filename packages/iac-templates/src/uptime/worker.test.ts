@@ -1598,6 +1598,105 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     expect(await curl(world, badBody)).toBe(400);
   });
 
+  /** The server's reports of a controller, and what they posted. */
+  function controllerReports(world: World) {
+    const body = (controller: object) => JSON.stringify({ ...report(), controller });
+    const alert = (controller: string, action: string, at: number) =>
+      curl(
+        world,
+        body({
+          status: "alert",
+          controller,
+          action,
+          at: new Date(at).toISOString().replace(/\.\d+Z$/, "Z"),
+        }),
+      );
+    return { body, alert, titles: () => world.posts.map((post) => post.headers.title) };
+  }
+
+  it("posts a controller alert that lasts once, though the server says it again every hour", async () => {
+    const world = reporting();
+    const { body, alert, titles } = controllerReports(world);
+    // Two controllers' refusals take turns as the newest one, for a day.
+    for (let hour = 0; hour < 24; hour += 1) {
+      expect(await alert("autoscale", "refused-state", world.now)).toBe(204);
+      world.now += 6 * FIVE_MINUTES;
+      expect(await alert("crash-loop", "disarmed", world.now)).toBe(204);
+      world.now += 6 * FIVE_MINUTES;
+    }
+    expect(titles()).toHaveLength(2);
+    expect(titles()[0]).toContain("autoscale controller");
+    expect(titles()[1]).toContain("crash-loop controller saw a new crash loop while disarmed");
+
+    // Another rollback is news, also while the alert before it is open.
+    expect(await alert("crash-loop", "rollback-once", world.now)).toBe(204);
+    world.now += FIVE_MINUTES;
+    expect(await alert("crash-loop", "rollback-once", world.now)).toBe(204);
+    expect(titles()).toHaveLength(4);
+    const rolledBack = world.now;
+
+    // An older alert is the newest one again, so the refusal that came after it is over...
+    world.now += FIVE_MINUTES;
+    expect(await alert("autoscale", "refused-budget", world.now)).toBe(204);
+    world.now += FIVE_MINUTES;
+    expect(await alert("crash-loop", "rollback-once", rolledBack)).toBe(204);
+    expect(titles()).toHaveLength(5);
+    // ...and one that comes back is said again.
+    world.now += FIVE_MINUTES;
+    expect(await alert("autoscale", "refused-budget", world.now)).toBe(204);
+    expect(titles()).toHaveLength(6);
+
+    // After it passed, everything is news.
+    world.now += FIVE_MINUTES;
+    expect(await curl(world, body({ status: "ok" }))).toBe(204);
+    world.now += FIVE_MINUTES;
+    expect(await alert("autoscale", "refused-budget", world.now)).toBe(204);
+    expect(titles()).toHaveLength(8);
+    expect(titles()[6]).toContain("resolved");
+  });
+
+  it("posts an alert that comes back while another one lasts, and none that only stood behind it", async () => {
+    const world = reporting();
+    const { alert, titles } = controllerReports(world);
+    const HOUR = 12 * FIVE_MINUTES;
+    // The crash loop's stands: its controller doesn't say it again.
+    const stands = world.now;
+    expect(await alert("crash-loop", "disarmed", stands)).toBe(204);
+    // Four days of a budget refusal, said every hour. A copy can't be reached for three hours on the
+    // first day, and again on the fourth.
+    for (let hour = 0; hour < 96; hour += 1) {
+      world.now += HOUR / 2;
+      if (hour % 72 < 3) expect(await alert("autoscale", "refused-state", world.now)).toBe(204);
+      world.now += HOUR / 2;
+      expect(await alert("autoscale", "refused-budget", world.now)).toBe(204);
+    }
+    // The autoscaler's are over, so the crash loop's is the newest one again.
+    world.now += FIVE_MINUTES;
+    expect(await alert("crash-loop", "disarmed", stands)).toBe(204);
+    expect(
+      titles().map((title) => ["disarmed", "state", "budget"].find((w) => title?.includes(w))),
+    ).toEqual(["disarmed", "state", "budget", "state"]);
+  });
+
+  it("goes on from an alert that an older version of itself kept", async () => {
+    const world = reporting();
+    const at = "2026-12-04T20:20:00Z";
+    const controller = { status: "alert", controller: "autoscale", action: "refused-budget", at };
+    expect(await curl(world, JSON.stringify({ ...report(), controller }))).toBe(204);
+    expect(world.posts).toHaveLength(1);
+    for (const [key, value] of world.kv.data) {
+      if (!key.startsWith("report:")) continue;
+      const kept = JSON.parse(value);
+      expect(kept.controller.said).toEqual([{ alert: "autoscale refused-budget", at }]);
+      delete kept.controller.said;
+      world.kv.data.set(key, JSON.stringify(kept));
+    }
+    world.now += FIVE_MINUTES;
+    const again = { ...controller, at: "2026-12-04T21:20:00Z" };
+    expect(await curl(world, JSON.stringify({ ...report(), controller: again }))).toBe(204);
+    expect(world.posts).toHaveLength(1);
+  });
+
   it("handles app stopped reports: stopped message once, runs again on recovery, race correction for down >= stoppedAt, earlier down stays down, running clears entry (T7909)", async () => {
     // 1) stopped report -> failing probe writes stopped and posts stopped message once (never down)
     const w1 = reporting();

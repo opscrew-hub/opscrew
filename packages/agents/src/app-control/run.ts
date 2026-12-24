@@ -203,18 +203,19 @@ export async function controlApp(
 
   const appFacts = factsByServer.get(APP_SERVER);
 
-  // Plan Q5: refuse whole-app stop while the on-demand cloud pool has provisioned copies.
-  if (
-    sel.wholeApp &&
-    verb === "stop" &&
-    appFacts !== undefined &&
-    appFacts.provisionedPoolCopies.length > 0
-  ) {
+  // Plan Q5: refuse whole-app stop while a copy may run on a server made on demand.
+  const poolServers = appFacts?.poolServers ?? [];
+  if (sel.wholeApp && verb === "stop" && poolServers.length > 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The on-demand autoscaling pool has active copies (${listText(appFacts.provisionedPoolCopies)}), so stopping the app is refused. ${NOTHING_CHANGED}`,
+      poolServers === "unreadable"
+        ? `OpsCrew can't read which servers on demand have a copy of the app (.controllers/pool.slots on ${APP_SERVER}), so stopping the app is refused. ${NOTHING_CHANGED}`
+        : `The on-demand autoscaling pool has active copies (${listText(poolServers)}), so stopping the app is refused. ${NOTHING_CHANGED}`,
       {
-        hint: "Wait for the pool to scale in, or remove the scaling recipe, then try again.",
+        hint:
+          poolServers === "unreadable"
+            ? "Its program writes the file again within a few minutes: then try again. `npx opscrew status` says why if it doesn't."
+            : "Wait for the pool to scale in, or remove the scaling recipe, then try again.",
       },
     );
   }

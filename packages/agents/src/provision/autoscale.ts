@@ -21,6 +21,7 @@ import {
   COPY_CONTROL_PRIVATE_KEY_REL,
   copyControlPublicKeySha256,
   type DesiredAutoscale,
+  type DesiredPool,
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
   type HostPlan,
@@ -49,6 +50,7 @@ import {
   poolMonthlyMost,
   poolServers,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
@@ -198,8 +200,8 @@ export function autoscalePricingOf(
 }
 
 /**
- * {@link autoscalePricingOf} for web copies on demand. The controller counts `app` as one of the
- * copies, so its share comes off the fixed cost.
+ * {@link autoscalePricingOf} for web copies on demand: what they can cost comes on top of the rest,
+ * `app`'s server among it, so that every copy together is exactly the most the design quoted.
  */
 function onDemandPricingOf(
   plan: Pick<DeployPlan, "app" | "processes" | "cost" | "scaling">,
@@ -217,17 +219,16 @@ function onDemandPricingOf(
       { hint: "Run `opscrew design`, which adds them, then try again." },
     );
   }
-  // Every web server has the same type.
-  const each = { amount: most.amount / web.length, currency: most.currency };
-  const unitMonthlyCost = convertMoneyUp(each, currency).amount;
+  const all = convertMoneyUp(most, currency).amount;
   const { amount, asOf } = poolCostOf(plan, currency, nowIso);
   return {
     pricing: {
       billing: "per-copy",
       provider: pool.provider,
       serverType: first.serverType,
-      unitMonthlyCost,
-      fixedMonthlyCost: roundCents(Math.max(0, amount - unitMonthlyCost * (1 + web.length))),
+      // Every web server has the same type. Not rounded, or their sum could pass the quote.
+      unitMonthlyCost: all / web.length,
+      fixedMonthlyCost: roundCents(Math.max(0, amount - all)),
       currency,
       asOf: [asOf, first.hourlyPrice.asOf.slice(0, 10)].sort()[0] ?? asOf,
     },
@@ -414,8 +415,35 @@ export function planCopiesOf(plan: Pick<DeployPlan, "servers" | "processes">): P
 }
 
 /**
+ * The servers the plan's pool may have, for the program on `app` that makes and deletes them (100);
+ * undefined without a pool. `apiPrices` says whether the provider's API has prices, which only the
+ * API tells (`ServerPoolApi.hourlyPrice`). Left out, it counts as having them: a create whose price
+ * then can't be read is refused.
+ */
+export function desiredPoolOf(
+  plan: Pick<DeployPlan, "app" | "processes" | "scaling">,
+  apiPrices = true,
+): DesiredPool | undefined {
+  const pool = plan.scaling?.pool;
+  if (pool === undefined) return undefined;
+  const { billing } = cloudProvider(pool.provider).offering;
+  return {
+    provider: pool.provider,
+    location: pool.location,
+    startedHours: billing.model !== "hourly" || billing.counts === "started-hour",
+    apiPrices,
+    slots: poolServers(plan).map(({ name, serverType, hourlyPrice: { amount, currency } }) => ({
+      name,
+      serverType,
+      hourlyPrice: { amount, currency },
+    })),
+  };
+}
+
+/**
  * Converts `plan.scaling.autoscale` + WireGuard copy addresses + pinned host keys into
- * {@link DesiredAutoscale} for `planAutoscale` / `planHost`.
+ * {@link DesiredAutoscale} for `planAutoscale` / `planHost`. A copy on demand has the address the
+ * plan keeps for its server, which may not exist yet.
  */
 export function desiredAutoscaleOf(
   plan: DeployPlan,
@@ -426,11 +454,13 @@ export function desiredAutoscaleOf(
     timerIntervalSec?: number;
     nodeImage?: string;
     nowIso?: string;
+    /** As for {@link desiredPoolOf}. */
+    apiPrices?: boolean;
   },
 ): DesiredAutoscale | undefined {
   const policy = plan.scaling?.autoscale;
   const workerPolicy = plan.scaling?.workerAutoscale;
-  const members = plan.network?.members ?? [];
+  const members = [...(plan.network?.members ?? []), ...(plan.scaling?.pool?.slots ?? [])];
   const copyOf = (name: string): DesiredWebAutoscale["copies"][number] => {
     const member = members.find((m) => m.name === name);
     if (member === undefined) {
@@ -451,11 +481,13 @@ export function desiredAutoscaleOf(
       ...(hostKey !== undefined ? { hostKey } : {}),
     };
   };
+  const pool = desiredPoolOf(plan, options.apiPrices);
   const common = {
     copyKeySha256: options.copyKeySha256,
     timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
     nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
     planCopies: planCopiesOf(plan),
+    ...(pool === undefined ? {} : { pool }),
   };
   const workers =
     workerPolicy === undefined
@@ -492,6 +524,7 @@ export function desiredAutoscaleOf(
   return {
     environment: policy.environment,
     server: APP_SERVER,
+    ...(pool === undefined ? {} : { poolMode: "on-demand" as const }),
     billing: policy.billing,
     statelessCopies: [...policy.statelessCopies],
     minCopies: policy.minCopies,

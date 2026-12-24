@@ -486,8 +486,9 @@ servers: those would stay on the failing release. A database on its own server i
 - **Records and status:** every action and refusal is appended to `.controllers/actions.log` on
   `app` (no secrets, IP addresses, or application logs). `npx opscrew status` shows whether the
   controller is armed, disarmed, or paused, compares the installed recipe hash against the approved
-  hash, shows recent actions and any open alert, and copies new actions once into your local audit
-  log.
+  hash, shows when it last ran and why it waited, recent actions and any open alert, and copies new
+  actions once into your local audit log. The scheduled check also
+  [alerts](alerts.md#what-it-checks) when the controller stops running or waits for too long.
 
 **After you update OpsCrew to 0.2.18,** run `npx opscrew provision` once if you installed the
 crash-loop rollback with an earlier version. It shows the controller's corrected script and asks for
