@@ -613,10 +613,9 @@ On Lambda, `provision` stops for each variable you set, because the apply would 
 function and OpsCrew can't give it back as a variable: put its value in the store and have the app
 read it there.
 
-When the app moves to EC2 + Compose with no database or cache of AWS's, `provision` keeps what you set
-on the old service: on this computer before the apply, then in `OPSCREW_APP_ENV`. Where this computer
-has another value for a variable, the app gets that one, and the approval names the variable and says
-how to use yours.
+When the app moves to EC2 + Compose, `provision` keeps what you set on the old service: on this computer
+before the apply, then in `OPSCREW_APP_ENV`. Only a value that you give in your terminal or in the
+file named by `OPSCREW_APP_ENV_FILE` goes before it.
 
 For this, the credentials in your terminal need `ecs:DescribeServices` and
 `ecs:DescribeTaskDefinition`, `lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`,

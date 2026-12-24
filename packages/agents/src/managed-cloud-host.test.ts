@@ -5,7 +5,7 @@
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ManagedCloudConnector } from "@opscrew/contracts";
+import type { ManagedCloudAppServices, ManagedCloudConnector } from "@opscrew/contracts";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -274,9 +274,9 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
     });
   });
 
-  describe.each([
+  describe.each<[string, ManagedCloudAppServices]>([
     ["no database there", {}],
-    ["its database there", { database: { engine: "postgres" as const } }],
+    ["its database there", { database: { engine: "postgres" } }],
   ])("that has %s and comes from ECS", (_title, appServices) => {
     const before = { instance_public_ip: HOST };
     const SET = { AUTH_SECRET: "signed-by-hand", SENTRY_DSN: "set-by-hand" };

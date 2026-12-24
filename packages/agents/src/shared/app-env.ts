@@ -769,13 +769,15 @@ export interface AssembleAppEnvOptions {
    * An app whose values live in its cloud's own store (issue #540). `given` are values set for this
    * run, which win over the file, the record and a generated one and are never asked for. `held` are
    * names whose value the store has: one this computer has no value for is neither asked for nor
-   * generated again, and is listed in {@link AppEnvironment.held}. A missing value is listed in
+   * generated again, and is listed in {@link AppEnvironment.held}. So is one of `stays`, whatever
+   * this computer has recorded or generated: only the file wins over it. A missing value is listed in
    * {@link AppEnvironment.missing} instead of stopping the run. With `noEmpty` the store takes no
    * empty value: one of the user's for the app counts as missing.
    */
   store?: {
     given: Readonly<Record<string, string>>;
     held: ReadonlySet<string>;
+    stays?: ReadonlySet<string>;
     noEmpty?: boolean;
   };
   /**
@@ -1003,10 +1005,14 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     } else if (
       inStore &&
       userValue === undefined &&
-      keptValues?.[variable.name] === undefined &&
-      options.previous?.env?.[variable.name] === undefined
+      (options.store?.stays?.has(variable.name) === true ||
+        (keptValues?.[variable.name] === undefined &&
+          options.previous?.env?.[variable.name] === undefined))
     ) {
       held.push(variable.name);
+      // What this computer generated isn't the app's, but stays here until that is recorded.
+      const own = options.previous?.env?.[variable.name];
+      if (own !== undefined) generatedEnv[variable.name] = own;
       continue;
     } else if (variable.source === "generated") {
       // An injected source wins, so a caller that cannot know new values (drift) sees its marker.

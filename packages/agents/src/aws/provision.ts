@@ -1123,7 +1123,12 @@ export async function runAwsProvision(
       plan,
       plugin,
       // What the host's deploy secrets hold can't be read, so a value missing here is missing.
-      connector: hosts ? { storedSecrets: async () => [] } : reader,
+      connector: hosts
+        ? {
+            storedSecrets: async () => [],
+            ...(runs === undefined ? {} : { earlierSecrets: connector.earlierSecrets }),
+          }
+        : reader,
       region,
       outputs: previous,
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
@@ -1158,7 +1163,6 @@ export async function runAwsProvision(
             plan,
             runs: { computeKind: runs.computeKind, workers },
             running,
-            again,
           }),
         )
       : gathered;

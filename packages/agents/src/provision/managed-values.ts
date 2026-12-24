@@ -201,7 +201,6 @@ export function hostValues(values: ManagedValues): ManagedValues {
         ...(deployed === undefined ? {} : { deployed }),
       };
     },
-    keep: async () => undefined,
     record: async () => undefined,
   };
 }
@@ -209,8 +208,7 @@ export function hostValues(values: ManagedValues): ManagedValues {
 /**
  * `values` for an app that moves to a host without a database or cache of its cloud's: its settings
  * go with its deploy, and provision gathers them only after the apply, which can delete the service
- * that alone has those set there by hand. So `keep` records what this computer has no value of, and
- * the approval names the others whose value there differs.
+ * that alone has those set there by hand. So `keep` records what the app has there.
  */
 export async function movingToHost(
   deps: PhaseDeps,
@@ -221,40 +219,51 @@ export async function movingToHost(
     plan: DeployPlan;
     runs: { computeKind: string; workers?: readonly string[] };
     running: RunningVariables;
-    again: string;
   },
 ): Promise<ManagedValues> {
-  const { connector, region, plan, runs, running, again } = input;
+  const { connector, region, plan, runs, running } = input;
   const there = await connector.earlierSecrets?.({
     region,
     appName: plan.app.name,
     environment: deps.paths.environment,
     ...runs,
-    // Without a domain now, one there is OpsCrew's own, with the domain before.
-    names: running.names.filter((name) => name !== "DEFAULT_URI"),
+    names: running.names.filter((name) => name !== FORMER_DOMAIN),
   });
-  const record = await readAppValues(deps);
-  const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
-  const known = (name: string) => generated?.env?.[name] ?? record?.app[name];
-  const moved = (there ?? []).filter(({ name }) => known(name) === undefined);
-  const others = (there ?? [])
-    .filter(({ name, value }) => ![undefined, value].includes(known(name)))
-    .map(({ name }) => name);
-  const it = others.length === 1 ? "it" : "them";
-  const notes =
-    others.length === 0
-      ? []
-      : [
-          `${listText(others)} ${others.length === 1 ? "has" : "have"} another value on ${running.title} than OpsCrew has for ${it}, and the app gets OpsCrew's on the server. To use ${others.length === 1 ? "the value" : "a value"} there instead, put ${it} in a file as NAME=value, name that file in OPSCREW_APP_ENV_FILE, and run \`${again}\` in a script.`,
-        ];
   return {
     ...values,
-    notes: [...(values.notes ?? []), ...notes],
     keep: async () => {
-      if (moved.length > 0) await recordManagedValues(deps, plan, moved);
+      await takeOver(deps, plan, there ?? []);
     },
   };
 }
+
+/** Without a domain now, one there is OpsCrew's own, with the domain before. */
+const FORMER_DOMAIN = "DEFAULT_URI";
+
+/**
+ * Records `values`, which the running app has, as the app's. What this computer generated for one
+ * of them goes: from then on that says which of the recorded values OpsCrew made up itself.
+ */
+async function takeOver(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  values: readonly ManagedValue[],
+): Promise<RecordedValues | undefined> {
+  if (values.length === 0) return readAppValues(deps);
+  const record = await recordManagedValues(deps, plan, values);
+  const names = new Set(values.map(({ name }) => name));
+  const { env = {} } = (await generatedValues(deps)) ?? {};
+  if (Object.keys(env).some((name) => names.has(name))) {
+    await changeGenerated(deps, (kept) => ({
+      ...kept,
+      env: Object.fromEntries(Object.entries(env).filter(([name]) => !names.has(name))),
+    }));
+  }
+  return record;
+}
+
+const generatedValues = (deps: Pick<PhaseDeps, "paths">) =>
+  readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
 
 /**
  * Stops a computer that would give the database of a host's app a password of its own, while the
@@ -278,7 +287,7 @@ async function requireDatabasePassword(
 
 /** Whether this computer gathered the app's values before: it has a record, or generated some. */
 export async function hasGatheredValues(deps: PhaseDeps): Promise<boolean> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return (
     kept?.env !== undefined ||
     (await databasePassword(deps)) !== undefined ||
@@ -288,7 +297,7 @@ export async function hasGatheredValues(deps: PhaseDeps): Promise<boolean> {
 
 /** The database's password as this computer keeps it, if it does. */
 async function databasePassword(deps: PhaseDeps): Promise<string | undefined> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return kept?.dbPassword ?? kept?.services?.[MANAGED_DATABASE]?.password;
 }
 
@@ -386,14 +395,23 @@ export async function gatherManagedValues(
             ...input.runs,
             names: variables
               .map(({ name }) => name)
-              // Without a domain now, one there is OpsCrew's own, with the domain before.
-              .filter((name) => !stored.includes(name) && name !== "DEFAULT_URI"),
+              .filter((name) => !stored.includes(name) && name !== FORMER_DOMAIN),
           })) ?? []
         )
           .filter(({ value }) => value !== "")
           .map(({ name, value }) => [name, value]),
   );
   const has = [...new Set([...(stored ?? []), ...moving.keys()])];
+  // What the running app has wins over this computer's. So does the store's for a value OpsCrew
+  // generates, unless the record says that the store has this computer's own.
+  const { env: generated = {} } = (await generatedValues(deps)) ?? {};
+  const stays = new Set([
+    ...moving.keys(),
+    ...plan.app.env
+      .filter(({ name, source }) => source === "generated" && stored?.includes(name) === true)
+      .map(({ name }) => name)
+      .filter((name) => generated[name] === undefined || generated[name] !== record?.app[name]),
+  ]);
   const variablesOf = await filledVariables(plan, managed, facts);
   const running = input.running?.names ?? [];
   const { own: owned, leaving } = await ownServices(deps, {
@@ -455,7 +473,7 @@ export async function gatherManagedValues(
     full,
     planOnly ? {} : services,
     MANAGED_APP_HOST,
-    { store: { given: preset, held: new Set(has), noEmpty: input.host !== true } },
+    { store: { given: preset, held: new Set(has), stays, noEmpty: input.host !== true } },
   );
   const { defaulted } = assembled;
   const given = new Set([
@@ -554,7 +572,7 @@ export async function gatherManagedValues(
   if (staying.length > 0) {
     const it = staying.length === 1 ? "it" : "them";
     deps.reporter.info(
-      `${listText(staying)} ${staying.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${it}: this computer has no value for ${it}.`,
+      `${listText(staying)} ${staying.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${it}.`,
     );
   }
   if (defaulted.length > 0) {
@@ -679,23 +697,25 @@ export async function gatherManagedValues(
       };
     },
     keep: async () => {
-      if (moved.length === 0) return;
       const values = moved.map(([name, value]) => ({ name, value }));
-      recorded = await recordManagedValues(deps, plan, values);
+      recorded = await takeOver(deps, plan, values);
     },
     record: async (written) => {
       recorded = await recordManagedValues(deps, plan, written, assembled.values.build);
     },
     environment: async (outputs) => {
-      const app = Object.fromEntries(
-        (await placed(Object.entries(assembled.values.app), outputs)).flatMap(({ name, value }) =>
-          typeof value === "string" ? [[name, value]] : [],
+      const app = Object.fromEntries([
+        ...(await placed(Object.entries(assembled.values.app), outputs)).flatMap(
+          ({ name, value }) => (typeof value === "string" ? [[name, value]] : []),
         ),
-      );
+        ...moved,
+      ]);
       return {
         ...assembled,
         appEnv: appEnvText(app),
-        names: assembled.names.filter((name) => Object.hasOwn(app, name) || !planned.has(name)),
+        names: [...new Set([...assembled.names, ...moved.map(([name]) => name)])]
+          .filter((name) => Object.hasOwn(app, name) || !planned.has(name))
+          .sort(),
         values: { ...assembled.values, app },
       };
     },
@@ -817,7 +837,7 @@ function elsewhere(host: string): boolean {
 async function connectedHosts(
   deps: Pick<PhaseDeps, "paths">,
 ): Promise<Record<ManagedService, readonly string[]>> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return { database: kept?.managedHosts?.database ?? [], cache: kept?.managedHosts?.cache ?? [] };
 }
 
@@ -829,7 +849,7 @@ async function ofLeftServers(
   deps: Pick<PhaseDeps, "paths">,
   plan: Pick<DeployPlan, "app" | "environment">,
 ): Promise<(host: string) => boolean> {
-  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const kept = await generatedValues(deps);
   return (host) => kept?.network !== undefined && isServersAddress(plan, host);
 }
 
