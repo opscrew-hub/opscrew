@@ -3415,12 +3415,15 @@ describe("a value the running app has, wherever its values move (#540)", () => {
         await rm(join(deps.paths.projectHomeDir, name), { force: true });
       }
       const said = deps.reporter.text().length;
+      (deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
       await provision({ planOnly: true });
       const planned = deps.reporter.text().slice(said);
       await provision();
       for (const text of [planned, approvalOf(deps)]) {
         expect(text).toMatch(/OpsCrew makes [^.]*AUTH_SECRET/);
-        expect(text).toMatch(/state has no service.*gone with it: DATABASE_URL and PAGE_SIZE get /s);
+        expect(text).toMatch(
+          /state has no service.*gone with it: DATABASE_URL and PAGE_SIZE get /s,
+        );
         // Each is said once, and nothing of a value that is in the vault.
         expect(text.match(/OpsCrew makes|gone with it/g)).toHaveLength(2);
         expect(text).not.toMatch(/older one|gets APP_SECRET/);
