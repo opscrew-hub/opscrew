@@ -826,15 +826,15 @@ can't place exactly:
   first line, an encoding other than UTF-8, or tags that don't match.
 - **`armacfg`:** a preprocessor line (`#include`, `#define`), or a setting or class with no `;`.
 - **INI:** a section header right after a line that ends in `\`, inside a `{ }` that is still open, or
-  after a `//` in one.
+  after a `//` in one; a section name of more than 1,024 characters.
 - **Lua:** anything but tables of plain values, such as a function, a calculation or a condition. A
   call on one line with plain values in it, such as `Vector3( 1, 2, 3 )`, only reads as `invalid`.
 - **TOML:** a line that isn't TOML.
 
 INI values follow the same rules as the other formats. A key reads as `invalid` on or right after a
 line that ends in `\`, in a `{ }` over several lines, anywhere after a `//` in an open `{`, on a line
-with `=` or `[` after a `|`, and from a `|` before a `[` to the next section header. A key that also
-stands behind a `|` reads as `ambiguous`. A new value in an `.ini` file, typed or through `allowedKeys`, can't end in `\`, hold `{`
+with `=` or `[` after a `|`, and from a `|` before a `[` to the next section header (a `|` in a
+comment line doesn't count). A key that also stands behind a `|` reads as `ambiguous`. A new value in an `.ini` file, typed or through `allowedKeys`, can't end in `\`, hold `{`
 or `}`, or have `=` or `[` after a `|`.
 
 Files a shell reads, such as LinuxGSM's own configs, can't be granted in any format.
@@ -914,8 +914,9 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
 
   A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd` or `file`
-  counts too, so `serverport` and `servercfgfile` are caught. Common words such as `Support`,
-  `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
+  counts too, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
+  above it counts, also in the plural or with `admin` in it: `/ports/1`, `/plugins/0`,
+  `/adminIds/1`. Common words such as `Support`, `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
   which hold code, are kept to `access: read` too: `regularCheck`, `doubleIdDetected` and every name
   like `onUserConnected`. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
@@ -968,7 +969,8 @@ A field's `state` is one of:
 - `set`: the value is there and fits its type and limits. Only this state carries a `value`.
 - `missing`: the file doesn't have it. A patch may add it (below).
 - `invalid`: the value isn't of the field's type, or is outside its limits (too long, out of
-  range, not in `enum`, or an integer past 2^53). A patch may overwrite it.
+  range, not in `enum`, or an integer past 2^53). A patch may overwrite it. In an INI file it is also
+  a key on a line the agent leaves as it is ([above](#formats)), or a `|` before a `[` higher up.
 - `ambiguous`: the field appears twice, so the agent can't tell which one the game reads. In JSON,
   that is a key repeated in any object along the pointer; in YAML, TOML, Lua, `armacfg` and `sii`, a
   name repeated in its block; in XML, two elements the pointer matches. In INI, it is the key twice

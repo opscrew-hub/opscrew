@@ -272,12 +272,40 @@ export function readLines<Doc extends LineDoc>(
   });
 }
 
-/** The `scope`, `key` and stored text of each entry, sorted, to compare two files' values. */
-function valueList(doc: LineDoc, changed: ReadonlyMap<number, string>): string[] {
-  return doc.entries
-    .map((entry) => [entry.scope, entry.key, changed.get(entry.line) ?? storedText(doc, entry)])
-    .map((parts) => JSON.stringify(parts))
-    .sort();
+/** A key a patch adds, with its value's text. */
+interface AddedKey {
+  readonly scope: string;
+  readonly key: string;
+  readonly text: string;
+}
+
+/**
+ * True when `after` holds the entries of `before` in their order, with the `changed` lines' new
+ * texts, and besides them exactly the `added` keys. It compares them one by one, because lists of
+ * every name and value of a large file would take much of the agent's memory.
+ */
+function sameEntries(
+  before: LineDoc,
+  after: LineDoc,
+  changed: ReadonlyMap<number, string>,
+  added: readonly AddedKey[],
+): boolean {
+  const left = [...added];
+  let next = 0;
+  for (const entry of after.entries) {
+    const text = storedText(after, entry);
+    const holds = (scope: string, key: string, wanted: string) =>
+      entry.scope === scope && entry.key === key && text === wanted;
+    const old = before.entries[next];
+    if (old && holds(old.scope, old.key, changed.get(old.line) ?? storedText(before, old))) {
+      next++;
+      continue;
+    }
+    const at = left.findIndex((one) => holds(one.scope, one.key, one.text));
+    if (at === -1) return false;
+    left.splice(at, 1);
+  }
+  return next === before.entries.length && left.length === 0;
 }
 
 /**
@@ -297,7 +325,7 @@ export function patchLines<Doc extends LineDoc>(
   const edits = new Map<number, { start: number; end: number; raw: string }[]>();
   const insert = new Map<number, string[]>();
   const changed = new Map<number, string>();
-  const added: string[] = [];
+  const added: AddedKey[] = [];
   for (const [pointer, value] of set) {
     const field = fields.find((candidate) => candidate.pointer === pointer);
     if (!field) return { code: "not-granted" };
@@ -317,7 +345,7 @@ export function patchLines<Doc extends LineDoc>(
     } else {
       if (spot.at === undefined) return { code: "unsupported-content" };
       insert.set(spot.at, [...(insert.get(spot.at) ?? []), `${spot.key}=${text}`]);
-      added.push(JSON.stringify([spot.scope, spot.key, text]));
+      added.push({ scope: spot.scope, key: spot.key, text });
     }
   }
   const replace = new Map<number, string>();
@@ -336,10 +364,9 @@ export function patchLines<Doc extends LineDoc>(
   const bytes = rewriteLines(doc.file, replace, insert);
   const after = format.parse(bytes);
   if (isConfigRefusal(after)) return { code: "unsupported-content" };
-  const expected = [...valueList(doc, changed), ...added].sort();
   const readBack = readLines(format, after, fields).filter((read) => set.has(read.pointer));
   const exact =
-    JSON.stringify(valueList(after, new Map())) === JSON.stringify(expected) &&
+    sameEntries(doc, after, changed, added) &&
     readBack.every((read) => read.state === "set" && read.value === set.get(read.pointer));
   return exact ? bytes : { code: "unsupported-content" };
 }
