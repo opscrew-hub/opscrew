@@ -28,6 +28,7 @@ import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
+import { withDatabaseTls } from "../design/database-tls";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
@@ -361,11 +362,13 @@ export async function runAwsDesign(
   const {
     overridden,
     choices,
+    deployed,
     lines: kept,
   } = await applyCloudChoices(deps, {
     previous,
     target: finalTarget,
     setFlags: cloudFlags,
+    presetGiven: options.optionId !== undefined || options.choose !== undefined,
     applyOverrides: (input) => plugin.applyOverrides({ ...input, ...probeRuleOff }),
   });
   lines.push(...kept);
@@ -382,6 +385,14 @@ export async function runAwsDesign(
     finalTarget = withWorkerTasks(plugin, finalTarget, load).target;
   }
   finalTarget = { ...finalTarget, ...choices };
+  const tls = withDatabaseTls(finalTarget, {
+    services: managedAppServices(plugin, finalTarget),
+    facts,
+    deployed,
+    set: "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
+  });
+  finalTarget = tls.target;
+  warnings.push(...tls.warnings);
   const names = running.map((worker) => worker.name);
   if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
     throw new OpsCrewError(

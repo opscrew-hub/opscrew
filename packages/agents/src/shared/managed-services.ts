@@ -4,7 +4,7 @@
  * addresses are known only once the infrastructure is there: until then a stand-in holds the place.
  */
 import type { ManagedCloudAppServices, ManagedCloudProviderDefinition } from "@opscrew/contracts";
-import { serviceSpec } from "@opscrew/iac-templates";
+import { serviceSpec, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type PlanService,
@@ -94,25 +94,108 @@ export function managedAddresses(outputs: Readonly<Record<string, unknown>>): Ma
   };
 }
 
+/** What of the app says how its driver connects. */
+type DriverFacts = Pick<ProjectFacts, "services"> & {
+  readonly languages?: readonly string[];
+  readonly envVars?: readonly { readonly name: string }[];
+};
+
+/** PostgreSQL drivers that encrypt by themselves where the server can, whatever the app gives them. */
+const TLS_BY_ITSELF = [
+  ...["psycopg", "psycopg-binary", "psycopg2", "psycopg2-binary", "asyncpg"],
+  ...["ext-pdo_pgsql", "ext-pgsql"],
+];
+
+/** Those that do as the address in one variable says, or as the app's own code. */
+const TLS_BY_ADDRESS = [
+  ...["pg", "postgres", "prisma", "@prisma/client"],
+  ...["github.com/lib/pq", "github.com/jackc/pgx"],
+];
+
+/** The app's drivers for a database of `engine`, by the package it depends on. */
+function databaseDrivers(engine: "postgres" | "mysql", facts: DriverFacts | undefined): string[] {
+  const kinds = engine === "postgres" ? ["postgres"] : ["mysql", "mariadb"];
+  return (
+    (facts?.services ?? [])
+      .filter(({ kind }) => kinds.includes(kind))
+      .flatMap(({ evidence }) => evidence)
+      .flatMap((one) => (one.startsWith("dependency:") ? [one.slice("dependency:".length)] : []))
+      // A library that connects through one of the drivers.
+      .filter((name) => name !== "sqlalchemy")
+  );
+}
+
+const usesRuby = (facts: DriverFacts | undefined) => facts?.languages?.includes("ruby") === true;
+
+/**
+ * Whether the app's driver connects to the cloud's database with TLS from what OpsCrew gives it:
+ * the address in one variable, or the split settings, which say nothing of TLS. False too for a
+ * driver OpsCrew doesn't know: the database then also takes connections without TLS.
+ */
+export function databaseTakesTls(engine: "postgres" | "mysql", facts: DriverFacts): boolean {
+  const drivers = databaseDrivers(engine, facts);
+  const split = (facts.envVars ?? []).some(({ name }) => {
+    const setting = splitSettingOf(name);
+    return setting?.service === "database" && setting.setting === "host";
+  });
+  const ruby = usesRuby(facts);
+  if (engine === "mysql") return !split && !ruby && drivers.join() === "mysql2";
+  // Its two Node drivers read the address each in a way of its own (`databaseTlsQuery`).
+  if (!ruby && drivers.includes("pg") && drivers.includes("postgres")) return false;
+  return (
+    drivers.length > 0 &&
+    drivers.every(
+      (driver) =>
+        TLS_BY_ITSELF.includes(driver) ||
+        (ruby && driver === "pg") ||
+        (!split && TLS_BY_ADDRESS.includes(driver)),
+    )
+  );
+}
+
 /**
  * What a PostgreSQL or MySQL address asks of the app's driver so that it encrypts, without checking
  * the clouds' own certificate authorities: node-postgres reads `sslmode=require` as a check, so it
- * gets `no-verify`; asyncpg knows neither and encrypts on its own; mysql2 takes its options as JSON.
+ * gets `no-verify`, which Prisma takes as well (its engine reads a mode it doesn't know as
+ * `prefer`, and its adapter is node-postgres). postgres.js checks at `no-verify` instead, so an app
+ * with both gets neither. asyncpg knows neither and encrypts on its own; mysql2 takes its options
+ * as JSON. Ruby's `pg` and `mysql2` only share their names with Node's.
  */
 export function databaseTlsQuery(
   engine: "postgres" | "mysql",
-  facts: Detected | undefined,
+  facts: DriverFacts | undefined,
 ): string {
-  const uses = (name: string) =>
-    facts?.services.some((one) => one.evidence.includes(`dependency:${name}`)) === true;
+  const drivers = databaseDrivers(engine, facts);
+  const uses = (name: string) => drivers.includes(name);
+  const ruby = usesRuby(facts);
   if (engine === "mysql") {
-    return uses("mysql2")
+    return uses("mysql2") && !ruby
       ? `?ssl=${encodeURIComponent(JSON.stringify({ rejectUnauthorized: false }))}`
       : "";
   }
-  if (uses("pg")) return "?sslmode=no-verify";
+  if (uses("pg") && !ruby) return uses("postgres") ? "" : "?sslmode=no-verify";
   const python = ["psycopg", "psycopg-binary", "psycopg2", "psycopg2-binary"].some(uses);
   return uses("asyncpg") && !python ? "" : "?sslmode=require";
+}
+
+/**
+ * What an app has to do that reads the host of a cache with TLS and no address: no setting tells its
+ * Redis client to use TLS. PHP's clients read it from the host ({@link atManagedAddress}).
+ */
+export function cacheTlsNote(
+  managed: ManagedCloudAppServices,
+  facts: Pick<DriverFacts, "languages" | "envVars">,
+): string | undefined {
+  const names = (facts.envVars ?? []).map(({ name }) => name);
+  if (
+    managed.cache?.tls !== true ||
+    !names.includes("REDIS_HOST") ||
+    names.some((name) => serviceUrlKind(name) === "redis") ||
+    facts.languages?.includes("php") === true
+  ) {
+    return undefined;
+  }
+  return "The cache takes only connections with TLS, and the app reads its host from REDIS_HOST, which says nothing of TLS: turn TLS on in the app's Redis client, or read the whole address from REDIS_URL.";
 }
 
 /** What {@link atManagedAddress} reads beside the addresses. */

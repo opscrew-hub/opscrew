@@ -17,6 +17,7 @@ import {
   exists,
   isUserFacingError,
   listText,
+  loadManagedProviderPlugin,
   OpsCrewError,
   plural,
   readTextIfExists,
@@ -58,8 +59,10 @@ import {
   type DeployPlan,
   isCloudTarget,
   isHostingTarget,
+  isManagedCloudTarget,
   isServerlessProvider,
   linuxGsmOf,
+  type ProjectFacts,
   readArtifact,
   rendersServerFirewall,
   snapshotOffsiteOf,
@@ -203,6 +206,7 @@ import {
 } from "../shared/deploy-pause";
 import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
+import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
   appMemoryMb,
   memoryHeadroom,
@@ -313,6 +317,7 @@ import {
 import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
+import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
@@ -3911,7 +3916,12 @@ export async function publishManagedCloudDeployment(
   plan: DeployPlan,
   renderedFiles: readonly string[],
   options: Pick<RunProvisionOptions, "push" | "services">,
-  stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } = {},
+  stored: {
+    target?: ManagedGitHubTarget | null;
+    secretsStored?: boolean;
+    /** What the app still needs in its own code, for the pull request. */
+    appNote?: string | undefined;
+  } = {},
 ): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
   const publishTarget =
     stored.target === undefined
@@ -3928,6 +3938,7 @@ export async function publishManagedCloudDeployment(
     phase: "provision",
     branch: undefined,
     dependabot: undefined,
+    appNote: stored.appNote,
   });
   return {
     branch: published.branch,
@@ -3936,6 +3947,24 @@ export async function publishManagedCloudDeployment(
     published: published.published,
     pushed: published.pushed,
   };
+}
+
+/** What an app that got the cloud's cache still needs for it ({@link cacheTlsNote}), if anything. */
+async function managedCacheNote(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  facts: ProjectFacts | undefined,
+): Promise<string | undefined> {
+  const { target } = plan;
+  if (facts === undefined || !isManagedCloudTarget(target)) return undefined;
+  if (!(await managedCacheConnected(deps))) return undefined;
+  const plugin = await loadManagedProviderPlugin(target.provider, {
+    homeDir: deps.paths.homeDir,
+    runner: deps.runner,
+    env: deps.env,
+    reporter: deps.reporter,
+  });
+  return cacheTlsNote(managedAppServices(plugin, target), facts);
 }
 
 /**
@@ -4068,7 +4097,10 @@ async function provisionManagedCloud(
   }
   const pr =
     options.planOnly !== true
-      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options, stored)
+      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options, {
+          ...stored,
+          appNote: await managedCacheNote(deps, plan, arch?.facts),
+        })
       : {};
   return {
     applied: result.applied,

@@ -97,7 +97,8 @@ describe("the cloud's database and cache as the app's services (#540)", () => {
     ["mysql", [], ""],
     ["mysql", ["dependency:mysql2"], "?ssl=%7B%22rejectUnauthorized%22%3Afalse%7D"],
   ] as const)("asks %s for TLS as the driver of %j reads it", (engine, evidence, query) => {
-    expect(databaseTlsQuery(engine, services(...evidence))).toBe(query);
+    const facts = { services: [{ kind: engine, evidence: [...evidence] }] };
+    expect(databaseTlsQuery(engine, facts)).toBe(query);
   });
 
   it("knows Ruby's pg, which reads libpq's own values, from Node's", () => {

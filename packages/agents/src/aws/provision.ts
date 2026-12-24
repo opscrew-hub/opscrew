@@ -49,6 +49,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -56,10 +57,13 @@ import {
   hasManagedValues,
   hostValues,
   type ManagedStore,
+  type ManagedValue,
   managedBuildInputs,
   managedValuesText,
   requireDatabasePassword,
+  type StoreRefusal,
   storeManagedValues,
+  tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
@@ -619,6 +623,45 @@ export function awsStoreReader(
   };
 }
 
+const KB = 1024;
+
+/**
+ * Why AWS wouldn't take the app's `values`, before anything is planned: a standard parameter's 4 KB
+ * and double braces, or the bundle's 64 KB with the other keys it has.
+ */
+async function awsStoreRefusal(
+  deps: Pick<PhaseDeps, "redactor" | "paths">,
+  input: { plan: DeployPlan; target: AwsTarget; connector: ManagedCloudConnector },
+  values: readonly ManagedValue[],
+): Promise<StoreRefusal | undefined> {
+  const { plan, target, connector } = input;
+  if (awsSecretsBundled(target)) {
+    const { environment } = deps.paths;
+    const bundle = awsSecretBundleName(plan, environment);
+    const current = await awsBundleValues(deps, connector, target.region, bundle);
+    const given = Object.fromEntries(values.map(({ name, value }) => [name, value]));
+    if (Buffer.byteLength(JSON.stringify({ ...current, ...given })) <= 64 * KB) return undefined;
+    const sizes = values.map(({ value }) => Buffer.byteLength(value));
+    const longest = values[sizes.indexOf(Math.max(...sizes))]?.name ?? "one of them";
+    return {
+      text: `The app's secrets are longer together than the 64 KB that one Secrets Manager secret takes, and ${longest} is the longest`,
+      hint: "Shorten it, or keep each secret by itself in SSM Parameter Store (up to 4 KB each) with `opscrew design --set secrets.service=ssm-parameter-store-standard`.",
+    };
+  }
+  const hint =
+    "Change it, or keep the app's secrets in Secrets Manager (up to 64 KB together, any text) with `opscrew design --set secrets.service=secrets-manager-bundle`.";
+  const braces = values.find(({ value }) => value.includes("{{"));
+  return (
+    tooLong(values, 4 * KB, "SSM Parameter Store", hint) ??
+    (braces === undefined
+      ? undefined
+      : {
+          text: `${braces.name} has a text in double braces, which SSM Parameter Store reads as a reference to another parameter and refuses`,
+          hint,
+        })
+  );
+}
+
 /** Where the app's values go: SSM's parameters, or the bundle with its other keys as they are. */
 export function awsValueStore(
   deps: Pick<PhaseDeps, "redactor" | "paths">,
@@ -993,6 +1036,9 @@ export async function runAwsProvision(
     region: target.region,
     appUrl: (outputs) => awsAppUrl(target, outputs),
     planOnly: options.planOnly === true,
+    ...(hosts
+      ? { host: true }
+      : { refuses: (list) => awsStoreRefusal(deps, { plan, target, connector }, list) }),
     ...(gathers || hosts ? { services: options.valueServices } : { secrets: secretValues }),
     again,
   });
@@ -1301,7 +1347,7 @@ export async function runAwsProvision(
     ? `${plan.app.name}-${deps.paths.environment}`
     : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${await managedValuesText(values, previous, STORE)}`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${databaseTlsText(target)}${await managedValuesText(values, previous, STORE)}`;
   const approvalDetails =
     autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
