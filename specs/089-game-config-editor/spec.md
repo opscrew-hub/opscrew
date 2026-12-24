@@ -418,20 +418,38 @@ Some games write their settings file back while running or at shutdown. The plan
 
 The founder decided on 2026-12-24 that the editor covers every game in the catalog before 0.2.18, as
 [#565](https://github.com/opscrew-hub/opscrew/issues/565) records. This section replaces the parts of
-"Out" and "Formats not covered in v1" it names. Design: plan.md D9 to D14.
+"Out" and "Formats not covered in v1" it names. Design: plan.md D9 to D15.
 
 **In:**
-- the formats `yaml`, `xml` and `sourcecfg` (Source's `server.cfg`), and `toml` and `lua` when the
-  issue's survey names a game that needs them;
+- the formats the issue's survey of all 148 LinuxGSM games names: `cvars` (Source and Quake style
+  `name value`, 73 games), `xml` (4), `armacfg` (2), `yaml` (2), `sii` (2), `toml` and `lua` (1
+  each), and `keyvalue` with `//` comments (3);
 - one member of a packed value (Palworld's `OptionSettings=(…)`);
-- one exact file in the game user's home outside `serverfiles` (Project Zomboid), native only;
+- one exact file in the game user's home outside `serverfiles` (Project Zomboid, Don't Starve
+  Together, SCP: Secret Laboratory, both truck simulators), native only;
 - a declared grant for every native game, whatever its previous plan's console was.
 
 **Still out:** arrays and list files (Valheim's `adminlist.txt`), whole objects, secrets, files a
-shell or LinuxGSM reads, and files a Docker game keeps outside its data folder.
+shell or LinuxGSM reads, files a Docker game keeps outside its data folder, scripts (Running with
+Rifles' `.as`), binary saves (Satisfactory), and settings LinuxGSM passes as start parameters (the
+player limit of 66 games): the start parameter wins over the file, so the catalog leaves those
+fields out.
 
-- **FR-8960:** `format` also takes `yaml` (`.yml`, `.yaml`), `xml` (`.xml`) and `sourcecfg` (`.cfg`).
-  `text` for booleans works in all three.
+- **FR-8960:** `format` also takes these, and `text` for booleans works in all but `toml` and `lua`,
+  which have their own true and false:
+
+  | `format` | Extensions |
+  |---|---|
+  | `cvars` | `.cfg`, `.con` |
+  | `xml` | `.xml`, `.conf` |
+  | `yaml` | `.yml`, `.yaml`, `.txt` |
+  | `armacfg` | `.cfg` |
+  | `sii` | `.sii` |
+  | `toml` | `.toml` |
+  | `lua` | `.lua` |
+  | `json`, beside `.json` | `.eco` (Eco), `.config` (Starbound) |
+
+  `keyvalue` also takes `//` comments (Squad, Survive the Nights).
 - **FR-8961 (`yaml`):** the pointer names 1 to 8 mapping keys. The adapter reads block mappings and
   single-line scalars, and keeps every other value as it is, ungrantable. It refuses the file for a
   tab in indentation, an anchor, an alias, a tag, a merge key, a directive, a second document, or
@@ -441,21 +459,34 @@ shell or LinuxGSM reads, and files a Docker game keeps outside its data folder.
   `/ServerSettings/property[@name=ServerMaxPlayerCount]/@value`. Two elements that match are
   `ambiguous`. The adapter refuses a DOCTYPE, an entity it doesn't know, a processing instruction
   other than the XML declaration, an encoding other than UTF-8, and tags that don't match.
-- **FR-8963 (`sourcecfg`):** a pointer is exactly `/<setting>`. The file is data: one `name value`
-  or `name "value"` line per setting, blank lines and `//` comments. Names match without regard to
-  case. A setting found twice, or anywhere else on a line with `;`, is `ambiguous`. A name that is a
-  console command (`exec`, `alias`, `bind`, `map`, `say`, `kick` and the others in the code's list)
-  is refused in the plan. A new value may not hold `"`, `;`, `//`, `\`, `%`, a line break or a control
-  character.
+- **FR-8963 (`cvars`):** a pointer is exactly `/<setting>`. The file is data: one setting per line,
+  as `name value` or `name "value"`, with an optional `set`, `seta`, `sets` or `setu` before it, blank
+  lines, and comments that start with `//` or `#`. A bare value may hold spaces and runs to the end
+  of its line. Names match without regard to case. A setting found twice, or anywhere else on a line
+  with `;`, is `ambiguous`. A name that is a console command (`exec`, `alias`, `bind`, `map`, `say`,
+  `kick` and the others in the code's list) is refused in the plan. A new value may not hold `"`, `;`,
+  `//`, `\`, `%`, `$`, a line break or a control character, nor start with `#`.
+- **FR-8969 (`armacfg`, `sii`, `lua`, `toml`):** files of assignments in nested blocks. A pointer is
+  1 to 8 names, each block's name and then the setting's.
+  - **`armacfg`** (Arma 3, DayZ): `name = value;`, `class Name { … };`, `//` and `/* */` comments.
+  - **`sii`** (both truck simulators): `name: value` lines inside `class : id { … }` inside
+    `SiiNunit { … }`; the pointer is `/<class>/<name>`.
+  - **`lua`** (Just Cause 2): `Name = { key = value, … }` tables whose values are literals, with `--`
+    comments. Any other statement refuses the file.
+  - **`toml`** (Velocity): `[table]` headers and `key = value` lines, with `#` comments.
+  - In all four, a value may be a string, a number or a boolean that ends on its line. Arrays, inline
+    tables and multi-line strings are kept and can't be granted. A repeated name in one block is
+    `ambiguous`.
 - **FR-8964 (packed values):** in `ini`, a third token names one member of a value written as
   `(Name=Value,…)`: `/~1Script~1Pal.PalGameWorldSettings/OptionSettings/ServerName`. Members hold
   strings in double quotes, bare words and numbers; a nested `(…)` is kept and can't be granted. A
   member's name passes the same checks as a key, so `AdminPassword` can't be granted. The other
   members' bytes stay, the secret ones included, and none is ever returned.
 - **FR-8965 (the game user's home):** a typed native entry may set `root: home` (default `data`). Its
-  `path` is then one exact file relative to `/srv/gamesrv/<app>`. Refused: a path into
+  `path` is then one exact file relative to `/srv/gamesrv/<app>`; its folders may hold single spaces
+  (`.local/share/Euro Truck Simulator 2/server_config.sii`). Refused: a path into
   `serverfiles`, `lgsm`, `config-lgsm`, `log`, `backups` or OpsCrew's own folders; any dotted folder
-  or file, except under `.config` and `.local/share`; and everything `data` paths refuse. The checks
+  or file, except below `.config`, `.local/share` and `.klei`; and everything `data` paths refuse. The checks
   on links, owners, sizes, writes and recovery are the same. Legacy entries and Docker have no
   `root`.
 - **FR-8966 (names):** the word Session alone no longer makes these exact names secret-shaped:

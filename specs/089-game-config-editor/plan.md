@@ -428,7 +428,7 @@ Two edits to Principle I's game-server bullet:
 - **Writing** keeps the attribute's quote and escapes `&`, `<`, `>` and that quote. A missing
   attribute or element is not added in this version: the patch is refused as `missing`.
 
-### D11. `sourcecfg`: a server.cfg as data
+### D11. `cvars`: a server.cfg as data (73 games, built first)
 
 - The game runs this file as console commands, so ADR 0043's refusal of scripts covered it. The
   second amendment below opens exactly this format.
@@ -436,7 +436,12 @@ Two edits to Principle I's game-server bullet:
   alone on its line, or adds one such line at the end; a new value can't end its quotes, start a
   second command or a comment, or expand a variable. The plan names every setting, and SecOps and
   the schema refuse names that are console commands.
-- Values are written in double quotes unless the old one was bare and the new one is a number.
+- **Quotes follow the file.** A quoted value stays quoted. A bare one stays bare when the new value
+  is one word, or when the file has no quoted value at all (SA-MP and Teeworlds read quotes as part
+  of the value); otherwise the new value is quoted.
+- **One format for all engines:** Source, GoldSrc, Quake, Battlefield's `.con`, FiveM, SA-MP, Rust
+  and Teeworlds differ only in the prefix, the comment mark and the quotes, which the adapter reads
+  from the file.
 - A file that runs others with `exec` is read alone; the guide says that a later `exec` may override
   a setting.
 
@@ -448,13 +453,23 @@ Two edits to Principle I's game-server bullet:
   password it never returns.
 - After a patch, the adapter compares every other member's bytes, and refuses on any difference.
 
+### D15. `armacfg`, `sii`, `lua` and `toml`: one scanner, four dialects
+
+- All four are assignments in nested blocks. One tokenizer takes a dialect: the separator, the
+  terminator, the comment marks, the string escapes and how a block opens. Each dialect refuses
+  what isn't in its grammar; none evaluates anything.
+- `toml` 1.0 and `lua` 5.1 define more string and number forms than these games use. A form outside
+  the dialect is kept, and a field on it reads as `invalid`.
+- **Not decided yet:** Project CARS, Necesse and OpenRA have syntaxes of their own. Each gets a
+  dialect here or a reason to stay refused once the survey shows an example line.
+
 ### D13. `root: home`
 
 - **One exact file,** never a folder. `nodeConfigFiles` gets a third root, `home`, with the same
   open-then-verify checks through `/proc/self/fd`.
 - **Dotted folders** hold shell and system files (`.bashrc`, `.ssh`, `.config/systemd`), so only
-  `.config` and `.local/share` open, and `.config/systemd`, `.config/environment.d`, `.config/tmux`
-  and `.config/autostart` stay refused.
+  `.config`, `.local/share` and `.klei` open, and `.config/systemd`, `.config/environment.d`,
+  `.config/tmux` and `.config/autostart` stay refused.
 - **Recovery** keys its copy by root and path, so two files with one relative path never share it.
 - **Built and merged last,** after the founder confirms the amendment.
 
@@ -472,11 +487,11 @@ before that.
 > ## Amendment (#565): the config editor covers every catalog game
 >
 > **Decision.**
-> - **More formats.** A typed `writableConfigs` entry may also name `yaml`, `xml`, `sourcecfg`, and
->   `toml` or `lua` where a catalog game needs them. Every rule of the 2026-12-16 amendment stays:
+> - **More formats.** A typed `writableConfigs` entry may also name `cvars`, `xml`, `yaml`, `armacfg`,
+>   `sii`, `toml` or `lua`. Every rule of the 2026-12-16 amendment stays:
 >   the plan grants each file and field, reads return only granted fields, patches change only the
 >   granted values' bytes, and content the adapter can't place exactly is refused.
-> - **Source's `server.cfg`.** The game runs this file as console commands. The agent may edit it
+> - **Source and Quake style `server.cfg`.** The game runs this file as console commands. The agent may edit it
 >   as data only: one granted setting alone on its line, with a value that can't end its quotes,
 >   start another command or a comment, or expand a variable. Names of console commands can't be
 >   granted. LinuxGSM's own configs and every file a shell reads stay refused.
