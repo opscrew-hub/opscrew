@@ -170,6 +170,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       workflowPath: `.github/workflows/opscrew-deploy${input.environment === "prod" ? "" : `-${input.environment}`}.yml`,
       target: StandaloneAzureTargetSchema.parse(input.target),
       branch: input.branch ?? "main",
+      ...(input.domain === undefined ? {} : { domain: input.domain }),
       ...(input.clientIdVar === undefined ? {} : { clientIdVar: input.clientIdVar }),
       ...(input.tenantIdVar === undefined ? {} : { tenantIdVar: input.tenantIdVar }),
       ...(input.subscriptionIdVar === undefined

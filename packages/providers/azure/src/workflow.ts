@@ -16,7 +16,9 @@ import {
   azureRegistryName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
+  azureServerAddressName,
 } from "./connector";
+import { serverDeployScript } from "./server";
 import { azureSecretReferences, hasOwnRegistry } from "./services";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
@@ -32,6 +34,8 @@ export interface RenderAzureWorkflowInput {
   readonly workflowPath: string;
   readonly target: AzureTarget;
   readonly branch: string;
+  /** The app's domain, which a virtual machine's own web server answers. */
+  readonly domain?: string;
   readonly clientIdVar?: string;
   readonly tenantIdVar?: string;
   readonly subscriptionIdVar?: string;
@@ -105,6 +109,7 @@ export function renderAzureDeployWorkflow(
     ...(input.containerPort === undefined ? {} : { PORT: String(input.containerPort) }),
     ...input.appEnv,
   }).sort(([a], [b]) => (a < b ? -1 : 1));
+  const runtimeIdentity = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
   const vaultEnv =
     references.length === 0
       ? ""
@@ -153,23 +158,69 @@ ${setSettings}          az webapp config container set \\
             --container-image-name "$IMAGE_REF"
           az webapp restart --resource-group "$RG_NAME" --name "$WEBAPP_NAME"`;
   } else if (input.target.compute === "vm-compose") {
-    deployStep = `      - name: Trigger zero-secret VM Compose update via Run Command
+    const given = [
+      ["OPSCREW_DEPLOY", "$deploy"],
+      ["OPSCREW_IMAGE", "$IMAGE_REF"],
+      ["OPSCREW_SITES", input.domain === undefined ? "$server_name" : "$server_name, $DOMAIN"],
+      ["OPSCREW_IDENTITY", "$APP_IDENTITY"],
+      ...(references.length === 0 ? [] : [["OPSCREW_VAULT", "$VAULT_URL"]]),
+      ...(ownRegistry
+        ? [
+            ["OPSCREW_REGISTRY", "$REGISTRY"],
+            ["OPSCREW_TENANT", "$TENANT_ID"],
+          ]
+        : []),
+    ];
+    const script = serverDeployScript(input.containerPort ?? 3000, references)
+      .split("\n")
+      .map((line) => (line === "" ? "" : `          ${line}`))
+      .join("\n");
+    deployStep = `      - name: Deploy the image to the app's server, which reads the app's values itself
         env:
           RG_NAME: ${yamlString(rgName)}
           VM_NAME: ${yamlString(appResourceName)}
+          ADDRESS_NAME: ${yamlString(azureServerAddressName(input.appName, input.environment))}
           IMAGE_REF: \${{ steps.build.outputs.image }}
+          APP_IDENTITY: ${yamlString(runtimeIdentity)}${
+            input.domain === undefined
+              ? ""
+              : `
+          DOMAIN: ${yamlString(input.domain)}`
+          }${
+            ownRegistry
+              ? `
+          REGISTRY: \${{ steps.registry.outputs.server }}
+          TENANT_ID: \${{ vars.${tenantIdVar} }}`
+              : ""
+          }${vaultEnv}
         run: |
-          az vm run-command invoke \\
+          set -euo pipefail
+          deploy="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          server_name=$(az network public-ip show --resource-group "$RG_NAME" --name "$ADDRESS_NAME" --query dnsSettings.fqdn --output tsv)
+          {
+${given.map(([name, value]) => `            printf "export %s='%s'\\n" ${name} "${value}"`).join("\n")}
+            cat <<'OPSCREW_SERVER'
+${script}
+          OPSCREW_SERVER
+          } >"$RUNNER_TEMP/opscrew-server.sh"
+          said=$(az vm run-command invoke \\
             --resource-group "$RG_NAME" \\
             --name "$VM_NAME" \\
             --command-id RunShellScript \\
-            --scripts "docker pull '$IMAGE_REF' && docker compose -f /opt/opscrew/compose.yml up -d"`;
+            --query "value[0].message" \\
+            --output tsv \\
+            --scripts "@$RUNNER_TEMP/opscrew-server.sh")
+          printf '%s\\n' "$said"
+          # Azure reports a script that failed as a success, so the script says so once the app runs.
+          case "$said" in
+            *"opscrew-ready $deploy"*) ;;
+            *) echo "::error::The deploy to the server failed; its messages are above."; exit 1 ;;
+          esac`;
   } else {
     // Each value in the step's environment under a name of its own, so none is read by the shell.
     const plainEnv = plain
       .map(([, value], index) => `\n          SETTING_${index + 1}: ${literal(value)}`)
       .join("");
-    const identity = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
     const setSecrets =
       references.length === 0
         ? ""
@@ -192,7 +243,7 @@ ${setSettings}          az webapp config container set \\
             references.length === 0
               ? ""
               : `
-          APP_IDENTITY: ${yamlString(identity)}`
+          APP_IDENTITY: ${yamlString(runtimeIdentity)}`
           }${plainEnv}
         run: |
           set -euo pipefail

@@ -261,9 +261,11 @@ export async function runAzureProvision(
     zone !== undefined &&
     domain !== undefined &&
     normalizeHostName(domain) === normalizeHostName(zone.zoneName);
-  // Azure wants a Container App's zone apex as an A record to the environment's IP (`static_ip`).
-  const apexIp = apex && target.compute === "container-apps";
-  const appType = apexIp ? "A" : "CNAME";
+  // An A record to `static_ip`: Azure wants it for a Container App's zone apex, and a server keeps
+  // its address while anyone could take its name at Azure once the server is gone.
+  const byAddress =
+    target.compute === "vm-compose" || (apex && target.compute === "container-apps");
+  const appType = byAddress ? "A" : "CNAME";
   /** {@link verifiedInZone} with the outputs an earlier apply left in the state (none at first). */
   async function verifiedEarlier(zone: ManagedDnsZone, name: string): Promise<boolean> {
     // Without a state the engine answers no outputs; a failure here is a real one, and going on
@@ -281,9 +283,9 @@ export async function runAzureProvision(
       });
     return verifiedInZone(zone, name, earlier, addressOf(earlier));
   }
-  /** Where the domain points: the environment's IP at a Container App's apex, else `app_fqdn`. */
+  /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
-    apexIp ? outputs.static_ip : outputs.app_fqdn;
+    byAddress ? outputs.static_ip : outputs.app_fqdn;
   let bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
@@ -305,13 +307,14 @@ export async function runAzureProvision(
     environment: deps.paths.environment,
     target,
     branch: plan.cicd.branch,
+    ...(domain === undefined ? {} : { domain }),
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...managedBuildInputs(plan, values),
     containerPort: requireWebProcess(plan, "the Azure render").port,
     ...managedRenderInputs(plan),
     imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
-  if (target.components.registry === undefined && target.compute !== "vm-compose") {
+  if (target.components.registry === undefined) {
     deps.reporter.warn(
       "This plan is from before OpsCrew gave an app on Azure a container registry of its own. Azure can start the app's image from GitHub's registry only when that package is public. Run `opscrew design` again for a registry of its own (about $5 a month).",
     );
@@ -479,7 +482,7 @@ export async function runAzureProvision(
     zone,
     validation: asuidRecords(last.outputs),
     address: typeof address === "string" ? address : undefined,
-    noAddress: `The Azure ${target.compute} setup has no address (the \`${apexIp ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    noAddress: `The Azure ${target.compute} setup has no address (the \`${byAddress ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly,
     // Without the zone OpsCrew can't tell a root domain, where a Container App needs an A record.
     ...(zone === undefined &&

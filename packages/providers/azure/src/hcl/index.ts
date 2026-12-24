@@ -9,8 +9,8 @@
  * - Container Apps Consumption `workload_profile` + `lifecycle { ignore_changes }` on what each deploy
  *   sets: the image, the environment and the references to the Key Vault's secrets
  * - The app's own container registry, read with its managed identity (issue #540)
- * - Dedicated renderers for `container-apps`, `app-service`, and `vm-compose` (with cloud-init,
- *   Docker + `/opt/opscrew/compose.yml`, public IP, and valid Ed25519 placeholder key)
+ * - Dedicated renderers for `container-apps`, `app-service`, and `vm-compose` (a public IP with a
+ *   name at Azure, web ports only; each deploy sets up Docker Compose there, `../server.ts`)
  * - Private PostgreSQL/MySQL Flexible Server with AAD admin and a password login, automatic GP SKU
  *   upgrade for HA, and private endpoints + RBAC for Azure Managed Redis and Blob Storage
  * - Complete Azure Front Door origin group + origin + route when `azure-front-door` is selected
@@ -29,6 +29,7 @@ import {
   azureRegistryName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
+  azureServerAddressName,
 } from "../connector";
 import { hasOwnRegistry } from "../services";
 
@@ -242,7 +243,7 @@ variable "pe_subnet_cidr" {
 
 variable "ssh_public_key" {
   type        = string
-  description = "SSH public key for vm-compose targets (replace before applying vm-compose)."
+  description = "The key Azure wants for a new vm-compose server. Port 22 is closed, and nobody has this key's other half: OpsCrew deploys through Azure's Run Command."
   default     = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl opscrew-placeholder"
 }
 `;
@@ -374,6 +375,24 @@ resource "azurerm_subnet_network_security_group_association" "app" {
 `
       : "";
 
+  // Caddy on the server gets its certificates over it, and leads plain HTTP to HTTPS.
+  const httpRule =
+    ctx.target.compute === "vm-compose"
+      ? `
+
+  security_rule {
+    name                       = "AllowHttpInbound"
+    priority                   = 110
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "80"
+    source_address_prefix      = "Internet"
+    destination_address_prefix = "*"
+  }`
+      : "";
+
   const dbBlock = needsPrivateDbSubnet
     ? `
 resource "azurerm_subnet" "db" {
@@ -468,7 +487,7 @@ resource "azurerm_network_security_group" "app" {
     destination_port_range     = "443"
     source_address_prefix      = "Internet"
     destination_address_prefix = "*"
-  }
+  }${httpRule}
 }
 ${nsgAssoc}${dbBlock}${peBlock}${natBlock}`;
 }
@@ -604,31 +623,15 @@ locals {
 
   if (ctx.target.compute === "vm-compose") {
     const size = typeof computeCfg.vmSize === "string" ? computeCfg.vmSize : "Standard_B2ats_v2";
-    const cloudInit = `#cloud-config
-package_update: true
-packages:
-  - docker.io
-  - docker-compose-v2
-write_files:
-  - path: /opt/opscrew/compose.yml
-    permissions: "0644"
-    content: |
-      services:
-        app:
-          image: \${OPSCREW_IMAGE:-mcr.microsoft.com/azuredocs/containerapps-helloworld:latest}
-          restart: unless-stopped
-          ports:
-            - "443:${ctx.containerPort ?? DEFAULT_PORT}"
-runcmd:
-  - systemctl enable --now docker
-  - mkdir -p /opt/opscrew
-`;
-    return `resource "azurerm_public_ip" "app" {
-  name                = ${hclString(`pip-${name}`)}
+    return `# The server's name at Azure, which its certificate needs: unique in the region, so the subscription
+# is part of it.
+resource "azurerm_public_ip" "app" {
+  name                = ${hclString(azureServerAddressName(ctx.appName, ctx.environment))}
   location            = azurerm_resource_group.app.location
   resource_group_name = azurerm_resource_group.app.name
   allocation_method   = "Static"
   sku                 = "Standard"
+  domain_name_label   = "${name}-${"$"}{substr(sha256(lower(data.azurerm_client_config.current.subscription_id)), 0, 8)}"
 }
 
 resource "azurerm_network_interface" "app" {
@@ -649,6 +652,8 @@ resource "azurerm_network_interface_security_group_association" "app" {
   network_security_group_id = azurerm_network_security_group.app.id
 }
 
+# Each deploy installs Docker when it isn't there, and starts the app. The app's data is in the
+# managed services, never on this server.
 resource "azurerm_linux_virtual_machine" "app" {
   name                            = ${hclString(name)}
   resource_group_name             = azurerm_resource_group.app.name
@@ -657,7 +662,6 @@ resource "azurerm_linux_virtual_machine" "app" {
   admin_username                  = "deploy"
   disable_password_authentication = true
   network_interface_ids           = [azurerm_network_interface.app.id]
-  custom_data                     = base64encode(${hclString(cloudInit)})
 
   identity {
     type         = "UserAssigned"
@@ -683,7 +687,7 @@ resource "azurerm_linux_virtual_machine" "app" {
 }
 
 locals {
-  app_fqdn = azurerm_public_ip.app.ip_address
+  app_fqdn = azurerm_public_ip.app.fqdn
 }
 `;
   }
@@ -1235,7 +1239,14 @@ output "static_ip" {
   value       = azurerm_container_app_environment.app.static_ip_address
 }
 `
-      : "";
+      : ctx.target.compute === "vm-compose"
+        ? `
+output "static_ip" {
+  description = "The server's IP: the A record of the domain points at it."
+  value       = azurerm_public_ip.app.ip_address
+}
+`
+        : "";
 
   const engine =
     ctx.target.components.database?.service === "flexible-mysql" ? "mysql" : "postgresql";

@@ -114,6 +114,15 @@ export async function runAzureLogs(
   } = {},
 ): Promise<{ workspaceId: string; lines: readonly ManagedCloudLogLine[] }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  if (target.compute === "vm-compose") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew can't read the logs of an app on a virtual machine at Azure yet: they stay on the server.",
+      {
+        hint: "In the Azure portal, open the server's Run command, choose RunShellScript and run `docker logs --tail 100 opscrew-app-1`.",
+      },
+    );
+  }
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
   const workspaceId =
@@ -601,13 +610,13 @@ export async function runAzureDestroy(
 
   deps.reporter.success(`Destroyed Azure deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
-  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or,
-  // at the zone's root, a Container App's A record to `static_ip`.
+  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or an
+  // A record to `static_ip` for a server, and for a Container App at the zone's root.
   const written = writtenRecords(plan, outputs, {
     validation: "asuid_validation_records",
     type: "TXT",
     hideContent: true,
-    address: outputs.app_fqdn,
+    address: target.compute === "vm-compose" ? outputs.static_ip : outputs.app_fqdn,
   });
   const staticIp = outputs.static_ip;
   const { left } = await removeManagedDns(deps, {

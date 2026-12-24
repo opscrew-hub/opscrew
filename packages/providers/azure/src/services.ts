@@ -8,13 +8,12 @@ import { AzureProviderError, azureVaultSecretName } from "./connector";
  * has no `registry`, and stays with GitHub's until the next design.
  */
 export function hasOwnRegistry(target: AzureTarget): boolean {
-  return target.components.registry !== undefined && target.compute !== "vm-compose";
+  return target.components.registry !== undefined;
 }
 
-/** The managed database and cache OpsCrew connects the app to; none yet on a virtual machine. */
+/** The managed database and cache OpsCrew connects the app to. */
 export function azureAppServices(target: AzureTarget): ManagedCloudAppServices {
   const { database, cache } = target.components;
-  if (target.compute === "vm-compose") return {};
   return {
     ...(database === undefined
       ? {}

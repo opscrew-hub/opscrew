@@ -440,6 +440,8 @@ export interface ManagedCloudProviderDefinition {
     readonly environment: string;
     readonly target: unknown;
     readonly branch?: string;
+    /** The app's domain, as `renderHcl`'s, for a deploy that sets up the web server itself. */
+    readonly domain?: string;
     /** The app's container port (the plan's `app.port`). */
     readonly containerPort?: number;
     /** The app's health route (the plan's `app.healthPath`). */

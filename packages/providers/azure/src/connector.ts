@@ -70,6 +70,11 @@ export function azureAppResourceName(appName: string, environment: string): stri
   return `${raw.slice(0, 25).replace(/-+$/g, "")}-${suffix}`;
 }
 
+/** The public address of the app's virtual machine, which has the server's name at Azure. */
+export function azureServerAddressName(appName: string, environment: string): string {
+  return `pip-${azureAppResourceName(appName, environment)}`;
+}
+
 /** Canonical Azure PostgreSQL/MySQL Flexible Server name matching `database.tf`. */
 export function azureDbServerName(appName: string, environment: string): string {
   return `opscrew-${appName}-${environment}-db`.slice(0, 63);
