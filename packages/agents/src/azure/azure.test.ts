@@ -1065,6 +1065,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       const { deps, root } = await createTestDeps();
       const designed = await runAzureDesign(deps, {
         optionId: "azure-lean",
+        setFlags: ["compute=container-apps"],
         allowWorkspaceFallback: true,
       });
       const infraDir = path.join(root, designed.plan.infra.dir);
@@ -1130,6 +1131,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     const { deps } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
       allowWorkspaceFallback: true,
     });
     const engine = fakeEngine();
@@ -1153,6 +1155,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     const { deps } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
       allowWorkspaceFallback: true,
     });
     const engine = fakeEngine({
@@ -1184,6 +1187,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     const { deps, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
       allowWorkspaceFallback: true,
     });
     const engine = fakeEngine({

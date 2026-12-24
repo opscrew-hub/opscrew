@@ -245,7 +245,10 @@ domain needs, both DNS only (not proxied):
 - the domain's `CNAME` to the app's Azure host name (the `app_fqdn` output). On VM + Compose, it is an
   `A` record to the server's IP (the `static_ip` output), and there is no `asuid` record. The next
   deploy gives the server the domain, so merge OpsCrew's pull request after a change of domain. At the zone apex, a Container App
-  gets an `A` record to its environment's IP (the `static_ip` output), as Azure requires there.
+  gets an `A` record to its environment's IP (the `static_ip` output), as Azure requires there. For App
+  Service, Cloudflare turns the `CNAME` into addresses there. With your DNS elsewhere, use that provider's
+  `ALIAS` or `ANAME` record at the apex, or an `A` record to the IP address that the Azure portal shows
+  under the web app's **Custom domains**.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
 the plan and your approval, it writes nothing. It changes only records it created itself. If another
@@ -283,7 +286,7 @@ that address when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Container App runs, its address and the managed services, read through Azure's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose). On App Service that is what the app wrote since a provision with this version of OpsCrew; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
+- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose). On App Service it shows nothing until a `provision` has turned the workspace on for the app, which OpsCrew 0.2.17 and earlier didn't do; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Azure outside OpsCrew, setting by setting, the fewest and most copies (`minReplicas`, `maxReplicas`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.

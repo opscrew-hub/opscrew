@@ -485,7 +485,10 @@ describe("the deploy of an app on Azure (#540)", () => {
   const secretNames = ["DATABASE_URL", "SESSION_KEY"];
 
   it("names each secret and never a value", () => {
-    const app = workflow(design([]), { secretNames, appEnv: { APP_MODE: "a$(id)`b`" } });
+    const app = workflow(design([], ON_CONTAINER_APPS), {
+      secretNames,
+      appEnv: { APP_MODE: "a$(id)`b`" },
+    });
     expect(app).toContain('"database-url=keyvaultref:$VAULT_URL/secrets/DATABASE-URL,');
     expect(app).toContain('"DATABASE_URL=secretref:database-url"');
     // A plain setting's text is in the step's environment, where no shell reads it.
@@ -512,7 +515,7 @@ describe("the deploy of an app on Azure (#540)", () => {
   });
 
   it("sets no secret for an app without any", () => {
-    expect(workflow(design([]))).not.toMatch(/secret set|secretref|keyvaultref/);
+    expect(workflow(design([], ON_CONTAINER_APPS))).not.toMatch(/secret set|secretref|keyvaultref/);
   });
 
   it("refuses two variables that Azure can't tell apart, before anything is made", () => {

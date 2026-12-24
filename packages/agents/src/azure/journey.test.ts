@@ -957,7 +957,7 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
       const { failed, log } = await run(version);
       expect(failed).toBe(true);
       expect(log).toMatch(/didn't keep answering.*failed\.log/s);
-      expect(log).toContain("::error::");
+      expect(log).toMatch(/^::error title=The deploy to the server failed::/m);
     }
   });
 

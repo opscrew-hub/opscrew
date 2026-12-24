@@ -184,7 +184,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     const { target } = designAzureTarget({
       facts: sampleFacts(),
       requirements: sampleRequirements(),
-      preset: "lean",
+      preset: "balanced",
     });
     const render = (t: typeof target) =>
       new Map(
