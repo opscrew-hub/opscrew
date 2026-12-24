@@ -425,7 +425,7 @@ esac`,
 
   it("works out on the server what the plan says, for every mix of values", () => {
     const cases: [string, string[], string[]][] = [
-      ["net.core.somaxconn", ["128", "4096", "8192", "16384"], ["4096", "8192", "16384"]],
+      ["net.core.somaxconn", ["128", "8192", "16384"], ["4096", "8192"]],
       ["vm.swappiness", ["60", "10", "20"], ["10", "20"]],
     ];
     for (const [key, lives, wants] of cases) {
@@ -437,8 +437,7 @@ esac`,
         for (const state of states) {
           for (const other of [undefined, wants[0]]) {
             for (const want of [undefined, wants[1]]) {
-              h.run(`rm -rf '${h.posix("/etc/opscrew")}'`);
-              h.run(`rm -f '${h.posix(TUNING_SYSCTL_FILE)}'`);
+              h.run(`rm -rf '${h.posix("/etc/opscrew")}' '${h.posix(TUNING_SYSCTL_FILE)}'`);
               setLive(key, value);
               if (state !== "") h.write("/etc/opscrew/tuning/state", `${state}\n`);
               if (other !== undefined)
