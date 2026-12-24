@@ -502,6 +502,8 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "db_credentials",
     "privateKey",
     "rconpassword",
+    ...["pass", "rconpass", "serverPass", "lobbypass", "LobbyPass", "ByPass"],
+    ...["Bypass_Password", "bypass_key", "BypassToken", "bypass_pass"],
   ])("refuses secret-shaped writable config key %j", (badKey) => {
     expect(isSecretGameConfigKey(badKey), badKey).toBe(true);
     const parsed = GameServerAgentSchema.safeParse({
@@ -525,6 +527,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "spawn-protection",
     "white-list",
     "tick-rate",
+    ...["bypass", "BYPASS", "Bypass_X", "rcon_bypass", "Bypass_Buildable_Placement"],
   ])("allows safe non-secret config key %j", (goodKey) => {
     expect(isSecretGameConfigKey(goodKey), goodKey).toBe(false);
     const parsed = GameServerAgentSchema.safeParse({
@@ -2717,7 +2720,7 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       });
     }
 
-    for (const name of ["adminPassword", "apiKey", "rconPw", "sessionId"]) {
+    for (const name of ["adminPassword", "apiKey", "rconPw", "sessionId", "bypass"]) {
       it(`refuses the secret-shaped parameter name ${name}`, () => {
         expect(paramIssues({ type: "boolean" }, name)).toEqual([
           expect.stringMatching(

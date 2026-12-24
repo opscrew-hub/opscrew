@@ -20,7 +20,7 @@ afterEach(async () => {
 const VALUE = "a-value-only-the-file-holds";
 
 /** `opscrew_game_settings` with `args`, on a native game whose files all hold `VALUE`. */
-async function call(args: Record<string, unknown>) {
+async function call(args: Record<string, unknown>, text = JSON.stringify({ name: VALUE })) {
   const dir = await mkdtemp(path.join(tmpdir(), "opscrew-mcp-game-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const env = { OPSCREW_HOME: path.join(dir, "home") };
@@ -54,7 +54,7 @@ async function call(args: Record<string, unknown>) {
             ? "ids 1003:1003\npresent\n"
             : command.includes("'-iname'")
               ? "ok\n30 ./a.json\nend\n"
-              : `ok\n${Buffer.from(JSON.stringify({ name: VALUE })).toString("base64")}\n`,
+              : `ok\n${Buffer.from(text).toString("base64")}\n`,
         }),
       }),
     },
@@ -93,6 +93,19 @@ describe("opscrew_game_settings", () => {
       settings: [{ pointer: "/name", type: "string", access: "read-write" }],
     });
     expect(JSON.stringify(result)).not.toContain(VALUE);
+  });
+
+  it("only counts the names without a value, and points to the terminal for them", async () => {
+    const text = "Server\n{\n\tPvP true\n\tKilimanjaro\n}\n";
+    for (const more of [{}, { format: "unturned" }, { showEmpty: true }, { "show-empty": true }]) {
+      const { result, tool } = await call({ file: "Config.txt", ...more }, text);
+      expect(JSON.stringify(result)).not.toContain("Kilimanjaro");
+      expect(Object.keys(tool?.inputSchema.properties ?? {}).join(" ")).not.toMatch(/empty/i);
+      expect(tool?.description).toContain("npx opscrew game settings");
+      expect(tool?.description).toContain("--show-empty");
+      if ("showEmpty" in more || "show-empty" in more) continue;
+      expect(result.structuredContent).toMatchObject({ settings: [{}], withoutValue: 1 });
+    }
   });
 
   it("answers a refusal with its code", async () => {

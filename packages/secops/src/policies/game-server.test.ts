@@ -805,7 +805,7 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
               id: "test.ping",
               version: 1,
               handler: "test.ping",
-              params: { apiToken: { type: "boolean" } },
+              params: { apiToken: { type: "boolean" }, bypass: { type: "boolean" } },
             },
           ],
         },
@@ -814,6 +814,7 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     );
     expect(result?.passed).toBe(false);
     expect(result?.message).toContain("gameServer.agent.controls[0].params.apiToken");
+    expect(result?.message).toContain("gameServer.agent.controls[0].params.bypass");
     expect(result?.message).toContain("rename");
   });
 

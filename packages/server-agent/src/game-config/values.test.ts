@@ -78,6 +78,7 @@ describe("isSecretConfigName", () => {
       "Engine.GameSessionKey",
       "authToken",
       "privatekey",
+      ...["pass", "rconpass", "serverPass", "lobbypass", "ByPass", "Bypass_Password"],
     ]) {
       expect(isSecretConfigName(name), name).toBe(true);
     }
@@ -88,6 +89,7 @@ describe("isSecretConfigName", () => {
       ...["ServerName", "Difficulty", "monkey", "MaxPlayers", "hostname", "motd"],
       // ARK's, exactly as it writes them (FR-8966).
       ...["/Script/Engine.GameSession", "SessionSettings", "SessionName"],
+      ...["bypass", "Bypass_X", "rcon_bypass", "Bypass_Buildable_Placement"],
     ]) {
       expect(isSecretConfigName(name), name).toBe(false);
     }
@@ -109,7 +111,18 @@ describe("isSecretConfigName", () => {
       ...["RCON_PASSWORD", "ADMIN_PASSWORD", "API_KEY", "ADMINPASS", "ServerPW", "rconpw"],
       ...["PIN", "OTP", "HASH", "PASSPHRASE", "BEARER", "JWT", "SSH", "LICENSE", "SIGNATURE"],
       ...["ServerName", "MaxPlayers", "Difficulty", "monkey", "keyboard", "passage", "compass"],
-      ...["Passive", "pawn", "Bypass", "hostname", "motd", "level-name", "Port", "Pwr", "Keys2"],
+      ...[
+        "Passive",
+        "pawn",
+        "Bypass",
+        "lobbypass",
+        "hostname",
+        "motd",
+        "level-name",
+        "Port",
+        "Pwr",
+        "Keys2",
+      ],
       ...HARMLESS_SESSION_NAMES,
     ];
     const variants = words.flatMap((word) => [

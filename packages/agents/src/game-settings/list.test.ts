@@ -12,6 +12,7 @@ import {
   gameConfigFormatsOf,
   gameSettingsPathIssue,
   isGameSettingsIssue,
+  listedGameSettings,
   listGameSettings,
 } from "./list";
 
@@ -59,6 +60,7 @@ describe("listGameSettings", () => {
       ],
       hidden: 0,
       withoutValue: new Map(),
+      certain: false,
       unplaced: 1,
     });
   });
@@ -203,6 +205,35 @@ describe("listGameSettings", () => {
     // With --format, a list of words is only a number.
     const words = settings("a.txt", "Kilimanjaro\nZanzibar\n", "unturned");
     expect([words.settings, words.withoutValue.size]).toEqual([[], 2]);
+  });
+
+  it.each([
+    ["Config.txt", "Server\n{\n\tMotd\n\tPvP true\n\tLogin_Token\n}\n", undefined, "/Server/Motd"],
+    ["settings.yaml", "Server:\n\tMotd:\n\tPvP: True\n\tPassword:\n", undefined, "/Server/Motd"],
+    ["a.txt", "Motd\nLogin_Token\n", "unturned", "/Motd"],
+    ["a.properties", "PvP=true\nMotd\nadmin.password\n", "properties", "/Motd"],
+    // Nothing in it is in a block, so its format isn't certain.
+    ["a.properties", "PvP=true\nMotd\n", undefined, undefined],
+  ] as const)(
+    "lists names without a value only when asked and certain: %s %j",
+    (path, text, format, name) => {
+      const found = settings(path, text, format);
+      expect(listedGameSettings(found, false)).toEqual(found.settings);
+      const added = listedGameSettings(found, true).slice(found.settings.length);
+      expect(added.map(({ pointer }) => pointer)).toEqual(name === undefined ? [] : [name]);
+      expect(found.withoutValue.size).toBe(1);
+    },
+  );
+
+  it("never lists a name shaped like a secret or a token", () => {
+    const token = fakeSecret("github-pat", "names");
+    const text = `Server\n{\n\tPvP true\n\tMotd\n\tRcon_Password\n\tServerPass\n\t${token}\n}\n`;
+    const found = settings("Config.txt", text, "unturned");
+    expect(listedGameSettings(found, true).map(({ pointer }) => pointer)).toEqual([
+      "/Server/PvP",
+      "/Server/Motd",
+    ]);
+    expect(found.hidden).toBe(3);
   });
 
   it.each([

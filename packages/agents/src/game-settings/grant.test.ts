@@ -179,7 +179,18 @@ game:
     expect(await text()).toBeUndefined();
   });
 
-  it("grants a name without a value only when it is named, and never with all", async () => {
+  it("grants every name without a value only when asked for those too, and unmarked", async () => {
+    const path = "Config.txt";
+    const list = settings(path, "Server\n{\n\tPvP true\n\tMotd\n\tLogin_Token\n}\n");
+    const { deps, game } = await project(NATIVE);
+    const all = await grantGameSettings(deps, { path, list, allow: "all", showEmpty: true });
+    expect(all).toMatchObject({ added: [{ pointer: "/Server/PvP" }, { pointer: "/Server/Motd" }] });
+    expect((await game())?.writableConfigs).toMatchObject([
+      { fields: [{ pointer: "/Server/PvP" }, { pointer: "/Server/Motd", type: "string" }] },
+    ]);
+  });
+
+  it("grants a name without a value only when it is named, and not with all", async () => {
     const path = "Config.txt";
     const list = settings(path, "Server\n{\n\tPvP true\n\tMotd\n}\n");
     const { deps, game } = await project(NATIVE);

@@ -131,6 +131,36 @@ describe("opscrew game settings", () => {
     expect(secret.out + secret.err).not.toContain(word);
   });
 
+  it("lists the names without a value with --show-empty, and grants them all with it", async () => {
+    const options = { text: "Server\n{\n\tPvP true\n\tMotd\n\tLogin_Token\n}\n" };
+    const file = "Config.txt";
+    const shown = await run([file, "--show-empty"], options);
+    expect(shown.out).toMatch(/^ {2}Server\/Motd +text, no value$/m);
+    expect(shown.out).not.toContain("Login_Token");
+    const json = await run([file, "--show-empty", "--json"], options);
+    const { settings, ...rest } = JSON.parse(json.out);
+    expect(settings).toMatchObject([{ pointer: "/Server/PvP" }, { pointer: "/Server/Motd" }]);
+    expect(settings.map((one: { empty?: true }) => one.empty)).toEqual([undefined, true]);
+    expect(rest).toMatchObject({ version: 1, withoutValue: 1, hidden: 1 });
+    const all = await run([file, "--show-empty", "--allow-all"], options);
+    expect(all.out).toContain("Added 2 settings to opscrew/declared.yaml.");
+    const declared = (await all.read("opscrew/declared.yaml")) ?? "";
+    expect(declared).toContain("/Server/Motd");
+    expect(declared).not.toMatch(/empty|Login_Token/);
+  });
+
+  it("needs --format to list the names of a file without a block", async () => {
+    const options = { text: "slots=8\nKilimanjaro\n" };
+    for (const more of [[], ["--allow-all"]]) {
+      const { out, read } = await run([FILE, "--show-empty", ...more], options);
+      expect(out).toContain("1 name without a value not shown");
+      expect(out).toContain("--show-empty --format properties");
+      expect(out + (await read("opscrew/declared.yaml"))).not.toContain("Kilimanjaro");
+    }
+    const { out } = await run([FILE, "--show-empty", "--format", "properties"], options);
+    expect(out).toMatch(/^ {2}Kilimanjaro +text, no value$/m);
+  });
+
   it("gives a refusal as JSON with a stable code, and exit code 1 (FR-8986)", async () => {
     for (const [args, options, error] of [
       [[FILE], { game: false }, { code: "not-a-game-server" }],
@@ -171,6 +201,7 @@ describe("opscrew game settings", () => {
     for (const args of [
       ["--allow-all"],
       ["--root", "home"],
+      ["--show-empty"],
       [FILE, "--allow", "/slots", "--allow-all"],
     ]) {
       expect((await run(args)).code, args.join(" ")).toBe(2);
