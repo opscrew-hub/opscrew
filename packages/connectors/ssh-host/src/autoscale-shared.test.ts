@@ -236,6 +236,8 @@ describe("two apps with a scaling controller on one server", () => {
         const res = spawnSync("sh", ["-s"], {
           input: script
             .replace(path, "PATH=/usr/bin:/bin")
+            // The files' lines, which come after the script on a server.
+            .replace(/^IFS= read -r .*$/gm, "")
             .replaceAll("'/usr/local/lib/opscrew", `'${posix(at("lib"))}`)
             .replaceAll("'/etc/systemd/system", `'${posix(at("units"))}`)
             .replaceAll("'/srv/apps", `'${posix(at("apps"))}`),
