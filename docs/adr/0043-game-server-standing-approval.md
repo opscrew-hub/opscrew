@@ -788,3 +788,8 @@ patch that created a file removes that file, only while it is still exactly what
 can't choose the path, the section or the setting.
 
 The founder confirmed this amendment on 2026-12-24.
+
+**Clarification (2026-12-24, confirmed by the founder the same day).** For `miniyaml`, a missing top-level
+block (OpenRA's `Server`) counts like a missing INI section: the agent adds it at the end of the file together
+with the granted setting directly in it, also when the file is empty. The block's name is the one in the
+setting's approved pointer. The agent adds no deeper blocks, and none in the other formats.
