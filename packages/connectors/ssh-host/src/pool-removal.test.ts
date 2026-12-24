@@ -8,7 +8,7 @@ import { tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { posix, WEB, workersOf } from "./__fixtures__/fleet";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
-import { autoscaleRecipeText, parseAutoscaleFacts } from "./autoscale";
+import { AUTOSCALE_INSPECT_SNIPPET, autoscaleRecipeText, parseAutoscaleFacts } from "./autoscale";
 import {
   CREATED_COPIES_SCRIPT,
   createdSlotsText,
@@ -27,6 +27,7 @@ import {
 } from "./pool-controller";
 import {
   hasPoolProgram,
+  POOL_EMPTIED_TEXT,
   planPoolRemoval,
   poolRemovalStep,
   poolRemovalStepScripts,
@@ -137,7 +138,16 @@ echo "start.sh $1 $(tr '\\n' ' ' < "$R/fs/srv/apps/shop/.controllers/active-copi
     );
     host.shim("runuser", 'shift 3; exec "$@"');
     host.shim("chown", ":");
-    host.shim("flock", '[ ! -f "$R/locked" ]');
+    // Before the nth wait for the app's lock ends, `on-lock-<n>` is what its holder did meanwhile.
+    host.shim(
+      "flock",
+      `case "$*" in "-w 240 9")
+  n=$(($(cat "$R/locks" 2>/dev/null || echo 0) + 1)); echo "$n" > "$R/locks"
+  c="$R/fs/srv/apps/shop/.controllers"
+  if [ -f "$R/on-lock-$n" ]; then . "$R/on-lock-$n"; fi ;;
+esac
+[ ! -f "$R/locked" ]`,
+    );
     host.shim("docker", ":");
     host.shim("install", 'for a in "$@"; do case "$a" in /*) mkdir -p "$a" ;; esac; done');
     host.shim("sleep", ":");
@@ -202,9 +212,12 @@ esac`,
   }
 
   run(step: HostStep, which: "check" | "apply" | "verify" = "apply") {
+    return this.exec(scriptsOf(step)[which]);
+  }
+  private exec(text: string) {
     const fs = posix(join(this.root, "fs"));
-    const script = scriptsOf(step)
-      [which].replace(
+    const script = text
+      .replace(
         /^PATH=/m,
         `R='${posix(this.root)}'; export R; PATH='${posix(join(this.root, "bin"))}':`,
       )
@@ -225,6 +238,37 @@ esac`,
       OPSCREW_APPS_DIR: `${fs}/srv/apps`,
       OPSCREW_TUNNEL_DIR: `${fs}/run/opscrew/tunnel`,
     };
+  }
+  /** The step for what is there now, as the next run of OpsCrew plans it. */
+  next(): HostStep | undefined {
+    const fs = posix(join(this.root, "fs"));
+    const res = spawnSync(
+      "sh",
+      [
+        "-c",
+        `R=$1; export R; PATH="$R/bin:$PATH"; export PATH
+${AUTOSCALE_INSPECT_SNIPPET.replaceAll(/(?<![\w/}])\/(srv|etc|run|usr\/local\/lib)\//g, `${fs}/$1/`)}`,
+        "_",
+        posix(this.root),
+      ],
+      { encoding: "utf8", timeout: 60_000, env: this.env },
+    );
+    return poolRemovalStep(parseAutoscaleFacts(res.stdout.replaceAll(fs, "")), "shop");
+  }
+  /** Runs `step` again up to its line `at` from where it removes OpsCrew's files; false past its end. */
+  cut(step: HostStep, at: number): boolean {
+    const { apply } = scriptsOf(step);
+    const lines = apply.split("\n");
+    const first = lines.findIndex((line) => line.startsWith("systemctl disable --now"));
+    // A line that begins a command, not one within it.
+    const starts = lines.flatMap((line, i) =>
+      i >= first && /^[a-z$]/.test(line) && !/^(fi|done|esac)\b/.test(line) ? [i] : [],
+    );
+    const index = starts[at];
+    if (index === undefined) return false;
+    lines.splice(index, 0, "exit 9");
+    expect(this.exec(lines.join("\n")).status).toBe(9);
+    return true;
   }
   /** What a deploy, or whoever holds the app, has `app` do for its created copies. */
   bringAll(env: Record<string, string> = {}): { status: number | null; calls: string[] } {
@@ -257,8 +301,8 @@ const scriptsOf = (step: HostStep) =>
     step,
   );
 
-const removal = (): HostStep => {
-  const step = poolRemovalStep(facts(["shop"]), "shop");
+const removal = (options?: { wholeApp: boolean }): HostStep => {
+  const step = poolRemovalStep(facts(["shop"]), "shop", options);
   if (step === undefined) throw new Error("no step");
   return step;
 };
@@ -305,6 +349,34 @@ describe("planPoolRemoval", () => {
       title: expect.stringContaining("credential"),
       params: { remove: true, app: "shop", shared: false },
     });
+  });
+
+  it("removes what a removal that was cut off, or a late deploy, left there", () => {
+    const set = parseAutoscaleFacts("pool-set shop");
+    expect(set.pool).toEqual({ files: {}, timers: {}, sets: ["shop"] });
+    expect(poolRemovalStep(set, "blog")).toBeUndefined();
+    const step = poolRemovalStep(set, "shop");
+    expect(step).toMatchObject({
+      title: expect.stringMatching(/what is left/),
+      params: { remove: true, app: "shop", shared: false },
+    });
+    // It deletes no server, so it doesn't say that it does.
+    expect(step?.reason).not.toContain("has the program delete");
+    const recipe = parseAutoscaleFacts(
+      [...SHARED, poolRecipePath("shop")].map((path) => `pool ${path} 644 root ${HASH}`).join("\n"),
+    );
+    expect(poolRemovalStep(recipe, "shop")).toMatchObject({
+      title: step?.title,
+      params: { remove: true, app: "shop", shared: true },
+    });
+  });
+
+  it("says in the approved plan that the whole app goes", () => {
+    const params = { remove: true, app: "shop", shared: true };
+    const goes = planPoolRemoval({ app: "shop", facts: facts(["shop"]), wholeApp: true });
+    expect(goes?.steps[0]?.params).toEqual({ ...params, wholeApp: true });
+    const left = planPoolRemoval({ app: "shop", facts: facts(["shop"]), wholeApp: false });
+    expect(left?.steps[0]?.params).toEqual(params);
   });
 
   it("removes the shared files with --undo-host only when no app has a pool", () => {
@@ -413,26 +485,199 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     expect(host.has("/etc/opscrew/controllers/shop")).toBe(false);
   });
 
-  it("goes on while a hold lasts, whose holder then starts and serves none of the copies", async () => {
-    const host = await Host.create([LEFT]);
-    host.write("fs/srv/apps/shop/.snapshots/.held", "rotation 1\n");
-    host.put("active-copies", "app\nweb-2\n");
-    expect(host.run(removal()).status).toBe(1);
-    expect(host.log.filter((line) => line.startsWith("ssh"))).toEqual(STOPS);
-    const files = () => [host.get("active-copies"), host.get("pool.wanted")];
-    expect(files()).toEqual(["app\n", REMOVE]);
-    // The rotation brings its new settings to every created copy, and finds the pool half gone.
-    const holder = { OPSCREW_CREATED_HELD: "1" };
-    host.put("created/image", `ghcr.io/acme/shop@sha256:${HASH}\n`);
-    expect(host.bringAll(holder)).toEqual({ status: 0, calls: [] });
-    expect(files()).toEqual(["app\n", REMOVE]);
-    host.write("run-1", GONE);
+  it.each([
+    ["a restore's hold", "restore\n", false],
+    ["a rotation's, when the whole app goes", "rotation 1\n", true],
+  ])(
+    "goes on during %s, and its holder brings none of the copies",
+    async (_what, hold, wholeApp) => {
+      const host = await Host.create([LEFT]);
+      host.write("fs/srv/apps/shop/.snapshots/.held", hold);
+      host.put("active-copies", "app\nweb-2\n");
+      expect(host.run(removal({ wholeApp })).status).toBe(1);
+      expect(host.log.filter((line) => line.startsWith("ssh"))).toEqual(STOPS);
+      const files = () => [host.get("active-copies"), host.get("pool.wanted")];
+      expect(files()).toEqual(["app\n", REMOVE]);
+      // The holder brings its settings to every created copy, and finds the pool half gone.
+      const holder = { OPSCREW_CREATED_HELD: "1" };
+      host.put("created/image", `ghcr.io/acme/shop@sha256:${HASH}\n`);
+      expect(host.bringAll(holder)).toEqual({ status: 0, calls: [] });
+      expect(files()).toEqual(["app\n", REMOVE]);
+      host.write("run-1", GONE);
+      expect(host.run(removal({ wholeApp })).status).toBe(0);
+      // The script stays where another app has a pool.
+      host.write(`fs${CREATED_COPIES_SCRIPT}`, renderCreatedCopiesScript());
+      expect(host.bringAll(holder)).toEqual({ status: 0, calls: [] });
+      expect(files()).toEqual(["app\n", REMOVE]);
+      expect(host.has("/srv/apps/shop/.snapshots/.held")).toBe(true);
+    },
+  );
+
+  /** What a rotation that begins does first on `app`. */
+  const ROTATES = `mkdir -p "$c/../.snapshots"; echo "rotation ${HASH}" > "$c/../.snapshots/.held"\n`;
+  const held = (host: Host) => join(host.root, "fs/srv/apps/shop/.snapshots/.held");
+
+  it("changes nothing while a credential rotation is unfinished: that needs the copies' settings", async () => {
+    const host = await Host.create([GONE]);
+    host.put("created/app.env", "x\n");
+    host.write("fs/srv/apps/shop/.snapshots/.held", `rotation ${HASH}\n`);
+    const res = host.run(removal());
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/credential rotation.*unfinished.*Nothing was changed.*undo/);
+    // Neither the scaling, the traffic nor a copy.
+    expect(host.log).toEqual([]);
+    expect([host.get("pool.wanted"), host.get("active-copies")]).toEqual([WANTED, "web-2\n"]);
+    expect(host.get("created/app.env")).toBe("x\n");
+    rmSync(held(host));
     expect(host.run(removal()).status).toBe(0);
-    // The script stays where another app has a pool.
-    host.write(`fs${CREATED_COPIES_SCRIPT}`, renderCreatedCopiesScript());
-    expect(host.bringAll(holder)).toEqual({ status: 0, calls: [] });
-    expect(files()).toEqual(["app\n", REMOVE]);
-    expect(host.has("/srv/apps/shop/.snapshots/.held")).toBe(true);
+  });
+
+  it("deletes an unused credential during a rotation, which has no use for it", async () => {
+    const host = await Host.create([]);
+    rmSync(join(host.root, "fs", poolDropInPath("shop")));
+    host.put("pool.slots", GONE);
+    host.write("fs/srv/apps/shop/.snapshots/.held", `rotation ${HASH}\n`);
+    const token = poolRemovalStep(parseAutoscaleFacts("pool-token shop"), "shop") as HostStep;
+    expect(host.run(token).status).toBe(0);
+    expect(host.has("/etc/opscrew/controllers/shop")).toBe(false);
+  });
+
+  it("deletes no server when a rotation began while the copies stopped", async () => {
+    const host = await Host.create([GONE]);
+    host.write("on-lock-2", ROTATES);
+    const res = host.run(removal());
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/credential rotation.*no server was deleted/i);
+    expect(host.get("pool.wanted")).toBe(WANTED);
+    expect(host.log.filter((line) => line.startsWith("pool run"))).toEqual([]);
+    expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
+  });
+
+  it("keeps the settings for a rotation that began while the servers were deleted", async () => {
+    const host = await Host.create([GONE]);
+    host.put("created/app.env", "x\n");
+    host.write("on-lock-3", ROTATES);
+    const res = host.run(removal());
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(POOL_EMPTIED_TEXT);
+    expect(res.stderr).toMatch(/credential rotation/);
+    expect(host.get("created/app.env")).toBe("x\n");
+    expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
+    // Once the rotation is done, the next run finds everything it needs to finish.
+    rmSync(held(host));
+    expect(host.run(host.next() as HostStep).status).toBe(0);
+    expect([host.has("/srv/apps/shop/.controllers/created"), host.next()]).toEqual([
+      false,
+      undefined,
+    ]);
+  });
+
+  it("says that the pool goes with the app's lock, after a copy's start that had it", async () => {
+    const host = await Host.create([GONE]);
+    // A start of a copy, which claims its server again and then lets the lock go.
+    host.write("on-lock-2", `printf 'wanted 1 ${BOOT}\\nweb-2 used\\nend\\n' > "$c/pool.wanted"\n`);
+    expect(host.run(removal()).status).toBe(0);
+    expect(host.get("pool.wanted")).toBe(REMOVE);
+    expect(host.log.filter((line) => line.startsWith("pool run"))).toEqual([
+      `pool run, wanted remove 1 ${BOOT} end `,
+    ]);
+  });
+
+  it("removes the copies' files with the app's lock, after a deploy that had it", async () => {
+    const host = await Host.create([GONE]);
+    host.put("created/app.env", "x\n");
+    // A deploy puts its own set in the place of the one that is there.
+    host.write(
+      "on-lock-3",
+      `mkdir "$c/created.new" && echo new > "$c/created.new/app.env" && mv "$c/created" "$c/created.previous" && mv "$c/created.new" "$c/created" && echo "deploy" >> "$R/log"\n`,
+    );
+    expect(host.run(removal())).toEqual({ status: 0, stdout: "", stderr: "" });
+    expect(host.log).toContain("deploy");
+    for (const name of ["created", "created.previous", "created.slots"]) {
+      expect([name, host.has(`/srv/apps/shop/.controllers/${name}`)]).toEqual([name, false]);
+    }
+  });
+
+  it("waits for the lock only so long, and says what has happened by then", async () => {
+    const early = await Host.create([GONE]);
+    early.write("on-lock-2", "exit 1\n");
+    const first = early.run(removal());
+    expect(first.status).toBe(1);
+    expect(first.stderr).toMatch(/4 minutes.*copies.*stopped.*no server was deleted/);
+    expect(early.get("pool.wanted")).toBe(WANTED);
+    expect(early.log.filter((line) => line.startsWith("pool run"))).toEqual([]);
+
+    const late = await Host.create([GONE]);
+    late.put("created/app.env", "x\n");
+    late.write("on-lock-3", "exit 1\n");
+    const second = late.run(removal());
+    expect(second.status).toBe(1);
+    expect(second.stderr).toContain(POOL_EMPTIED_TEXT);
+    expect(second.stderr).toContain("4 minutes");
+    expect(second.stderr).not.toContain("aren't all gone");
+    expect(late.has("/srv/apps/shop/.controllers/created")).toBe(true);
+    for (const host of [early, late]) {
+      expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
+      expect(host.run(host.next() as HostStep).status).toBe(0);
+      expect(host.next()).toBeUndefined();
+    }
+  });
+
+  it("finishes in the next run wherever it was cut off", { timeout: 300_000 }, async () => {
+    let cuts = 0;
+    for (; ; cuts += 1) {
+      const host = await Host.create([GONE]);
+      host.put("actions.log", ALERT);
+      host.put("created/app.env", "x\n");
+      host.put("created.previous/app.env", "x\n");
+      host.write("fs/run/opscrew/tunnel/shop", "x\n");
+      if (!host.cut(removal(), cuts)) break;
+      const step = host.next();
+      expect([cuts, step?.id]).toEqual([cuts, "pool"]);
+      expect([cuts, host.run(step as HostStep, "check").stdout]).toEqual([
+        cuts,
+        expect.stringContaining("state=change"),
+      ]);
+      expect([cuts, host.run(step as HostStep).status]).toEqual([cuts, 0]);
+      expect(host.run(step as HostStep, "verify").status).toBe(0);
+      const ctrl = "/srv/apps/shop/.controllers";
+      const left = [
+        ...SHARED,
+        poolDropInPath("shop"),
+        poolRecipePath("shop"),
+        "/etc/opscrew/controllers/shop",
+        "/run/opscrew/tunnel/shop",
+        ...["created", "created.previous", "created.slots", "pool.run"].map((f) => `${ctrl}/${f}`),
+      ].filter((path) => host.has(path));
+      expect([cuts, left, host.next()]).toEqual([cuts, [], undefined]);
+      expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
+      expect(host.get("actions.log").split('"action":"resolved"')).toHaveLength(2);
+    }
+    expect(cuts).toBeGreaterThan(8);
+  });
+
+  it("removes the settings that a deploy from before the removal put there again", async () => {
+    const host = await Host.create([GONE]);
+    expect(host.run(removal()).status).toBe(0);
+    expect(host.next()).toBeUndefined();
+    const before = host.log.length;
+    host.put("created/app.env", "x\n");
+    host.put("created/image", `ghcr.io/acme/shop@sha256:${HASH}\n`);
+    const step = host.next() as HostStep;
+    expect(step.title).toContain("what is left");
+    expect(host.run(step, "check").stdout).toContain("state=change");
+    expect(host.run(step).status).toBe(0);
+    expect(host.has("/srv/apps/shop/.controllers/created")).toBe(false);
+    expect(host.next()).toBeUndefined();
+    // No copy, server or run of the program is behind it.
+    expect(host.log.slice(before).filter((line) => /^(ssh|pool run|start\.sh)/.test(line))).toEqual(
+      [],
+    );
+    // A rotation that is unfinished may still need them.
+    host.put("created/app.env", "x\n");
+    host.write("fs/srv/apps/shop/.snapshots/.held", `rotation ${HASH}\n`);
+    expect(host.run(host.next() as HostStep).stderr).toMatch(/rotation.*Nothing was changed/);
+    expect(host.has("/srv/apps/shop/.controllers/created/app.env")).toBe(true);
   });
 
   it("waits for a worker's last job, but not longer than its grace period", async () => {
@@ -548,12 +793,12 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
   });
 
-  it("has time for every copy's calls, the longest job and its margin, and the empty list", () => {
+  it("has time for every copy's calls, the longest job, the empty list and each wait for the lock", () => {
     const calls = 50 * 2 * 30;
     // The last look for a job may begin right before the end of the wait for it.
     const again = calls / 2;
     expect(scriptsOf(removal()).timeoutMs).toBeGreaterThanOrEqual(
-      (calls + 600 + 30 + again + 600) * 1000,
+      (calls + 600 + 30 + again + 600 + 4 * 240) * 1000,
     );
   });
 

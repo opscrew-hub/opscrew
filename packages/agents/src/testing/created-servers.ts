@@ -112,7 +112,8 @@ export async function recordedApp(
  * the token away only when nothing is left, as the script does (tested with the script in ssh-host).
  */
 export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
-  const app = { program: true, token: true, scripts: [] as string[] };
+  /** `rotation`: a credential rotation that stopped part-way holds the app. */
+  const app = { program: true, token: true, rotation: false, scripts: [] as string[] };
   const answer = (name: string): Partial<CommandResult> => {
     if (name === "privilege") return { stdout: "docker\n" };
     if (name === "autoscale.inspect" && app.program) {
@@ -149,6 +150,7 @@ export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
         const lines = app.program
           ? ["pool_program:yes", "pool_token:unknown"]
           : ["pool_program:no", "pool_gone:yes"];
+        if (app.rotation) lines.push("pool_held:rotation");
         return { ...done, stdout: `${lines.join("\n")}\n` };
       }
       const script = /# opscrew-host: ([a-z.-]+)/.exec(`${command}\n${options?.input ?? ""}`);
