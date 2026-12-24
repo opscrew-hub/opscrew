@@ -1,5 +1,5 @@
 import type { ComputeCatalog, ComputeOffer, Currency } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { listText, lowerFirst, OpsCrewError } from "@opscrew/core";
 import { EDGE_PROXIES, type EdgeProxy, edgeProxy } from "@opscrew/iac-templates";
 import {
   type CostEstimate,
@@ -21,6 +21,8 @@ import { refusedBeforeChange } from "../previews/host";
 import { deepDomainProblem } from "../shared/deep-domain";
 import type { MemoryLimit } from "../shared/memory";
 import { isUnpriced } from "../shared/unpriced";
+import { proxiedText, type ServingThere } from "../shares/serving";
+import type { WebPorts } from "../shares/web-ports";
 import { type Components, memoryText } from "./components";
 import { convertMoney } from "./cost";
 import { MAIL_SERVER_BACKUPS_NOTE } from "./mail-server";
@@ -175,24 +177,117 @@ export interface SharedServerOption {
   app: string;
   /** Where OpsCrew created the server, as its provider is named ("Hetzner Cloud"). */
   provider: string;
-  /**
-   * The first app is served behind Cloudflare's proxy: its cloud firewall lets only Cloudflare in.
-   */
-  proxied: boolean;
+  /** How this app is served there ({@link SharedSiteServing}); absent for an app without a website. */
+  site?: SharedSiteServing;
   /** The memory limits of the other apps there: the first app's, then the other second apps'. */
   others: readonly MemoryLimit[];
 }
 
-/** {@link SharedServerOption} for the first app `first` and the other apps' memory limits. */
+/**
+ * {@link SharedServerOption} for the first app `first`, the other apps' memory limits and how this
+ * app's website is served there (`site`; none without one).
+ */
 export function sharedServerOption(
   first: DeployPlan,
   others: readonly MemoryLimit[],
+  site: SharedSiteServing | undefined,
 ): SharedServerOption {
   return {
     app: first.app.name,
     provider: cloudProvider(first.target.provider).displayName,
-    proxied: first.dns.proxied,
+    ...(site === undefined ? {} : { site }),
     others: quotedApps(others),
+  };
+}
+
+/** A second app's website on the server it shares: how it is served, and what decided it. */
+export interface SharedSiteServing {
+  /** Behind Cloudflare's proxy, or with DNS only. */
+  proxied: boolean;
+  /** The app there that decides it (`servingThere`); absent when none does (feature 108). */
+  there?: ServingThere | undefined;
+  /** What the server's firewall lets in, and whether that fits this site (`webPorts`). */
+  web: WebPorts;
+}
+
+/** Why a website next to an app with public ports is served with DNS only (spec FR-10802). */
+export function besidePortsText(app: string): string {
+  return `"${app}" has public ports, so its players or callers use the server's own address, and Cloudflare's proxy couldn't hide the server`;
+}
+
+/**
+ * What a second app's option says of how its website is served beside the first app (`app`): its
+ * summary's sentences and its trade-off.
+ */
+function sharedServedText(
+  app: string,
+  site: SharedSiteServing,
+): { summary: string; tradeoff: string } {
+  const { proxied, there, web } = site;
+  const why = there?.why === "ports" ? besidePortsText(there.app) : undefined;
+  // As another website there is; the first app's own is what its plan sets.
+  const other = there?.why === "web" && there.app !== app ? there.app : undefined;
+  const asOther = other === undefined ? "" : `, as "${other}" is`;
+  const { notice } = web;
+  if (!proxied && notice !== undefined) {
+    // The first app's design opens the ports only once this app's record says how it is served.
+    const served = why === undefined ? `${asOther}. ` : `: ${why}. `;
+    return {
+      summary: `The app is served with DNS only${served}${notice.message} Once this app is provisioned, ${lowerFirst(notice.reported)}`,
+      tradeoff: `DNS only${served}${notice.message} Provision ends with the step that changes it.`,
+    };
+  }
+  if (why !== undefined) {
+    return {
+      summary: `The app is served with DNS only: ${why}. The server lets everyone reach ports 80 and 443.`,
+      tradeoff: `DNS only: ${why}. The server answers everyone on ports 80 and 443.`,
+    };
+  }
+  // The first app has a website: its plan holds the firewall, and this site follows it.
+  if (there?.app === app) {
+    // Unless its last provision left the firewall otherwise, or its own serving doesn't fit.
+    if (proxied && notice !== undefined) {
+      return {
+        summary: `The app is served behind Cloudflare's proxy. ${notice.message} ${notice.reported}`,
+        tradeoff: `Served behind Cloudflare's proxy. ${notice.message}`,
+      };
+    }
+    return proxied
+      ? {
+          summary: `The app is served behind Cloudflare's proxy: the server's firewall lets only Cloudflare's addresses reach ports 80 and 443, as the plan of "${app}" sets it.`,
+          tradeoff: `Served behind Cloudflare's proxy, as "${app}" is: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it.`,
+        }
+      : {
+          summary: `The app is served with DNS only: the server lets everyone reach ports 80 and 443, as the plan of "${app}" sets it.`,
+          tradeoff: `DNS only, as "${app}" is: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.`,
+        };
+  }
+  // It has none: the firewall is as its last provision left it.
+  if (!proxied) {
+    return {
+      summary: `The app is served with DNS only${asOther}: the server lets everyone reach ports 80 and 443.`,
+      tradeoff: `DNS only${asOther}: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.`,
+    };
+  }
+  if (notice === undefined) {
+    return {
+      summary: `The app is served behind Cloudflare's proxy${asOther}. The firewall of "${app}"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
+      tradeoff: `Served behind Cloudflare's proxy${asOther}: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it.`,
+    };
+  }
+  if (notice.kind !== "past") {
+    return {
+      summary: `The app is served behind Cloudflare's proxy${asOther}. ${notice.message} Once this app is provisioned, ${lowerFirst(notice.reported)}`,
+      tradeoff: `Served behind Cloudflare's proxy${asOther}. ${notice.message} Provision ends with the step that changes it.`,
+    };
+  }
+  return {
+    summary: `The app is served behind Cloudflare's proxy${asOther}. ${
+      web.planned === "cloudflare"
+        ? `The firewall of "${app}"'s server still lets everyone reach ports 80 and 443, though its plan already has target.sharedWeb`
+        : `"${app}" has no website, so its plan still lets everyone reach ports 80 and 443`
+    }: provision ends with the step that lets only Cloudflare's addresses reach them.`,
+    tradeoff: `Served behind Cloudflare's proxy${asOther}: until you take the step in the project of "${app}" that provision ends with, the server also answers everyone else on ports 80 and 443.`,
   };
 }
 
@@ -229,55 +324,74 @@ export function sharedAccessWarning(...apps: [string, ...string[]]): string {
 }
 
 /**
- * Stops design for a second app beside a first app (`first`) served behind Cloudflare's proxy
+ * Stops design for a second app's website on a server whose websites are behind Cloudflare's proxy
  * (plan 7., step 3), whose firewall lets only Cloudflare reach the web ports, so this app is
  * proxied too: when its domain is not on Cloudflare, and when it is more than one level below its
- * zone, which Cloudflare's free certificate doesn't cover. Says the alternatives.
+ * zone, which Cloudflare's free certificate doesn't cover; that depth also stops the first website
+ * there, which goes behind the proxy by itself (feature 108). Says the alternatives.
  * @throws OpsCrewError `PHASE_PRECONDITION`, or `INVALID_INPUT` for the domain's depth, before
  * anything is written.
  */
 export function requireSharedServing(
-  first: DeployPlan,
+  shares: { first: Pick<DeployPlan, "app">; there?: ServingThere; dnsOnly?: true },
   requirements: Pick<Requirements, "dnsProvider" | "domain">,
   flags: string,
 ): void {
-  if (!first.dns.proxied) return;
-  const app = first.app.name;
+  const { there } = shares;
   const { domain } = requirements;
+  if (there === undefined) {
+    if (!hasCloudflareDomain(requirements) || domain === undefined || shares.dnsOnly) return;
+    const deep = deepDomainProblem(
+      domain,
+      "answer other for dnsProvider to manage its DNS yourself, without Cloudflare's proxy",
+    );
+    if (deep === undefined) return;
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `This app is served behind Cloudflare's proxy, and ${deep.reason}.`,
+      `In \`opscrew interview${flags}\`, ${deep.next}; then run \`opscrew design${flags}\` again.`,
+    );
+  }
+  if (!there.proxied) return;
+  const app = there.app;
+  // This app can be behind Cloudflare's proxy or served with DNS only, whatever is before the other.
+  const how = there.proxy === undefined ? "so this app is too" : "and this app behind Cloudflare's";
   if (hasCloudflareDomain(requirements) && domain !== undefined) {
     const deep = deepDomainProblem(domain, "give this app a server of its own");
     if (deep === undefined) return;
     throw refusedBeforeChange(
       "INVALID_INPUT",
-      `"${app}" is served behind Cloudflare's proxy, so this app is too, and ${deep.reason}.`,
+      `"${app}" is served behind ${there.proxy ?? "Cloudflare"}'s proxy, ${how}, and ${deep.reason}.`,
       `In \`opscrew interview${flags}\`, ${deep.next}; then run \`opscrew design${flags}\` again.`,
     );
   }
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `"${app}" is served behind Cloudflare's proxy, so its server's firewall lets web traffic in only from Cloudflare, and this app's domain ${requirements.domain === undefined ? "isn't set" : "isn't on Cloudflare"}: it would be served behind Cloudflare's proxy too, which needs its domain on your Cloudflare account.`,
-    `Put the domain's DNS on Cloudflare (or use a name in a zone you have there) and answer dnsProvider cloudflare with \`opscrew interview${flags}\`; or give this app a server of its own there; then run \`opscrew design${flags}\` again.`,
+    `${proxiedText(there, app === shares.first.app.name ? "its server" : "the server")}, and this app's domain ${requirements.domain === undefined ? "isn't set" : "isn't on Cloudflare"}: it would be served behind Cloudflare's proxy${there.proxy === undefined ? " too" : ""}, which needs its domain on your Cloudflare account.`,
+    there.proxy === undefined
+      ? `Put the domain's DNS on Cloudflare (or use a name in a zone you have there) and answer dnsProvider cloudflare with \`opscrew interview${flags}\`; or give this app a server of its own there; then run \`opscrew design${flags}\` again.`
+      : `Give this app a server of its own with \`opscrew interview${flags}\`, or serve "${app}" behind Cloudflare's proxy or with DNS only, as this app would be; then run \`opscrew design${flags}\` again.`,
   );
 }
 
 /**
- * Stops design for a second app whose proxy (`target.edge` in plan.yaml) differs from the one the
- * first app's (`first`) server runs for every app on it (plan 7., step 2), naming both. `hint`
+ * Stops design for a second app whose proxy (`target.edge` in plan.yaml) differs from the one
+ * (`theirs`) the first app's (`first`) server runs for every app on it (plan 7., step 2), naming both. `hint`
  * replaces design's next step (another command's: a move onto the server).
  * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
  */
 export function requireSharedEdge(
   plan: DeployPlan,
-  first: DeployPlan,
+  first: string,
+  theirs: EdgeProxy,
   where: { planFile: string; flags: string },
   hint?: string,
 ): void {
   const mine = edgeProxy(plan);
-  const theirs = edgeProxy(first);
   if (mine === theirs) return;
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `This app's proxy is ${EDGE_PROXIES[mine].label} (target.edge in ${where.planFile}), and the server of "${first.app.name}" runs ${EDGE_PROXIES[theirs].label} for every app on it.`,
+    `This app's proxy is ${EDGE_PROXIES[mine].label} (target.edge in ${where.planFile}), and the server of "${first}" runs ${EDGE_PROXIES[theirs].label} for every app on it.`,
     hint ??
       `Set target.edge: ${theirs} in ${where.planFile}, then run \`opscrew design${where.flags}\` again.`,
   );
@@ -285,16 +399,16 @@ export function requireSharedEdge(
 
 /**
  * The second app's plan on the server of the first app (`first`): `target.shares` names it and
- * where OpsCrew created its server, and a plan with no proxy of its own yet (`keepEdge` false)
- * takes the one that server runs.
+ * where OpsCrew created its server, and a plan with no proxy of its own yet takes the one that
+ * server runs (`edge`).
  */
-export function sharedPlan(plan: DeployPlan, first: DeployPlan, keepEdge: boolean): DeployPlan {
+export function sharedPlan(plan: DeployPlan, first: DeployPlan, edge?: EdgeProxy): DeployPlan {
   if (plan.target.provider !== "own" || !isCloudTarget(first.target)) {
     throw new Error("A second app is an own target on a server OpsCrew created.");
   }
   const shares = { app: first.app.name, provider: first.target.provider };
-  const edge = keepEdge ? plan.target.edge : edgeProxy(first);
-  return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, shares, edge } });
+  const target = { ...plan.target, shares, edge: edge ?? plan.target.edge };
+  return DeployPlanSchema.parse({ ...plan, target });
 }
 
 export interface OwnServerOptionInput {
@@ -466,11 +580,13 @@ export function ownServerOption(
 
   const os =
     created !== undefined || server.description === undefined ? "" : `, ${server.description}`;
+  const sharedServed =
+    shares?.site === undefined ? undefined : sharedServedText(shares.app, shares.site);
   const served =
     shares !== undefined
-      ? shares.proxied
-        ? ` The app is served behind Cloudflare's proxy: the server's firewall lets only Cloudflare's addresses reach ports 80 and 443, as the plan of "${shares.app}" sets it.`
-        : ` The app is served with DNS only: the server lets everyone reach ports 80 and 443, as the plan of "${shares.app}" sets it.`
+      ? sharedServed === undefined
+        ? ""
+        : ` ${sharedServed.summary}`
       : host !== undefined
         ? host.cloudflareOnly
           ? ` The previews are served behind Cloudflare's proxy, and ${host.environment}'s server lets only Cloudflare's addresses reach ports 80 and 443.`
@@ -545,11 +661,7 @@ export function ownServerOption(
 
   const tradeoffs = [...warnings];
   if (shares !== undefined) {
-    tradeoffs.push(
-      shares.proxied
-        ? `Served behind Cloudflare's proxy, as "${shares.app}" is: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it.`
-        : `DNS only, as "${shares.app}" is: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.`,
-    );
+    if (sharedServed !== undefined) tradeoffs.push(sharedServed.tradeoff);
   } else if (access === "tunnel") {
     tradeoffs.push(
       "OpsCrew serves the app through a Cloudflare Tunnel on your Cloudflare domain: no inbound ports are opened, and deploys from GitHub go through the tunnel too.",

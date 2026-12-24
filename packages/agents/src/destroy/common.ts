@@ -930,6 +930,8 @@ export async function recordTeardown(
     url,
     provisionedPlanSha256: _provisioned,
     provisionedBy: _provisionedBy,
+    // No firewall is left that opens the web ports to anyone.
+    webPortsOpenTo: _web,
     ...kept
   } = plan.deployment;
   const recorded = approvals.flatMap((record) =>

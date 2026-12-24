@@ -3,7 +3,8 @@
  * 16.): from every old side retarget moves from, the new side is an own target naming the first
  * app, set up as its second app; design's second-app checks refuse before any change.
  */
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { edgeMemoryMb } from "@opscrew/iac-templates";
 import {
@@ -23,7 +24,7 @@ import {
   updateServerAddresses,
 } from "../shared";
 import { exportFacts } from "../shares/facts";
-import { OLD_IPV4, OLD_IPV6, secondAppRecord, testKeyPair } from "../testing";
+import { OLD_IPV4, OLD_IPV6, provisioned, secondAppRecord, testKeyPair } from "../testing";
 import {
   type BesideStart,
   besideStart,
@@ -138,6 +139,20 @@ describe.skipIf(!findExecutable("git"))(
       },
     );
 
+    it("goes beside a bot, whose server has no website yet, and brings the reverse proxy (108)", async () => {
+      const h = await besideStart("hetzner", { first: { bot: true } });
+      const session = await startMove(
+        h.deps,
+        h.plan,
+        beside(h, { confirmStart: async () => true }),
+      );
+      expect(session.plan.target).toMatchObject({
+        provider: "own",
+        shares: { app: FIRST, provider: "hetzner" },
+      });
+      expect(h.server.applies).toEqual([]);
+    });
+
     it("warns below 15% free and goes on, counting the first app's limits and the other apps' records", async () => {
       const other = secondAppRecord({ app: "wiki", memoryMb: 256 });
       const h = await besideStart("hetzner");
@@ -175,6 +190,35 @@ async function editPlan(h: BesideStart, edit: (plan: DeployPlan) => object): Pro
   h.plan = plan;
 }
 
+/**
+ * `blog`'s plan changed by `edit`, whose last apply recorded nothing of the web ports, and in its
+ * folder the files a provision rendered for them (`web`), which one that is waiting, declined or
+ * failed leaves there too.
+ */
+async function redesignFirst(
+  h: BesideStart,
+  edit: (plan: DeployPlan) => object,
+  web?: string[],
+): Promise<void> {
+  const { webPortsOpenTo: _record, ...deployment } = h.first.plan.deployment;
+  const plan = DeployPlanSchema.parse({ ...edit(h.first.plan), deployment });
+  await writeArtifact("plan", h.first.paths.files.plan, plan);
+  if (web === undefined) return;
+  const dir = join(h.first.ref.root, plan.infra.dir);
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "terraform.tfvars.json");
+  await writeFile(file, `${JSON.stringify({ http_allowed_cidrs: web })}\n`);
+}
+
+/** `blog` in front of whose website `edge` is. */
+const behindEdge = (edge: "bunny" | "fastly") => (plan: DeployPlan) => ({
+  ...plan,
+  dns: { ...plan.dns, provider: "bunny", ...(edge === "bunny" ? {} : { edge }), proxied: true },
+  security: { ...plan.security, httpAllowedFrom: "edge" },
+});
+
+const UNKNOWN_FIREWALL = `OpsCrew doesn't know whom the firewall of the server of "${FIRST}" lets reach ports 80 and 443`;
+
 const REFUSALS: readonly Refusal[] = [
   {
     what: "a first app that is not provisioned on this computer",
@@ -202,6 +246,78 @@ const REFUSALS: readonly Refusal[] = [
     first: { proxied: false },
     change: async (h) => editPlan(h, (plan) => ({ ...plan, dns: { ...plan.dns, proxied: true } })),
     says: `"${FIRST}" is served with DNS only, so its server answers everyone on ports 80 and 443, and shop is served behind Cloudflare's proxy`,
+  },
+  {
+    what: "another way of serving than the website beside a bot (108)",
+    first: { bot: true },
+    change: async (h) => {
+      const wiki = secondAppRecord({ app: "wiki" });
+      h.server.facts = firstAppServer({ apps: [{ ...wiki, access: "public" }] });
+    },
+    says: `"wiki" is served with DNS only, so the server answers everyone on ports 80 and 443, and shop is served behind Cloudflare's proxy`,
+  },
+  {
+    what: "a firewall that an earlier website left at Cloudflare's addresses (108)",
+    first: { bot: true, proxied: false, limits: ["applied", "planned"] },
+    says: `shop's visitors couldn't reach it there: the firewall of the server of "${FIRST}" lets only Cloudflare's addresses reach ports 80 and 443, and shop isn't behind Cloudflare's proxy.`,
+    hint: "run `opscrew design`, then `opscrew provision`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a firewall that the first app's next provision opens again (108)",
+    first: { bot: true, proxied: false, limits: ["applied"] },
+    says: "shop's visitors couldn't reach it there",
+    hint: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a first app behind Fastly, whose addresses alone reach its server (108)",
+    change: async (h) => {
+      const { plan } = h.first;
+      const dns = { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true };
+      const behind = provisioned(DeployPlanSchema.parse({ ...plan, dns }));
+      await writeArtifact("plan", h.first.paths.files.plan, behind);
+    },
+    says: `the firewall of the server of "${FIRST}" lets only Fastly's addresses reach ports 80 and 443, and shop isn't behind Fastly's proxy.`,
+    hint: `Serve "${FIRST}" behind Cloudflare's proxy too, or give this site a server of its own.`,
+  },
+  {
+    what: "a first app that left Cloudflare's proxy in files no apply followed (108)",
+    first: { proxied: false },
+    change: async (h) => redesignFirst(h, (plan) => plan, ["0.0.0.0/0", "::/0"]),
+    says: UNKNOWN_FIREWALL,
+    hint: "run `opscrew provision`: its last run left no record of it, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a first app that left Fastly for Cloudflare and is only designed (108)",
+    change: async (h) => redesignFirst(h, (plan) => plan, ["151.101.0.0/16"]),
+    says: UNKNOWN_FIREWALL,
+    hint: "run `opscrew provision`: its last run left no record of it, and the firewall then lets only Cloudflare's addresses reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a first app that left Cloudflare's proxy, whose last apply still held the ports to it (108)",
+    first: { proxied: false },
+    change: async (h) =>
+      writeArtifact("plan", h.first.paths.files.plan, provisioned(h.first.plan, "cloudflare")),
+    says: `the firewall of the server of "${FIRST}" lets only Cloudflare's addresses reach ports 80 and 443, and shop isn't behind Cloudflare's proxy.`,
+    hint: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets everyone reach ports 80 and 443.",
+  },
+  {
+    what: "a first app that left Fastly for Cloudflare, whose last apply was Fastly's (108)",
+    change: async (h) =>
+      writeArtifact("plan", h.first.paths.files.plan, provisioned(h.first.plan, "fastly")),
+    says: `the firewall of the server of "${FIRST}" lets only Fastly's addresses reach ports 80 and 443, and shop isn't behind Fastly's proxy.`,
+    hint: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets only Cloudflare's addresses reach ports 80 and 443.",
+  },
+  {
+    what: "a site with DNS only beside a first app behind Bunny.net (108)",
+    first: { proxied: false },
+    change: async (h) => redesignFirst(h, behindEdge("bunny")),
+    says: `"${FIRST}" is served behind Bunny.net's proxy, and shop is served with DNS only: the apps on one server are served the same way`,
+  },
+  {
+    what: "a site with DNS only beside a first app behind Fastly (108)",
+    first: { proxied: false },
+    change: async (h) => redesignFirst(h, behindEdge("fastly")),
+    says: `"${FIRST}" is served behind Fastly's proxy, so its server's firewall lets web traffic in only from Fastly, and shop is served with DNS only`,
   },
   {
     what: "Beszel, which watches the whole server",

@@ -3,8 +3,22 @@ import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { moveHarness, SERVER_IPV4 } from "../testing";
-import { openSession, renderFiles } from "./session";
+import { moveHarness, ownPlan, SERVER_IPV4, testPlan } from "../testing";
+import { openSession, renderFiles, withApply } from "./session";
+
+describe("withApply", () => {
+  it("records whom the apply opened the web ports to, for a server OpsCrew created (108)", () => {
+    const plan = testPlan({ deployed: true });
+    const applied = (moving: typeof plan) =>
+      withApply(moving, { planHash: "a".repeat(64) }, "2026-12-24T12:00:00.000Z").deployment;
+    expect(applied(plan)).toMatchObject({ webPortsOpenTo: "any" });
+    const limited = { ...plan, target: { ...plan.target, sharedWeb: "cloudflare" } } as typeof plan;
+    expect(applied(limited)).toMatchObject({ webPortsOpenTo: "cloudflare" });
+    expect(applied({ ...ownPlan(), deployment: applied(limited) })).not.toHaveProperty(
+      "webPortsOpenTo",
+    );
+  });
+});
 
 const TFVARS = "opscrew/infra/prod/terraform.tfvars.json";
 

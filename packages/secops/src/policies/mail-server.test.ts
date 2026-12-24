@@ -41,6 +41,7 @@ describe("evaluateMailServerPolicies (103)", () => {
   it.each([
     ["a shared server", { target: { ...OWN, shares: { app: "shop", provider: "hetzner" } } }],
     ["another app's ports", { target: { ...OWN, sharedPorts: [{ app: "game", port: 2001 }] } }],
+    ["another app's website", { target: { ...OWN, sharedWeb: "cloudflare" } }],
     ["a Swarm", { target: { ...OWN, swarm: { runtime: "swarm" } } }],
     ["a CI runner", { environment: { name: "prod", runner: "server" } }],
     ["a service", { services: [{ name: "db" }] }],

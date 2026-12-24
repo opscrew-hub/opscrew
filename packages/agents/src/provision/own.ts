@@ -14,7 +14,14 @@ import {
   planUndo,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine, PhaseName } from "@opscrew/contracts";
-import { OpsCrewError, type ProjectPaths, plural, sha256Hex, toPosixRelative } from "@opscrew/core";
+import {
+  lowerFirst,
+  OpsCrewError,
+  type ProjectPaths,
+  plural,
+  sha256Hex,
+  toPosixRelative,
+} from "@opscrew/core";
 import {
   addressUpdaterName,
   drillName,
@@ -125,9 +132,11 @@ import {
   type FirstAppView,
   firstAppView,
   hostDescription,
+  servesWeb,
 } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
+import { siteServing, webPortsBeside } from "../shares/web-ports";
 import { portsNotShared, sharedPortsStep } from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
 import { planCopiesOf } from "./autoscale";
@@ -452,7 +461,7 @@ export async function desiredHost(
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
-    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps, plan)));
+    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
   if (plan.mailServer !== undefined) {
     // mailcow is its own web server and firewall manager: the server's setup opens nothing for it.
     return {
@@ -473,6 +482,8 @@ export async function desiredHost(
     services: plan.services.filter((service) => service.enabled).map((service) => service.name),
     memoryMb: appMemoryMb(plan),
     access: run.target.access,
+    // A bot, a worker or a game: its record says so, and the firewall opens no web ports for it.
+    ...(servesWeb(plan) ? {} : { web: false as const }),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
     ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
@@ -501,19 +512,17 @@ export async function desiredHost(
 }
 
 /**
- * The first app of the second app `plan` (of `deps.paths`), read through its reference
- * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it, which compares
- * the two apps' web and games.
+ * The first app of the second app of `deps.paths`, read through its reference
+ * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from
  * `firstAppView`.
  */
 async function readFirst(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
-  plan: DeployPlan,
 ): Promise<FirstAppView> {
   const ref = await readShares(deps.paths);
   if (ref === undefined) throw sharesUnknown();
-  return firstAppView(deps, ref, plan);
+  return firstAppView(deps, ref);
 }
 
 /**
@@ -537,6 +546,40 @@ export async function secondAppPortsStep(
   return [
     `Next: ${sharedPortsStep(ports, first.plan.app.name, root)}. Until then, the cloud firewall keeps ${them} closed.${skip}`,
   ];
+}
+
+/**
+ * The second app's last line once its website is provisioned, while the firewall of its first app's
+ * (`first`) server doesn't fit how the site is served (spec FR-10805, FR-10807; {@link webPorts}):
+ * the first app's next step, to take before the site's first deploy. None for any other app, or
+ * once that step is taken.
+ */
+export async function secondAppWebStep(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  first: Pick<FirstAppView, "plan"> | undefined,
+): Promise<string[]> {
+  const serving = siteServing(plan);
+  if (first === undefined || serving === undefined) return [];
+  const { notice } = await webPortsBeside(deps, serving, first.plan);
+  if (notice === undefined) return [];
+  const when =
+    plan.deployment.firstDeployAt === undefined
+      ? " Take this step before this site's first deploy."
+      : "";
+  const until =
+    notice.kind === "past"
+      ? "everyone can also reach this site past Cloudflare's proxy"
+      : notice.kind === "cut-off"
+        ? "this site can't be reached"
+        : "OpsCrew can't tell whether this site can be reached";
+  // Without the first app's folder, its plan is the one the server's facts were exported with.
+  const ref = await readShares(deps.paths);
+  const skip =
+    ref !== undefined && "facts" in ref
+      ? " Skip this if it was done after the server's facts were exported."
+      : "";
+  return [`Next: ${lowerFirst(notice.step)}${when} Until then, ${until}.${skip}`];
 }
 
 /** The stop when the plan shares another app's server but this computer has no reference to it. */
@@ -954,7 +997,7 @@ export async function connectForProvision(
     phase: input.phase,
   });
   // Provision compares a second app with the first app's plan, from its folder or the facts.
-  const first = second.first ?? (await firstAppView(deps, second.ref, plan));
+  const first = second.first ?? (await firstAppView(deps, second.ref));
   return { session: second.session, facts: second.facts, first };
 }
 

@@ -39,6 +39,7 @@ import {
   deploymentFiles,
   deploymentRenderContext,
   recordedRenderContext,
+  requireSavedWebPorts,
   withCloudflareZone,
 } from "./render";
 
@@ -450,5 +451,120 @@ describe("deploymentRenderContext and the probe rule of an edge in front of a Wo
     expect(ctx).not.toHaveProperty("wordpress");
     expect(main(deploymentFiles(plan, ctx))).toBe(main(deploymentFiles(plan, before)));
     expect(main(deploymentFiles(plan, ctx))).not.toContain("wordpress");
+  });
+});
+
+describe("Cloudflare's ranges for target.sharedWeb (feature 108, FR-10804)", () => {
+  const RANGES = { ipv4_cidrs: ["173.245.48.0/20"], ipv6_cidrs: ["2400:cb00::/32"] };
+  /** The plan of an app without a website on a server OpsCrew created. */
+  function botPlan(target: Record<string, unknown> = {}): DeployPlan {
+    const plan = testPlan();
+    const { port: _port, healthPath: _path, ...app } = plan.app;
+    return DeployPlanSchema.parse({
+      ...plan,
+      app: { ...app, healthCheck: { kind: "process" } },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      target: { ...plan.target, ...target },
+    });
+  }
+  /** Phase dependencies whose fetch answers Cloudflare's public endpoint, and what it was asked. */
+  async function depsWith(answer: () => Response) {
+    const asked: { url: string; auth: string | null }[] = [];
+    const deps = await createTestPhaseDeps({
+      fetch: async (input, init) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        asked.push({ url: String(input), auth });
+        return answer();
+      },
+    });
+    return { deps, asked };
+  }
+  const ok = () => Response.json({ success: true, errors: [], messages: [], result: RANGES });
+
+  it("come from Cloudflare's public endpoint, with no token, into the server's firewall", async () => {
+    const plan = botPlan({ sharedWeb: "cloudflare" });
+    const { deps, asked } = await depsWith(ok);
+    const files = deploymentFiles(plan, await deploymentRenderContext(deps, inputFor(plan)));
+    expect(asked).toEqual([{ url: "https://api.cloudflare.com/client/v4/ips", auth: null }]);
+    const tfvars = files.find((file) => file.path.endsWith("/terraform.tfvars.json"));
+    expect(JSON.parse(tfvars?.content ?? "{}")).toMatchObject({
+      http_allowed_cidrs: ["173.245.48.0/20", "2400:cb00::/32"],
+    });
+    // Nothing the server runs changes with them: the app's own deploys go on as before.
+    const without = botPlan();
+    const before = deploymentFiles(without, await deploymentRenderContext(deps, inputFor(without)));
+    expect(asked).toHaveLength(1);
+    const rest = (list: typeof files) =>
+      list.filter((file) => !file.path.endsWith("/terraform.tfvars.json"));
+    expect(rest(files)).toEqual(rest(before));
+  });
+
+  it("stop the render when they can't be read, and never open the ports instead", async () => {
+    const plan = botPlan({ sharedWeb: "cloudflare" });
+    const empty = { ipv4_cidrs: [], ipv6_cidrs: [] };
+    const ok = (result: object) =>
+      Response.json({ success: true, errors: [], messages: [], result });
+    for (const answer of [
+      () =>
+        Response.json({ success: false, errors: [], messages: [], result: null }, { status: 403 }),
+      () => ok(empty),
+      // One family missing would leave its rule open or gone.
+      () => ok({ ...RANGES, ipv6_cidrs: [] }),
+      () => ok({ ...RANGES, ipv4_cidrs: [] }),
+    ]) {
+      const { deps } = await depsWith(answer);
+      const error = await deploymentRenderContext(deps, inputFor(plan)).then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+      expect(error).toMatchObject({ code: "PROVIDER_ERROR" });
+      expect((error as Error).message).toContain("OpsCrew could not read Cloudflare's IP ranges");
+      expect((error as Error).message).toContain("Nothing was changed.");
+    }
+  });
+
+  it("tell whether an approved saved plan opens the web ports as the plan asks now (review of #577, 22)", async () => {
+    const { deps, asked } = await depsWith(ok);
+    const OPEN = ["0.0.0.0/0", "::/0"];
+    const saved = (value?: string[]) => ({
+      planHash: "a".repeat(64),
+      planJson: value === undefined ? {} : { variables: { http_allowed_cidrs: { value } } },
+    });
+    const says = async (plan: DeployPlan, value?: string[], edgeRanges?: string[]) => {
+      const input = { saved: saved(value), plan, cloudflare: undefined, edgeRanges };
+      return requireSavedWebPorts(deps, { ...input, command: "opscrew provision" }).then(
+        () => "goes on",
+        (error: Error) => error.message,
+      );
+    };
+    const asks = (who: string) =>
+      `The saved plan with the hash ${"a".repeat(64)} opens ports 80 and 443 of the server to others than opscrew/plan.yaml asks now, which is ${who}. Nothing was changed.`;
+    const limited = botPlan({ sharedWeb: "cloudflare" });
+    expect(await says(botPlan(), OPEN)).toBe("goes on");
+    expect(await says(botPlan(), ["173.245.48.0/20"])).toBe(asks("everyone"));
+    expect(asked).toEqual([]);
+    expect(await says(limited, OPEN)).toBe(asks("only Cloudflare's addresses"));
+    // One range Cloudflare still has: its others may have changed since.
+    expect(await says(limited, ["173.245.48.0/20", "198.51.100.0/24"])).toBe("goes on");
+    expect(await says(limited, ["151.101.0.0/16"])).toBe(asks("only Cloudflare's addresses"));
+    const site = testPlan({ domain: "shop.example.com" });
+    const fastly = DeployPlanSchema.parse({
+      ...site,
+      dns: { ...site.dns, provider: "bunny", edge: "fastly" },
+    });
+    expect(await says(fastly, ["151.101.0.0/16"], ["151.101.0.0/16"])).toBe("goes on");
+    expect(await says(fastly, ["173.245.48.0/20"], ["151.101.0.0/16"])).toBe(
+      asks("only Fastly's addresses"),
+    );
+    // A root without such a server has no web ports to compare.
+    expect(await says(limited)).toBe("goes on");
+  });
+
+  it("aren't read for a render from this computer's records alone", async () => {
+    const plan = botPlan({ sharedWeb: "cloudflare" });
+    const { deps, asked } = await depsWith(ok);
+    await recordedRenderContext(deps, plan, { github: { owner: "acme", repo: "shop" } });
+    expect(asked).toEqual([]);
   });
 });

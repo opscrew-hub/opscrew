@@ -17,6 +17,7 @@ import {
   testPlan,
   withLaptop,
 } from "../testing";
+import { botPlan } from "./__fixtures__/first-apps";
 import { firstApp, hostDescription } from "./first-app";
 import { firstAppPaths } from "./reference";
 
@@ -60,14 +61,13 @@ function valheim(name = "shop", offset = 0): DeployPlan {
   });
 }
 
-/** Expects `firstApp` to refuse before any change with `message`, for the second app `second`. */
+/** Expects `firstApp` to refuse before any change with `message`. */
 async function refuses(
   project: Awaited<ReturnType<typeof sharedServerProject>>,
   message: RegExp,
   ref: SharesReference = project.ref,
-  second?: DeployPlan,
 ) {
-  const error = await firstApp(project.deps, ref, second).then(
+  const error = await firstApp(project.deps, ref).then(
     () => undefined,
     (thrown: unknown) => thrown as { code: string; message: string; hint?: string },
   );
@@ -206,41 +206,11 @@ describe("firstApp", () => {
     await refuses(project, /^This computer does not have the deploy key of "shop"\./);
   });
 
-  it("accepts a native game as the first app, and a native game beside it", async () => {
-    const project = await withPlan(valheim());
-    const first = await firstApp(project.deps, project.ref);
-    expect(first.plan.gameServer?.runtime).toBe("linuxgsm");
-    const beside = await firstApp(project.deps, project.ref, valheim("world2", 10));
-    expect(beside.plan.app.name).toBe("shop");
-  });
-
-  it("refuses a second app with web on a first app without web", async () => {
-    const project = await withPlan(valheim());
-    const error = await refuses(
-      project,
-      /^"shop" serves no web \(it is a native game\), so neither its cloud firewall nor its server's firewall opens ports 80 and 443, and this app serves the web\./,
-      project.ref,
-      testPlan({ domain: "landing.example.com" }),
-    );
-    expect(error?.hint).toContain("`opscrew interview`");
-    const plain = testPlan({ deployed: true, postgres: false });
-    const worker = DeployPlanSchema.parse({
-      ...plain,
-      app: { name: "shop", healthCheck: { kind: "process" }, env: [] },
-      deploy: { ...plain.deploy, strategy: "recreate" },
-    });
-    await refuses(
-      await withPlan(worker),
-      /^"shop" serves no web \(it has no web process\)/,
-      undefined,
-      testPlan({ domain: "landing.example.com" }),
-    );
-  });
-
-  it("accepts a second app with web or without on a first app with web", async () => {
-    const project = await sharedServerProject();
-    await firstApp(project.deps, project.ref, testPlan({ domain: "landing.example.com" }));
-    await firstApp(project.deps, project.ref, valheim("world2"));
+  it("accepts a first app without a website, a native game or a bot, for any second app (108)", async () => {
+    const game = await withPlan(valheim());
+    expect((await firstApp(game.deps, game.ref)).plan.gameServer?.runtime).toBe("linuxgsm");
+    const bot = await withPlan(botPlan());
+    expect((await firstApp(bot.deps, bot.ref)).plan.app.healthCheck?.kind).toBe("process");
   });
 });
 

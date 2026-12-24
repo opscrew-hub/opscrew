@@ -55,15 +55,10 @@ export interface FirstApp {
  * - not on a server OpsCrew created;
  * - a preview environment, or previews of its repository running on its server;
  * - public SSH closed, or its server on a private network (other servers or a VPN's devices).
- * - in the middle of a move to another server (`plan.retarget`);
- * - serving no web while the second app's plan (`second`, when the caller has it) serves the web.
+ * - in the middle of a move to another server (`plan.retarget`).
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
-export async function firstApp(
-  deps: FirstAppDeps,
-  ref: SharesReference,
-  second?: Pick<DeployPlan, "app" | "gameServer">,
-): Promise<FirstApp> {
+export async function firstApp(deps: FirstAppDeps, ref: SharesReference): Promise<FirstApp> {
   const paths = firstAppPaths(deps.paths, ref);
   const where = placeWords(ref);
   const instead =
@@ -108,7 +103,7 @@ export async function firstApp(
         : instead,
     );
   }
-  const why = await sharingProblem(paths, plan, name, second);
+  const why = await sharingProblem(paths, plan, name);
   if (why !== undefined) throw refusedBeforeChange("PHASE_PRECONDITION", why, instead);
   if (!hasDeployment(plan)) {
     throw refusedBeforeChange(
@@ -154,25 +149,12 @@ export type FirstAppView = Pick<FirstApp, "plan" | "address" | "login" | "hostKe
  * The first app named by `ref` (`own.shares`) as {@link FirstAppView}: from its folder, exactly
  * {@link firstApp}'s values, with every refusal of {@link firstApp}; from the server's facts
  * (feature 095), theirs, with the host key's fingerprint computed from its key, and nothing of any
- * folder or OpsCrew home read. With the second app's plan (`second`), a first app without web
- * refuses one that serves the web either way.
- * @throws OpsCrewError `PHASE_PRECONDITION` from {@link firstApp}, or for that web.
+ * folder or OpsCrew home read.
+ * @throws OpsCrewError `PHASE_PRECONDITION` from {@link firstApp}.
  */
-export async function firstAppView(
-  deps: FirstAppDeps,
-  ref: OwnShares,
-  second?: Pick<DeployPlan, "app" | "gameServer">,
-): Promise<FirstAppView> {
+export async function firstAppView(deps: FirstAppDeps, ref: OwnShares): Promise<FirstAppView> {
   if ("facts" in ref) {
     const { plan, address, login, hostKey } = ref.facts;
-    const why = webProblem(plan, second);
-    if (why !== undefined) {
-      throw refusedBeforeChange(
-        "PHASE_PRECONDITION",
-        why,
-        "Choose another server with `opscrew interview`.",
-      );
-    }
     return {
       plan,
       address,
@@ -180,7 +162,7 @@ export async function firstAppView(
       hostKey: { ...hostKey, fingerprint: hostKeyFingerprint(hostKey.key) },
     };
   }
-  const { plan, address, login, hostKey } = await firstApp(deps, ref, second);
+  const { plan, address, login, hostKey } = await firstApp(deps, ref);
   return { plan, address, login, hostKey };
 }
 
@@ -188,38 +170,21 @@ export async function firstAppView(
  * Whether the app of `plan` serves the web: it has a web process and is no native LinuxGSM game.
  * An app that doesn't holds no port 80 or 443 on its server (feature 094).
  */
-function servesWeb(plan: Pick<DeployPlan, "app" | "gameServer">): boolean {
+export function servesWeb(plan: Pick<DeployPlan, "app" | "gameServer">): boolean {
   return webProcessOf(plan) !== undefined && linuxGsmOf(plan) === undefined;
 }
 
 /**
- * Why the first app `plan` can't take the second app `second` (when known) for its web, or
- * `undefined`: a second app with web may not join a first app without web, whose firewalls open no
- * web ports (feature 094, spec FR-9423).
- */
-function webProblem(
-  plan: DeployPlan,
-  second: Pick<DeployPlan, "app" | "gameServer"> | undefined,
-): string | undefined {
-  if (second === undefined || !servesWeb(second) || servesWeb(plan)) return undefined;
-  const why = linuxGsmOf(plan) !== undefined ? "it is a native game" : "it has no web process";
-  return `"${plan.app.name}" serves no web (${why}), so neither its cloud firewall nor its server's firewall opens ports 80 and 443, and this app serves the web.`;
-}
-
-/**
- * Why the server of the first app `plan` can't take a second app (`second`, when known), or
- * `undefined` when it can. A native game may be the first app (feature 094), for an app without web
- * ({@link webProblem}).
+ * Why the server of the first app `plan` can't take a second app, or `undefined` when it can. The
+ * first app may be a native game (feature 094) or a bot, also for a website: every server OpsCrew
+ * creates opens ports 80 and 443 (feature 108).
  */
 async function sharingProblem(
   paths: ProjectPaths,
   plan: DeployPlan,
   name: string,
-  second: Pick<DeployPlan, "app" | "gameServer"> | undefined,
 ): Promise<string | undefined> {
   if (plan.mailServer !== undefined) return mailServerAlone(name);
-  const web = webProblem(plan, second);
-  if (web !== undefined) return web;
   if (plan.environment?.previews !== undefined) {
     return `${name} is a preview environment, whose server runs pull requests' code.`;
   }

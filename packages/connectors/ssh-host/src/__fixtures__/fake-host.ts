@@ -2279,24 +2279,34 @@ export class FakeHost implements RemoteExec {
             !this.timers.has("ufw"));
         return name.endsWith("check") ? this.check(ok, { active: this.ufwActive }) : this.verify(ok, p);
       }
-      // An app's teardown closes its own public ports (feature 094): only rules under its comment.
+      // An app's teardown closes its own public ports (feature 094), and the web ports with the last
+      // website (108): only rules under OpsCrew's comments.
       case "ufw.teardown.check":
       case "ufw.teardown.verify": {
-        const remove = (p.PUBLIC_REMOVE ?? "").split(" ").filter(Boolean);
+        const stays = (rules: string | undefined, comment: string | undefined) =>
+          (rules ?? "")
+            .split(" ")
+            .filter(Boolean)
+            .some((rule) =>
+              this.ufwRules.some((r) => r.rule === `allow ${rule}` && r.comment === comment),
+            );
         const ok =
           !this.installed("ufw") ||
-          !remove.some((rule) =>
-            this.ufwRules.some((r) => r.rule === `allow ${rule}` && r.comment === p.PUBLIC_COMMENT),
-          );
+          (!stays(p.PUBLIC_REMOVE, p.PUBLIC_COMMENT) && !stays(p.WEB_REMOVE, p.WEB_COMMENT));
         return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
       }
       case "ufw.teardown.apply": {
-        for (const rule of (p.PUBLIC_REMOVE ?? "").split(" ").filter(Boolean)) {
-          const before = this.ufwRules.length;
-          this.ufwRules = this.ufwRules.filter(
-            (r) => !(r.rule === `allow ${rule}` && r.comment === p.PUBLIC_COMMENT),
-          );
-          if (this.ufwRules.length < before) this.ufwLog.push(`delete allow ${rule}`);
+        for (const [rules, comment] of [
+          [p.PUBLIC_REMOVE, p.PUBLIC_COMMENT],
+          [p.WEB_REMOVE, p.WEB_COMMENT],
+        ]) {
+          for (const rule of (rules ?? "").split(" ").filter(Boolean)) {
+            const before = this.ufwRules.length;
+            this.ufwRules = this.ufwRules.filter(
+              (r) => !(r.rule === `allow ${rule}` && r.comment === comment),
+            );
+            if (this.ufwRules.length < before) this.ufwLog.push(`delete allow ${rule}`);
+          }
         }
         return result();
       }

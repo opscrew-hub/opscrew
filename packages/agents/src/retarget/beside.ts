@@ -4,8 +4,18 @@
  * names the first app (`target.shares`), and design's second-app checks run with the moving app's
  * plan before any change.
  */
-import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
-import { caddyMemoryMb, EDGE_PROXIES, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
+
+import { readableRecords } from "@opscrew/connector-ssh-host";
+import { listText, lowerFirst, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
+import {
+  CADDY_MEMORY_MB,
+  caddyMemoryMb,
+  EDGE_PROXIES,
+  type EdgeProxy,
+  edgeMemoryMb,
+  edgeProxy,
+} from "@opscrew/iac-templates";
 import {
   type CostEstimate,
   type DeployPlan,
@@ -18,6 +28,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { memoryText } from "../design/components";
 import {
+  besidePortsText,
   distinctAmounts,
   noServerCost,
   quotedApps,
@@ -28,14 +39,17 @@ import {
 import { ownServerFreeDiskGb, ownServerMemory, type ServerApp } from "../design/sizing";
 import { recordSharedServerAnswers } from "../interview/own-server";
 import { refusedBeforeChange } from "../previews/host";
+import { readEdgeOver } from "../provision/origin-tls";
 import { connectSecondApp, secondAppAdapter } from "../provision/own";
 import { appMemoryMb, type OwnShares, readDeployPublicKey, type ServerAddress } from "../shared";
 import { ownServerFacts } from "../shared/own-server";
 import { requireReadableRecords, requireSecondAppFits } from "../shared/own-server-design";
 import { extraServers, hasExtraServers } from "../shared/servers";
-import { firstApp, hostDescription } from "../shares/first-app";
+import { firstApp, hostDescription, servesWeb } from "../shares/first-app";
 import { otherAppsMemory } from "../shares/guard";
 import { firstAppFolderNeeded } from "../shares/reference";
+import { proxiedText, type ServingThere, servingThere } from "../shares/serving";
+import { firstAppWeb, letsIn, siteServing, type WebPorts, webPorts } from "../shares/web-ports";
 import { sameAddress } from "./servers";
 import { RUN_COMMAND } from "./texts";
 import type { RetargetServices } from "./types";
@@ -68,8 +82,13 @@ export interface BesideFirstApp {
  * - the server the app already runs on (`from`, the old side's address);
  * - what changes the whole server, which is the first app's: the app's private network, Portainer,
  *   Beszel and self-hosted monitoring;
- * - another proxy than the one the first app's server runs, another way of serving (behind
- *   Cloudflare's proxy or DNS only);
+ * - for a website, another proxy than the one the first app's server runs, another way of serving
+ *   than the websites there (behind Cloudflare's proxy or DNS only), or Cloudflare's proxy next to
+ *   an app with public ports; read from the server's records and its running proxy when the first
+ *   app has no website (feature 108);
+ * - a server whose firewall would keep the site's visitors away, or may (`webPorts`, feature 108):
+ *   it lets only Cloudflare's addresses in, which an earlier website there needed, or nothing says
+ *   whom it lets in since its last apply;
  * - a record on the server OpsCrew can't read;
  * - less free disk than the app needs for its images and updates (`ownServerFreeDiskGb`);
  * - too little memory beside the first app's limits and the other apps' records, the edge and the
@@ -114,8 +133,12 @@ export async function besideFirstApp(
     );
   }
   requireNothingServerWide(plan, name);
-  requireSameEdge(deps, plan, first.plan);
-  requireSameServing(plan, first.plan);
+  // What the first app decides stops the move before the server is reached; the other apps' records
+  // and the proxy that runs there are read below when it has no website.
+  if (servesWeb(plan)) {
+    if (servesWeb(first.plan)) requireSameEdge(deps, plan, name, edgeProxy(first.plan));
+    requireSameServing(plan, servingThere(first.plan, []), name);
+  }
   if (!isCloudTarget(first.plan.target)) throw new Error("firstApp returns a cloud target only.");
   const shares = { app: name, provider: first.plan.target.provider };
   const target = (arch: OwnDeployTarget["arch"]): OwnDeployTarget => ({
@@ -126,6 +149,13 @@ export async function besideFirstApp(
     edge: edgeProxy(plan),
     shares,
   });
+  const serving = siteServing({ ...plan, target: target(targetArch(plan.target)) });
+  const web =
+    serving === undefined
+      ? undefined
+      : webPorts(serving, await firstAppWeb(first.paths, first.plan));
+  const notice = web?.notice;
+  if (web !== undefined) requireVisitorsLetIn(app, name, web);
 
   await recordSharedServerAnswers(deps.paths, ref, {
     ...first.login,
@@ -142,6 +172,11 @@ export async function besideFirstApp(
     },
   );
   requireReadableRecords(facts, name, AGAIN);
+  if (servesWeb(plan) && !servesWeb(first.plan)) {
+    requireSameServing(plan, servingThere(first.plan, readableRecords(facts.apps), app), name);
+    const running = (await readEdgeOver(deps, session.remote, app))?.proxy;
+    if (running !== undefined) requireSameEdge(deps, plan, name, running);
+  }
   const server = ownServerFacts(facts);
   const beside = target(server.arch);
   const moving: DeployPlan = { ...plan, target: beside };
@@ -160,12 +195,24 @@ export async function besideFirstApp(
   // Its memory limits beside the first app's (its plan) and the other apps' (their records).
   const serverMb = server.memoryGb * 1024;
   const others: ServerApp[] = [
-    { name, memoryMb: hostDescription(first.plan).memoryMb, tunnel: false },
+    {
+      name,
+      memoryMb: hostDescription(first.plan).memoryMb,
+      tunnel: false,
+      ...(servesWeb(first.plan) ? {} : { proxy: false }),
+    },
     ...otherAppsMemory(facts).filter((other) => other.name !== app),
   ];
-  // The apps on the server share its Caddy, which gets the larger of their limits.
-  const caddyMb = Math.max(caddyMemoryMb(first.plan), caddyMemoryMb(plan));
-  const edgeMb = edgeMemoryMb(edgeProxy(first.plan), caddyMb);
+  // The websites on the server share its Caddy, which gets the larger of their limits. The first
+  // website brings it, and none counts it.
+  const websites = [plan, first.plan].filter(servesWeb);
+  const edgeMb =
+    websites.length === 0 && others.every((other) => other.proxy === false)
+      ? 0
+      : edgeMemoryMb(
+          edgeProxy(websites[0] ?? plan),
+          websites.length === 0 ? CADDY_MEMORY_MB : Math.max(...websites.map(caddyMemoryMb)),
+        );
   const memory = ownServerMemory(serverMb, appMemoryMb(moving), others, edgeMb, undefined, {
     server: `The server of "${name}"`,
     hint: `Lower the memory limits in ${planFile(deps)} (app.memoryMb, and those of the workers and services), or name the folder of another app whose server has more memory free; then run \`${AGAIN}\` again.`,
@@ -201,8 +248,30 @@ export async function besideFirstApp(
       memoryText(moving, serverMb, edgeMb, undefined, undefined, quotedApps(others)),
       sharedPriceNote(name),
       sharedAccessWarning(name),
+      ...(notice?.kind === "past"
+        ? [
+            `Once ${app} runs there, everyone can also reach it past Cloudflare's proxy: the firewall of the server of "${name}" lets everyone reach ports 80 and 443. After the switch, ${lowerFirst(notice.step)}`,
+          ]
+        : []),
     ],
   };
+}
+
+/**
+ * Stops when the firewall of the server of `first` keeps the visitors of `app` away (`web`), as it
+ * lets only an edge provider's addresses in that isn't in front of it, or when nothing says whom it
+ * lets in: the move would take a running site offline.
+ */
+function requireVisitorsLetIn(app: string, first: string, { applied, notice }: WebPorts): void {
+  if (notice === undefined || notice.kind === "past") return;
+  const firewall = `the firewall of the server of "${first}"`;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    applied === undefined
+      ? `OpsCrew doesn't know whom ${firewall} lets reach ports 80 and 443, so it can't tell whether ${app}'s visitors could reach it there.`
+      : `${app}'s visitors couldn't reach it there: ${firewall} lets ${letsIn(applied)} reach ports 80 and 443, and ${app} isn't behind ${edgeProvider(applied).displayName}'s proxy.`,
+    `${notice.step} Then run \`${AGAIN}\` again.`,
+  );
 }
 
 /** The app's plan file, relative to the repository (`opscrew/plan.yaml` for its first app). */
@@ -265,35 +334,44 @@ function requireNothingServerWide(plan: DeployPlan, first: string): void {
 }
 
 /**
- * Stops before any change when the app's proxy (`target.edge`) is not the one the first app's
- * (`first`) server runs for every app on it: design's check, with the move's next step.
+ * Stops before any change when the app's proxy (`target.edge`) is not the one (`theirs`) the first
+ * app's (`first`) server runs for every app on it: design's check, with the move's next step.
  */
 function requireSameEdge(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  first: DeployPlan,
+  first: string,
+  theirs: EdgeProxy,
 ): void {
   const mine = EDGE_PROXIES[edgeProxy(plan)].label;
-  const theirs = edgeProxy(first);
   requireSharedEdge(
     plan,
     first,
+    theirs,
     { planFile: planFile(deps), flags: "" },
     `Switch ${plan.app.name} to ${EDGE_PROXIES[theirs].label} first (target.edge: ${theirs} in ${planFile(deps)}, then \`opscrew provision\`), or name the folder of an app whose server runs ${mine}; then run \`${AGAIN}\` again.`,
   );
 }
 
 /**
- * Stops before any change when the app is served otherwise than the first app (`first`): behind
- * Cloudflare's proxy (the first app's cloud firewall then lets only Cloudflare in) or with DNS
- * only. Every app on the server is served the same way, and a move keeps how the app is served.
+ * Stops before any change when the app's website is served otherwise than what decides it on the
+ * first app's (`first`) server (`there`): behind a proxy (the cloud firewall then may let only
+ * that provider in) or with DNS only, which an app with public ports needs too. Every website on
+ * the server is served the same way, and a move keeps how the app is served.
  */
-function requireSameServing(plan: DeployPlan, first: DeployPlan): void {
-  if (plan.dns.proxied === first.dns.proxied) return;
+function requireSameServing(
+  plan: DeployPlan,
+  there: ServingThere | undefined,
+  first: string,
+): void {
+  if (there === undefined || plan.dns.proxied === there.proxied) return;
   const app = plan.app.name;
-  const theirs = first.dns.proxied
-    ? `"${first.app.name}" is served behind Cloudflare's proxy, so its server's firewall lets web traffic in only from Cloudflare`
-    : `"${first.app.name}" is served with DNS only, so its server answers everyone on ports 80 and 443`;
+  const its = there.app === first ? "its" : "the";
+  const theirs = there.proxied
+    ? proxiedText(there, `${its} server`)
+    : there.why === "ports"
+      ? besidePortsText(there.app)
+      : `"${there.app}" is served with DNS only, so ${its} server answers everyone on ports 80 and 443`;
   const mine = plan.dns.proxied ? "behind Cloudflare's proxy" : "with DNS only";
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
