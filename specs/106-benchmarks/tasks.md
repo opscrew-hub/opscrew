@@ -15,7 +15,8 @@ T10608), which stands on its own if the first is late. Paths without a package a
   - **Owns:** `packages/connectors/ssh-host/src/benchmark.ts` (the plan, its hash, the unit, the guard, the
     removal), `packages/iac-templates/src/pins.ts` (the images and `oha`)
   - **Accept:** every test FR-10602 lists; FR-10619; FR-10604 to FR-10608, SC-10601, SC-10602; decisions 2 to 7. The Docker-gated test cuts the
-    connection, stops the run, fills the memory and kills the runner. `sh -n` on every script.
+    connection, stops the run, fills the memory and kills the runner.
+    One Docker-gated run per kind of service. They may go in as several commits, databases and caches first. `sh -n` on every script.
   - **Effort:** xhigh.
 - [ ] T10603 The command and the report
   - **Owns:** `benchmark/run.ts`, `benchmark/report.ts`, `benchmark/meaning.ts`;

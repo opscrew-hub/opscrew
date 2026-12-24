@@ -10,7 +10,12 @@
 2. **Tools run in throwaway containers** where Docker is there (R2):
    - `pgbench`, `mysqlslap` or `mariadb-slap` from the app's own database image; for MongoDB a short
      timed script in its image's `mongosh`; `redis-benchmark` or `valkey-benchmark` from its cache image,
-     and Valkey's against Dragonfly, which speaks the same protocol. T10602 confirms that each image has its tool;
+     and Valkey's against Dragonfly, which speaks the same protocol;
+   - the other services, each to be confirmed by T10602 the same way: `sqlite3` with a timed script;
+     `clickhouse-benchmark` and `cypher-shell` from their own images; Kafka's own producer and consumer
+     performance scripts for Kafka and Redpanda; RabbitMQ's PerfTest; `nats bench`; the search engines'
+     HTTP API with `oha`; Garage's S3 API with signed requests. A new kind of service without a test
+     fails a unit test, so none is forgotten later. T10602 confirms that each image has its tool;
    - `sysbench`, `fio` and `rt-tests` (`cyclictest`) from Debian's packages, installed inside a
      `debian` slim container pinned by digest in `pins.ts`;
    - memory with `sysbench memory` (in order and `rnd`) and TLS with `openssl speed`, in that same

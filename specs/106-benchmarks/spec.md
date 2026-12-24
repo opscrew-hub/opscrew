@@ -26,8 +26,8 @@ database, and end in figures without a meaning.
 - **FR-10601:** `opscrew benchmark` first reads the server, changing nothing: CPU model and cores, bare
   metal or virtual, memory in all and available, free disk, swap and zram, load, pressure, CPU steal,
   UDP receive errors, listen overflows, conntrack use, and which apps run there. `--check` stops here.
-- **FR-10602:** The tests follow from the plan's app: web, PostgreSQL, MySQL,
-  MariaDB or MongoDB, Valkey, Redis or Dragonfly, game,
+- **FR-10602:** The tests follow from the plan's app: web, every service
+  OpsCrew can run for an app (`SelfHostedServiceKindSchema`, and SQLite), game,
   radio, bot or worker. `--for <job>` sets it for a server without an app. A server with several apps
   gets the tests of all of them, once each. The contributor's scripts are a starting point, not the limit
   (the founder, 2026-12-24). Every server gets the first three tests:
@@ -36,9 +36,14 @@ database, and end in figures without a meaning.
   - **memory:** read and write speed in order, and at random places, for one core and for all;
   - **disk:** random reads and writes, and synced writes;
   - **web:** the health address at a fixed rate, and how many TLS handshakes a second the CPU can do;
-  - **database and cache:** the app's own version, with reads, and with reads and writes. SQLite, the
-    search engines, ClickHouse, Neo4j and the message brokers have no test of their own: the report reads
-    the disk, memory and CPU figures for them and says so;
+  - **each service the app has** (the founder, 2026-12-24: all of them), always as a throwaway server of
+    the app's own image, version and memory limit:
+    - databases (PostgreSQL, MySQL, MariaDB, MongoDB, SQLite): reads, and reads and writes;
+    - caches (Valkey, Redis, Dragonfly): reads and writes;
+    - search (OpenSearch, Elasticsearch, Meilisearch, Typesense): adding documents, and searches;
+    - ClickHouse and Neo4j: inserting made-up rows or nodes, and queries over them;
+    - brokers (RabbitMQ, NATS, Kafka, Redpanda): messages in and out a second, and their delay;
+    - Garage: storing and reading small and large files;
   - **game, radio and bot:** how late the CPU wakes a waiting program, and for a running game how fast it
     answers its own status query, idle and while one other core is busy.
 - **FR-10619:** The internet speed (download, upload, delay) is measured only when the user asks for it
