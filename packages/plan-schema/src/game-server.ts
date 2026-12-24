@@ -839,7 +839,7 @@ const READ_ONLY_NAME_PARTS = new Set([
  */
 const READ_ONLY_NAME_ENDINGS = [
   ...["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD", "FILE"],
-  ...["EXE", "DLL", "ARGS", "FILENAME"],
+  ...["EXE", "DLL", "ARGS", "FILENAME", "SCRIPT"],
 ];
 
 const DIGITS = /^[0-9]+$/;
@@ -860,16 +860,20 @@ const EDITABLE_NAME_PARTS = new Set([
   ...["PASSPORT", "SEAPORT", "SPACEPORT", "HELIPORT", "SKYPORT", "HOVERPORT", "CARPORT"],
   ...["DEPORT", "RAPPORT", "HEADDRESS", "FOOTPATH", "EMPATH", "SOCIOPATH", "PSYCHOPATH"],
   ...["HURL", "FURL", "UNFURL", "DEFILE"],
+  ...["TRANSCRIPT", "MANUSCRIPT", "SUBSCRIPT", "SUPERSCRIPT", "POSTSCRIPT", "CONSCRIPT"],
+  ...["PRESCRIPT", "NONDESCRIPT"],
 ]);
 /** The same for the end of a longer part (`talkingghosts`), where nothing else ends like them. */
 const EDITABLE_NAME_ENDINGS = ["PROFILE", "GHOST", "SUPPORT", "TELEPORT", "TRANSPORT", "VIEWPORT"];
 
 /**
- * A name that says who the admins are: `admin` as its last word, or before a word for a list. In the
- * middle of a sentence (`only_admins_can_pause`) it is a setting like another.
+ * A name that says who the admins or moderators are: `admin` as its last word, or before a word for a
+ * list. In the middle of a sentence (`only_admins_can_pause`) it is a setting like another.
  */
 const ADMINS =
-  /ADMINS?(?: ?(?:STEAM|USER|PLAYER))?(?:$| ?(?:LIST|IDS?|UIDS?|GUIDS?|NAMES|USERS|PLAYERS|GROUPS|ACCOUNTS|FILES?)(?: |$))/;
+  /(ADMIN|MODERATOR)S?(?: ?(?:STEAM|USER|PLAYER))?(?:$| ?(?:LIST|IDS?|UIDS?|GUIDS?|NAMES|USERS|PLAYERS|GROUPS|ACCOUNTS|FILES?)(?: |$))/;
+/** What a server is started with, in one word or several: `launchOptions`, `JVM_OPTIONS`. */
+const START_OPTIONS = /(LAUNCH|JAVA|JVM|STARTUP) ?OPTIONS?(?: |$)/;
 const wordsOf = (name: string): string =>
   readOnlyNameParts(name)
     .filter((part) => !DIGITS.test(part))
@@ -922,7 +926,11 @@ function readOnlyNamePart(key: string): string | undefined {
   const parts = readOnlyNameParts(key);
   const found = parts.map((part) => [part, singular(part)].find(isReadOnlyPart)).find(Boolean);
   if (found !== undefined) return found;
-  if (ADMINS.test(wordsOf(key))) return "ADMIN";
+  const words = wordsOf(key);
+  const [, who] = ADMINS.exec(words) ?? [];
+  if (who !== undefined) return who;
+  const [, start] = START_OPTIONS.exec(words) ?? [];
+  if (start !== undefined) return `${start} OPTIONS`;
   const pair = parts.some(
     (part, at) => part === "CONNECTION" && singular(parts[at + 1] ?? "") === "STRING",
   );
@@ -930,12 +938,12 @@ function readOnlyNamePart(key: string): string | undefined {
 }
 
 const READ_ONLY_REASON =
-  "marks a port, address, command, code, file location, mod, admin or database that owners may not change";
+  "marks a port, address, command, code, file location, mod, admin, moderator or database that owners may not change";
 
 /**
  * The name above a field that keeps it read-only whatever its own name is, and the part that does:
  * the nearest one that isn't digits for a field named with digits only (`/ports/1`), which says
- * nothing itself, or a list of admins (`/admins/bob`), as who is one is not a setting.
+ * nothing itself, or a list of admins or moderators (`/admins/bob`), as who is one is not a setting.
  */
 function readOnlyCollection(
   tokens: readonly string[],
@@ -944,9 +952,11 @@ function readOnlyCollection(
   // A block of one admin (`/admin/level`) isn't a list of them.
   const admins = above.find((token) => {
     const words = wordsOf(token);
-    return ADMINS.test(words) && !words.endsWith("ADMIN");
+    return ADMINS.test(words) && !/(?:ADMIN|MODERATOR)$/.test(words);
   });
-  if (admins !== undefined) return { name: admins, part: "ADMIN" };
+  if (admins !== undefined) {
+    return { name: admins, part: ADMINS.exec(wordsOf(admins))?.[1] ?? "ADMIN" };
+  }
   if (!DIGITS.test(tokens[tokens.length - 1] ?? "")) return undefined;
   const name = above.findLast((token) => !DIGITS.test(token));
   const part = name === undefined ? undefined : readOnlyNamePart(name);
