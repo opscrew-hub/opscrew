@@ -900,6 +900,9 @@ describe("the game-server agent's config-edit", () => {
     ".config/systemd/user/game.conf",
     ".config/pip/pip.conf",
     ".pip/pip.conf",
+    ".config/pip.conf",
+    ".config/containers/a.conf",
+    ".config/user-tmpfiles.d/a.conf",
     ".gnupg/gpg.conf",
   ])(
     "refuses an edit of LinuxGSM's own config file %j even when the bounds grant it",
@@ -934,6 +937,41 @@ describe("the game-server agent's config-edit", () => {
     expect(reply.ok).toBe(false);
     expect(reply.error).toContain("Config key not allowlisted: motd");
     expect(read(file)).toBe(original);
+  });
+
+  describe("in an .ini file, by the rules of INI values", () => {
+    const ini = "serverfiles/Game.ini";
+    const send = async (text: string, value: string) => {
+      writeFileSync(at(`game-data/${ini}`), text);
+      const agent = await loadAgent();
+      return agent.handleAction(
+        { ...CONFIG, writableConfigs: [{ path: ini, allowedKeys: ["Name"] }] },
+        { requestId: "cfg-20", action: "config-edit", path: ini, updates: { Name: value } },
+      );
+    };
+
+    it.each(["{", "}", "a{b}", "x\\", "a|[S]", "a|b=c"])("refuses the value %j", async (value) => {
+      const text = "[S]\nName=old\nOther=1\n";
+      const reply = await send(text, value);
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("in an .ini file also without { or }");
+      expect(read(`game-data/${ini}`)).toBe(text);
+    });
+
+    it.each(["[S]\nName=old\nX={\nOther=1\n}\n", "[S]\n; {\nName=old\n"])(
+      "leaves %j, whose lines continue, as it is",
+      async (text) => {
+        const reply = await send(text, "new");
+        expect(reply.ok).toBe(false);
+        expect(reply.error).toContain("has continued lines");
+        expect(read(`game-data/${ini}`)).toBe(text);
+      },
+    );
+
+    it("still sets a plain value beside braces that close on their line", async () => {
+      expect(await send('[S]\nName=old\nX={1}\nY="{"\n', "[EU] A | B")).toMatchObject({ ok: true });
+      expect(read(`game-data/${ini}`)).toBe('[S]\nName=[EU] A | B\nX={1}\nY="{"\n');
+    });
   });
 
   it("leaves a file of another user as it is, since the agent's copy would change its owner", async () => {
@@ -1733,6 +1771,13 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
       return (found ?? "").replaceAll("\\/", "/");
     };
     expect(literal(GAME_CONFIG_EDIT_CHECKS)).toBe(literal(GAME_CONFIG_SCRIPT));
+  });
+
+  it("refuses the same INI values as server-agent's edit core", () => {
+    const own = /\bINI_VALUE_REFUSED = (\/.+\/);/.exec(GAME_CONFIG_EDIT_CHECKS)?.[1];
+    const core = /\bINI_NOT_WRITABLE = (\/.+\/);/.exec(GAME_CONFIG_SCRIPT)?.[1];
+    expect(own).toBeDefined();
+    expect(own).toBe(core);
   });
 });
 

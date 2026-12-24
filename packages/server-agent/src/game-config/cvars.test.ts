@@ -141,6 +141,16 @@ describe("each engine's file", () => {
     }
     expect(runs("sv_lan 0; exec other.cfg\n")).toBe(true);
     expect(runs("EXEC other.cfg\n")).toBe(true);
+    for (const line of [
+      '"exec" foo; x 1',
+      'x 1;"exec" foo',
+      "global.exec foo",
+      '"Global.Exec" foo',
+    ]) {
+      expect(runs(`${line}\n`), line).toBe(true);
+    }
+    expect(runs("x 1; global.exec foo\n")).toBe(true);
+    expect(runs("x 1; global.name exec\n")).toBe(false);
     expect(runs("// exec other.cfg\n")).toBe(false);
   });
 });
@@ -210,6 +220,18 @@ describe("what a line holds", () => {
     expect(reads("sv_lan maybe\n", [flag("/sv_lan")])).toEqual(["<invalid>"]);
     expect(patch("sv_lan maybe\n", flag("/sv_lan"), true)).toBe("sv_lan true\n");
     expect(patch("sv_lan 0\n", integer("/sv_lan"), "1")).toEqual({ code: "invalid-value" });
+  });
+});
+
+describe("a command with `global.` in front", () => {
+  it("is never placed, and its words are ambiguous", () => {
+    expect(reads("global.ownerid 1\n", [string("/global.ownerid")])).toEqual(["<invalid>"]);
+    expect(patch("sv_lan 0\n", string("/global.ownerid"), "1")).toEqual({
+      code: "unsupported-content",
+    });
+    expect(reads("global.say hostname\nhostname x\n", [string("/hostname")])).toEqual([
+      "<ambiguous>",
+    ]);
   });
 });
 

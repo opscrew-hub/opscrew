@@ -1318,6 +1318,9 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
       ".ssh/a.ini",
       ".config/systemd/user/a.conf",
       ".config/autostart/a.ini",
+      ".config/containers/a.conf",
+      ".config/user-tmpfiles.d/a.conf",
+      ".config/pip.conf",
       "Zomboid/my file.ini",
       "../a.ini",
     ])("blocks %s", (path) => {

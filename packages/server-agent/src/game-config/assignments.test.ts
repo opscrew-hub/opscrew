@@ -341,6 +341,10 @@ describe("what a file may hold", () => {
     ["lua", "A =\n", 1],
     ["lua", "A = {\n [f()] = 1,\n}\n", 2],
     ["lua", "for = 1\n", 1],
+    // Lua divides there; only after a blank or a comma is it Necesse's comment.
+    ["lua", "a = 1\nb = 5//2\n", 2],
+    ["lua", "A = {\n b = 5//2,\n}\n", 2],
+    ["lua", "A = {\n b = c//2,\n}\n", 2],
     ["toml", "a = 1\nb\n", 2],
     ["toml", "a = 1\nb = \n", 2],
     ["toml", "a = 1\nb = 1 c = 2\n", 2],
@@ -606,6 +610,23 @@ describe("breaking out of a value", () => {
   });
 });
 
+it("scans many settings on one long line quickly", () => {
+  const long = `1.${"1".repeat(40)}`;
+  for (const [id, head, unit, tail] of [
+    ["armacfg", "", `a=${long};`, ""],
+    ["armacfg", "", "a=1;", ""],
+    ["lua", "a={", `b=${long},`, "}"],
+    ["lua", "a={", "b=1,", "}"],
+    ["armacfg", " ".repeat(500_000), "a=1;", " ".repeat(400_000)],
+  ] as const) {
+    const count = Math.min(9_000, Math.floor(1_000_000 / unit.length));
+    const start = performance.now();
+    const doc = adapter(id).parse(utf8(`${head}${unit.repeat(count)}${tail}`));
+    expect("code" in doc, unit).toBe(false);
+    expect(performance.now() - start, unit).toBeLessThan(1500);
+  }
+}, 60_000);
+
 it("scans a megabyte of anything quickly", () => {
   const units = [
     "a = 1;\n",
@@ -634,6 +655,8 @@ it("scans a megabyte of anything quickly", () => {
       "a, ",
       "#",
       "a ",
+      "a=1;",
+      "a=1,",
     ]) {
       for (const head of ["", "a = ", "a = {", "a : ", 'a = "', "a = [", "[a]\n"]) {
         const text = head + unit.repeat(Math.floor(1048000 / unit.length));

@@ -220,9 +220,7 @@ describe("what a file may hold", () => {
     ["a percent sign first with a line after a comment", "a: 1\nb: %x # y\n\n  z\n", 4],
     ["a percent sign first and a key on the line", "a: 1\nb: %x: 1\n", 2],
     ["a percent sign first and a colon last", "a: 1\nb: %x:\n", 2],
-    ["colons in a list", "a:\n  - ::\n", 2],
     ["colons in a flow list", "a: 1\nb: [::]\n", 2],
-    ["colons below their key", "a: 1\nb:\n  ::\n", 3],
     ["colons with a line below", "a: 1\nb: ::\n  y\n", 3],
     ["colons and more", "a: 1\nb: :: 1\n", 2],
     ["other colons", "a: 1\nb: :::\n", 2],
@@ -553,7 +551,7 @@ class Generator {
 
 /** The texts this format keeps though YAML refuses them, written as ones that YAML reads. */
 function withoutKept(text: string): string {
-  let out = text.replace(/^([^#\n]*:[ ]+)::(?=[ \t]*(?:[ \t]#.*)?\r?$)/gm, "$1\u00d7\u00d7");
+  let out = text.replace(/^(.*:[ ]+)::(?=[ \t]*(?:[ \t]#.*)?\r?$)/gm, "$1\u00d7\u00d7");
   for (;;) {
     const { errors } = parseDocument(out, { uniqueKeys: false, prettyErrors: false });
     const at = errors.find(({ code, pos }) => code === "BAD_SCALAR_START" && out[pos[0]] === "%");

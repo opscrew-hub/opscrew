@@ -231,15 +231,37 @@ describe("which element a pointer names", () => {
       '<s><p value="x" KEY="rcon.token"/></s>',
       '<s><p id="Admin&#80;ass" value="x"/></s>',
       '<s><p value="x"><name>AdminPassword</name></p></s>',
+      '<s><p title="ServerPassword" value="x"/></s>',
+      '<s><p type="password" value="x"/></s>',
+      '<s><p name="Server Password" value="x"/></s>',
+      '<s><p for="rcon_password" value="x"/></s>',
+      '<s><p value="x"><title>Server password</title></p></s>',
+      '<s type="password"><p value="x"/></s>',
+      '<s title="Admin Password"><p value="x"/></s>',
+      '<s><key>AdminPassword</key><p value="x"/></s>',
     ]) {
       expect(reads(file, [string("/s/p/@value")]), file).toEqual(["<sensitive>"]);
       expect(patch(file, string("/s/p/@value"), "y")).toEqual({ code: "sensitive" });
     }
     const pairs = "<s><p><key>ServerPassword</key><value>x</value></p></s>";
     expect(reads(pairs, [string("/s/p/value")])).toEqual(["<sensitive>"]);
-    expect(reads('<s><p name="The key to it" value="x"/></s>', [string("/s/p/@value")])).toEqual([
-      "x",
+    const plist = "<dict><key>AdminPassword</key><string>p1</string></dict>";
+    expect(reads(plist, [string("/dict/string")])).toEqual(["<sensitive>"]);
+    expect(reads(`<plist>${plist}</plist>`, [string("/plist/dict/string")])).toEqual([
+      "<sensitive>",
     ]);
+    expect(reads('<s type="password">p1</s>', [string("/s")])).toEqual(["<sensitive>"]);
+  });
+
+  it("isn't sensitive for the server's own title or a sentence for players", () => {
+    for (const file of [
+      '<s name="Password Heroes"><p value="x"/></s>',
+      '<s><name>The key to it</name><p value="x"/></s>',
+      '<s motd="Ask for the password"><p value="x" hint="Its password is on our site"/></s>',
+      '<s><p name="ServerName" type="string" value="x"/></s>',
+    ]) {
+      expect(reads(file, [string("/s/p/@value")]), file).toEqual(["x"]);
+    }
   });
 
   it("reads a pointer's steps as the plan's schema does", () => {

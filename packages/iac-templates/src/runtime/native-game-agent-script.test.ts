@@ -224,6 +224,31 @@ describe("native LinuxGSM action agent (#381)", () => {
     }
     expect(s.execute).not.toHaveBeenCalled();
   });
+  it("follows the rules of INI values in an .ini file", async () => {
+    const { data, env } = folders();
+    const bounds = {
+      ...dataBounds,
+      writableConfigs: [{ path: "Game.ini", allowedKeys: ["Name"] }],
+    };
+    const send = (text: string, value: string) => {
+      writeFileSync(join(data, "Game.ini"), text);
+      const request = { action: "config-edit", path: "Game.ini", updates: { Name: value } };
+      return runData(env, bounds, "--data", request);
+    };
+    const plain = "[S]\nName=old\nOther=1\n";
+    for (const [text, value] of [
+      ...["{", "}", "a{b}", "x\\", "a|[S]", "a|b=c"].map((one) => [plain, one] as const),
+      ["[S]\nName=old\nX={\nOther=1\n}\n", "new"],
+      ["[S]\n; {\nName=old\n", "new"],
+    ] as const) {
+      expect(() => send(text, value), JSON.stringify([text, value])).toThrow();
+      expect(readFileSync(join(data, "Game.ini"), "utf8")).toBe(text);
+    }
+    expect(send('[S]\nName=old\nX={1}\nY="{"\n', "[EU] A | B")).toEqual({ ok: true });
+    expect(readFileSync(join(data, "Game.ini"), "utf8")).toBe(
+      '[S]\nName=[EU] A | B\nX={1}\nY="{"\n',
+    );
+  });
   it("still sets plain values and finite numbers, MOTD punctuation included", () => {
     const { data, env } = folders();
     const motd = "Welcome! Ready? Rules: no griefing, be kind - see /rules (v2.1)_ok";
@@ -300,6 +325,9 @@ describe("native LinuxGSM action agent (#381)", () => {
       ".config/systemd/user/game.conf",
       ".config/pip/pip.conf",
       ".pip/pip.conf",
+      ".config/pip.conf",
+      ".config/containers/a.conf",
+      ".config/user-tmpfiles.d/a.conf",
       ".gnupg/gpg.conf",
     ]) {
       const bounds = { ...dataBounds, writableConfigs: [{ path, allowedKeys: ["name"] }] };

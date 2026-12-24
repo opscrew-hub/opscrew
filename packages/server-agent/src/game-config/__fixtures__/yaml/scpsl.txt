@@ -16,6 +16,6 @@ allowed_groups: []
 
 #Messages, where %nick stands for the player
 pd_exit_message: %nick has left the fixture
-ban_message: %nick has been sent away. Reason given: "none"
+ban_message: %nick has been sent away, with "none" as the reason
 kick_message: %nick% has been moved # by a moderator
 idle_enabled: true

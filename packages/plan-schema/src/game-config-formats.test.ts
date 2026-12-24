@@ -89,6 +89,10 @@ describe("the files each format takes (FR-8960)", () => {
       ["yaml", ".config.yml"],
       ["xml", "systemd/user/a.conf"],
       ["lua", "config-lgsm/a.lua"],
+      ["xml", ".config/containers/a.conf"],
+      ["xml", ".config/Containers/x/a.conf"],
+      ["xml", ".config/user-tmpfiles.d/a.conf"],
+      ["xml", ".config/pip.conf"],
     ] as const) {
       expect(issues(format, [int("/a")], path), path).toEqual([
         expect.stringContaining("remove this writableConfigs entry"),
@@ -249,15 +253,53 @@ describe("the names no format grants", () => {
     ]);
   });
 
+  it.each<[GameConfigFormat, string, string]>([
+    ["cvars", "/servercfgfile", "SERVERCFGFILE"],
+    ["cvars", "/lservercfgfile", "LSERVERCFGFILE"],
+    ["cvars", "/mapchangecfgfile", "MAPCHANGECFGFILE"],
+    ["cvars", "/motdfile", "MOTDFILE"],
+    ["cvars", "/mapcyclefile", "MAPCYCLEFILE"],
+    ["cvars", "/con_logfile", "LOGFILE"],
+  ])("grants the %s setting %s, a file's name, only for reading", (format, pointer, part) => {
+    expect(issues(format, [int(pointer, { access: "read" })])).toEqual([]);
+    expect(issues(format, [int(pointer)])).toEqual([
+      expect.stringMatching(new RegExp(`whose ${part} marks a port.*set access: read, or drop`)),
+    ]);
+    expect(issues("ini", [int("/S/PlayerProfile"), int("/S/userprofile")])).toEqual([]);
+  });
+
+  it.each([
+    ...["onUserConnected", "onUserDisconnected", "onUserKicked", "doubleIdDetected"],
+    ...["onHackedData", "onUnsignedData", "onDifferentData", "regularCheck", "REGULARCHECK"],
+    ...["onPlayerJoinAttempt", "OnAutoSelectRole", "OnPlayerSelectRole", "onuserconnected"],
+    "onSomethingNew",
+  ])("grants the armacfg event handler %s, which holds code, only for reading", (name) => {
+    expect(issues("armacfg", [int(`/${name}`, { access: "read" })])).toEqual([]);
+    expect(issues("armacfg", [int(`/${name}`)])).toEqual([
+      expect.stringMatching(/which holds code the game server runs.*set access: read, or drop/),
+    ]);
+    expect(issues("armacfg", [int("/online"), int("/onlineMode")])).toEqual([]);
+  });
+
   it("checks only an XML field's last element for a port's or a location's name", () => {
     expect(issues("xml", [int("/path/port/maxplayers/@value")])).toEqual([]);
   });
 
   it("refuses every console command as a cvars setting, in any letter case", () => {
-    for (const name of [...["exec", "alias", "bind", "map", "say", "kick"], "SV_SetSteamAccount"]) {
+    for (const name of [
+      ...["exec", "alias", "bind", "map", "say", "kick"],
+      "SV_SetSteamAccount",
+      ...["server.writecfg", "removeallids", "tv_record", "sm_cvar", "bot_kick", "oxide.grant"],
+    ]) {
       expect(GAME_CONFIG_CVARS_COMMANDS.has(name.toLowerCase()), name).toBe(true);
     }
-    for (const name of [...GAME_CONFIG_CVARS_COMMANDS, "EXEC", "ChangeLevel"]) {
+    for (const name of [
+      ...GAME_CONFIG_CVARS_COMMANDS,
+      "EXEC",
+      "ChangeLevel",
+      "global.ownerid",
+      "Global.Exec",
+    ]) {
       expect(gameConfigPointerIssue(`/${name}`, "cvars", "read"), name).toMatch(
         /runs as a console command or which holds a credential, so it can't be granted; drop this/,
       );
