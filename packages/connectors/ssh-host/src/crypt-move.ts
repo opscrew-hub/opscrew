@@ -444,7 +444,7 @@ decide() {
 }
 
 containers() {
-  docker ps "$1" --filter "label=com.docker.compose.project=$APP"
+  docker ps "$@" --filter "label=com.docker.compose.project=$APP"
 }
 stop_app() {
   if [ "$DIRECTION" = out ]; then
@@ -479,6 +479,36 @@ aim_proxy() {
   sed "s/\\"$APP-app-[0-9][0-9]*:/\\"$_name:/g" "$_state" > "$_state.opscrew" || return 1
   mv -f "$_state.opscrew" "$_state"
 }
+# As \`up --wait\`, which Compose before 5.1 fails for a service whose health check is turned off, as a
+# worker's is. One that runs once, for a setting of the server, has ended well.
+wait_app() {
+  _services=$(docker compose --project-directory "$APP_DIR" config --services) || return 1
+  _services=" $(echo $_services) "
+  _left=120
+  while [ "$_left" -gt 0 ]; do
+    sleep 1
+    _left=$((_left - 1))
+    _states=$(containers -a --filter label=com.docker.compose.oneoff=False --format '{{.Label "com.docker.compose.service"}} {{.State}} {{.Status}}') || return 1
+    _ready=yes
+    while read -r _s _state _status; do
+      case "$_services" in *" $_s "*) ;; *) continue ;; esac
+      case "$_state $_status" in
+        "exited Exited (0)"* | "running "*"(healthy)"*) ;;
+        exited* | dead* | *"(unhealthy)"*)
+          echo "The app's service $_s did not start properly: $_status" >&2
+          return 1
+          ;;
+        *"(health: starting)"*) _ready=no ;;
+        running*) ;;
+        *) _ready=no ;;
+      esac
+    done <<EOT
+$_states
+EOT
+    [ "$_ready" = no ] || return 0
+  done
+  return 1
+}
 started=no
 start_app() {
   started=yes
@@ -489,7 +519,7 @@ start_app() {
     # \`opscrew start\` starts the containers that are there.
     docker compose --project-directory "$APP_DIR" up --no-start || return 1
   else
-    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 || return 1
+    docker compose --project-directory "$APP_DIR" up -d && wait_app || return 1
   fi
   [ "$_aimed" = yes ]
 }
