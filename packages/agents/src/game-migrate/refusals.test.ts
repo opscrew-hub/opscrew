@@ -881,6 +881,35 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       /writableConfigs.*missing\.cfg/i,
       /carried set|opscrew\/plan\.yaml/i,
     );
+
+    // A native `root: home` file starts in the home folder, not in serverfiles (089, #565).
+    const field = { pointer: "/MaxPlayers", type: "integer", min: 1, max: 64 };
+    const withFile = (plan: DeployPlan, entry: object) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        gameServer: {
+          ...plan.gameServer,
+          agent: {
+            ...requireAgent(plan),
+            allowedActions: ["status", "start", "stop", "restart", "world-backup", "config-edit"],
+            writableConfigs: [
+              { path: "Game/missing.ini", format: "ini", fields: [field], ...entry },
+            ],
+          },
+        },
+      });
+    await expectRefusedWithNoChanges(
+      {
+        gameId: "armarserver",
+        direction: "docker-to-native",
+        existingCarriedPaths: new Set(["serverfiles/profile", "serverfiles/Game/missing.ini"]),
+        mutateSource: (src) => withFile(src, {}),
+        mutateDest: (dest) => withFile(dest, { root: "home" }),
+      },
+      "agent-paths-not-carried",
+      /writableConfigs.*Game\/missing\.ini.*root: home/i,
+      /carried set|opscrew\/plan\.yaml/i,
+    );
   });
 
   it("refuses when dataEncryption is enabled", async () => {

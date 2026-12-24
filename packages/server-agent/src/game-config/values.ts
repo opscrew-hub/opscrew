@@ -75,17 +75,27 @@ export const SECRET_KEY_SUBSTRINGS = [
   "webhook",
 ] as const;
 
+/** Names of a game's own session settings, not secrets (spec FR-8966), like plan-schema's list. */
+export const HARMLESS_SESSIONS: readonly string[] = [
+  "SessionName",
+  "SessionSettings",
+  "GameSession",
+];
+/** One of {@link HARMLESS_SESSIONS} at a name's end, alone or after a `/` or `.` that is kept. */
+const HARMLESS_SESSION = new RegExp(`(^|[/.])(?:${HARMLESS_SESSIONS.join("|")})$`);
+
 /**
  * True when `name` is secret-shaped: the rule of `@opscrew/plan-schema`'s `isSecretGameConfigKey`
  * (a secret word anywhere, or a name part, split at punctuation and camelCase, that is a secret
- * token or ends in `PASS` or `PW`).
+ * token or ends in `PASS` or `PW`; {@link HARMLESS_SESSIONS} are not).
  */
 export function isSecretConfigName(name: string): boolean {
   const lower = name.toLowerCase();
   if (SECRET_KEY_SUBSTRINGS.some((part) => lower.includes(part))) return true;
   return name
+    .replace(HARMLESS_SESSION, "$1")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
     .filter((part) => part.length > 0)
     .map((part) => part.toUpperCase())
@@ -109,8 +119,9 @@ export function isSensitiveText(text: string, knownSecrets: readonly string[]): 
   return knownSecrets.some((secret) => secret.length >= MIN_SECRET_LENGTH && text.includes(secret));
 }
 
+// Half a surrogate pair is refused too: UTF-8 can't hold it, so it would be written as another one.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters refused.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 
 const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 

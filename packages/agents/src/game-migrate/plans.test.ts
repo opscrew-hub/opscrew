@@ -253,6 +253,30 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
     );
   });
 
+  it("compares a native root: home file with the same file of the Docker game (089, #565)", async () => {
+    const { docker, native } = await designGamePlanPair("armarserver");
+    const field = { pointer: "/MaxPlayers", type: "integer", min: 1, max: 64 };
+    const withFile = (plan: typeof docker, entry: object) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        gameServer: {
+          ...plan.gameServer,
+          agent: {
+            ...plan.gameServer?.agent,
+            allowedActions: [...(plan.gameServer?.agent?.allowedActions ?? []), "config-edit"],
+            writableConfigs: [{ format: "ini", fields: [field], ...entry }],
+          },
+        },
+      });
+    const path = "Zomboid/Server/pz.ini";
+    const inDocker = withFile(docker, { path });
+    expect(nonRuntimePlanDiff(inDocker, withFile(native, { path, root: "home" }))).toEqual([]);
+    // Without root the native path is another file, in serverfiles.
+    expect(nonRuntimePlanDiff(inDocker, withFile(native, { path }))).toContain(
+      "gameServer.agent.writableConfigs",
+    );
+  });
+
   it("lists the Compose services mounting game-data/<dataDir> deterministically", async () => {
     const { docker } = await designGamePlanPair("armarserver");
     expect(dockerServicesMountingGameData(docker)).toEqual(["app", "opscrew-game-agent"]);

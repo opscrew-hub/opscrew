@@ -16,9 +16,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { nativeAgentFiles } from "@opscrew/connector-ssh-host";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  GAME_CONFIG_FORMAT_EXTENSIONS,
+  GAME_CONFIG_FORMATS,
+  gameConfigTakesBooleanText,
+} from "@opscrew/plan-schema";
 import {
   GAME_CONFIG_SCRIPT,
   GAME_QUERY_SCRIPT,
@@ -27,6 +34,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { keyInConsole } from "../__fixtures__/key-in-console";
 import { noWebProcessPlan } from "../__fixtures__/plans";
+import { FORMAT_FILES, FORMAT_SECRETS } from "./__fixtures__/game-config-formats";
 import { checkGameServerAgent, renderGameAgentBounds } from "./game-agent";
 import { renderNativeGameAgentScript } from "./native-game-agent-script";
 
@@ -216,6 +224,31 @@ describe("native LinuxGSM action agent (#381)", () => {
     }
     expect(s.execute).not.toHaveBeenCalled();
   });
+  it("follows the rules of INI values in an .ini file", async () => {
+    const { data, env } = folders();
+    const bounds = {
+      ...dataBounds,
+      writableConfigs: [{ path: "Game.ini", allowedKeys: ["Name"] }],
+    };
+    const send = (text: string, value: string) => {
+      writeFileSync(join(data, "Game.ini"), text);
+      const request = { action: "config-edit", path: "Game.ini", updates: { Name: value } };
+      return runData(env, bounds, "--data", request);
+    };
+    const plain = "[S]\nName=old\nOther=1\n";
+    for (const [text, value] of [
+      ...["{", "}", "a{b}", "x\\", "a|[S]", "a|b=c"].map((one) => [plain, one] as const),
+      ["[S]\nName=old\nX={\nOther=1\n}\n", "new"],
+      ["[S]\n; {\nName=old\n", "new"],
+    ] as const) {
+      expect(() => send(text, value), JSON.stringify([text, value])).toThrow();
+      expect(readFileSync(join(data, "Game.ini"), "utf8")).toBe(text);
+    }
+    expect(send('[S]\nName=old\nX={1}\nY="{"\n', "[EU] A | B")).toEqual({ ok: true });
+    expect(readFileSync(join(data, "Game.ini"), "utf8")).toBe(
+      '[S]\nName=[EU] A | B\nX={1}\nY="{"\n',
+    );
+  });
   it("still sets plain values and finite numbers, MOTD punctuation included", () => {
     const { data, env } = folders();
     const motd = "Welcome! Ready? Rules: no griefing, be kind - see /rules (v2.1)_ok";
@@ -292,6 +325,9 @@ describe("native LinuxGSM action agent (#381)", () => {
       ".config/systemd/user/game.conf",
       ".config/pip/pip.conf",
       ".pip/pip.conf",
+      ".config/pip.conf",
+      ".config/containers/a.conf",
+      ".config/user-tmpfiles.d/a.conf",
       ".gnupg/gpg.conf",
     ]) {
       const bounds = { ...dataBounds, writableConfigs: [{ path, allowedKeys: ["name"] }] };
@@ -916,7 +952,7 @@ const KEY = "ab".repeat(32);
 const FAILED =
   "The game config edit failed. Check the game's files and the server audit, then try again.";
 
-function typedPlan(entry: Record<string, unknown> = {}) {
+function typedPlan(entry: Record<string, unknown> = {}, more: readonly object[] = []) {
   return DeployPlanSchema.parse({
     ...noWebProcessPlan({ provider: "own" }),
     gameServer: {
@@ -929,6 +965,7 @@ function typedPlan(entry: Record<string, unknown> = {}) {
         writableConfigs: [
           ...dataBounds.writableConfigs,
           { path: ARMA, format: "json", fields: ARMA_FIELDS, ...entry },
+          ...more,
         ],
       },
     },
@@ -989,7 +1026,7 @@ describe("native typed config-edit (feature 089)", () => {
     return { root, data, env, text, recovery: join(root, ".opscrew-config-recovery") };
   }
   /** One run of the game user's data helper, as `--data` gets it on standard input. */
-  function helper(
+  async function helper(
     env: object,
     request: Record<string, unknown>,
     options: { bounds?: object; running?: boolean; key?: string } = {},
@@ -1036,8 +1073,8 @@ describe("native typed config-edit (feature 089)", () => {
       `const require = createRequire(import.meta.url);\n${GAME_CONFIG_SCRIPT}`,
     );
     expect(script).toContain("error?.message === STALE_BOUNDS ? STALE_BOUNDS :");
-    // The host step installs a script of at most 256 KiB.
-    expect(Buffer.byteLength(script)).toBeLessThan(262144);
+    // The host step installs a script of at most 512 KiB.
+    expect(Buffer.byteLength(script)).toBeLessThan(524288);
     expect(script).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
     // The running state needs no sudo: every sudo call is one that was there before.
     const sudo = (text: string) => text.match(/execute\(SUDO, /g)?.length;
@@ -1082,6 +1119,26 @@ describe("native typed config-edit (feature 089)", () => {
     ).not.toThrow();
     // The legacy script is byte for byte today's, so it keeps today's error.
     expect(start(older, v2)).toThrow("Invalid approved actions.");
+  });
+
+  it("sets a setting in an object named with digits, and nothing in an array", async () => {
+    const f = folders();
+    const file = "GameXishu.json";
+    const text =
+      '{\n  "10": { "ExpRatio": 1, "b": [ 1 ] },\n  "1": { "ExpRatio" : 2 },\n  "list": [ 5, 6 ],\n  "0": {}\n}\n';
+    writeFileSync(join(f.data, file), text);
+    const fields = ["/1/ExpRatio", "/list/0"].map((pointer) => ({
+      ...{ pointer, type: "integer", min: 0, max: 9 },
+    }));
+    const bounds = typedBounds(typedPlan({}, [{ path: file, format: "json", fields }]));
+    const { reply } = await helper(f.env, { op: "read", file }, { bounds });
+    expect(reply.fields).toMatchObject([{ state: "set", value: 2 }, { state: "invalid" }]);
+    const patch = async (set: object) =>
+      (await helper(f.env, { op: "patch", file, revision: reply.revision, set }, { bounds })).reply;
+    expect(await patch({ "/list/0": 7 })).toMatchObject({ ok: false, code: "unsupported-content" });
+    expect(f.text(file)).toBe(text);
+    expect(await patch({ "/1/ExpRatio": 7 })).toMatchObject({ ok: true });
+    expect(f.text(file)).toBe(text.replace('" : 2', '" : 7'));
   });
 
   it("reads, patches, refuses a stale patch and rolls back Arma Reforger's config as the game user", async () => {
@@ -1147,6 +1204,215 @@ describe("native typed config-edit (feature 089)", () => {
     expect(JSON.stringify([read, patched, rollback])).not.toMatch(
       new RegExp([RCON, GAME, ADMIN].join("|")),
     );
+  });
+
+  it("reads, patches and rolls back a file of each format #565 added, end to end", async () => {
+    const plan = typedPlan(
+      {},
+      FORMAT_FILES.map(({ grant }) => grant),
+    );
+    const a = agent(plan);
+    mkdirSync(join(a.data, "formats"));
+    for (const { grant, text } of FORMAT_FILES) writeFileSync(join(a.data, grant.path), text);
+    for (const { grant, text, set, patched, runsOtherFiles } of FORMAT_FILES) {
+      const file = grant.path;
+      const read = await a.ask({ op: "read", file });
+      expect(read, file).toMatchObject({
+        ok: true,
+        format: grant.format,
+        adapter: `${grant.format}@1`,
+        fields: grant.fields.map(({ pointer }) => ({ pointer, state: "set" })),
+      });
+      expect(read?.runsOtherFiles, file).toBe(runsOtherFiles ? true : undefined);
+      const patch = await a.ask({ op: "patch", file, revision: read?.revision, set });
+      expect(patch, file).toMatchObject({ ok: true, changed: Object.keys(set) });
+      expect(a.text(file), file).toBe(patched);
+      const rollback = await a.ask({ op: "rollback", file, revision: patch?.revision });
+      expect(rollback, file).toMatchObject({ ok: true, op: "rollback" });
+      expect(a.text(file), file).toBe(text);
+    }
+    expect(FORMAT_FILES.some(({ runsOtherFiles }) => runsOtherFiles)).toBe(true);
+    const said = JSON.stringify([a.socket.frames, a.audit.mock.calls]);
+    for (const secret of FORMAT_SECRETS) {
+      expect(FORMAT_FILES.some(({ text }) => text.includes(secret))).toBe(true);
+      expect(said).not.toContain(secret);
+    }
+  });
+
+  it("accepts each format with exactly plan-schema's extensions and boolean spellings, as the host step does", async () => {
+    const f = folders();
+    const extensions = new Set(Object.values(GAME_CONFIG_FORMAT_EXTENSIONS).flat());
+    const bounds = typedBounds();
+    const legacy = (bounds.writableConfigs as object[])[0];
+    const accepts = async (path: string, format: string, field: object) => {
+      const grant = { path, format, fields: [{ pointer: "/a", access: "read", ...field }] };
+      const own = { ...bounds, writableConfigs: [legacy, grant] };
+      const native = await helper(f.env, { op: "read", file: path }, { bounds: own }).then(
+        ({ reply }) => reply.code,
+        (error: Error) => error.message,
+      );
+      expect(["missing-file", "Invalid game data or action bounds."]).toContain(native);
+      return native === "missing-file";
+    };
+    for (const format of GAME_CONFIG_FORMATS) {
+      const own = GAME_CONFIG_FORMAT_EXTENSIONS[format];
+      for (const extension of extensions) {
+        for (const path of [`x${extension}`, `x${extension.toUpperCase()}`]) {
+          expect(await accepts(path, format, { type: "boolean" }), `${format} ${path}`).toBe(
+            own.includes(extension),
+          );
+        }
+      }
+      const spelled = { type: "boolean", text: ["On", "Off"] };
+      expect(await accepts(`x${own[0]}`, format, spelled), format).toBe(
+        gameConfigTakesBooleanText(format),
+      );
+      // The host step's own copy of the names takes each of them, and no other.
+      const install = (name: string) => () =>
+        nativeAgentFiles("bot", "armarserver", {
+          script: "x",
+          boundsJson: JSON.stringify({
+            ...bounds,
+            writableConfigs: [
+              {
+                path: "x",
+                format: name,
+                fields: [{ pointer: "/a", type: "boolean", access: "read" }],
+              },
+            ],
+          }),
+        });
+      expect(install(format), format).not.toThrow();
+      expect(install(`${format}x`), format).toThrow(/writableConfigs/);
+    }
+    expect(await accepts("x.json", "csv", { type: "boolean" })).toBe(false);
+    expect(await accepts("x.json", "constructor", { type: "boolean" })).toBe(false);
+  });
+
+  describe("a file in the game user's home folder (FR-8965)", () => {
+    const PATH = ".local/share/Euro Truck Simulator 2/server_config.sii";
+    const TEXT = "SiiNunit\n{\nserver_config : _nameless.1 {\n max_players: 4\n}\n}\n";
+    const HOME = {
+      root: "home",
+      path: PATH,
+      format: "sii",
+      fields: [{ pointer: "/server_config/max_players", type: "integer", min: 1, max: 8 }],
+    };
+    const put = (root: string, path: string, text: string) => {
+      mkdirSync(join(root, ...path.split("/").slice(0, -1)), { recursive: true });
+      writeFileSync(join(root, ...path.split("/")), text);
+    };
+
+    it("is read, patched and rolled back end to end, apart from the data's file of that path", async () => {
+      const inData = { ...HOME, root: undefined, path: "same.sii" };
+      const a = agent(typedPlan({}, [HOME, inData, { ...HOME, path: "same.sii" }]));
+      put(a.root, PATH, TEXT);
+      put(a.root, "same.sii", TEXT);
+      put(a.data, "same.sii", TEXT.replace(": 4", ": 7"));
+      const read = await a.ask({ op: "read", file: PATH, root: "home" });
+      expect(read).toMatchObject({ ok: true, file: PATH, root: "home", fields: [{ value: 4 }] });
+      const set = { "/server_config/max_players": 6 };
+      const patch = await a.ask({
+        op: "patch",
+        file: PATH,
+        root: "home",
+        revision: read?.revision,
+        set,
+      });
+      expect(patch).toMatchObject({ ok: true, changed: Object.keys(set) });
+      expect(readFileSync(join(a.root, ...PATH.split("/")), "utf8")).toBe(
+        TEXT.replace(": 4", ": 6"),
+      );
+      const undo = { op: "rollback", file: PATH, root: "home", revision: patch?.revision };
+      expect(await a.ask(undo)).toMatchObject({ ok: true, op: "rollback" });
+      expect(readFileSync(join(a.root, ...PATH.split("/")), "utf8")).toBe(TEXT);
+      expect(a.audit).toHaveBeenLastCalledWith(
+        "audit",
+        expect.objectContaining({ op: "rollback", file: PATH, root: "home", outcome: "ok" }),
+      );
+
+      const data = await a.ask({ op: "read", file: "same.sii" });
+      expect(data).toMatchObject({ ok: true, fields: [{ value: 7 }] });
+      expect(data).not.toHaveProperty("root");
+      expect(await a.ask({ op: "read", file: "same.sii", root: "home" })).toMatchObject({
+        root: "home",
+        fields: [{ value: 4 }],
+      });
+    });
+
+    it("needs its root in the request, and takes no other", async () => {
+      const a = agent(typedPlan({}, [HOME]));
+      put(a.root, PATH, TEXT);
+      expect(await a.ask({ op: "read", file: PATH })).toMatchObject({ code: "not-granted" });
+      expect(await a.ask({ op: "read", file: ARMA, root: "home" })).toMatchObject({
+        code: "not-granted",
+      });
+      expect(await a.ask({ op: "read", file: PATH, root: "etc" })).toMatchObject({
+        code: "bad-request",
+      });
+      expect(a.stdin).toEqual([]);
+    });
+
+    it("is refused by the game user's helper wherever plan-schema refuses it", async () => {
+      const f = folders();
+      const bounds = typedBounds();
+      const legacy = (bounds.writableConfigs as object[])[0];
+      const run = (path: string, entry: object = {}) =>
+        helper(
+          f.env,
+          { op: "read", file: path, root: "home" },
+          { bounds: { ...bounds, writableConfigs: [legacy, { ...HOME, path, ...entry }] } },
+        ).then(
+          ({ reply }) => reply.code,
+          (error: Error) => error.message,
+        );
+      const fields = [{ pointer: "/server_config/max_players", type: "boolean", access: "read" }];
+      for (const path of [PATH, "a.sii", ".klei/a/b.cfg", ".config/a b/c.sii"]) {
+        expect(await run(path, { fields }), path).toBe("missing-file");
+      }
+      for (const path of [
+        "serverfiles/a.sii",
+        "lgsm/a.cfg",
+        "log/a.cfg",
+        "backups/a.cfg",
+        "game-backups/a.cfg",
+        "opscrew/a.cfg",
+        ".opscrew-config-recovery/a.cfg",
+        ".hidden/a.cfg",
+        ".ssh/a.cfg",
+        ".config/systemd/a.cfg",
+        ".config/autostart/a.cfg",
+        "secrets/a.cfg",
+        "../a.sii",
+        "/a.sii",
+        "a b.sii",
+      ]) {
+        expect(await run(path, { fields }), path).toBe("Invalid game data or action bounds.");
+      }
+      expect(await run("a.sii", { fields, root: "etc" })).toBe(
+        "Invalid game data or action bounds.",
+      );
+      // In the data, a folder with a space stays refused.
+      expect(await run("a b/c.sii", { fields, root: "data" })).toBe(
+        "Invalid game data or action bounds.",
+      );
+    });
+
+    it("installs through the host step, which knows no other root", () => {
+      const install = (root: string) => () =>
+        nativeAgentFiles("bot", "armarserver", {
+          script: "x",
+          boundsJson: JSON.stringify({
+            ...typedBounds(),
+            writableConfigs: [
+              { ...HOME, root, fields: [{ pointer: "/a/b", type: "boolean", access: "read" }] },
+            ],
+          }),
+        });
+      expect(install("home")).not.toThrow();
+      expect(install("data")).not.toThrow();
+      expect(install("etc")).toThrow(/writableConfigs/);
+    });
   });
 
   it("loads the bounds again and refuses any request or bounds outside them", async () => {
@@ -1320,7 +1586,10 @@ describe("native typed config-edit (feature 089)", () => {
     const a = agent();
     expect(a.socket.frames[0]).toMatchObject({
       type: "hello",
-      config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } },
+      config: {
+        protocol: 1,
+        formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+      },
     });
     // An envelope field doesn't make it a bad request.
     const read = await a.ask({ op: "read", file: ARMA, type: "request", sentAt: 1 });
@@ -1441,6 +1710,7 @@ describe("native typed config-edit (feature 089)", () => {
       [patch({ "/game/maxPlayers": "10" }), "invalid-value"],
       [patch({ "/game/maxPlayers": 0 }), "invalid-value"],
       [patch({ "/game/name": "a\nb" }), "invalid-value"],
+      [patch({ "/game/name": "a\ud800b" }), "invalid-value"],
       [patch({ "/game/name": "x".repeat(65) }), "invalid-value"],
       [patch({ "/game/name": `x ${a.agentToken}` }), "sensitive"],
     ] as const) {
@@ -1569,6 +1839,9 @@ describe("native typed config-edit (feature 089)", () => {
       access: "read-write",
       state: "sensitive",
     });
+    // Only a cvars file says that it runs others, and only as a plain yes.
+    answer(line({ ...good, reply: { ...good.reply, runsOtherFiles: true } }));
+    expect(await a.ask({ op: "read", file: ARMA })).not.toHaveProperty("runsOtherFiles");
     // Types and access come from the bounds, never from the helper.
     answer(line(withField(4, { access: "read-write", type: "string" })));
     expect(await a.ask({ op: "read", file: ARMA })).toMatchObject({
@@ -2129,10 +2402,10 @@ describe("native game query in status (feature 090)", () => {
       for (const text of ["node:dgram", "OpsCrewGameQuery", "QUERY_HOST", "query"]) {
         expect(without, text).not.toContain(text);
       }
-      // No new sudo call, no shell, under the host step's 256 KiB.
+      // No new sudo call, no shell, under the host step's 512 KiB.
       expect(sudo(query)).toBe(sudo(without));
       expect(query).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
-      expect(Buffer.byteLength(query)).toBeLessThan(262144);
+      expect(Buffer.byteLength(query)).toBeLessThan(524288);
       // Query mode only adds: without its parts, the script is the one without a query.
       const stripped = query
         .replace('import dgram from "node:dgram";\n', "")

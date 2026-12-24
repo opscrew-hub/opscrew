@@ -763,3 +763,28 @@ files, one of them outside the data folder. The helper already runs as the game 
 files; no new user, sudo rule or folder is added.
 
 The founder confirmed this amendment on 2026-12-24.
+
+## Amendment (2026-12-24, #565): settings files that are empty or missing, and two more formats
+
+**Context.** 136 of the catalog's 148 games have an editor. Five more can't get one under the rules above.
+Unreal servers such as Insurgency: Sandstorm start with an empty `Game.ini`, so a granted setting has no
+section to go into. The Front never makes the file it reads. Unturned and OpenRA use formats of their own.
+The 2026-12-16 amendment lets the agent add a missing setting only when its parent exists, "and nothing
+else".
+
+**Decision (the founder, 2026-12-24).** A typed patch may also:
+- **add a missing INI section** at the end of the file, together with the granted setting it is setting. The
+  section's name is the one in the setting's approved pointer;
+- **create a missing file** at its granted path, holding only the granted settings of that patch. Its folder
+  must exist and belong to the game's user (in Docker, the deploy user). The agent creates no folder, and it
+  never replaces a file that appears meanwhile;
+- **name two more formats:** `unturned` (Unturned's `Config.txt`) and `miniyaml` (OpenRA's `settings.yaml`).
+
+Every other rule stays: each setting is granted by name in a plan approved by its hash, secret-shaped names
+and values are refused, and links, foreign owners and every refused path fail as before. A rollback of a
+patch that created a file removes that file, only while it is still exactly what the agent wrote.
+
+**What this widens (D7's disclosure).** A leaked token can bring a granted file or section into being. It
+can't choose the path, the section or the setting.
+
+The founder confirmed this amendment on 2026-12-24.
