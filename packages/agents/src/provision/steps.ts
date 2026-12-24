@@ -173,7 +173,8 @@ export function publicOutputs(outputs: Record<string, unknown>): Record<string, 
  * with `otherApplied`, a change on the server or in Portainer. A new deployment after
  * `opscrew destroy` is no longer destroyed. Once the deployment has an apply, each billed cost item
  * without `since` is billed from now (031 US4), and the `setupFee` creating its server charged is
- * recorded. `updatedAt` is left to `writePlanIfChanged`.
+ * recorded. `current` is the plan as later steps of the run changed it (the input's when absent).
+ * `updatedAt` is left to `writePlanIfChanged`.
  */
 export function deploymentRecord(
   deps: Pick<PhaseDeps, "clock">,
@@ -185,12 +186,12 @@ export function deploymentRecord(
     /** The one-time fee of the server this apply created, when its provider charged one. */
     setupFee?: OneTimeCost | undefined;
   },
-): (otherApplied: boolean) => DeployPlan {
+): (otherApplied: boolean, current?: DeployPlan) => DeployPlan {
   const now = deps.clock.now().toISOString();
   const { plan, url, iac, approvals, setupFee } = input;
   const { destroyedAt, url: _url, ...previous } = plan.deployment;
   const first = previous.lastApplyAt === undefined || destroyedAt !== undefined;
-  return (otherApplied) => {
+  return (otherApplied, current = plan) => {
     const deployment = {
       ...previous,
       ...(url ? { url } : {}),
@@ -199,7 +200,7 @@ export function deploymentRecord(
     };
     const running = deployment.lastApplyAt === undefined ? plan.cost : startBilling(plan.cost, now);
     const recorded = {
-      ...plan,
+      ...current,
       approvals: [...plan.approvals, ...approvals],
       cost: setupFee === undefined ? running : withOneTime(running, setupFee),
       deployment,
