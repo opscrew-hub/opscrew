@@ -208,6 +208,12 @@ describe("the runner", () => {
     expect(without).not.toContain("ndt7");
   });
 
+  it("reads the time the host took around each CPU test, and only there", () => {
+    const cpu = /^test_0\(\) \{[\s\S]*?^\}$/m.exec(script)?.[0] ?? "";
+    expect(cpu.match(/^steal$/gm)).toHaveLength(2);
+    expect(script.match(/^\s*steal$/gm)).toHaveLength(2);
+  });
+
   it("lists an image before it pulls it, and never forces a removal", () => {
     expect(script).toMatch(/>> "\$DIR\/pulled"\n {2}watched 420 docker pull/);
     expect(script).not.toMatch(/image rm (-f|--force)/);

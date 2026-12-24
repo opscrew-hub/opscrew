@@ -166,6 +166,20 @@ describe("opscrew advise", () => {
     expectNoLeak(ctx.output + ctx.errors);
   });
 
+  it("says what a benchmark that was cut off left on the server (feature 106)", async () => {
+    const server = new BenchmarkTestServer();
+    server.look = { runs: "0123456789ab 1766570300" };
+    const { ctx, paths } = await deployedProject(undefined, server);
+    // The first run's computer never got a report.
+    await writeFile(
+      path.join(paths.stateDir, "benchmark.json"),
+      JSON.stringify({ schemaVersion: 1, pending: [{ runId: "0123456789ab", server: "app" }] }),
+    );
+    expect(await main(argv("advise"), ctx), ctx.errors).toBe(0);
+    expect(ctx.output).toContain("upkeep.app.benchmark-left");
+    expect(ctx.output).toContain("opscrew benchmark --stop");
+  });
+
   it("--benchmark uses a report made elsewhere, of this server only (feature 106)", async () => {
     const server = new BenchmarkTestServer();
     const { ctx } = await deployedProject(undefined, server);

@@ -11,7 +11,14 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type BenchmarkEvent, readBenchmark, startBenchmark, stopBenchmark } from "./benchmark";
+import {
+  type BenchmarkEvent,
+  dropRootImage,
+  readBenchmark,
+  rootImageMissing,
+  startBenchmark,
+  stopBenchmark,
+} from "./benchmark";
 import { inspectBenchmark } from "./benchmark-look";
 import { type BenchmarkPlan, BenchmarkPlanSchema, benchmarkPlanHash } from "./benchmark-plan";
 import { packagesFor } from "./benchmark-script";
@@ -25,6 +32,9 @@ const NODE =
 /** The image a login without sudo becomes root in, as the edge's is on a server OpsCrew made. */
 const BUSYBOX =
   "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4";
+/** The edge's image, which the login becomes root in; a new server doesn't have it yet. */
+const CADDY =
+  "caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f";
 const OHA = {
   name: "oha" as const,
   version: "1.17.0",
@@ -557,9 +567,35 @@ time.sleep(40)"`;
     expectAsBefore();
   }, 600_000);
 
-  it("stops when the kernel kills a process", async () => {
-    const eat = `python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"; sleep 5`;
-    const { run } = await start(postgres(eat, "tools"));
+  it.each<[string, string, "service" | "tools"]>([
+    ["a program in the load", `python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"; sleep 5`, "tools"],
+    ["the load itself", `exec python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"`, "tools"],
+    ["a program beside the database", "head -c 2000m /dev/zero | tail; sleep 5", "service"],
+  ])(
+    "loses only the test whose own container reached its memory limit: %s",
+    async (_what, eat, inside) => {
+      const { run } = await start([...postgres(eat, inside), ...CPU]);
+      const events = await follow(run);
+      expect(events.find((event) => event.event === "failed")).toMatchObject({
+        test: "service-db",
+        code: 137,
+      });
+      expect(events.some((event) => event.event === "stopped")).toBe(false);
+      expect(events.some((event) => event.event === "result" && event.test === "cpu-one")).toBe(
+        true,
+      );
+      expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
+      expectAsBefore();
+    },
+    600_000,
+  );
+
+  it("stops when the kernel ends a program that isn't the benchmark's", async () => {
+    const { run } = await start(LONG);
+    await until("the test", () => runs("load"));
+    must(
+      `docker run --rm --name bench-other --memory 64m --memory-swap 64m ${BUSYBOX} sh -c 'head -c 500m /dev/zero | tail > /dev/null; sleep 1'`,
+    );
     const events = await follow(run);
     expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "killed" });
     expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
@@ -658,6 +694,39 @@ time.sleep(40)"`;
       clean: true,
     });
     expectAsBefore();
+  }, 600_000);
+
+  it("removes the image it became root in, when the server didn't have it", async () => {
+    const deploy = new Server("bench-deploy");
+    must(`docker image rm -f ${CADDY} > /dev/null 2>&1 || true`);
+    must(`touch ${marker}`);
+    before = inventory();
+    expect(await rootImageMissing(deploy, CADDY)).toBe(true);
+    const plan = planOf(LONG);
+    const run = id();
+    expect(
+      await startBenchmark(deploy, {
+        plan,
+        run,
+        approvedHash: benchmarkPlanHash(plan),
+        rootImage: CADDY,
+        dropRootImage: true,
+      }),
+    ).toEqual({ started: true });
+    expect(await rootImageMissing(deploy, CADDY)).toBe(false);
+    // Nobody comes back: the run's own end removes it.
+    must("sudo -n systemctl kill -s TERM opscrew-benchmark");
+    await until("the run's end", () => !working());
+    expect(await rootImageMissing(deploy, CADDY)).toBe(true);
+    // Fetching the report needs it once more.
+    expect(await stopBenchmark(deploy, { rootImage: CADDY, forget: run })).toMatchObject({
+      clean: true,
+    });
+    await dropRootImage(deploy, CADDY);
+    expectAsBefore();
+    // One a container uses stays.
+    await dropRootImage(deploy, NODE);
+    expect(await rootImageMissing(deploy, NODE)).toBe(false);
   }, 600_000);
 
   it("runs without Docker, as nobody, and installs nothing", async () => {

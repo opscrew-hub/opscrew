@@ -80,6 +80,23 @@ describe("benchmarkRules", () => {
     expect(advise({ "cpu-one.rate": 1000 }, { steal: null })).toEqual([]);
   });
 
+  it("names what a benchmark that was cut off left, with the command that removes it", () => {
+    const left = rules(readingsOf(plan, { benchmarkLeftovers: ["app"], flags: " --env staging" }));
+    expect(left).toMatchObject([
+      {
+        id: "upkeep.app.benchmark-left",
+        category: "upkeep",
+        urgency: "when-convenient",
+        server: "app",
+        apply: { kind: "command", command: "opscrew benchmark --stop --env staging" },
+      },
+    ]);
+    const data = rules(readingsOf(withDataServer(plan), { benchmarkLeftovers: ["data"] }));
+    expect(data[0]?.apply).toMatchObject({
+      command: "opscrew benchmark --stop --server-name data",
+    });
+  });
+
   it("names a game's missed steps, from the wake-ups or from the game itself", () => {
     const game = { ...plan, gameServer: { runtime: "linuxgsm", linuxgsm: {} } } as DeployPlan;
     // No game there: a late wake-up is nobody's step.

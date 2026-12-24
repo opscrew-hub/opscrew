@@ -4,6 +4,7 @@ import path from "node:path";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../advise/__fixtures__/environment";
+import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { recordOwnServer } from "../shared/server-record";
 import { snapshotWorld, splitStagingPlan } from "../snapshot/__fixtures__/world";
 import {
@@ -226,6 +227,30 @@ describe("a benchmark", () => {
     });
     expect(server.calls.slice(-2)).toEqual(["benchmark-start", "benchmark-stop"]);
     expect((await readBenchmarkStore(deps.paths)).pending).toBeUndefined();
+  });
+
+  it("removes the image it became root in, unless the server had it", async () => {
+    const { deps, server, options, run } = await world();
+    // The look needs no root, so a plan that nobody approves brings nothing.
+    const offer = await offerBenchmark(deps, options);
+    expect(server.images.size).toBe(0);
+    await runBenchmark(deps, offer, options);
+    expect(server.images.size).toBe(0);
+    await endBenchmark(deps, undefined, options);
+    expect(server.images.size).toBe(0);
+    // Neither a start that was cut off nor one that was refused leaves it.
+    const again = await offerBenchmark(deps, options);
+    server.silent = 1;
+    await expect(runBenchmark(deps, again, options)).rejects.toThrow();
+    expect(server.images.size).toBe(0);
+    server.refuses = { line: "held shop rotation abc", exitCode: 76 };
+    await expect(run()).rejects.toThrow(/holds the app shop/);
+    expect(server.images.size).toBe(0);
+    server.refuses = undefined;
+    server.images.add(SECOND_APP_ROOT_IMAGE);
+    await run();
+    await endBenchmark(deps, undefined, options);
+    expect([...server.images]).toEqual([SECOND_APP_ROOT_IMAGE]);
   });
 
   it("asks M-Lab at most four times a day", async () => {

@@ -42,6 +42,15 @@ const base64 = (text: string): string => Buffer.from(text, "utf8").toString("bas
 /** The log of a run of `plan` that goes well. */
 export function benchmarkLog(plan: BenchmarkPlan, note?: string): string[] {
   let at = BENCHMARK_START;
+  let cpu = 0;
+  // Around each CPU test: 980 at work, 20 taken by the host, and another core that did nothing.
+  const steal = (test: BenchmarkTest, end: number) => {
+    if (test.kind !== "cpu") return [];
+    cpu += end;
+    return [
+      line(`steal cpu  ${1000 + cpu * 980} 0 500 ${80000 + cpu * 900} 100 0 50 ${200 + cpu * 20}`),
+    ];
+  };
   const line = (text: string, seconds = 0) => {
     at += seconds;
     return `${at} ${text}`;
@@ -49,18 +58,18 @@ export function benchmarkLog(plan: BenchmarkPlan, note?: string): string[] {
   return [
     line("start"),
     ...(note === undefined ? [] : [line(`note ${base64(note)}`)]),
-    line("steal cpu  1000 0 500 80000 100 0 50 200 0 0"),
     line("udp 17"),
     line("tools sysbench fio openssl python3 curl oha", 10),
     ...plan.tests.flatMap((test) => [
       line(`begin ${test.id}`, 3),
+      ...steal(test, 0),
       ...Object.entries(recordedOutputs(test)).flatMap(([step, output]) =>
         [1, 2, 3].map((run) => line(`result ${test.id} ${step} ${run} ${base64(output)}`, 2)),
       ),
+      ...steal(test, 1),
       line(`end ${test.id}`),
     ]),
-    line("steal cpu  3000 0 1500 160000 200 0 100 620 0 0", 3),
-    line("udp 20"),
+    line("udp 20", 3),
     line("measured", 1),
     line("cleaned", 2),
     line("done"),
@@ -109,6 +118,8 @@ export class BenchmarkTestServer {
   silent = 0;
   /** What stays behind, as `left <what>`. */
   left: string[] = [];
+  /** The images on it; a root call through Docker brings the one it runs in. */
+  readonly images = new Set<string>();
   /** Changes the log a run will write. */
   change: (log: string[]) => string[] = (log) => log;
   /** Runs before each reading of the log. */
@@ -132,13 +143,22 @@ export class BenchmarkTestServer {
         timedOut: false,
       });
       if (name === "privilege") return answer(this.privilege);
+      const value = (key: string) =>
+        new RegExp(`^${key}='?\\\\?'?'?([^'\\\\\\n]*)`, "m").exec(text)?.[1] ?? "";
+      if (name === "benchmark-image") {
+        return answer(this.images.has(value("IMAGE")) ? "there" : "missing");
+      }
+      if (name === "benchmark-image-drop") {
+        this.images.delete(value("IMAGE"));
+        return answer("");
+      }
+      const root = /--pid=host .* (\S+) nsenter /.exec(command)?.[1];
+      if (root !== undefined) this.images.add(root);
       this.calls.push(name);
       if (this.silent > 0) {
         this.silent -= 1;
         return { ...answer(""), exitCode: 255, stderr: `ssh: connect to host ${host} port 22` };
       }
-      const value = (key: string) =>
-        new RegExp(`^${key}='?\\\\?'?'?([^'\\\\\\n]*)`, "m").exec(text)?.[1] ?? "";
       switch (name) {
         case "benchmark-look":
           return answer(this.lookOutput());

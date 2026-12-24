@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   benchmarkLookScript,
+  busyStealPercent,
   healthUrlOf,
   inspectBenchmark,
   parseBenchmarkLook,
@@ -216,6 +217,17 @@ describe("the look", () => {
     expect(stealPercent("cpu 0 0 0 0 0 0 0 0", "cpu 50 0 0 25 0 0 0 25 9 9")).toBe(25);
     expect(stealPercent("cpu 1 0 0 0 0 0 0 0", "cpu 1 0 0 0 0 0 0 0")).toBeUndefined();
     expect(stealPercent("", "cpu0 1")).toBeUndefined();
+  });
+
+  it("counts what the host took of the time the CPU was asked for, over several readings", () => {
+    // 90 at work and 10 taken; the 900 idle ones (another core's) don't count.
+    const one: [string, string] = ["cpu 0 0 0 0 0 0 0 0", "cpu 80 0 10 850 50 0 0 10"];
+    expect(busyStealPercent([one])).toBe(10);
+    const none: [string, string] = ["cpu 0 0 0 0 0 0 0 0", "cpu 100 0 0 0 0 0 0 0"];
+    expect(busyStealPercent([one, none])).toBe(5);
+    expect(busyStealPercent([])).toBeUndefined();
+    expect(busyStealPercent([["cpu 1 0 0 0 0 0 0 0", "cpu 1 0 0 5 0 0 0 0"]])).toBeUndefined();
+    expect(busyStealPercent([["", "cpu0 1"]])).toBeUndefined();
   });
 
   it("only reads: no redirection to a file, and no command that changes anything", () => {

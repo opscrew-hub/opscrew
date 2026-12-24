@@ -96,6 +96,17 @@ describe("the plan's file", () => {
     expect(planText(fileOf(bare), bare.plan)).toMatch(words);
   });
 
+  it("says what gets slower beside no app too, and what else pauses", () => {
+    const bare = choose({ facts: factsOf({ containers: [] }), jobs: ["web"] });
+    const text = planText(fileOf(bare), { ...bare.plan, app: null });
+    expect(text).not.toContain("nothing gets slower");
+    expect(text).toContain("Whatever else runs on the server answers more slowly meanwhile.");
+    expect(text).not.toContain("automatic scaling");
+    expect(planText(fileOf(), choose().plan)).toContain(
+      "automatic scaling, the rollback after a crash loop and scheduled restore drills pause",
+    );
+  });
+
   it("reads as a plan a person can approve", () => {
     expect(planText(fileOf(), choose().plan)).toMatchSnapshot();
   });
@@ -114,7 +125,7 @@ describe("the report", () => {
       cleanup: { complete: true, left: [] },
       internet: { measured: false },
     });
-    expect(report.stealPercent).toBeGreaterThan(0);
+    expect(report.stealPercent).toBe(2);
     expect(new Set(report.figures.map((figure) => figure.test))).toEqual(
       new Set(choose().plan.tests.map((test) => test.id)),
     );
@@ -125,6 +136,48 @@ describe("the report", () => {
       expect(figure.low <= figure.value && figure.value <= figure.high).toBe(true);
     }
     expect(reportText(report)).toMatchSnapshot();
+  });
+
+  it("takes the host's share only from around the CPU tests, and says nothing it doesn't know", () => {
+    const { report } = reportFrom((log) => [
+      // Outside a CPU test it is another figure: the server was idle.
+      `${BENCHMARK_START} steal cpu  0 0 0 0 0 0 0 0`,
+      ...log.filter(
+        (line, n) => !(/ steal /.test(line) && / begin cpu-all$/.test(log[n - 1] ?? "")),
+      ),
+      `${BENCHMARK_START + 900} steal cpu  1 0 0 0 0 0 0 9000`,
+    ]);
+    expect(report.stealPercent).toBe(2);
+    expect(reportText(report)).toContain(
+      "While the CPU tests were at work, the host gave 2.0 % of the CPU time they asked for to others",
+    );
+    const without = reportFrom((log) => log.filter((line) => !/ steal /.test(line))).report;
+    expect(without.stealPercent).toBeNull();
+    expect(reportText(without)).toContain("isn't known");
+  });
+
+  it("says when a test's own container reached its memory limit, and blames no server", () => {
+    const { report } = reportFrom((log) =>
+      log.flatMap((line) => {
+        if (!/ result service-db /.test(line)) return [line];
+        return / read 1 /.test(line)
+          ? [`${BENCHMARK_START + 30} failed service-db read 1 137 ${text64("Killed")}`]
+          : [];
+      }),
+    );
+    expect(report.outcome).toBe("completed");
+    expect(report.skipped.find((test) => test.id === "service-db")).toMatchObject({
+      code: "failed",
+      message: "Its throwaway container reached its own memory limit.",
+    });
+    const killed = reportFrom((log) => [
+      ...upTo(log, / end cpu-all$/),
+      `${BENCHMARK_START + 90} stopped killed`,
+      `${BENCHMARK_START + 92} done`,
+    ]).report;
+    expect(killed.reason?.message).toBe(
+      "The kernel ended a program on the server for lack of memory, and it wasn't the benchmark's, so OpsCrew stopped the benchmark.",
+    );
   });
 
   it("takes the middle one of the runs", () => {

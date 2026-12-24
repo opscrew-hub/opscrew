@@ -431,10 +431,10 @@ describe("runDesign for a server the user owns", () => {
       return (await runDesign(deps, { ownServer: { facts } })).chosen.summary;
     };
     const plain = await summaryWith([]);
-    expect(plain).not.toContain("benchmark");
+    expect(plain).not.toContain("measured");
     const measured = await summaryWith([report]);
     expect(measured).toContain(
-      "Its benchmark of 2026-10-01 (run 0123456789ab) measured 1,234 rounds of a fixed calculation a second on one core and 87 writes a second that wait until the disk has them.",
+      "A server of the same size, measured on 2026-10-01 (run 0123456789ab), managed 1,234 rounds of a fixed calculation a second on one core and 87 writes a second that wait until the disk has them.",
     );
     // Another machine's report, or an extra server's, changes nothing.
     const hardware = { ...report.hardware, cores: 8 };
