@@ -802,6 +802,7 @@ esac`;
       h.write("/srv/edge/compose.yaml", "name: opscrew-edge\nx-opscrew-edge-proxy: nginx\n");
       h.write("/srv/edge/sites/shop.conf", "server {\n}\n");
       h.write("/srv/edge/sites/shop.additions", "add_header X-Test 1;\n");
+      h.write("/srv/edge/sites/shop.closed", "<h1>Closed</h1>\n");
       h.write("/srv/edge/sites/blog.conf", "server {\n}\n");
       h.write("/srv/edge/tls/shop/origin.pem", "certificate\n");
       h.write("/srv/edge/tls/shop/origin.key", "placeholder key\n");
@@ -812,6 +813,7 @@ esac`;
       for (const gone of [
         "/srv/edge/sites/shop.conf",
         "/srv/edge/sites/shop.additions",
+        "/srv/edge/sites/shop.closed",
         "/srv/edge/tls/shop",
       ]) {
         expect(h.exists(gone)).toBe(false);
