@@ -140,6 +140,17 @@ describe("PoolClient", () => {
     });
   });
 
+  it("gives the provider's own advice where the status alone would mislead", async () => {
+    const hint = "Ask for a higher quota.";
+    const { client } = clientOf([json(403, { type: "quotas_exceeded" })], {
+      readError: () => ({ code: "quotas_exceeded", hint }),
+    });
+    expect(await failed(client.send("POST", "/servers", thing, { body: {} }))).toMatchObject({
+      apiCode: "quotas_exceeded",
+      hint,
+    });
+  });
+
   it("repeats a read after a server error, and never a change: it may have been made", async () => {
     const read = clientOf([json(503, {}), new Error("reset"), json(200, { id: 1 })]);
     expect(await read.client.read("/servers/1", thing)).toEqual({ id: 1 });
