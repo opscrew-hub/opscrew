@@ -96,6 +96,7 @@ import {
   untilSwitched,
 } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
+import { requireWholeData } from "./whole-data";
 
 /** Steps in order; a step at or after `migrated` has the data on the new side. */
 const STEPS: readonly Retarget["step"][] = [
@@ -758,6 +759,8 @@ export async function maintenanceWindow(
     await startWithoutCopy(session, fresh, waiting);
     return "done";
   }
+  // Before the first copy, and again once the window begins.
+  await requireWholeData(session, old, "copy");
   // The plan has no copies on other servers here, but one it had may still run until its deploy,
   // or until provision removes its server: found before any copy.
   const words = { again: `${RUN_COMMAND}${flags}`, abort: abortWords(plan, flags) };
@@ -844,6 +847,8 @@ export async function maintenanceWindow(
     await withDeploysPaused(deps, session.github, plan, session.services, RUN_COMMAND, async () => {
       // Again with the deploys paused: one that ended since may have started a copy.
       await requireCopiesStopped(deps, plan, session.services, words);
+      // A restore from a computer that doesn't know of the move may have failed since.
+      await requireWholeData(session, old, "copy");
       // The scheduled check opens no issue while the app is offline for the window. Paused last: a
       // window that never opens leaves it on.
       if (

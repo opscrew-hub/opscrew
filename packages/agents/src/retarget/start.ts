@@ -137,6 +137,7 @@ import {
   untilSwitched,
 } from "./texts";
 import type { MoveData, MoveTargetId, RetargetOptions, RetargetSummary } from "./types";
+import { requireWholeData } from "./whole-data";
 import { copiedWhole, mountWords } from "./window";
 
 /**
@@ -1412,6 +1413,8 @@ export async function startMove(
     if (copy !== undefined) session.copyVersion = { version: copy.version, taken: copy.taken };
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
+    // Data a restore left partly changed is not copied. A lost side is never read.
+    if (lost === undefined) await requireWholeData(session, old, "start");
     // The new Portainer's record and token, before any change.
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
     // The version the new side starts with, when it is the one that runs now.

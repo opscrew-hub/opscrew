@@ -777,6 +777,10 @@ offers a snapshot first), so back up your data first and restore it on the new t
   of `servers` has not been removed by `npx opscrew provision` yet. The window also looks at the
   other servers, twice, and doesn't start while a copy still runs there. It looks once more after the
   copy, and rolls back if one started meanwhile.
+- **An app in Portainer whose data a restore left partly changed:** the move would copy that data. Put
+  it back first with the `npx opscrew restore` command the refusal names. The move looks at its start,
+  before its first copy and once the maintenance window begins, and also stops when it can't read
+  that. A move already in progress is undone first, with `npx opscrew retarget --abort`.
 - **A move within one cloud provider,** unless [the old server is lost](#when-the-old-server-is-lost).
   For another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up

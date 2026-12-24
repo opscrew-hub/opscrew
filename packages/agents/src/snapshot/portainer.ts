@@ -113,14 +113,26 @@ export async function portainerPlace(run: SnapshotRun): Promise<PortainerPlace> 
     client: services.portainer?.client,
   });
   const environment = portainerTarget(plan.target).environmentId;
-  return {
-    docker: dockerClient(client.dockerProxyTransport(environment)),
+  return placeOf(client, dockerClient(client.dockerProxyTransport(environment)), {
     plan,
-    stack: portainerStackName(plan),
-    volume: portainerSnapshotsVolume(plan),
     recorded: connection.created.volumes,
     flags: run.flags,
-    guarded: () => stackGuarded(client, plan, portainerStackName(plan)),
+  });
+}
+
+/** The {@link PortainerPlace} of the app of `plan`, which `docker` reaches through `client`. */
+export function placeOf(
+  client: PortainerClient,
+  docker: DockerClient,
+  of: Pick<PortainerPlace, "plan" | "recorded" | "flags">,
+): PortainerPlace {
+  const stack = portainerStackName(of.plan);
+  return {
+    ...of,
+    docker,
+    stack,
+    volume: portainerSnapshotsVolume(of.plan),
+    guarded: () => stackGuarded(client, of.plan, stack),
   };
 }
 
