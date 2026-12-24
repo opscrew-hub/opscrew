@@ -8,7 +8,7 @@
 import { findExecutable } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { readServerAddresses } from "../shared";
+import { readServerAddresses, updateServerAddresses } from "../shared";
 import {
   DOMAIN,
   type MoveHarness,
@@ -286,24 +286,37 @@ describe.skipIf(!findExecutable("git"))("a complete copy whose old app never sta
     servesOnCopy(h, "orders after the copy");
   });
 
-  it("is not trusted once the old app ran again and another window began", async () => {
-    const h = await stoppedAfter("migrated");
-    h.hosts.fail = (ip, op) =>
-      ip === OLD_IPV4 && op === "start app"
-        ? { exitCode: 1, stdout: "", stderr: "docker is not running" }
-        : undefined;
-    await caught(abortRetarget(h.deps, { services: h.services, confirm: h.confirm }));
-    h.hosts.fail = undefined;
-    crashOn(h, "maintenance window");
-    await expect(run(h)).rejects.toThrow("interrupted");
-    expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
-    const old = dies(h);
-    const error = await caught(old.move());
-    expect(error.message).toContain("was not copied in full yet");
-    expect(error.hint).toContain("`opscrew retarget --abort --server-lost app`");
-    expect(await old.abort()).toMatchObject({ step: "aborted", done: true });
-    expect(old.touched).toEqual([]);
-  });
+  it.each([false, true])(
+    "is not trusted once the old app ran again and another window began (its record left: %s)",
+    async (unrecorded) => {
+      const h = await stoppedAfter("migrated");
+      h.hosts.fail = (ip, op) =>
+        ip === OLD_IPV4 && op === "start app"
+          ? { exitCode: 1, stdout: "", stderr: "docker is not running" }
+          : undefined;
+      await caught(abortRetarget(h.deps, { services: h.services, confirm: h.confirm }));
+      const copied = (await readServerAddresses(h.paths)).retarget?.copied;
+      expect(copied).toBeDefined();
+      h.hosts.fail = undefined;
+      crashOn(h, "maintenance window");
+      await expect(run(h)).rejects.toThrow("interrupted");
+      expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
+      expect((await readServerAddresses(h.paths)).retarget?.copied).toBeUndefined();
+      // Nor when that run ended before it could drop the record.
+      if (unrecorded) {
+        await updateServerAddresses(h.paths, (current) => ({
+          ...current,
+          retarget: { ...current.retarget, ...(copied === undefined ? {} : { copied }) },
+        }));
+      }
+      const old = dies(h);
+      const error = await caught(old.move());
+      expect(error.message).toContain("was not copied in full yet");
+      expect(error.hint).toContain("`opscrew retarget --abort --server-lost app`");
+      expect(await old.abort()).toMatchObject({ step: "aborted", done: true });
+      expect(old.touched).toEqual([]);
+    },
+  );
 });
 
 describe.skipIf(!findExecutable("git"))("an ordinary move whose server dies in the window", () => {

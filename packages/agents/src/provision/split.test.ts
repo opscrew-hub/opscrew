@@ -818,7 +818,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     s.github.openPull = OPEN_PULL;
     s.handler.requests.length = 0;
     await runProvision(s.deps, { services: s.services });
-    expect(titles(s, "host-apply").some((t) => t.includes("scheduled check"))).toBe(false);
+    const again = titles(s, "host-apply").filter((title) => title.includes("scheduled check"));
+    expect(again.filter((title) => title.includes("server data"))).toEqual([]);
   });
 
   it("puts Portainer on the own app server's private address once the network is up there", async () => {

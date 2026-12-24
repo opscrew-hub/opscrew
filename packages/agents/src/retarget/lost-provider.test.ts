@@ -2,7 +2,7 @@
 import { type CloudProvider, isCloudProvider } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { isLeftoverResource, isServerOf, isServerResource } from "./lost-provider";
+import { isLeftoverResource, isServerOf, isServerResource, leftBy } from "./lost-provider";
 
 /** The resources of a provider's module, as a plan or the state names them. */
 const resourcesOf = (provider: (typeof CLOUD_PROVIDERS)[number]) =>
@@ -43,5 +43,19 @@ describe("what a lost server leaves at its provider", () => {
     const firewall = { address: "module.server.terraform_data.firewall", type: "terraform_data" };
     expect(isServerResource(firewall)).toBe(false);
     expect(isLeftoverResource(firewall)).toBe(true);
+  });
+
+  it("is of a server given up only as the deletion of a leftover in its own module", () => {
+    const change = (
+      type: string,
+      module = "server_worker1",
+      action: "delete" | "update" = "delete",
+    ) => leftBy(["worker1"], { action, type, address: `module.${module}.${type}.this` });
+    expect(change("hcloud_firewall")).toBe("worker1");
+    expect(change("hcloud_server")).toBeUndefined();
+    expect(change("hcloud_volume")).toBeUndefined();
+    expect(change("hcloud_firewall", "server_worker1", "update")).toBeUndefined();
+    expect(change("hcloud_firewall", "server_worker10")).toBeUndefined();
+    expect(change("hcloud_firewall", "server")).toBeUndefined();
   });
 });

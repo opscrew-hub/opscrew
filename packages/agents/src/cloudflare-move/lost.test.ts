@@ -14,7 +14,7 @@ import { setDeployPause } from "../shared/deploy-pause";
 import { bucketKeyVariable, writeAppValues } from "../values/record";
 import { APP_BUCKET, BACKUPS_BUCKET, COPY_HOST } from "./buckets.fakes";
 import { finishMove } from "./finish";
-import { portainerFinishWorld, serverPointWorld } from "./finish.fakes";
+import { portainerFinishWorld, serverPointWorld, withOriginCertificate } from "./finish.fakes";
 import { pointAtB } from "./finish-point";
 import { type FinishWorld, finishWorld } from "./finish-removal.fakes";
 import { withoutServer } from "./lost.fakes";
@@ -131,6 +131,15 @@ describe.skipIf(!findExecutable("git"))("cloudflare move --finish --server-lost 
     expect(await moveOf(w)).toBeUndefined();
   });
 
+  it("stores New's origin certificate for the new server, and deploys nothing", async () => {
+    const w = await lose(await finishWorld("cloud", { step: "prepared" }));
+    await withOriginCertificate(w);
+    expect(await w.finish(LOST)).toMatchObject({ step: "finished", done: true });
+    expect(w.github.secrets.get("OPSCREW_ORIGIN_TLS")).toBeDefined();
+    expect(w.github.dispatches).toEqual([]);
+    expect(w.lost.touched).toEqual([]);
+  });
+
   it("refuses while the app still answers, with nothing changed", async () => {
     const w = await lose(await serverPointWorld());
     w.lost.domain.status = 200;
@@ -207,6 +216,19 @@ describe.skipIf(!findExecutable("git"))("cloudflare move --finish --server-lost 
     expect(await w.finish(LOST)).toMatchObject({ step: "finished", done: true });
     expect(w.github.variables.has(DEPLOY_PAUSED_VARIABLE)).toBe(false);
     expect(await exists(appProgressFile(w.environment.paths))).toBe(false);
+    expect(w.lost.touched).toEqual([]);
+  });
+
+  it("forgets that window as soon as it is over, should the finish stop later", async () => {
+    const w = await lose(await serverPointWorld());
+    await recordWindowStop(w.session.deps, "prod");
+    // The first approval after the app's own bucket and settings is the last one of this run.
+    w.answers.approve = () => w.github.secrets.size === 0;
+    await caught(w.finish(LOST));
+    expect(w.github.secrets.size).toBeGreaterThan(0);
+    expect((await readAppProgress(w.environment.paths)).window).toBeUndefined();
+    w.answers.approve = () => true;
+    expect(await w.finish()).toMatchObject({ step: "finished", done: true });
     expect(w.lost.touched).toEqual([]);
   });
 

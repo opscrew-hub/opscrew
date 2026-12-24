@@ -42,6 +42,23 @@ describe.skipIf(!findExecutable("git"))("two commands at once on a lost server's
     expect(await w.settle()).toMatchObject({ step: "switched", done: true });
   });
 
+  it("creates nothing for a move another one undid and began again", async () => {
+    const w = await lostWorld();
+    whileAsked(w, async () => {
+      await abort(w);
+      // The other one waits for its own approval, at the same step.
+      const yes = w.handler.answer;
+      w.handler.answer = (request) => (request.kind === "iac-apply" ? false : yes(request));
+      await caught(w.move(w.lose));
+      w.handler.answer = yes;
+    });
+    const error = await caught(w.move(w.lose));
+    expect(error.message).toContain("Another OpsCrew command changed this move");
+    expect(w.engine.applied).toEqual([]);
+    expect((await planOf(w)).retarget?.step).toBe("renamed");
+    expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+  });
+
   it("creates no second server once another one made it", async () => {
     const w = await lostWorld();
     let other: unknown;
