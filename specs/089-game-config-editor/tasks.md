@@ -505,7 +505,7 @@ them, and later tasks reuse them.
 One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's amendment for it on
 2026-12-24. T8918 comes last.
 
-- [ ] T8913 The grants: formats, selectors, packed members, session names
+- [x] T8913 The grants: formats, selectors, packed members, session names
   - **Owns:** `packages/plan-schema/src/game-server.ts`, `declared.ts` and their tests, the generated
     JSON schemas; `packages/secops/src/policies/game-server.ts` and its tests.
   - **Reads:** spec.md FR-8960 to FR-8964, FR-8966, FR-8969; plan.md D9 to D12, D15.
@@ -513,26 +513,26 @@ One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's 
     and on packed members; the console-command names of `cvars`; the three session names; every
     refusal says what to change; no plan without the new shapes changes a byte.
   - **Effort:** high.
-- [ ] T8914 The `cvars` adapter, and `//` comments in `keyvalue`
+- [x] T8914 The `cvars` adapter, and `//` comments in `keyvalue`
   - **Owns:** `packages/server-agent/src/game-config/cvars.ts`, `keyvalue.ts` and their tests and
     fixtures.
   - **Accept:** FR-8963, FR-8970, D11; one fixture in the shape of each engine D11 names; an attempt to break
     out of a value is refused; `keyvalue` files without `//` read and write as before.
   - **Effort:** high.
-- [ ] T8915 The `xml` and `yaml` adapters
+- [x] T8915 The `xml` and `yaml` adapters
   - **Owns:** `packages/server-agent/src/game-config/xml.ts`, `yaml.ts`, their tests and fixtures;
     `yaml` as a dev dependency there (approved).
   - **Accept:** FR-8961, FR-8962, D9, D10; the randomized comparison with the `yaml` library (seeded, at
     least 5,000 documents, under a minute); the shapes of 7 Days to Die, Barotrauma, Stationeers and
     MTA (XML), and of `spigot.yml`, `bukkit.yml`, `config/paper-global.yml` and Waterfall (YAML).
   - **Effort:** high.
-- [ ] T8916 Packed values, and the assignment formats `armacfg`, `sii`, `lua`, `toml`
+- [x] T8916 Packed values, and the assignment formats `armacfg`, `sii`, `lua`, `toml`
   - **Owns:** `packages/server-agent/src/game-config/packed.ts`, `ini.ts`, `assignments.ts` and their
     tests and fixtures.
   - **Accept:** FR-8964, FR-8969, SC-8910, D12, D15; the shapes of `PalWorldSettings.ini` and of each
     game FR-8969 names.
   - **Effort:** high.
-- [ ] T8917 Both runtimes, the approval and the guide
+- [x] T8917 Both runtimes, the approval and the guide
   - **Owns:** `packages/server-agent/src/game-config/edit.ts`, `adapter.ts`, `values.ts`, `main.ts`, the
     generated fragment; `packages/iac-templates/src/runtime/*game*`; `packages/connectors/ssh-host/src/native-game-agent.ts`;
     `packages/agents/src/design/run.ts`; `docs/guide/game-server-agent.md`; the Docker-gated test
@@ -542,7 +542,7 @@ One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's 
     runtimes; the guide replaces its list of unsupported formats, says what a later `exec` does, and
     that a start parameter wins over the file.
   - **Effort:** high.
-- [ ] T8918 One exact file in the game user's home
+- [x] T8918 One exact file in the game user's home
   - **Owns:** the files of T8913 and T8917, for `root` alone.
   - **Accept:** FR-8965, SC-8911, D13; the approval shows the full path.
   - **Effort:** high.
