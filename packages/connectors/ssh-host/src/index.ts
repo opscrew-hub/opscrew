@@ -50,6 +50,10 @@
  * `shares` never counts it as the last app. `inspectHost` with `rootImage` reads the records there.
  * `planJoin` (feature 095) lets the first app authorize a second app's deploy key from its join
  * request: a `join` plan of that one step, so the second app needs none of the first app's files.
+ * The benchmark of a server (feature 106): `inspectBenchmark` reads its hardware and load, and
+ * `startBenchmark` runs an approved `BenchmarkPlan` in a transient unit that brings its tools and
+ * throwaway databases and removes every one of them however it ends; `readBenchmark` follows it and
+ * `stopBenchmark` ends it. It is no host plan: it leaves nothing on the server.
  * See `specs/009-own-server/contracts/host-adapter.md`,
  * `specs/013-component-model/contracts/components.md`,
  * `specs/015-environments-runners/contracts/runners.md`,
@@ -133,6 +137,39 @@ export {
   poolCredentialText,
 } from "./autoscale-pool";
 export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";
+export {
+  type BenchmarkEvent,
+  type BenchmarkReading,
+  type BenchmarkRefusal,
+  type BenchmarkRemoval,
+  type BenchmarkStart,
+  parseBenchmarkEvent,
+  readBenchmark,
+  startBenchmark,
+  stopBenchmark,
+} from "./benchmark";
+export {
+  BENCHMARK_DIR,
+  BENCHMARK_LABEL,
+  BENCHMARK_UNIT,
+  type BenchmarkContainerFact,
+  type BenchmarkFacts,
+  BenchmarkFactsSchema,
+  BenchmarkRunIdSchema,
+  inspectBenchmark,
+  parseBenchmarkLook,
+  stealPercent,
+} from "./benchmark-look";
+export {
+  type BenchmarkPlan,
+  BenchmarkPlanSchema,
+  type BenchmarkServiceStep,
+  type BenchmarkServiceTest,
+  type BenchmarkTest,
+  type BenchmarkTestKind,
+  benchmarkPlanHash,
+} from "./benchmark-plan";
+export { packagesFor, renderBenchmarkScript, secretVariable } from "./benchmark-script";
 export {
   CANARY_ACTIONS,
   type CanaryAction,

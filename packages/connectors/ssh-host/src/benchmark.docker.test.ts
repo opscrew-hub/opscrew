@@ -1,0 +1,609 @@
+/**
+ * The benchmark on a real server (feature 106: SC-10601, SC-10602, FR-10606 to FR-10608): GitHub's
+ * own Ubuntu machine, which has systemd and Docker and is thrown away afterwards. Each case ends a
+ * run in another way, then checks that the server has what it had before: its packages, containers,
+ * images, volumes, networks, units and files, and the data of a database that runs there.
+ *
+ * It runs only with OPSCREW_DOCKER_TESTS=1 on GitHub's machine (or with OPSCREW_BENCHMARK_HOST=1
+ * on another one that may be used up), as it makes folders in /srv and a user.
+ */
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import type { RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type BenchmarkEvent, readBenchmark, startBenchmark, stopBenchmark } from "./benchmark";
+import { inspectBenchmark } from "./benchmark-look";
+import { type BenchmarkPlan, BenchmarkPlanSchema, benchmarkPlanHash } from "./benchmark-plan";
+import { packagesFor } from "./benchmark-script";
+
+const DEBIAN =
+  "debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c";
+const POSTGRES =
+  "postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb";
+const NODE =
+  "node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53";
+/** The image a login without sudo becomes root in, as the edge's is on a server OpsCrew made. */
+const BUSYBOX =
+  "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4";
+const OHA = {
+  name: "oha" as const,
+  version: "1.17.0",
+  url: "https://github.com/hatoo/oha/releases/download/v1.17.0/oha-linux-amd64",
+  sha256: "85c6eb98066b8c8bd513b2dd96fafd8f9863249ea653606bae1ca2e3a75c43d2",
+};
+
+const sh = (command: string, input?: string) => {
+  const done = spawnSync("sh", ["-c", command], {
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    ...(input === undefined ? {} : { input }),
+  });
+  return { code: done.status ?? 1, out: done.stdout, err: done.stderr };
+};
+const must = (command: string): string => {
+  const done = sh(command);
+  if (done.code !== 0) throw new Error(`${command}: ${done.err}${done.out}`);
+  return done.out.trim();
+};
+
+const skipReason =
+  process.env.OPSCREW_DOCKER_TESTS !== "1"
+    ? "set OPSCREW_DOCKER_TESTS=1 to run"
+    : process.env.GITHUB_ACTIONS !== "true" && process.env.OPSCREW_BENCHMARK_HOST !== "1"
+      ? "it needs a machine that may be used up (GitHub's, or OPSCREW_BENCHMARK_HOST=1)"
+      : !existsSync("/run/systemd/system") || sh("sudo -n true && docker info").code !== 0
+        ? "it needs systemd, Docker and sudo without a password"
+        : undefined;
+if (skipReason)
+  console.warn(`[connector-ssh-host] skipping the benchmark on a server: ${skipReason}`);
+
+/** This machine as the server; `login` runs every command as another user. */
+class Server implements RemoteExec {
+  readonly host = "this machine";
+  /** The command at work, for a connection that is cut. */
+  current: ChildProcess | undefined;
+  constructor(private readonly login?: string) {}
+  run(command: string, options: RemoteRunOptions = {}) {
+    const [file, args] = this.login
+      ? ["sudo", ["-n", "-u", this.login, "sh", "-c", command]]
+      : ["sh", ["-c", command]];
+    return new Promise<Awaited<ReturnType<RemoteExec["run"]>>>((resolve) => {
+      const child = spawn(file as string, args as string[], { stdio: "pipe" });
+      this.current = child;
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, options.timeoutMs ?? 600_000);
+      child.stdout.on("data", (data) => {
+        stdout += data;
+      });
+      child.stderr.on("data", (data) => {
+        stderr += data;
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(options.input ?? "");
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ exitCode: code ?? 255, stdout, stderr, timedOut });
+      });
+    });
+  }
+}
+
+const id = () =>
+  Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const COMMON = { seconds: 10, memoryMb: 128, writesMb: 0 };
+const RUNS = { runSeconds: 1, repeat: 2 };
+type Tests = BenchmarkPlan["tests"];
+const CPU: Tests = [{ kind: "cpu", id: "cpu-one", ...COMMON, ...RUNS, threads: 1 }];
+/** Several tests long enough for a case to interrupt. */
+const LONG: Tests = [
+  { kind: "cpu", id: "cpu-one", ...COMMON, runSeconds: 30, repeat: 3, threads: 1 },
+];
+
+/** A throwaway PostgreSQL of the image the app has, with `script` as the load on it. */
+const postgres = (
+  script: string,
+  inside: "service" | "tools" = "service",
+  image = POSTGRES,
+): Tests => [
+  {
+    kind: "service",
+    id: "service-db",
+    ...COMMON,
+    memoryMb: 512,
+    service: "postgres",
+    server: {
+      image,
+      hostname: "db",
+      environment: {
+        POSTGRES_USER: "app",
+        POSTGRES_DB: "app",
+        POSTGRES_PASSWORD: "@@password@@",
+      },
+      files: [],
+      dataDirs: ["/var/lib/postgresql/data"],
+      ownUser: false,
+      capabilities: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"],
+      memoryMb: 512,
+    },
+    secrets: [{ name: "password", format: "hex32" }],
+    ready: ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app"],
+    readySeconds: 90,
+    steps: [
+      {
+        id: "load",
+        in: inside,
+        script,
+        limitSeconds: 60,
+        repeat: 1,
+        measures: true,
+        memoryMb: 3000,
+      },
+    ],
+  },
+];
+
+const everything: Tests = [
+  { kind: "cpu", id: "cpu-one", ...COMMON, ...RUNS, threads: 1 },
+  {
+    kind: "memory",
+    id: "memory",
+    ...COMMON,
+    memoryMb: 256,
+    ...RUNS,
+    threads: [1, 2],
+    blockMb: 128,
+  },
+  { kind: "disk", id: "disk", ...COMMON, ...RUNS, fileMb: 256, ioMb: 64, syncMb: 8 },
+  { kind: "tls", id: "tls", ...COMMON, ...RUNS },
+  { kind: "wake", id: "wake", ...COMMON, ...RUNS },
+  {
+    kind: "web",
+    id: "web-shop",
+    ...COMMON,
+    ...RUNS,
+    container: { project: "shop", service: "app" },
+    url: "http://127.0.0.1:3000/healthz",
+    ratePerSecond: 20,
+  },
+  {
+    kind: "game",
+    id: "game-shop",
+    ...COMMON,
+    ...RUNS,
+    app: "shop",
+    container: { project: "shop", service: "app" },
+    protocol: "a2s",
+    port: 27015,
+    busy: true,
+  },
+  { kind: "sqlite", id: "sqlite", ...COMMON, ...RUNS },
+  ...postgres("pgbench -i -q -s 2 -U app app 2>&1 && pgbench -S -T 2 -c 4 -U app app"),
+];
+
+function planOf(tests: Tests, change: Partial<BenchmarkPlan> = {}): BenchmarkPlan {
+  return BenchmarkPlanSchema.parse({
+    kind: "benchmark",
+    version: 1,
+    server: {
+      name: "app",
+      model: "GitHub",
+      cores: 2,
+      memoryMb: 8192,
+      arch: "amd64",
+      virtualization: "kvm",
+    },
+    after: null,
+    mode: "docker",
+    tools: {
+      image: DEBIAN,
+      packages: packagesFor(tests),
+      downloads: tests.some((test) => test.kind === "web") ? [OHA] : [],
+      seconds: 60,
+    },
+    apps: ["shop"],
+    units: [],
+    limits: { minAvailableMb: 200, minFreeDiskMb: 2048, maxMemoryPressure: 50 },
+    totalSeconds: 300,
+    maxSeconds: 1200,
+    tests,
+    ...change,
+  });
+}
+
+/** What the server has: what a run may not change. */
+function inventory(): Record<string, string[]> {
+  const lines = (command: string) =>
+    must(command)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "")
+      .sort();
+  return {
+    packages: lines("dpkg-query -W"),
+    containers: lines("docker ps -a --no-trunc --format '{{.ID}} {{.Names}}'"),
+    running: lines("docker ps --no-trunc --format '{{.ID}} {{.Names}}'"),
+    images: lines(
+      "docker images -a --digests --no-trunc --format '{{.ID}} {{.Repository}} {{.Tag}} {{.Digest}}'",
+    ),
+    volumes: lines("docker volume ls --format '{{.Name}}'"),
+    networks: lines("docker network ls --no-trunc --format '{{.ID}} {{.Name}}'"),
+    // Only units a run could have made: the machine's own timers come and go.
+    units: lines(
+      "systemctl list-units --all --plain --no-legend | awk '{print $1}' | grep -i -e opscrew -e '^run-' || true",
+    ),
+    places: lines(
+      "sudo -n find /etc /var/lib /srv /opt /run /tmp /root -maxdepth 1 | grep -v -e '/tmp/' -e 'systemd-private' || true",
+    ),
+    database: lines(
+      `docker exec bench-shop-db psql -XAt -U app app -c "select count(*), sum(n), md5(string_agg(t, ',' order by n)) from kept" -c "select pg_snapshot_xmax(pg_current_snapshot())"`,
+    ),
+    files: lines("sudo -n find /srv/apps -printf '%p %y %s %U %m %T@\\n'"),
+  };
+}
+
+/** Files that changed since `marker`, a deleted one by its folder; the machine's own work aside. */
+function changedSince(marker: string): string[] {
+  const own = [
+    "^/var/lib$",
+    "^/tmp$",
+    "^/srv$",
+    "^/var/lib/(docker|containerd|waagent|systemd|private|dhcp|logrotate|NetworkManager|chrony|apt/daily|update-notifier|ubuntu-advantage|snapd|cloud|walinuxagent|command-not-found|plocate|php|dpkg/lock|sudo)(/|$)",
+    "^/tmp/(opscrew-|vitest|node-|tsx-|clr-|runner|\\.)",
+    marker,
+  ];
+  return must(
+    `sudo -n find /etc /usr /var/lib /tmp /srv /opt /root -xdev -cnewer ${marker} 2>/dev/null || true`,
+  )
+    .split("\n")
+    .filter((path) => path !== "" && !own.some((pattern) => new RegExp(pattern).test(path)));
+}
+
+describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
+  const server = new Server();
+  const marker = "/tmp/opscrew-benchmark-marker";
+  let before: Record<string, string[]>;
+
+  /** Every way a run can end leaves the server as it was. */
+  const expectAsBefore = () => {
+    const now = inventory();
+    for (const [name, list] of Object.entries(before)) expect(now[name], name).toEqual(list);
+    expect(changedSince(marker)).toEqual([]);
+  };
+  const start = async (
+    tests: Tests,
+    change: Partial<BenchmarkPlan> = {},
+    resultsSeconds = 600,
+    on = server,
+  ) => {
+    const plan = planOf(tests, change);
+    const run = id();
+    const result = await startBenchmark(on, {
+      plan,
+      run,
+      approvedHash: benchmarkPlanHash(plan),
+      rootImage: BUSYBOX,
+      resultsSeconds,
+    });
+    return { run, result };
+  };
+  const follow = async (run: string, on = server): Promise<BenchmarkEvent[]> => {
+    const events: BenchmarkEvent[] = [];
+    let from = 1;
+    for (;;) {
+      const reading = await readBenchmark(on, run, from);
+      events.push(...reading.events);
+      from = reading.next;
+      if (reading.state !== "working") return events;
+    }
+  };
+  const until = async (what: string, test: () => boolean, seconds = 120) => {
+    const end = Date.now() + seconds * 1000;
+    while (!test()) {
+      if (Date.now() > end) {
+        throw new Error(
+          `${what} did not happen: ${sh("sudo -n sh -c 'tail -n 3 /var/lib/opscrew-benchmark/*/log; journalctl -u opscrew-benchmark -n 30 --no-pager'").out}`,
+        );
+      }
+      await pause(300);
+    }
+  };
+  const working = () => sh("systemctl is-active opscrew-benchmark").code === 0;
+  const runs = (part: string) =>
+    sh(`docker ps -q --filter label=opscrew.benchmark --filter name=${part}`).out.trim() !== "";
+
+  beforeAll(async () => {
+    for (const image of [POSTGRES, NODE, BUSYBOX]) must(`docker pull -q ${image}`);
+    // GitHub's machine has some Debian images already; the tools' own has to be the run's to bring.
+    sh(`docker image rm -f ${DEBIAN}`);
+    must(
+      "sudo -n mkdir -p /srv/apps/shop/.snapshots /srv/data && sudo -n touch /srv/apps/shop/.start.lock && sudo -n sh -c 'echo keep > /srv/apps/shop/compose.yaml'",
+    );
+    must("id bench-deploy > /dev/null 2>&1 || sudo -n useradd -m -G docker bench-deploy");
+    must(
+      `docker run -d --name bench-shop-db --label com.docker.compose.project=shop --label com.docker.compose.service=db -e POSTGRES_USER=app -e POSTGRES_DB=app -e POSTGRES_HOST_AUTH_METHOD=trust --health-cmd 'pg_isready -h 127.0.0.1 -U app' --health-interval 1s ${POSTGRES} -c autovacuum=off`,
+    );
+    const app = `
+      require("node:http").createServer((q, a) => a.end("ok")).listen(3000);
+      const game = require("node:dgram").createSocket("udp4");
+      game.on("message", (m, r) => game.send(m.length === 25
+        ? Buffer.from([255, 255, 255, 255, 0x41, 1, 2, 3, 4])
+        : Buffer.concat([Buffer.from([255, 255, 255, 255, 0x49, 17]), Buffer.from("name\\0map\\0")]), r.port, r.address));
+      game.bind(27015);`;
+    const run = spawnSync(
+      "docker",
+      [
+        "run",
+        "-d",
+        "--name",
+        "bench-shop-app",
+        "--label",
+        "com.docker.compose.project=shop",
+        "--label",
+        "com.docker.compose.service=app",
+        "--health-cmd",
+        "wget -q -O- http://127.0.0.1:3000/healthz",
+        "--health-interval",
+        "1s",
+        "--health-retries",
+        "1",
+        NODE,
+        "node",
+        "-e",
+        app,
+      ],
+      { encoding: "utf8" },
+    );
+    if (run.status !== 0) throw new Error(run.stderr);
+    // Names like the run's own, which are not its own.
+    must("docker volume create opscrew-benchmark-kept");
+    must(
+      `docker create --name opscrew-benchmark-kept-server --label opscrew.other=1 ${BUSYBOX} true`,
+    );
+    must("sudo -n mkdir -p /srv/data/.opscrew-benchmark-kept");
+    await until(
+      "the database",
+      () => sh("docker exec bench-shop-db pg_isready -h 127.0.0.1 -U app").code === 0,
+    );
+    must(
+      `docker exec bench-shop-db psql -qXAt -U app app -c "create table kept as select n, 'row ' || n as t from generate_series(1, 1000) n"`,
+    );
+    await until(
+      "the app's health",
+      () => sh("docker ps --filter health=healthy -q | wc -l").out.trim() === "2",
+    );
+    must("command -v fio cyclictest sysbench; true");
+    await pause(1500);
+    must(`touch ${marker}`);
+    before = inventory();
+  }, 600_000);
+
+  afterAll(async () => {
+    await stopBenchmark(server);
+    sh(
+      "docker rm -fv bench-shop-db bench-shop-app opscrew-benchmark-kept-server; docker volume rm opscrew-benchmark-kept",
+    );
+    sh(
+      `sudo -n rm -rf /srv/apps/shop /srv/data/.opscrew-benchmark-kept; sudo -n userdel -r bench-deploy; rm -f ${marker}`,
+    );
+  }, 600_000);
+
+  it("measures everything, then leaves the server as it was", async () => {
+    const facts = await inspectBenchmark(server);
+    console.log(JSON.stringify(facts));
+    expect(facts).toMatchObject({ docker: true, systemd: true, apps: ["shop"], leftovers: [] });
+    expect(facts.containers.find((c) => c.service === "app")?.healthUrl).toBe(
+      "http://127.0.0.1:3000/healthz",
+    );
+    const began = Date.now();
+    const { run, result } = await start(everything);
+    expect(result).toEqual({ started: true });
+    // The app's own start lock is held, so no deploy or timer touches it meanwhile.
+    expect(sh("sudo -n flock -n /srv/apps/shop/.start.lock true").code).not.toBe(0);
+    // A second one refuses, and says until when.
+    const second = await start(CPU);
+    expect(second.result).toMatchObject({ started: false, refusal: { why: "running", run } });
+    expect((await inspectBenchmark(server)).running?.id).toBe(run);
+    const events = await follow(run);
+    for (const event of events) console.log(JSON.stringify(event).slice(0, 6000));
+    console.log(`the run took ${Math.round((Date.now() - began) / 1000)} s`);
+    expect(
+      events.filter((event) => ["failed", "skipped", "stopped", "left"].includes(event.event)),
+    ).toEqual([]);
+    for (const test of everything) {
+      expect(
+        events.some((event) => event.event === "result" && event.test === test.id),
+        test.id,
+      ).toBe(true);
+    }
+    // Already while its results wait, only the run's own folder is still there.
+    expect(sh("docker ps -aq --filter label=opscrew.benchmark").out).toBe("");
+    expect(sh("sudo -n flock -n /srv/apps/shop/.start.lock true").code).toBe(0);
+    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expectAsBefore();
+    expect(await stopBenchmark(server)).toEqual({ found: false, clean: true });
+  }, 900_000);
+
+  it("goes on after a test that fails, and removes that too", async () => {
+    const { run } = await start([...postgres("echo no >&2; exit 7"), ...CPU]);
+    const events = await follow(run);
+    expect(events.find((event) => event.event === "failed")).toMatchObject({
+      test: "service-db",
+      code: 7,
+      error: "no\n",
+    });
+    expect(events.some((event) => event.event === "result" && event.test === "cpu-one")).toBe(true);
+    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expectAsBefore();
+  }, 600_000);
+
+  it("removes itself when nobody comes back after the connection was cut", async () => {
+    // The connection drops while the results are read, and nobody asks again.
+    const { run } = await start([...CPU, ...postgres("pgbench -i -q -U app app")], {}, 15);
+    void readBenchmark(server, run, 1).catch(() => {});
+    await pause(2000);
+    server.current?.kill("SIGKILL");
+    await until("the run's end", () => !working(), 400);
+    expectAsBefore();
+  }, 600_000);
+
+  it("leaves nothing when the connection drops during the start", async () => {
+    for (const wait of [150, 700, 1500]) {
+      const starting = start(LONG).catch(() => {});
+      await pause(wait);
+      server.current?.kill("SIGKILL");
+      await starting;
+      expect(await stopBenchmark(server)).toMatchObject({ clean: true });
+    }
+    expectAsBefore();
+  }, 600_000);
+
+  it("stops when asked, in the middle of a throwaway database", async () => {
+    await start(postgres("sleep 50"));
+    await until("the database's load", () => runs("server"));
+    await pause(4000);
+    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expectAsBefore();
+  }, 600_000);
+
+  it("stops by itself when the memory runs out", async () => {
+    const available = Number(
+      must("awk '$1 == \"MemAvailable:\" {print int($2 / 1024)}' /proc/meminfo"),
+    );
+    // The limit is set high, so that the machine isn't really brought to its end.
+    const eat = `python3 -c "
+import time
+kept = []
+for _ in range(40):
+    kept.append(b'x' * (64 * 1024 * 1024)); time.sleep(0.2)
+time.sleep(40)"`;
+    const { run } = await start([...postgres(eat, "tools"), ...CPU], {
+      limits: { minAvailableMb: available - 1500, minFreeDiskMb: 2048, maxMemoryPressure: 50 },
+    });
+    const events = await follow(run);
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "memory" });
+    // Nothing starts after it.
+    expect(events.some((event) => event.event === "begin" && event.test === "cpu-one")).toBe(false);
+    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expectAsBefore();
+  }, 600_000);
+
+  it("stops when the kernel kills a process", async () => {
+    const eat = `python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"; sleep 5`;
+    const { run } = await start(postgres(eat, "tools"));
+    const events = await follow(run);
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "killed" });
+    expect(await stopBenchmark(server)).toMatchObject({ clean: true });
+    expectAsBefore();
+  }, 600_000);
+
+  it("stops when an app on the server gets unhealthy", async () => {
+    const { run } = await start(LONG);
+    await until("the test", () => runs("load"));
+    must("docker pause bench-shop-app");
+    const events = await follow(run);
+    must("docker unpause bench-shop-app");
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({
+      why: "app",
+      app: "shop",
+    });
+    expect(await stopBenchmark(server)).toMatchObject({ clean: true });
+    await until(
+      "the app's health",
+      () => sh("docker ps --filter health=healthy -q | wc -l").out.trim() === "2",
+    );
+    expectAsBefore();
+  }, 600_000);
+
+  it("is removed when the runner is killed", async () => {
+    await start(postgres("sleep 50"));
+    await until("the database", () => runs("server"));
+    must("sudo -n systemctl kill -s KILL opscrew-benchmark");
+    await until(
+      "the unit's end",
+      () => !working() && sh("systemctl is-failed opscrew-benchmark").code !== 0,
+    );
+    // Nobody ran another command: systemd's own ExecStopPost removed it.
+    expectAsBefore();
+  }, 600_000);
+
+  it("names and removes what a power cut left", async () => {
+    const { run } = await start(postgres("sleep 50"));
+    await until("the database", () => runs("server"));
+    // Without its own script the unit's end can remove nothing, as when the power goes.
+    must(
+      `sudo -n mv /var/lib/opscrew-benchmark/${run}/run.sh /var/lib/opscrew-benchmark/${run}/gone.sh`,
+    );
+    must("sudo -n systemctl kill -s KILL opscrew-benchmark");
+    await until("the unit's end", () => !working());
+    await pause(1000);
+    const facts = await inspectBenchmark(server);
+    expect(facts.leftovers.map((left) => left.id)).toEqual([run]);
+    expect(facts.containers.some((c) => c.image === POSTGRES && c.project === undefined)).toBe(
+      false,
+    );
+    // The next run removes it before it starts its own.
+    const next = await start(CPU);
+    expect(next.result).toEqual({ started: true });
+    expect(sh("docker ps -aq --filter label=opscrew.benchmark --filter name=server").out).toBe("");
+    await follow(next.run);
+    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expectAsBefore();
+  }, 600_000);
+
+  it("starts beside nothing else that is at work on the app", async () => {
+    must("sudo -n sh -c 'echo \"rotation abc\" > /srv/apps/shop/.snapshots/.held'");
+    expect((await start(CPU)).result).toEqual({
+      started: false,
+      refusal: { why: "held", app: "shop", line: "rotation abc" },
+    });
+    must("sudo -n rm /srv/apps/shop/.snapshots/.held");
+    const deploy = spawn("sudo", ["-n", "flock", "/srv/apps/shop/.start.lock", "sleep", "8"]);
+    await pause(500);
+    expect((await start(CPU)).result).toEqual({
+      started: false,
+      refusal: { why: "busy", app: "shop" },
+    });
+    await until("the refused run's end", () => !working());
+    expect(existsSync("/var/lib/opscrew-benchmark")).toBe(false);
+    await new Promise((resolve) => deploy.on("close", resolve));
+    // The held file changed its folder's time.
+    must(`touch ${marker}`);
+    before = inventory();
+  }, 300_000);
+
+  it("runs for a login that becomes root through Docker only", async () => {
+    const deploy = new Server("bench-deploy");
+    const { run, result } = await start(CPU, {}, 600, deploy);
+    expect(result).toEqual({ started: true });
+    const events = await follow(run, deploy);
+    expect(events.some((event) => event.event === "result")).toBe(true);
+    expect(await stopBenchmark(deploy, { rootImage: BUSYBOX })).toEqual({
+      found: true,
+      clean: true,
+    });
+    expectAsBefore();
+  }, 600_000);
+
+  it("runs without Docker, as nobody, and installs nothing", async () => {
+    const native = everything.flatMap((test): Tests => {
+      if (test.kind === "web" || test.kind === "service" || test.kind === "game") return [];
+      return [test];
+    });
+    const { run } = await start(native, { mode: "host", dataPath: "/srv/data" });
+    await until("a tool", () => sh("pgrep -u nobody sysbench").code === 0, 200);
+    const events = await follow(run);
+    for (const event of events) console.log(JSON.stringify(event).slice(0, 1500));
+    expect(
+      events.filter((event) => ["failed", "skipped", "stopped", "left"].includes(event.event)),
+    ).toEqual([]);
+    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expectAsBefore();
+  }, 600_000);
+});
