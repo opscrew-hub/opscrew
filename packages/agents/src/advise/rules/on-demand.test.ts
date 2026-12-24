@@ -94,6 +94,12 @@ describe("onDemandRules", () => {
       kind: "manual",
       text: expect.stringContaining("`scaling.pool` to `provider: hetzner` and `location: nbg1`"),
     });
+    // What it takes besides the plan: a project and a token of its own, and a deploy between two runs.
+    expect(proposal?.apply).toMatchObject({
+      text: expect.stringMatching(
+        /project at Hetzner for these servers alone.*OPSCREW_CONTROLLER_HCLOUD_TOKEN.*`opscrew provision`\. Merge OpsCrew's pull request and let it deploy, then run `opscrew provision` again: it tries one server/,
+      ),
+    });
   });
 
   it("names where it can be done, that nothing has to move, and a move's price, from elsewhere", async () => {
@@ -139,6 +145,12 @@ describe("onDemandRules", () => {
   it("proposes nothing with something in the way of a second copy", async () => {
     const kept = { ...plan, storage: { files: { dir: "uploads" } } } as DeployPlan;
     expect(onDemand(await readings({ plan: kept }))).toEqual([]);
+  });
+
+  it("proposes nothing where the private network is Tailscale alone, which the plan refuses", async () => {
+    const mesh = { provider: "tailscale", tags: ["tag:opscrew-shop"] };
+    const meshOnly = { ...plan, network: { members: [], mesh } } as unknown as DeployPlan;
+    expect(onDemand(await readings({ plan: meshOnly }))).toEqual([]);
   });
 
   it("compares the kept web servers with the same servers on demand", async () => {
