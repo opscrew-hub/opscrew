@@ -94,8 +94,14 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
  * (to another target, `opscrew retarget`, or of a service between the app's servers) or a run of
  * the environment's deploy workflow is queued or in progress, naming it. This computer without the
  * local runner deploys only through `opscrew provision`, whose lock the script waits for.
+ * `opens`: `opscrew maintenance off`, the only way out of a closed app, so a service's move doesn't
+ * stop it.
  */
-export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Promise<void> {
+export async function requireNoDeployOrMove(
+  run: SnapshotRun,
+  what: string,
+  o: { opens?: true } = {},
+): Promise<void> {
   const { deps, plan, environment, flags, services } = run;
   const retarget = moveInProgress(plan);
   if (retarget !== undefined) {
@@ -105,7 +111,7 @@ export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Pro
       { hint: retarget.hint },
     );
   }
-  if (plan.move !== undefined) {
+  if (plan.move !== undefined && o.opens !== true) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${plan.move.service} moves between the app's servers, so OpsCrew does not ${what} until the move is finished. ${NOTHING_CHANGED}`,

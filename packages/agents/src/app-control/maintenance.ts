@@ -238,7 +238,7 @@ export async function maintainApp(
   if (refused !== undefined) throw refused;
   const page = verb === "on" ? await readMaintenancePage(deps.paths, plan) : undefined;
   const doing = verb === "on" ? "close the app" : "open the app";
-  await requireNoDeployOrMove(run, doing);
+  await requireNoDeployOrMove(run, doing, verb === "off" ? { opens: true } : {});
 
   const created = createdCopiesOf(plan).map((copy) => copy.server);
   if (verb === "on") {

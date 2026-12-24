@@ -10,6 +10,7 @@ import {
   AGENT_PROXY_SERVICE,
   AGENT_SERVICE,
   appDir,
+  canClose,
   DEPLOY_SECRETS,
   deploySecretName,
   edgeProxy,
@@ -40,6 +41,7 @@ import {
 } from "../retarget/server-ops";
 import { downtimeMinutes, MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
+import { closedRefusal, readClosed } from "../shared/closed";
 import { codeOf, hintOf } from "../shared/errors";
 import {
   reloadAgent,
@@ -118,8 +120,22 @@ interface WindowSetup {
   target: CheckPauseTarget;
 }
 
+/**
+ * Stops a window of an app that `opscrew maintenance on` closed (feature 107): each one ends, or
+ * goes back, with the app running.
+ */
+async function requireOpenApp({ deps, plan, move, app }: MoveRun): Promise<void> {
+  if (!canClose(plan) || (await readClosed(app.remote, plan.app.name)) === undefined) return;
+  const { root, environment, app: key } = deps.paths;
+  throw closedRefusal(
+    `move ${move.service} to ${serverWords(move.to)}`,
+    await commandFlags(root, environment, key),
+  );
+}
+
 async function windowSetup(run: MoveRun): Promise<WindowSetup> {
   const { deps, plan, move, services } = run;
+  await requireOpenApp(run);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   const service = plan.services.find((each) => each.name === move.service);
   return {
@@ -136,6 +152,7 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
 
 /**
  * The window, from `deployed` to `switched`:
+ * - refused while the app is closed for maintenance ({@link requireOpenApp}), then again once approved;
  * - before any change: the app's settings on its server read and their switch prepared (refused
  *   when they don't hold the database's address as OpsCrew writes it), the app started on the old
  *   copy when an earlier window stopped it before the switch, and for a copy the database's size
@@ -200,6 +217,7 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
   const sized = { ...run, plan };
   const approval = await approveWindow(sized, ops, env, copies ? size : undefined);
   return withDeploysPaused(deps, github, plan, run.services, "opscrew provision", async () => {
+    await requireOpenApp(sized);
     // Again with the deploys paused: one that ended since may have started a copy.
     await requireCopiesStopped(deps, plan, run.services, words);
     // The scheduled check opens no issue while the app is offline for the window.
@@ -267,6 +285,7 @@ async function rollForward(
   );
   const approval = await approveWindow(run, ops, { ...env, switched: true }, undefined);
   return withDeploysPaused(deps, github, plan, run.services, "opscrew provision", async () => {
+    await requireOpenApp(run);
     await changeCheckPause(deps, target, plan, "retarget", "provision", approval);
     try {
       if (env.after !== env.before) await storeAppEnv(deps, github, plan, env, "after");
