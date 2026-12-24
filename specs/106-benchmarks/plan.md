@@ -12,6 +12,8 @@
      `valkey-benchmark` from its cache image. T10602 confirms that each image has its tool;
    - `sysbench`, `fio` and `rt-tests` (`cyclictest`) from Debian's packages, installed inside a
      `debian` slim container pinned by digest in `pins.ts`;
+   - memory with `sysbench memory` (in order and `rnd`) and TLS with `openssl speed`, in that same
+     container. The memory test's block stays below the container's limit, so it can't push an app out;
    - HTTP at a fixed rate with `oha`, a release binary pinned by checksum. `wrk` and `ab` understate
      slow answers (R1), and p99 needs a fixed rate.
 3. **Without Docker** (a native game server), the Debian packages are unpacked into the run's folder and
@@ -54,6 +56,8 @@
     `opscrew-tuning.service`. The step already keeps the values from before for the undo.
 11. **Radio and game figures:** `cyclictest` shows how steady the CPU is for a game's tick. UDP is read
     from the kernel's counters while the game runs; there is no synthetic UDP score.
+    The status query during a run is the one that shows what players would feel; simulated players aren't
+    built, because each game has its own protocol.
 
 ## Tests
 
