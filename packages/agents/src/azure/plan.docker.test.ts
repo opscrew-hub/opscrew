@@ -148,7 +148,7 @@ describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#
         setFlags: [`compute=${compute}`, ...sets],
         env: { ...env, APP_SECRET },
         facts: {
-          envVars: [secret("APP_SECRET"), secret("REDIS_URL"), secret("DATABASE_URL")],
+          envVars: [secret("APP_SECRET"), secret("DATABASE_URL"), secret("REDIS_URL")],
           services: [
             { kind: "redis", evidence: ["dependency:ioredis"], variable: "REDIS_URL" },
             { kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] },
