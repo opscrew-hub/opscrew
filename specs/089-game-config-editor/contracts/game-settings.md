@@ -52,15 +52,23 @@ format or a new error code doesn't. A reader ignores fields it doesn't know.
 }
 ```
 
-- Each of `settings` is a complete typed field: it can go into `writableConfigs[].fields` as it is.
+- Each of `settings` is a complete typed field: it can go into `writableConfigs[].fields` as it is,
+  without `empty` when it has one.
+- `empty`: `true` on a name without a value, left out on every other setting. Only
+  `opscrew game settings <file> --show-empty` gives such entries, after the settings with a value. The
+  mark is no part of the field, and a plan refuses it there. A reader may ignore it.
 - `access` is the most a grant may give. `read` means a plan refuses `read-write` for it.
 - `text`: how the file spells true and false. Left out when it is `true` and `false`.
 - `format`: a file that could be OpenRA's or another YAML shows as `yaml`; ask again with `--format`.
 - `hidden`: settings left out because their name is shaped like a secret, or their value is, holds or
   looks like one.
-- `withoutValue`: names that stand in the file without a value, as many of Unturned's do. They aren't in
-  `settings`, because a stray word, a password too, looks the same. A person grants one by naming it:
-  `--allow` takes it, and it counts as text.
+- `withoutValue`: how many names stand in the file without a value, as many of Unturned's do, whether
+  they are listed or not. They are in `settings` only with `--show-empty`, because a stray word, a
+  password too, looks the same, and such a word can be part of a text that isn't a setting. The flag
+  lists them only when the format is certain: something in the file is in a block, or `--format` was
+  given. Otherwise it changes nothing. A name shaped like a secret or a token is never listed, only
+  counted in `hidden`. `--allow` takes a name the person knows, with or without the flag, and it counts
+  as text. The MCP tool has no such flag and gives only the number.
 - `unplaced`: lists, blocks and values that no grant can name or the format can't place.
 - `file.path`, `file.root` and `format` are the typed entry's `path`, `root` and `format`.
 
@@ -70,6 +78,9 @@ for a name that isn't safe in a shell, such as `$(id)`. The pointers here always
 
 With `--allow` or `--allow-all`, the same shape has `granted` too. The MCP tool never grants, so it
 never has it.
+
+`--allow-all` grants every setting with a value, and the names without one only together with
+`--show-empty`. A plan grants at most 200 settings of one file; above that the answer is `not-granted`.
 
 ```json
 {
