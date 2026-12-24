@@ -166,6 +166,27 @@ export class FakeResourceManager {
     }
   }
 
+  /** What somebody adds to the deployed app in Azure's portal. */
+  setByHand(): void {
+    for (const { path, body } of [...this.#resources.values()]) {
+      const { type } = kindOf(path);
+      if (type === "microsoft.app/containerapps") {
+        const [container] = at(body, "properties", "template", "containers") as Json[];
+        const env = (container?.env ?? []) as Json[];
+        env.push({ name: "MAIL_KEY", value: "by-hand" }, { name: "SMTP_KEY", secretRef: "smtp" });
+        const secrets = at(body, "properties", "configuration", "secrets") as Json[];
+        secrets.push({ name: "smtp", value: "by-hand" });
+      }
+      if (type === "microsoft.web/sites/config" && path.endsWith("/appsettings")) {
+        Object.assign(body.properties as Json, { MAIL_KEY: "by-hand" });
+      }
+      if (type === "microsoft.web/sites") {
+        const properties = { main: { value: "Server=by-hand", type: "SQLAzure" } };
+        this.#put(`${path}/config/connectionstrings`, { properties });
+      }
+    }
+  }
+
   #role(url: URL, path: string): Json | undefined {
     const wanted = /roleName eq '([^']+)'/.exec(url.searchParams.get("$filter") ?? "")?.[1];
     const role = (name: string) => ({

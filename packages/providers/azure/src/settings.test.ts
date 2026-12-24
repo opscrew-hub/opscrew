@@ -1,4 +1,5 @@
 /** What gives an app on Azure its settings, its registry and its connections (issue #540). */
+import { createHash } from "node:crypto";
 import {
   type AzurePreset,
   type AzureTarget,
@@ -210,7 +211,7 @@ describe("the infrastructure of an app on Azure (#540)", () => {
       "    ignore_changes = [secret, template[0].container[0].env, template[0].container[0].image]\n",
     );
     expect(files(design([], ["compute=app-service"]))["compute.tf"]).toContain(
-      "    ignore_changes = [app_settings, site_config[0].application_stack]\n",
+      "    ignore_changes = [app_settings, connection_string, site_config[0].application_stack]\n",
     );
   });
 
@@ -751,5 +752,252 @@ describe("the values an app's Key Vault has (#540)", () => {
     const closed = connect(() => denied("ForbiddenByFirewall"));
     await expect(closed.connector.writeSecrets(write)).rejects.toThrow(/HTTP 403/);
     expect(closed.asked).toHaveLength(1);
+  });
+});
+
+describe("the variables of an app that runs at Azure (#540)", () => {
+  const app = { region: "westeurope", appName: "shop", environment: "prod" };
+  const none = { settings: {}, former: {} };
+  const GROUP =
+    "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-opscrew-shop-prod/providers";
+  const CONTAINER_APP = `${GROUP}/Microsoft.App/containerApps/opscrew-shop-prod`;
+  const TEAM = "https://kv-team.vault.azure.net";
+  const names = azureUniqueNames("shop", "prod", azureUniquePart("sub-1", "shop", "prod"));
+  /** The web app's address; OpsCrew 0.2.17 gave it a name without a part of its own. */
+  const site = (name: string) => `${GROUP}/Microsoft.Web/sites/${name}/config`;
+
+  /** An Azure that has `there` at its addresses, a value or an answer each, and nothing else. */
+  const holding = (there: Record<string, unknown>, env?: Record<string, string>) =>
+    connect(({ url }) => {
+      const found = there[url.split("?")[0] ?? ""];
+      if (found instanceof Response) return found.clone();
+      return found === undefined
+        ? answer({ error: { code: "ResourceNotFound" } }, 404)
+        : answer(found);
+    }, env);
+  /** A Key Vault with `secrets`, for {@link holding}. */
+  const vault = (at: string, secrets: Record<string, string>) => ({
+    [`${at}/secrets`]: {
+      value: Object.keys(secrets).map((name) => ({ id: `${at}/secrets/${name}` })),
+    },
+    ...Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [`${at}/secrets/${name}`, { value }]),
+    ),
+  });
+  const denied = (action: string) =>
+    answer(
+      {
+        error: {
+          code: "AuthorizationFailed",
+          message: `The client 'c' with object id 'o' does not have authorization to perform action '${action}' over scope '/subscriptions/sub-1/resourceGroups/rg-opscrew-shop-prod'.`,
+        },
+      },
+      403,
+    );
+
+  const containerApp = (container: object, configuration: object = {}, template: object = {}) => ({
+    properties: {
+      configuration,
+      template: {
+        containers: [{ name: "app", image: "shop.azurecr.io/shop:1", ...container }],
+        ...template,
+      },
+    },
+  });
+
+  it("are compared on Container Apps with the Key Vault, and only names come back", async () => {
+    const env = [
+      { name: "DATABASE_URL", secretRef: "database-url" },
+      { name: "MAIL_KEY", value: "mail-by-hand" },
+      { name: "SMTP_KEY", secretRef: "smtp" },
+      { name: "SAME", value: "same-by-hand" },
+      { name: "SHARED", secretRef: "shared" },
+      { name: "APP_ENV", value: "staging" },
+      { name: "LOG_CHANNEL", value: "stderr" },
+      { name: "OCTANE_SERVER", value: "swoole" },
+      { name: "EMPTY", value: "" },
+    ];
+    const secrets = [
+      { name: "database-url", keyVaultUrl: `${VAULT}/secrets/DATABASE-URL`, identity: "i" },
+      { name: "shared", keyVaultUrl: `${TEAM}/secrets/shared/7`, identity: "i" },
+      { name: "smtp" },
+    ];
+    const { connector, asked, hidden } = holding({
+      [CONTAINER_APP]: containerApp({ env }, { secrets }),
+      [`${CONTAINER_APP}/listSecrets`]: { value: [{ name: "smtp", value: "smtp-by-hand" }] },
+      ...vault(VAULT, {
+        "DATABASE-URL": "stored",
+        "SMTP-KEY": "stored-smtp",
+        SAME: "same-by-hand",
+      }),
+      [`${TEAM}/secrets/shared/7`]: { value: "the-team's" },
+    });
+    const input = { ...app, computeKind: "container-apps" };
+    const settings = { APP_ENV: "production", LOG_CHANNEL: "stderr" };
+    const former = { OCTANE_SERVER: ["swoole"] };
+    const running = await connector.runningVariables?.({ ...input, settings, former });
+    expect(running).toEqual([
+      { name: "MAIL_KEY", state: "only-there" },
+      { name: "SMTP_KEY", state: "differs" },
+      { name: "SAME", state: "stored" },
+      { name: "SHARED", state: "only-there" },
+      { name: "APP_ENV", state: "differs" },
+      { name: "OCTANE_SERVER", state: "former" },
+    ]);
+    expect(
+      await connector.earlierSecrets?.({
+        ...input,
+        names: ["DATABASE_URL", "MAIL_KEY", "SMTP_KEY", "SHARED", "EMPTY"],
+      }),
+    ).toEqual([
+      { name: "MAIL_KEY", value: "mail-by-hand" },
+      { name: "SMTP_KEY", value: "smtp-by-hand" },
+      { name: "SHARED", value: "the-team's" },
+    ]);
+    for (const value of [
+      "mail-by-hand",
+      "smtp-by-hand",
+      "same-by-hand",
+      "stored-smtp",
+      "the-team's",
+    ]) {
+      expect(hidden).toContain(value);
+      expect(JSON.stringify([running, asked])).not.toContain(value);
+    }
+  });
+
+  it("aren't the port of what Azure shows until the first deploy", async () => {
+    const env = [{ name: "ASPNETCORE_HTTP_PORTS", value: "3000" }];
+    const input = { ...app, ...none, computeKind: "container-apps" };
+    const at = (image: string) =>
+      holding({
+        ...vault(VAULT, {}),
+        [CONTAINER_APP]: containerApp({ image, env }),
+      }).connector.runningVariables?.(input);
+    expect(await at("mcr.microsoft.com/dotnet/samples:aspnetapp")).toEqual([]);
+    expect(await at("shop.azurecr.io/shop:1")).toEqual([
+      { name: "ASPNETCORE_HTTP_PORTS", state: "only-there" },
+    ]);
+  });
+
+  it("can't be read when a connected service gives the Container App them", async () => {
+    const template = { serviceBinds: [{ name: "redis", serviceId: "/x" }] };
+    const { connector } = holding({ [CONTAINER_APP]: containerApp({}, {}, template) });
+    await expect(
+      connector.runningVariables?.({ ...app, ...none, computeKind: "container-apps" }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/service connect.*redis.*can't read/is),
+      hint: expect.stringMatching(/app\.env.*disconnect/is),
+    });
+  });
+
+  it.each([
+    ["now", names.webApp],
+    ["by OpsCrew 0.2.17", "opscrew-shop-prod"],
+  ])("are read on App Service, named as %s, with its connection strings", async (_by, name) => {
+    const { connector } = holding({
+      ...vault(VAULT, { "DATABASE-URL": "stored" }),
+      [`${TEAM}/secrets/shared`]: { value: "the-team's" },
+      [`${site(name)}/appsettings/list`]: {
+        properties: {
+          ASPNETCORE_HTTP_PORTS: "3000",
+          WEBSITES_PORT: "3000",
+          DOCKER_REGISTRY_SERVER_URL: "https://shop.azurecr.io",
+          DATABASE_URL: `@Microsoft.KeyVault(SecretUri=${VAULT}/secrets/DATABASE-URL)`,
+          MAIL_KEY: "mail-by-hand",
+          SHARED: "@Microsoft.KeyVault(VaultName=kv-team;SecretName=shared)",
+        },
+      },
+      [`${site(name)}/connectionstrings/list`]: {
+        properties: {
+          main: { value: "Server=db", type: "SQLAzure" },
+          old: { value: "x", type: "SQLServer" },
+        },
+      },
+    });
+    const input = { ...app, computeKind: "app-service" };
+    expect(await connector.runningVariables?.({ ...input, ...none })).toEqual(
+      ["MAIL_KEY", "SHARED", "SQLAZURECONNSTR_main", "SQLCONNSTR_old"].map((one) => ({
+        name: one,
+        state: "only-there",
+      })),
+    );
+    expect(
+      await connector.earlierSecrets?.({ ...input, names: ["SHARED", "SQLAZURECONNSTR_main"] }),
+    ).toEqual([
+      { name: "SHARED", value: "the-team's" },
+      { name: "SQLAZURECONNSTR_main", value: "Server=db" },
+    ]);
+  });
+
+  it("are unknown, not none, when Azure doesn't have the app", async () => {
+    for (const computeKind of ["container-apps", "app-service"]) {
+      const input = { ...app, ...none, computeKind };
+      expect(await holding({}).connector.runningVariables?.(input)).toBeUndefined();
+      expect(await holding({}).connector.earlierSecrets?.({ ...input, names: ["A"] })).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["container-apps", CONTAINER_APP, "Microsoft.App/containerApps/read"],
+    [
+      "container-apps",
+      `${CONTAINER_APP}/listSecrets`,
+      "Microsoft.App/containerApps/listSecrets/action",
+    ],
+    [
+      "app-service",
+      `${site(names.webApp)}/appsettings/list`,
+      "Microsoft.Web/sites/config/list/action",
+    ],
+  ])(
+    "say which permission is missing on %s, and where to give it: %s",
+    async (computeKind, at, action) => {
+      const input = { ...app, ...none, computeKind };
+      const env = [{ name: "SMTP_KEY", secretRef: "smtp" }];
+      const there = { [CONTAINER_APP]: containerApp({ env }, { secrets: [{ name: "smtp" }] }) };
+      const refused = holding({ ...there, [at]: denied(action) }).connector;
+      await expect(refused.runningVariables?.(input)).rejects.toMatchObject({
+        message: expect.stringContaining("HTTP 403"),
+        hint: expect.stringMatching(
+          new RegExp(`${action}.*Access control \\(IAM\\).*rg-opscrew-shop-prod`, "s"),
+        ),
+      });
+      // Another reason for a 403 isn't a missing role.
+      const off = holding({
+        ...there,
+        [at]: answer({ error: { code: "RequestDisallowedByPolicy" } }, 403),
+      });
+      await expect(off.connector.runningVariables?.(input)).rejects.not.toMatchObject({
+        hint: expect.anything(),
+      });
+    },
+  );
+
+  it("say so when the identity may not read a Key Vault's values", async () => {
+    const { connector } = holding({
+      ...vault(VAULT, { MAIL: "stored" }),
+      [`${VAULT}/secrets/MAIL`]: answer({ error: { code: "Forbidden" } }, 403),
+      [CONTAINER_APP]: containerApp({ env: [{ name: "MAIL", value: "by-hand" }] }),
+    });
+    await expect(
+      connector.runningVariables?.({ ...app, ...none, computeKind: "container-apps" }),
+    ).rejects.toMatchObject({ hint: expect.stringContaining("Key Vault Secrets Officer") });
+  });
+
+  it("are looked for in the app's own vault, not the one OpsCrew 0.2.17 made", async () => {
+    const suffix = createHash("sha256").update("shop:prod").digest("hex").slice(0, 6);
+    const before = `https://kv-shop-prod-${suffix}.vault.azure.net`;
+    const { connector } = holding(
+      {
+        ...vault(before, { MAIL: "old" }),
+        [CONTAINER_APP]: containerApp({ env: [{ name: "MAIL", value: "by-hand" }] }),
+      },
+      { AZURE_KEY_VAULT_URL: `${before}/` },
+    );
+    expect(await connector.storedSecrets?.({ ...app, names: ["MAIL"] })).toEqual([]);
+    expect(
+      await connector.runningVariables?.({ ...app, ...none, computeKind: "container-apps" }),
+    ).toEqual([{ name: "MAIL", state: "only-there" }]);
   });
 });

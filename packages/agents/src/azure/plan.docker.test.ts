@@ -286,8 +286,15 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     });
     const plan = await readArtifact("plan", deps.paths.files.plan);
     const again = () => provisionWithValues("azure", deps, { plan, engine, planOnly: true });
+    /** Applies `first`, OpsCrew's plan or another of the same files. */
+    const apply = async (first: { planFile: string; planHash: string }) => {
+      const env = azureEngineEnv(deps.env);
+      const approval = { approvedPlanHash: first.planHash };
+      const done = await engine.apply(infra, first.planFile, approval, { env });
+      expect(done.ok ? "" : done.log.slice(done.log.indexOf("Error:"))).toBe("");
+    };
     const infra = path.join(deps.paths.root, plan.infra.dir);
-    return { deps, engine, infra, again };
+    return { deps, engine, infra, again, apply };
   };
   const planned = async (input: App) => (await designed(input)).again();
   /** The names that the plan gives what Azure lets no two customers share. */
@@ -321,22 +328,13 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
   );
 
   it.concurrent.each(KEPT)(
-    "has nothing to change once $compute with $engine $sets is there and deployed",
+    "has nothing to change once $compute with $engine $sets is there and deployed, nor what is set there by hand",
     async (variant) => {
       const azure = new FakeResourceManager();
-      const { deps, engine, infra, again } = await designed({
-        ...variant,
-        at: await listen(azure),
-      });
-      const { planSummary: first } = await again();
-      const done = await engine.apply(
-        infra,
-        first.planFile,
-        { approvedPlanHash: first.planHash },
-        { env: azureEngineEnv(deps.env) },
-      );
-      expect(done.ok ? "" : done.log.slice(done.log.indexOf("Error:"))).toBe("");
+      const { again, apply } = await designed({ ...variant, at: await listen(azure) });
+      await apply((await again()).planSummary);
       azure.deploy("shop.azurecr.io/shop-api:1");
+      azure.setByHand();
       const { planSummary: second } = await again();
       expect(differences(second.planJson)).toEqual([]);
       expect(second.changes).toEqual([]);
@@ -345,6 +343,63 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       expect(azure.probes()).toEqual(
         variant.compute === "container-apps" ? ["Readiness", "Startup"] : [],
       );
+    },
+    1_500_000,
+  );
+
+  /**
+   * What OpsCrew 0.2.17 rendered otherwise for the computes whose settings go with an upgrade: the
+   * web app's name had no part of its own, and the server got its Compose file from cloud-init
+   * (`git show v0.2.17:packages/providers/azure/src/hcl/index.ts`).
+   */
+  it.concurrent.each([
+    {
+      compute: "app-service",
+      address: "azurerm_linux_web_app.app",
+      before: (compute: string) =>
+        compute.replace(
+          /(resource "azurerm_linux_web_app" "app" \{\s+name\s+= ").+"/,
+          '$1opscrew-shop-api-prod"',
+        ),
+    },
+    {
+      compute: "vm-compose",
+      address: "azurerm_linux_virtual_machine.app",
+      before: (compute: string) =>
+        compute.replace(
+          /resource "azurerm_linux_virtual_machine" "app" \{\n/,
+          '$&  custom_data = base64encode("#cloud-config\\n")\n',
+        ),
+    },
+  ])(
+    "makes the app of 0.2.17 on $compute anew, with nothing of what was set on it",
+    async ({ compute, address, before }) => {
+      const variant = { compute, engine: undefined, sets: [] };
+      const at = await listen(new FakeResourceManager());
+      const { deps, engine, infra, again, apply } = await designed({ ...variant, at });
+      await again();
+      for (const [file, change] of [
+        ["compute.tf", before],
+        [
+          "secrets.tf",
+          (text: string) =>
+            text.replace(
+              /(resource "azurerm_key_vault" "app" \{\s+name\s+= ").+"/,
+              '$1kv-shop-api-prod-0a1b2c"',
+            ),
+        ],
+      ] as const) {
+        const text = await readFile(path.join(infra, file), "utf8");
+        const changed = change(text);
+        expect(changed).not.toBe(text);
+        await writeFile(path.join(infra, file), changed);
+      }
+      const file = path.join(dir, `earlier-${compute}.tfplan`);
+      await apply(await engine.plan(infra, file, { env: azureEngineEnv(deps.env) }));
+      const { planSummary } = await again();
+      const replaced = planSummary.changes.filter(({ action }) => action === "replace");
+      const addresses = replaced.map((one) => one.address);
+      expect(addresses).toEqual(expect.arrayContaining([address, "azurerm_key_vault.app"]));
     },
     1_500_000,
   );

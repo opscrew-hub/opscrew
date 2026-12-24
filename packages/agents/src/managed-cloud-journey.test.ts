@@ -740,24 +740,63 @@ const MADE_BY_0217 = {
   "ecs-ec2": ["aws_autoscaling_group.ecs", "aws_ecs_cluster.app", "aws_ecs_service.app"],
   "lightsail-containers": ["aws_lightsail_container_service.app"],
   "lambda-web": ["aws_lambda_function.app", "aws_lambda_function_url.app"],
+  "container-apps": [
+    "azurerm_container_app.app",
+    "azurerm_container_app_environment.app",
+    "azurerm_key_vault.app",
+    "azurerm_managed_redis.app",
+    "azurerm_postgresql_flexible_server.app",
+  ],
+  "app-service": [
+    "azurerm_key_vault.app",
+    "azurerm_linux_web_app.app",
+    "azurerm_managed_redis.app",
+    "azurerm_postgresql_flexible_server.app",
+    "azurerm_service_plan.app",
+  ],
+  "vm-compose": [
+    "azurerm_key_vault.app",
+    "azurerm_linux_virtual_machine.app",
+    "azurerm_managed_redis.app",
+    "azurerm_postgresql_flexible_server.app",
+  ],
 } as const;
+
+const CLOUD_OF_0217: Record<keyof typeof MADE_BY_0217, ManagedCloudProviderId> = {
+  "compute-engine": "gcp",
+  "cloud-run": "gcp",
+  "ecs-fargate": "aws",
+  "ecs-ec2": "aws",
+  "lightsail-containers": "aws",
+  "lambda-web": "aws",
+  "container-apps": "azure",
+  "app-service": "azure",
+  "vm-compose": "azure",
+};
+
+/** The app's address in OpsCrew 0.2.17's outputs on Azure, by compute. */
+const AZURE_ADDRESS_0217: Partial<Record<keyof typeof MADE_BY_0217, string>> = {
+  "container-apps": "opscrew-shop-api-prod.kind-1a2b3c4d.westeurope.azurecontainerapps.io",
+  "app-service": "opscrew-shop-api-prod.azurewebsites.net",
+  "vm-compose": "203.0.113.9",
+};
 
 /**
  * The app as OpsCrew 0.2.17 deployed it on `runs`, with `set` put on that compute outside OpsCrew.
- * Its Google Cloud design listed no variable, and none of its designs the user's choices.
+ * Its Google Cloud and Azure designs listed no variable, and none of its designs the user's choices.
  */
 async function from0217(
   runs: keyof typeof MADE_BY_0217,
   set: Record<string, string>,
   options: ManagedCloudProjectOptions = {},
 ) {
-  const id = runs === "compute-engine" || runs === "cloud-run" ? "gcp" : "aws";
+  const id = CLOUD_OF_0217[runs];
   const made = await project(id, { setFlags: [`compute=${runs}`], ...options });
   const { deps, plan, cloud, engine, store } = made;
   const earlier = {
     ...plan,
     target: { ...plan.target, choices: undefined },
-    app: { ...plan.app, env: id === "gcp" ? [] : plan.app.env },
+    app: { ...plan.app, env: id === "aws" ? plan.app.env : [] },
   };
   await writeArtifact("plan", deps.paths.files.plan, JSON.parse(JSON.stringify(earlier)));
   // As the connectors compare: a setting of OpsCrew's, its value of an earlier plan, the store.
@@ -776,7 +815,13 @@ async function from0217(
   engine.resources = [...MADE_BY_0217[runs]];
   const after = engine.outputs;
   const { apply } = engine;
-  engine.outputs = { app_endpoint: after.app_endpoint };
+  engine.outputs =
+    id === "azure"
+      ? {
+          app_fqdn: AZURE_ADDRESS_0217[runs],
+          key_vault_uri: "https://kv-shop-api-prod-0a1b2c.vault.azure.net/",
+        }
+      : { app_endpoint: after.app_endpoint };
   engine.apply = (...input) => {
     engine.outputs = after;
     return apply(...input);
@@ -805,15 +850,22 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
   const OWN = "postgresql://me@db.example.com/shop";
   const reads = (...names: string[]) => ({ facts: appFacts(names, []), appServices: {}, env: {} });
 
-  it("move from Cloud Run, once the plan lists them", async () => {
-    const { deps, engine, store, provision, list, said } = await from0217("cloud-run", {
+  it.each([
+    ["cloud-run", "Cloud Run service"],
+    ["container-apps", "Container App"],
+    ["app-service", "App Service web app"],
+  ] as const)("move from %s, once the plan lists them", async (runs, title) => {
+    const { deps, engine, store, provision, list, said } = await from0217(runs, {
       DATABASE_URL: OWN,
       MAIL_KEY: "set-by-hand",
       PORT: "3000",
     });
     const first = await stopOf(provision());
     expect(first.message).toMatch(
-      /DATABASE_URL and MAIL_KEY are set on .*Cloud Run service.*doesn't list them.*Nothing was changed/s,
+      new RegExp(
+        `DATABASE_URL and MAIL_KEY are set on the app's ${title}.*doesn't list them.*Nothing was changed`,
+        "s",
+      ),
     );
     expect(first.hint).toMatch(/`opscrew design`.*app\.env/s);
     // Design lists what the code reads; a library's variable is the user's to add.
@@ -903,7 +955,13 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     },
   );
 
-  it.each(["ecs-fargate", "lightsail-containers", "cloud-run"] as const)(
+  it.each([
+    "ecs-fargate",
+    "lightsail-containers",
+    "cloud-run",
+    "container-apps",
+    "app-service",
+  ] as const)(
     "never replace what the store has on %s: the approval names them, and how to keep them",
     async (runs) => {
       const set = { SENTRY_DSN: "set-by-hand" };
@@ -949,7 +1007,7 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     env: {},
   };
 
-  it.each(["ecs-fargate", "cloud-run"] as const)(
+  it.each(["ecs-fargate", "cloud-run", "container-apps"] as const)(
     "are named when OpsCrew sets them itself, such as APP_ENV on %s",
     async (runs) => {
       const set = { APP_ENV: "staging-by-hand", LOG_CHANNEL: "stderr", OCTANE_WORKERS: "9" };
@@ -1051,6 +1109,101 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
   });
 });
 
+describe("variables set outside OpsCrew on Azure (#540)", () => {
+  const OWN = "postgresql://me@db.example.com/shop";
+  const reads = (...names: string[]) => ({ facts: appFacts(names, []), appServices: {}, env: {} });
+  const NOW = "opscrew-shop-api-prod-0a1b2c3d.azurewebsites.net";
+
+  it("stay on a web app that keeps its name, whose settings a deploy only adds to", async () => {
+    const set = { MAIL_KEY: "set-by-hand", SENTRY_DSN: "set-by-hand" };
+    const { deps, engine, store, provision, list, said } = await from0217(
+      "app-service",
+      set,
+      reads("SENTRY_DSN"),
+    );
+    await list("SENTRY_DSN");
+    engine.outputs = { app_fqdn: NOW };
+    store.values.set("SENTRY_DSN", "the-stored-one");
+    await provision();
+    expect(approvalOf(deps)).toMatch(
+      /SENTRY_DSN has another value on the app's App Service web app/,
+    );
+    expect(approvalOf(deps)).not.toContain("MAIL_KEY");
+    expect(said()).not.toContain("set-by-hand");
+  });
+
+  it("stop provision before that web app goes for another compute", async () => {
+    const { engine, provision } = await from0217(
+      "app-service",
+      { MAIL_KEY: "set-by-hand" },
+      { ...reads(), setFlags: ["compute=container-apps"] },
+    );
+    engine.outputs = { app_fqdn: NOW };
+    const { message, hint } = await stopOf(provision());
+    expect(message).toMatch(/^MAIL_KEY is set on the app's App Service web app.*doesn't list it/s);
+    expect(hint).toMatch(/Environment variables page in the Azure portal/);
+    expect(engine.planned).toEqual([]);
+  });
+
+  it("aren't lost when a run stops after the apply took the old app away", async () => {
+    const { deps, cloud, store, provision, list } = await from0217(
+      "app-service",
+      { MAIL_KEY: "set-by-hand" },
+      reads("MAIL_KEY"),
+    );
+    await list("MAIL_KEY");
+    const { MAIL_KEY: before } = (await readAppValues(deps))?.app ?? {};
+    await provision({ planOnly: true });
+    // Only an approved apply takes it away.
+    expect((await readAppValues(deps))?.app.MAIL_KEY).toBe(before);
+    store.fail("write");
+    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    cloud.runningVariables = async () => [];
+    cloud.earlierSecrets = async () => [];
+    store.fail(undefined);
+    await provision();
+    expect(store.values.get("MAIL_KEY")).toBe("set-by-hand");
+  });
+
+  it("can't be seen on a server of OpsCrew 0.2.17, so what the code reads is named", async () => {
+    const { deps, engine, provision, env } = await from0217("vm-compose", {});
+    const { message, hint } = await stopOf(provision());
+    expect(message).toMatch(
+      /compose\.yml.*can't see.*APP_SECRET, AUTH_SECRET, DATABASE_URL.*doesn't list.*Nothing was changed/s,
+    );
+    expect(hint).toContain("`opscrew design`");
+    await runDesign(deps, {});
+    expect((await stopOf(provision())).message).toMatch(/can't tell.*DATABASE_URL and REDIS_URL/s);
+    expect(engine.planned).toEqual([]);
+    Object.assign(env, { DATABASE_URL: OWN, REDIS_URL: "redis://queue.example.com" });
+    const replaced = /next deploy replaces .*compose\.yml.*PAGE_SIZE/s;
+    await provision();
+    expect(approvalOf(deps)).toMatch(replaced);
+    // The server is a new one now, whose name at Azure is the app's address.
+    engine.outputs = { ...engine.outputs, app_fqdn: "shop-1.westeurope.cloudapp.azure.com" };
+    (deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
+    Object.assign(env, { APP_SECRET: "a-new-one" });
+    await provision();
+    expect(approvalOf(deps)).toMatch(/writes APP_SECRET/);
+    expect(approvalOf(deps)).not.toMatch(replaced);
+  });
+
+  it.each([
+    ["container-apps", /Container App.*Azure has none in westeurope/s, "azurerm_container_app.app"],
+    ["app-service", /web app.*Azure has none in westeurope/s, "azurerm_linux_web_app.app"],
+  ] as const)(
+    "can't be read when Azure doesn't find the app on %s",
+    async (runs, says, address) => {
+      const { cloud, engine, provision } = await from0217(runs, {}, reads("SENTRY_DSN"));
+      cloud.runningVariables = async () => undefined;
+      const { message, hint } = await stopOf(provision({ planOnly: true }));
+      expect(message).toMatch(says);
+      expect(hint).toContain(`state rm ${address}`);
+      expect(engine.planned).toEqual([]);
+    },
+  );
+});
+
 /** A database of the user's own, whose app an OpsCrew that filled in no address deployed. */
 describe("a database of the user's own (#540)", () => {
   const OWN = "postgresql://me@db.example.com/shop";
@@ -1059,7 +1212,7 @@ describe("a database of the user's own (#540)", () => {
   const generated = (deps: { paths: { projectHomeDir: string } }) =>
     join(deps.paths.projectHomeDir, "generated_values.json");
 
-  it.each(["aws", "gcp"] as const)(
+  it.each(MANAGED_CLOUDS)(
     "stays on %s, also with the password of a server the app left",
     async (id) => {
       const { deps, engine, store, provision } = await project(id);
@@ -1207,7 +1360,7 @@ describe("a database of the user's own (#540)", () => {
     expect(approvalOf(deps)).not.toContain("remove target.components.database");
   });
 
-  it.each(["aws", "gcp"] as const)(
+  it.each(MANAGED_CLOUDS)(
     "isn't the database machine of the servers the app left for %s",
     async (id) => {
       // `opscrew destroy` keeps the app's values, and the keys of the servers' own network.
