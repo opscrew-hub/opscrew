@@ -947,6 +947,7 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
 
     it("keeps what an unfinished restore's hold says when it holds again", () => {
       const names = "restore\ndata:db=20261107T120000Z\n";
+      server();
       write(at(".snapshots/.held"), names);
       const held = snap(["hold"]);
       expect(held.status, held.output).toBe(0);

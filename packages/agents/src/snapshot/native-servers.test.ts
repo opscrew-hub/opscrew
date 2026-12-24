@@ -354,19 +354,21 @@ describe.skipIf(!SH_AVAILABLE)(
     });
 
     it("refuses a restore onto a replacement server while the game runs there", async () => {
-      const world = await oneHost((plan) => ({
-        ...plan,
-        services: plan.services.map((service) => ({
-          ...service,
-          version: "17",
-          options: { ...service.options, logins: "separate", extensions: ["vector"] },
-        })),
-        deployment: {
-          ...plan.deployment,
-          placement: { db: "app" },
-          postgresDataGenerations: { db: "a".repeat(64) },
-        },
-      }));
+      const world = await oneHost((plan) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          services: plan.services.map((service) => ({
+            ...service,
+            version: "17",
+            options: { ...service.options, logins: "separate", extensions: ["vector"] },
+          })),
+          deployment: {
+            ...plan.deployment,
+            placement: { db: "app" },
+            postgresDataGenerations: { db: "a".repeat(64) },
+          },
+        }),
+      );
       const game = new FakeGame(world);
       await storeDb(world, "app", ID, IMAGES.pgvector.ref);
       const app = world.servers.app;
