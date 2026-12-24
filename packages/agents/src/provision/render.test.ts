@@ -452,3 +452,75 @@ describe("deploymentRenderContext and the probe rule of an edge in front of a Wo
     expect(main(deploymentFiles(plan, ctx))).not.toContain("wordpress");
   });
 });
+
+describe("Cloudflare's ranges for target.sharedWeb (feature 108, FR-10804)", () => {
+  const RANGES = { ipv4_cidrs: ["173.245.48.0/20"], ipv6_cidrs: ["2400:cb00::/32"] };
+  /** The plan of an app without a website on a server OpsCrew created. */
+  function botPlan(target: Record<string, unknown> = {}): DeployPlan {
+    const plan = testPlan();
+    const { port: _port, healthPath: _path, ...app } = plan.app;
+    return DeployPlanSchema.parse({
+      ...plan,
+      app: { ...app, healthCheck: { kind: "process" } },
+      dns: { provider: "none", proxied: false, www: false },
+      target: { ...plan.target, ...target },
+    });
+  }
+  /** Phase dependencies whose fetch answers Cloudflare's public endpoint, and what it was asked. */
+  async function depsWith(answer: () => Response) {
+    const asked: { url: string; auth: string | null }[] = [];
+    const deps = await createTestPhaseDeps({
+      fetch: async (input, init) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        asked.push({ url: String(input), auth });
+        return answer();
+      },
+    });
+    return { deps, asked };
+  }
+  const ok = () => Response.json({ success: true, errors: [], messages: [], result: RANGES });
+
+  it("come from Cloudflare's public endpoint, with no token, into the server's firewall", async () => {
+    const plan = botPlan({ sharedWeb: "cloudflare" });
+    const { deps, asked } = await depsWith(ok);
+    const files = deploymentFiles(plan, await deploymentRenderContext(deps, inputFor(plan)));
+    expect(asked).toEqual([{ url: "https://api.cloudflare.com/client/v4/ips", auth: null }]);
+    const tfvars = files.find((file) => file.path.endsWith("/terraform.tfvars.json"));
+    expect(JSON.parse(tfvars?.content ?? "{}")).toMatchObject({
+      http_allowed_cidrs: ["173.245.48.0/20", "2400:cb00::/32"],
+    });
+    // Nothing the server runs changes with them: the app's own deploys go on as before.
+    const without = botPlan();
+    const before = deploymentFiles(without, await deploymentRenderContext(deps, inputFor(without)));
+    expect(asked).toHaveLength(1);
+    const rest = (list: typeof files) =>
+      list.filter((file) => !file.path.endsWith("/terraform.tfvars.json"));
+    expect(rest(files)).toEqual(rest(before));
+  });
+
+  it("stop the render when they can't be read, and never open the ports instead", async () => {
+    const plan = botPlan({ sharedWeb: "cloudflare" });
+    const empty = { ipv4_cidrs: [], ipv6_cidrs: [] };
+    for (const answer of [
+      () =>
+        Response.json({ success: false, errors: [], messages: [], result: null }, { status: 403 }),
+      () => Response.json({ success: true, errors: [], messages: [], result: empty }),
+    ]) {
+      const { deps } = await depsWith(answer);
+      const error = await deploymentRenderContext(deps, inputFor(plan)).then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+      expect(error).toMatchObject({ code: "PROVIDER_ERROR" });
+      expect((error as Error).message).toContain("OpsCrew could not read Cloudflare's IP ranges");
+      expect((error as Error).message).toContain("Nothing was changed.");
+    }
+  });
+
+  it("aren't read for a render from this computer's records alone", async () => {
+    const plan = botPlan({ sharedWeb: "cloudflare" });
+    const { deps, asked } = await depsWith(ok);
+    await recordedRenderContext(deps, plan, { github: { owner: "acme", repo: "shop" } });
+    expect(asked).toEqual([]);
+  });
+});

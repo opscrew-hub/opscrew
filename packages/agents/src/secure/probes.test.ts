@@ -1,4 +1,4 @@
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
 import { probeExpectedPorts, probeOwnServerPorts } from "./probes";
@@ -75,6 +75,30 @@ describe("secure port probes for process-only vs web targets (#366)", () => {
     expect(checks.filter((c) => c.status === "fail").map((c) => c.id)).toEqual([
       "port-80-open",
       "port-443-open",
+    ]);
+  });
+
+  it("probeExpectedPorts holds the web ports of an app without a website to Cloudflare with target.sharedWeb (108)", async () => {
+    const base = processOnlyPlan(testPlan({ domain: undefined, httpAllowedFrom: "any" }));
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, sharedWeb: "cloudflare" },
+    });
+    const probe = (open: readonly number[]) =>
+      probeExpectedPorts("203.0.113.10", plan, {
+        connect: async (_host, port) => open.includes(port),
+      });
+    const closed = await probe([22]);
+    expect(closed.map((c) => [c.id, c.status])).toEqual([
+      ["port-22-open", "pass"],
+      ["port-80-cloudflare-only", "pass"],
+      ["port-443-cloudflare-only", "pass"],
+    ]);
+    // A server that still has the old rules lets this machine in.
+    const old = await probe([22, 80, 443]);
+    expect(old.filter((c) => c.status === "warn").map((c) => c.id)).toEqual([
+      "port-80-cloudflare-only",
+      "port-443-cloudflare-only",
     ]);
   });
 });
