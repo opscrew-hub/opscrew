@@ -198,6 +198,12 @@ describe("what a file may hold", () => {
     expect(reads(text, pointers.map(string))).toEqual(pointers.map(() => "<invalid>"));
     expect(patch(text, string("/a/b"), "x")).toEqual({ code: "unsupported-content" });
     expect(patch(text, integer("/a/h"), 3)).toBe(text.replace("2", "3"));
+    const lines = '<a b="1\n2"><c>1\n2</c><d\n/></a>';
+    const across = ["/a/@b", "/a/c", "/a/d"];
+    expect(reads(lines, across.map(string))).toEqual(across.map(() => "<invalid>"));
+    for (const pointer of across) {
+      expect(patch(lines, string(pointer), "x")).toEqual({ code: "unsupported-content" });
+    }
   });
 });
 

@@ -329,3 +329,94 @@ MaxPlayers=70
     expect(decode(out)).toBe(text.replace("My ARK Server", "New name").replace("=70", "=30"));
   });
 });
+
+describe("one member of a packed value", () => {
+  const PACKED = "/~1Script~1Pal.PalGameWorldSettings/OptionSettings";
+  const member = (name: string, field: Record<string, unknown>) =>
+    ({ pointer: `${PACKED}/${name}`, access: "read-write", ...field }) as GameConfigField;
+  const text = (name: string) => member(name, { type: "string", maxLength: 128 });
+  const granted = [
+    text("ServerName"),
+    text("ServerDescription"),
+    text("DeathPenalty"),
+    member("ServerPlayerMaxNum", { type: "integer", min: 1, max: 32 }),
+    member("ExpRate", { type: "number", min: 0, max: 20 }),
+    member("RCONEnabled", { type: "boolean", text: ["True", "False"] }),
+  ];
+  const palworld = () => fixtureText("PalWorldSettings.ini");
+  const set = (before: string, values: Record<string, FieldValue>, fields = granted) => {
+    const named = Object.entries(values).map(([name, value]) => [`${PACKED}/${name}`, value]);
+    const out = iniAdapter.patch(parsed(before), new Map(named as [string, FieldValue][]), fields);
+    return "code" in out ? out : decode(out);
+  };
+  const read = (before: string, fields: GameConfigField[]) =>
+    iniAdapter
+      .read(parsed(before), fields)
+      .map((one) => (one.state === "set" ? one.value : `<${one.state}>`));
+
+  it("reads only what is granted", () => {
+    expect(read(palworld(), granted)).toEqual(["OpsCrew fixture server", "", "All", 32, 1, false]);
+  });
+
+  it("changes only the granted members, each other byte kept", () => {
+    const after = set(palworld(), {
+      RCONEnabled: true,
+      ServerName: "A, (longer)=name",
+      ServerPlayerMaxNum: 8,
+      DeathPenalty: "Item",
+      ServerDescription: "Hi",
+    });
+    expect(after).toBe(
+      palworld()
+        .replace("RCONEnabled=False", "RCONEnabled=True")
+        .replace("OpsCrew fixture server", "A, (longer)=name")
+        .replace("MaxNum=32", "MaxNum=8")
+        .replace("DeathPenalty=All", "DeathPenalty=Item")
+        .replace('ServerDescription=""', 'ServerDescription="Hi"'),
+    );
+    expect(after).toContain(fakeSecret("generic-password", "palworld-admin"));
+  });
+
+  it.each(['x"', '",AdminPassword="x', "x\\", '\\"', "x;y", "x#y", "x\ny", " x"])(
+    "refuses %j, quoted or bare",
+    (value) => {
+      for (const name of ["ServerName", "DeathPenalty"]) {
+        expect(set(palworld(), { [name]: value })).toEqual({ code: "invalid-value" });
+      }
+    },
+  );
+
+  it.each(["x)", "x,RCONEnabled=True", "(x)", "x y", "", "x=y"])(
+    "refuses %j as a bare word",
+    (value) => {
+      expect(set(palworld(), { DeathPenalty: value })).toEqual({ code: "invalid-value" });
+    },
+  );
+
+  it("never returns or changes a member with a secret-shaped name", () => {
+    const secrets = [text("AdminPassword"), text("ServerPassword")];
+    expect(read(palworld(), secrets)).toEqual(["<sensitive>", "<sensitive>"]);
+    expect(set(palworld(), { AdminPassword: "x" }, secrets)).toEqual({ code: "sensitive" });
+  });
+
+  it("places nothing in a nested, repeated or missing member, or a value that isn't packed", () => {
+    const at = (value: string) => `[/Script/Pal.PalGameWorldSettings]\nOptionSettings=${value}\n`;
+    const names = ["CrossplayPlatforms", "Missing"].map(text);
+    expect(read(palworld(), names)).toEqual(["<invalid>", "<missing>"]);
+    for (const name of ["CrossplayPlatforms", "Missing"]) {
+      expect(set(palworld(), { [name]: "x" }, names)).toEqual({ code: "unsupported-content" });
+    }
+    const one = [text("A")];
+    expect(read(at("(A=1,A=2)"), one)).toEqual(["<ambiguous>"]);
+    expect(read(at("(a=1)"), one)).toEqual(["<ambiguous>"]);
+    for (const value of ["x", '"(A=x)"', "(A=x", '(A="x\\",B="y")', "(A=x) ; y"]) {
+      expect(read(at(value), one), value).toEqual(["<invalid>"]);
+      expect(set(at(value), { A: "y" }, one)).toEqual({ code: "unsupported-content" });
+    }
+    expect(read(`${at("(A=1)")}OptionSettings=(A=2)\n`, one)).toEqual(["<ambiguous>"]);
+    expect(read("[/Script/Pal.PalGameWorldSettings]\nB=1\n", one)).toEqual(["<missing>"]);
+    expect(set("[/Script/Pal.PalGameWorldSettings]\nB=1\n", { A: "y" }, one)).toEqual({
+      code: "unsupported-content",
+    });
+  });
+});
