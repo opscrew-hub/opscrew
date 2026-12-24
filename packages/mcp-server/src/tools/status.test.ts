@@ -283,7 +283,7 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     return { text, data: result.structuredContent, hosts };
   }
 
-  it("still shows a plan with web copies on demand, and says what to use instead (100)", async () => {
+  it("still shows a plan with web copies on demand and no pool, and says what to add (100)", async () => {
     const { text } = await call(
       deployedPlan(),
       "shop-app-1|running\n",
@@ -293,7 +293,7 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
       undefined,
       "scaling: { autoscale: { app: shop, environment: prod, poolMode: on-demand, statelessCopies: [pool-1], minCopies: 1, maxCopies: 2, triggers: [{ metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }], monthlyBudgetCap: { amount: 40, currency: EUR } } }\n",
     );
-    expect(text).toMatch(/can't be "on-demand" yet.*Use "kept".*goes on without it/);
+    expect(text).toMatch(/scaling\.pool is required.*name the provider.*goes on without it/);
     expect(text).toContain("  The web process (app): running");
   });
 

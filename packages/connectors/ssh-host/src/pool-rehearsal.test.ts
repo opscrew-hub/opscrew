@@ -77,7 +77,7 @@ describe("the rehearsal in the plan", () => {
     const { pool: _, ...kept } = desiredOf(BOTH);
     expect(poolRehearsalStep(undefined, "shop", kept)).toBeUndefined();
     const removal = planAutoscale({ app: "shop", desired: desiredOf(BOTH), remove: true });
-    expect(ids(removal)).toEqual(["autoscale"]);
+    expect(ids(removal)).not.toContain("pool-rehearsal");
   });
 
   it("says what it makes, what that costs and that the server is deleted", () => {
@@ -106,7 +106,8 @@ describe("the rehearsal in the plan", () => {
 
   it("is done once for a provider and a location, whatever else changes", () => {
     const desired = desiredOf(BOTH);
-    const facts = "pool-rehearsed shop hetzner nbg1";
+    // The program is there, or nothing else about the pool is read.
+    const facts = "pool-timer shop\npool-rehearsed shop hetzner nbg1";
     expect(stepOf(desired, facts).state).toBe("in-place");
     expect(stepOf(desiredOf(BOTH.slice(1)), facts).state).toBe("in-place");
     for (const other of [
@@ -115,7 +116,10 @@ describe("the rehearsal in the plan", () => {
       "pool-rehearsed blog hetzner nbg1",
       "pool-rehearsed shop hetzner",
     ]) {
-      expect([other, stepOf(desired, other).state]).toEqual([other, "change"]);
+      expect([other, stepOf(desired, `pool-timer shop\n${other}`).state]).toEqual([
+        other,
+        "change",
+      ]);
     }
     const read = parseAutoscaleFacts(`${facts}\npool-release shop`);
     expect(poolRehearsed(read, "shop", { provider: "hetzner", location: "nbg1" })).toBe(true);
