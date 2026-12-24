@@ -109,7 +109,7 @@ export interface UnlockResult {
 async function readHold(remote: RemoteExec, app: string, flags: string): Promise<UnlockHold> {
   const file = shellQuote(`${APPS_DIR}/${app}/${HOLD_FILE}`);
   const read = await remote
-    .run(`head -n 1 ${file}`, { timeoutMs: READ_TIMEOUT_MS })
+    .run(`cat ${file}`, { timeoutMs: READ_TIMEOUT_MS })
     .catch(() => undefined);
   const { who, end } = describeHold(parseHold(read?.exitCode === 0 ? read.stdout : "?"), flags);
   return {

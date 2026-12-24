@@ -42,6 +42,7 @@ import {
   driftFiles,
   externalDatabaseCell,
   opscrew,
+  ownServerLines,
   type RunbookContext,
   runbookFolders,
   runbookHead,
@@ -463,6 +464,7 @@ function snapshotLines(
         : `the app keeps data on the ${provider.serverNoun}`;
   return [
     ...cloudServerLines(plan, environments),
+    ...ownServerLines(plan, environments),
     ...(backupsKept || keepsData
       ? [
           `- **Snapshot first${split ? ` (${appServerLabel(plan)})` : ""}:** because ${reason}, ${snapshotLead}`,

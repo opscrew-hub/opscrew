@@ -107,7 +107,8 @@ async function setupUnlock(options: {
         };
       }
       if (command.includes(".snapshots/.held")) {
-        return { exitCode: 0, stdout: `${options.held}\n`, stderr: "" };
+        const held = command.startsWith("head -n 1 ") ? options.held?.split("\n")[0] : options.held;
+        return { exitCode: 0, stdout: `${held}\n`, stderr: "" };
       }
       if (command.includes("tail -n 1")) {
         return {
@@ -241,6 +242,12 @@ describe("unlockData (T8115, SC-8105)", () => {
     expect(text).toContain("opscrew rotate --undo");
     expect(text).toContain("docker compose start <its service>");
     expect(text).not.toContain("and started the app");
+  });
+
+  it("names the services an unfinished restore left", async () => {
+    const s = await setupUnlock({ held: "restore\ndata:db=20261107T120000Z" });
+    await unlockData(s.deps, { services: s.services });
+    expect(s.deps.reporter.text()).toContain("on server data, `opscrew restore 20261107T120000Z");
   });
 
   it("respects .stopped marker and states the app stays stopped", async () => {

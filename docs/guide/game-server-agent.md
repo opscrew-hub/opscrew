@@ -85,8 +85,8 @@ game:
   running as `gamesrv-<app>` under systemd (and any mod or plugin it loads) connects to
   `127.0.0.1:<port>` with the login in `/srv/apps/<app>/app.env` (readable only by `deploy`; copy
   the values into the game's or plugin's config by hand, and update them after `opscrew rotate`).
-  Services placed on separate servers (`services[].server`) are published on their server's private
-  address over the private network instead.
+  Services on [servers of their own](#supporting-services-on-their-own-servers) are published on
+  their server's private address over the private network instead.
 - **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
   with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
   `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
@@ -151,6 +151,99 @@ game:
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
+
+## Supporting services on their own servers
+
+A bare-metal LinuxGSM game can use a database, cache or broker that runs on another server, so a
+busy database doesn't take memory from the game. The game stays on its own server under systemd,
+and only its services move. Arma Reforger with PostgreSQL on the server `data`:
+
+```yaml
+gameServer:
+  runtime: linuxgsm
+  linuxgsm: { serverScript: armarserver }
+servers:
+  - name: data
+    target: { provider: hetzner, mode: vps-compose, location: nbg1, serverType: cx23, backups: true }
+services:
+  - kind: postgres
+    server: data
+    # … the rest as before
+```
+
+Run `npx opscrew design`, then `npx opscrew provision`. Each server gets its own plan to approve.
+[A server of its own for a service](split-placement.md) covers prices, delays, your own servers and
+removing one.
+
+- **What the deploy does:** it updates the services on their servers first, then checks from the
+  game's server that each one answers at its private address, then checks the game itself. A service
+  the game's server can't reach fails the deploy, and the message names it. The running game isn't
+  restarted.
+- **The login:** the deploy writes it to `/srv/apps/<app>/app.env` on the game's server, readable
+  only by `deploy`. Copy the values you need into the game's or the plugin's config yourself:
+  OpsCrew never writes a service's login into a game file. `npx opscrew rotate db` changes the
+  password and writes the new one to `app.env`. The old one stops working at once and OpsCrew
+  doesn't restart the game, so copy the new value into that config and restart the game yourself.
+- **After a reboot** of the game's server, the game starts after the private network. It doesn't
+  wait for the database's server, so a plugin that can't reconnect needs a game restart once the
+  database is back. On a [Tailscale or Headscale network](private-network.md) the game has no such
+  order yet.
+- **Who can reach the services:** the game, and every mod or plugin it loads, can reach each
+  service at its private address, and can use any login you put in their config. Install only mods
+  you trust with that data. Nothing else on the internet reaches the services.
+- **The commands** cover both servers. `npx opscrew logs` reads the game's journal and
+  `npx opscrew logs --service db` the database's lines. `status`, `verify`, `secure` and `drift`
+  name the server in what they show.
+
+### Restoring the database
+
+`npx opscrew snapshot` takes a copy of the database on its server, and this puts one back:
+
+```bash
+npx opscrew restore <id> --allow-other-version
+```
+
+`--allow-other-version` is needed because a bare-metal game has no app version for the snapshot to
+record. The game's own world isn't in this snapshot: the agent's
+[`world-backup`](#what-the-agent-can-do-target-enforced-bounds) copies it.
+
+- **The game stops meanwhile.** If it runs, OpsCrew stops it before the restore and starts it once
+  the data is back, usually after a few minutes, longer for a large database. The approval says so
+  before anything changes. A game that is already stopped stays stopped, and OpsCrew prints the
+  command that starts it.
+- **On a server of yours** OpsCrew needs its login to be root or to have passwordless `sudo` for this.
+  Otherwise it refuses while the game runs, and prints the command to stop it yourself first.
+- **If the restore fails,** OpsCrew puts the earlier data back and starts the game. If that fails too,
+  the game stays stopped and deploys stay held. The message names the command that puts the data back,
+  and that command also starts the game again.
+  - Until that data is back, another restore doesn't start the game either: not one that fails, and
+    not one of another service (`--only`). Each says what still has to go back, and with which
+    command.
+- **A deploy started during a restore** stops with an error and changes nothing. Run it again
+  afterwards.
+- **Don't start the game yourself** until the restore ends. With a service on another server, the
+  agent refuses to start, restart or update the game meanwhile. With every service on the game's own
+  server it doesn't, so leave those buttons in the dashboard alone.
+- **A reboot of the game's server** doesn't start the game until the data is back, also when you
+  stopped it yourself before the restore. `npx opscrew reboot` refuses until then. The exception is
+  a server where OpsCrew's login can't become root: there the game starts at boot as usual, so
+  don't reboot that server until the restore has ended.
+
+### What isn't possible yet
+
+OpsCrew refuses these before it changes anything:
+
+- **Moving a service of a live game to another server.** A move stops the app's containers while it
+  copies the data. A bare-metal game has none, so it would go on writing to the old copy. A service
+  that never ran can go on any server.
+- **Restore drills** (`npx opscrew restore --drill`) when all the data is on other servers. A drill
+  runs on the game's server, which keeps none of it.
+- **`npx opscrew retarget`** of a game with services on other servers. Moving both together isn't
+  tested yet. The message names the game's folder and the services to back up before you move by
+  hand.
+- **GitLab CI, Azure Pipelines and Bitbucket Pipelines.** Their pipelines deploy to the app's server
+  only, so the services on other servers would never be deployed. Use GitHub Actions, Forgejo or
+  Gitea Actions.
 
 ## Several games on one server
 
