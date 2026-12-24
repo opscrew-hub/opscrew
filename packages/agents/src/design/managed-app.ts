@@ -11,7 +11,7 @@ import type { PhaseDeps } from "../context";
 import { withoutDeclaredChanges } from "../declared";
 import { serviceAppVariables } from "../shared/app-env";
 import { managedCloudName, managedDeployed } from "../shared/managed-cloud";
-import { managedPlanServices, withManagedServices } from "../shared/managed-services";
+import { cacheTlsNote, managedPlanServices, withManagedServices } from "../shared/managed-services";
 import { chooseBuilder } from "./builder";
 import {
   appDirOf,
@@ -71,6 +71,9 @@ export async function withManagedApp(
       `OpsCrew doesn't run the app's database migrations on ${cloud}. Run \`${releaseCommand}\` in the app's start command, before the app itself.`,
     );
   }
+
+  const cacheNote = cacheTlsNote(input.services, facts);
+  if (cacheNote !== undefined) warnings.push(cacheNote);
 
   const found = facts.docker.dockerfile;
   const dockerfile =
@@ -149,10 +152,10 @@ function managedAppVariables(input: ManagedAppInput): AppEnv {
 /**
  * The app's variables on a re-design: the earlier plan's stay as the user left them (removals,
  * variables added by hand, each one's settings), except that a name detection marks secret stays
- * secret (fail closed, as the server design). Only
- * variables an `opscrew analyze` found after that plan was written are added, and those of the
- * cloud's own services. A plan that lists none of the user's never had any listed (Azure and Google
- * Cloud before #540), so it takes them all.
+ * secret (fail closed, as the server design). What an `opscrew analyze` found after that plan was
+ * written is added, and then also what the cloud's own services give. A plan that lists none of the
+ * user's variables gets them all: it may be one from before #540, when Azure's and Google Cloud's
+ * designs listed none, or the user removed each of them.
  */
 export function keptAppEnv(
   detected: AppEnv,

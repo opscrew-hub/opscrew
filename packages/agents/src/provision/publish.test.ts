@@ -714,6 +714,17 @@ describe("managed-cloud pull request text (061)", () => {
     },
   );
 
+  it("says what the app still needs before its first deploy", () => {
+    const note = "Turn TLS on in the app's Redis client.";
+    for (const { plan } of CASES) {
+      expect(deploySetupPullRequestBody(plan(), "0.2.14", { appNote: note })).toContain(note);
+    }
+    const aws = CASES[0].plan();
+    const target = { ...aws.target, compute: "ec2-compose" };
+    const onHost = DeployPlanSchema.parse({ ...aws, target });
+    expect(deploySetupPullRequestBody(onHost, "0.2.14", { appNote: note })).toContain(note);
+  });
+
   it.skipIf(!findExecutable("git"))(
     "names the variables to add when an environment deployed before gets names of its own",
     async () => {

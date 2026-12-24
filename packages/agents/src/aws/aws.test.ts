@@ -2154,12 +2154,15 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     expect(again.plan.processes.workers.map((w) => w.name)).toEqual(["mailer"]);
     expect(again.target.components.cache).toBeUndefined();
 
-    // A job library the analysis finds still gets Valkey with noeviction, so no job is dropped.
+    // A job library on Redis that the analysis finds still gets Valkey with noeviction, so no job is dropped.
     await writeArtifact("architecture", deps.paths.files.architecture, {
       ...sampleArchitecture(),
       facts: {
         ...facts,
-        services: facts.services.filter((s) => s.kind !== "redis"),
+        services: [
+          ...facts.services.filter((s) => s.kind !== "redis"),
+          { kind: "queue" as const, evidence: ["dependency:bullmq"] },
+        ].sort((a, b) => a.kind.localeCompare(b.kind)),
         workers: [{ name: "bullmq", source: "library", single: false, evidence: ["package.json"] }],
       },
     });

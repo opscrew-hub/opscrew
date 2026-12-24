@@ -490,8 +490,9 @@ describe.skipIf(!findExecutable("git"))("provision's switch of an existing datab
   it("--plan-only shows the switch and keeps no new login's password, so the run that approves it still takes the snapshot first", async () => {
     const s = await project(planWith(SEPARATE), BEFORE_047);
     const change = loginsSwitch(planWith(SEPARATE), BEFORE_047, "prod");
-    await runProvision(s.deps, { services: s.services, planOnly: true });
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
     expect(s.deps.reporter.text()).toContain(`approve it with --approve ${change?.hash}.`);
+    expect(planned.postgresLoginsPlanHash).toBe(change?.hash);
     expect(s.atSnapshot).toEqual([]);
     const kept = JSON.parse(await readFile(generatedValuesFile(s.deps), "utf8")) as KeptLogins;
     expect(kept.services?.db ?? {}).toEqual({});
@@ -503,6 +504,29 @@ describe.skipIf(!findExecutable("git"))("provision's switch of an existing datab
     expect(s.atSnapshot).toHaveLength(1);
     expect(s.atSnapshot[0]).toMatchObject({ generated: false, secrets: 0 });
     expect(s.github.secrets.get(RELEASE_DB_ENV.secret)).toContain("app_owner:");
+  });
+
+  it("leaves the switch, unasked, in a run that doesn't store the app's secrets, and offers it again", async () => {
+    const s = await project(planWith(SEPARATE), BEFORE_047);
+    const change = loginsSwitch(planWith(SEPARATE), BEFORE_047, "prod");
+    const left = await runProvision(s.deps, {
+      services: s.services,
+      secrets: false,
+      push: false,
+    });
+    expect(s.handler.requests.map((request) => request.planHash)).not.toContain(change?.hash);
+    expect(left.later?.join("\n")).toContain(
+      "The switch of db to separate logins isn't made: it needs the app's secrets, which this run doesn't store. `opscrew provision` in a terminal shows it",
+    );
+    expect(s.atSnapshot).toEqual([]);
+    const kept = JSON.parse(await readFile(generatedValuesFile(s.deps), "utf8")) as KeptLogins;
+    expect(kept.services?.db ?? {}).toEqual({});
+
+    // The run that stores them still asks for the switch and takes its snapshot first.
+    const before = s.handler.requests.length;
+    await runProvision(s.deps, { services: s.services });
+    expect(s.handler.requests[before]).toMatchObject({ kind: "iac-apply", planHash: change?.hash });
+    expect(s.atSnapshot).toHaveLength(1);
   });
 
   it("a failed snapshot stops provision with nothing of the switch written, saying what to do next", async () => {

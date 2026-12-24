@@ -48,14 +48,15 @@ volumes:
 }
 
 /**
- * What a deploy runs on the server as root: `python3 - <image> <project> <secrets>`, where
- * `<secrets>` is a JSON object of each variable and its secret's id. Nothing it prints holds a value.
+ * What a deploy runs on the server as root: `python3 - <image> <project> <secrets>
+ * <health route>`, where `<secrets>` is a JSON object of each variable and its secret's id. Nothing
+ * it prints holds a value.
  */
-export const DEPLOY_PROGRAM = `import base64, json, os, re, socket, subprocess, sys, time, urllib.error, urllib.request
+export const DEPLOY_PROGRAM = `import base64, http.client, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 
 HOME = "/opt/opscrew"
 METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/"
-image, project, secrets = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+image, project, secrets, route = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
 
 
 def get(url, headers):
@@ -93,15 +94,29 @@ def compose(file, *command):
     return ["docker", "compose", "-f", HOME + "/compose.yml", "-f", HOME + "/" + file, *command]
 
 
-def answers(container, port):
-    # As Cloud Run does: a version counts once something in it listens on its port.
-    form = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
-    address = (answer("docker", "inspect", "-f", form, container) or "").split()
+def answers(address, port):
+    # Any answer that isn't an error of the app's own; a redirect counts as it is.
     try:
-        socket.create_connection((address[0], port), timeout=5).close()
-        return True
-    except (IndexError, OSError):
+        app = http.client.HTTPConnection(address, port, timeout=5)
+        app.request("GET", route)
+        return app.getresponse().status < 500
+    except (OSError, http.client.HTTPException):
         return False
+
+
+def stays_up(container, port):
+    # Three good answers in a row of one start: an app that stops after its first doesn't count.
+    form = "{{.RestartCount}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
+    good, start, end = 0, None, time.monotonic() + 240
+    while time.monotonic() < end:
+        now, *addresses = (answer("docker", "inspect", "-f", form, container) or "0").split()
+        good = good if now == start else 0
+        start = now
+        good = good + 1 if addresses and answers(addresses[0], port) else 0
+        if good == 3:
+            return True
+        time.sleep(5)
+    return False
 
 
 # The server's first start installs Docker and starts a sample app; it must be over.
@@ -127,6 +142,12 @@ for name, secret in secrets.items():
 # At each start of the server this service would run the sample app again. Docker starts the app.
 run("systemctl", "disable", "google-startup-scripts.service")
 os.makedirs(HOME, exist_ok=True)
+if not os.path.exists(HOME + "/next.json") and os.path.exists(HOME + "/compose.yml"):
+    # The first deploy after OpsCrew 0.2.17, whose files don't say which version runs here.
+    running = answer("docker", "compose", "-f", HOME + "/compose.yml", "ps", "-aq", "app")
+    earlier = answer("docker", "inspect", "-f", "{{.Config.Image}}", running) if running else None
+    if earlier and not earlier.endswith("/cloudrun/container/hello"):
+        write("app.json", json.dumps({"services": {"app": {"image": earlier}}}))
 services = metadata("attributes/${COMPOSE_KEY}")
 port = int(re.search(r'PORT: "(\\d+)"', services).group(1))
 write("compose.yml", services)
@@ -138,18 +159,14 @@ run(*compose("next.json", "up", "-d", "--remove-orphans"))
 if caddy:
     run(*compose("next.json", "restart", "caddy"))
 container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
-for attempt in range(48):
-    if answers(container, port):
-        break
-    time.sleep(5)
-else:
+if not stays_up(container, port):
     with open(os.open(HOME + "/failed.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
         subprocess.run(["docker", "logs", "--tail", "200", container], stdin=subprocess.DEVNULL, stdout=file, stderr=file)
     again = "No version ran before it."
     if os.path.exists(HOME + "/app.json"):
         run(*compose("app.json", "up", "-d", "--remove-orphans"))
-        again = "The version before it runs again."
-    sys.exit(f"The new version didn't answer on port {port} within 4 minutes. {again} What it logged is on the server, in {HOME}/failed.log.")
+        again = "The version before it runs again. If the new version changed the database, that stays."
+    sys.exit(f"The new version didn't answer {route} on port {port} three times in a row within 4 minutes, without an error or a restart. {again} What it logged is on the server, in {HOME}/failed.log.")
 os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")
 `;

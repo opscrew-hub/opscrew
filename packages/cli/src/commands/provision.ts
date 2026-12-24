@@ -2,17 +2,16 @@ import {
   AGE_KEY_KINDS,
   applyCommand,
   approveLaterHint,
-  changesNothing,
-  findSavedPlan,
   HOST_KEY_FINGERPRINT,
   isRemovalLiftRequest,
   knownRecipients,
   mailRecordWords,
   mailServerRest,
+  notCheckedText,
   type PhaseDeps,
   type ProvisionOptions,
   type ProvisionResult,
-  pendingMailPlans,
+  pendingPlans,
   portainerImageOptions,
   REGISTRY_TOKEN_VAR,
   REPLACEABLE_TOKENS,
@@ -20,10 +19,9 @@ import {
   type ReplaceableToken,
   type RunProvisionOptions,
   readSavedPlanChanges,
-  removalConfirmPhrase,
+  restText,
   runProvision,
   type SavedPlanKind,
-  savedLocalPlanChanges,
   stackFollowsReason,
   stringOutput,
   UPDATE_NODE,
@@ -35,6 +33,7 @@ import {
   approvalDecision,
   isAgeRecipient,
   isPlanHash,
+  listText,
   OpsCrewError,
   toPosixRelative,
   upperFirst,
@@ -564,151 +563,31 @@ export async function runInfraCommand(
       const hosting = plan?.target.provider === "hosting";
       // Cloudflare's hosting or GitHub Pages: no server.
       const site = plan !== undefined && isServerlessProvider(plan.target.provider);
-      const planned: PlannedHash[] = [];
-      // The names a plan that deletes needs typed: the app's, and each extra server it deletes.
-      const confirmNames = new Set<string>();
-      const named = app ?? plan?.app.name;
-      // Why the stack plan comes in a later run, when it does.
-      let stackFollows: string | undefined;
-      if (planOnly) {
-        // A database's promotion published while the app's zone moves: only its secrets have a hash.
-        if (result.promotion?.secretsHash !== undefined) {
-          planned.push({
-            label: "deploy secrets of the promoted database",
-            hash: result.promotion.secretsHash,
-          });
-        }
-        if (
-          result.postgresRebuildPlanHash !== undefined &&
-          result.postgresRebuildArchive === undefined
-        ) {
-          planned.push({
-            label: result.postgresCutover
-              ? "PostgreSQL production cutover"
-              : result.postgresRebuildSummary?.phase === "enable"
-                ? "PostgreSQL extension enablement"
-                : "PostgreSQL upgrade plan",
-            hash: result.postgresRebuildPlanHash,
-          });
-          if (result.postgresCutover && named !== undefined) confirmNames.add(named);
-        }
-        // OpsCrew's shared Cloudflare resources change first: their plan is approved by its hash too.
-        if (result.cloudflarePlanHash !== undefined) {
-          planned.push({ label: "Cloudflare plan", hash: result.cloudflarePlanHash });
-          // Deleting OpsCrew's rule needs the app's name, like an infrastructure plan that deletes.
-          if (result.cloudflarePlanDeletes === true && named !== undefined) confirmNames.add(named);
-        }
-        // So is the uptime Worker's plan in the zone's account (the scheduled check's runner).
-        if (result.uptimePlanHash !== undefined) {
-          planned.push({ label: "Cloudflare uptime plan", hash: result.uptimePlanHash });
-        }
-        // Leaving home: the host plan that removes the address updater, then its records'
-        // deletion, which needs the app's name typed.
-        if (result.leaveHomeHostPlanHash !== undefined) {
-          planned.push({
-            label: "host plan that removes the address updater",
-            hash: result.leaveHomeHostPlanHash,
-          });
-        }
-        if (result.homeRecordsPlanHash !== undefined) {
-          planned.push({
-            label: "deletion of the address updater's records",
-            hash: result.homeRecordsPlanHash,
-          });
-          if (named !== undefined) confirmNames.add(named);
-        }
-        // The app's bucket at a provider has a plan of its own.
-        if (result.storagePlanHash !== undefined) {
-          planned.push({ label: "bucket (object storage)", hash: result.storagePlanHash });
-        }
-        // So has the bucket of the snapshots' off-server copies.
-        if (result.backupsPlanHash !== undefined) {
-          planned.push({ label: "bucket of the off-server copies", hash: result.backupsPlanHash });
-        }
-        // A saved plan that changes nothing can be approved too, but is not listed (like a host
-        // plan without changes): a run with no hash finishes such an app.
-        const found =
-          result.planHash === undefined
-            ? undefined
-            : await findSavedPlan(deps.paths.files.plansDir, result.planHash);
-        const saved = found !== undefined && !changesNothing(found) ? found : undefined;
-        if (result.planHash !== undefined && saved !== undefined) {
-          if (saved.hasDestroy && named !== undefined) {
-            // The extra servers the plan deletes by their names at the provider (`<app>-<server>`).
-            const phrase = plan === undefined ? named : removalConfirmPhrase(plan, saved);
-            for (const name of phrase.split(" ")) confirmNames.add(name);
-          }
-          planned.push({
-            label:
-              own || portainer || site || hosting
-                ? "infrastructure (Cloudflare)"
-                : "infrastructure",
-            hash: result.planHash,
-          });
-        }
-        if (
-          result.hostPlanHash !== undefined &&
-          (await planChanges(deps, "host", result.hostPlanHash))
-        ) {
-          planned.push({ label: "host plan for your server", hash: result.hostPlanHash });
-        }
-        // The scheduled check's key on a server that exists: a host plan of its own.
-        if (result.checkKeyPlanHash !== undefined) {
-          planned.push({
-            label: "host plan for the scheduled check's key",
-            hash: result.checkKeyPlanHash,
-          });
-        }
-        if (
-          result.stackPlanHash !== undefined &&
-          (await planChanges(deps, "stack", result.stackPlanHash))
-        ) {
-          planned.push({ label: "stack plan for your Portainer", hash: result.stackPlanHash });
-        }
-        // GitHub Pages: the site's settings, and GitHub's verification record in a root of its own.
-        if (result.pagesPlanHash !== undefined) {
-          planned.push({ label: "Pages plan for GitHub Pages", hash: result.pagesPlanHash });
-        }
-        if (result.pagesVerificationPlanHash !== undefined) {
-          planned.push({
-            label: "GitHub's domain verification record",
-            hash: result.pagesVerificationPlanHash,
-          });
-        }
-        // A hosting account: plan A (the agent), else plan B (the app), each by its own hash.
-        for (const hash of result.hostingPlanHashes ?? []) {
-          planned.push({ label: "hosting plan for your hosting account", hash });
-        }
-        // The runner machines: the environment's runner off each machine it left, then on its own.
-        for (const hash of result.runnerHostPlanHashes ?? []) {
-          if (await planChanges(deps, "host", hash)) {
-            planned.push({ label: "host plan for a runner machine", hash });
-          }
-        }
-        if (result.mailServer !== undefined) {
-          // A mail server: mailcow's host plan, then its domain's new DNS records.
-          planned.push(...(await pendingMailPlans(deps.paths, result, DAMAGED_PLAN_HINT.host)));
-        } else {
-          // The app's servers (feature 018): each extra server's setup and each private network.
-          for (const hash of result.serverHostPlanHashes ?? []) {
-            if (await planChanges(deps, "host", hash)) {
-              planned.push({ label: "host plan for one of the app's servers", hash });
-            }
-          }
-        }
-        if (portainer) stackFollows = stackFollowsReason(result, saved !== undefined);
-        // This computer: the local plan, approved by its hash like a host plan.
-        if (
-          result.localPlanHash !== undefined &&
-          (await savedLocalPlanChanges(
-            deps.paths,
-            result.localPlanHash,
-            `Run \`opscrew provision${flag} --plan-only\` again to save a new local plan, then approve its hash.`,
-          ))
-        ) {
-          planned.push({ label: "local plan for this computer", hash: result.localPlanHash });
-        }
+      // Every plan that waits, from the list the MCP server reads too.
+      const pending = planOnly
+        ? await pendingPlans(deps.paths, plan, result, {
+            ...DAMAGED_PLAN_HINT,
+            local: `Run \`opscrew provision${flag} --plan-only\` again to save a new local plan, then approve its hash.`,
+          })
+        : [];
+      const planned: PlannedHash[] = pending.map(({ label, hash }) => ({ label, hash }));
+      // A database's promotion published while the app's zone moves: only its secrets have a hash.
+      if (planOnly && result.promotion?.secretsHash !== undefined) {
+        planned.push({
+          label: "deploy secrets of the promoted database",
+          hash: result.promotion.secretsHash,
+        });
       }
+      // The names a plan that deletes needs typed: the app's, and each extra server it deletes.
+      const confirmNames = new Set(pending.flatMap(({ confirm }) => confirm));
+      // Why the stack plan comes in a later run, when it does.
+      const stackFollows =
+        planOnly && portainer
+          ? stackFollowsReason(
+              result,
+              pending.some(({ field }) => field === "planHash"),
+            )
+          : undefined;
       return {
         result,
         planned,
@@ -722,6 +601,7 @@ export async function runInfraCommand(
         stackFollows,
         publicImage,
         recipients,
+        typed: pending.filter(({ confirm }) => confirm.length > 0),
         confirmNames:
           command === "provision" && confirmNames.size > 0 ? [...confirmNames] : undefined,
         // No key for this app's recovery copy yet: the apply makes its first key.
@@ -821,8 +701,12 @@ export async function runInfraCommand(
         }
         if (names.length > 0) {
           // The app's name, and each extra server it deletes by its name at the provider.
+          const { typed } = result;
+          const why = typed.every(({ deletes }) => deletes === true)
+            ? "This plan deletes or replaces resources, so applying it"
+            : `Approving the ${listText([...new Set(typed.map(({ label }) => label))])}`;
           ctx.stdout(
-            `This plan deletes or replaces resources, so applying it also needs "${names.join(" ")}" typed: type it when the command asks in a terminal, or keep${confirmFlags} in the command above in a script.\n`,
+            `${why} also needs "${names.join(" ")}" typed: type it when the command asks in a terminal, or keep${confirmFlags} in the command above in a script.\n`,
           );
         }
         if (result.hosting) {
@@ -836,11 +720,22 @@ export async function runInfraCommand(
           );
         }
       }
+      const unchecked = notCheckedText(result.result);
+      if (unchecked !== undefined) ctx.stdout(`${unchecked}\n`);
       return;
     }
     if (result.result.mailServer !== undefined) {
       const rest = mailServerRest(result.result.mailServer, `opscrew ${command}${flag}`);
       ctx.stdout(`\n${rest.text}\n`);
+      return;
+    }
+    const rest = restText(
+      result.result,
+      `opscrew ${command}${flag}`,
+      `\`opscrew secure${flag}\` and \`opscrew verify${flag}\``,
+    );
+    if (rest !== undefined) {
+      ctx.stdout(`\n${rest}\n`);
       return;
     }
     if (result.plan?.target.provider === "localhost") {

@@ -428,6 +428,8 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
   const app = server === APP_SERVER;
   const file = RESTORE_APPROVAL_FILE;
   const start = app ? [`    if [ -z "$_held" ]; then ${startApp(plan)}; fi`] : [];
+  // None for an app without a web process, workers and cron; a shell refuses an empty block.
+  const before = [...recordRunning(plan), ...holdRequests(plan, [])];
   const note = `The output of the copies and restores stays on the server in %s/${SNAPSHOT_LOG} (it can quote data, so it is not printed here).`;
   return [
     "snapshot_cmd_restore() {",
@@ -486,10 +488,9 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
           '  _starts=", and the app starts again"',
           `  if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi`,
           `  ${said("OpsCrew restores the snapshot %s: the app's requests wait, and the app stops until its data is back.")} "$_id" >&2`,
-          '  if [ -z "$_held" ]; then',
-          ...recordRunning(plan).map((line) => `    ${line}`),
-          ...holdRequests(plan, []).map((line) => `    ${line}`),
-          "  fi",
+          ...(before.length === 0
+            ? []
+            : ['  if [ -z "$_held" ]; then', ...before.map((line) => `    ${line}`), "  fi"]),
           `  ${stopApp(plan)}`,
         ]
       : []),

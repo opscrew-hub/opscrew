@@ -45,6 +45,7 @@ import type {
   StorageLogin,
 } from "../shared";
 import type { FirewallApis } from "../shared/firewalls";
+import type { TypedApproval } from "../shared/host-plan";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { OtherAppsServices } from "../shares/guard";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
@@ -456,6 +457,11 @@ export interface ProvisionResult {
    * applies no such plan.
    */
   postgresRebuildPlanHash?: string;
+  /**
+   * With `--plan-only`: the hash of the switch to separate PostgreSQL logins (047), to approve
+   * too; absent when no database switches.
+   */
+  postgresLoginsPlanHash?: string;
   /** Model-facing effects and duration, without host or database identifiers. */
   postgresRebuildSummary?: PostgresRebuildSummary;
   /** Verified archive checksum for an approved, isolated rehearsal. */
@@ -507,6 +513,11 @@ export interface ProvisionResult {
    */
   leaveHomeHostPlanHash?: string;
   homeRecordsPlanHash?: string;
+  /**
+   * With `--plan-only`: the plan that takes away the servers on demand that left `plan.yaml`, to
+   * approve too, with the name `typedNames` has for it when it deletes any.
+   */
+  poolPlanHash?: string;
   /** With `--plan-only`: the scheduled check key's host plan hash (`check-key`), to approve too. */
   checkKeyPlanHash?: string;
   /**
@@ -514,6 +525,28 @@ export interface ProvisionResult {
    * approve too; absent when it changes nothing.
    */
   uptimePlanHash?: string;
+  /** With `--plan-only`: the host plan of the server's report to that Worker, to approve too. */
+  uptimeReportPlanHash?: string;
+  /**
+   * With `--plan-only`: the hash of the deletion of the load balancer's uploaded certificate, once
+   * the app left it, to approve too (it has no saved plan file).
+   */
+  loadBalancerCertificatePlanHash?: string;
+  /** With `--plan-only`: the hash of the OpsCrew Managed DNS records' plan, to approve too. */
+  dnsRecordsPlanHash?: string;
+  /**
+   * With `--plan-only`: the plan for the secret header or the client certificate the edge provider
+   * in front of the app proves itself with, to approve too; absent when it changes nothing.
+   */
+  originHeaderPlanHash?: string;
+  originMtlsPlanHash?: string;
+  /**
+   * With `--plan-only`, encryption at rest: the hash of the plan that moves the app's data into the
+   * encrypted container, or out of it, to approve too with the name `typedNames` has for it.
+   */
+  dataMovePlanHash?: string;
+  /** The user's own Docker Swarm: the hash of its plan (`.opscrew/plans/swarm-<hash>.json`). */
+  swarmPlanHash?: string;
   /**
    * The runner machines' host plan hashes (each file is `.opscrew/plans/host-<hash>.json`): the
    * environment's runner removed from each machine it left, then, with `runner: host`, installed on
@@ -580,6 +613,22 @@ export interface ProvisionResult {
    * `--plan-only` they are the hashes to approve, each with its own `--approve <hash>`.
    */
   hostingPlanHashes?: string[];
+  /**
+   * With `--plan-only`: what approving a plan needs typed, by the plan's hash, for the plans whose
+   * own field doesn't say it.
+   */
+  typedNames?: Record<string, TypedApproval>;
+  /**
+   * With `--plan-only`: what is left although no plan waits for it, a sentence each: a plan that can
+   * only be made after something else is done. Absent when nothing is. After an apply: what that
+   * run left for another one.
+   */
+  later?: string[];
+  /**
+   * With `--plan-only`: what OpsCrew could not look at, each with the reason, as the items of a
+   * list. It may have nothing to change. Absent when it looked at everything.
+   */
+  notChecked?: string[];
   /** Root-module outputs after the run (server IPs, id, name, url). */
   outputs: Record<string, unknown>;
   /** Pull request with the generated files, when one was opened or already open. */

@@ -15,17 +15,24 @@ import type {
   ManagedCloudSecretWrite,
 } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
-import { isBuildValue } from "@opscrew/iac-templates";
+import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isClientExposedEnvName,
+  isManagedCloudTarget,
   type ProjectFacts,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedAppEnv } from "../design/managed-php";
-import { type AppEnvironment, appEnvText, assembleAppEnv, splitSettingOf } from "../shared/app-env";
-import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import {
+  type AppEnvironment,
+  appEnvText,
+  assembleAppEnv,
+  choosingSettingValue,
+  splitSettingOf,
+} from "../shared/app-env";
+import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
 import {
@@ -70,8 +77,32 @@ export interface ManagedValues {
   ): Promise<ManagedChanges>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
+  /** With a cache in the plan: the user's own Redis variables, which stay as they are, if any. */
+  readonly ownRedis?: readonly string[];
+  /** Whether the app gets the address of the cloud's cache, for {@link storeManagedValues}. */
+  readonly cacheConnected?: boolean;
   /** All of the app's settings, for a host whose deploy workflow writes them there. */
   environment?(outputs: Readonly<Record<string, unknown>>): Promise<AppEnvironment>;
+}
+
+/** Why a cloud's store doesn't take the app's values, and what to do. */
+export interface StoreRefusal {
+  /** `SENTRY_DSN is longer than the 4 KB that …`. */
+  text: string;
+  hint: string;
+}
+
+/** The first of `values` longer than `bytes`, which `store` doesn't take. */
+export function tooLong(
+  values: readonly ManagedValue[],
+  bytes: number,
+  store: string,
+  hint: string,
+): StoreRefusal | undefined {
+  const long = values.find(({ value }) => Buffer.byteLength(value) > bytes);
+  return long === undefined
+    ? undefined
+    : { text: `${long.name} is longer than the ${bytes / 1024} KB that ${store} takes`, hint };
 }
 
 export interface GatherManagedValues {
@@ -82,6 +113,12 @@ export interface GatherManagedValues {
   /** The app's own address among the infrastructure's outputs, with its scheme. */
   appUrl: (outputs: Readonly<Record<string, unknown>>) => string | undefined;
   planOnly: boolean;
+  /** What stops the store from taking `values`, naming the variable, never its value. */
+  refuses?: (
+    values: readonly ManagedValue[],
+  ) => Promise<StoreRefusal | undefined> | StoreRefusal | undefined;
+  /** The values go with a host's deploy instead of into a store, so an empty one is a value too. */
+  host?: boolean;
   /**
    * How provision asks for values. Without it, `secrets` are written as they are: nothing is
    * gathered, asked or recorded.
@@ -225,7 +262,9 @@ export async function gatherManagedValues(
             environment,
             names: variables.map(({ name }) => name).filter((name) => !stored.includes(name)),
           })) ?? []
-        ).map(({ name, value }) => [name, value]),
+        )
+          .filter(({ value }) => value !== "")
+          .map(({ name, value }) => [name, value]),
   );
   const has = [...(stored ?? []), ...moving.keys()];
   // The store has the database's address and no password is here: another computer, or the user,
@@ -234,15 +273,31 @@ export async function gatherManagedValues(
     managed.database !== undefined &&
     (await databasePassword(deps)) === undefined &&
     has.some((name) => name === "DATABASE_URL" || splitSettingOf(name)?.service === "database");
-  const clouds = managedPlanServices(managed, facts).filter(
-    ({ name }) => !(databaseHeld && name === MANAGED_DATABASE),
-  );
-  const full = withManagedServices(plan, clouds);
-  // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's.
+  const record = await readAppValues(deps);
+  const ownRedis =
+    managed.cache === undefined || (await cacheChosen(deps, plan))
+      ? []
+      : redisVariables(plan, facts).filter(
+          (name) => has.includes(name) || namesAnotherHost(record?.app[name]),
+        );
+  /** What the app gets the address of. */
+  const connected: ManagedCloudAppServices = {
+    ...(managed.database === undefined || databaseHeld ? {} : { database: managed.database }),
+    ...(managed.cache === undefined || ownRedis.length > 0 ? {} : { cache: managed.cache }),
+  };
+  const full = withManagedServices(plan, managedPlanServices(connected, facts));
+  // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's. The
+  // settings that choose a service (Laravel's) choose the one that stays, too.
+  const both = { services: managedPlanServices(managed, facts) };
   const given = Object.fromEntries(
-    plan.app.env.flatMap(({ name, secret }) => {
+    plan.app.env.flatMap(({ name, secret, source }) => {
       const value = deps.env[name];
-      return secret && value !== undefined && value !== "" ? [[name, value]] : [];
+      if (secret && value !== undefined && value !== "") return [[name, value]];
+      const chooses =
+        source === "derived" && !has.includes(name) && record?.app[name] === undefined
+          ? choosingSettingValue(name, both)
+          : undefined;
+      return chooses === undefined ? [] : [[name, chooses]];
     }),
   );
   // A plan alone asks nothing: what is missing is said, and the run that applies stops for it.
@@ -251,7 +306,7 @@ export async function gatherManagedValues(
     full,
     planOnly ? {} : services,
     MANAGED_APP_HOST,
-    { store: { given, held: new Set(has) } },
+    { store: { given, held: new Set(has), noEmpty: input.host !== true } },
   );
   const { missing = [], defaulted } = assembled;
   const held = (assembled.held ?? []).filter((name) => !moving.has(name));
@@ -273,9 +328,23 @@ export async function gatherManagedValues(
       );
     }
   }
-  if (held.length > 0) {
+  const refused = await input.refuses?.(
+    [...Object.entries(assembled.values.app), ...moved]
+      .filter(([name]) => variables.some((variable) => variable.name === name))
+      .map(([name, value]) => ({ name, value })),
+  );
+  if (refused !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `${refused.text}. Nothing was changed.`, {
+      hint: refused.hint,
+    });
+  }
+  if (ownRedis.length > 0) deps.reporter.warn(ownRedisText(ownRedis));
+  // The user's own Redis has a sentence of its own.
+  const staying = held.filter((name) => !ownRedis.includes(name));
+  if (staying.length > 0) {
+    const it = staying.length === 1 ? "it" : "them";
     deps.reporter.info(
-      `${listText(held)} ${held.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${held.length === 1 ? "it" : "them"}: this computer has no value for ${held.length === 1 ? "it" : "them"}.`,
+      `${listText(staying)} ${staying.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${it}: this computer has no value for ${it}.`,
     );
   }
   if (defaulted.length > 0) {
@@ -289,7 +358,7 @@ export async function gatherManagedValues(
   const values = Object.entries(assembled.values.app).filter(
     ([name]) => name !== "PORT" && planned.has(name) && !Object.hasOwn(settings, name),
   );
-  const rules = { managed, ...(facts === undefined ? {} : { facts }) };
+  const rules = { managed: connected, ...(facts === undefined ? {} : { facts }) };
   const placed = async (
     list: readonly (readonly [string, string])[],
     outputs: Readonly<Record<string, unknown>>,
@@ -348,6 +417,8 @@ export async function gatherManagedValues(
   return {
     names,
     buildArgs: Object.fromEntries(build.filter(isPublic)),
+    ...(ownRedis.length === 0 ? {} : { ownRedis }),
+    cacheConnected: connected.cache !== undefined,
     changes: async (outputs, { recordOnly = false } = {}) => {
       const changed = (await complete(outputs)).filter(
         // An address that isn't known yet is a change, whatever the record has, and so is a value
@@ -366,7 +437,7 @@ export async function gatherManagedValues(
       return {
         values: changed.filter((one): one is ManagedValue => typeof one.value === "string"),
         waiting: changed.filter(({ value }) => value === undefined).map(({ name }) => name),
-        ...(managed.database === undefined || !login || password === undefined
+        ...(connected.database === undefined || !login || password === undefined
           ? {}
           : {
               password:
@@ -395,6 +466,53 @@ export async function gatherManagedValues(
   };
 }
 
+/** The app's variables with the address of a Redis: whole, or its host. */
+function redisVariables(plan: DeployPlan, facts: ProjectFacts | undefined): string[] {
+  const detected = facts?.services.find(({ kind }) => kind === "redis")?.variable;
+  return plan.app.env
+    .map(({ name }) => name)
+    .filter((name) => {
+      const split = splitSettingOf(name);
+      return (
+        name === detected ||
+        serviceUrlKind(name) === "redis" ||
+        (split?.service === "redis" && split.setting === "host")
+      );
+    });
+}
+
+/**
+ * Whether a recorded `address` is of a machine elsewhere: a server's own container has a name
+ * without a dot, and this computer's own is for development.
+ */
+function namesAnotherHost(address: string | undefined): boolean {
+  if (address === undefined) return false;
+  const host = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]*@)?([^:/?#]+)/i.exec(address)?.[1] ?? "";
+  return host.includes(".") && !/^127\./.test(host);
+}
+
+/** The app has the cloud's cache already, or the user chose it (`--set cache.connect=true`). */
+async function cacheChosen(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "target">,
+): Promise<boolean> {
+  const { target } = plan;
+  if (isManagedCloudTarget(target) && target.components.cache?.config.connect === true) return true;
+  return managedCacheConnected(deps);
+}
+
+/** Whether the app has the address of the cache OpsCrew made at its cloud. */
+export async function managedCacheConnected(deps: Pick<PhaseDeps, "paths">): Promise<boolean> {
+  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  return kept?.managedCache === true;
+}
+
+/** What the plan's cache means for an app with a Redis of the user's own. */
+function ownRedisText(names: readonly string[]): string {
+  const one = names.length === 1;
+  return `${listText(names)} ${one ? "stays as it is" : "stay as they are"}: the app keeps the Redis it uses now, and nothing uses the plan's cache. \`opscrew design --set cache.connect=true\` moves the app to that cache, which starts empty: jobs and sessions in the old one aren't copied. To pay for no cache, remove target.components.cache from opscrew/plan.yaml.`;
+}
+
 /** What the apply's approval says of the values this run writes; nothing without any. */
 export async function managedValuesText(
   values: ManagedValues,
@@ -411,7 +529,8 @@ export async function managedValuesText(
         ]),
     ...(names.length === 0 ? [] : [`writes ${listText(names)} to ${store}`]),
   ];
-  return steps.length === 0 ? "" : ` After the apply, OpsCrew ${steps.join(", and ")}.`;
+  const own = values.ownRedis === undefined ? "" : ` ${ownRedisText(values.ownRedis)}`;
+  return `${steps.length === 0 ? "" : ` After the apply, OpsCrew ${steps.join(", and ")}.`}${own}`;
 }
 
 /** Whether this run has anything to write. */
@@ -525,6 +644,13 @@ export async function storeManagedValues(
 ): Promise<readonly string[]> {
   const { values, outputs, connector, region, store, hash, again } = input;
   const { values: known, waiting, password } = await values.changes(outputs);
+  // Before the first write: a run that stops after it knows that the address is OpsCrew's own.
+  const connected = values.cacheConnected;
+  if (connected !== undefined && connected !== (await managedCacheConnected(deps))) {
+    await changeGenerated(deps, ({ managedCache: _before, ...rest }) =>
+      connected ? { ...rest, managedCache: true } : rest,
+    );
+  }
   if (waiting.length > 0) {
     deps.reporter.warn(
       `OpsCrew doesn't know the address for ${listText(waiting)} yet, so it wrote no value. Run \`${again}\` again once the infrastructure is complete.`,

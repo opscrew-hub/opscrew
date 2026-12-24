@@ -245,6 +245,59 @@ describe.skipIf(!findExecutable("git"))("Bunny.net end-to-end provision and dest
     expect(github.secrets.get(DEPLOY_SECRETS.edgeOriginToken)).toBe(bunny.getToken());
   });
 
+  /** The app is deployed and its infrastructure needs no change; the header isn't on Bunny. */
+  async function deployedBunny() {
+    const engine = new FakeEngine({
+      changes: [],
+      outputs: {
+        server_ipv4: SERVER_IPV4,
+        server_ipv6: SERVER_IPV6,
+        url: "https://shop.example.com",
+        bunny_pullzone_id: "55",
+      },
+    });
+    const setup = await setupBunny(engine);
+    await writeFakeState(setup.deps.paths);
+    engine.applied.push({
+      planFile: "prior.plan",
+      approval: { approvedPlanHash: "a".repeat(64) },
+    });
+    return setup;
+  }
+
+  it("shows the header's plan in a plan-only run, which sends nothing, and asks for the same one when it applies", async () => {
+    const { deps, bunny, handler, services } = await deployedBunny();
+    const planned = await runProvision(deps, { services, planOnly: true });
+    const hash = planned.originHeaderPlanHash as string;
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(bunny.getHeaderUpserts()).toBe(0);
+    expect(handler.requests.map((request) => request.kind)).toEqual(["repo-write"]);
+
+    await runProvision(deps, { services, push: false });
+    expect(bunny.getHeaderUpserts()).toBe(1);
+    expect(handler.requests.filter((request) => request.planHash === hash)).toHaveLength(1);
+
+    // Applied: nothing waits, and the hash given again doesn't stop a retry.
+    const again = await runProvision(deps, { services, planOnly: true });
+    expect(again.originHeaderPlanHash).toBeUndefined();
+    await runProvision(deps, { services, push: false, approveHashes: [hash] });
+    expect(bunny.getHeaderUpserts()).toBe(1);
+    await expect(
+      runProvision(deps, { services, approveHashes: ["b".repeat(64)] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+  });
+
+  it("says in a plan-only run that the header's plan follows the infrastructure's", async () => {
+    const { deps, bunny, services } = await setupBunny(new FakeEngine());
+    const planned = await runProvision(deps, { services, planOnly: true });
+    expect(planned.planHash).toBeDefined();
+    expect(planned.originHeaderPlanHash).toBeUndefined();
+    expect(planned.later?.join("\n")).toMatch(
+      /The plan for the header .* follows once the infrastructure plan is applied/,
+    );
+    expect(bunny.getHeaderUpserts()).toBe(0);
+  });
+
   it("fails loudly before setting OPSCREW_EDGE_ORIGIN_TOKEN when bunny_pullzone_id is missing from outputs", async () => {
     const engine = new FakeEngine({
       outputs: {

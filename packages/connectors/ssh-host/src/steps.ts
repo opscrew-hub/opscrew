@@ -124,6 +124,7 @@ import {
   cryptUnitPath,
   cryptUnlockedMarker,
 } from "./crypt-files";
+import { removeMountPoint } from "./crypt-move";
 import {
   DATA_VOLUME_FSTAB_OPTIONS,
   DATA_VOLUME_GROW_SLACK,
@@ -194,6 +195,7 @@ import {
 import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
 import { PLATFORM_RUNNER_KINDS, platformRunnerUnitText } from "./platform-runner";
 import { poolControllerStepScripts } from "./pool-controller";
+import { poolRemovalStepScripts } from "./pool-removal";
 import { postgresColdFenceScripts } from "./postgres-cold-fence";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { networkSshRule, PublicSshFieldsSchema, publicSshRules } from "./public-ssh";
@@ -3264,8 +3266,7 @@ if [ "$DELETE_DATA" = true ] && [ "$RUN_AS_LOGIN" != true ] && { [ -f "$CRYPT_CO
     if [ -d "$_d" ]; then _other_crypt=yes; break; fi
   done
   if [ "$_other_crypt" = no ]; then rm -f "$CRYPT_TMPFILES"; fi
-  chattr -i "$CRYPT_MOUNT" >/dev/null 2>&1 || true
-  rmdir "$CRYPT_MOUNT" >/dev/null 2>&1 || true
+${removeMountPoint("CRYPT_MOUNT").replace(/^/gm, "  ")}
   if [ -f /home/deploy/.ssh/authorized_keys ]; then
     _aktmp=$(mktemp /home/deploy/.ssh/.authorized_keys.opscrew.XXXXXX)
     grep -v "opscrew-unlock $APP check" /home/deploy/.ssh/authorized_keys > "$_aktmp" || true
@@ -6345,7 +6346,9 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "autoscale-pool":
       return autoscalePoolStepScripts(step);
     case "pool":
-      return poolControllerStepScripts(step);
+      return step.params.remove === true
+        ? poolRemovalStepScripts(step)
+        : poolControllerStepScripts(step);
     case "canary-rollout":
       return canaryRolloutStepScripts(step);
   }

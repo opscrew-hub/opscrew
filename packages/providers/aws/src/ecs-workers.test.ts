@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolations, not JS templates.
 import type { ManagedCloudWorker } from "@opscrew/contracts";
+import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ecsWorkerCommand } from "./ecs-task";
 import {
@@ -451,12 +452,16 @@ const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = 
 ];
 
 describe("034 running workers steers the compute; only detected job libraries add a queue cache (#87)", () => {
-  const lean = (o: { runsWorkers?: boolean; workers?: { name: string }[] }) =>
+  const lean = (o: {
+    runsWorkers?: boolean;
+    workers?: { name: string }[];
+    services?: ProjectFacts["services"];
+  }) =>
     designAwsTarget({
       facts: {
         appKind: "api",
         languages: ["typescript"],
-        services: [],
+        services: o.services ?? [],
         cronJobs: [],
         ...(o.workers === undefined ? {} : { workers: o.workers }),
       },
@@ -473,7 +478,8 @@ describe("034 running workers steers the compute; only detected job libraries ad
   });
 
   it("a detected job library still gets the noeviction Valkey node", () => {
-    const detected = lean({ workers: [{ name: "bullmq" }] });
+    const services = [{ kind: "queue" as const, evidence: ["dependency:bullmq"] }];
+    const detected = lean({ workers: [{ name: "bullmq" }], services });
     expect(detected.compute).toBe("ec2-compose");
     expect(detected.components.cache?.service).toBe("elasticache-valkey-node");
     expect(detected.components.cache?.config.maxmemoryPolicy).toBe("noeviction");

@@ -42,8 +42,11 @@ function deployStep(): string {
 const BASH = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
 const HAS_BASH = spawnSync(BASH, ["-c", "true"]).status === 0;
 
-/** Runs the deploy's step with stand-ins for AWS and the app, which answers with `status`. */
-function runDeploy(status: string) {
+/**
+ * Runs the deploy's step with stand-ins for AWS and the app, which answers with `status` after
+ * `seconds`.
+ */
+function runDeploy(status: string, seconds = 0) {
   const step = deployStep();
   const script = step.slice(step.indexOf("run: |") + "run: |".length).replace(/^ {10}/gm, "");
   const standIns = `
@@ -55,8 +58,19 @@ aws() {
   esac
 }
 jq() { cat > /dev/null; echo "repo@sha256:old"; }
-curl() { echo "curl \${*: -1}" >&2; printf '%s' '${status}'; [ '${status}' != 000 ]; }
-sleep() { :; }
+curl() {
+  echo "curl \${*: -1}" >&2
+  # In a file, as curl runs in a shell of its own there.
+  echo ${seconds} >> "$TOOK"
+  printf '%s' '${status}'; [ '${status}' != 000 ]
+}
+sleep() {
+  while read -r TAKEN; do SECONDS=$((SECONDS + TAKEN)); done < "$TOOK"
+  : > "$TOOK"
+  SECONDS=$((SECONDS + $1))
+}
+TOOK="$(mktemp)"
+trap 'rm -f "$TOOK"' EXIT
 SERVICE_NAME=opscrew-shop-prod HEALTH_PATH=/up IMAGE_URI=repo@sha256:new
 `;
   const done = spawnSync(BASH, ["-c", standIns + script], { encoding: "utf8" });
@@ -134,8 +148,13 @@ describe("034 AWS lambda-web waits for the app's first image (#87)", () => {
         expect(failed.status).toBe(1);
         expect(failed.calls.at(-1)).toBe(update("old"));
         expect(failed.calls.filter((call) => call === ask)).toHaveLength(12);
-        expect(failed.said).toContain("so the version before it runs again");
+        expect(failed.said).toContain(
+          "so the version before it runs again. If the new version changed the database, that stays.",
+        );
       }
+      // "For 2 minutes" is about that, also when each try takes as long as it may.
+      const slow = runDeploy("502", 30).calls.filter((call) => call === ask);
+      expect(slow).toHaveLength(3);
       // The role may ask for the function's address, and for no other's.
       const role = render().get("infra/iam-oidc.tf") ?? "";
       expect(role).toMatch(/"lambda:GetFunctionUrlConfig"\s+\]\s+Resource = ".*resource_name}"/);

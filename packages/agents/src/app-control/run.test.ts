@@ -867,6 +867,17 @@ describe("controlApp on servers and localhost (T7903)", () => {
       hint: "Run the same `opscrew db promote` again: it finishes the promotion, or ends it without promoting while the old primary still runs. On a server that was off when the promotion ended, `opscrew db replica rebuild` ends it. Then try again.",
     });
 
+    // The encryption's hold is for deploys: the containers that are there use the volume.
+    const encryption = makeFakeHostFactory({
+      [SERVER_IPV4]: { containers: baseContainers, held: "encryption 2026-12-24T10:00:00Z" },
+    });
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        services: { remote: encryption.remote, github: world.services.github },
+      }),
+    ).resolves.toBeDefined();
+
     const unreachable = makeFakeHostFactory({
       [SERVER_IPV4]: { containers: [], unreachable: true },
     });

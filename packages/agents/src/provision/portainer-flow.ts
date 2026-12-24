@@ -86,6 +86,7 @@ import {
   writePlanIfChanged,
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
+import { STACK_FOLLOWS } from "../shared/apply-command";
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
 import { portainerAdditionsNote } from "./additions";
@@ -111,6 +112,7 @@ import {
   stackOriginTls,
 } from "./origin-tls";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
+import { follows } from "./plan-steps";
 import {
   ensurePortainerValueKey,
   portainerContainerUrl,
@@ -232,7 +234,10 @@ function stackOrigin({ edge, values }: Awaited<ReturnType<typeof recordedEdge>>)
  * plan: a new origin certificate, or the client certificate turned on for a hostname the site
  * does not serve with origin TLS yet (`serving`).
  */
-function bringsOriginTls(plan: Pick<SharedPlan, "changes">, serving: readonly string[]): boolean {
+export function bringsOriginTls(
+  plan: Pick<SharedPlan, "changes">,
+  serving: readonly string[],
+): boolean {
   return plan.changes.some(
     (change) =>
       change.kind === "create-origin-certificate" ||
@@ -1569,6 +1574,8 @@ export async function provisionPortainer(
       (target.web.mode !== "tunnel" || stringOutput(outputs, "tunnel_token") !== undefined) &&
       (updater || stringOutput(outputs, "portainer_tunnel_token") !== undefined);
     let originFollows = false;
+    /** Why the stack plan isn't among this run's plans, when it isn't. */
+    const later: string[] = [];
     if (createsAppStack) {
       const state = await deployBranchState(git, github, plan);
       if (state !== "placeholder") {
@@ -1580,28 +1587,38 @@ export async function provisionPortainer(
       }
     }
     if (bucketPending) {
-      deps.reporter.info(
-        "The stack plan for your Portainer follows once the app's bucket exists, because the app's stack gets the bucket's key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with `--approve` and the hashes shown, then again with `--approve` and the stack plan's hash).",
+      follows(
+        deps,
+        later,
+        `${STACK_FOLLOWS} once the app's bucket exists, because the app's stack gets the bucket's key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown, then again with \`--approve\` and the stack plan's hash).`,
       );
     } else if (backupsPending) {
-      deps.reporter.info(
-        "The stack plan for your Portainer follows once the off-server copies' bucket exists, because the app's stack gets its key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with `--approve` and the hashes shown, then again with `--approve` and the stack plan's hash).",
+      follows(
+        deps,
+        later,
+        `${STACK_FOLLOWS} once the off-server copies' bucket exists, because the app's stack gets its key. Applying the bucket's plan shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown, then again with \`--approve\` and the stack plan's hash).`,
       );
     } else if (recipientPending) {
-      deps.reporter.info(
-        "The stack plan for your Portainer follows once the recovery copy's age key exists, because the off-server copies are encrypted to it: a run that applies makes it, then shows the stack plan and asks for its approval separately (in scripts: run with `--approve` and the hashes shown and `--key-out <path>`, then again with `--approve` and the stack plan's hash).",
+      follows(
+        deps,
+        later,
+        `${STACK_FOLLOWS} once the recovery copy's age key exists, because the off-server copies are encrypted to it: a run that applies makes it, then shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and the hashes shown and \`--key-out <path>\`, then again with \`--approve\` and the stack plan's hash).`,
       );
     } else if (!tokensKnown || tunnelChange(changes, "create", "replace")) {
-      deps.reporter.info(
-        "The stack plan for your Portainer follows once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's token. Applying it shows the stack plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the stack plan's hash).",
+      follows(
+        deps,
+        later,
+        `${STACK_FOLLOWS} once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's token. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
       );
     } else if (
       shared?.main !== undefined &&
       bringsOriginTls(shared.main.plan, ctx.originTls?.hostnames ?? [])
     ) {
       originFollows = true;
-      deps.reporter.info(
-        "The stack plan for your Portainer follows once this Cloudflare plan is applied, because the stack's Caddy needs the origin certificate it creates. Applying it shows the stack plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the stack plan's hash).",
+      follows(
+        deps,
+        later,
+        `${STACK_FOLLOWS} once this Cloudflare plan is applied, because the stack's Caddy needs the origin certificate it creates. Applying it shows the stack plan and asks for its approval separately (in scripts: run with \`--approve\` and this hash, then again with \`--approve\` and the stack plan's hash).`,
       );
     } else {
       stackHash = (await stackStep(outputs, true)).hash;
@@ -1620,7 +1637,7 @@ export async function provisionPortainer(
       if (note !== undefined) deps.reporter.info(note);
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
-    const uptimePlanHash = await provisionUptime(deps, input.uptime, {
+    const uptimeHashes = await provisionUptime(deps, input.uptime, {
       command,
       phase,
       planOnly: true,
@@ -1631,11 +1648,12 @@ export async function provisionPortainer(
       ...cloudflareHash,
       ...storageHash,
       ...(stackHash !== undefined ? { stackPlanHash: stackHash } : {}),
-      ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
+      ...uptimeHashes,
       ...(originFollows ? { stackFollowsOriginTls: true as const } : {}),
       ...(recipientPending && !bucketPending && !backupsPending
         ? { stackFollowsRecoveryKey: true as const }
         : {}),
+      ...(later.length > 0 ? { later } : {}),
       applied: false,
       outputs: {},
     };

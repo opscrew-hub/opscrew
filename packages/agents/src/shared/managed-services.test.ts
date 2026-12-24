@@ -3,6 +3,8 @@ import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   atManagedAddress,
+  cacheTlsNote,
+  databaseTakesTls,
   databaseTlsQuery,
   MANAGED_APP_HOST,
   managedAddresses,
@@ -86,12 +88,63 @@ describe("the cloud's database and cache as the app's services (#540)", () => {
     ["postgres", [], "?sslmode=require"],
     ["postgres", ["dependency:prisma"], "?sslmode=require"],
     ["postgres", ["dependency:pg"], "?sslmode=no-verify"],
+    ["postgres", ["dependency:pg", "dependency:@prisma/client"], "?sslmode=no-verify"],
+    // Neither value suits both, so each connects as it does by itself.
+    ["postgres", ["dependency:pg", "dependency:postgres"], ""],
+    ["postgres", ["dependency:postgres"], "?sslmode=require"],
     ["postgres", ["dependency:asyncpg"], ""],
     ["postgres", ["dependency:asyncpg", "dependency:psycopg2"], "?sslmode=require"],
     ["mysql", [], ""],
     ["mysql", ["dependency:mysql2"], "?ssl=%7B%22rejectUnauthorized%22%3Afalse%7D"],
   ] as const)("asks %s for TLS as the driver of %j reads it", (engine, evidence, query) => {
-    expect(databaseTlsQuery(engine, services(...evidence))).toBe(query);
+    const facts = { services: [{ kind: engine, evidence: [...evidence] }] };
+    expect(databaseTlsQuery(engine, facts)).toBe(query);
+  });
+
+  it("knows Ruby's pg, which reads libpq's own values, from Node's", () => {
+    const ruby = { ...services("dependency:pg"), languages: ["ruby", "javascript"] };
+    expect(databaseTlsQuery("postgres", ruby)).toBe("?sslmode=require");
+  });
+
+  const app = (engine: "postgres" | "mysql", drivers: string[], reads: string[], lang = "") => ({
+    services: [{ kind: engine, evidence: drivers.map((name) => `dependency:${name}`) }],
+    envVars: reads.map((name) => ({ name, files: [], clientExposed: false, secretLikely: true })),
+    languages: lang === "" ? ["typescript"] : [lang],
+  });
+  it.each([
+    ["postgres", ["pg"], ["DATABASE_URL"], "", true],
+    ["postgres", ["postgres"], ["DATABASE_URL"], "", true],
+    ["postgres", ["@prisma/client"], ["DATABASE_URL"], "", true],
+    ["postgres", ["pg", "postgres"], ["DATABASE_URL"], "", false],
+    // The driver's own setting turns TLS on there, and OpsCrew has no variable for it.
+    ["postgres", ["pg"], ["DB_HOST", "DB_PASSWORD"], "", false],
+    ["postgres", ["psycopg2"], ["DB_HOST"], "python", true],
+    ["postgres", ["asyncpg"], ["DATABASE_URL"], "python", true],
+    ["postgres", ["ext-pdo_pgsql"], ["DB_HOST"], "php", true],
+    ["postgres", ["pg"], ["DB_HOST"], "ruby", true],
+    ["postgres", ["github.com/lib/pq"], ["DATABASE_URL"], "go", true],
+    ["postgres", ["github.com/lib/pq"], ["DB_HOST"], "go", false],
+    ["postgres", ["npgsql"], ["DATABASE_URL"], "csharp", false],
+    ["mysql", ["mysql2"], ["DATABASE_URL"], "", true],
+    ["mysql", ["mysql2"], ["DB_HOST"], "", false],
+    ["mysql", ["mysql"], ["DATABASE_URL"], "", false],
+    ["mysql", ["pymysql"], ["DATABASE_URL"], "python", false],
+    ["mysql", ["ext-pdo_mysql"], ["DB_HOST"], "php", false],
+    ["mysql", ["github.com/go-sql-driver/mysql"], ["DATABASE_URL"], "go", false],
+  ] as const)(
+    "says whether %s's driver %j, given %j, connects with TLS",
+    (engine, drivers, reads, lang, takes) => {
+      expect(databaseTakesTls(engine, app(engine, [...drivers], [...reads], lang))).toBe(takes);
+    },
+  );
+
+  it("names what an app that reads only the cache's host has to do", () => {
+    const note = (reads: string[], from: ManagedCloudAppServices = managed) =>
+      cacheTlsNote(from, app("postgres", [], reads));
+    expect(note(["REDIS_HOST"])).toMatch(/turn TLS on in the app's Redis client.*REDIS_URL/);
+    expect(note(["REDIS_HOST", "REDIS_URL"])).toBeUndefined();
+    expect(note(["REDIS_URL"])).toBeUndefined();
+    expect(note(["REDIS_HOST"], { cache: { tls: false } })).toBeUndefined();
   });
 
   it("is no service of the plan's without one at the cloud", () => {

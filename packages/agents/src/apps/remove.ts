@@ -17,6 +17,7 @@ import {
   stateContents,
 } from "../shared/engine";
 import { requireKnownState } from "../shared/managed-cloud";
+import { requireNoPoolOnRecord } from "../shared/pool-record";
 import { resolveApp } from "./choice";
 import { appPaths, deployedEnvironments } from "./list";
 
@@ -72,6 +73,11 @@ export async function removeApp(
     const own = appPaths(deps.paths, key, name);
     const plan = await readArtifact("plan", own.files.plan);
     await requireKnownState(own, plan, `opscrew app remove ${key}`);
+    await requireNoPoolOnRecord(own, {
+      what: `The app ${key}`,
+      destroy: `opscrew destroy --app ${key}${name === "prod" ? "" : ` --env ${name}`}`,
+      again: `opscrew app remove ${key}`,
+    });
   }
   const paths = appPaths(deps.paths, key);
   const prod = await readOptionalArtifact("plan", paths.files.plan);

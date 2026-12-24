@@ -3,6 +3,7 @@
  * Plan design 1, FR-8106). Used by `opscrew design`'s summary, the `data-crypt` host plan text,
  * and `opscrew reboot`'s plan so every surface states the exact same trade-off.
  */
+import { listText } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { checkInterval } from "../check/design";
 import type { CheckSettings } from "../check/settings";
@@ -68,4 +69,17 @@ export function lockedSentenceForPlan(
     intervalMinutes,
     ...(o.hasReviewers === undefined ? {} : { hasReviewers: o.hasReviewers }),
   });
+}
+
+/**
+ * Why encryption at rest can't be turned on for an app with a database rebuilt into a folder of its
+ * own (`deployment.postgresDataGenerations`): the move into the volume doesn't cover that folder.
+ * Undefined when there is none.
+ */
+export function rebuiltDatabaseSentence(
+  generations: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  const names = Object.keys(generations ?? {}).map((name) => `"${name}"`);
+  if (names.length === 0) return undefined;
+  return `The data of ${listText(names)} was rebuilt into a folder of its own on the server, which OpsCrew can't move into an encrypted volume, so encryption at rest (dataEncryption) can't be turned on for this environment.`;
 }

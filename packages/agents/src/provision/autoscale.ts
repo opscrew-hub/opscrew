@@ -9,7 +9,7 @@
  * approval with `confirmPhrase: "<app>-<env>"` and `allowDestroy: policy.allowScaleInRemoval === true`
  * (ADR 0042 D10).
  */
-import { join, relative } from "node:path";
+import { relative } from "node:path";
 import {
   AUTOSCALE_CREDENTIAL_DISCLOSURE,
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
@@ -25,11 +25,15 @@ import {
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
   type HostPlan,
+  hasPoolProgram,
   inspectAutoscale,
   normalizeCopyControlPublicKey,
   type PlanCopies,
   planAutoscale,
   planCopyControl,
+  planPoolRemoval,
+  poolRecipeText,
+  settleHostPlan,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
@@ -41,7 +45,6 @@ import {
   KEPT_START_SCRIPT,
   oneOffStart,
   shellQuote,
-  workflowStepPaths,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -49,12 +52,12 @@ import {
   onOneServer,
   poolMonthlyMost,
   poolServers,
-  workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import { poolRecordOf, requireNoLeftPool, writePoolRecord } from "../shared/pool-record";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -63,6 +66,8 @@ import {
   recordApprovedControllerHash,
 } from "../status/controllers";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
+import { readDeployWorkflow } from "./deploy-workflow";
+import { follows } from "./plan-steps";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
 
@@ -663,37 +668,16 @@ export async function requireDeployWorkflowSupportsAutoscale(
   plan: DeployPlan,
   runner?: Pick<PhaseDeps["runner"], "run">,
 ): Promise<void> {
-  const wfPath =
-    plan.cicd.workflowPath ||
-    workflowPathFor(plan.app.key, plan.environment?.name, plan.cicd.provider);
-  let fromCommitted = false;
-  const read = async (path: string): Promise<string | undefined> => {
-    if (runner !== undefined) {
-      try {
-        const res = await runner.run("git", ["show", `HEAD:${path}`], { cwd: root });
-        if (res.exitCode === 0 && res.stdout.trim().length > 0) {
-          fromCommitted = true;
-          return res.stdout;
-        }
-      } catch {
-        // Fall back to the file on disk when not inside a git checkout with HEAD.
-      }
-    }
-    return await readTextIfExists(join(root, path));
-  };
-  const workflow = await read(wfPath);
-  const steps = workflow === undefined ? [] : workflowStepPaths(plan, workflow);
-  const texts = [workflow, ...(await Promise.all(steps.map(read)))];
-  const holds = (text: string) => texts.some((t) => t?.includes(text) === true);
+  const { path, committed, holds } = await readDeployWorkflow(root, plan, runner);
   const web = plan.scaling?.autoscale !== undefined;
   const workers = plan.scaling?.workerAutoscale !== undefined;
   const supported =
     ((!web && workers) || (holds(KEPT_START_SCRIPT) && holds(ACTIVE_COPIES_NOTICE_PREFIX))) &&
     (!workers || holds(ACTIVE_WORKERS_NOTICE_PREFIX));
   if (supported) return;
-  const where = fromCommitted
-    ? `The committed deploy workflow (${wfPath})`
-    : `The deploy workflow (${wfPath})`;
+  const where = committed
+    ? `The committed deploy workflow (${path})`
+    : `The deploy workflow (${path})`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Cannot install the bounded autoscaling controller: ${where} does not support ${KEPT_START_SCRIPT} and ${!workers ? ".controllers/active-copies" : "the lists of copies and workers the controller stops"} yet. Nothing was changed.`,
@@ -738,6 +722,24 @@ export async function ensureCopyControlKeyOnApp(
       { hint: "Verify SSH access as deploy on the app server and run provision again." },
     );
   }
+  const publicKey = normalizeCopyControlPublicKey(res.stdout.trim());
+  return { publicKey, sha256: copyControlPublicKeySha256(publicKey) };
+}
+
+/**
+ * Read-only: the public half of the key {@link ensureCopyControlKeyOnApp} made on the app's server;
+ * `undefined` before a run that applies made it.
+ */
+export async function readCopyControlKeyOnApp(
+  remote: RemoteExec,
+  app: string,
+): Promise<{ publicKey: string; sha256: string } | undefined> {
+  const pub = shellQuote(`/srv/apps/${app}/${COPY_CONTROL_PRIVATE_KEY_REL}.pub`);
+  const res = await remote.run(
+    `sh -c ${shellQuote(`if [ -f ${pub} ] && [ ! -L ${pub} ]; then cat ${pub}; fi`)}`,
+    { timeoutMs: 15_000 },
+  );
+  if (res.exitCode !== 0 || res.stdout.trim() === "") return undefined;
   const publicKey = normalizeCopyControlPublicKey(res.stdout.trim());
   return { publicKey, sha256: copyControlPublicKeySha256(publicKey) };
 }
@@ -887,6 +889,8 @@ export async function applyAutoscaleController(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
+    later?: string[];
     hadAutoscale?: boolean;
     serverReach?: readonly ServerReach[];
     host?: AutoscaleHostOverrides;
@@ -921,7 +925,9 @@ export async function applyAutoscaleController(
   }
   if (appRemote === undefined) {
     if (input.planOnly === true) {
-      deps.reporter.info(
+      follows(
+        deps,
+        input.later,
         "The server does not exist yet, so the bounded autoscaling controller host plan will be shown and approved once the server is created.",
       );
       return [];
@@ -956,6 +962,35 @@ export async function applyAutoscaleController(
       ? await input.host.copyRemote(server)
       : (await loginShell(deps, plan, server, input.services)).remote;
 
+  // The credential an earlier version could put on `app`, where no program ever used it.
+  const { pool: poolFacts } = appCtx.autoscaleFacts ?? {};
+  const unused =
+    plan.scaling?.pool === undefined &&
+    poolFacts?.tokens?.includes(plan.app.name) === true &&
+    poolFacts.recipes?.[plan.app.name] === undefined &&
+    !hasPoolProgram(appCtx.autoscaleFacts, plan.app.name)
+      ? planPoolRemoval({ app: plan.app.name, facts: appCtx.autoscaleFacts })
+      : undefined;
+  if (unused !== undefined) {
+    outcomes.push(
+      await approveAndApplyHostPlan(deps, {
+        plan: unused,
+        remote: appRemote,
+        apply,
+        verifyLogin: async () => true,
+        title: `Delete the unused controller token of "${plan.app.name}"`,
+        server: "the app server",
+        planOf: "the unused controller token",
+        upToDate: `"${plan.app.name}" has no unused controller token.`,
+        command: input.command,
+        phase: input.phase,
+        ...(input.planOnly === true ? { planOnly: true } : {}),
+        secrets: async () => ({}),
+        applying: `Deleting the unused controller token of "${plan.app.name}"`,
+      }),
+    );
+  }
+
   if (!enabled) {
     const installed = appCtx.autoscaleFacts?.instances.some(
       (item) =>
@@ -965,7 +1000,7 @@ export async function applyAutoscaleController(
     if (!installed) {
       // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
       if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
-      return removeLeftCopyKeys(deps, input, copyShell, apply);
+      return [...outcomes, ...(await removeLeftCopyKeys(deps, input, copyShell, apply))];
     }
     const removePlan = planAutoscale({
       app: plan.app.name,
@@ -1051,8 +1086,22 @@ export async function applyAutoscaleController(
   });
 
   // Ensure copy-control SSH keypair on `app` (private key never leaves `app`).
-  const ensureKey = input.host?.ensureCopyKey ?? ensureCopyControlKeyOnApp;
+  // A `--plan-only` run only reads it: the key is made on the server, by a run that applies.
+  const ensureKey: (
+    remote: RemoteExec,
+    app: string,
+  ) => Promise<{ publicKey: string; sha256: string } | undefined> =
+    input.host?.ensureCopyKey ??
+    (input.planOnly === true ? readCopyControlKeyOnApp : ensureCopyControlKeyOnApp);
   const copyKey = await ensureKey(appRemote, plan.app.name);
+  if (copyKey === undefined) {
+    follows(
+      deps,
+      input.later,
+      `The autoscaling controller's host plans follow once its SSH key is on the app's server: \`${input.command}\` makes the key there, then shows each plan and asks for its approval separately.`,
+    );
+    return outcomes;
+  }
 
   // Install `opscrew-copy-control` + forced-command key on every copy server; a worker's names
   // the only workers the key can control there. A worker that the key line named until now and the
@@ -1071,13 +1120,19 @@ export async function applyAutoscaleController(
   for (const { name: copyServer, workers } of copies) {
     const copyRemote = copyRemotes.get(copyServer);
     if (copyRemote === undefined) continue;
-    const copyPlan: HostPlan = planCopyControl({
-      app: plan.app.name,
-      enabled: true,
-      publicKey: copyKey.publicKey,
-      ...(workers !== undefined ? { workers } : {}),
-      planWorkers: planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name),
-    });
+    // The planner doesn't know what is on the server: the step's own check does, so nobody
+    // approves again what changes nothing.
+    const copyPlan: HostPlan = await settleHostPlan(
+      copyRemote,
+      planCopyControl({
+        app: plan.app.name,
+        enabled: true,
+        publicKey: copyKey.publicKey,
+        ...(workers !== undefined ? { workers } : {}),
+        planWorkers: planned.filter(([, on]) => on.includes(copyServer)).map(([name]) => name),
+      }),
+      { rootImage },
+    );
     const copyOutcome = await approveAndApplyHostPlan(deps, {
       plan: copyPlan,
       remote: copyRemote,
@@ -1111,6 +1166,12 @@ export async function applyAutoscaleController(
   });
   if (desired === undefined) return outcomes;
 
+  // Never over servers that this computer still knows of and the plan doesn't have.
+  const poolRecord = poolRecordOf(plan);
+  await requireNoLeftPool(deps, plan, {
+    why: "it doesn't change the scaling",
+    again: input.command,
+  });
   const hostPlan = planAutoscale({
     app: plan.app.name,
     desired,
@@ -1133,7 +1194,11 @@ export async function applyAutoscaleController(
     confirmPhrase: phrase,
     ...(allowsScaleIn(plan) ? { allowDestroy: true } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => ({}),
+    secrets: async () => {
+      // On record before the first server can be made, so that none is ever forgotten.
+      if (poolRecord !== undefined) await writePoolRecord(deps.paths, poolRecord);
+      return {};
+    },
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch(stillEarlier);
   const inPlace =
@@ -1141,6 +1206,11 @@ export async function applyAutoscaleController(
   if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
+    if (poolRecord !== undefined && desired.pool !== undefined) {
+      await writePoolRecord(deps.paths, poolRecord);
+      const text = poolRecipeText(plan.app.name, desired.environment, desired.pool);
+      await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(text));
+    }
   }
   outcomes.push(autoscaleOutcome);
   if (inPlace || input.planOnly === true) {

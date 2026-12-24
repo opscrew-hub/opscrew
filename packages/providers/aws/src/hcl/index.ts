@@ -1927,6 +1927,33 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const multiAz = db.config.multiAz === true ? "true" : "false";
   const deletionProtection = ctx.target.preset === "production-ha" ? "true" : "false";
   const dbPort = engine === "mysql" ? 3306 : 5432;
+  // Whether RDS refuses a connection without TLS is a parameter, and its group belongs to one major
+  // version. A database made before the plan had the setting keeps its version and AWS's own group:
+  // it would take another only at a restart.
+  const { requireTls } = db.config;
+  const tls =
+    requireTls === undefined
+      ? undefined
+      : {
+          ...(engine === "mysql"
+            ? { version: "8.4", family: "mysql8.4", name: "require_secure_transport" }
+            : { version: "17", family: "postgres17", name: "rds.force_ssl" }),
+          value: requireTls === false && ctx.target.guardrails.privateDatabase ? "0" : "1",
+        };
+  const parameterGroup =
+    tls === undefined
+      ? ""
+      : `
+resource "aws_db_parameter_group" "app" {
+  name   = "opscrew-\${var.app_name}-\${var.environment}-db"
+  family = "${tls.family}"
+
+  parameter {
+    name  = "${tls.name}"
+    value = "${tls.value}"
+  }
+}
+`;
 
   return `# Private managed database (publicly_accessible = ${publiclyAccessible}, encrypted = ${storageEncrypted}).
 resource "aws_db_subnet_group" "app" {
@@ -1947,11 +1974,17 @@ resource "aws_security_group" "db" {
     security_groups = [aws_security_group.app.id]
   }
 }
-
+${parameterGroup}
 resource "aws_db_instance" "app" {
   identifier                  = "opscrew-\${var.app_name}-\${var.environment}"
   engine                      = "${engine}"
-  db_name                     = "${AWS_DATABASE_NAME}"
+${
+  tls === undefined
+    ? ""
+    : `  engine_version              = "${tls.version}"
+  parameter_group_name        = aws_db_parameter_group.app.name
+`
+}  db_name                     = "${AWS_DATABASE_NAME}"
   username                    = "${AWS_DATABASE_USER}"
   instance_class              = "${instanceClass}"
   allocated_storage           = 20
@@ -1970,7 +2003,7 @@ resource "aws_db_instance" "app" {
   final_snapshot_identifier   = "opscrew-\${var.app_name}-\${var.environment}-final-\${formatdate("YYYYMMDDhhmmss", timestamp())}"
 
   lifecycle {
-    ignore_changes = [final_snapshot_identifier, manage_master_user_password]
+    ignore_changes = [final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
   }
 }
 `;
@@ -2029,6 +2062,11 @@ resource "aws_elasticache_replication_group" "app" {
   security_group_ids         = [aws_security_group.cache.id]
   at_rest_encryption_enabled = true
   transit_encryption_enabled = true
+
+  # AWS raises the minor version itself, and a plan that lowers it would make the cache anew.
+  lifecycle {
+    ignore_changes = [engine_version]
+  }
 }
 `;
 }

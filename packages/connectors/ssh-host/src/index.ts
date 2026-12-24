@@ -330,6 +330,7 @@ export {
   CRYPT_LOG_LINE_RE,
   CRYPT_MARKER_FILE,
   CRYPT_MOUNT_OPTIONS,
+  CRYPT_MOVE_FILE,
   CRYPT_RUN_DIR,
   CRYPT_SCRIPT_VERSION,
   CRYPT_SUDOERS_DIR,
@@ -378,6 +379,7 @@ export {
 } from "./crypt-files";
 export {
   type ApplyCryptMoveOptions,
+  aboutSize,
   applyCryptMoveIn,
   applyCryptMoveOut,
   CRYPT_MOVE_BACKUP_NOTICE,
@@ -389,6 +391,7 @@ export {
   CryptMoveItemSchema,
   type CryptMovePlan,
   CryptMovePlanSchema,
+  cryptMoveInput,
   cryptMovePlanHash,
   estimateCryptMoveMinutes,
   inspectCryptMoveInventory,
@@ -398,6 +401,7 @@ export {
   renderCryptMoveInScript,
   renderCryptMoveInventoryScript,
   renderCryptMoveOutScript,
+  type StaleCopy,
 } from "./crypt-move";
 export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {
@@ -734,14 +738,17 @@ export {
 } from "./plan";
 export {
   POOL_CONTROLLER_VERSION,
+  POOL_GONE_FILE,
   POOL_SLOTS_FILE,
   POOL_WANTED_FILE,
   poolControllerStep,
+  poolDropInPath,
   poolRecipePath,
   poolRecipeText,
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
+export { hasPoolProgram, planPoolRemoval } from "./pool-removal";
 export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,
@@ -771,6 +778,7 @@ export {
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
 } from "./server-firewall";
+export { settleHostPlan } from "./settle";
 export {
   STORAGE_DROP_IN,
   STORAGE_EDGE_DIR,

@@ -22,6 +22,7 @@ import type { RenderedFile } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -31,6 +32,7 @@ import {
   managedBuildInputs,
   managedValuesText,
   storeManagedValues,
+  tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
@@ -222,6 +224,8 @@ export async function runGcpProvision(
     region: target.region,
     appUrl: gcpAppUrl,
     planOnly: options.planOnly === true,
+    refuses: (list) =>
+      tooLong(list, 64 * 1024, "Secret Manager", "Shorten it, then run opscrew provision again."),
     ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
     ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
     again,
@@ -230,6 +234,7 @@ export async function runGcpProvision(
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
   const settings = managedRenderInputs(plan);
+  const web = requireWebProcess(plan, "the Google Cloud render");
   const hclFiles = plugin.renderHcl({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -238,7 +243,7 @@ export async function runGcpProvision(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the Google Cloud render").port,
+    containerPort: web.port,
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...settings,
     ...(held.length > 0 ? { stateResources: held } : {}),
@@ -249,6 +254,7 @@ export async function runGcpProvision(
     environment: deps.paths.environment,
     target,
     branch: plan.cicd.branch,
+    healthPath: web.healthPath,
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...managedBuildInputs(plan, values),
     ...(settings.appEnv === undefined ? {} : { appEnv: settings.appEnv }),
@@ -378,7 +384,7 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),

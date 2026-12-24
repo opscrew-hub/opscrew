@@ -11,8 +11,9 @@ import {
   planDnssrvAcmeTls,
   previewCommand,
   readableRecords,
+  settleHostPlan,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, PhaseName } from "@opscrew/contracts";
+import type { PhaseName } from "@opscrew/contracts";
 import {
   exists,
   listText,
@@ -29,6 +30,7 @@ import {
   basicAuthSiteFor,
   basicAuthSnippet,
   DEPLOY_SECRETS,
+  IMAGES,
   type PreviewEnvTemplates,
   previewRecipeDir,
   previewTemplatePlan,
@@ -319,12 +321,17 @@ export interface PreviewsHostInput {
   repository: string;
   /** The image previews may run, `ghcr.io/<owner>/<repo>[/<app key>]`. */
   imageName: string;
-  /** GitHub enforces branch rules on the repository's environments (`placeDeploySecrets`). */
+  /**
+   * GitHub enforces branch rules on the repository's environments (`placeDeploySecrets`);
+   * `undefined` with `planOnly`, which doesn't ask GitHub.
+   */
   branchRules: boolean | undefined;
   /** The sites' secrets any workflow can read anyway (`placeDeploySecrets`' `readable`). */
   readable: readonly string[];
   command: string;
   phase: PhaseName;
+  /** Show and save the plans only: the server is read, never changed. */
+  planOnly?: boolean;
   /**
    * Another environment's server the previews share (`previews.server`, spec.md US9): its name, its
    * app (which the plan lets stay beside the previews), whether it is the user's own (its recorded
@@ -414,7 +421,7 @@ export async function applyPreviewsHostPlan(
   deps: PhaseDeps,
   plan: DeployPlan,
   input: PreviewsHostInput,
-): Promise<HostPlanOutcome & { tlsApproval?: ApprovalRecord }> {
+): Promise<HostPlanOutcome & { tls?: HostPlanOutcome }> {
   const previews = plan.environment?.previews as Previews;
   const { server, repository } = input;
   const dnssrv = plan.dns.provider === "dnssrv";
@@ -432,21 +439,28 @@ export async function applyPreviewsHostPlan(
         ? "your server"
         : "the preview server";
 
-  let tlsApproval: ApprovalRecord | undefined;
+  const planOnly = input.planOnly === true ? { planOnly: true } : {};
+  let tlsOutcome: HostPlanOutcome | undefined;
   let tls: Awaited<ReturnType<typeof readOriginTlsValues>> | undefined;
   if (dnssrv) {
     const acmeToken = requireDnssrvAcmeToken(deps, previews.domain, input.command);
     const dnssrvUrl = deps.env.OPSCREW_DNSSRV_URL?.trim() || DNSSRV_DEFAULT_URL;
     const acmeEmail = deps.env.OPSCREW_ACME_EMAIL?.trim() || undefined;
-    const tlsPlan = planDnssrvAcmeTls({
-      app: plan.app.name,
-      domain: previews.domain,
-      dnssrvUrl,
-      ...(acmeEmail !== undefined ? { acmeEmail } : {}),
-      tokenSha256: sha256Hex(acmeToken),
-      hookScript: ACME_DNS01_HOOK_SCRIPT,
-    });
-    const tlsOutcome = await approveAndApplyHostPlan(deps, {
+    // The planner doesn't know what is on the server: the step's own check does, so nobody approves
+    // again what changes nothing.
+    const tlsPlan = await settleHostPlan(
+      server.remote,
+      planDnssrvAcmeTls({
+        app: plan.app.name,
+        domain: previews.domain,
+        dnssrvUrl,
+        ...(acmeEmail !== undefined ? { acmeEmail } : {}),
+        tokenSha256: sha256Hex(acmeToken),
+        hookScript: ACME_DNS01_HOOK_SCRIPT,
+      }),
+      { rootImage: IMAGES.caddy.ref },
+    );
+    tlsOutcome = await approveAndApplyHostPlan(deps, {
       plan: tlsPlan,
       remote: server.remote,
       apply: server.apply,
@@ -457,6 +471,7 @@ export async function applyPreviewsHostPlan(
       upToDate: `Wildcard Let's Encrypt TLS (*.${previews.domain}) on ${words} is already configured.`,
       command: input.command,
       phase: input.phase,
+      ...planOnly,
       intro: [
         `DNS-only wildcard previews on OpsCrew Managed DNS (*.${previews.domain}): the server's IP is visible in DNS and web ports 80/443 stay open to everyone (no Cloudflare proxy/WAF).`,
         `Create OPSCREW_DNSSRV_ACME_TOKEN scoped strictly to _acme-challenge.${previews.domain} and never reuse production's ACME token (OpsCrew checks the dnssrv_acme_ prefix but cannot verify the token's server-side scope). It is stored strictly in root-owned 0600 ${DNSSRV_ACME_ENV_FILE}, never placed in GitHub Actions, and never readable by deploy, opscrew-preview, or preview containers.`,
@@ -464,7 +479,6 @@ export async function applyPreviewsHostPlan(
       secrets: async () => ({ dnssrvAcmeToken: acmeToken }),
       applying: `Configuring wildcard Let's Encrypt TLS (*.${previews.domain}) on ${words}`,
     });
-    tlsApproval = tlsOutcome.approval;
   } else {
     // The certificate the Cloudflare plan of this run made or kept; a renewed one is a change too.
     tls = await readOriginTlsValues(deps);
@@ -506,6 +520,7 @@ export async function applyPreviewsHostPlan(
     upToDate: `The previews' recipe on ${words} is as approved; nothing on it changes.`,
     command: input.command,
     phase: input.phase,
+    ...planOnly,
     allowDestroy: true,
     intro: [
       // The approval repeats the warning the user opted in after (FR-2229).
@@ -516,9 +531,11 @@ export async function applyPreviewsHostPlan(
       `Only runs of pull requests from branches of ${repository} get the preview key: forks' and Dependabot's runs get no secrets. Changing a bound or a value is a new plan to approve.`,
       ...(input.branchRules === true
         ? input.readable
-        : [
-            `GitHub enforces no branch rules on the environments of ${repository} (GitHub Free has none in private repositories), so any workflow, a pull request's included, can read every secret of the repository.`,
-          ]),
+        : input.planOnly === true
+          ? []
+          : [
+              `GitHub enforces no branch rules on the environments of ${repository} (GitHub Free has none in private repositories), so any workflow, a pull request's included, can read every secret of the repository.`,
+            ]),
     ],
     secrets: async () => ({
       previewValues: input.env.values,
@@ -532,7 +549,7 @@ export async function applyPreviewsHostPlan(
       mode: 0o600,
     });
   }
-  return tlsApproval === undefined ? outcome : { ...outcome, tlsApproval };
+  return tlsOutcome === undefined ? outcome : { ...outcome, tls: tlsOutcome };
 }
 
 /**

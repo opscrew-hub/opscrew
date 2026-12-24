@@ -11,7 +11,7 @@ import {
   snapshotScheduleTag,
   uptimeReportInstance,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRequest, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
@@ -35,7 +35,15 @@ import {
   provisionOwn,
 } from "../drift/__fixtures__/own-project";
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
+import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { ED25519, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
+import {
+  appWithProgram,
+  createdServer,
+  FakeServerPool,
+  NO_ANSWER,
+  POOL_RECORD,
+} from "../testing/created-servers";
 import { scriptedConfirm } from "./__fixtures__/confirm";
 import { applyHostPlanApproved, savedHostPlanPurpose } from "./own";
 import { runDestroy } from "./run";
@@ -109,6 +117,110 @@ async function expectError(promise: Promise<unknown>, code: string): Promise<Ops
 }
 
 describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", () => {
+  it("deletes the servers on demand of a server that never answers, and says the app is still there (100, T10021)", async () => {
+    const s = await deployed();
+    const pool = new FakeServerPool(createdServer("web-9", 1));
+    const silent = (host: string): RemoteExec => ({
+      host,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "", ...NO_ANSWER }),
+    });
+    const lost: DestroyServices = {
+      ...services(s),
+      remote: silent,
+      own: { ...s.services.own, remote: () => silent("203.0.113.10") },
+      serverPool: pool,
+      sleep: async () => undefined,
+    };
+    const applies = s.host.applies.length;
+    // Without a pool on record nothing is asked of its provider.
+    await expect(runDestroy(s.deps, { services: lost })).rejects.toThrow("could not reach SSH");
+    expect(pool.lists).toBe(0);
+
+    await writePoolRecord(s.deps.paths, POOL_RECORD);
+    await expect(runDestroy(s.deps, { services: lost })).rejects.toThrow(
+      "shop's servers on demand at Hetzner Cloud are deleted. The app itself is still on your server.",
+    );
+    expect(pool.deleted).toEqual(["web-9"]);
+    expect(s.host.applies).toHaveLength(applies);
+    // The program on it may make others, until the user says that the server is gone for good.
+    expect(await readPoolRecord(s.deps.paths)).toEqual({ ...POOL_RECORD, emptied: true });
+    s.answer((request) => !request.title.startsWith("Confirm"));
+    await expect(runDestroy(s.deps, { services: lost })).rejects.toThrow("could not reach SSH");
+    expect(await readPoolRecord(s.deps.paths)).toEqual({ ...POOL_RECORD, emptied: true });
+    s.answer(() => true);
+    await expect(runDestroy(s.deps, { services: lost })).rejects.toThrow("are deleted");
+    expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+  });
+
+  it("says why it can't look, and deletes nothing, when the login to the server fails (100, T10021)", async () => {
+    const s = await deployed();
+    await writePoolRecord(s.deps.paths, POOL_RECORD);
+    const pool = new FakeServerPool(createdServer("web-9", 1));
+    const denied = (host: string): RemoteExec => ({
+      host,
+      run: async () => ({
+        exitCode: 255,
+        stdout: "",
+        stderr: "deploy@203.0.113.10: Permission denied (publickey).",
+      }),
+    });
+    await expect(
+      runDestroy(s.deps, {
+        services: {
+          ...services(s),
+          remote: denied,
+          own: { ...s.services.own, remote: () => denied("203.0.113.10") },
+          serverPool: pool,
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/can't look at the server app.*Permission denied/),
+      hint: expect.stringContaining("delete .opscrew/pool.json"),
+    });
+    expect(pool.lists).toBe(0);
+    expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+  });
+
+  it("has the program on the server delete the servers on demand before anything else goes (100, T10021)", async () => {
+    const s = await deployed();
+    await writePoolRecord(s.deps.paths, POOL_RECORD);
+    const { remote } = appWithProgram(new FakeServerPool(createdServer("web-9", 1)));
+    const options = { services: { ...services(s), remote } };
+    const before = s.host.applies.length;
+    const applied = s.engine.applies.length;
+    const secrets = [...s.github.secrets.keys()];
+    const steps = () => s.host.applies.slice(before).map(({ plan }) => plan.steps[0]?.id);
+
+    s.host.fail = new HostApplyError(
+      "COMMAND_FAILED",
+      "OpsCrew stopped: The servers on demand aren't all gone: web-9. Their program and credential stay on app, and it goes on deleting them every minute. The provider said no.",
+      [],
+    );
+    await expect(runDestroy(s.deps, options)).rejects.toMatchObject({
+      message: expect.stringContaining("web-9 may still cost money, at most"),
+      hint: expect.stringContaining("Run `opscrew destroy` again"),
+    });
+    // Nothing else is deleted: no record at Cloudflare, no app, no secret.
+    expect(steps()).toEqual(["pool"]);
+    expect(s.engine.applies).toHaveLength(applied);
+    expect([...s.github.secrets.keys()]).toEqual(secrets);
+    expect(kinds(s)).toEqual(["host-apply"]);
+    expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+
+    s.handler.requests.length = 0;
+    await runDestroy(s.deps, options);
+    expect(steps().slice(0, 2)).toEqual(["pool", "pool"]);
+    expect(s.host.applies.at(-1)?.plan.purpose).toBe("teardown");
+    expect(kinds(s)).toEqual([
+      "host-apply",
+      "iac-apply",
+      "host-apply",
+      "cloudflare-apply",
+      "github-secrets",
+    ]);
+    expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+  });
+
   it("removes the Cloudflare records and the app (teardown plan), never the server, and keeps the data by default", async () => {
     const s = await deployed();
     const previews: DestroyPreview[] = [];

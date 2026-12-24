@@ -430,26 +430,27 @@ describe.skipIf(!findExecutable("git"))("runProvision with PostgreSQL extensions
     expect(s.snapshotsTaken()).toBe(0);
   });
 
-  it("runs 047's logins switch gate during runDns before changing anything", async () => {
+  it("leaves 047's logins switch to provision during runDns, and still refuses to remove the logins", async () => {
     const kept = { dbPassword: fakeSecret("generic-password", "db") };
-    // Adding `logins: separate` on an existing DB asks for 047's switch approval; refusing stops runDns.
+    // `opscrew dns` stores no deploy secrets, so it can't give the app the new passwords: it doesn't
+    // ask for the switch and names the command that makes it.
     const s = await provisionProject(
       makePlan({ deployed: true, logins: "separate" }),
       kept,
       [],
       () => false,
     );
-    const planBefore = await readFile(s.deps.paths.files.plan, "utf8");
-
     await expect(
       runDns(s.deps, { domain: "shop.example.com", services: s.services }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
 
-    expect(s.handler.requests.map((r: ApprovalRequest) => r.title)).toEqual([
+    expect(s.handler.requests.map((r: ApprovalRequest) => r.title)).not.toContain(
       "Switch db to separate logins for the app and its migrations",
-    ]);
-    expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(planBefore);
-    expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);
+    );
+    expect(s.deps.reporter.text()).toContain(
+      "which this run doesn't store. `opscrew provision` in a terminal shows it",
+    );
+    expect(await readFile(generatedValuesFile(s.deps), "utf8")).not.toContain("owner-password");
     expect(s.github.secrets.size).toBe(0);
     expect(s.snapshotsTaken()).toBe(0);
 

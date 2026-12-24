@@ -1746,7 +1746,7 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
 /** Prints the recipe's web copies, one per line: name, address, SSH port. */
-const WEB_COPIES_AWK = `
+export const WEB_COPIES_AWK = `
   function val(l) { sub(/^[^:]*: /, "", l); gsub(/[",]/, "", l); return l }
   /^  "copies": \\[$/ { c = 1; next }
   /^  \\]/ { c = 0 }
@@ -1772,7 +1772,7 @@ const WEB_COPIES_AWK = `
  *
  * `opscrew.note=` lines tell the user what was left as it is (`ApplyResult.notes`).
  */
-const RESTORE_SCALED_FN = `${APP_WAITS_FNS}note() { printf 'opscrew.note=%s\\n' "$1"; }
+export const RESTORE_SCALED_FN = `${APP_WAITS_FNS}note() { printf 'opscrew.note=%s\\n' "$1"; }
 worker_names() { awk '${WORKERS_TABLE_AWK}' "$1" | cut -d ' ' -f 1; }
 scales_worker() { worker_names "$1" | grep -qxF "$2"; }
 worker_servers() { # recipe, worker; its copy servers, without app

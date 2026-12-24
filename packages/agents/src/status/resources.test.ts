@@ -26,6 +26,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { sitePlan } from "../testing/serverless";
 import { withoutDeploys } from "./__fixtures__/deploys";
 import {
@@ -231,6 +232,13 @@ describe("readResources on a server OpsCrew created", () => {
       "  Warning: The web process (app) uses 95% of its 512 MB memory limit. At the limit, the system stops it and Docker starts it again. Raise its `memoryMb` in opscrew/plan.yaml and run `opscrew provision` (it shows the plan first), or find what in the app holds on to memory.",
       "  Warning: The worker (worker) restarted 2 times since the last deploy: it stopped (it crashed or ran out of memory) and Docker started it again. See why in its logs: `opscrew logs --service worker`.",
     ]);
+    // The figures are those of the servers OpsCrew reads, and say so (100, T10021).
+    const now = new Date("2026-10-11T12:00:00.000Z");
+    const scaled = withCreatedCopies(plan);
+    expect(resourceLines(scaled, reading, now).at(-1)).toContain(
+      "These figures leave out the servers on demand (web-9 and job-9)",
+    );
+    expect(resourceLines(scaled, reading, now, "data").join("\n")).not.toContain("on demand");
   });
 
   it("names the server's figures as unavailable when their part of the answer is unreadable", async () => {

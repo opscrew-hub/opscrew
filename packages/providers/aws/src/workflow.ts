@@ -411,7 +411,8 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
           }
           use_image "$IMAGE_URI"
           # Lambda takes an image whose app never starts, so ask the app itself before it stays.
-          for _ in {1..12}; do
+          SECONDS=0
+          while [ "$SECONDS" -lt 120 ]; do
             STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "\${URL%/}$HEALTH_PATH" || true)"
             if [ "$STATUS" -ge 100 ] && [ "$STATUS" -lt 500 ]; then
               exit 0
@@ -419,7 +420,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
             sleep 10
           done
           use_image "$PREVIOUS"
-          echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. The function's log group in CloudWatch has what it logged."
+          echo "::error title=The new version didn't start::It answered $HEALTH_PATH with $STATUS for 2 minutes, so the version before it runs again. If the new version changed the database, that stays. The function's log group in CloudWatch has what it logged."
           exit 1`
         : ecsDeployStep(input);
 

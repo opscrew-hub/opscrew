@@ -22,13 +22,13 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
+import { withDatabaseTls } from "../design/database-tls";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { managedDeployed } from "../shared/managed-cloud";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
@@ -241,11 +241,13 @@ export async function runGcpDesign(
   const {
     overridden,
     choices,
+    deployed,
     lines: kept,
   } = await applyCloudChoices(deps, {
     previous,
     target: finalTarget,
     setFlags: cloudFlags,
+    presetGiven: options.optionId !== undefined || options.choose !== undefined,
     applyOverrides: (input) => plugin.applyOverrides(input),
   });
   lines.push(...kept);
@@ -260,13 +262,16 @@ export async function runGcpDesign(
     );
   }
   finalTarget = { ...finalTarget, ...choices };
+  const tls = withDatabaseTls(finalTarget, {
+    services: managedAppServices(plugin, finalTarget),
+    facts,
+    deployed,
+  });
+  finalTarget = tls.target;
+  warnings.push(...tls.warnings);
   // Before its first provision, the app goes to the project this terminal names.
   const named = (deps.env.GOOGLE_CLOUD_PROJECT ?? deps.env.GCP_PROJECT_ID)?.trim();
-  if (
-    finalTarget.pins.projectId === undefined &&
-    named &&
-    !(previous !== undefined && (await managedDeployed(deps.paths, previous)))
-  ) {
+  if (finalTarget.pins.projectId === undefined && named && deployed === undefined) {
     const pinned = GcpTargetSchema.safeParse({
       ...finalTarget,
       pins: { ...finalTarget.pins, projectId: named },

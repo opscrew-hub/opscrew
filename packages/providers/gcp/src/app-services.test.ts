@@ -53,7 +53,7 @@ function render(
 
 const workflow = (
   target: GcpTarget,
-  extra: { secretNames?: string[]; appEnv?: Record<string, string> } = {},
+  extra: { secretNames?: string[]; appEnv?: Record<string, string>; healthPath?: string } = {},
 ) =>
   GCP_MANAGED_PROVIDER.renderWorkflow?.({
     appName: "shop",
@@ -88,6 +88,24 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
     // The app's own user is made by the API; a connected app must not block a destroy.
     expect(file("database.tf")).toContain('deletion_policy = "ABANDON"');
     expect(file("database.tf")?.match(/resource "google_sql_user"/g)).toHaveLength(1);
+  });
+
+  it("asks for TLS as the plan says, and always from the internet", () => {
+    const { target } = design(["mysql"]);
+    const mode = (sets: string[], open = {}) =>
+      /ssl_mode\s+= "(\w+)"/.exec(
+        render({ ...applyGcpOverrides(target, sets).target, ...open })("database.tf") ?? "",
+      )?.[1];
+    expect(mode([])).toBe("ENCRYPTED_ONLY");
+    expect(mode(["database.requireTls=true"])).toBe("ENCRYPTED_ONLY");
+    const off = ["database.requireTls=false"];
+    expect(mode(off)).toBe("ALLOW_UNENCRYPTED_AND_ENCRYPTED");
+    const open = {
+      guardrails: { ...target.guardrails, privateDatabase: false },
+      exceptions: [{ guardrail: "privateDatabase" as const, reason: "a BI tool reads it" }],
+    };
+    expect(mode(off, open)).toBe("ENCRYPTED_ONLY");
+    expect(() => applyGcpOverrides(target, ["database.requireTls=1"])).toThrow(/true or false/);
   });
 
   it("leaves the address of a database the user opened to the internet to the user", () => {
@@ -255,8 +273,28 @@ describe("the app on a Compute Engine server (#540)", () => {
     expect(() => workflow(target, { secretNames: ["A'; reboot; '"] })).toThrow(/can't name/);
   });
 
-  /** Runs the deploy's program on a stand-in server, whose new version answers or doesn't. */
-  function deployOnServer(starts: boolean, previous?: string) {
+  it("asks the app's own health route there, which can't leave its quotes", () => {
+    const deploy = workflow(target, { healthPath: "/up?full=1" });
+    expect(deploy).toContain('HEALTH_PATH: "/up?full=1"');
+    expect(deploy).toContain(`'$APP_SECRETS' '$HEALTH_PATH'"`);
+    expect(workflow(target)).toContain('HEALTH_PATH: "/health"');
+    for (const healthPath of ["/a'; reboot; '", "/${{ github.token }}", "no-slash", "/a b"]) {
+      expect(() => workflow(target, { healthPath }), healthPath).toThrow(/health route/);
+    }
+  });
+
+  /** What the new version does each time the deploy asks it: an HTTP status, or no answer. */
+  type Answers = readonly (number | "none")[];
+
+  /**
+   * Runs the deploy's program on a stand-in server. The new version answers as `answers` says, the
+   * last one from then on; with `restarts`, it stops and starts again each time it is looked at.
+   */
+  function deployOnServer(
+    answers: Answers,
+    server: { previous?: string; running?: string; restarts?: boolean } = {},
+  ) {
+    const { previous, running, restarts = false } = server;
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
@@ -266,9 +304,28 @@ describe("the app on a Compute Engine server (#540)", () => {
         mkdirSync(home);
         writeFileSync(path.join(home, "app.json"), previous);
       }
+      if (running !== undefined) {
+        mkdirSync(home);
+        writeFileSync(path.join(home, "compose.yml"), "of an earlier OpsCrew");
+      }
       const harness = `
-import base64, io, json, os, socket, subprocess, sys, time, urllib.request
+import base64, http.server, io, json, os, socket, subprocess, sys, threading, time, urllib.request
 calls = []
+asked = []
+replies = ${JSON.stringify(answers)}
+looks = [0]
+clock = [0.0]
+class App(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        status = replies[min(len(asked), len(replies) - 1)]
+        asked.append(self.path)
+        if status == "none": return
+        self.send_response(status)
+        if status == 302: self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+        self.end_headers()
+    def log_message(self, *_): pass
+app = http.server.HTTPServer(("127.0.0.1", 0), App)
+threading.Thread(target=app.serve_forever, daemon=True).start()
 def urlopen(request, timeout):
     url = request.full_url
     if url.endswith("/token"): body = json.dumps({"access_token": "synthetic"})
@@ -280,33 +337,55 @@ def urlopen(request, timeout):
     return io.BytesIO(body.encode())
 def run(command, **options):
     calls.append(list(command))
-    text = ("172.18.0.2 " if "inspect" in command else "active") if options.get("text") else b""
+    text = b""
+    if options.get("text"):
+        text = "active"
+        if "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
+        elif "inspect" in command:
+            looks[0] += 1
+            text = f"{looks[0] if ${restarts ? "True" : "False"} else 0} 172.18.0.2 "
+        elif "ps" in command and not os.path.exists(${JSON.stringify(`${home}/next.json`)}): text = ${JSON.stringify(running === undefined ? "" : "old1")}
     return subprocess.CompletedProcess(command, 0, text, "")
 urllib.request.urlopen = urlopen
-def connect(address, timeout):
-    assert address == ("172.18.0.2", 8080)
-    if not ${starts ? "True" : "False"}: raise ConnectionRefusedError()
-    return io.BytesIO()
+connect = socket.create_connection
+def to_app(address, *rest, **options):
+    assert address[0] == "172.18.0.2" and address[1] == 8080, address
+    return connect(app.server_address)
 subprocess.run = run
-socket.create_connection = connect
-time.sleep = lambda seconds: None
+socket.create_connection = to_app
+def sleep(seconds): clock[0] += seconds
+time.sleep = sleep
+time.monotonic = lambda: clock[0]
 program = ${JSON.stringify(DEPLOY_PROGRAM)}.replace("/opt/opscrew", ${JSON.stringify(home)})
-sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"})]
+sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
 said = ""
 try: exec(program)
 except SystemExit as stop: said = str(stop)
-json.dump([said, calls], open(${JSON.stringify(log)}, "w"))
+json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
 `;
       const file = path.join(dir, "harness.py");
       writeFileSync(file, harness);
       const printed = execFileSync(python ?? "", [file], { encoding: "utf8" });
       expect(printed).toBe("");
-      const [said, calls] = JSON.parse(readFileSync(log, "utf8")) as [string, string[][]];
+      const [said, calls, asked, seconds] = JSON.parse(readFileSync(log, "utf8")) as [
+        string,
+        string[][],
+        string[],
+        number,
+      ];
       const commands = calls.map((command) => command.join(" ").replaceAll(home, "~"));
       expect(`${said}\n${commands.join("\n")}`).not.toContain(value);
       const text = (name: string) =>
         existsSync(path.join(home, name)) ? readFileSync(path.join(home, name), "utf8") : undefined;
-      return { said, commands, app: text("app.json"), compose: text("compose.yml"), value };
+      return {
+        said,
+        commands,
+        asked,
+        seconds,
+        app: text("app.json"),
+        compose: text("compose.yml"),
+        value,
+      };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -315,8 +394,10 @@ json.dump([said, calls], open(${JSON.stringify(log)}, "w"))
     `docker compose -f ~/compose.yml -f ~/${file} up -d --remove-orphans`;
 
   it.skipIf(python === undefined)("runs the image with the values Secret Manager has", () => {
-    const { said, commands, app, compose, value } = deployOnServer(true);
+    const { said, commands, app, compose, value, asked } = deployOnServer([503, 200]);
     expect(said).toBe("");
+    // Three good answers of its health route in a row, before anything of the old one goes.
+    expect(asked).toEqual(["/up", "/up", "/up", "/up"]);
     expect(JSON.parse(app ?? "")).toEqual({
       services: {
         app: {
@@ -331,19 +412,44 @@ json.dump([said, calls], open(${JSON.stringify(log)}, "w"))
     expect(commands.at(-1)).toBe("docker image prune -af");
   });
 
-  it.skipIf(python === undefined)(
-    "puts the earlier version back when the new one never starts",
-    () => {
-      const { said, commands, app } = deployOnServer(false, "the earlier version");
-      expect(said).toMatch(/didn't answer on port 8080 .* The version before it runs again\./);
-      expect(app).toBe("the earlier version");
-      expect(commands.at(-1)).toBe(up("app.json"));
-      // A first deploy has none to go back to, and is red as well.
-      const first = deployOnServer(false);
-      expect(first.said).toContain("No version ran before it.");
-      expect(first.app).toBeUndefined();
-    },
-  );
+  it.skipIf(python === undefined).each([
+    ["never answers", ["none"], false],
+    ["answers with an error of its own", [500], false],
+    ["answers once and then no more", [200, "none"], false],
+    ["stops right after it opened its port, again and again", [200], true],
+  ] as const)("puts the earlier version back when the new one %s", (_what, answers, restarts) => {
+    const previous = "the earlier version";
+    const { said, commands, app, seconds } = deployOnServer(answers, { previous, restarts });
+    expect(said).toMatch(
+      /didn't answer \/up on port 8080.*The version before it runs again\. If the new version changed the database, that stays\./,
+    );
+    expect(app).toBe(previous);
+    expect(commands.at(-1)).toBe(up("app.json"));
+    expect(commands.join("\n")).not.toContain("prune");
+    expect(seconds).toBeGreaterThanOrEqual(240);
+    expect(seconds).toBeLessThan(260);
+  });
+
+  it.skipIf(python === undefined)("says when there is no version to go back to", () => {
+    const first = deployOnServer(["none"]);
+    expect(first.said).toContain("No version ran before it.");
+    expect(first.app).toBeUndefined();
+    // The sample app of a new server is none.
+    const sample = "us-docker.pkg.dev/cloudrun/container/hello";
+    expect(deployOnServer(["none"], { running: sample }).said).toContain("No version ran before");
+  });
+
+  it.skipIf(python === undefined)("counts a redirect or a refusal, and follows neither", () => {
+    expect(deployOnServer([302, 401, 404]).said).toBe("");
+  });
+
+  it.skipIf(python === undefined)("goes back to the version OpsCrew 0.2.17 ran there", () => {
+    const running = "europe-docker.pkg.dev/acme-1/shop/shop:old";
+    const { said, commands, app } = deployOnServer(["none"], { running });
+    expect(said).toContain("The version before it runs again.");
+    expect(JSON.parse(app ?? "")).toEqual({ services: { app: { image: running } } });
+    expect(commands.at(-1)).toBe(up("app.json"));
+  });
 });
 
 describe("Google Cloud's connector for the app's values (#540)", () => {

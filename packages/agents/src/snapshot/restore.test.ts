@@ -28,6 +28,7 @@ import {
 } from "./__fixtures__/world";
 import { coldReceipt } from "./cold-postgres";
 import { restoreSnapshot } from "./restore";
+import type { SnapshotServices } from "./types";
 
 const ID = "20261106T190000Z";
 const OTHER = "b".repeat(64);
@@ -1148,6 +1149,28 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore while something else holds the a
       expect(await w.app.read(HELD)).toBe(line);
       expect(await restores(w, "data")).toEqual([]);
     }
+  });
+
+  it("waits for an interrupted move out of the encrypted volume (#536)", async () => {
+    const w = await world();
+    const remote: SnapshotServices["remote"] = (host) => {
+      const server = w.services.remote?.(host);
+      if (server === undefined) throw new Error(`no server at ${host}`);
+      return {
+        host,
+        run: async (command, options) =>
+          command.includes(".crypt-move")
+            ? { exitCode: 0, stdout: "moving\n", stderr: "" }
+            : server.run(command, options),
+      };
+    };
+    const services = { ...w.services, remote };
+    const error = await failure(restoreSnapshot(w.deps, ID, { services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("unfinished");
+    expect(error.hint).toContain("`opscrew provision`");
+    expect(w.handler.requests).toEqual([]);
+    expect(await restores(w, "data")).toEqual([]);
   });
 
   it("looks again right before it holds the app, whose own snapshot.sh may not know the holder", async () => {

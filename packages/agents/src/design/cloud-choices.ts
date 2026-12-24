@@ -5,7 +5,7 @@
  * the choices as `target.pins` and `target.choices`.
  */
 import type { ManagedCloudProviderDefinition } from "@opscrew/contracts";
-import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, OpsCrewError, orText } from "@opscrew/core";
 import {
   type AwsTarget,
   type AzureTarget,
@@ -45,18 +45,67 @@ function choicesOf(earlier: CloudTarget): string[] {
   ];
 }
 
+/** Settings that say what the design found in the app, or what the database has, and no choice. */
+const NEVER_KEPT = ["workerTasks", "workerMemoryMb", "maxmemoryPolicy", "requireTls"];
+
+/** `component`'s settings in `target` as flags, but those `left` names. */
+function settingsOf(target: CloudTarget, component: string, left: (path: string) => boolean) {
+  return Object.entries(target.components[component]?.config ?? {}).flatMap(([name, value]) => {
+    const path = `${component}.${name}`;
+    return NEVER_KEPT.includes(name) || value === "" || left(path) ? [] : [`${path}=${value}`];
+  });
+}
+
+/**
+ * What `earlier`, a plan of 0.2.17 or before, says of sizes otherwise than this design: it lists no
+ * choices, so they may be the user's.
+ */
+function unlistedChoices(
+  earlier: CloudTarget,
+  target: CloudTarget,
+  left: (path: string) => boolean,
+) {
+  return ["compute", "database", "cache"].flatMap((component) => {
+    const now = target.components[component];
+    if (now === undefined || now.service !== earlier.components[component]?.service) return [];
+    return settingsOf(earlier, component, (path) => {
+      const name = path.slice(component.length + 1);
+      return left(path) || !Object.hasOwn(now.config, name);
+    }).filter((flag) => chosenIn(flag) !== String(now.config[pathOf(flag).split(".")[1] ?? ""]));
+  });
+}
+
+/**
+ * `target` without what the compute of a deployed app may not reach: the cache, which OpsCrew never
+ * made for such a compute, and a database that the app has none of at the cloud yet.
+ */
+function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined) {
+  const { cache, database, ...others } = target.components;
+  const keepsDatabase = database !== undefined && deployed?.components.database !== undefined;
+  const left = [
+    ...(cache === undefined ? [] : ["cache"]),
+    ...(database === undefined || keepsDatabase ? [] : ["database"]),
+  ];
+  if (left.length === 0) return undefined;
+  const components = { ...others, ...(keepsDatabase ? { database } : {}) };
+  return { left: orText(left), target: { ...target, components } as CloudTarget };
+}
+
 export interface CloudChoices {
   /** What `plugin.applyOverrides` made of the target; absent when nothing was chosen. */
   readonly overridden?: ReturnType<ApplyOverrides>;
-  /** The target's `choices`, when there are any. */
-  readonly choices: { readonly choices?: string[] };
+  /** The target's `choices`: also an empty list, which a plan before 0.2.18 doesn't have. */
+  readonly choices: { readonly choices: string[] };
+  /** The earlier plan's target on this cloud, while an app runs there. */
+  readonly deployed?: CloudTarget;
   /** What the design says of the choices it kept. */
   readonly lines: readonly string[];
 }
 
 /**
  * Applies this design's `setFlags` to `target`, after the choices of the earlier plan they don't
- * change. A deployed app also stays in its region until `--set region=<region>` moves it.
+ * change. A deployed app also stays in its region until `--set region=<region>` moves it, and on
+ * its compute until `--set compute=<compute>` or another preset does.
  * @throws OpsCrewError `INVALID_INPUT` when a kept choice no longer fits, naming where it is.
  */
 export async function applyCloudChoices(
@@ -65,6 +114,8 @@ export async function applyCloudChoices(
     readonly previous: DeployPlan | undefined;
     readonly target: CloudTarget;
     readonly setFlags: readonly string[];
+    /** The user chose this design's preset; false when OpsCrew picked it. */
+    readonly presetGiven: boolean;
     readonly applyOverrides: (
       input: Pick<Parameters<ApplyOverrides>[0], "target" | "setFlags">,
     ) => ReturnType<ApplyOverrides>;
@@ -76,6 +127,10 @@ export async function applyCloudChoices(
     isManagedCloudTarget(previous.target) &&
     previous.target.provider === target.provider
       ? previous.target
+      : undefined;
+  const deployed =
+    earlier !== undefined && previous !== undefined && (await managedDeployed(deps.paths, previous))
+      ? earlier
       : undefined;
   const given = new Set(setFlags.map(pathOf));
   if (given.has("region")) given.add("pins.region");
@@ -89,8 +144,10 @@ export async function applyCloudChoices(
       return field === "service" && chosenIn(flag) !== service ? [component] : [];
     }),
   );
-  // Another option names its own compute, which is a new choice too.
-  if (earlier !== undefined && earlier.preset !== target.preset) {
+  // Another option names its own compute, which is a new choice too; not one OpsCrew picked for an
+  // app that already runs.
+  const otherPreset = earlier !== undefined && earlier.preset !== target.preset;
+  if (otherPreset && (input.presetGiven || deployed === undefined)) {
     given.add("compute");
     switched.add("compute");
   }
@@ -105,7 +162,12 @@ export async function applyCloudChoices(
       target.components[head] !== undefined
     );
   };
-  const kept = earlier === undefined ? [] : choicesOf(earlier).filter(stands);
+  const listed = earlier === undefined ? [] : choicesOf(earlier).filter(stands);
+  const known = (path: string) => given.has(path) || listed.some((one) => pathOf(one) === path);
+  const kept =
+    deployed === undefined || deployed.choices !== undefined || otherPreset
+      ? listed
+      : [...listed, ...unlistedChoices(deployed, target, known).filter(stands)];
   const lines: string[] = [];
   if (kept.length > 0) {
     lines.push(
@@ -113,25 +175,49 @@ export async function applyCloudChoices(
     );
   }
   if (
-    earlier !== undefined &&
-    previous !== undefined &&
-    earlier.region !== target.region &&
-    ![...given, ...kept.map(pathOf)].includes("region") &&
-    (await managedDeployed(deps.paths, previous))
+    deployed !== undefined &&
+    deployed.region !== target.region &&
+    ![...given, ...kept.map(pathOf)].includes("region")
   ) {
-    kept.unshift(`region=${earlier.region}`);
+    kept.unshift(`region=${deployed.region}`);
     lines.push(
-      `The app stays in ${earlier.region}, where its network and data are. \`--set region=${target.region}\` moves it: everything is made anew there, and its data isn't copied.`,
+      `The app stays in ${deployed.region}, where its network and data are. \`--set region=${target.region}\` moves it: everything is made anew there, and its data isn't copied.`,
     );
   }
-  const flags = [...kept, ...setFlags];
+  // The compute an app runs on, with its settings: no choice of the user's, so the plan lists none.
+  const stays =
+    deployed !== undefined && deployed.compute !== target.compute && !known("compute")
+      ? [`compute=${deployed.compute}`, ...settingsOf(deployed, "compute", known)]
+      : [];
+  if (stays.length > 0) {
+    lines.push(
+      `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: once you approve that plan, it deletes the service that runs now, with its address.`,
+    );
+  }
   // The design's option says the preset.
-  const choices = flags.filter((flag) => !/^(pins\.|preset$)/.test(pathOf(flag)));
-  const result = { choices: choices.length === 0 ? {} : { choices }, lines };
+  const choices = [...kept, ...setFlags].filter((flag) => !/^(pins\.|preset$)/.test(pathOf(flag)));
+  const result = {
+    choices: { choices },
+    lines,
+    ...(deployed === undefined ? {} : { deployed }),
+  };
+  const flags = [...stays, ...kept, ...setFlags];
   if (flags.length === 0) return result;
   try {
     return { ...result, overridden: input.applyOverrides({ target, setFlags: flags }) };
   } catch (error) {
+    const without = stays.length === 0 ? undefined : withoutUnreached(target, deployed);
+    if (without !== undefined) {
+      try {
+        const overridden = input.applyOverrides({ target: without.target, setFlags: flags });
+        lines.push(
+          `OpsCrew makes no ${without.left}: ${deployed?.compute} can't reach one in the app's private network, so the app keeps its own.`,
+        );
+        return { ...result, overridden };
+      } catch {
+        // The first error says what doesn't fit.
+      }
+    }
     if (kept.length === 0) throw error;
     const own = isUserFacingError(error) && error.hint !== undefined ? `${error.hint} ` : "";
     throw new OpsCrewError("INVALID_INPUT", errorText(error), {

@@ -58,7 +58,13 @@ export function requireAwsAppServices(target: AwsTarget): void {
       },
     );
   }
-  const { instanceClass = "db.t4g.micro" } = database?.config ?? {};
+  const { instanceClass = "db.t4g.micro", requireTls } = database?.config ?? {};
+  if (requireTls !== undefined && typeof requireTls !== "boolean") {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `database.requireTls is ${JSON.stringify(requireTls)}, and it can only be true or false.`,
+    );
+  }
   const { nodeType = "cache.t4g.micro" } = cache?.config ?? {};
   for (const [size, sizes, set] of [
     [

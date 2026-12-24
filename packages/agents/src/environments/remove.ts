@@ -13,6 +13,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireKnownState } from "../shared/managed-cloud";
+import { requireNoPoolOnRecord } from "../shared/pool-record";
 import { resolveEnvironment } from "./choice";
 import { environmentDeployed } from "./list";
 import { environmentPaths } from "./paths";
@@ -61,6 +62,11 @@ export async function removeEnvironment(
     );
   }
   await requireKnownState(paths, plan, `opscrew env remove ${name}${app}`);
+  await requireNoPoolOnRecord(paths, {
+    what: `The ${name} environment`,
+    destroy: `opscrew destroy${app} --env ${name}`,
+    again: `opscrew env remove ${name}${app}`,
+  });
   const sources = await Promise.all(
     (await environmentsOf(paths.root, paths.app)).map(async (other) => {
       const source = (await readArtifact("plan", environmentPaths(paths, other).files.plan))

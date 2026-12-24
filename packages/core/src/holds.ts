@@ -29,12 +29,22 @@ export interface AppMarker {
   readonly stops: readonly MarkerStops[];
 }
 
+/** What a hold stops, but for the holders {@link HOLD_STOPS} says otherwise of. */
+const HELD_STOPS = [
+  "controllers",
+  "copy-command",
+  "deploys",
+  "app-control",
+] as const satisfies readonly MarkerStops[];
+
 /** Every marker that stops something, and what it stops. */
 export const APP_MARKERS = {
   hold: {
     file: HOLD_FILE,
-    means: "a restore, a rotation, a move or a promotion changes the app's data",
-    stops: ["controllers", "copy-command", "deploys", "app-control"],
+    means:
+      "a restore, a rotation, a move or a promotion changes the app's data, or it was encrypted and the branch doesn't say so yet",
+    // What each holder lets pass: {@link HOLD_STOPS}.
+    stops: HELD_STOPS,
   },
   move: {
     file: ".move.waiting",
@@ -83,9 +93,17 @@ export function holdTest(dir?: string): string {
   return `[ -f ${markerPath(HOLD_FILE, dir)} ]`;
 }
 
+/**
+ * The sh test that the app is held by anything but its own encryption ({@link HOLD_STOPS}), for the
+ * scripts that use the encrypted folder whatever the branch says.
+ */
+export function otherHoldTest(dir?: string): string {
+  return `${holdTest(dir)} && ! grep -q '^encryption ' ${markerPath(HOLD_FILE, dir)}`;
+}
+
 /** What a script says when it changes nothing because {@link holdTest} is true. */
 export const HELD_MESSAGE =
-  "A restore, a credential rotation, a move or a database promotion holds the app, so nothing was changed. Finish or undo it first, then try again.";
+  "A restore, a credential rotation, a move, a database promotion or a pull request that turns encryption on and isn't merged yet holds the app, so nothing was changed. Finish, undo or merge it first, then try again.";
 
 /** The sh test that a move's marker still holds the app, relative to its folder or below `dir`. */
 export function moveWaitingTest(dir?: string): string {
@@ -147,9 +165,32 @@ app_waits() {
 /** Who holds an app: what the first line of {@link HOLD_FILE} says. */
 export type AppHold =
   | { by: "restore" }
-  | { by: "rotation" | "move" | "promotion"; id: string }
+  | { by: "rotation" | "move" | "promotion" | "encryption"; id: string }
   /** Something this version of OpsCrew doesn't know. */
   | { by: "unknown" };
+
+/**
+ * What each holder stops. `encryption`: the app's data was moved into its encrypted volume, and the
+ * branch may still have the workflow that knows nothing of it, whose deploy would start the app
+ * empty. Whatever starts the containers that are there uses the volume, so it passes, and so do the
+ * deploys of a plan with encryption: the first one that finishes ends the hold.
+ * It reads no other table's property, so a bundle that doesn't use it leaves both out.
+ */
+export const HOLD_STOPS = {
+  restore: HELD_STOPS,
+  rotation: HELD_STOPS,
+  move: HELD_STOPS,
+  promotion: HELD_STOPS,
+  encryption: ["controllers", "copy-command", "deploys"],
+  unknown: HELD_STOPS,
+} as const satisfies Record<AppHold["by"], readonly MarkerStops[]>;
+
+/**
+ * The id of the `encryption` hold below the encrypted volume's mount point: `.snapshots` leads there
+ * while the volume is locked, so a deploy that doesn't open it finds a hold then too. It stays as
+ * long as the app has the volume.
+ */
+export const LOCKED_HOLD_ID = "locked";
 
 /** What each holder's id may hold: a plan's hash, a run's id or a time. */
 const HOLD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -160,7 +201,7 @@ export function parseHold(text: string): AppHold {
   if (line === "" || line === "restore") return { by: "restore" };
   const [by = "", id = "", ...rest] = line.split(" ");
   if (
-    (by === "rotation" || by === "move" || by === "promotion") &&
+    (by === "rotation" || by === "move" || by === "promotion" || by === "encryption") &&
     rest.length === 0 &&
     HOLD_ID.test(id)
   ) {
@@ -187,6 +228,7 @@ export const NOT_DEPLOYED_REASONS = {
     rotation: "held",
     move: "waiting",
     promotion: "held",
+    encryption: "held",
     unknown: "held",
   },
   move: "waiting",
@@ -210,8 +252,8 @@ export function holdReasonCase(held: string, say: (reason: NotDeployedReason) =>
   return `case "$${held}" in ${own.join("")}*) ${say(unknown)} ;; esac`;
 }
 
-/** What {@link HOLD_FILE} says while a move or a promotion with this id holds the app. */
-export function holdLine(by: "move" | "promotion", id: string): string {
+/** What {@link HOLD_FILE} says while a move, a promotion or an encryption with this id holds the app. */
+export function holdLine(by: "move" | "promotion" | "encryption", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
   return `${by} ${id}`;
 }
@@ -241,6 +283,17 @@ export function describeHold(hold: AppHold, flags = ""): { who: string; end: str
       return {
         who: "A database promotion",
         end: `Run the same \`opscrew db promote${flags}\` again: it finishes the promotion, or ends it without promoting while the old primary still runs. On a server that was off when the promotion ended, \`opscrew db replica rebuild${flags}\` ends it. Then try again.`,
+      };
+    case "encryption":
+      if (hold.id === LOCKED_HOLD_ID) {
+        return {
+          who: "The app's encrypted data, which is locked,",
+          end: `Unlock it with \`opscrew unlock${flags}\`, then try again.`,
+        };
+      }
+      return {
+        who: "The move of the app's data into its encrypted volume",
+        end: `Merge the pull request that turns encryption on first (\`opscrew provision${flags}\` opens it), or run the deploy workflow again if it is merged already: that deploy ends the hold. Then try again.`,
       };
     default:
       return {

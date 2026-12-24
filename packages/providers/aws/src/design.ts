@@ -440,8 +440,8 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const pins: AwsPins = input.pins ?? {};
   const region = pins.region ?? awsRegionFor(input.requirements.region ?? "us-east").id;
   const detectedServices = input.facts.services.map((s) => s.kind);
-  // The detected workers (Procfile types, job libraries): a task each, and a queue cache that
-  // keeps their jobs. A compute that runs workers for them, or for the plan's own (runsWorkers).
+  // The detected workers (Procfile types, job libraries): a task each, and a Redis of theirs that
+  // drops no job. A compute that runs workers for them, or for the plan's own (runsWorkers).
   const workerTasks = input.facts.workers?.length ?? 0;
   const runsWorkers = workerTasks > 0 || input.runsWorkers === true;
   const hasCron = (input.facts.cronJobs?.length ?? 0) > 0 || detectedServices.includes("cron");
@@ -451,7 +451,8 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const useNat = preset === "production-ha" && pins.noNat !== true;
   const warnings: string[] = [];
   const database = selectDatabase(detectedServices, preset, region, pins, warnings);
-  const usesCache = detectedServices.includes("redis") || hasQueue;
+  // Not for any worker: its jobs may be in the database, or it has none.
+  const usesCache = detectedServices.includes("redis") || detectedServices.includes("queue");
 
   const { compute, decision: computeDecision } = selectCompute(
     input,

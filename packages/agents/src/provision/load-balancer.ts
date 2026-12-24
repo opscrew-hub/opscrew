@@ -344,6 +344,33 @@ export interface LoadBalancerCertDeleteResult {
   approval?: ApprovalRecord;
 }
 
+/** The deletion of the certificate uploaded for the load balancer `recorded`, if it has one. */
+function loadBalancerCertificateDeletion(plan: DeployPlan, recorded: RecordedLoadBalancer) {
+  const target = recorded.certificateId ?? recorded.certificateName;
+  if (target === undefined || target === "") return undefined;
+  return {
+    kind: "load-balancer-certificate-delete",
+    provider: plan.target.provider,
+    name: recorded.certificateName ?? target,
+    id: target,
+    ...(recorded.certificateSha256 !== undefined
+      ? { certificateSha256: recorded.certificateSha256 }
+      : {}),
+  };
+}
+
+/**
+ * The hash of that deletion's plan, which has no saved file: provision tells it apart from the
+ * infrastructure plan's among the `--approve` hashes.
+ */
+export function loadBalancerCertificateDeletionHash(
+  plan: DeployPlan,
+  recorded: RecordedLoadBalancer,
+): string | undefined {
+  const deletion = loadBalancerCertificateDeletion(plan, recorded);
+  return deletion === undefined ? undefined : sha256Hex(canonicalJson(deletion));
+}
+
 /**
  * Deletes the uploaded Cloudflare Origin CA certificate from the provider after the LB is
  * destroyed (or when abandoning a cert-only `prepare`).
@@ -363,16 +390,9 @@ export async function deleteLoadBalancerOriginCertificate(
   if (target === undefined || target === "") return { deleted: false };
   const api = resolveLoadBalancerApi(deps, plan, services);
   if (api?.deleteCertificate === undefined) return { deleted: false };
-  const certName = recorded.certificateName ?? target;
-  const certDeletePlan = {
-    kind: "load-balancer-certificate-delete",
-    provider: plan.target.provider,
-    name: certName,
-    id: recorded.certificateId ?? target,
-    ...(recorded.certificateSha256 !== undefined
-      ? { certificateSha256: recorded.certificateSha256 }
-      : {}),
-  };
+  const certDeletePlan = loadBalancerCertificateDeletion(plan, recorded);
+  if (certDeletePlan === undefined) return { deleted: false };
+  const certName = certDeletePlan.name;
   const planHash = sha256Hex(canonicalJson(certDeletePlan));
   const details = [
     `Delete uploaded Cloudflare Origin CA certificate "${certName}" (id ${certDeletePlan.id}) from ${plan.target.provider} via its API.`,
