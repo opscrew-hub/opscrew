@@ -690,7 +690,7 @@ work as in the two sections above, and both modes check the same things before t
 4. **Run `npx opscrew provision`.** Before it changes anything, it checks that the token reaches nothing
    but this app's created servers. Then it asks for one approval for the program and the token on `app`,
    and one for each server of the app that has to learn the new servers' keys. The first says how many
-   follow. No server is made yet. If your app scaled over servers you keep until now, this run first
+   follow, and names [the pool's own id](#the-pools-own-id). No server is made yet. If your app scaled over servers you keep until now, this run first
    removes that scaling, with an approval of its own: nothing scales until step 6 is done.
 5. **Merge OpsCrew's pull request and let it deploy.** The new servers get your app from `app`, which
    has a release for them from this deploy on.
@@ -714,6 +714,24 @@ and workers on demand, the try is a web copy.
 - **If your computer or its connection goes off meanwhile,** the program on `app` deletes the server by
   itself. Run `npx opscrew provision` again to go on.
 - **A later change** isn't tried again, unless you move the servers to another provider or location.
+
+### The pool's own id
+
+Another project of yours can have an app with the same name and environment, so names alone never tell
+OpsCrew that it made a server. The first `npx opscrew provision` with servers on demand makes a random
+id, such as `3f9a0c51b7e2`, which every server and address of this pool carries. OpsCrew counts, uses
+and deletes only what carries it.
+
+- **Where it is:** in the plan you approve, in the settings on `app`, and in a record on your computer
+  (`pool.json` in the environment's folder under `.opscrew`). Each is enough without the other: another
+  computer takes the id from `app`, and once `app` is lost, OpsCrew finds the servers it left with the
+  record. OpsCrew deletes the record once the pool is gone.
+- **Anything without the id** stops `npx opscrew provision` and `npx opscrew rotate controller-token`
+  before they change anything. The message names what it found, and OpsCrew never deletes it.
+- **When your computer and `app` have different ids,** another computer has set the pool up again.
+  OpsCrew stops, changes nothing and says how to go on.
+- **If both are lost,** the next `provision` makes a new id and can't know the old servers any more. It
+  names each with its id at the provider. Delete them there yourself: they cost money.
 
 ### Two environments, two tokens
 
@@ -760,16 +778,16 @@ In another shell, store the token before the run with `npx opscrew credentials s
   `OPSCREW_CONTROLLER_HCLOUD_TOKEN` set, or delete them in the provider's console. At Hetzner they are
   named `<app>-<copy>`, such as `shop-auto-1`. After `npx opscrew provision` made `app` anew, the run
   that tries a server (step 6 above) deletes the old ones first, and its approval names each with its id.
+  Run these on the computer that set the pool up: only its record still has the
+  [pool's own id](#the-pools-own-id).
 
 ### Things to know before you turn it on
 
 - **Every app and every environment needs a project of its own** for its created servers. OpsCrew
-  refuses a token whose project has anything else in it. Take most care with two apps that have the
-  same name and environment: in one project the provider can't tell their servers apart, and each app
-  would delete the other's. So `npx opscrew provision` and `npx opscrew rotate controller-token` stop,
-  change nothing and name each server there, with its id, that OpsCrew didn't make for this app. It
-  knows its own by the ids on `app`, or by this computer's record that a server was tried before: a
-  matching name isn't enough. It can't see an app that has no server there at that moment.
+  refuses a token whose project has anything else in it, also servers of another app with the same name
+  and environment: they don't carry this [pool's own id](#the-pools-own-id). It can't see an app that
+  has no server there at that moment. Two such apps in one project never delete each other's servers,
+  but one can't make a server while the other has one of the same name.
 - **A new server needs a few minutes** before it serves: it starts, installs Docker and gets your app's
   image from `app`. That suits a load that lasts, such as busy hours. For short peaks, use servers you
   keep.

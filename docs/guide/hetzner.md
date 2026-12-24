@@ -216,7 +216,9 @@ app that runs somewhere else: see
   is slow.
 - **Whole hours.** Hetzner bills every started hour of a server and of its public IPv4 address.
 - **In the console** the servers are named `<app>-<copy>`, such as `shop-auto-1`, each with an address
-  of the same name.
+  of the same name. The label `opscrew-pool-id` on both has the
+  [pool's own id](scaling.md#the-pools-own-id): OpsCrew uses and deletes only what carries it, so don't
+  change or remove that label.
 
 ## Replacing the token
 

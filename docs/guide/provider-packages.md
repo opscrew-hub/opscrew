@@ -42,8 +42,10 @@ a complete example that never leaves the test suite is the fixture provider in
   from it.
 - **`serverPool`,** in the definition, exactly when `declaration.json` has `controllerToken`: the
   calls OpsCrew makes with a pool's own credential, to list, create and delete the pool's servers,
-  to read what an hour of one costs, and to check that the credential reaches nothing else. The
-  contract, with what each provider needs from it, is
+  to read what an hour of one costs, and to check that the credential reaches nothing else. Everything
+  it makes must carry the pool's own id (`poolId`) from its first call on, in a label, a tag or, where
+  the provider has neither, a part of the name. It lists and deletes only what carries that id, and its
+  check names what doesn't. The contract, with what each provider needs from it, is
   [`packages/contracts/src/server-pool.ts`](../../packages/contracts/src/server-pool.ts); Hetzner's
   `src/pool.ts` is the example.
 - **`samples`,** in the definition: plain data the shared test fakes read, so no shared test keeps
