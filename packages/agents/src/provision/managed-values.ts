@@ -18,6 +18,7 @@ import { canonicalJson, errorText, listText, OpsCrewError } from "@opscrew/core"
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  inPrivateNetworks,
   isClientExposedEnvName,
   isManagedCloudTarget,
   type ProjectFacts,
@@ -660,6 +661,15 @@ async function connectedHosts(
   return { database: kept?.managedHosts?.database ?? [], cache: kept?.managedHosts?.cache ?? [] };
 }
 
+/**
+ * Whether `host` is one of the servers OpsCrew connected in a private network of its own: a destroy
+ * keeps the app's values, and the app may then start anew at a cloud.
+ */
+async function ofLeftServers(deps: Pick<PhaseDeps, "paths">): Promise<(host: string) => boolean> {
+  const kept = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  return (host) => kept?.network !== undefined && inPrivateNetworks(host);
+}
+
 /** Whether the app has the address of the cache OpsCrew made at its cloud. */
 export async function managedCacheConnected(deps: Pick<PhaseDeps, "paths">): Promise<boolean> {
   return (await connectedHosts(deps)).cache.length > 0;
@@ -695,6 +705,7 @@ async function ownServices(
 ): Promise<{ own: OwnService[]; leaving: LeftService[] }> {
   const { plan, has, known, unread } = input;
   const made = await connectedHosts(deps);
+  const left = await ofLeftServers(deps);
   const own: OwnService[] = [];
   const leaving: LeftService[] = [];
   const unknown: { service: ManagedService; names: string[] }[] = [];
@@ -707,9 +718,9 @@ async function ownServices(
       const found = variables.filter(addresses).flatMap((name) => {
         const address = value(name);
         const host = address === undefined || address === "" ? undefined : hostOf(address);
-        return host === undefined || !elsewhere(host) || made[service].includes(host)
-          ? []
-          : [{ name, host }];
+        const others =
+          host !== undefined && elsewhere(host) && !made[service].includes(host) && !left(host);
+        return others ? [{ name, host }] : [];
       });
       const [first] = found;
       return first === undefined
