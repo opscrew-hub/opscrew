@@ -31,8 +31,8 @@ const INSTALLED_MARK = `${CONTROLLERS_MARK}installed`;
 /** The mark before the word that the app is stopped on purpose or held. */
 const HELD_MARK = `${CONTROLLERS_MARK}held`;
 
-/** What the autoscaler itself waits for: `opscrew stop`'s marker, a snapshot's hold and a move's. */
-const HELD_TEST = `[ -e .stopped ] || [ -e .snapshots/.held ] || { [ -e .move.waiting ] && [ "$(head -c 64 .move.waiting 2> /dev/null)" != copied ]; }`;
+/** What the autoscaler itself waits for: the markers of a stopped and a closed app, a snapshot's hold and a move's. */
+const HELD_TEST = `[ -e .stopped ] || [ -e .maintenance ] || [ -e .snapshots/.held ] || { [ -e .move.waiting ] && [ "$(head -c 64 .move.waiting 2> /dev/null)" != copied ]; }`;
 
 /**
  * {@link controllersCommand}, then when the autoscaler's recipe was written (Unix seconds) and
