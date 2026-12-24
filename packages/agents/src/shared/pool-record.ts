@@ -181,18 +181,26 @@ export async function leftPool(
 export async function requireNoLeftPool(
   deps: Pick<PhaseDeps, "paths">,
   plan: PoolFields & { readonly app: { readonly name: string } },
-  words: { why: string; again: string },
+  words: {
+    why: string;
+    again: string;
+    /** What to do when `provision` can't run now, given its command and the record's file. */
+    leftHint?: ((provision: string, file: string) => string) | undefined;
+  },
 ): Promise<void> {
   const record = await leftPool(deps, plan);
   if (record === undefined) return;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const names = record.servers.map((server) => server.name);
+  const provision = `opscrew provision${flags}`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${plan.app.name} may still run on servers OpsCrew created on demand (${listText(names)}), which the plan doesn't have any more and which aren't known to be deleted. OpsCrew can't reach them from here, so ${words.why}. Nothing was changed.`,
     {
-      hint: `Run \`opscrew provision${flags}\`: it deletes them at the provider. Then run \`${words.again}\` again.`,
+      hint:
+        words.leftHint?.(provision, toPosixRelative(root, poolRecordFile(deps.paths))) ??
+        `Run \`${provision}\`: it deletes them at the provider. Then run \`${words.again}\` again.`,
     },
   );
 }
@@ -216,4 +224,20 @@ export async function leftPoolLine(
   const { root, environment, app } = deps.paths;
   const names = record.servers.map((server) => server.name);
   return `Servers on demand that the plan doesn't have any more may still exist at ${record.provider}, and cost money: ${listText(names)}${poolCostText(record, names)}. \`opscrew provision${await commandFlags(root, environment, app)}\` deletes them.`;
+}
+
+/**
+ * One line for a `status` that couldn't read `app`: the pool this computer has on record, in the plan
+ * or not ({@link leftPoolLine}); undefined without one.
+ */
+export async function unreadPoolLine(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: PoolFields,
+): Promise<string | undefined> {
+  const left = await leftPoolLine(deps, plan);
+  if (left !== undefined) return left;
+  const record = await readPoolRecord(deps.paths);
+  if (record === undefined) return undefined;
+  const names = record.servers.map((server) => server.name);
+  return `Servers on demand: app couldn't be read, so OpsCrew doesn't know which exist now. This computer's record names ${listText(names)} at ${record.provider}${poolCostText(record, names)}.`;
 }

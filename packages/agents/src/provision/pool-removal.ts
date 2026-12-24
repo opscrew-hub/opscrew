@@ -159,14 +159,17 @@ export async function removeCreatedServers(
   const names = [
     ...new Set([...(known?.servers.map((server) => server.name) ?? []), ...(recipe?.slots ?? [])]),
   ];
-  const apply = services.own?.host?.apply ?? applyHostPlan;
+  const host = services.own?.host;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   try {
     const outcome = await approveAndApplyHostPlan(deps, {
       plan: hostPlan,
       remote,
-      apply: (r, p, options) => apply(r, p, { ...options, rootImage }),
+      apply: (r, p, given) => {
+        const options = { ...given, rootImage };
+        return host?.apply === undefined ? applyHostPlan(r, p, options) : host.apply(r, p, options);
+      },
       verifyLogin: async () => true,
       title: `Delete ${plan.app.name}'s servers on demand`,
       server: "app",
