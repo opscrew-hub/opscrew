@@ -116,6 +116,27 @@ export function withSlotKeys(plan: DeployPlan, keys: Readonly<Record<string, str
   return changed ? { ...plan, scaling: { ...plan.scaling, pool: { ...pool, slots } } } : plan;
 }
 
+/**
+ * Stops unless `app` has a private network key for every server the pool may create.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export function requireCreatedServerKeys(
+  plan: DeployPlan,
+  keys: Readonly<Record<string, string>>,
+  command: string,
+): void {
+  const without = poolServers(plan)
+    .map((server) => server.name)
+    .filter((name) => keys[name] === undefined);
+  if (without.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The app's server has no private network key for ${listText(without)}, so no server on demand can join.`,
+      { hint: `Run \`${command}\` again, which makes the keys.` },
+    );
+  }
+}
+
 /** How {@link linkCreatedServers} saves the keys and reaches the app's servers. */
 export interface CreatedServersLink {
   /** Saves the plan with the servers' public keys, by server name. */
@@ -142,16 +163,7 @@ export async function linkCreatedServers(
   },
 ): Promise<HostPlanOutcome[]> {
   const { plan, keys, link, command, phase } = input;
-  const without = poolServers(plan)
-    .map((server) => server.name)
-    .filter((name) => keys[name] === undefined);
-  if (without.length > 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The app's server has no private network key for ${listText(without)}, so no server on demand can join. None was created.`,
-      { hint: `Run \`${command}\` again, which makes the keys.` },
-    );
-  }
+  requireCreatedServerKeys(plan, keys, command);
   const linked = withSlotKeys(plan, keys);
   if (linked === plan) return [];
   await link.save(keys);

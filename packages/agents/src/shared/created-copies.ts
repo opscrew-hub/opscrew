@@ -2,7 +2,8 @@
  * The app's copies on servers OpsCrew creates on demand, for the commands that change every copy
  * (feature 100; ADR 0042, amendment of 2026-12-23, points 11 and 12). Those servers have no record
  * on this computer and no login of OpsCrew's here: only `app` reaches them, and a command asks it to
- * bring them along ({@link bringCreatedCopies}) or stops ({@link requireNoCreatedCopies}).
+ * bring them along ({@link bringCreatedCopies}) or to stop them ({@link stopCreatedCopies}), or it
+ * refuses ({@link requireNoCreatedCopies}).
  */
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
@@ -51,6 +52,26 @@ export async function requireNoCreatedCopies(
   );
 }
 
+/** How a command runs something on `app`, as the owner of the app's folder. */
+export type RunOnApp = (command: string, options: RemoteRunOptions) => Promise<CommandResult>;
+
+/**
+ * Has `app`'s program for its created copies do `verb`. Returns how it ended and what it warned
+ * about. Where the program isn't installed there is no created server, and nothing to do.
+ */
+async function askApp(
+  run: RunOnApp,
+  verb: { command: string; timeoutMs: number; env?: string },
+): Promise<{ exitCode: number | undefined; warnings: string[] }> {
+  const env = verb.env === undefined ? "" : `${verb.env} `;
+  const command = `if [ ! -f ${CREATED_COPIES_PROGRAM} ]; then exit 0; fi; ${env}sh ${CREATED_COPIES_PROGRAM} ${verb.command}`;
+  const result = await run(command, { timeoutMs: verb.timeoutMs }).catch(() => undefined);
+  const warnings = (result?.stdout ?? "")
+    .split(/\r?\n/)
+    .flatMap((line) => (line.startsWith("warning: ") ? [line.slice("warning: ".length)] : []));
+  return { exitCode: result?.exitCode, warnings };
+}
+
 /** How long `app` may take for all of them, with the one it was at when its own limit came. */
 const BRING_TIMEOUT_MS = (CREATED_STEP_SECONDS + 300) * 1000;
 
@@ -64,24 +85,66 @@ const BRING_TIMEOUT_MS = (CREATED_STEP_SECONDS + 300) * 1000;
 export async function bringCreatedCopies(
   deps: Pick<PhaseDeps, "reporter" | "redactor">,
   plan: AppCopyFields & { readonly app: { readonly name: string } },
-  run: (command: string, options: RemoteRunOptions) => Promise<CommandResult>,
+  run: RunOnApp,
 ): Promise<boolean> {
   const created = createdCopies(plan);
   if (created.length === 0) return true;
   deps.reporter.step(
     `Bringing the copies on created servers (${listText(created.map((copy) => copy.server))}) to them`,
   );
-  // Before the pool is installed there is no created server.
-  const command = `if [ ! -f ${CREATED_COPIES_PROGRAM} ]; then exit 0; fi; OPSCREW_CREATED_HELD=1 sh ${CREATED_COPIES_PROGRAM} ${plan.app.name} bring-all ${CREATED_STEP_SECONDS} out-first`;
-  const result = await run(command, { timeoutMs: BRING_TIMEOUT_MS }).catch(() => undefined);
-  const warnings = (result?.stdout ?? "")
-    .split(/\r?\n/)
-    .flatMap((line) => (line.startsWith("warning: ") ? [line.slice("warning: ".length)] : []));
+  const { exitCode, warnings } = await askApp(run, {
+    command: `${plan.app.name} bring-all ${CREATED_STEP_SECONDS} out-first`,
+    timeoutMs: BRING_TIMEOUT_MS,
+    env: "OPSCREW_CREATED_HELD=1",
+  });
   for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
-  if (result?.exitCode === 0) return warnings.length === 0;
-  if (result?.exitCode !== 1 || warnings.length === 0) {
+  if (exitCode === 0) return warnings.length === 0;
+  if (exitCode !== 1 || warnings.length === 0) {
     deps.reporter.warn(
       "OpsCrew doesn't know whether each copy on a created server runs on the new settings: the app's server didn't say. It looks at them again every minute, and a copy it can't update gets no requests or new jobs.",
+    );
+  }
+  return false;
+}
+
+/** `app` waits up to two minutes for each copy, and for its own lock. */
+const STOP_EACH_MS = 150_000;
+/** A worker may finish its job first, for at most 10 minutes (`stopGraceSeconds`). */
+const STOP_WAIT_MS = 11 * 60_000;
+const STOP_AGAIN_MS = 20_000;
+
+/**
+ * Has `app`, through `run` (its app folder's owner), stop each copy on a created server, web copies
+ * once they get no more requests, and let those servers go: its pool's program deletes them within
+ * minutes. With `wait`, it asks again until a worker has finished its job. Nothing where `plan` has
+ * no such copies. It never throws: what may still run is said, and `app` goes on with it every
+ * minute. Returns whether all of them have stopped.
+ */
+export async function stopCreatedCopies(
+  deps: Pick<PhaseDeps, "reporter" | "redactor">,
+  plan: AppCopyFields & { readonly app: { readonly name: string } },
+  run: RunOnApp,
+  options: { wait?: ((ms: number) => Promise<void>) | undefined } = {},
+): Promise<boolean> {
+  const created = createdCopies(plan);
+  if (created.length === 0) return true;
+  deps.reporter.step(
+    `Stopping the copies on created servers (${listText(created.map((copy) => copy.server))}), whose servers are deleted then`,
+  );
+  let said: Awaited<ReturnType<typeof askApp>>;
+  for (let waited = 0; ; waited += STOP_AGAIN_MS) {
+    said = await askApp(run, {
+      command: `${plan.app.name} stop-all`,
+      timeoutMs: STOP_EACH_MS * (created.length + 1),
+    });
+    if (said.exitCode === 0 && said.warnings.length === 0) return true;
+    if (said.exitCode !== 0 || options.wait === undefined || waited >= STOP_WAIT_MS) break;
+    await options.wait(STOP_AGAIN_MS);
+  }
+  for (const warning of said.warnings) deps.reporter.warn(deps.redactor.redact(warning));
+  if (said.exitCode !== 0 && said.warnings.length === 0) {
+    deps.reporter.warn(
+      "OpsCrew doesn't know whether each copy on a created server has stopped: the app's server didn't say.",
     );
   }
   return false;

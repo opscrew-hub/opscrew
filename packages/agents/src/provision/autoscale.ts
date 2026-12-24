@@ -55,7 +55,14 @@ import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { publicEndpoints } from "../network";
-import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import {
+  applyApprovedHostPlan,
+  approveAndApplyHostPlan,
+  approveHostPlan,
+  type HostAdapterApi,
+  type HostPlanOutcome,
+  type HostPlanStep,
+} from "../shared";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -69,6 +76,7 @@ import {
   type CreatedServersLink,
   createdServersOf,
   linkCreatedServers,
+  requireCreatedServerKeys,
 } from "./created-servers";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
@@ -894,6 +902,124 @@ async function defaultInspectServerContext(
 }
 
 /**
+ * The keys `app` still holds for servers on demand whose key the plan doesn't have: a rotation of
+ * the network's keys gave them up, so `app` makes others.
+ */
+function givenUpKeys(plan: DeployPlan, facts: AutoscaleFacts | undefined): string[] {
+  const held = facts?.pool?.keys[plan.app.name] ?? {};
+  return (plan.scaling?.pool?.slots ?? []).flatMap(({ name, publicKey }) => {
+    const key = held[name];
+    return publicKey === undefined && key !== undefined ? [key] : [];
+  });
+}
+
+/** The host plan with the pool's program alone, and how it is approved and applied on `app`. */
+function poolProgramStep(input: {
+  plan: DeployPlan;
+  desired: DesiredAutoscale;
+  facts: AutoscaleFacts | undefined;
+  remote: RemoteExec;
+  apply: HostAdapterApi["apply"];
+  command: string;
+  phase: PhaseName;
+}): { hostPlan: HostPlan; step: HostPlanStep } {
+  const { plan, desired, facts, remote, apply, command, phase } = input;
+  const { name } = plan.app;
+  const hostPlan = planAutoscale({ app: name, desired, facts, only: "pool" });
+  const intro = autoscaleApprovalDetails(plan);
+  return {
+    hostPlan,
+    step: {
+      plan: hostPlan,
+      remote,
+      apply,
+      verifyLogin: async () => true,
+      title: `Install the program that creates servers on demand for "${name}"`,
+      server: "the app server",
+      planOf: "the servers on demand",
+      upToDate: `The program that creates servers on demand for "${name}" is already up to date.`,
+      ...(intro.length > 0 ? { intro } : {}),
+      command,
+      phase,
+      confirmPhrase: autoscaleConfirmPhrase(plan),
+      secrets: async () => ({}),
+      applying: `Installing the program that creates servers on demand for "${name}"`,
+    },
+  };
+}
+
+/**
+ * Has `app` make new private network keys for the servers on demand whose key `plan` doesn't have
+ * (`opscrew rotate network`), with first-boot files that hold them and the plan's keys of the app's
+ * own servers. A server made before can't take another key, so `stop` runs in between: once the
+ * host plan is approved, right before it is applied. Returns the servers' keys, or undefined when
+ * no program is installed that could have made a server.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when `app` can't be reached or has no key for one of them.
+ */
+export async function renewCreatedServerKeys(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    services: Pick<ProvisionServices, "remote">;
+    command: string;
+    phase: PhaseName;
+    stop: (remote: RemoteExec) => Promise<void>;
+    host?: AutoscaleHostOverrides | undefined;
+  },
+): Promise<{ keys: Readonly<Record<string, string>>; outcome: HostPlanOutcome } | undefined> {
+  const { plan, command, phase, host } = input;
+  const { name } = plan.app;
+  const remote = await (host?.appRemote?.() ?? deployShell(deps, plan, input.services));
+  if (remote === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew could not connect to the app's server over SSH, which makes the keys of its servers on demand. No server was changed.",
+      { hint: `Run \`${command}\` again once the server is reachable over SSH.` },
+    );
+  }
+  const rootImage = IMAGES.caddy.ref;
+  const read = async () =>
+    host?.inspectApp === undefined
+      ? await inspectAutoscale(remote, "docker", rootImage)
+      : (await host.inspectApp(remote, name)).autoscaleFacts;
+  const facts = await read();
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "inspect the program for servers on demand (read-only)",
+    target: APP_SERVER,
+    decision: "allow",
+  });
+  if (Object.keys(facts?.pool?.keys[name] ?? {}).length === 0) return undefined;
+  const copyKey = await (host?.ensureCopyKey ?? ensureCopyControlKeyOnApp)(remote, name);
+  const desired = desiredAutoscaleOf(plan, {
+    copyKeySha256: copyKey.sha256,
+    pool: {
+      copyPublicKey: copyKey.publicKey,
+      endpoints: await publicEndpoints(deps, plan),
+      retiredKeys: givenUpKeys(plan, facts),
+    },
+  });
+  if (desired === undefined) return undefined;
+  const baseApply = host?.apply ?? applyHostPlan;
+  const { step } = poolProgramStep({
+    plan,
+    desired,
+    facts,
+    remote,
+    apply: (r, p, options) => baseApply(r, p, { ...options, rootImage }),
+    command,
+    phase,
+  });
+  const approval = await approveHostPlan(deps, step);
+  await input.stop(remote);
+  const outcome = await applyApprovedHostPlan(deps, step, approval);
+  const keys = (await read())?.pool?.keys[name] ?? {};
+  requireCreatedServerKeys(plan, keys, command);
+  return { keys, outcome };
+}
+
+/**
  * Installs, updates, or removes the bounded autoscaling controller (`scaling.autoscale`) on `app`
  * and `opscrew-copy-control` on every server in `statelessCopies` via SHA-256 hash-approved host
  * plans (ADR 0042 Follow-up PR 6).
@@ -1138,6 +1264,7 @@ export async function applyAutoscaleController(
           pool: {
             copyPublicKey: copyKey.publicKey,
             endpoints: await publicEndpoints(deps, plan),
+            retiredKeys: givenUpKeys(plan, appCtx.autoscaleFacts),
           },
         }),
   });
@@ -1149,26 +1276,22 @@ export async function applyAutoscaleController(
     if (input.link === undefined) throw new Error("A pool needs the app's servers to link to.");
     // The program first, on its own: it makes the servers' keys on `app`, and the app's servers
     // learn those before the controller can ask for the first server.
-    const poolPlan = planAutoscale({ app: plan.app.name, desired, facts, only: "pool" });
-    const poolOutcome = await approveAndApplyHostPlan(deps, {
-      plan: poolPlan,
+    const { hostPlan: poolPlan, step } = poolProgramStep({
+      plan,
+      desired,
+      facts,
       remote: appRemote,
       apply,
-      verifyLogin: async () => true,
-      title: `Install the program that creates servers on demand for "${plan.app.name}"`,
-      server: "the app server",
-      planOf: "the servers on demand",
-      upToDate: `The program that creates servers on demand for "${plan.app.name}" is already up to date.`,
-      ...(intro.length > 0 ? { intro } : {}),
       command: input.command,
       phase: input.phase,
-      confirmPhrase: phrase,
-      ...(input.planOnly === true ? { planOnly: true } : {}),
-      secrets: async () => ({}),
-      applying: `Installing the program that creates servers on demand for "${plan.app.name}"`,
     });
-    outcomes.push(poolOutcome);
-    if (input.planOnly === true && poolPlan.steps.some((step) => step.state === "change")) {
+    outcomes.push(
+      await approveAndApplyHostPlan(deps, {
+        ...step,
+        ...(input.planOnly === true ? { planOnly: true } : {}),
+      }),
+    );
+    if (input.planOnly === true && poolPlan.steps.some(({ state }) => state === "change")) {
       deps.reporter.info(
         "The host plans of the app's private network and of the scaling controller follow once this one is applied: they need the keys it makes on the app's server.",
       );

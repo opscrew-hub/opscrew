@@ -5,7 +5,8 @@
  * hash, all shown and approved before any applies, then applied back to back) replaces its key
  * file and syncs the others' new public keys in one `wg syncconf`; every
  * device gets a new key pair and configuration, written on this computer, since OpsCrew keeps no
- * copy of a device's key. `device:<name>` is `opscrew vpn add <name> --again`. No private key is
+ * copy of a device's key. The app's server makes the keys of its servers on demand itself (feature
+ * 100): those made with an earlier key are deleted. `device:<name>` is `opscrew vpn add <name> --again`. No private key is
  * ever shown, logged or audited: each reaches its server on the host plan's standard input, or its
  * device's configuration file (0600).
  */
@@ -18,7 +19,7 @@ import {
   toPosixRelative,
   upperFirst,
 } from "@opscrew/core";
-import { type DeployPlan, type Network, networkInterface } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, type Network, networkInterface } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import {
@@ -33,13 +34,16 @@ import {
   wireGuardPresharedKey,
   x25519KeyPair,
 } from "../network";
+import { type AutoscaleHostOverrides, renewCreatedServerKeys } from "../provision/autoscale";
+import { withSlotKeys } from "../provision/created-servers";
 import { requireNoCloudflareMove } from "../provision/guard";
 import type { NetworkServer } from "../provision/network";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import {
+  type HostPlanOutcome,
   outcomeSummary,
   readValidJson,
-  requireNoCreatedCopies,
+  stopCreatedCopies,
   withApprovals,
   writePlanIfChanged,
 } from "../shared";
@@ -71,6 +75,10 @@ export interface NetworkRotationOptions {
   /** `--qr`: each device's new configuration's text too, for a QR code. */
   qr?: boolean;
   services?: VpnServices;
+  /** Tests: the app's server as the program for its servers on demand is read and installed. */
+  pool?: Pick<AutoscaleHostOverrides, "inspectApp" | "ensureCopyKey"> & {
+    sleep?: (ms: number) => Promise<void>;
+  };
 }
 
 /** A device's new configuration, written by a rotation of the network's keys. */
@@ -192,7 +200,15 @@ function networkRotationHash(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, n
       range: network.range,
       members: network.members.map((m) => ({ name: m.name, publicKey: m.publicKey })),
       devices: network.devices.map((d) => ({ name: d.name, publicKey: d.publicKey })),
+      ...(keyedSlots(plan).length === 0 ? {} : { created: keyedSlots(plan) }),
     }),
+  );
+}
+
+/** The servers on demand that have a key: only those can exist. */
+function keyedSlots(plan: DeployPlan): { name: string; publicKey: string }[] {
+  return (plan.scaling?.pool?.slots ?? []).flatMap(({ name, publicKey }) =>
+    publicKey === undefined ? [] : [{ name, publicKey }],
   );
 }
 
@@ -203,6 +219,7 @@ function networkRotationHash(deps: Pick<PhaseDeps, "paths">, plan: DeployPlan, n
  */
 async function approveNetworkRotation(
   deps: PhaseDeps,
+  plan: DeployPlan,
   network: Network,
   servers: readonly MemberServer[],
   hash: string,
@@ -214,11 +231,17 @@ async function approveNetworkRotation(
     (d) => `${d.name} (${toPosixRelative(deps.paths.root, deviceConfigFile(deps.paths, d.name))})`,
   );
   const record = toPosixRelative(deps.paths.root, credentialsRecordFile(deps.paths));
+  const created = keyedSlots(plan).map((slot) => slot.name);
   const steps = [
     ...(devices.length === 0
       ? []
       : [
           `Each device gets a new key pair and a new WireGuard configuration with the servers' new keys, written on this computer for only you to read: ${listText(devices)}.`,
+        ]),
+    ...(created.length === 0
+      ? []
+      : [
+          `The app's server makes new keys for its servers on demand (${listText(created)}), through a host plan of its own that is approved by its hash. A server that started with an earlier key can't take another, so then the copies there stop, a worker once it has finished its job (10 minutes at most), and those servers are deleted. New ones are created when the load asks for them.`,
         ]),
     `Each server's private network host plan is shown and approved by its own hash, all of them before any is applied (${listText(names)}); then they are applied one right after the other, each replacing its server's key file and giving WireGuard its new key with the others' new public keys${devices.length === 0 ? "" : " and the devices'"} in one change (wg syncconf). If one is not approved, none is applied.`,
     `${record} records the rotation, and the recovery copy is refreshed.`,
@@ -280,8 +303,18 @@ async function newNetworkKeys(
     return { ...member, publicKey: pair.publicKey };
   });
   const devicePairs = network.devices.map((device) => ({ device, pair: fresh("device-key") }));
+  const { pool } = plan.scaling ?? {};
   const next: DeployPlan = {
     ...plan,
+    // The servers on demand have no key until the app's server made new ones (`renewedSlots`).
+    ...(pool === undefined
+      ? {}
+      : {
+          scaling: {
+            ...plan.scaling,
+            pool: { ...pool, slots: pool.slots.map(({ publicKey: _givenUp, ...slot }) => slot) },
+          },
+        }),
     network: {
       ...network,
       members,
@@ -327,6 +360,43 @@ async function newNetworkKeys(
 }
 
 /**
+ * `plan`, saved with the new keys the app's server made for its servers on demand, when it has
+ * servers there without one: this run's rotation gave the old ones up, or one that stopped did. The
+ * same plan otherwise, and while no program for them is installed.
+ */
+async function renewedSlots(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: NetworkRotationOptions,
+  command: string,
+): Promise<{ plan: DeployPlan; outcome?: HostPlanOutcome }> {
+  const slots = plan.scaling?.pool?.slots ?? [];
+  if (slots.every((slot) => slot.publicKey !== undefined)) return { plan };
+  const { services = {}, pool } = options;
+  const shell = services.remote;
+  const renewed = await renewCreatedServerKeys(deps, {
+    plan,
+    services: {},
+    command,
+    phase: VPN_PHASE,
+    stop: async (remote) => {
+      await stopCreatedCopies(deps, plan, (line, run) => remote.run(line, run), {
+        wait: pool?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      });
+    },
+    host: {
+      ...(shell === undefined ? {} : { appRemote: () => shell(APP_SERVER) }),
+      ...(services.host === undefined ? {} : { apply: services.host.apply }),
+      ...pool,
+    },
+  });
+  if (renewed === undefined) return { plan };
+  const next = withSlotKeys(plan, renewed.keys);
+  await writePlanIfChanged(deps, next);
+  return { plan: next, outcome: renewed.outcome };
+}
+
+/**
  * The devices' configurations a rotation of the network's keys that stopped wrote, read back with
  * `qr`: only when the network has devices and each one's file on this computer is newer than the
  * network's last recorded rotation (`undefined` otherwise: the plan's keys and the servers' differ
@@ -361,7 +431,8 @@ async function stoppedRotationDevices(
  * read-only). The plan of every server and device, approved by its hash; then new key pairs:
  * each device's configuration written ({@link deviceConfigFile}, 0600), the servers' private keys
  * kept with the generated values and the new public keys in `opscrew/plan.yaml`, before any server
- * changes; then each server's private network host plan (`applyNetworkPlansTogether`: each
+ * changes; then new keys for the servers on demand, which the app's server makes ({@link
+ * renewedSlots}); then each server's private network host plan (`applyNetworkPlansTogether`: each
  * approved by its own hash, all before any applies, then applied back to back; none when one is
  * refused), which replaces its key file and syncs the peers' new keys in one change; then the
  * rotation is recorded (`network` and each `device:<name>`) and the recovery copy refreshed.
@@ -416,13 +487,9 @@ export async function rotateNetwork(
         : `${which}: a rotation of the network's keys stopped before it finished, so OpsCrew goes on with the keys already made.`,
     );
   } else {
-    await requireNoCreatedCopies(deps, plan, {
-      why: "it does not change the network's keys: copies there would lose their connection",
-      again,
-    });
     const endpoints = await publicEndpoints(deps, plan);
     hash = networkRotationHash(deps, plan, network);
-    await approveNetworkRotation(deps, network, members, hash, again);
+    await approveNetworkRotation(deps, plan, network, members, hash, again);
     const made = await newNetworkKeys(deps, plan, network, {
       keys: services.keys ?? x25519KeyPair,
       psk: services.psk ?? wireGuardPresharedKey,
@@ -437,20 +504,29 @@ export async function rotateNetwork(
       );
     }
   }
-  const outcomes = await applyNetworkPlansTogether(deps, {
+  const slots = await renewedSlots(deps, next, options, again);
+  next = slots.plan;
+  const applied = await applyNetworkPlansTogether(deps, {
     plan: next,
     servers,
     command: again,
     phase: VPN_PHASE,
+    ...(slots.outcome?.applied === true
+      ? {
+          changed:
+            "The app's server already has the new keys of its servers on demand, and none of those can join until the other host plans are applied",
+        }
+      : {}),
   });
-  await writePlanIfChanged(deps, withApprovals(next, outcomes.values()));
+  const outcomes = [...(slots.outcome === undefined ? [] : [slots.outcome]), ...applied.values()];
+  await writePlanIfChanged(deps, withApprovals(next, outcomes));
   if (hash === undefined && devices === undefined) {
     deps.reporter.success(
       `The private network's servers of ${environment} are back in line with the plan's keys; no key was rotated.`,
     );
     return {
       devices: [],
-      ...outcomeSummary(outcomes.values()),
+      ...outcomeSummary(outcomes),
       copy: await refreshRecoveryCopy(deps, plan),
     };
   }
@@ -470,7 +546,7 @@ export async function rotateNetwork(
   return {
     ...(hash === undefined ? {} : { hash }),
     devices: rotated,
-    ...outcomeSummary(outcomes.values()),
+    ...outcomeSummary(outcomes),
     copy: await refreshRecoveryCopy(deps, plan),
   };
 }

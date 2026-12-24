@@ -444,6 +444,29 @@ describe.skipIf(!SH_OK)("while the app is stopped", () => {
   );
 });
 
+describe.skipIf(!SH_OK)("while the app goes on without them", () => {
+  it(
+    "stops them all once no request goes there any more, and lets their servers go",
+    () => {
+      const fleet = running({ "web-8": "app", "job-8": "mailer" });
+      fleet.active("web-2", "web-8");
+      const calls = fleet.calls(() => expect(fleet.run(["stop-all"]).status).toBe(0));
+      expect(calls.indexOf("front: web-2")).toBe(0);
+      expect(calls).toContain("web-8 stop");
+      expect(fleet.server("web-8").runs).toEqual([]);
+      expect(fleet.file("active-copies")).toBe("web-2\n");
+      expect(fleet.file("pool.wanted")).not.toContain("web-8");
+      // A front proxy that can't be told keeps no copy running.
+      const other = running({ "web-8": "app" });
+      other.active("web-8");
+      other.front(false);
+      expect(other.run(["stop-all"]).said[0]).toContain("The front proxy couldn't be told");
+      expect(other.server("web-8").runs).toEqual([]);
+    },
+    SLOW,
+  );
+});
+
 describe.skipIf(!SH_OK)("root's part", () => {
   const PEER = (letter: string) => `${letter.repeat(43)}=`;
 

@@ -514,7 +514,7 @@ export function poolControllerStep(
     state: inPlace ? "in-place" : "change",
     reason: inPlace
       ? "The program, its timer and the approved recipe are already in place."
-      : `Installs ${POOL_CONTROLLER_SCRIPT}, its program, a timer that runs it every 60 seconds, and ${poolRecipePath(app)}. It makes only ${desired.slots.map((slot) => slot.name).join(", ")} (${prices.join("; ")}), one at a time, and deletes one once the scaling controller saw its copy stopped. Each gets a key of its own for the app's private network, made on app. It goes only into the data that server starts with, which your provider keeps while the server exists. ${CREATED_COPIES_SCRIPT} keeps their copies on the release and the settings that app runs.`,
+      : `Installs ${POOL_CONTROLLER_SCRIPT}, its program, a timer that runs it every 60 seconds, and ${poolRecipePath(app)}. It makes only ${desired.slots.map((slot) => slot.name).join(", ")} (${prices.join("; ")}), one at a time, and deletes one once the scaling controller saw its copy stopped. Each gets a key of its own for the app's private network, made on app. It goes only into the data that server starts with, which your provider keeps while the server exists.${retiredKeys.length === 0 ? "" : ` ${retiredKeys.length === 1 ? "One earlier key is" : `${retiredKeys.length} earlier keys are`} given up for new ones, and a server that started with one is replaced.`} ${CREATED_COPIES_SCRIPT} keeps their copies on the release and the settings that app runs.`,
     params: {
       app,
       recipe,

@@ -652,6 +652,10 @@ case "$VERB" in
     ;;
 
   stop-all)
+    # The app goes on without them: first no request goes there any more.
+    if ! app_stopped "$APP_DIR"; then
+      take_out "$(awk 'NF == 4 { printf "%s ", $1 }' "$TABLE")" || echo "warning: The front proxy couldn't be told to leave the created copies out, so a request may still have gone to one while it stopped."
+    fi
     stop_all
     printf '%s' "$LOOKED" | while IFS= read -r _so_row; do
       row "$_so_row"
