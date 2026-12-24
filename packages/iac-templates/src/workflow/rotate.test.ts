@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
@@ -10,8 +10,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withPooler, withServices } from "../catalog/__fixtures__/plans";
 import { renderCompose } from "../runtime";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
+import { poolPlan } from "./__fixtures__/scaling";
 import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { agentReload } from "./agent";
+import { CREATED_SET } from "./created";
 import {
   ROTATE_APPROVAL_FILE,
   ROTATE_LOG,
@@ -1562,6 +1564,121 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         expect(mask, service).toContain(value(service).new);
         expect(mask, service).not.toContain(value(service).old);
       }
+    });
+  });
+
+  // The app's server brings those copies to what `.controllers/created` says, so a rotation changes
+  // that folder and the servers themselves are never in it.
+  describe("with copies on servers created on demand (100, T10020)", () => {
+    const POOL: DeployPlan = { ...poolPlan(), services: PLAN.services };
+    const steps = STEPS.slice(0, 2);
+    const own = ["app.env", "db.env", "cache.env"];
+    const SETTINGS = `${CREATED_SET}/app.env`;
+    /** The created copies' settings, which reach the services at another address than `app`'s. */
+    const settings = (which: "old" | "new") =>
+      `AT=10.200.4.1\nDB_SECRET=${value("db")[which]}\nCACHE_SECRET=${value("cache")[which]}\n`;
+    const onApp = (args: readonly string[], env: Record<string, string> = {}) =>
+      run(
+        args,
+        { PROCESSES: "mailer reports", ...env },
+        {
+          plan: POOL,
+          steps,
+          input: rotateInput(POOL, steps, {
+            envFiles: { ...envFiles("new"), [SETTINGS]: settings("new") },
+            values: steps.map((s) => value(s.service)),
+          }),
+        },
+      );
+    const set = () => readdirSync(at(CREATED_SET)).sort();
+    const FILES = ["app.compose.yaml", "app.env", "app.start.sh", "image"];
+
+    beforeEach(() => {
+      for (const dir of [CREATED_SET, `${CREATED_SET}.previous`, "created"]) {
+        write(at(`${dir}/app.compose.yaml`), "services: {}\n");
+        write(at(`${dir}/app.start.sh`), "exit 0\n");
+        write(at(`${dir}/app.env`), settings("old"));
+      }
+      write(at(`${CREATED_SET}/image`), `${IMAGE}\n`);
+      // This plan has no pooler, whose workers' settings would be there.
+      rmSync(at("worker.db.env"));
+    });
+
+    it("reads their settings after its own env files, only for a plan with such copies", () => {
+      expect(rotateEnvFiles(POOL, steps)).toEqual([...own, SETTINGS]);
+      expect(rotateEnvFiles({ ...POOL, scaling: undefined }, steps)).toEqual(own);
+      expect(renderRotateScript(PLAN, STEPS).join("\n")).not.toContain(".controllers/created");
+    });
+
+    it("gives them the new settings with app's own, and keeps no old ones once it finished", () => {
+      approve("begin");
+      const begun = onApp(["begin", HASH]);
+      expect(begun.status, begun.output).toBe(0);
+      expect(read(at(SETTINGS))).toBe(settings("new"));
+      expect(set()).toEqual(FILES);
+      expect(read(at(`${CREATED_SET}/image`))).toBe(`${IMAGE}\n`);
+      // What the last deploy uploaded has them too: a start without an upload would use it.
+      expect(read(at("created/app.env"))).toBe(settings("new"));
+      expect(held()).toBe(true);
+      approve("finish");
+      const finished = onApp(["finish", HASH]);
+      expect(finished.status, finished.output).toBe(0);
+      expect(read(at(SETTINGS))).toBe(settings("new"));
+      const left = spawnSync("grep", ["-rl", value("db").old, "srv/apps/shop"], {
+        cwd: work,
+        encoding: "utf8",
+      });
+      // The commands' own output is all that still quotes it, on the server only.
+      expect(left.stdout.trim().split("\n").filter(Boolean)).toEqual([
+        `srv/apps/shop/${ROTATE_LOG}`,
+      ]);
+      if (!windows) expect(mode(at(SETTINGS))).toBe("600");
+    });
+
+    it("puts their old settings back with an undo, also after a failed switch", () => {
+      approve("begin");
+      expect(onApp(["begin", HASH], { HEALTH_FAIL: "1" }).status).toBe(1);
+      expect(read(at(SETTINGS))).toBe(settings("new"));
+      approve("undo");
+      const undone = onApp(["--undo", HASH]);
+      expect(undone.status, undone.output).toBe(0);
+      expect(read(at(SETTINGS))).toBe(settings("old"));
+      expect(read(at("created/app.env"))).toBe(settings("old"));
+      expect(set()).toEqual(FILES);
+      expect(existsSync(at(".rotate/created"))).toBe(false);
+      expect(held()).toBe(false);
+    });
+
+    it("leaves them alone when it stopped before the env files", () => {
+      approve("begin");
+      expect(onApp(["begin", HASH], { EXEC_FAIL: "cache add" }).status).toBe(1);
+      expect(read(at(SETTINGS))).toBe(settings("old"));
+      approve("begin");
+      expect(onApp(["begin", HASH]).status).toBe(0);
+      expect(read(at(SETTINGS))).toBe(settings("new"));
+    });
+
+    it("goes on when the server went off while it changed the folder", () => {
+      approve("begin");
+      expect(onApp(["begin", HASH], { EXEC_FAIL: "cache add" }).status).toBe(1);
+      rmSync(at(CREATED_SET), { recursive: true });
+      approve("begin");
+      const again = onApp(["begin", HASH]);
+      expect(again.status, again.output).toBe(0);
+      expect(read(at(SETTINGS))).toBe(settings("new"));
+      expect(set()).toEqual(FILES);
+    });
+
+    it("changes nothing before a deploy gave them their settings", () => {
+      rmSync(at(CREATED_SET), { recursive: true });
+      approve("begin");
+      const refused = onApp(["begin", HASH]);
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain(
+        "The app's server has no .controllers/created/image in the app's folder (each deploy writes it), so the rotation changed nothing. Deploy the app, then run opscrew rotate again.",
+      );
+      expect(read(`${work}/exec.log`)).toBeUndefined();
+      expect(held()).toBe(false);
     });
   });
 });

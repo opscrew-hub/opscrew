@@ -18,6 +18,7 @@ import {
 import {
   APP_SERVER,
   appCopyServers,
+  createdCopies,
   type DeployPlan,
   hasRemoteAppCopies,
   type PlanService,
@@ -269,14 +270,15 @@ export interface RotationPlan {
 
 /**
  * The SHA-256 a rotation's approval is bound to: the environment and app, the services, each
- * server's script, the GitHub secrets, and a fingerprint of each old and new value and device
- * login's password (so each rotation has its own hash, never the values themselves).
+ * server's script, the GitHub secrets, the servers created on demand, and a fingerprint of each old
+ * and new value and device login's password (so each rotation has its own hash, never the values themselves).
  */
 export function rotationHash(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   input: RotationPlan,
 ) {
+  const created = createdCopies(plan).map((copy) => copy.server);
   return sha256Hex(
     canonicalJson({
       rotation: "services",
@@ -286,6 +288,7 @@ export function rotationHash(
       values: serviceFingerprints(input.values.services),
       servers: input.runs.map((run) => ({ server: run.server, script: sha256Hex(run.script) })),
       secrets: input.secrets,
+      ...(created.length === 0 ? {} : { created }),
       ...(input.values.grants === undefined
         ? {}
         : {
@@ -374,6 +377,11 @@ function secretsText(secrets: readonly SecretPlace[]): string {
   return `GitHub's secret${secrets.length === 1 ? "" : "s"} ${names}${environment === undefined ? "" : ` (in the GitHub environment ${environment})`}`;
 }
 
+/** What becomes of the copies on the servers `created` on demand, which only the app's server reaches. */
+function createdText(created: readonly string[]): string {
+  return `On the servers created on demand (${listText(created)}), through the app's server: each copy there started again with the new env files, one after the other. One that can't be reached doesn't stop the rotation: it gets no requests, and the app's server deletes it once it was silent for 3 minutes.`;
+}
+
 /** The app's switch in words, by its deploy strategy. */
 function switchText(plan: DeployPlan): string {
   return plan.deploy.strategy === "rolling"
@@ -403,6 +411,7 @@ export async function approveRotation(
   const record = toPosixRelative(deps.paths.root, credentialsRecordFile(deps.paths));
   const copies = appCopyServers(plan);
   const multiCopy = hasRemoteAppCopies(plan);
+  const created = createdCopies(plan).map((copy) => copy.server);
   const serviceExtras = extras.filter((run) => run.steps.length > 0);
   const copyRuns = copies
     .map((name) => extras.find((run) => run.server === name))
@@ -423,6 +432,7 @@ export async function approveRotation(
               (run) =>
                 `On ${serverWords(run.server)} (rotate.sh ${run.steps.length > 0 ? "switch" : "begin"}): the new env files and ${switchText(plan)}.`,
             ),
+            ...(created.length === 0 ? [] : [createdText(created)]),
             `On the app's server and its extra servers (rotate.sh finish): the old values dropped and deploys released.`,
             `Deploys resume, ${record} records the rotation, and the recovery copy is refreshed.`,
           ].map((line, i) => `${i + 1}. ${line}`)

@@ -785,7 +785,9 @@ const POOL = { copyPublicKey: PUB_KEY, endpoints: { app: "203.0.113.10", "w-2": 
 
 describe("the servers on demand in what the install writes (100, T10019)", () => {
   const { network, servers, cost } = workersPlan();
-  const plan = withCreatedCopies({ ...testPlan(), network, servers, cost }, { installed: true });
+  const { app, ...rest } = testPlan();
+  const base = { ...rest, app: { ...app, servers: ["w-2"] }, network, servers, cost };
+  const plan = withCreatedCopies(base, { installed: true });
   const price = (amount: number) => ({ amount, currency: "EUR" });
 
   it("are the plan's own, at its prices, with how the provider bills", () => {
@@ -817,10 +819,7 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
   });
 
   it("have a recipe of their own in the plan the user approves", () => {
-    const web = withCreatedCopies(
-      { ...testPlan(), network, servers, cost },
-      { worker: false, installed: true },
-    );
+    const web = withCreatedCopies(base, { worker: false, installed: true });
     const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA, pool: POOL });
     const pool = desiredPoolOf(web, POOL);
     if (desired === undefined || pool === undefined) throw new Error("no pool");

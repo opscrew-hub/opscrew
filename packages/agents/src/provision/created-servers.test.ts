@@ -14,7 +14,7 @@ import {
   KEPT_START_SCRIPT,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -34,6 +34,13 @@ import {
   desiredAutoscaleOf,
 } from "./autoscale";
 import { createdServerPeers, createdServersOf, withSlotKeys } from "./created-servers";
+
+// Every install of a pool is refused until T10008 turns it on, which lifts these two: the schema's
+// refusal of on-demand workers, and the provider's word on the pool's credential.
+vi.mock("@opscrew/controllers", async (original) => ({
+  ...(await original<typeof import("@opscrew/controllers")>()),
+  controllerInstallIssues: () => [],
+}));
 
 const COPY_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey opscrew-copy-control:shop";

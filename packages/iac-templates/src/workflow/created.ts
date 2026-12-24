@@ -86,6 +86,14 @@ export function createdEnvFiles(plan: DeployPlan): { file: string; secret: strin
   ];
 }
 
+/** The same files in {@link CREATED_SET}, where a rotation changes them. */
+export function createdSetEnvFiles(plan: DeployPlan): { file: string; secret: string }[] {
+  return createdEnvFiles(plan).map(({ file, secret }) => ({
+    file: `${CREATED_SET}/${file.slice(CREATED_DIR.length + 1)}`,
+    secret,
+  }));
+}
+
 /**
  * `plan` with one kept server that stands for every created one of `service`, so that a created
  * copy runs exactly what a copy on a server from `servers[]` runs. It has no canary and no scaled

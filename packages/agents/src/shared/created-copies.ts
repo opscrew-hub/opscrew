@@ -1,9 +1,12 @@
 /**
- * The app's copies on servers OpsCrew creates on demand, for the commands that can't reach them
- * (feature 100; ADR 0042, amendment of 2026-12-23, point 12). Those servers have no record on this
- * computer and no login of OpsCrew's here: only the controller on `app` reaches them.
+ * The app's copies on servers OpsCrew creates on demand, for the commands that change every copy
+ * (feature 100; ADR 0042, amendment of 2026-12-23, points 11 and 12). Those servers have no record
+ * on this computer and no login of OpsCrew's here: only `app` reaches them, and a command asks it to
+ * bring them along ({@link bringCreatedCopies}) or stops ({@link requireNoCreatedCopies}).
  */
+import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { CREATED_COPIES_PROGRAM, CREATED_STEP_SECONDS } from "@opscrew/iac-templates";
 import { APP_SERVER, type AppCopyFields, createdCopies } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -46,6 +49,42 @@ export async function requireNoCreatedCopies(
         `Take ${ON_DEMAND_FIELDS} out of ${file}, run \`opscrew design${flags}\` and \`opscrew provision${flags}\`, then run \`${words.again}\` again. Put them back afterwards.`,
     },
   );
+}
+
+/** How long `app` may take for all of them, with the one it was at when its own limit came. */
+const BRING_TIMEOUT_MS = (CREATED_STEP_SECONDS + 300) * 1000;
+
+/**
+ * Has `app`, through `run` (its app folder's owner), bring each copy on a created server to the
+ * release and the settings it runs now, while this command holds the app: the copies whose settings
+ * no longer work get no requests until then. Nothing where `plan` has no such copies. It never
+ * throws, since such a server holds nothing: what `app` couldn't bring gets no requests or new jobs,
+ * and it tries again every minute. Returns whether every copy is on the new settings.
+ */
+export async function bringCreatedCopies(
+  deps: Pick<PhaseDeps, "reporter" | "redactor">,
+  plan: AppCopyFields & { readonly app: { readonly name: string } },
+  run: (command: string, options: RemoteRunOptions) => Promise<CommandResult>,
+): Promise<boolean> {
+  const created = createdCopies(plan);
+  if (created.length === 0) return true;
+  deps.reporter.step(
+    `Bringing the copies on created servers (${listText(created.map((copy) => copy.server))}) to them`,
+  );
+  // Before the pool is installed there is no created server.
+  const command = `if [ ! -f ${CREATED_COPIES_PROGRAM} ]; then exit 0; fi; OPSCREW_CREATED_HELD=1 sh ${CREATED_COPIES_PROGRAM} ${plan.app.name} bring-all ${CREATED_STEP_SECONDS} out-first`;
+  const result = await run(command, { timeoutMs: BRING_TIMEOUT_MS }).catch(() => undefined);
+  const warnings = (result?.stdout ?? "")
+    .split(/\r?\n/)
+    .flatMap((line) => (line.startsWith("warning: ") ? [line.slice("warning: ".length)] : []));
+  for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
+  if (result?.exitCode === 0) return warnings.length === 0;
+  if (result?.exitCode !== 1 || warnings.length === 0) {
+    deps.reporter.warn(
+      "OpsCrew doesn't know whether each copy on a created server runs on the new settings: the app's server didn't say. It looks at them again every minute, and a copy it can't update gets no requests or new jobs.",
+    );
+  }
+  return false;
 }
 
 /** For `status`: the copies on demand and what each runs; undefined for a plan without them. */
