@@ -284,7 +284,7 @@ export async function runRetarget(
     );
   }
   // Never while the app's zone moves to another Cloudflare account.
-  requireNoCloudflareMove(plan);
+  requireNoCloudflareMove(plan, { lost: options.serverLost !== undefined });
   const name = deps.paths.environment;
   if (plan.environment?.previews !== undefined) {
     throw new OpsCrewError(

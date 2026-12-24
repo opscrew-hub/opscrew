@@ -1181,7 +1181,7 @@ export async function startMove(
   options: RetargetOptions,
 ): Promise<MoveSession> {
   // Never while the app's zone moves to another Cloudflare account.
-  requireNoCloudflareMove(plan);
+  requireNoCloudflareMove(plan, { lost: options.serverLost !== undefined });
   const from = plan.target;
   if (from.provider === "localhost") throw thisComputerNoMove();
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);

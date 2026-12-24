@@ -1,7 +1,7 @@
 /**
  * The move's two machine-local files (data model 2), with no secret in them: the app's
  * `.opscrew[/apps/<key>]/cloudflare-move.json` (the plan waiting for `--approve`, the finish's
- * window) and the repository's `.opscrew/cloudflare-move-switch.json` (the switch's times). A
+ * window, the servers given up) and the repository's `.opscrew/cloudflare-move-switch.json` (the switch's times). A
  * damaged file reads as absent; every write is atomic.
  */
 import { rm } from "node:fs/promises";
@@ -81,6 +81,8 @@ const AppProgressSchema = z.strictObject({
       endedAt: IsoDateTimeSchema.optional(),
     })
     .optional(),
+  /** The environments whose lost server the user gave up during the finish (`lost.ts`). */
+  serverLost: z.array(EnvironmentNameSchema).min(1).optional(),
 });
 
 /** The app's local file of the move. */
@@ -121,7 +123,11 @@ export async function readAppProgress(paths: ProjectPaths): Promise<AppProgress>
 /** Writes the app's file, or deletes it when nothing is left in it. */
 async function writeAppProgress(paths: ProjectPaths, progress: AppProgress): Promise<void> {
   const file = appProgressFile(paths);
-  if (progress.pending === undefined && progress.window === undefined) {
+  if (
+    progress.pending === undefined &&
+    progress.window === undefined &&
+    progress.serverLost === undefined
+  ) {
     await rm(file, { force: true });
     return;
   }
@@ -202,6 +208,18 @@ export async function markWindow(
 export async function clearWindow(deps: Pick<PhaseDeps, "paths">): Promise<void> {
   const { window: _done, ...rest } = await readAppProgress(deps.paths);
   await writeAppProgress(deps.paths, rest);
+}
+
+/** Records the environments whose lost server the user gave up; none forgets them. */
+export async function recordServersLost(
+  deps: Pick<PhaseDeps, "paths">,
+  environments: readonly string[],
+): Promise<void> {
+  const { serverLost: _before, ...rest } = await readAppProgress(deps.paths);
+  await writeAppProgress(
+    deps.paths,
+    environments.length === 0 ? rest : { ...rest, serverLost: [...environments] },
+  );
 }
 
 /** `.opscrew/cloudflare-move-switch.json`: the repository's, written by the run that switches. */

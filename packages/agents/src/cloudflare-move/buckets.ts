@@ -60,11 +60,13 @@ import { codeOf, hintOf } from "../shared/errors";
 import {
   type BucketSize,
   dockerRclone,
+  localRclone,
   type RcloneRunner,
   r2Remote,
   rcloneSize,
   sshRclone,
 } from "../shared/rclone";
+import { dockerRclone as localDockerRclone, rcloneHere } from "../snapshot/restore-offsite";
 import { serverWords } from "./connector";
 import { moveFolder, recordedHash, recordHash } from "./paths";
 import {
@@ -82,7 +84,9 @@ import {
   accountName,
   appCommand,
   appWords,
+  bug,
   environmentDeps,
+  lostWay,
   MOVE_PHASE,
   moveAudit,
   refusal,
@@ -161,6 +165,8 @@ function remoteOf(session: MoveSession, side: MoveSide, key: StorageLogin): stri
 interface AppHost {
   /** The place in words: `the app's server`, `your server`, `your Portainer`. */
   words: string;
+  /** Where rclone runs, in words: `in a one-off container on the app's server`. */
+  where: string;
   /** How the keys reach rclone there, in words. */
   keys: string;
   rclone: RcloneRunner;
@@ -193,12 +199,14 @@ async function portainerDocker(
  * Where the environment's app runs: in the user's Portainer (through its Docker proxy: rclone in a
  * one-off container labelled with the app's stack, the stack's containers stopped and started),
  * else on its server as `deploy` over SSH (rclone in a one-off container, `docker compose stop`
- * and `up -d` in the app's folder), whose address what it says names in words.
+ * and `up -d` in the app's folder), whose address what it says names in words. Once that server is
+ * given up (`lost.ts`), rclone runs on this computer, and nothing is stopped or started.
  */
 async function appHost(session: MoveSession, environment: MoveEnvironment): Promise<AppHost> {
   const deps = environmentDeps(session, environment);
   const { plan } = environment;
   const names = ["app", ...processServices(plan)];
+  if (environment.lost === true) return thisComputer(deps);
   if (plan.target.provider === "portainer") {
     const docker = await portainerDocker(session, deps, plan);
     const stack = portainerStackName(plan);
@@ -209,6 +217,7 @@ async function appHost(session: MoveSession, environment: MoveEnvironment): Prom
     const words = "your Portainer";
     return {
       words,
+      where: `in a one-off container on ${words}`,
       keys: "written into it through Docker's archive API only",
       rclone: dockerRclone(deps.redactor, docker, words, stack),
       stopApp: async () => {
@@ -246,11 +255,32 @@ async function appHost(session: MoveSession, environment: MoveEnvironment): Prom
   };
   return {
     words,
+    where: `in a one-off container on ${words}`,
     keys: "on its standard input only",
-    rclone: sshRclone(deps.redactor, remote, words),
+    rclone: sshRclone(deps.redactor, remote, words, lostWay(session.command)),
     stopApp: () => inWords(() => stopService(remote, "app", ops)),
     startApp: () => inWords(() => startService(remote, "app", ops)),
     byHand: `As deploy on ${words}, run \`docker compose up -d\` in ${appDir(plan)}`,
+  };
+}
+
+/** This computer in place of a lost server: rclone as `opscrew restore --from offsite` runs it. */
+function thisComputer(deps: PhaseDeps): AppHost {
+  const nothing = async () => {
+    throw bug("OpsCrew was about to stop or start the app on a server that is given up.");
+  };
+  return {
+    words: "this computer",
+    where: "on this computer",
+    keys: "only in its environment",
+    rclone: localRclone(deps.redactor, deps.runner, deps.env, (settings) =>
+      rcloneHere({ deps }, localDockerRclone(settings), {
+        why: "The app's server is given up, so OpsCrew copies its buckets with rclone on this computer",
+      }),
+    ),
+    stopApp: nothing,
+    startApp: nothing,
+    byHand: "",
   };
 }
 
@@ -360,6 +390,11 @@ interface CopyStep {
    * environment's record says so) asks and copies nothing again.
    */
   ended?: string;
+  /**
+   * Leaves a file alone that is newer in B: for a copy where nothing shows whether the app wrote to
+   * B's bucket already.
+   */
+  keepNewer?: true;
 }
 
 /**
@@ -405,12 +440,14 @@ async function copyBuckets(
   const host = await appHost(session, environment);
   const sizes = await measured(session, environment, host, keyed);
   const details = [
-    `From ${sideWords(session, "a")} into the bucket of the same name in ${sideWords(session, "b")}, with rclone copy in a one-off container on ${host.words}, both keys ${host.keys}: it copies only what is missing there, comparing checksums and keeping the files' metadata.`,
+    `From ${sideWords(session, "a")} into the bucket of the same name in ${sideWords(session, "b")}, with rclone copy ${host.where}, both keys ${host.keys}: it copies only what is missing there, comparing checksums and keeping the files' metadata.`,
     ...sizes.map(
       (size) =>
         `  ${bucketWords(size)}: ${sizeText(size.bytes)} in ${plural(size.count, "object")}, about ${step.minutes(size)} minutes`,
     ),
-    "Nothing in the current account changes, and the app keeps using its bucket there until the finish.",
+    environment.lost === true
+      ? `Nothing in the current account changes.${step.keepNewer === true ? " A file that is newer in the new account stays, and one the app deleted since the first copy may be there again." : ""}`
+      : "Nothing in the current account changes, and the app keeps using its bucket there until the finish.",
   ].join("\n");
   if (!appliesNow(session, hash)) {
     deps.reporter.info(`${step.title}\n${details}`);
@@ -436,7 +473,14 @@ async function copyBuckets(
       `Copying the bucket ${bucketWords(bucket)} to ${sideWords(session, "b")}, from ${host.words}`,
     );
     await host.rclone({
-      args: ["copy", `a:${bucket.bucket}`, `b:${bucket.bucket}`, "--checksum", "--metadata"],
+      args: [
+        "copy",
+        `a:${bucket.bucket}`,
+        `b:${bucket.bucket}`,
+        "--checksum",
+        "--metadata",
+        ...(step.keepNewer === true ? ["--update"] : []),
+      ],
       config: [...remoteOf(session, "a", key.a), ...remoteOf(session, "b", key.b)],
       // A copy that runs out of time is no harm: the next run copies only what is still missing.
       timeoutMs: COPY_TIMEOUT_MS,
@@ -496,6 +540,26 @@ export function lastBackupsCopy(
   });
 }
 
+/**
+ * The app bucket's last copy when its server is lost (`lost.ts`), in place of the maintenance
+ * window: nothing writes to A's bucket any more, so what changed there since the first copy goes to
+ * B's from this computer, through the same approval as the first copies. Nothing to do without that
+ * bucket on R2, or once it ended.
+ */
+export function lastAppCopy(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<StepStop | undefined> {
+  return copyBuckets(session, environment, {
+    buckets: moveBuckets(environment.plan).filter((bucket) => bucket.root === "storage"),
+    key: { action: "copy", environment: environment.environment, root: "storage" },
+    title: `Copy what changed in ${appWords(environment)}'s bucket since the first copy to the new Cloudflare account`,
+    minutes: (size) => Math.max(1, syncMinutes(size.count)),
+    ended: moveFolder(environment.paths, "last-app-copy.json"),
+    keepNewer: true,
+  });
+}
+
 /** The finish's step 1 (T2823): the app pointed at B, in its two parts. */
 export interface PointAtB {
   /** B's secrets and values (the app's settings, `OPSCREW_OFFSITE_ENV`, …), written while the deploys are paused. */
@@ -521,7 +585,7 @@ export interface WindowOptions {
  * Resumes the environment's scheduled check (under the window's `approval` when given, else asking
  * only when it is paused); a failure or a refusal is only a warning.
  */
-async function resumeCheck(
+export async function resumeCheck(
   session: MoveSession,
   environment: MoveEnvironment,
   approval?: ApprovalRecord,
@@ -1063,7 +1127,7 @@ export async function emptyBuckets(
     );
     const title = `Empty the bucket ${bucket.bucket} in ${where}`;
     const details = [
-      `Every file of ${bucketWords(bucket)} in ${where} (${plural(count, "object")}) is deleted with rclone delete in a one-off container on ${host.words}, its key ${host.keys}. This cannot be undone.`,
+      `Every file of ${bucketWords(bucket)} in ${where} (${plural(count, "object")}) is deleted with rclone delete ${host.where}, its key ${host.keys}. This cannot be undone.`,
       ...(side === "a"
         ? [
             `Right before it, rclone check confirms that the bucket of the same name in ${sideWords(session, "b")} holds every one of them (same size, and checksum where R2 has one); any difference stops the deletion.`,

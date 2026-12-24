@@ -13,7 +13,7 @@ import {
   runOneOff,
   tarStream,
 } from "@opscrew/connector-docker";
-import type { RemoteExec } from "@opscrew/contracts";
+import type { CommandRunner, RemoteExec } from "@opscrew/contracts";
 import {
   durationText,
   errorMessage,
@@ -132,12 +132,14 @@ export function rcloneCommand(args: readonly string[]): string {
 
 /**
  * Runs rclone in a one-off container on the server `remote` reaches ({@link rcloneCommand}), with
- * its configuration on standard input only. `words` names the server in what a failure says.
+ * its configuration on standard input only. `words` names the server in what a failure says;
+ * `unreachable` is added to its hint when the server doesn't answer over SSH.
  */
 export function sshRclone(
   redactor: Pick<Redactor, "redact">,
   remote: RemoteExec,
   words: string,
+  unreachable?: string,
 ): RcloneRunner {
   return async (run) => {
     const result = await remote.run(rcloneCommand(run.args), {
@@ -149,7 +151,12 @@ export function sshRclone(
       result.timedOut === true
         ? `it did not finish within ${durationText(run.timeoutMs)}`
         : lastLines(redactor, result.stdout, result.stderr, result.exitCode);
-    throw failed(redactor, run, words, why, remote.host);
+    // ssh's own exit code: no command ran there.
+    const hint =
+      result.exitCode === 255 && unreachable !== undefined
+        ? `${run.hint} ${unreachable}`
+        : run.hint;
+    throw failed(redactor, { ...run, hint }, words, why, remote.host);
   };
 }
 
@@ -259,6 +266,54 @@ export function dockerRclone(
       lastLines(redactor, result.stdout, result.stderr, result.exitCode),
     );
   };
+}
+
+/**
+ * Runs rclone on this computer, where no server of the app is left to run it: with the command and
+ * the first arguments `tool` finds for the settings' names (the pinned image in local Docker, else
+ * this computer's rclone). The configuration is only in the child's environment
+ * (`RCLONE_CONFIG_<REMOTE>_<KEY>`), beside `env` without any `RCLONE_*` of the user's, and no
+ * configuration file of theirs is read.
+ */
+export function localRclone(
+  redactor: Pick<Redactor, "redact">,
+  runner: CommandRunner,
+  env: Readonly<Record<string, string | undefined>>,
+  tool: (settings: Record<string, string>) => Promise<{ command: string; prefix: string[] }>,
+): RcloneRunner {
+  const own = Object.fromEntries(Object.entries(env).filter(([name]) => !/^RCLONE_/i.test(name)));
+  return async (run) => {
+    const settings = remoteSettings(run.config);
+    const { command, prefix } = await tool(settings);
+    const result = await runner.run(command, [...prefix, "--config", "", ...run.args], {
+      env: { ...own, ...settings },
+      timeoutMs: run.timeoutMs,
+    });
+    if (result.exitCode === 0 && result.timedOut !== true) return result.stdout;
+    const why =
+      result.timedOut === true
+        ? `it did not finish within ${durationText(run.timeoutMs)}`
+        : lastLines(redactor, result.stdout, result.stderr, result.exitCode);
+    throw failed(redactor, run, "this computer", why);
+  };
+}
+
+/** The `[remote]` sections of a configuration as rclone reads them from its environment. */
+function remoteSettings(config: readonly string[]): Record<string, string> {
+  const settings: Record<string, string> = {};
+  let remote = "";
+  for (const line of config) {
+    const section = /^\[(\w+)\]$/.exec(line)?.[1];
+    if (section !== undefined) {
+      remote = section;
+      continue;
+    }
+    const at = line.indexOf(" = ");
+    if (at > 0) {
+      settings[`RCLONE_CONFIG_${remote}_${line.slice(0, at)}`.toUpperCase()] = line.slice(at + 3);
+    }
+  }
+  return settings;
 }
 
 const RcloneSizeSchema = z.object({

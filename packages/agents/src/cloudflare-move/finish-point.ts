@@ -63,8 +63,9 @@ import { bucketKey, lastBackupsCopy, moveBuckets, type PointAtB } from "./bucket
 import { serverWords } from "./connector";
 import { SEALED, type StoredSecret, secretPlace, storeSecrets } from "./deploy-secrets";
 import { moveFolder } from "./paths";
+import { readAppProgress } from "./progress";
 import { requireNoPromotion } from "./promotion";
-import { accountWords, appWords, bug, environmentDeps, MOVE_PHASE } from "./texts";
+import { accountWords, appWords, bug, environmentDeps, lostWay, MOVE_PHASE } from "./texts";
 import type { MoveEnvironment, MoveSession, MoveSide, StepStop } from "./types";
 
 /** Step 1 for one environment, towards B, with what is known of it before it runs. */
@@ -122,6 +123,19 @@ function unapproved(): OpsCrewError {
   return bug(
     "OpsCrew was about to write the new account's values without their approval, so it wrote none.",
   );
+}
+
+/**
+ * True once the app of `environment` may have used B's bucket: its deploy on B's values ran, or its
+ * window got that far. For a server that is given up, whose settings can't be read.
+ */
+export async function pointedBefore(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<boolean> {
+  if ((await readApplied(environment))?.deployed === true) return true;
+  const { window } = await readAppProgress(environmentDeps(session, environment).paths);
+  return window?.environment === environment.environment && window.pointingAt !== undefined;
 }
 
 /** The kind of place the app runs: a server, the user's Portainer, or none of its own. */
@@ -189,7 +203,7 @@ async function serverAppEnv(
         words,
       ),
       {
-        hint: `Check that ${words} is on and reachable (\`opscrew status\`), then run \`${session.command}\` again.`,
+        hint: `Check that ${words} is on and reachable (\`opscrew status\`), then run \`${session.command}\` again. ${lostWay(session.command)}`,
       },
     );
   let result: Awaited<ReturnType<typeof remote.run>>;
@@ -249,7 +263,8 @@ async function recordedAppEnvForSide(
 /**
  * The deploy secrets `side`'s values take on a server, whether its `app.env` holds that side's
  * bucket settings already, and whether `/srv/apps/<app>/app.env` does not exist on the server yet
- * (no deploy has run there).
+ * (no deploy has run there). A server that is given up counts as one without it: the app's values
+ * come from this computer's record.
  */
 async function serverSecrets(
   session: MoveSession,
@@ -298,7 +313,7 @@ async function serverSecrets(
   const b = await bucketLogin(session, environment, "storage", "b");
   const storage = providerBucket(plan);
   if (storage !== undefined && a !== undefined && b !== undefined) {
-    const text = await serverAppEnv(session, environment);
+    const text = environment.lost === true ? undefined : await serverAppEnv(session, environment);
     if (text === undefined) {
       serverMissingAppEnv = true;
       const reconstructed = await recordedAppEnvForSide(deps, plan, storage, side === "a" ? a : b);
@@ -411,13 +426,17 @@ async function serverPointAtB(
     now?.sha256 === hash && now.deployed === true && !restored;
   const done = settled(applied);
   // No deploy runs when none ever ran on the server.
-  const inputs = done || serverMissingAppEnv ? {} : await deployInputs(session, environment);
+  const lost = environment.lost === true;
+  const inputs =
+    done || lost || serverMissingAppEnv ? {} : await deployInputs(session, environment);
   const name = environment.environment;
   const title = `Give the deploy secrets of ${name} their values for ${accountWords(session.accounts.b)}`;
   const details = [
-    serverMissingAppEnv
-      ? `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)} (no ${appDir(environment.plan)}/app.env exists on ${serverWords(environment.plan)} yet, so the upcoming first deploy will write them on the server):`
-      : `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)}, and the deploy that follows writes them on the server and starts the app on them:`,
+    lost
+      ? `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)}. Nothing is deployed, as ${serverWords(environment.plan)} is given up; the app starts on them on its new server:`
+      : serverMissingAppEnv
+        ? `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)} (no ${appDir(environment.plan)}/app.env exists on ${serverWords(environment.plan)} yet, so the upcoming first deploy will write them on the server):`
+        : `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)}, and the deploy that follows writes them on the server and starts the app on them:`,
     ...set.map((stored) => `  ${placeText(stored)}`),
     SEALED,
   ].join("\n");
@@ -426,7 +445,7 @@ async function serverPointAtB(
     done,
     // When no deploy has ever run on the server yet, there is no running app to stop for a window.
     // Once one ran on B's values, B's bucket is the newer one, whatever a restore put back.
-    pointing: onSide || serverMissingAppEnv || applied?.deployed === true,
+    pointing: lost || onSide || serverMissingAppEnv || applied?.deployed === true,
     ...(applied?.sha256 === hash ? {} : { asks: { hash, details: `${title}\n${details}` } }),
     approve: async () => {
       if ((await readApplied(environment))?.sha256 === hash) return;
@@ -470,6 +489,10 @@ async function serverPointAtB(
     },
     deploy: async () => {
       if (settled(await readApplied(environment))) return;
+      if (lost) {
+        await writeApplied(environment, { sha256: hash, deployed: true });
+        return;
+      }
       if (serverMissingAppEnv) {
         deps.reporter.info(
           `No ${appDir(environment.plan)}/app.env exists on ${serverWords(environment.plan)} yet (no deploy has run there), so OpsCrew skipped triggering a deploy; your first deploy will write the new account's settings.`,
@@ -582,6 +605,23 @@ async function portainerPointAtB(
   };
 }
 
+/** Step 1 without the user's Portainer, which is given up: only its record, as no stack is left. */
+async function lostPortainerPoint(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<PointingAtB> {
+  if ((await readApplied(environment))?.deployed === true) return nothingLeft(true);
+  return {
+    ...nothingLeft(true),
+    done: false,
+    deploy: () =>
+      writeApplied(environment, {
+        sha256: changeHash(session, environment, []),
+        deployed: true,
+      }),
+  };
+}
+
 /**
  * The finish's step 1 for `environment`, towards B (plan 7.1): on a server B's deploy secrets and
  * the deploy, in the user's Portainer B's stack plan, else nothing. Reads what is there first, so
@@ -592,6 +632,8 @@ export async function pointAtB(
   environment: MoveEnvironment,
 ): Promise<PointingAtB> {
   const where = runsOn(environment.plan);
+  if (where === "portainer" && environment.lost === true)
+    return lostPortainerPoint(session, environment);
   if (where === "server") return serverPointAtB(session, environment);
   if (where === "portainer") return portainerPointAtB(session, environment);
   return nothingLeft(false);
