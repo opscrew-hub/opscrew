@@ -532,6 +532,14 @@ describe.skipIf(!SH_OK)("while the app goes on without them", () => {
       expect(fleet.server("web-8").runs).toEqual([]);
       expect(fleet.file("active-copies")).toBe("web-2\n");
       expect(fleet.file("pool.wanted")).not.toContain("web-8");
+      // Only one service's: the other's keep serving.
+      const one = running({ "web-8": "app", "job-8": "mailer" });
+      one.active("web-2", "web-8");
+      const asked = one.calls(() => expect(one.run(["stop-all", "mailer"]).status).toBe(0));
+      expect(asked.join()).not.toMatch(/front:|web-8/);
+      expect(asked).toContain("job-8 worker-stop");
+      expect(one.file("active-copies")).toBe("web-2\nweb-8\n");
+      expect(one.file("pool.wanted")).toContain("web-8 used");
       // A front proxy that can't be told keeps no copy running.
       const other = running({ "web-8": "app" });
       other.active("web-8");

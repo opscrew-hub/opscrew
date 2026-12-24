@@ -1,9 +1,5 @@
-import {
-  type AppControlContainer,
-  STOPPED_MARKER,
-  type StoppedMarker,
-} from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, CommandResult, FetchLike, RemoteExec } from "@opscrew/contracts";
+import { type AppControlContainer, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
+import type { ApprovalRequest, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, registerEnvSecrets } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
@@ -16,137 +12,12 @@ import {
   splitStagingPlan,
   stagingPlan,
 } from "../snapshot/__fixtures__/world";
-import { noOtherApps, OWN_IPV4, ownPlan, portainerPlan, SERVER_IPV4 } from "../testing";
+import { OWN_IPV4, ownPlan, portainerPlan, SERVER_IPV4 } from "../testing";
+import { makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
 import { appControlHash } from "./plan";
 import { controlApp } from "./run";
 
-interface FakeServerState {
-  containers: AppControlContainer[];
-  marker?: StoppedMarker | "unreadable";
-  locked?: boolean;
-  held?: string;
-  activeCopies?: string[];
-  activeWorkers?: Record<string, string[]>;
-  /** `pool.slots`, for an app with a pool. */
-  poolSlots?: string;
-  controllers?: { autoscale?: number; crashLoop?: number };
-  unreachable?: boolean;
-  failApplyExit?: number;
-  sudo?: boolean;
-  onStopMutateId?: string;
-}
-
-function readOutput(state: FakeServerState): string {
-  const lines = ["===CONTAINERS==="];
-  for (const c of state.containers) {
-    lines.push(`${c.id}|${c.service}|${c.state}|${c.startedAt}|${c.image}`);
-  }
-  lines.push("===MARKER===");
-  if (state.marker === undefined) {
-    lines.push("absent");
-  } else if (state.marker === "unreadable") {
-    lines.push("unreadable");
-  } else {
-    lines.push("present", JSON.stringify(state.marker));
-  }
-  lines.push("===LOCK===", state.locked ? "held" : "free");
-  lines.push("===HELD===", state.held ? `held ${state.held}` : "none");
-  lines.push("===ACTIVE_COPIES===");
-  if (state.activeCopies === undefined) {
-    lines.push("absent");
-  } else {
-    lines.push("present", ...state.activeCopies);
-  }
-  lines.push(
-    "===ACTIVE_WORKERS===",
-    ...Object.entries(state.activeWorkers ?? {}).map(([name, on]) => `${name} ${on.join(" ")}`),
-  );
-  lines.push("===POOL_COPIES===");
-  if (state.poolSlots !== undefined) lines.push("present", ...state.poolSlots.split("\n"));
-  lines.push("===CONTROLLERS===");
-  if (state.controllers?.autoscale !== undefined) {
-    lines.push(`autoscale=${state.controllers.autoscale}`);
-  }
-  if (state.controllers?.crashLoop !== undefined) {
-    lines.push(`crash-loop=${state.controllers.crashLoop}`);
-  }
-  lines.push("===END===", "");
-  return lines.join("\n");
-}
-
-function makeFakeHostFactory(servers: Record<string, FakeServerState>) {
-  const executed: { host: string; kind: "read" | "apply" | "other"; command: string }[] = [];
-  const remote = (host: string): RemoteExec => {
-    const state = servers[host];
-    return {
-      host,
-      async run(command): Promise<CommandResult> {
-        if (state?.unreachable) {
-          return { exitCode: 255, stdout: "", stderr: "ssh: connect timed out", timedOut: false };
-        }
-        if (command.includes("id -u")) {
-          return {
-            exitCode: 0,
-            stdout: state?.sudo ? "sudo\n" : "root\n",
-            stderr: "",
-            timedOut: false,
-          };
-        }
-        if (command.includes("app-control.read")) {
-          executed.push({ host, kind: "read", command });
-          return {
-            exitCode: 0,
-            stdout: readOutput(state ?? { containers: [] }),
-            stderr: "",
-            timedOut: false,
-          };
-        }
-        if (command.includes("app-control.apply")) {
-          executed.push({ host, kind: "apply", command });
-          if (state?.failApplyExit !== undefined) {
-            return {
-              exitCode: state.failApplyExit,
-              stdout: state.failApplyExit === 78 ? "failed-step 1\n" : "",
-              stderr: "",
-              timedOut: false,
-            };
-          }
-          if (state !== undefined) {
-            if (command.includes("docker compose stop")) {
-              state.containers = state.containers.map((c) => ({
-                ...c,
-                state: "exited",
-                ...(state.onStopMutateId !== undefined ? { id: state.onStopMutateId } : {}),
-              }));
-            }
-            if (command.includes("docker compose start")) {
-              state.containers = state.containers.map((c) => ({ ...c, state: "running" }));
-            }
-            if (command.includes("rm -f .stopped")) {
-              state.marker = undefined;
-            }
-            if (command.includes("mktemp .stopped")) {
-              state.marker = { stoppedAt: "2026-12-11T10:00:00Z", runId: "local-1234567890ab" };
-            }
-          }
-          return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-        }
-        executed.push({ host, kind: "other", command });
-        return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-      },
-    };
-  };
-  return { remote, executed };
-}
-
 const okFetch: FetchLike = async () => new Response("ok", { status: 200 });
-
-function otherAppsStub(remote: (host: string) => RemoteExec) {
-  return {
-    remote,
-    inspect: async () => noOtherApps(),
-  };
-}
 
 describe("controlApp on servers and localhost (T7903)", () => {
   it("stops and starts a two-server app in order, writes/removes marker, audits without secrets, and checks health on start", async () => {

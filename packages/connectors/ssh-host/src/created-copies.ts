@@ -121,7 +121,7 @@ const HEAD = `#!/bin/sh
 #   <app> bring-all [<seconds>]  after a deploy or a rotation: one copy after the other, in place
 #   <app> round [<seconds>]      the scaling controller's, in every run
 #   <app> start <server>         the scaling controller's, under the app's lock
-#   <app> stop-all               stops them all, and lets their servers go
+#   <app> stop-all [<service>]   stops them all, or that service's, and lets their servers go
 #   <app> tunnel <interface>     root's: whether the private network here works
 # It never prints or logs a setting: files and images go through ssh's stdin only.
 set -eu
@@ -533,7 +533,7 @@ stop_all() {
   _sa_free=" " _sa_failed=" "
   while IFS= read -r _sa_row; do
     row "$_sa_row"
-    if [ -z "$NAME" ] || ! in_use; then continue; fi
+    if [ -z "$NAME" ] || ! in_use || [ "$SERVICE" != "\${ONLY:-$SERVICE}" ]; then continue; fi
     WANT="" IMAGE="" WHY=""
     if about; then
       note "$BOOT" "$STAMP" -
@@ -555,7 +555,7 @@ EOL
   # Started again meanwhile: the controller goes on with them.
   if [ "$VERB" = stop-all ] || app_stopped "$APP_DIR"; then
     if [ -f "$ACTIVE_FILE" ]; then
-      awk 'NR == FNR { if (NF == 4) slot[$1] = 1; next } !($1 in slot)' "$TABLE" "$ACTIVE_FILE" | write_active
+      awk -v only="$ONLY" 'NR == FNR { if (NF == 4 && (only == "" || $3 == only)) slot[$1] = 1; next } !($1 in slot)' "$TABLE" "$ACTIVE_FILE" | write_active
     fi
     if _sa_words=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
       write_wanted "$(printf '%s\\n' "$_sa_words" | awk -v free="$_sa_free" -v failed="$_sa_failed" '
@@ -644,7 +644,7 @@ if ! ROWS=$(rows); then
 fi
 SLOT_ADDRESSES=$(printf '%s\\n' "$ROWS" | awk '{ printf "%s ", $2 }')
 THERE=$(printf '%s\\n' "$ROWS" | awk '$5 == "ready" || $5 == "spare" { printf "%s ", $2 }')
-BROUGHT=""
+BROUGHT="" ONLY=""
 
 case "$VERB" in
   round | bring-all)
@@ -690,9 +690,10 @@ case "$VERB" in
     ;;
 
   stop-all)
+    ONLY=\${3:-}
     # The app goes on without them: first no request goes there any more.
     if ! app_stopped "$APP_DIR"; then
-      take_out "$(awk 'NF == 4 { printf "%s ", $1 }' "$TABLE")" || echo "warning: The front proxy couldn't be told to leave the created copies out, so a request may still have gone to one while it stopped."
+      take_out "$(awk -v only="$ONLY" 'NF == 4 && (only == "" || $3 == only) { printf "%s ", $1 }' "$TABLE")" || echo "warning: The front proxy couldn't be told to leave the created copies out, so a request may still have gone to one while it stopped."
     fi
     stop_all
     printf '%s' "$LOOKED" | while IFS= read -r _so_row; do

@@ -2,7 +2,6 @@
 // demand (ADR 0042, amendment of 2026-12-23, point 12).
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { controlApp } from "../app-control/run";
 import { moveWorld } from "../move/__fixtures__/world";
 import {
   lostWritesNote,
@@ -47,7 +46,7 @@ describe("requireNoCreatedCopies", () => {
     ).toMatchObject({
       code: "PHASE_PRECONDITION",
       message:
-        "shop also runs on servers OpsCrew creates on demand (web-9 and job-9). OpsCrew can't reach those servers yet, so it does nothing. Nothing was changed.",
+        "shop also runs on servers OpsCrew creates on demand (web-9 and job-9). Only the app's server reaches those, so it does nothing. Nothing was changed.",
       hint: 'Take scaling.pool and each scaling policy with poolMode: "on-demand" (scaling.autoscale, scaling.workerAutoscale) out of opscrew/plan.yaml, run `opscrew design` and `opscrew provision`, then run `opscrew stop` again. Put them back afterwards.',
     });
     await requireNoCreatedCopies(deps, testPlan(), words);
@@ -93,38 +92,6 @@ describe("the commands that change every copy", () => {
       { current: digest("1"), target: digest("2"), words: "the earlier version" },
     );
     await expect(step).rejects.toThrow(/runs app copies on web-9 and job-9/);
-  });
-
-  it("stop and restart refuse, for the app and for a service they run", async () => {
-    const { deps, services } = await snapshotWorld(splitStagingPlan());
-    onDemand();
-    const control = (verb: "start" | "stop" | "restart", service?: string) =>
-      caught(
-        controlApp(deps, {
-          verb,
-          ...(service === undefined ? {} : { service }),
-          services: {
-            github: services.github,
-            remote: () => {
-              throw new Error("connected");
-            },
-          },
-        }),
-      );
-    expect(await control("stop")).toMatchObject({
-      message: expect.stringContaining(
-        "it does not stop the app: copies there would go on running",
-      ),
-      hint: expect.stringContaining("`opscrew stop"),
-    });
-    expect(await control("restart", "mailer")).toMatchObject({
-      message: expect.stringContaining("it does not restart mailer"),
-      hint: expect.stringContaining("`opscrew restart --service mailer"),
-    });
-    // A service no created server runs, and a start, go on to the servers.
-    for (const go of [await control("stop", "cache"), await control("start")]) {
-      expect(String(go)).not.toContain("creates on demand");
-    }
   });
 });
 

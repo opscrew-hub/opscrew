@@ -8,7 +8,7 @@
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { CREATED_COPIES_PROGRAM, CREATED_STEP_SECONDS } from "@opscrew/iac-templates";
-import { APP_SERVER, type AppCopyFields, createdCopies } from "@opscrew/plan-schema";
+import { APP_SERVER, type AppCopy, type AppCopyFields, createdCopies } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 
@@ -18,7 +18,7 @@ export const ON_DEMAND_FIELDS =
 
 /** How {@link requireNoCreatedCopies} names the command it stops. */
 export interface CreatedCopiesWords {
-  /** Why those copies stop it, after "OpsCrew can't reach those servers yet, so ". */
+  /** Why those copies stop it, after "Only the app's server reaches those, so ". */
   why: string;
   /** The command to run again afterwards. */
   again: string;
@@ -43,7 +43,7 @@ export async function requireNoCreatedCopies(
   const file = toPosixRelative(root, files.plan);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} also runs on servers OpsCrew creates on demand (${listText(created.map((copy) => copy.server))}). OpsCrew can't reach those servers yet, so ${words.why}. Nothing was changed.`,
+    `${plan.app.name} also runs on servers OpsCrew creates on demand (${listText(created.map((copy) => copy.server))}). Only the app's server reaches those, so ${words.why}. Nothing was changed.`,
     {
       hint:
         words.hint?.(file) ??
@@ -124,6 +124,13 @@ export async function bringCreatedCopies(
   return false;
 }
 
+/** The copies `plan` may have on created servers: all of them, or those of `service`. */
+export function createdCopiesOf(plan: AppCopyFields, service?: string): AppCopy[] {
+  return createdCopies(plan).filter(
+    (copy) => service === undefined || copy.services.includes(service),
+  );
+}
+
 /** `app` waits up to two minutes for each copy, and for its own lock. */
 const STOP_EACH_MS = 150_000;
 /** A worker may finish its job first, for at most 10 minutes (`stopGraceSeconds`). */
@@ -133,17 +140,21 @@ const STOP_AGAIN_MS = 20_000;
 /**
  * Has `app`, through `run` (its app folder's owner), stop each copy on a created server, web copies
  * once they get no more requests, and let those servers go: its pool's program deletes them within
- * minutes. With `wait`, it asks again until a worker has finished its job. Nothing where `plan` has
- * no such copies. It never throws: what may still run is said, and `app` goes on with it every
- * minute. Returns whether all of them have stopped.
+ * minutes. With `service`, only the copies of that one. With `wait`, it asks again until a worker
+ * has finished its job. Nothing where `plan` has no such copies. It never throws: what may still run
+ * is said, and `app` goes on with it every minute. Returns whether all of them have stopped.
  */
 export async function stopCreatedCopies(
   deps: Pick<PhaseDeps, "reporter" | "redactor">,
   plan: AppCopyFields & { readonly app: { readonly name: string } },
   run: RunOnApp,
-  options: { wait?: ((ms: number) => Promise<void>) | undefined } = {},
+  options: {
+    service?: string | undefined;
+    wait?: ((ms: number) => Promise<void>) | undefined;
+  } = {},
 ): Promise<boolean> {
-  const created = createdCopies(plan);
+  const { service } = options;
+  const created = createdCopiesOf(plan, service);
   if (created.length === 0) return true;
   deps.reporter.step(
     `Stopping the copies on created servers (${listText(created.map((copy) => copy.server))}), whose servers are deleted then`,
@@ -151,7 +162,7 @@ export async function stopCreatedCopies(
   let said: Awaited<ReturnType<typeof askApp>>;
   for (let waited = 0; ; waited += STOP_AGAIN_MS) {
     said = await askApp(run, {
-      command: `${plan.app.name} stop-all`,
+      command: `${plan.app.name} stop-all${service === undefined ? "" : ` ${service}`}`,
       timeoutMs: STOP_EACH_MS * (created.length + 1),
     });
     if (said.exitCode === 0 && said.warnings.length === 0) return true;

@@ -10,14 +10,16 @@ import {
   MAILCOW_DIR,
   readAppControl,
 } from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
+import type { RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import { describeHold, errorText, listText, OpsCrewError, parseHold } from "@opscrew/core";
-import { APP_SERVER, createdCopies, readArtifact, webProcessOf } from "@opscrew/plan-schema";
+import { APP_SERVER, readArtifact, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
+import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { provisionedElsewhereHint, requireNoCreatedCopies } from "../shared";
+import { provisionedElsewhereHint } from "../shared";
+import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
 import { refuseMailServer } from "../shared/mail-server";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
@@ -118,15 +120,15 @@ export async function controlApp(
 
   const sel = selection(plan, verb, service);
 
-  // A start needs no other server: the controller on `app` starts the created copies again.
-  const beyondReach = createdCopies(plan).some(
-    (copy) => service === undefined || copy.services.includes(service),
-  );
-  if (verb !== "start" && beyondReach) {
-    await requireNoCreatedCopies(deps, plan, {
-      why: `it does not ${verb} ${service ?? "the app"}: copies there would go on ${verb === "stop" ? "running" : "as they are"}`,
-      again: `opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags}`,
-    });
+  // The copies on servers created on demand, which only `app` reaches. A start does nothing for
+  // them: the controller on `app` makes new ones when the load asks for them.
+  const created = verb === "start" ? [] : createdCopiesOf(plan, service).map((copy) => copy.server);
+  if (verb === "stop" && service !== undefined && created.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${service} also runs on servers created on demand (${listText(created)}), so stopping it alone would not last: the autoscaler makes one again when the load asks for it. ${NOTHING_CHANGED}`,
+      { hint: `Stop the whole app instead: \`opscrew stop${flags}\`.` },
+    );
   }
 
   // Inspect every server in selection plus APP_SERVER where the controller's lists may matter.
@@ -192,10 +194,25 @@ export async function controlApp(
   }
 
   const appFacts = factsByServer.get(APP_SERVER);
+  // The owner of the app's folder there, as whom the created copies are brought along and stopped.
+  const appShell =
+    created.length === 0
+      ? undefined
+      : await moveShell(
+          deps,
+          plan,
+          services.remote === undefined ? {} : { remote: services.remote },
+          APP_SERVER,
+        );
 
-  // Plan Q5: refuse whole-app stop while a copy may run on a server made on demand.
+  // Plan Q5: refuse whole-app stop while a copy may run on a server made on demand that the plan
+  // doesn't have any more, or while nothing says which there are.
   const poolServers = appFacts?.poolServers ?? [];
-  if (sel.wholeApp && verb === "stop" && poolServers.length > 0) {
+  if (
+    sel.wholeApp &&
+    verb === "stop" &&
+    (poolServers === "unreadable" || (poolServers.length > 0 && created.length === 0))
+  ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       poolServers === "unreadable"
@@ -295,6 +312,7 @@ export async function controlApp(
       marker: markerState(factsByServer.get(name)),
       containers: factsByServer.get(name)?.containers ?? [],
     })),
+    ...(created.length > 0 ? { created } : {}),
   });
 
   // Non-interactive hash mismatch check before nothing-to-do and before asking (FR-7905, US3-4).
@@ -409,6 +427,7 @@ export async function controlApp(
     ...(stepsPlan.parkedWorkers !== undefined ? { parkedWorkers: stepsPlan.parkedWorkers } : {}),
     ...(staleControllers.length > 0 ? { staleControllers } : {}),
     ...(markerOnlyStop ? { markerOnly: true } : {}),
+    ...(created.length > 0 ? { created } : {}),
   });
 
   const approval = await deps.approvals.request(request);
@@ -448,6 +467,27 @@ export async function controlApp(
           ),
       ),
     ]);
+
+  /** Has `app` stop the created copies. One it can't reach stops nothing here: `app` goes on with it. */
+  const stopCreated = async (): Promise<void> => {
+    if (appShell === undefined) return;
+    const onApp = (command: string, o: RemoteRunOptions) => appShell.remote.run(command, o);
+    const all = await stopCreatedCopies(deps, plan, onApp, {
+      service,
+      wait: services.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    });
+    changedServers.push(...created);
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: "stop the copies on servers created on demand",
+      target: created.join(", "),
+      decision: "approved",
+      detail: `env ${environment}; ${all ? "" : "not all of them; "}plan ${planHash}; run ${runId}`,
+    });
+  };
+  // A new one the autoscaler makes meanwhile starts afresh, as a restart wants it.
+  if (verb === "restart") await stopCreated();
 
   for (let i = 0; i < stepsPlan.actions.length; i++) {
     const action = stepsPlan.actions[i] as (typeof stepsPlan.actions)[number];
@@ -526,6 +566,8 @@ export async function controlApp(
       decision: "approved",
       detail: `env ${environment}; services ${touchedServices.length > 0 ? touchedServices.join(",") : "marker"}; plan ${planHash}; run ${runId}`,
     });
+    // The app's marker is there, so none starts again; its databases still run for a last job.
+    if (i === 0 && verb === "stop") await stopCreated();
   }
 
   // After a whole-app start or restart of a web app (non-localhost), check that it answers.
