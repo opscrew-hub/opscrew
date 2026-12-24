@@ -1,16 +1,55 @@
-/** `destroy` and an app's servers on demand (feature 100, T10021) when its own server is no help. */
-import { isUserFacingError, OpsCrewError } from "@opscrew/core";
+/** `destroy` and an app's servers on demand (feature 100, T10021). */
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { deleteCreatedServersFromHere, readPoolHost } from "../provision/pool-from-here";
-import { removeCreatedServers } from "../provision/pool-removal";
+import type { PoolRemovalInput } from "../provision/pool-removal";
+import { previewCreatedServers, removeCreatedServers } from "../provision/pool-removal";
+import { storageVolumeName } from "../provision/servers";
 import { readPoolRecord } from "../shared/pool-record";
-import type { DestroyResult, DestroyServices } from "./types";
+import { extraCloudServers } from "../shared/servers";
+import type { DestroyOptions, DestroyResult, DestroyServices } from "./types";
 
-interface PoolContext {
+/**
+ * Every name `destroy` asks for, in the order it asks: the app's, each extra server's OpsCrew created,
+ * and each of their storage volumes'. The servers on demand have an approval of their own.
+ */
+export function destroyConfirmNames(plan: Pick<DeployPlan, "app" | "servers">): string[] {
+  const extras = extraCloudServers(plan);
+  const volumes = extras.filter((server) =>
+    plan.servers?.some((each) => each.name === server.name && each.storage !== undefined),
+  );
+  return [
+    plan.app.name,
+    ...extras.map((server) => server.resource),
+    ...volumes.map((server) => storageVolumeName(plan, server.name)),
+  ];
+}
+
+/** `destroy` again with the choices of this run: as a person types it, and as a script gives it. */
+export function destroyCommands(
+  plan: DeployPlan,
+  flag: string,
+  options: DestroyOptions,
+): Pick<PoolRemovalInput, "command" | "scriptCommand"> {
+  const command = [
+    `opscrew destroy${flag}`,
+    ...(options.deleteData === true ? ["--delete-data"] : []),
+    ...(options.undoHost === true ? ["--undo-host"] : []),
+    ...(typeof options.snapshot === "boolean"
+      ? [options.snapshot ? "--snapshot" : "--no-snapshot"]
+      : []),
+    ...(options.engine === "tofu" || options.engine === "terraform"
+      ? [`--engine ${options.engine}`]
+      : []),
+    ...(options.hostKey === undefined ? [] : [`--host-key ${options.hostKey}`]),
+    ...(options.skipOtherAppsCheck === true ? ["--skip-other-apps-check"] : []),
+  ].join(" ");
+  const names = destroyConfirmNames(plan).map((name) => ` --confirm ${name}`);
+  return { command, scriptCommand: `${command}${names.join("")}` };
+}
+
+interface PoolContext extends Pick<PoolRemovalInput, "command" | "scriptCommand" | "appDeleted"> {
   services: DestroyServices;
-  /** The command that goes on, with its flags. */
-  command: string;
+  planOnly?: boolean | undefined;
 }
 
 /**
@@ -20,46 +59,27 @@ interface PoolContext {
 export async function removePoolOnly(
   deps: PhaseDeps,
   plan: DeployPlan,
-  { services, command }: PoolContext,
+  { planOnly, ...context }: PoolContext,
 ): Promise<DestroyResult | undefined> {
   if ((await readPoolRecord(deps.paths)) === undefined) return undefined;
   deps.reporter.info(
     `Nothing is deployed for ${plan.app.name}, but it may still have servers that OpsCrew made on demand. OpsCrew deletes only those.`,
   );
-  await removeCreatedServers(deps, {
-    plan,
-    what: "everything",
-    command,
-    phase: "provision",
-    services,
-  });
+  const input: PoolRemovalInput = { ...context, plan, what: "everything", phase: "provision" };
+  if (planOnly === true) {
+    const pool = await previewCreatedServers(deps, input);
+    if (pool !== undefined) deps.reporter.info(poolScriptLine(input, pool));
+  } else {
+    await removeCreatedServers(deps, input);
+  }
   return { destroyed: [], secretsRemoved: [], remaining: [] };
 }
 
-/**
- * The user's own server can't be reached (`error`), so `destroy` can't take the app off it. When it
- * never answers, the servers on demand it made are deleted from this computer all the same, with an
- * approval of their own: they cost money.
- * @throws always: `error`, with a word on them when they are deleted.
- */
-export async function deletePoolOfLostServer(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  { services, command }: PoolContext,
-  error: unknown,
-): Promise<never> {
-  if (!isUserFacingError(error)) throw error;
-  const record = await readPoolRecord(deps.paths);
-  if (record === undefined) throw error;
-  const host = await readPoolHost(deps, plan, services);
-  if (host.state !== "silent") throw error;
-  deps.reporter.warn(
-    `${error.message} ${plan.app.name}'s servers on demand would go on costing money, so OpsCrew deletes them from this computer.`,
-  );
-  await deleteCreatedServersFromHere(deps, { plan, record, command, services });
-  throw new OpsCrewError(
-    "COMMAND_FAILED",
-    `${error.message} The servers on demand of ${plan.app.name} are deleted. The app itself is still on your server.`,
-    { ...(error.hint === undefined ? {} : { hint: error.hint }), cause: error },
-  );
+/** How a script runs what `--plan-only` showed. */
+export function poolScriptLine(
+  { command, scriptCommand }: Pick<PoolRemovalInput, "command" | "scriptCommand">,
+  { hash, confirm }: { hash: string; confirm?: string },
+): string {
+  const name = confirm === undefined ? "" : ` --confirm ${confirm}`;
+  return `To run it in a script: \`${scriptCommand ?? command} --approve ${hash}${name}\`.`;
 }

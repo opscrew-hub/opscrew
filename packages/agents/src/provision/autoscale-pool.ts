@@ -6,11 +6,14 @@
  * The pool's provider is the one `scaling.pool` names, which need not be the app's. What it needs
  * and how it is checked is its package's (`controllerToken` and `serverPool`).
  */
+import { posix } from "node:path";
 import {
   AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   applyHostPlan,
+  POOL_SLOTS_FILE,
   planPoolCredential,
   poolCredentialText,
+  poolRecipePath,
 } from "@opscrew/connector-ssh-host";
 import {
   CLOUD_PROVIDER_DECLARATIONS,
@@ -19,12 +22,13 @@ import {
   type RemoteExec,
   type ServerPoolApi,
 } from "@opscrew/contracts";
+import { type PoolSlotState, parsePoolSlots } from "@opscrew/controllers";
 import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan, Pool } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
-import { readPoolRecord } from "../shared/pool-record";
+import { readPoolRecord, requireSamePoolApp } from "../shared/pool-record";
 import { deployShell } from "../status/certificates";
 import { autoscaleConfirmPhrase } from "./autoscale";
 
@@ -46,7 +50,9 @@ type PoolAt = Pick<Pool, "provider" | "location">;
  * plan has another or none by now; else the plan's.
  */
 async function installedPool(deps: PhaseDeps, plan: DeployPlan): Promise<PoolAt | undefined> {
-  return (await readPoolRecord(deps.paths)) ?? plan.scaling?.pool;
+  const record = await readPoolRecord(deps.paths);
+  if (record !== undefined) requireSamePoolApp(record, plan);
+  return record ?? plan.scaling?.pool;
 }
 
 /** Reads the credential of `plan`'s app for `pool`; undefined without a pool OpsCrew can create for. */
@@ -80,7 +86,7 @@ export function poolAccess(
 }
 
 /** Asks the provider whether the credential reaches the pool alone, and records the answer. */
-async function probe(
+export async function probePool(
   deps: PhaseDeps,
   { provider }: PoolAccess,
   pool: ServerPoolApi,
@@ -109,6 +115,48 @@ export interface PoolCredentialOptions {
   verifyLogin?: (() => Promise<boolean>) | undefined;
 }
 
+/** The states of a slot whose server the program saw in the provider's list. */
+const LISTED: readonly PoolSlotState[] = [
+  "making",
+  "ready",
+  "spare",
+  "down",
+  "leaving",
+  "deleting",
+];
+
+/**
+ * Stops when the new credential lists none of the servers the program on `app` has: it is another
+ * project's, and with it the program would take them for gone while they exist and cost money.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+async function requireListsServers(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { provider, envVars }: PoolAccess,
+  pool: ServerPoolApi,
+  remote: RemoteExec,
+  command: string,
+): Promise<void> {
+  const file = `${posix.dirname(poolRecipePath(plan.app.name))}/${POOL_SLOTS_FILE}`;
+  const read = await remote.run(`cat '${file}' 2>/dev/null`, { timeoutMs: 30_000 });
+  // Without a whole record there is nothing to compare: the program starts again from the list.
+  const known = (parsePoolSlots(read.stdout)?.slots ?? []).filter(
+    ({ state, id }) => id !== undefined && LISTED.includes(state),
+  );
+  if (known.length === 0) return;
+  const { resources } = await pool.list();
+  const listed = new Set(resources.map((resource) => encodeURIComponent(resource.id)));
+  if (known.some(({ id }) => listed.has(id as string))) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The new token lists none of ${plan.app.name}'s servers on demand (${listText(known.map((slot) => slot.name))}), so it isn't one for their project at ${provider.displayName}. With it OpsCrew would take them for deleted while they cost money. The token on app wasn't changed.`,
+    {
+      hint: `Create the token in the project that has these servers, set ${listText(envVars)} to it, and run \`${command}\` again. If you deleted them at ${provider.displayName} yourself, first remove ${file} on app: the program there makes it again from the provider's list.`,
+    },
+  );
+}
+
 /**
  * `opscrew rotate controller-token`: checks the new credential in the environment, then replaces
  * the one on `app` through a host plan approved by hash.
@@ -135,7 +183,8 @@ export async function rotateAutoscaleControllerToken(
       },
     );
   }
-  const result = await probe(deps, access, options.pool ?? access.open(credential));
+  const pool = options.pool ?? access.open(credential);
+  const result = await probePool(deps, access, pool);
   if (!result.ok) {
     throw new OpsCrewError("PHASE_PRECONDITION", deps.redactor.redact(result.reason), {
       hint: `Set ${listText(envVars)} to a token that reaches this app's pool alone, then run \`${options.command}\` again.`,
@@ -149,6 +198,7 @@ export async function rotateAutoscaleControllerToken(
       `OpsCrew has no recorded SSH connection to "app" for "${plan.app.name}". Run \`opscrew provision\` from this computer first.`,
     );
   }
+  await requireListsServers(deps, plan, access, pool, remote, options.command);
   const text = poolCredentialText(credential);
   return approveAndApplyHostPlan(deps, {
     plan: planPoolCredential({ app: plan.app.name, credential: text }),
@@ -204,7 +254,7 @@ export async function reprobeAutoscalePoolToken(
     };
   }
   try {
-    const result = await probe(deps, access, options.pool ?? access.open(credential));
+    const result = await probePool(deps, access, options.pool ?? access.open(credential));
     return result.ok
       ? { status: "ok" }
       : { status: "failed", detail: deps.redactor.redact(result.reason) };

@@ -508,7 +508,7 @@ const POOL_WORDS: Record<PoolServerSummary["state"], (server: PoolServerSummary)
   waiting: (s) => `none, and no new one${when("before", s.until) || " yet"}`,
   asked: () => "about to be made",
   unsure: (s) =>
-    `making it failed, and something of it may be there and cost money; no new one${when("before", s.until) || " yet"}`,
+    `making it failed or your provider doesn't list it any more, so something of it may be there and cost money; no new one${when("before", s.until) || " yet"}`,
   making: (s) => `being made${when("since", s.since)}`,
   ready: (s) => `ready${when("since", s.since)}`,
   spare: () => "ready, without a copy: it goes unless the app needs it soon",

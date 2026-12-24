@@ -26,7 +26,13 @@ import { planProvider, providerProfile } from "../providers";
 import { checkProvider, providerBucket } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { removeMailcowSecrets } from "../provision/mailcow-secrets";
-import { createdServersLine, removeCreatedServers } from "../provision/pool-removal";
+import {
+  createdServersLine,
+  forgetEmptiedPool,
+  type PoolRemovalInput,
+  previewCreatedServers,
+  removeCreatedServers,
+} from "../provision/pool-removal";
 import { placeWords } from "../retarget/sides";
 import {
   deleteRegistrations,
@@ -114,7 +120,7 @@ import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns }
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
-import { removePoolOnly } from "./pool";
+import { destroyCommands, poolScriptLine, removePoolOnly } from "./pool";
 import { destroyPortainer } from "./portainer";
 import { destroySharedPreviews } from "./previews";
 import { destroyCloudflareWorkers, destroyGithubPages } from "./serverless";
@@ -698,7 +704,8 @@ async function destroyDeployment(
   // Nor while other environments send to this one's monitoring server.
   await requireNoMonitoringSenders(deps, plan);
   // Nor while another environment's previews run on this one's server (FR-2230).
-  const here = `opscrew destroy${(await planWhere(deps.paths.root, plan)).flag}`;
+  const where = await planWhere(deps.paths.root, plan);
+  const here = `opscrew destroy${where.flag}`;
   await requireNoSharedPreviews(deps.paths, `destroying ${deps.paths.environment}`, here);
   // Previews on another environment's server: they go, and that server stays.
   if (plan.environment?.previews?.server !== undefined) {
@@ -721,7 +728,13 @@ async function destroyDeployment(
   // 1. Preconditions. With nothing deployed, only what a stopped provision left in OpsCrew's
   // shared Cloudflare rules, when the record lists any.
   if (!(await exists(tfstateFile(deps.paths))) && !hasDeployment(plan)) {
-    const pool = await removePoolOnly(deps, plan, { services, command: here });
+    const pool = await removePoolOnly(deps, plan, {
+      ...destroyCommands(plan, where.flag, options),
+      services,
+      // A server its provider cancels runs on until the end of its term.
+      appDeleted: plan.deployment.destroyedAt !== undefined && cancelTerm(provider) === undefined,
+      planOnly: options.planOnly,
+    });
     const removed = await removeSharedOnly(deps, plan, services);
     if (removed !== undefined) return removed;
     if (pool !== undefined) return pool;
@@ -923,6 +936,16 @@ async function destroyDeployment(
   const withData = unkept.filter((s) => s.data.serverData);
   if (withData.length > 0) deps.reporter.info(dataSnapshotOffer(plan, withData, flag));
   for (const note of checkPauseNote(plan, uptime)) deps.reporter.info(note);
+  const poolRemoval: PoolRemovalInput = {
+    ...destroyCommands(plan, flag, options),
+    plan,
+    what: "everything",
+    phase: "provision",
+    appDeleted: !serverInState && cancelTerm(provider) === undefined,
+    services,
+  };
+  const pool =
+    options.planOnly === true ? await previewCreatedServers(deps, poolRemoval) : undefined;
   const confirmation = {
     name,
     confirmPrompt: destroyConfirmPrompt(name, provider),
@@ -933,6 +956,7 @@ async function destroyDeployment(
     ...(warning ? { dataWarning: warning } : {}),
     ...(cloudflarePlan !== undefined ? { cloudflarePlan } : {}),
     ...(servers.length > 0 ? { servers } : {}),
+    ...(pool === undefined ? {} : { pool: { script: poolScriptLine(poolRemoval, pool) } }),
   };
   // The app's name, then each extra cloud server's own name (including any dropped from plan.yaml still in state).
   await confirmDeletion(session, confirmation, options.confirm)
@@ -971,13 +995,7 @@ async function destroyDeployment(
   try {
     // The servers autoscaling made, while `app` can still delete them: if any is left, nothing else
     // is deleted.
-    poolApprovals = await removeCreatedServers(deps, {
-      plan,
-      what: "everything",
-      command,
-      phase: "provision",
-      services,
-    });
+    poolApprovals = await removeCreatedServers(deps, poolRemoval);
     // Another environment's monitoring server this one sends to: left first, over its
     // owner's login, while nothing is deleted yet.
     monitoringApprovals = await leaveSharedMonitoring(deps, plan, services);
@@ -1016,6 +1034,7 @@ async function destroyDeployment(
       serverIds,
     });
     serverGone = true;
+    if (serverInState && cancelTerm(provider) === undefined) await forgetEmptiedPool(deps);
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {
         ...(services.sleep ? { sleep: services.sleep } : {}),

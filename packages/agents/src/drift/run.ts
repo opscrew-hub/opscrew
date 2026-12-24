@@ -1,6 +1,6 @@
 import { type HostFacts, inspectHost } from "@opscrew/connector-ssh-host";
 import type { ResourceChange } from "@opscrew/contracts";
-import { tfstateFile } from "@opscrew/core";
+import { isUserFacingError, tfstateFile } from "@opscrew/core";
 import { usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -25,7 +25,7 @@ import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
 import { stateHoldsNothing } from "../shared/infra-state";
-import { leftPoolLine } from "../shared/pool-record";
+import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
 import { adoptionDrift } from "./adopted";
@@ -100,8 +100,23 @@ const NO_CLOUD_RESOURCES_NOTE =
  * one (`previewRecipeDrift`).
  */
 export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Promise<DriftReport> {
-  const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  try {
+    return await driftOf(deps, plan, options);
+  } catch (error) {
+    // Servers on demand cost money, also when the check stops before it comes to them (100).
+    const pool = isUserFacingError(error) ? await unreadPoolLine(deps, plan) : undefined;
+    if (pool !== undefined) deps.reporter.warn(pool);
+    throw error;
+  }
+}
+
+async function driftOf(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: DriftOptions,
+): Promise<DriftReport> {
+  const services = options.services ?? {};
   const ownServer = plan.target.provider === "own";
   // Previews on another environment's server (spec.md US9): only their root and their recipe are
   // theirs; the server and its setup are that environment's (`opscrew drift --env <it>`).

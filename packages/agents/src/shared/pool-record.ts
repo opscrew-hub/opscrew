@@ -30,6 +30,9 @@ import { commandFlags } from "../environments/choice";
 
 const PoolRecordSchema = z.object({
   version: z.literal(1),
+  /** The app and the environment its servers were made for: what their labels at the provider say. */
+  app: z.string().min(1),
+  environment: z.string().min(1),
   provider: CloudProviderSchema,
   location: z.string().min(1),
   servers: z
@@ -45,6 +48,11 @@ const PoolRecordSchema = z.object({
       }),
     )
     .min(1),
+  /**
+   * The provider's list was empty while `app` never answered: the program there may make servers
+   * again, until `app` was seen without it, was deleted, or the user confirms that it is gone.
+   */
+  emptied: z.literal(true).optional(),
 });
 export type PoolRecord = z.infer<typeof PoolRecordSchema>;
 
@@ -56,13 +64,21 @@ export function poolRecordFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "pool.json");
 }
 
+/** A plan as the record needs it: its pool, and the names its servers' labels carry. */
+export type PoolPlan = PoolFields & {
+  readonly app: { readonly name: string };
+  readonly environment?: { readonly name: string } | undefined;
+};
+
 /** `plan`'s pool as the record has it; undefined without one. */
-export function poolRecordOf(plan: PoolFields): PoolRecord | undefined {
+export function poolRecordOf(plan: PoolPlan): PoolRecord | undefined {
   const pool = plan.scaling?.pool;
   const servers = poolServers(plan);
   if (pool === undefined || servers.length === 0) return undefined;
   return {
     version: 1,
+    app: plan.app.name,
+    environment: plan.environment?.name ?? "prod",
     provider: pool.provider,
     location: pool.location,
     servers: servers.map(({ name, serverType, hourlyPrice: { amount, currency } }) => ({
@@ -82,6 +98,27 @@ export async function readPoolRecord(
 ): Promise<PoolRecord | undefined> {
   const read = await readPoolFile(paths);
   return read === undefined || read === "gone" ? undefined : read;
+}
+
+/**
+ * Stops a command that would delete this computer's record with its folder (`env remove`, `app
+ * remove`) while the record names a pool.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, also when the record can't be read.
+ */
+export async function requireNoPoolOnRecord(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  words: { what: string; destroy: string; again: string },
+): Promise<void> {
+  const record = await readPoolRecord(paths);
+  if (record === undefined) return;
+  const names = record.servers.map((server) => server.name);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${words.what} may still have servers OpsCrew made on demand at ${record.provider} (${listText(names)})${poolCostText(record, names)}, and only this computer's record names them. OpsCrew removed none of its files.`,
+    {
+      hint: `Run \`${words.destroy}\` first: it deletes them. Then run \`${words.again}\` again.`,
+    },
+  );
 }
 
 /** {@link readPoolRecord}, or `gone` once this computer saw the provider's list empty. */
@@ -119,6 +156,24 @@ export async function writePoolRecord(
  */
 export async function clearPoolRecord(paths: Pick<ProjectPaths, "stateDir">): Promise<void> {
   await writeFileAtomic(poolRecordFile(paths), `${JSON.stringify({ version: 1, gone: true })}\n`);
+}
+
+/**
+ * Stops when `record`'s servers were made for another app name than the plan has now: their labels
+ * carry the old one, so a list with the new name would be empty while they exist and cost money.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export function requireSamePoolApp(record: PoolRecord, plan: PoolPlan): void {
+  const environment = plan.environment?.name ?? "prod";
+  if (record.app === plan.app.name && record.environment === environment) return;
+  const was = `${record.app} (${record.environment})`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The plan's app is ${plan.app.name} (${environment}), but the servers OpsCrew may have made on demand (${listText(record.servers.map((server) => server.name))}) carry the name ${was} at ${record.provider}. Under the new name OpsCrew would not find them, and they cost money. Nothing was changed.`,
+    {
+      hint: `Put ${record.app} back as app.name in opscrew/plan.yaml. To rename the app, first take scaling.pool out of the plan and run \`opscrew provision\`, which deletes them, then change the name.`,
+    },
+  );
 }
 
 /** A pool's place and the names it may have, as the record or a server's recipe has them. */
@@ -167,10 +222,12 @@ export function poolCostText(record: PoolRecord | undefined, names: readonly str
  */
 export async function leftPool(
   deps: Pick<PhaseDeps, "paths">,
-  plan: PoolFields,
+  plan: PoolPlan,
 ): Promise<PoolRecord | undefined> {
   const record = await readPoolRecord(deps.paths);
-  return record !== undefined && poolLeavesPlan(recordPlace(record), plan) ? record : undefined;
+  if (record === undefined) return undefined;
+  requireSamePoolApp(record, plan);
+  return poolLeavesPlan(recordPlace(record), plan) ? record : undefined;
 }
 
 /**
@@ -180,7 +237,7 @@ export async function leftPool(
  */
 export async function requireNoLeftPool(
   deps: Pick<PhaseDeps, "paths">,
-  plan: PoolFields & { readonly app: { readonly name: string } },
+  plan: PoolPlan,
   words: {
     why: string;
     again: string;
@@ -200,22 +257,34 @@ export async function requireNoLeftPool(
     {
       hint:
         words.leftHint?.(provision, toPosixRelative(root, poolRecordFile(deps.paths))) ??
-        `Run \`${provision}\`: it deletes them at the provider. Then run \`${words.again}\` again.`,
+        (words.again.startsWith("opscrew provision")
+          ? `Run \`${provision}\` again: it deletes them at the provider first.`
+          : `Run \`${provision}\`: it deletes them at the provider. Then run \`${words.again}\` again.`),
     },
   );
 }
 
+/** What `record` says once its list was empty while `app` never answered. */
+function emptiedLine(record: PoolRecord): string {
+  const names = record.servers.map((server) => server.name);
+  return `Servers on demand: ${record.provider} listed none when OpsCrew last looked, but the server app didn't answer, and the program on it may make ${listText(names)} again${poolCostText(record, names)}. This ends once OpsCrew sees app without that program or deletes app, or once you confirm that app is gone when \`opscrew destroy\` asks. Until then, look at the pool's project in the provider's console now and then.`;
+}
+
 /**
- * One line for `status` and `drift` on a pool that left the plan, or on a damaged record; undefined
- * without one.
+ * One line for `status` and `drift` on a pool that left the plan or whose end isn't sure, or on a
+ * damaged record; undefined without one.
  */
 export async function leftPoolLine(
   deps: Pick<PhaseDeps, "paths">,
-  plan: PoolFields,
+  plan: PoolPlan,
 ): Promise<string | undefined> {
   let record: PoolRecord | undefined;
   try {
     record = await leftPool(deps, plan);
+    if (record === undefined) {
+      const kept = await readPoolRecord(deps.paths);
+      if (kept?.emptied === true) return emptiedLine(kept);
+    } else if (record.emptied === true) return emptiedLine(record);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return errorText(error);
@@ -232,7 +301,7 @@ export async function leftPoolLine(
  */
 export async function unreadPoolLine(
   deps: Pick<PhaseDeps, "paths">,
-  plan: PoolFields,
+  plan: PoolPlan,
 ): Promise<string | undefined> {
   const left = await leftPoolLine(deps, plan);
   if (left !== undefined) return left;

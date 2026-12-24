@@ -267,10 +267,11 @@ function checkFlags(
   const asksName =
     kind === "access-token" ||
     kind === "services" ||
+    kind === "controller-token" ||
     (request.kind === "key" && request.which === "deploy-key");
   if (flags.confirm !== undefined && !asksName) {
     throw refuse(
-      "--confirm goes only with the app's secrets, access-token and deploy-key, whose rotations can ask for the app's name.",
+      "--confirm goes only with the app's secrets, access-token, deploy-key and controller-token, whose rotations can ask for a name.",
       `Run \`${command}\` without --confirm.`,
     );
   }
@@ -606,11 +607,18 @@ async function rotate(
     wrapApprovals: rotationApprovals(ctx, { hashes, confirm, yes: flags.yes === true }),
   });
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  // The controller token's plan asks for the app and its environment, as every controller's does.
+  const [typed, what] =
+    request.kind === "controller-token"
+      ? [`${plan.app.name}-${name}`, "the app's name and its environment"]
+      : [plan.app.name, "the app's name"];
   checkConfirmName(
     confirm,
-    plan.app.name,
-    "the app's name",
-    `Give --confirm ${plan.app.name}, the name of the app.`,
+    typed,
+    what,
+    request.kind === "controller-token"
+      ? `Give --confirm ${typed}.`
+      : `Give --confirm ${typed}, the name of the app.`,
   );
   const services = servicesOf(ctx);
   const provision = services.provision ?? {};
@@ -943,7 +951,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--confirm <app>",
-      "In a script, with --approve: the app's name, for a rotation that logs users out or replaces a resource (app secrets, access-token, deploy-key on a cloud server)",
+      "In a script, with --approve: the app's name, for a rotation that logs users out or replaces a resource (app secrets, access-token, deploy-key on a cloud server); for controller-token <app>-<env>",
     )
     .option(
       "--yes",
