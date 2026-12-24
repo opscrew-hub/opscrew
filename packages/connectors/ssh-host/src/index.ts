@@ -399,6 +399,7 @@ export {
   renderCryptMoveInScript,
   renderCryptMoveInventoryScript,
   renderCryptMoveOutScript,
+  type StaleCopy,
 } from "./crypt-move";
 export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {

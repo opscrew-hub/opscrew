@@ -24,6 +24,7 @@ import {
   applyCryptMoveOut,
   CRYPT_DATA_KEY_RE,
   type CryptFacts,
+  type CryptMoveInventory,
   type CryptMoveItem,
   type CryptMovePlan,
   cryptFilePath,
@@ -59,7 +60,7 @@ import {
 } from "@opscrew/secops";
 import type { CheckSettings } from "../check/settings";
 import type { PhaseDeps } from "../context";
-import { requireOneCopy } from "../crypt/copies";
+import { requireOneCopy, wayBack } from "../crypt/copies";
 import { lockedSentenceForPlan } from "../crypt/sentence";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { knownRecipients, sopsBinary } from "../secrets/store";
@@ -430,6 +431,27 @@ export async function writeEncryptedHeaderBackup(
 const MOVE_SIZE_NOTE =
   "The sizes are what is there now. The app can go on writing: the plan's hash doesn't depend on them.";
 
+/** Said when the move goes on where an interrupted one stopped. */
+const MOVE_GOES_ON_NOTE =
+  "An earlier move was interrupted. This one goes on from there: what is moved already stays where it is.";
+
+/** What the server's disk holds that a move into the volume brings in or clears away. */
+type PlainData = Pick<CryptMoveInventory, "items"> &
+  Partial<Omit<CryptMoveInventory, "items">> & { composeYaml: string };
+
+/** Runs an approved move, with the way back to the older copy when it only finishes one. */
+async function runMove(move: Promise<void>, plan: CryptMovePlan, command: string): Promise<void> {
+  try {
+    await move;
+  } catch (error) {
+    const hint = wayBack(plan, command);
+    if (hint === undefined || !(error instanceof OpsCrewError) || error.hint !== undefined) {
+      throw error;
+    }
+    throw new OpsCrewError(error.code, error.message, { hint });
+  }
+}
+
 /** Input to {@link provisionDataEncryption}. */
 export interface ProvisionDataEncryptionInput {
   plan: DeployPlan;
@@ -452,18 +474,11 @@ export interface ProvisionDataEncryptionInput {
   /** Optional test seam overriding `refreshRecoveryCopy` sealed before formatting (Finding 7). */
   refreshRecovery?: (deps: PhaseDeps, plan: DeployPlan) => Promise<RefreshRecoveryResult>;
   /**
-   * The app's unencrypted data on the server's disk, when there is any: it moves in once the
-   * volume is known to hold none.
+   * The app's unencrypted data on the server's disk, when there is any, or what an interrupted
+   * move left there: it moves in once the volume is known to hold none. Every item holds data
+   * unless `filled` says which do.
    */
-  moveIn?:
-    | {
-        items: readonly CryptMoveItem[];
-        snapshotsBytes?: number;
-        /** The paths among them that hold data; every item's unless said. */
-        filled?: readonly string[];
-        composeYaml: string;
-      }
-    | undefined;
+  moveIn?: PlainData | undefined;
   command: string;
   phase: PhaseName;
   planOnly?: boolean;
@@ -531,16 +546,18 @@ export async function provisionDataEncryption(
       },
     );
   }
-  const { moveIn } = input;
+  let { moveIn } = input;
   const requireEmptyVolume = async () => {
     if (moveIn === undefined) return;
     requireOneCopy({
       app,
       command: input.command,
       plain: {
-        items: [...moveIn.items],
+        items: moveIn.items,
         snapshotsBytes: moveIn.snapshotsBytes ?? 0,
-        filled: [...(moveIn.filled ?? moveIn.items.map(({ sourcePath }) => sourcePath))],
+        filled: moveIn.filled ?? moveIn.items.map(({ sourcePath }) => sourcePath),
+        stale: moveIn.stale ?? [],
+        newest: moveIn.newest ?? {},
       },
       inside: await inspectCryptMoveInventory(input.remote, app, "out", {
         rootImage: IMAGES.caddy.ref,
@@ -711,7 +728,16 @@ export async function provisionDataEncryption(
       `The plan that moves the unencrypted data of ${app} into its encrypted volume follows once the volume is open: it is locked now, so OpsCrew can't see whether it holds data already. The run that applies the plans opens it, then asks for that approval separately.`,
     );
   } else if (moveIn !== undefined) {
-    if (!facts.mounted && input.planOnly !== true) await requireEmptyVolume();
+    if (!facts.mounted && input.planOnly !== true) {
+      // What an interrupted move left can only be told apart with both copies in sight.
+      if (moveIn.marker !== undefined || (moveIn.stale ?? []).length > 0) {
+        const now = await inspectCryptMoveInventory(input.remote, app, "in", {
+          rootImage: IMAGES.caddy.ref,
+        });
+        moveIn = { ...now, composeYaml: moveIn.composeYaml };
+      }
+      await requireEmptyVolume();
+    }
     const planned = planCryptMoveIn({
       app,
       backing: crypt.backing,
@@ -719,16 +745,19 @@ export async function provisionDataEncryption(
       snapshotsBytes: moveIn.snapshotsBytes ?? 0,
       composeYaml: moveIn.composeYaml,
     });
+    const summary = [
+      planned.plan.summary,
+      ...(moveIn.marker === undefined ? [] : [MOVE_GOES_ON_NOTE]),
+      `Plan hash: ${planned.planHash}`,
+    ];
     if (input.planOnly === true) {
-      deps.reporter.info(
-        [planned.plan.summary, `Plan hash: ${planned.planHash}`, MOVE_SIZE_NOTE].join("\n"),
-      );
+      deps.reporter.info([...summary, MOVE_SIZE_NOTE].join("\n"));
       moveInResult = { plan: planned.plan, planHash: planned.planHash, applied: false };
     } else {
       const approval = await deps.approvals.request({
         kind: "host-apply",
         title: `Move existing data of ${app} into the encrypted container`,
-        details: `${planned.plan.summary}\nPlan hash: ${planned.planHash}`,
+        details: summary.join("\n"),
         planHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
       });
@@ -737,16 +766,19 @@ export async function provisionDataEncryption(
           plan: "encryption move-in plan",
           ...(approval.reason ? { reason: approval.reason } : {}),
           unchanged:
-            "What was to move stays unencrypted on the server's disk, and the app runs on as before.",
+            moveIn.marker === undefined
+              ? "What was to move stays unencrypted on the server's disk, and the app runs on as before."
+              : "What the interrupted move left stays as it is on the server.",
           hint: `Run \`${input.command} --approve ${planned.planHash} --confirm ${planned.plan.confirmPhrase}\` to move the data, or \`${input.command}\` to be asked again. Until then OpsCrew opens no pull request that starts the app in the encrypted volume.`,
         });
       }
-      await applyCryptMoveIn(input.remote, planned.plan, {
+      const move = applyCryptMoveIn(input.remote, planned.plan, {
         approvedHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
         composeYaml: moveIn.composeYaml,
         rootImage: IMAGES.caddy.ref,
       });
+      await runMove(move, planned.plan, input.command);
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
@@ -786,6 +818,8 @@ export interface RemoveDataEncryptionInput {
   items: readonly CryptMoveItem[];
   snapshotsBytes?: number;
   composeYaml: string;
+  /** An earlier move was interrupted, and this one goes on from there. */
+  interrupted?: boolean;
   command: string;
   phase: PhaseName;
   planOnly?: boolean;
@@ -821,6 +855,7 @@ export async function removeDataEncryption(
   });
   const details = [
     planned.plan.summary,
+    ...(input.interrupted === true ? [MOVE_GOES_ON_NOTE] : []),
     DATA_ENCRYPTION_SOPS_KEPT_NOTE,
     `Plan hash: ${planned.planHash}`,
   ].join("\n");
@@ -884,13 +919,14 @@ export async function removeDataEncryption(
   }
   await deps.approvals.assertApprovedHostPlan(planned.planHash, { allowDestroy: true });
 
-  await applyCryptMoveOut(input.remote, planned.plan, {
+  const move = applyCryptMoveOut(input.remote, planned.plan, {
     approvedHash: planned.planHash,
     allowDestroy: true,
     confirmPhrase: planned.plan.confirmPhrase,
     composeYaml: input.composeYaml,
     rootImage: IMAGES.caddy.ref,
   });
+  await runMove(move, planned.plan, input.command);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",

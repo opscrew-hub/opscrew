@@ -1,8 +1,9 @@
-export { copiesText, type DataCopy, dataCopies, requireOneCopy } from "./copies";
+export { copiesText, type DataCopy, dataCopies, requireOneCopy, staleCopies } from "./copies";
 export {
   isDataEncrypted,
   readUnlockedState,
   refuseEncryptedMove,
+  requireNoUnfinishedMove,
   requireUnlocked,
   requireUnlockedHost,
 } from "./guard";

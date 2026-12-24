@@ -6,24 +6,29 @@
 import {
   appDirs,
   applyHostPlan,
+  CRYPT_MOVE_FILE,
   type CryptMovePlan,
   cryptConfigPath,
   cryptMountPoint,
   inspectCryptMoveInventory,
   inspectDataCrypt,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, PhaseName } from "@opscrew/contracts";
+import type { ApprovalRecord, PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { githubEnvironment, IMAGES, runtimeDir } from "@opscrew/iac-templates";
-import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import { repositoryCheckSettings } from "../check/settings";
 import type { PhaseDeps } from "../context";
+import { requireOneCopy } from "../crypt/copies";
+import { rebuiltDatabaseSentence } from "../crypt/sentence";
+import { commandFlags } from "../environments/choice";
 import type { HostAdapterApi, HostPlanOutcome } from "../shared/host-plan";
 import { deployShell } from "../status/certificates";
 import type { GitHubSetup } from "./credentials";
 import { provisionDataEncryption, removeDataEncryption } from "./data-encryption";
 import type { OwnServerRun } from "./own";
 import { follows } from "./plan-steps";
+import { deletedStorageVolumes, storageVolumeName } from "./servers";
 import type { ProvisionServices } from "./types";
 
 const ROOT_IMAGE = { rootImage: IMAGES.caddy.ref };
@@ -61,6 +66,49 @@ export interface DataEncryptionStepResult {
   applied: boolean;
 }
 
+/**
+ * Whether the app's server still has its encrypted container, or an unfinished move of its data;
+ * `undefined` when the server can't be asked.
+ */
+async function hasContainer(remote: RemoteExec, app: string): Promise<boolean | undefined> {
+  const folder = appDirs(app).app;
+  const probe = await remote
+    .run(
+      `if [ -d '${folder}/.crypt' ] || [ -e '${folder}/${CRYPT_MOVE_FILE}' ] || [ -d '${cryptMountPoint(app)}' ] || [ -e '${cryptConfigPath(app)}' ]; then printf 'present\\n'; else printf 'absent\\n'; fi`,
+    )
+    .catch(() => undefined);
+  const said = probe?.exitCode === 0 ? probe.stdout.trim() : "";
+  return said === "present" ? true : said === "absent" ? false : undefined;
+}
+
+/**
+ * Stops an infrastructure plan that deletes or replaces the volume of the app's encrypted data
+ * while the server still has the container on it, or can't be asked: the data goes with it.
+ * @throws OpsCrewError `PHASE_PRECONDITION`
+ */
+export async function refuseDataVolumeDeletion(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: Pick<ProvisionServices, "remote">,
+  changes: Parameters<typeof deletedStorageVolumes>[0],
+  command: string,
+): Promise<void> {
+  if (!deletedStorageVolumes(changes).includes(APP_SERVER)) return;
+  const remote = await deployShell(deps, plan, services);
+  const held = remote === undefined ? undefined : await hasContainer(remote, plan.app.name);
+  if (held === false) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This plan deletes ${storageVolumeName(plan, APP_SERVER)}, the volume of the app's encrypted data, and ${held === true ? "the app's encrypted container is still on it" : "OpsCrew could not check on the server that nothing of the app is left on it"}. OpsCrew applied nothing.`,
+    {
+      hint:
+        held === true
+          ? `Turn encryption off first (remove \`dataEncryption\` from \`opscrew/plan.yaml\`), then run \`${command}\`: it moves the data to the server's disk before it deletes the volume.`
+          : `Run \`${command}\` again once the server is reachable over SSH. If the server is gone for good, delete the volume yourself in your provider's console first.`,
+    },
+  );
+}
+
 const NOTHING: DataEncryptionStepResult = { hostPlans: [], approvals: [], applied: false };
 
 /**
@@ -77,6 +125,14 @@ export async function dataEncryptionStep(
   const { plan, ownRun, files } = input;
   const compose = files.find((file) => file.path === `${runtimeDir(plan)}/compose.yaml`)?.content;
   const enabled = plan.dataEncryption !== undefined;
+  const rebuilt = enabled
+    ? rebuiltDatabaseSentence(plan.deployment.postgresDataGenerations)
+    : undefined;
+  if (rebuilt !== undefined) {
+    throw new OpsCrewError("PHASE_PRECONDITION", `${rebuilt} Nothing was changed on the server.`, {
+      hint: `Remove \`dataEncryption\` from \`opscrew/plan.yaml\` (or run \`opscrew design --no-encrypt-data\`), then run \`${input.command}\` again.`,
+    });
+  }
   if (!enabled && !(input.hadDeployment && compose !== undefined)) return NOTHING;
   if (ownRun === undefined && !isCloudTarget(plan.target)) return NOTHING;
   const remote = ownRun?.session.remote ?? (await deployShell(deps, plan, input.services));
@@ -119,18 +175,41 @@ export async function dataEncryptionStep(
   };
 
   if (!enabled) {
-    const probe = await remote.run(
-      `if [ -d '${appDirs(app).app}/.crypt' ] || [ -d '${cryptMountPoint(app)}' ] || [ -e '${cryptConfigPath(app)}' ]; then printf 'present\\n'; else printf 'absent\\n'; fi`,
-    );
-    if (probe.exitCode !== 0 || probe.stdout.trim() !== "present") return NOTHING;
+    if ((await hasContainer(remote, app)) !== true) return NOTHING;
     const { backing } = await inspectDataCrypt(remote, app, ROOT_IMAGE);
-    if (backing === null || backing === undefined) return NOTHING;
     const inventory = await inspectCryptMoveInventory(remote, app, "out", ROOT_IMAGE);
+    // The config goes near the end of a move out, whose record goes last.
+    if (!backing && inventory.marker?.direction !== "out") return NOTHING;
+    if (inventory.locked) {
+      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+      const unlock = `opscrew unlock${flags}`;
+      if (input.planOnly === true) {
+        follows(
+          deps,
+          input.later,
+          `The plan that moves the data of ${app} out of its encrypted volume follows once the volume is open: it is locked now. Run \`${unlock}\`, then this command again.`,
+        );
+        return NOTHING;
+      }
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The encrypted volume of ${app} is locked, so OpsCrew can't move its data out to turn encryption off. Nothing was changed.`,
+        { hint: `Run \`${unlock}\`, then \`${input.command}\` again.` },
+      );
+    }
+    requireOneCopy({
+      app,
+      command: input.command,
+      plain: await inspectCryptMoveInventory(remote, app, "in", ROOT_IMAGE),
+      inside: inventory,
+      turningOff: true,
+    });
     const removed = await removeDataEncryption(deps, {
       ...common,
-      previousBacking: backing,
+      previousBacking: backing ?? "file",
       items: inventory.items,
       snapshotsBytes: inventory.snapshotsBytes,
+      interrupted: inventory.marker !== undefined,
       composeYaml: compose as string,
     });
     const key = removed.unlockKeyRemoved;
@@ -160,7 +239,9 @@ export async function dataEncryptionStep(
   if (compose !== undefined) {
     // Whatever earlier runs did or the plan records: what is on the server's disk decides.
     const plain = await inspectCryptMoveInventory(remote, app, "in", ROOT_IMAGE);
-    if (plain.filled.length > 0) moveIn = { ...plain, composeYaml: compose };
+    if (plain.filled.length > 0 || plain.stale.length > 0 || plain.marker !== undefined) {
+      moveIn = { ...plain, composeYaml: compose };
+    }
   }
   const result = await provisionDataEncryption(deps, {
     ...common,

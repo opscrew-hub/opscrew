@@ -254,7 +254,7 @@ import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
 import { edgeOriginStep } from "./edge-origin-step";
 import { setupThirdPartyEdge } from "./edge-origin-token";
-import { dataEncryptionStep } from "./encryption-step";
+import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   platformEnvironmentName,
@@ -1791,6 +1791,28 @@ async function provisionFlow(
     deps.reporter.warn(warning);
     return [warning];
   };
+  // Encryption at rest that was turned off: the infrastructure plan deletes its volume, so the
+  // app's data is moved out before that plan is made (7b-4 finds nothing left to do then).
+  if (commits && ownRun === undefined && plan.dataEncryption === undefined) {
+    const off = await dataEncryptionStep(deps, {
+      plan,
+      services,
+      hadDeployment,
+      files,
+      outputs: async () => ({}),
+      repository,
+      github,
+      command,
+      phase,
+    });
+    for (const approval of off.approvals) approvals.push(approvalEntry(approval));
+    if (off.approvals.length > 0) {
+      await writePlanIfChanged(
+        deps,
+        persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+      );
+    }
+  }
   // A server the plan removes at a provider that cancels it at the end of its term.
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
@@ -1817,6 +1839,7 @@ async function provisionFlow(
       // A saved plan's servers taken over are named from its imports (it is not planned again).
       approvalNotes: async (saved) => {
         refuseVolumeShrink(saved);
+        await refuseDataVolumeDeletion(deps, plan, services, saved.changes, command);
         // Open SSH to the storage server only when the saved plan deletes a volume (R5).
         const storageRemoval =
           deletedStorageVolumes(saved.changes).length > 0

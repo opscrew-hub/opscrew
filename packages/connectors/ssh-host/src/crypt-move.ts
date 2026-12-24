@@ -740,7 +740,7 @@ if ! mountpoint -q "$MOUNT_POINT"; then
 fi
 # Whatever this plan doesn't move out would go with the volume.
 check_all_planned() {
-  for _dir in "$MOUNT_POINT"/data/* "$MOUNT_POINT"/volumes/*; do
+  for _dir in "$MOUNT_POINT"/data/* "$MOUNT_POINT"/data/.[!.]* "$MOUNT_POINT"/volumes/*; do
     [ -d "$_dir" ] || continue
     _key="\${_dir#"$MOUNT_POINT"/}"
     case "$todo" in *" $_key:"*) continue ;; esac
