@@ -18,12 +18,14 @@ import { promisify } from "node:util";
 import { NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { selectEngine } from "@opscrew/iac-engine";
-import { readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { placedEngine } from "../shared/managed-place";
 import { managedCloudProject, provisionWithValues } from "../testing/managed-cloud";
 import { FakeResourceManager } from "./__fixtures__/resource-manager";
+import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
+import { runAzureDesign } from "./design";
 import { azureEngineEnv } from "./loader";
 
 const run = promisify(execFile);
@@ -291,7 +293,8 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       redactor: deps.redactor,
     });
     const engine = placedEngine(deps, plan, tofu);
-    const again = () => provisionWithValues("azure", deps, { plan, engine, planOnly: true });
+    const again = (of: DeployPlan = plan) =>
+      provisionWithValues("azure", deps, { plan: of, engine, planOnly: true });
     /** Applies `first`, OpsCrew's plan or another of the same files. */
     const apply = async (first: { planFile: string; planHash: string }) => {
       const env = azureEngineEnv(deps.env);
@@ -300,7 +303,13 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       expect(done.ok ? "" : done.log.slice(done.log.indexOf("Error:"))).toBe("");
     };
     const infra = path.join(deps.paths.root, plan.infra.dir);
-    return { deps, engine, infra, again, apply };
+    /** What the state says is there, and what the design makes. */
+    const parts = async () => {
+      if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+      const is = await deployedParts(deps, plan, plan.target.compute);
+      return { is, planned: partsOfTarget(plan.target) };
+    };
+    return { deps, engine, infra, again, apply, parts };
   };
   const planned = async (input: App) => (await designed(input)).again();
   /** The names that the plan gives what Azure lets no two customers share. */
@@ -339,8 +348,11 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     "has nothing to change once $compute with $engine $sets is there and deployed, nor what is set there by hand",
     async (variant) => {
       const azure = new FakeResourceManager();
-      const { again, apply } = await designed({ ...variant, at: await listen(azure) });
+      const { again, apply, parts } = await designed({ ...variant, at: await listen(azure) });
       await apply((await again()).planSummary);
+      // OpsCrew reads from the state what its design made.
+      const { is, planned: made } = await parts();
+      expect(is).toEqual(made);
       azure.deploy("shop.azurecr.io/shop-api:1");
       azure.setByHand();
       const { planSummary: second } = await again();
@@ -354,6 +366,47 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     },
     1_500_000,
   );
+
+  it("says of a later design what the engine then plans to delete", async () => {
+    const at = await listen(new FakeResourceManager());
+    const app = { compute: "container-apps", engine: "postgres", sets: [], at } as const;
+    const { deps, again, apply, parts } = await designed(app);
+    await apply((await again()).planSummary);
+    const { is } = await parts();
+    if (is === undefined) throw new Error("the state says nothing");
+    for (const [optionId, setFlags, deleted] of [
+      ["azure-balanced", [], []],
+      ["azure-balanced", ["database.geoRedundantBackup=true"], ["database"]],
+      ["azure-balanced", ["compute.zoneRedundant=true"], ["compute"]],
+      ["azure-balanced", ["compute=app-service"], ["compute"]],
+      // Everything that changes in place.
+      [
+        "azure-balanced",
+        [
+          "database.sku=B_Standard_B1ms",
+          "database.backupRetentionDays=14",
+          "cache.sku=Balanced_B1",
+          "cache.highAvailability=true",
+          "storage.replication=GRS",
+          "observability.logsRetentionDays=60",
+          "compute.maxReplicas=3",
+        ],
+        [],
+      ],
+      ["azure-production-ha", [], ["compute", "database"]],
+    ] as const) {
+      const { plan, target } = await runAzureDesign(deps, {
+        optionId,
+        setFlags: [...setFlags],
+        preview: true,
+      });
+      const { planSummary } = await again(plan);
+      const by = [optionId, ...setFlags].join(" ");
+      expect([...plannedChanges(planSummary).deleted].sort(), by).toEqual([...deleted]);
+      expect([...deletedParts(is, partsOfTarget(target))].sort(), by).toEqual([...deleted]);
+    }
+    expect(unanswered).toEqual([]);
+  }, 1_500_000);
 
   /**
    * What OpsCrew 0.2.17 rendered otherwise for the computes whose settings go with an upgrade: the

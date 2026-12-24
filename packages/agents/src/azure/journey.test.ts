@@ -855,6 +855,65 @@ describe("an app on Azure (#540)", () => {
     expect(azure.secrets.get("DATABASE-URL")).toContain(`:${azure.passwords[1]?.password}@`);
   });
 
+  describe("sets the database's password on every server that a plan makes", () => {
+    const deployed = async () => {
+      const made = await project({ engine: "postgres" });
+      const { deps, azure, engine, provision } = made;
+      await provision();
+      expect(azure.passwords).toHaveLength(1);
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      requests.length = 0;
+      const type = "azurerm_postgresql_flexible_server";
+      const pending = (action: "replace" | "update") => {
+        engine.pending = [
+          { address: `${type}.app`, type, name: "app", provider: "azurerm", action },
+        ];
+      };
+      const approval = () => requests.find(({ kind }) => kind === "iac-apply")?.details ?? "";
+      /** What the app signs in with is what the database's server has. */
+      const signsIn = () =>
+        expect(azure.secrets.get("DATABASE-URL")).toContain(
+          `:${azure.passwords.at(-1)?.password}@`,
+        );
+      return { ...made, pending, approval, signsIn };
+    };
+
+    it("also on one that replaces the app's", async () => {
+      const { azure, provision, pending, approval, signsIn } = await deployed();
+      pending("replace");
+      await provision();
+      expect(azure.passwords).toHaveLength(2);
+      signsIn();
+      expect(approval()).toMatch(/without its data.*sets a password of its own/);
+      // Once is enough.
+      expect((await provision()).applied).toBe(false);
+      expect(azure.passwords).toHaveLength(2);
+    });
+
+    it("also when the run stops right after the server is replaced", async () => {
+      const { azure, engine, provision, pending, signsIn } = await deployed();
+      pending("replace");
+      const { apply } = engine;
+      engine.apply = async () => ({ ok: false, outputs: {}, log: "Error: the Container App" });
+      await expect(provision()).rejects.toThrow();
+      expect(azure.passwords).toHaveLength(1);
+      // The new server is there, and the next plan has nothing to change.
+      engine.apply = apply;
+      engine.pending = [];
+      await provision();
+      expect(azure.passwords).toHaveLength(2);
+      signsIn();
+    });
+
+    it("but not on a server that only changes", async () => {
+      const { azure, provision, pending, approval } = await deployed();
+      pending("update");
+      expect((await provision()).applied).toBe(true);
+      expect(azure.passwords).toHaveLength(1);
+      expect(approval()).not.toMatch(/without its data|sets a password/);
+    });
+  });
+
   it("lists the backups of the server that the infrastructure made", async () => {
     const { deps, azure, engine, plan, provision } = await project({ engine: "mysql" });
     await provision();
