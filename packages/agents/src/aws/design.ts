@@ -35,6 +35,7 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { designLossTexts } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
@@ -394,6 +395,9 @@ export async function runAwsDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
+  if (deployed !== undefined && previous !== undefined) {
+    warnings.push(...(await designLossTexts(deps, previous, finalTarget)));
+  }
   const names = running.map((worker) => worker.name);
   if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
     throw new OpsCrewError(

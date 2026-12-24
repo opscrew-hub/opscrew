@@ -13,6 +13,7 @@ import type {
   ManagedCloudConnector,
   ManagedCloudProviderDefinition,
   ManagedCloudSecretWrite,
+  PlanSummary,
 } from "@opscrew/contracts";
 import { canonicalJson, errorText, listText, OpsCrewError } from "@opscrew/core";
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
@@ -34,6 +35,7 @@ import {
   splitSettingOf,
 } from "../shared/app-env";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { makesDatabase, replacesDatabase } from "../shared/cloud-data";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
 import {
@@ -113,6 +115,13 @@ export interface ManagedValues {
   readonly own?: readonly OwnService[];
   /** Of the plan's services: whether the app gets its address, for {@link storeManagedValues}. */
   readonly connected?: Readonly<Partial<Record<ManagedService, boolean>>>;
+  /**
+   * Before the approval, with the plan's changes: where they make the app's database, for the first
+   * time or anew, OpsCrew sets its password on it, whatever the record says of the one before. The
+   * record on this computer changes with `keep`, so the next run finishes one that stops halfway.
+   * @throws OpsCrewError `PHASE_PRECONDITION` when only the cloud's store has the password.
+   */
+  newDatabase?(changes: PlanSummary["changes"]): void;
   /** What else the approval says of the app's values. */
   readonly notes?: readonly string[];
   /** All of the app's settings, for a host whose deploy workflow writes them there. */
@@ -657,6 +666,7 @@ export async function gatherManagedValues(
     ),
   );
   const password = assembled.values.services[MANAGED_DATABASE]?.password;
+  let renewed = false;
   return {
     names,
     buildArgs: Object.fromEntries(build.filter(isPublic)),
@@ -696,7 +706,30 @@ export async function gatherManagedValues(
             }),
       };
     },
+    newDatabase: (changes) => {
+      if (!makesDatabase(changes)) return;
+      // An address this computer can't tell from the one of the database that goes.
+      const unsure = replacesDatabase(changes)
+        ? own.find(({ service, host }) => service === "database" && host === undefined)
+        : undefined;
+      if (connected.database === undefined && unsure === undefined) return;
+      const there = unsure?.names ?? held.filter((name) => variablesOf.database.includes(name));
+      if (there.length > 0) {
+        const names = listText(there);
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `This plan makes the app's database anew, and this computer doesn't know the password in ${names} at ${plugin.displayName}, so the app couldn't sign in to the new one. Nothing was changed.`,
+          {
+            hint: `Bring OpsCrew's values here with \`opscrew secrets restore\`, or use the computer that set the app up. If the app uses a database of your own, set ${names} to its address in this terminal. Then run \`${input.again}\` again.`,
+          },
+        );
+      }
+      if (password === undefined) return;
+      renewed = true;
+      if (recorded !== undefined) recorded = withoutLogin(recorded, password);
+    },
     keep: async () => {
+      if (renewed) await forgetDatabaseLogin(deps, plan);
       const values = moved.map(([name, value]) => ({ name, value }));
       recorded = await takeOver(deps, plan, values);
     },
@@ -1103,18 +1136,22 @@ export async function recordManagedValues(
   return record;
 }
 
+/** `record` without the values that sign in to the database with `password`. */
+function withoutLogin(record: RecordedValues, password: string): RecordedValues {
+  const app = Object.entries(record.app).filter(([, value]) => !value.includes(password));
+  return { ...record, app: Object.fromEntries(app) };
+}
+
 /**
- * Before the approved destroy: OpsCrew's record no longer says that the database has its password,
- * so the next provision sets it on the one it makes, whatever the store or the address say. The
- * password itself, and the user's own values, stay on this computer.
+ * Before the approved destroy, or an apply that makes the database anew: OpsCrew's record no longer
+ * says that the database has its password, so the next provision sets it on the one it makes,
+ * whatever the store or the address say. The password itself, and the user's own values, stay on
+ * this computer.
  */
 export async function forgetDatabaseLogin(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
   const [record, password] = await Promise.all([readAppValues(deps), databasePassword(deps)]);
   if (record === undefined || password === undefined) return;
-  const app = Object.fromEntries(
-    Object.entries(record.app).filter(([, value]) => !value.includes(password)),
-  );
-  await writeAppValues(deps, plan, { ...record, app });
+  await writeAppValues(deps, plan, withoutLogin(record, password));
 }
 
 /** The app's variables that say where its cloud's database is, with `password` for its user. */

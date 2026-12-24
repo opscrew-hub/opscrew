@@ -39,6 +39,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import { type RunningCompute, runningVariables } from "../provision/running-variables";
 import type { ProvisionServices } from "../provision/types";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { deletedDataTexts } from "../shared/cloud-data";
 import { approveAndWriteRenderedFiles, readValidJson } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -406,9 +407,11 @@ export async function runGcpProvision(
 
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
+  const deleted = deletedDataTexts(plan, planSummary.changes);
 
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
+    for (const text of deleted) deps.reporter.warn(text);
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const dns = await syncGcpDns(deps, {
       ...dnsInput,
@@ -427,6 +430,7 @@ export async function runGcpProvision(
     };
   }
 
+  values.newDatabase?.(planSummary.changes);
   // The app's values are written only after an approved apply, so with one to write the plan is
   // asked and applied even when it changes nothing.
   const earlier = await options.engine.output(infraDir, { env: deps.env });
@@ -454,7 +458,7 @@ export async function runGcpProvision(
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}${deleted.map((text) => ` ${text}`).join("")}${databaseTlsText(target)}${letGo.before}${await managedValuesText(values, earlier, STORE)}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),

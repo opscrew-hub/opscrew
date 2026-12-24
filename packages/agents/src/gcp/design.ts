@@ -29,6 +29,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { designLossTexts } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
@@ -269,6 +270,9 @@ export async function runGcpDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
+  if (deployed !== undefined && previous !== undefined) {
+    warnings.push(...(await designLossTexts(deps, previous, finalTarget)));
+  }
   // Before its first provision, the app goes to the project this terminal names.
   const named = (deps.env.GOOGLE_CLOUD_PROJECT ?? deps.env.GCP_PROJECT_ID)?.trim();
   if (finalTarget.pins.projectId === undefined && named && deployed === undefined) {

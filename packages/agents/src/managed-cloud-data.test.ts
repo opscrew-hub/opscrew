@@ -114,28 +114,30 @@ describe.each(["aws", "gcp"] as const)("a database made anew on %s (#540)", (id)
     expect(engine.applied).toBe(0);
   });
 
-  it.each([
-    "the apply stops after it",
-    "the database refuses the password",
-  ])("gets its password in the next run when %s", async (cut) => {
-    const { engine, store, passwords, failing, provision } = await deployed(id);
-    engine.pending = [change(DATABASE[id], "replace")];
-    const { apply } = engine;
-    if (cut.startsWith("the apply")) {
-      engine.apply = async () => ({ ok: false, outputs: {}, log: "the line dropped" });
-    } else {
-      failing.password = true;
-    }
-    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
-    expect(passwords).toHaveLength(1);
-    // The new one is there: the next plan has nothing to change.
-    engine.apply = apply;
-    engine.pending = [];
-    failing.password = false;
-    await provision();
-    expect(passwords).toHaveLength(2);
-    expect(store.get("DATABASE_URL")).toContain(`:${passwords[1]}@db.internal`);
-  });
+  it.each(["the apply stops after it", "the database refuses the password"])(
+    "gets its password in the next run when %s",
+    async (cut) => {
+      const { engine, store, passwords, failing, provision } = await deployed(id);
+      engine.pending = [change(DATABASE[id], "replace")];
+      const { apply } = engine;
+      if (cut.startsWith("the apply")) {
+        engine.apply = async () => ({ ok: false, outputs: {}, log: "the line dropped" });
+      } else {
+        failing.password = true;
+      }
+      await expect(provision()).rejects.toMatchObject({
+        message: expect.stringMatching(/Applying the approved|could not set the password/),
+      });
+      expect(passwords).toHaveLength(1);
+      // The new one is there: the next plan has nothing to change.
+      engine.apply = apply;
+      engine.pending = [];
+      failing.password = false;
+      await provision();
+      expect(passwords).toHaveLength(2);
+      expect(store.get("DATABASE_URL")).toContain(`:${passwords[1]}@db.internal`);
+    },
+  );
 
   it("keeps its password when the plan only changes it", async () => {
     const { engine, passwords, provision } = await deployed(id);
@@ -156,6 +158,10 @@ describe.each(["aws", "gcp"] as const)("a database made anew on %s (#540)", (id)
       hint: expect.stringContaining("opscrew secrets restore"),
     });
     expect(engine.applied).toBe(0);
+    expect(store.get("DATABASE_URL")).toBe(before);
+    // The first one of the cloud's, beside the user's own in the store, takes nothing from the app.
+    engine.pending = [change(DATABASE[id], "create")];
+    await provision();
     expect(store.get("DATABASE_URL")).toBe(before);
   });
 });
@@ -204,7 +210,9 @@ describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) 
   it("names the bucket, which the cloud keeps while it has files", async () => {
     const { approval, alone } = await said([change(BUCKET[id], "delete")]);
     for (const text of [approval, alone]) {
-      expect(text).toContain(`the app's bucket. ${NAMES[id]} refuses that while it has files in it`);
+      expect(text).toContain(
+        `the app's bucket. ${NAMES[id]} refuses that while it has files in it`,
+      );
     }
   });
 
@@ -270,18 +278,21 @@ describe("a design that changes what is deployed (#540)", () => {
     }
   });
 
-  it.each(["aws", "gcp"] as const)("says each time what %s has that it no longer makes", async (id) => {
-    const { first, second } = await twice(
-      id,
-      [],
-      [POSTGRES[id], held(CACHE[id]), held(BUCKET[id]), held(SERVICE[id])],
-    );
-    for (const { shown } of [first, second]) {
-      expect(shown).toContain("deletes the app's cache with everything in it");
-      expect(shown).toContain("deletes the app's bucket");
-      expect(shown).not.toContain("the app's database with all its data");
-    }
-  });
+  it.each(["aws", "gcp"] as const)(
+    "says each time what %s has that it no longer makes",
+    async (id) => {
+      const { first, second } = await twice(
+        id,
+        [],
+        [POSTGRES[id], held(CACHE[id]), held(BUCKET[id]), held(SERVICE[id])],
+      );
+      for (const { shown } of [first, second]) {
+        expect(shown).toContain("deletes the app's cache with everything in it");
+        expect(shown).toContain("deletes the app's bucket");
+        expect(shown).not.toContain("the app's database with all its data");
+      }
+    },
+  );
 
   it.each([
     ["aws", "ecs-fargate", "ec2-compose"],

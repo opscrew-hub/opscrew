@@ -14,6 +14,7 @@ import {
   isManagedCloudTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { deployedComputes } from "../shared/cloud-data";
 import { managedDeployed } from "../shared/managed-cloud";
 import {
   type ManagedPlace,
@@ -101,6 +102,9 @@ function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined
 /** What moving a deployed app to another compute does. */
 const DELETES =
   "once you approve that plan, it deletes the service that runs now, with its address";
+
+/** The computes that are a server, with a disk the app writes to. */
+const SERVERS: readonly string[] = ["ec2-compose", "compute-engine"];
 
 export interface CloudChoices {
   /** What `plugin.applyOverrides` made of the target; absent when nothing was chosen. */
@@ -241,10 +245,17 @@ export async function applyCloudChoices(
       `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: ${DELETES}.`,
     );
   }
+  // By the state too: the earlier design may be one that no provision followed.
+  const runsOn =
+    deployed === undefined || previous === undefined
+      ? []
+      : await deployedComputes(deps.paths, previous);
   /** The compute the design moves a deployed app to, if any. */
   const moves = (to: string) => {
-    if (deployed === undefined || to === deployed.compute) return;
-    lines.push(`The app moves from ${deployed.compute} to ${to}: ${DELETES}.`);
+    const from = runsOn.length === 0 ? deployed?.compute : runsOn.find((one) => one !== to);
+    if (from === undefined || from === to) return;
+    const disk = SERVERS.includes(from) ? " and everything on its disk" : "";
+    lines.push(`The app moves from ${from} to ${to}: ${DELETES}${disk}.`);
   };
   // The design's option says the preset.
   const choices = [...kept, ...setFlags].filter((flag) => !/^(pins\.|preset$)/.test(pathOf(flag)));
