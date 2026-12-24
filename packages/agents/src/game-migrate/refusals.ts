@@ -20,6 +20,7 @@ import {
 import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
+  gameConfigRoot,
   gameServerAgentOf,
   gameServerMigrationOf,
   gameServerRuntimeOf,
@@ -788,7 +789,7 @@ export function evaluateGameMigrationRefusals(
     // Destination agent paths (`worldDir`, `writableConfigs`, `buildMarkerPath`) must exist in the
     // carried set after renames (FR-9212).
     if (dstAgent !== undefined && fromRuntime !== toRuntime && serverScript !== undefined) {
-      const agentPaths: { label: string; agentPath: string }[] = [];
+      const agentPaths: { label: string; agentPath: string; home?: boolean }[] = [];
       if (dstAgent.worldDir !== undefined) {
         agentPaths.push({ label: "gameServer.agent.worldDir", agentPath: dstAgent.worldDir });
       }
@@ -796,6 +797,7 @@ export function evaluateGameMigrationRefusals(
         agentPaths.push({
           label: `gameServer.agent.writableConfigs (${cfg.path})`,
           agentPath: cfg.path,
+          home: gameConfigRoot(cfg) === "home",
         });
       }
       if (dstAgent.updateLimits?.buildMarkerPath !== undefined) {
@@ -810,7 +812,9 @@ export function evaluateGameMigrationRefusals(
       );
       for (const item of agentPaths) {
         const norm = normalizeGameRelativePath(item.agentPath);
-        const destHomePath = toRuntime === "linuxgsm" ? `serverfiles/${norm}` : norm;
+        // A `root: home` entry's path starts in the game's home folder already (feature 089).
+        const destHomePath =
+          toRuntime === "linuxgsm" && item.home !== true ? `serverfiles/${norm}` : norm;
         const srcHomePath = carriedPath(toRuntime, fromRuntime, destHomePath, serverScript);
         const srcTop = srcHomePath?.split("/")[0];
 
@@ -835,8 +839,9 @@ export function evaluateGameMigrationRefusals(
               : toRuntime === "docker" && !norm.startsWith("serverfiles/")
                 ? `serverfiles/${norm}`
                 : undefined;
-          const rootNote =
-            toRuntime === "linuxgsm"
+          const rootNote = item.home
+            ? "with root: home the path starts in the game user's home folder"
+            : toRuntime === "linuxgsm"
               ? "on native LinuxGSM the agent's data root is `serverfiles`"
               : "in Docker the agent's data root is `/data` (the game home)";
           refusals.push({

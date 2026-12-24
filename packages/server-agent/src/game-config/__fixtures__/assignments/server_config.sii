@@ -1,0 +1,24 @@
+SiiNunit
+{
+server_config : _nameless.2b1.7a40 {
+ # Made for OpsCrew's tests, in the shape of the truck simulators' file.
+ lobby_name: "OpsCrew fixture server"
+ description: Fixture
+ welcome_message: ""
+ password: "{{FAKE:generic-password:ets2}}"
+ max_players: 8
+ max_vehicles_total: 100
+ connection_virtual_port: 100
+ player_damage: true
+ traffic: false
+ name_tags: true // over the trucks
+ mods_optioning: false
+ timezones: 0
+ spawn: (1.5, 0, &3f800000) (1; 0, 0, 0)
+ moderator_list: 2
+ moderator_list[0]: 76561190000000001
+ moderator_list[1]: 76561190000000002
+@include "extra.sui"
+}
+
+}

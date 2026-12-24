@@ -1,6 +1,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  gameConfigRoot,
   gameServerAgentOf,
   ghcrImageFor,
   linuxGsmOf,
@@ -229,7 +230,13 @@ export function deploySections(
             "After rotating or revoking the dashboard token, run the workflow to refresh the local credentials.",
             ...(agent.allowedActions.includes("config-edit")
               ? [
-                  `Edit only approved keys in existing key=value files under \`/srv/gamesrv/${plan.app.name}/serverfiles\`. The game user writes these files.`,
+                  `Edit only approved keys in existing ${(agent.writableConfigs ?? []).some((entry) => "fields" in entry) ? "config" : "key=value"} files under \`/srv/gamesrv/${plan.app.name}/serverfiles\`. The game user writes these files.`,
+                  ...(agent.writableConfigs ?? [])
+                    .filter((entry) => gameConfigRoot(entry) === "home")
+                    .map(
+                      ({ path }) =>
+                        `The plan also grants fields of \`/srv/gamesrv/${plan.app.name}/${path}\`, in the game user's home folder.`,
+                    ),
                 ]
               : []),
             ...(agent.worldDir &&

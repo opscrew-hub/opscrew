@@ -10,6 +10,7 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   type GameServerWritableConfig,
+  gameConfigRoot,
   gameServerAgentOf,
   gameServerRuntimeOf,
   normalizeGameRelativePath,
@@ -213,20 +214,28 @@ function canonicalAgentHomePath(
   return runtime === "linuxgsm" ? `serverfiles/${norm}` : norm;
 }
 
-/** Normalizes a `writableConfigs` entry to a home-relative path so rebased grants compare equal. */
+/**
+ * Normalizes a `writableConfigs` entry to a home-relative path so rebased grants compare equal. A
+ * native entry with `root: home` is home-relative already, and Docker writes the same file without
+ * `root`, so `root` itself is left out.
+ */
 function canonicalWritableConfig(
   entry: GameServerWritableConfig,
   runtime: "docker" | "linuxgsm",
 ): Record<string, unknown> {
-  const homePath = canonicalAgentHomePath(entry.path, runtime) ?? entry.path;
+  const homePath =
+    gameConfigRoot(entry) === "home"
+      ? normalizeGameRelativePath(entry.path)
+      : (canonicalAgentHomePath(entry.path, runtime) ?? entry.path);
   if ("allowedKeys" in entry) {
     return {
       path: homePath,
       allowedKeys: [...entry.allowedKeys].sort(),
     };
   }
+  const { root: _root, ...rest } = entry;
   return {
-    ...entry,
+    ...rest,
     path: homePath,
   };
 }

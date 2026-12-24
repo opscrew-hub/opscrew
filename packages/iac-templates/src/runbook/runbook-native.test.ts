@@ -346,6 +346,38 @@ describe("the runbook of a native LinuxGSM game", () => {
       ).toContain("(`db` on `data`, the others on the game server),");
     });
 
+    it("names the config files its agent edits, those in the home folder too", () => {
+      const lines = (writableConfigs: object[]) => {
+        const plan = edited(nativePlan(), (p) => ({
+          gameServer: {
+            ...p.gameServer,
+            agent: {
+              enabled: true,
+              console: "linuxgsm",
+              allowedActions: ["config-edit"],
+              writableConfigs,
+            },
+          } as DeployPlan["gameServer"],
+        }));
+        return part(runbook(plan), "### Game action agent");
+      };
+      const legacy = { path: "server.cfg", allowedKeys: ["name"] };
+      const home = {
+        root: "home",
+        path: "Zomboid/Server/a.ini",
+        format: "ini",
+        fields: [{ pointer: "/MaxPlayers", type: "integer", min: 1, max: 32 }],
+      };
+      const old = lines([legacy]);
+      expect(old).toContain("Edit only approved keys in existing key=value files under");
+      expect(old).not.toContain("home folder");
+      const typed = lines([legacy, home]);
+      expect(typed).toContain("Edit only approved keys in existing config files under");
+      expect(typed).toContain(
+        "The plan also grants fields of `/srv/gamesrv/bot/Zomboid/Server/a.ini`, in the game user's home folder.",
+      );
+    });
+
     it("prints no login value and no private key", () => {
       for (const plan of [
         nativeServersPlan({ host: "own", game: "armarserver", pooler: true }),

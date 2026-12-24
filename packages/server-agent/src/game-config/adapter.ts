@@ -4,8 +4,19 @@
  * agents get from the bounds manifest; this package runs on servers and doesn't depend on it.
  */
 
-/** The formats a typed `writableConfigs` entry may name (spec FR-8902). */
-export type GameConfigFormat = "json" | "ini" | "properties" | "keyvalue";
+/** The formats a typed `writableConfigs` entry may name (spec FR-8902 and FR-8960). */
+export type GameConfigFormat =
+  | "json"
+  | "ini"
+  | "properties"
+  | "keyvalue"
+  | "cvars"
+  | "xml"
+  | "yaml"
+  | "armacfg"
+  | "sii"
+  | "toml"
+  | "lua";
 
 /** One value a field holds or a patch sets: a JSON scalar other than `null`. */
 export type FieldValue = string | number | boolean;
@@ -30,7 +41,7 @@ export type GameConfigField =
   | (GameConfigFieldBase & { readonly type: "number"; readonly min: number; readonly max: number })
   | (GameConfigFieldBase & {
       readonly type: "boolean";
-      /** The spellings of true and false in text formats; never set for `json`. */
+      /** The spellings of true and false; never set for `json`, `toml` and `lua`. */
       readonly text?: readonly [string, string];
     });
 
@@ -73,11 +84,16 @@ export interface ParsedConfig {
 
 /**
  * What an adapter finds at one granted pointer. `value` comes only with `set`; `invalid` is a wrong
- * type or an unsafe integer. The edit core adds `sensitive`, `redacted` and the limits check.
+ * type, an unsafe integer or a value the format can't place; `sensitive` is a value the file itself
+ * names as a secret (an XML element whose `name` is secret-shaped). The edit core adds `sensitive`
+ * for a value that holds one, `redacted` and the limits check.
  */
 export type FieldRead =
   | { readonly pointer: string; readonly state: "set"; readonly value: FieldValue }
-  | { readonly pointer: string; readonly state: "missing" | "invalid" | "ambiguous" };
+  | {
+      readonly pointer: string;
+      readonly state: "missing" | "invalid" | "ambiguous" | "sensitive";
+    };
 
 /** One format's parser and writer (plan.md D3, spec FR-8910 and FR-8911). */
 export interface GameConfigAdapter<Doc extends ParsedConfig = ParsedConfig> {
@@ -98,6 +114,8 @@ export interface GameConfigAdapter<Doc extends ParsedConfig = ParsedConfig> {
     set: ReadonlyMap<string, FieldValue>,
     fields: readonly GameConfigField[],
   ): Uint8Array | ConfigRefusal;
+  /** True when the file runs other files, which can override its settings (spec FR-8970). */
+  runsOtherFiles?(doc: Doc): boolean;
 }
 
 /** True when an adapter's result is a refusal rather than a document or bytes. */
@@ -107,6 +125,50 @@ export function isConfigRefusal(value: object): value is ConfigRefusal {
 
 /** The largest config file any adapter parses (research.md R3). */
 export const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/**
+ * The most lines, marks, names and values an adapter keeps of one file. In Docker the agent has
+ * a 32 MiB heap, which a megabyte of one-character lines or tags would fill; no game's default file
+ * comes near this.
+ */
+export const MAX_CONFIG_ITEMS = 16_000;
+
+/**
+ * The most escapes in a file: a text written in `\u` escapes has one for every character, so this
+ * is more than {@link MAX_CONFIG_ITEMS}. The agent's heap test runs at it.
+ */
+const MAX_CONFIG_ESCAPES = 65_536;
+
+/** The most settings: a name and its value are two items. */
+export const MAX_CONFIG_SETTINGS = MAX_CONFIG_ITEMS / 2;
+
+/** Why a scan stops: the file holds more than {@link MAX_CONFIG_ITEMS}. */
+export class TooManyItems extends Error {
+  constructor() {
+    super("too many items");
+  }
+}
+
+/** A list that throws {@link TooManyItems} rather than grow over {@link MAX_CONFIG_ITEMS}. */
+export class ItemList<T> extends Array<T> {
+  static override get [Symbol.species](): ArrayConstructor {
+    return Array;
+  }
+
+  override push(...items: T[]): number {
+    if (this.length + items.length > MAX_CONFIG_ITEMS) throw new TooManyItems();
+    return super.push(...items);
+  }
+}
+
+/**
+ * Throws {@link TooManyItems} for a text with more escapes (`\` and a character, `''` or `""`) than
+ * {@link MAX_CONFIG_ESCAPES}: resolving one takes many times the memory of its characters.
+ */
+export function checkEscapes(text: string): void {
+  let left = MAX_CONFIG_ESCAPES;
+  for (const _ of text.matchAll(/\\[\s\S]?|''|""/g)) if (--left < 0) throw new TooManyItems();
+}
 
 const UTF8_BOM = [0xef, 0xbb, 0xbf] as const;
 

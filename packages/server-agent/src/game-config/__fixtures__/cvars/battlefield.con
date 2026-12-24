@@ -1,0 +1,7 @@
+rem Made for OpsCrew's tests, in the shape of Battlefield's serversettings.con.
+game.serverName "OpsCrew fixture server"
+game.serverPassword ""
+game.serverMaxPlayers 32
+game.serverGameTime 0
+game.serverWelcomeMessage 0 "Welcome"
+run mods/bf1942/settings/maplist.con
