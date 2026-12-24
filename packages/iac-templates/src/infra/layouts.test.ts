@@ -594,11 +594,12 @@ describe("a deploy key the root still holds for servers that were given up (105)
   );
 
   it.each(SHARING)("%s: it moves into the new server's module at the end", (to, from) => {
-    const into = sharedResources(to).map((each) => `${each} -> module.server.${each}[0]`);
+    // Without the index where the module's own block adds it (shared-moves.test.ts).
+    const into = sharedResources(to).map((each) => `${each} -> module.server.${each}`);
     const lost = lostLayout(testTarget(from), testTarget(to));
     for (const layout of [layoutFor("finish", from, to), lost]) {
       const main = mainOf(kept(layout, to));
-      expect(moves(main)).toEqual(into);
+      expect(moves(main).map((move) => move.replace(/\[0\]$/, ""))).toEqual(into);
       expect(atRoot(main)).toEqual([]);
       expect(moduleBlock(main, "server")).not.toContain("ssh_key_id");
     }

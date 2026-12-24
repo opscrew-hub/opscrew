@@ -91,7 +91,8 @@ function standIn(): Server {
       return targets.map(({ serverType: name, location: region }) => ({ id: name, name, region }));
     }
     if (path.includes("instance/image")) {
-      return targets.map(({ location: region }) => ({ id: region, name: "Ubuntu 24.04", region }));
+      const region = new URL(path, "http://127.0.0.1").searchParams.get("region");
+      return [{ id: "i1", name: "Ubuntu 24.04", region }];
     }
     return [];
   };

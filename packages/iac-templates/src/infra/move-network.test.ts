@@ -194,8 +194,8 @@ describe("extra servers on the new side's provider (Hetzner app plus DigitalOcea
   it("finish: the root's key and tag go to the new Droplet, and the root is the final one", () => {
     const main = mainOf(render(plan, "finish"));
     expect(moves(main)).toEqual([
-      "digitalocean_ssh_key.deploy -> module.server.digitalocean_ssh_key.deploy[0]",
-      "digitalocean_tag.app -> module.server.digitalocean_tag.app[0]",
+      "digitalocean_ssh_key.deploy -> module.server.digitalocean_ssh_key.deploy",
+      "digitalocean_tag.app -> module.server.digitalocean_tag.app",
     ]);
     expect(resources(main)).toEqual([]);
     const finalMain = mainOf(render(final));
@@ -258,9 +258,7 @@ describe("a lost server's key and tag stay for the extra servers on its provider
 
   it("on the same provider: they stay in the app's server module, where a root one goes back to", () => {
     const { main, final } = lostMain("hetzner", "hetzner", [{ name: "db", provider: "hetzner" }]);
-    expect(moves(main)).toEqual([
-      "hcloud_ssh_key.deploy -> module.server.hcloud_ssh_key.deploy[0]",
-    ]);
+    expect(moves(main)).toEqual(["hcloud_ssh_key.deploy -> module.server.hcloud_ssh_key.deploy"]);
     expect(resources(main)).toEqual([]);
     expect(moduleOf(main, "server")).toBe(moduleOf(final, "server"));
     expect(moduleOf(main, "server_db")).toBe(moduleOf(final, "server_db"));

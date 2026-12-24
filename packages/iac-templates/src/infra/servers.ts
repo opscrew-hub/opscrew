@@ -14,6 +14,7 @@ import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import { usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
 import { moduleBlock, type VariableSpec } from "./hcl";
+import { movedBlocks } from "./moved";
 
 /** A cloud server's settings the root module passes to its module. */
 interface ServerSettings {
@@ -468,6 +469,19 @@ export function borrowedShared(
 }
 
 /**
+ * Where in `provider`'s server module the root hands its shared `resource` over: at the address
+ * the module declares it (`[0]`, as it has a count). A module that takes that address from another
+ * one by a `moved` block of its own gets the resource there instead, and its block does the rest:
+ * the engines refuse two blocks with one target.
+ */
+function intoModule(provider: CloudProvider, resource: string): string {
+  const own = Object.values(cloudProvider(provider).terraform.module.files).flatMap(movedBlocks);
+  let address = `${resource}[0]`;
+  for (const _ of own) address = own.find(({ to }) => to === address)?.from ?? address;
+  return address;
+}
+
+/**
  * The `moved` blocks of `--finish` for the deploy key and app tag the extra servers keep using:
  * the old server module's go to the root (the extra servers on its provider use the root's from
  * now on), and the root's go to the new `module "server"` (which holds them from now on). Nothing
@@ -500,7 +514,7 @@ export function sharedMoves(calls: readonly ExtraServerCall[], layout: SharedLay
         ? "# The new server holds the deploy key (and app tag) the extra servers on its provider use."
         : "# The new server holds the deploy key (and app tag) that servers given up there used.",
       ...sharedResources(layout.server as CloudProvider).flatMap((resource) =>
-        moved(resource, `module.server.${resource}[0]`),
+        moved(resource, `module.server.${intoModule(layout.server as CloudProvider, resource)}`),
       ),
       "",
     );
