@@ -32,6 +32,7 @@ import {
   GameQuerySampleSchema,
 } from "@opscrew/server-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keyInConsole } from "../__fixtures__/key-in-console";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 import {
   GAME_AGENT_CONTAINER_BACKUP_DIR,
@@ -2848,6 +2849,21 @@ describe("console-stream", () => {
     expect(lines.at(-1)).toContain("[REDACTED");
     expect(lines.join("\n")).not.toContain("ghp_");
     expect(Buffer.byteLength(lines.join("\n"))).toBeLessThanOrEqual(65_536);
+  });
+
+  it("masks each line of a key printed over several", async () => {
+    const { lines, masked } = keyInConsole();
+    const text = Buffer.from(`${lines.join("\n")}\n`);
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(text.length, 4);
+    gameLogs = Buffer.concat([header, text]);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      { ...BOUNDS, allowedActions: ["console-stream"] },
+      { requestId: "logs-2", action: "console-stream", tail: 500 },
+    );
+    expect(reply.lines).toEqual(masked);
   });
 
   it("leaves out a frame the answer's own limit cut, which could end inside a secret", async () => {
