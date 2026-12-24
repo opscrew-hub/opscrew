@@ -136,8 +136,9 @@ Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, 
 database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
 beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
 before the apply, and the message says what to do. For files, mail and scheduled jobs, use a service
-of your own and give the app its settings. **An app that already has a bucket of OpsCrew's keeps
-it**, also when you run `design` again.
+of your own and give the app its settings. OpsCrew runs no cron jobs on AWS (from `vercel.json`,
+`cron.php` or `opscrew/declared.yaml`): `design` names the ones it found. **An app that already has a
+bucket of OpsCrew's keeps it**, also when you run `design` again.
 
 ## 4. Built-in cost traps & security guardrails
 
