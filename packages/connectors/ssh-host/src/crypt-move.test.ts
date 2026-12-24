@@ -106,7 +106,6 @@ interface MoveHarness {
   run(
     script: string,
     composeYaml: string,
-    snapshotScript: SCRIPT,
   ): { status: number | null; stdout: string; stderr: string };
 }
 
