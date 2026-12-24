@@ -58,7 +58,7 @@ import {
   type ServiceContainer,
   serviceContainers,
 } from "./components";
-import { type ControllersStatus, controllerStatusReport } from "./controllers";
+import { type ControllersStatus, controllerStatusReport, unreadPoolReport } from "./controllers";
 import { type CryptStatus, cryptStatusReport } from "./crypt";
 import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";
@@ -480,12 +480,12 @@ async function serverStatusReport(
     (plan.target.provider !== "localhost" && snapshots.snapshot === undefined)
       ? { lines: [] }
       : await drillStatusReport(deps, plan, snapshots.drillLog, snapshotServices);
-  const controllers =
-    serverless || report.status === undefined || deploys.controllersOutput === undefined
-      ? { lines: [] }
-      : await controllerStatusReport(deps, plan, deploys.controllersOutput, {
-          pool: options.services?.serverPool,
-        });
+  const pool = options.services?.serverPool;
+  const controllers = serverless
+    ? { lines: [] }
+    : report.status === undefined || deploys.controllersOutput === undefined
+      ? await unreadPoolReport(deps, plan, { pool })
+      : await controllerStatusReport(deps, plan, deploys.controllersOutput, { pool });
   const state = await checkStateReport(deps, plan, options.services?.github);
   const termination = await emailTerminationStatusReport(
     deps,

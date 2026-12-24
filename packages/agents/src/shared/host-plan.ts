@@ -189,6 +189,8 @@ export interface HostPlanStep {
   upToDate: string;
   /** The command that applies it later (`--approve <hash>`), for example `opscrew provision`. */
   command: string;
+  /** The same for a script, with the flags it needs besides this plan's (default `command`). */
+  approveCommand?: string | undefined;
   phase: PhaseName;
   /** The plan deletes data: the approval needs `allowDestroy` and the typed app name. */
   allowDestroy?: boolean;
@@ -326,7 +328,7 @@ export async function approveHostPlan(
       ...(approval.reason ? { reason: approval.reason } : {}),
       unchanged: `Nothing on ${server} was changed.`,
       // A plan requiring typed confirmation (destroys or standing approvals): one --confirm per word.
-      hint: `To apply it later without prompts, run: ${step.command} --approve ${hash}${
+      hint: `To apply it later without prompts, run: ${step.approveCommand ?? step.command} --approve ${hash}${
         phrase !== undefined
           ? phrase
               .split(" ")

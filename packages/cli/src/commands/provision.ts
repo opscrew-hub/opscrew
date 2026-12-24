@@ -625,6 +625,12 @@ export async function runInfraCommand(
           });
           if (named !== undefined) confirmNames.add(named);
         }
+        // Servers on demand that leave the plan go first (feature 100).
+        if (result.poolApproval !== undefined) {
+          const { hash, confirm } = result.poolApproval;
+          planned.push({ label: "deletion of the servers on demand", hash });
+          if (confirm !== undefined) confirmNames.add(confirm);
+        }
         // The app's bucket at a provider has a plan of its own.
         if (result.storagePlanHash !== undefined) {
           planned.push({ label: "bucket (object storage)", hash: result.storagePlanHash });

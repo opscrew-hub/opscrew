@@ -3,6 +3,7 @@ import {
   type DestroyOptions,
   type DestroyPreview,
   type DestroyResult,
+  destroyConfirmNames,
   type PhaseDeps,
 } from "@opscrew/agents";
 import { testKeyMaker, testPlan } from "@opscrew/agents/testing";
@@ -20,7 +21,7 @@ import {
   type TempProject,
   tempProject,
 } from "../ui/__fixtures__/harness";
-import { type DestroyFlags, extraStorageVolumeConfirmNames, runDestroyCommand } from "./destroy";
+import { type DestroyFlags, runDestroyCommand } from "./destroy";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -162,8 +163,12 @@ async function destroy(
 
 describe("opscrew destroy with a storage server volume (T7614)", () => {
   it("lists <app>-<server>-volume for cloud storage servers and none for own storage servers (L3)", () => {
-    expect(extraStorageVolumeConfirmNames(storageSplitPlan(false))).toEqual(["shop-files-volume"]);
-    expect(extraStorageVolumeConfirmNames(storageSplitPlan(true))).toEqual([]);
+    expect(destroyConfirmNames(storageSplitPlan(false))).toEqual([
+      "shop",
+      "shop-files",
+      "shop-files-volume",
+    ]);
+    expect(destroyConfirmNames(storageSplitPlan(true))).toEqual(["shop"]);
   });
 
   it("requires <app>-<server>-volume beside the app name with --confirm on a cloud storage server (F9)", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { testPlan } from "../testing";
 import { autoscalerOutput, type FakeAutoscaler } from "../testing/controllers";
+import { withCreatedCopies } from "../testing/on-demand";
 import { serverChecks } from "./servers";
 
 /** Each check as `id: status`. */
@@ -86,6 +87,18 @@ describe("verify's checks of an app on two servers", () => {
       message:
         "OpsCrew can't read the private network on server data without root (give its login passwordless sudo).",
     });
+  });
+
+  it("says that it doesn't check the servers on demand (100, T10021)", async () => {
+    const w = await splitWorld();
+    const options = { remote: w.remote, network: w.network, flag: "" };
+    const checks = await serverChecks(w.deps, withCreatedCopies(w.plan), options);
+    expect(checks.find((check) => check.id === "servers-on-demand")).toMatchObject({
+      status: "skip",
+      message: expect.stringContaining("web-9 and job-9"),
+    });
+    const others = await serverChecks(w.deps, w.plan, options);
+    expect(others.map((check) => check.id)).not.toContain("servers-on-demand");
   });
 
   it("checks nothing for a plan without a private network", async () => {

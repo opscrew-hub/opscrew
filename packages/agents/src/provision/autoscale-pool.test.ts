@@ -2,14 +2,17 @@ import { type ApplyOptions, type HostPlan, hostPlanHash } from "@opscrew/connect
 import type {
   ApprovalRequest,
   PoolProbeResult,
+  PoolResource,
   RemoteExec,
   ServerPoolApi,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import { writePoolRecord } from "../shared/pool-record";
 import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { createdServer, POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { reprobeAutoscalePoolToken, rotateAutoscaleControllerToken } from "./autoscale-pool";
 
@@ -24,13 +27,13 @@ function planWithPool() {
 }
 
 /** A pool whose probe answers `result`, or fails with it. */
-function fakePool(result: PoolProbeResult | Error) {
+function fakePool(result: PoolProbeResult | Error, resources: readonly PoolResource[] = []) {
   const probed: Readonly<Record<string, string | undefined>>[] = [];
   const unused = async () => {
     throw new Error("not called here");
   };
   const pool: ServerPoolApi = {
-    list: unused,
+    list: async () => ({ resources }),
     create: unused,
     delete: unused,
     hourlyPrice: unused,
@@ -43,13 +46,23 @@ function fakePool(result: PoolProbeResult | Error) {
   return { pool, probed };
 }
 
-const remote: RemoteExec = {
+/** `app`, with `slots` as what the program there knows of its servers. */
+const remoteWith = (slots: string): RemoteExec => ({
   host: "203.0.113.10",
-  run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-};
+  run: async (command) => ({
+    exitCode: 0,
+    stdout: command.includes("pool.slots") ? slots : "",
+    stderr: "",
+  }),
+});
+const remote = remoteWith("");
 
 describe("rotateAutoscaleControllerToken", () => {
-  async function rotate(result: PoolProbeResult | Error, env: Record<string, string> = ENV) {
+  async function rotate(
+    result: PoolProbeResult | Error,
+    env: Record<string, string> = ENV,
+    app: { slots?: string; resources?: readonly PoolResource[] } = {},
+  ) {
     const requests: ApprovalRequest[] = [];
     const applies: { plan: HostPlan; options: ApplyOptions }[] = [];
     const deps = await createTestPhaseDeps({
@@ -59,11 +72,11 @@ describe("rotateAutoscaleControllerToken", () => {
         return true;
       }),
     });
-    const { pool, probed } = fakePool(result);
+    const { pool, probed } = fakePool(result, app.resources);
     const outcome = rotateAutoscaleControllerToken(deps, planWithPool(), {
       command: "opscrew rotate controller-token",
       phase: "provision",
-      remote,
+      remote: remoteWith(app.slots ?? ""),
       pool,
       apply: async (_remote, plan, options) => {
         applies.push({ plan, options });
@@ -104,6 +117,31 @@ describe("rotateAutoscaleControllerToken", () => {
     expect(unknown.applies).toEqual([]);
   });
 
+  it("refuses a token whose project has none of the servers on record on app", async () => {
+    const slot = (name: string, state: string, id: string) =>
+      `${name} ${state} ${id} used 1766484000 1766484000 - 0`;
+    const slots = (...lines: string[]) =>
+      ["slots 1 2 - 1766484000", ...lines, "end", ""].join("\n");
+    const two = slots(slot("web-9", "ready", "1"), slot("job-9", "deleting", "11"));
+
+    const other = await rotate({ ok: true }, ENV, { slots: two });
+    await expect(other.outcome).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/lists none of shop's servers on demand \(web-9 and job-9\)/),
+      hint: expect.stringMatching(/OPSCREW_CONTROLLER_HCLOUD_TOKEN.*If you deleted them/),
+    });
+    expect([other.requests, other.applies]).toEqual([[], []]);
+
+    // One of them is enough; and without a listed one, or a whole record, there is nothing to compare.
+    for (const app of [
+      { slots: two, resources: createdServer("job-9", 11) },
+      { slots: slots(slot("web-9", "unsure", "1")) },
+      { slots: two.replace("end\n", "") },
+    ]) {
+      expect((await (await rotate({ ok: true }, ENV, app)).outcome).applied).toBe(true);
+    }
+  });
+
   it("names the variable that is missing", async () => {
     const { outcome, probed } = await rotate({ ok: true }, { HCLOUD_TOKEN: OWN_TOKEN });
     await expect(outcome).rejects.toMatchObject({
@@ -122,6 +160,40 @@ describe("rotateAutoscaleControllerToken", () => {
         remote,
       }),
     ).rejects.toThrow("no pool of servers on demand");
+  });
+});
+
+describe("the token of a pool that left the plan (T10021)", () => {
+  it("can still be replaced and is still checked, at the provider it was made for", async () => {
+    const applied: string[] = [];
+    const deps = await createTestPhaseDeps({ env: ENV });
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const outcome = await rotateAutoscaleControllerToken(deps, testPlan(), {
+      command: "opscrew rotate controller-token",
+      phase: "provision",
+      remote,
+      pool: fakePool({ ok: true }).pool,
+      apply: async (_remote, plan) => {
+        applied.push(...plan.steps.map((step) => step.id));
+        return { applied: plan.steps.map((step) => step.id), skipped: [] };
+      },
+    });
+    expect(outcome.applied).toBe(true);
+    expect(applied).toHaveLength(1);
+    expect(
+      await reprobeAutoscalePoolToken(deps, testPlan(), { pool: fakePool({ ok: true }).pool }),
+    ).toEqual({ status: "ok" });
+  });
+
+  it("is said by status with the servers it may have made and what deletes them", async () => {
+    const deps = await createTestPhaseDeps({ env: ENV });
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const { lines } = await controllerStatusReport(deps, testPlan(), "", {
+      pool: fakePool({ ok: true }).pool,
+    });
+    expect(lines.at(-1)).toMatch(
+      /^Servers on demand that the plan doesn't have any more may still exist at hetzner, and cost money: web-9 and job-9, at most .* `opscrew provision` deletes them\.$/,
+    );
   });
 });
 
@@ -186,5 +258,14 @@ describe("reprobeAutoscalePoolToken", () => {
     expect(lines.join("\n")).toContain("Pool token isolation alert:");
     expect(lines.join("\n")).toContain("opscrew rotate");
     expect(JSON.stringify([lines, controllers])).not.toContain(POOL_TOKEN);
+
+    // A provider that is down says nothing about the token: a note, no alert (T10021).
+    const down = await controllerStatusReport(deps, withCreatedCopies(testPlan()), statusOut, {
+      pool: fakePool(new OpsCrewError("PROVIDER_ERROR", "HTTP 503")).pool,
+    });
+    expect(down.controllers?.poolIsolationAlert).toBeUndefined();
+    expect(down.controllers?.poolIsolationNote).toContain("HTTP 503");
+    expect(down.lines.join("\n")).toContain("Pool token isolation: OpsCrew could not check");
+    expect(down.lines.join("\n")).not.toContain("alert: OpsCrew");
   });
 });

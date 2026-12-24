@@ -154,8 +154,9 @@ const SLOT_STATES = [
   /** The next round makes its server. */
   "asked",
   /**
-   * A create failed or got no answer, or something was left behind, so a server, an address or a disk
-   * may be there. It stays so until the list shows nothing of it. None is made before `until`.
+   * A create failed or got no answer, something was left behind, or the server left the list on its
+   * own, so a server, an address or a disk may be there. It stays so until the list has shown nothing
+   * of it for a while. None is made before `until`.
    */
   "unsure",
   /** Made, and not ready yet. */
@@ -404,7 +405,9 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   if (wanted === undefined && resources.length > 0) {
     refuse(
       "wanted",
-      "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted, and what exists of them costs money. Look at `npx opscrew status`: it says why the controller doesn't run.",
+      said?.remove === true
+        ? "App restarted while its servers on demand were being taken away, so none is deleted now, and what exists of them costs money. Run `npx opscrew provision`, or `npx opscrew destroy` when the whole app goes, again, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod: it goes on with them."
+        : "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted, and what exists of them costs money. Look at `npx opscrew status`: it says why the controller doesn't run.",
     );
   }
 
@@ -426,6 +429,13 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     }
     return Math.max(...waits);
   };
+
+  /**
+   * What a slot without a server is while no record of this start has it. One list isn't enough to say
+   * that none is there when all of the pool goes, or while nothing says yet what `app` uses.
+   */
+  const unlisted =
+    record === undefined && (wanted === undefined || wanted.remove) ? "unsure" : "waiting";
 
   const slots: PoolSlotRecord[] = [];
   /** What this round deletes, and the one it makes: each written down before. */
@@ -571,12 +581,15 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       : {
           name,
           // A whole record without the name: the slot is new. Without one, nobody knows what it had.
-          state: known === undefined ? "waiting" : "none",
+          state: known === undefined ? unlisted : "none",
           id: undefined,
           used: false,
           created: undefined,
           since: now,
-          until: undefined,
+          until:
+            known === undefined && now !== undefined
+              ? now + (recipe.startedHours ? HOUR : UNSEEN_SEC)
+              : undefined,
           fails: 0,
         };
     slots.push(slot);
@@ -613,11 +626,18 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       );
     }
     if (before !== undefined && HAS_SERVER.includes(before.state)) {
-      if (before.state === "deleting" && !left) {
+      // Only a server that this program deleted is gone at once: a list of another project is empty too.
+      const vanished = before.state !== "deleting" || unlisted === "unsure";
+      if (!vanished && !left) {
         result.notes.push({ action: "server-deleted", reason: `Deleted the server of ${name}.` });
       }
-      slot.until = freeAgain(slot, before.state !== "deleting");
-      slot.state = "waiting";
+      slot.until = freeAgain(slot, vanished);
+      slot.state = vanished ? "unsure" : "waiting";
+      slot.since = now;
+      continue;
+    }
+    if (record === undefined && wanted?.remove === true && !left) {
+      slot.state = "unsure";
       slot.since = now;
       continue;
     }
@@ -638,10 +658,17 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     if (now !== undefined) {
       if (slot.state === "waiting") slot.until ??= now + (recipe.startedHours ? HOUR : UNSEEN_SEC);
       if (slot.state === "unsure" && slot.fails > 0) slot.until ??= now + retryAfter(slot.fails);
+      if (slot.state === "unsure" && slot.since === undefined) {
+        // It left the list while nothing said what time it was.
+        slot.since = now;
+        slot.until ??= now + VANISHED_SEC;
+      }
+      const unseenFor =
+        slot.id === undefined && wanted?.remove === false ? UNSEEN_SEC : VANISHED_SEC;
       if (left && slot.state !== "unsure") {
         slot.state = "unsure";
         slot.since = now;
-      } else if (!left && slot.state === "unsure" && now - (slot.since ?? now) >= UNSEEN_SEC) {
+      } else if (!left && slot.state === "unsure" && now - (slot.since ?? now) >= unseenFor) {
         slot.state = "waiting";
         slot.since = now;
       }

@@ -8,6 +8,7 @@ export * from "./bucket-move";
 export * from "./catalog";
 export * from "./cloudflare-move";
 export * from "./connect";
+export * from "./created-servers";
 export * from "./deploy";
 export * from "./deps";
 export * from "./destroy";

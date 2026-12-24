@@ -12,7 +12,9 @@ import { MAINTENANCE_WINDOW_TITLE } from "../retarget/texts";
 import { updateServerAddresses } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { setDeployPause } from "../shared/deploy-pause";
+import { clearPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { DEPLOYED_AT, pagesTestPlan } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { APP_BUCKET, BACKUPS_BUCKET } from "./buckets.fakes";
 import { FINISH_STEPS, type FinishSteps, finishMove } from "./finish";
 import { appEnv, appWorld, portainerFinishWorld, serverPointWorld } from "./finish.fakes";
@@ -534,6 +536,25 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     expect(error.message).toContain("could not see what of shop runs on server web-2");
     expect(trail).toEqual(["recover prod"]);
     expect(w.handler.requests).toEqual([]);
+  });
+
+  it("refuses while servers on demand that left the plan may exist: provision waits for the move (100, T10021)", async () => {
+    const w = await world("cloud", { buckets: true });
+    await writePoolRecord(w.deps.paths, POOL_RECORD);
+    const error = await caught(finish(w));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("servers OpsCrew created on demand (web-9 and job-9)");
+    expect(error.message).toContain("Nothing was changed.");
+    // Provision can't delete them now, so it isn't offered.
+    expect(error.hint).toBe(
+      "`opscrew provision` waits for this move, so it can't delete them now. No move starts with such servers, so OpsCrew's record of them came later. Look in the provider's console: once the pool's project has no server, address or disk, delete .opscrew/pool.json. Then run `opscrew cloudflare move --finish` again.",
+    );
+    expect(trail).toEqual(["recover prod"]);
+    expect(w.handler.requests).toEqual([]);
+
+    await clearPoolRecord(w.deps.paths);
+    expect(await finish(w)).toMatchObject({ done: true });
+    expect(trail).toContain("window");
   });
 
   it("refuses while a server taken out of the plan is not removed: provision waits, so it goes back", async () => {

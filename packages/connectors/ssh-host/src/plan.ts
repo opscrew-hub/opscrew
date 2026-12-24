@@ -160,6 +160,7 @@ import {
   WEB_FILTER_PORTS,
 } from "./parse";
 import { PLATFORM_RUNNER_KINDS } from "./platform-runner";
+import { poolUndoStep } from "./pool-removal";
 import { PINNED_IMAGE_RE } from "./privilege";
 import {
   networkSshRule,
@@ -3564,6 +3565,9 @@ export function planUndo(
   // Each app's teardown removes its autoscaling controller; what is left goes here.
   const autoscale = autoscaleUndoStep(f);
   if (autoscale !== undefined) steps.push(autoscale);
+  // An app's servers on demand go before its teardown; what no app uses any more goes here.
+  const pool = poolUndoStep(f.autoscale);
+  if (pool !== undefined) steps.push(pool);
   // Each app's teardown removes its LinuxGSM service; one an older teardown left goes here.
   steps.push(...linuxGsmUndoSteps(f));
   const ufw = entry("ufw");

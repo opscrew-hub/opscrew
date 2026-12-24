@@ -25,11 +25,14 @@ import {
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
   type HostPlan,
+  hasPoolProgram,
   inspectAutoscale,
   normalizeCopyControlPublicKey,
   type PlanCopies,
   planAutoscale,
   planCopyControl,
+  planPoolRemoval,
+  poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
@@ -55,6 +58,7 @@ import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { convertedNote, convertMoney, convertMoneyUp, roundCents } from "../design/cost";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import { poolRecordOf, requireNoLeftPool, writePoolRecord } from "../shared/pool-record";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -956,6 +960,35 @@ export async function applyAutoscaleController(
       ? await input.host.copyRemote(server)
       : (await loginShell(deps, plan, server, input.services)).remote;
 
+  // The credential an earlier version could put on `app`, where no program ever used it.
+  const { pool: poolFacts } = appCtx.autoscaleFacts ?? {};
+  const unused =
+    plan.scaling?.pool === undefined &&
+    poolFacts?.tokens?.includes(plan.app.name) === true &&
+    poolFacts.recipes?.[plan.app.name] === undefined &&
+    !hasPoolProgram(appCtx.autoscaleFacts, plan.app.name)
+      ? planPoolRemoval({ app: plan.app.name, facts: appCtx.autoscaleFacts })
+      : undefined;
+  if (unused !== undefined) {
+    outcomes.push(
+      await approveAndApplyHostPlan(deps, {
+        plan: unused,
+        remote: appRemote,
+        apply,
+        verifyLogin: async () => true,
+        title: `Delete the unused controller token of "${plan.app.name}"`,
+        server: "the app server",
+        planOf: "the unused controller token",
+        upToDate: `"${plan.app.name}" has no unused controller token.`,
+        command: input.command,
+        phase: input.phase,
+        ...(input.planOnly === true ? { planOnly: true } : {}),
+        secrets: async () => ({}),
+        applying: `Deleting the unused controller token of "${plan.app.name}"`,
+      }),
+    );
+  }
+
   if (!enabled) {
     const installed = appCtx.autoscaleFacts?.instances.some(
       (item) =>
@@ -965,7 +998,7 @@ export async function applyAutoscaleController(
     if (!installed) {
       // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
       if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
-      return removeLeftCopyKeys(deps, input, copyShell, apply);
+      return [...outcomes, ...(await removeLeftCopyKeys(deps, input, copyShell, apply))];
     }
     const removePlan = planAutoscale({
       app: plan.app.name,
@@ -1111,6 +1144,12 @@ export async function applyAutoscaleController(
   });
   if (desired === undefined) return outcomes;
 
+  // Never over servers that this computer still knows of and the plan doesn't have.
+  const poolRecord = poolRecordOf(plan);
+  await requireNoLeftPool(deps, plan, {
+    why: "it doesn't change the scaling",
+    again: input.command,
+  });
   const hostPlan = planAutoscale({
     app: plan.app.name,
     desired,
@@ -1133,7 +1172,11 @@ export async function applyAutoscaleController(
     confirmPhrase: phrase,
     ...(allowsScaleIn(plan) ? { allowDestroy: true } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => ({}),
+    secrets: async () => {
+      // On record before the first server can be made, so that none is ever forgotten.
+      if (poolRecord !== undefined) await writePoolRecord(deps.paths, poolRecord);
+      return {};
+    },
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch(stillEarlier);
   const inPlace =
@@ -1141,6 +1184,11 @@ export async function applyAutoscaleController(
   if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
+    if (poolRecord !== undefined && desired.pool !== undefined) {
+      await writePoolRecord(deps.paths, poolRecord);
+      const text = poolRecipeText(plan.app.name, desired.environment, desired.pool);
+      await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(text));
+    }
   }
   outcomes.push(autoscaleOutcome);
   if (inPlace || input.planOnly === true) {

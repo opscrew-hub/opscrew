@@ -10,6 +10,7 @@
  * files and the alerts. The credential comes from systemd (`LoadCredential=`) and goes to the program
  * on stdin: never in an argument, a variable of the environment, a log or a file of the deploy user.
  */
+import { posix } from "node:path";
 import {
   newPoolSlots,
   POOL_SCRIPT,
@@ -46,8 +47,10 @@ export const POOL_TIMER_UNIT = "/etc/systemd/system/opscrew-pool@.timer";
 /** In `.controllers`: what the scaling controller wants, and what this program says of each slot. */
 export const POOL_WANTED_FILE = "pool.wanted";
 export const POOL_SLOTS_FILE = "pool.slots";
+/** There once a removal saw the provider's list empty, until a pool is installed again. */
+export const POOL_GONE_FILE = "pool.gone";
 /** The program's own lock. */
-const POOL_LOCK_FILE = "pool.lock";
+export const POOL_LOCK_FILE = "pool.lock";
 
 /** Anything wrong or unfinished alerts after this long (point 5). */
 const ALERT_AFTER_SEC = 600;
@@ -55,7 +58,7 @@ const ALERT_AFTER_SEC = 600;
 const ROUND_SEC = 180;
 const ROUNDS = 4;
 
-const controllersDir = (app: string) => `${APPS_DIR}/${app}/.controllers`;
+export const controllersDir = (app: string) => `${APPS_DIR}/${app}/.controllers`;
 
 /** Root's drop-in with the approved hashes. */
 export function poolDropInPath(app: string): string {
@@ -64,6 +67,11 @@ export function poolDropInPath(app: string): string {
 
 export function poolRecipePath(app: string): string {
   return `${controllersDir(app)}/pool.json`;
+}
+
+/** The folder of root's that has what the program gets from systemd: the credential among it. */
+export function poolCredentialsDir(app: string): string {
+  return posix.dirname(autoscalePoolTokenFile(app));
 }
 
 export function poolTimer(app: string): string {
@@ -457,10 +465,29 @@ export function poolControllerStep(
   };
 }
 
+/** Prints the names of a recipe's servers, one per line, for the file given after it. */
+export const POOL_NAMES_SED = `sed -n 's/^      "name": "\\([a-z][a-z0-9-]*\\)",$/\\1/p'`;
+
+/**
+ * `pool_free <file>`: whether `pool.slots` says that the provider's list had nothing of the pool, and
+ * no slot has or may have a server. One that was asked for, or whose create had no clear end, may.
+ */
+export const POOL_FREE_FN = `${BOOT_ID_SH}
+pool_free() { # file, the start of app it must be from (any without one)
+  [ -f "$1" ] && [ ! -L "$1" ] && awk -v boot="\${2:-}" '
+    NR == 1 { if ($0 !~ /^slots 1 0 [0-9a-f-]+ ([0-9]+|-)$/ || (boot != "" && $4 != boot)) bad = 1; next }
+    whole { bad = 1 }
+    $0 == "end" { whole = 1; next }
+    $2 != "none" && $2 != "waiting" { bad = 1 }
+    END { exit (bad || !whole) }' "$1"
+}
+`;
+
 /**
  * Read-only part of the autoscaler's inspection: `pool <path> <mode> <owner> <sha256>` for each file
- * of the program that is there, and `pool-timer <app>` for each timer that is on. It needs the
- * snippet's `stat_hash`.
+ * of the program that is there, `pool-timer <app>` for each timer that is on, `pool-token <app>` for
+ * each credential, and `pool-recipe <app> <provider> <location> <name>…`. It needs the snippet's
+ * `stat_hash`.
  */
 export const POOL_INSPECT_SNIPPET = `
 for f in ${POOL_CONTROLLER_SCRIPT} ${POOL_CONTROLLER_PROGRAM} ${POOL_SERVICE_UNIT} ${POOL_TIMER_UNIT} /etc/systemd/system/opscrew-pool@*.service.d/recipe.conf ${APPS_DIR}/*/.controllers/pool.json; do
@@ -471,28 +498,54 @@ for f in /etc/systemd/system/opscrew-pool@*.service.d; do
   a=\${f#/etc/systemd/system/opscrew-pool@}
   a=\${a%.service.d}
   if systemctl is-enabled --quiet "opscrew-pool@$a.timer" 2>/dev/null && systemctl is-active --quiet "opscrew-pool@$a.timer" 2>/dev/null; then echo "pool-timer $a"; fi
+done
+for f in ${posix.dirname(poolCredentialsDir("x"))}/*/controller-token; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  a=\${f%/controller-token}
+  echo "pool-token \${a##*/}"
+done
+for f in ${APPS_DIR}/*/.controllers/pool.json; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  a=\${f#${APPS_DIR}/}
+  echo "pool-recipe \${a%%/*} $(sed -n -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$f" | tr '\\n' ' ')$(${POOL_NAMES_SED} "$f" | tr '\\n' ' ')"
 done`.trim();
 
 /** Reads the lines of {@link POOL_INSPECT_SNIPPET}; undefined when there are none. */
 export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
   const files: NonNullable<AutoscaleFacts["pool"]>["files"] = {};
   const timers: Record<string, boolean> = {};
+  const tokens: string[] = [];
+  const recipes: NonNullable<NonNullable<AutoscaleFacts["pool"]>["recipes"]> = {};
   for (const line of text.split(/\r?\n/)) {
-    const [kind, name = "", mode, owner, sha256] = line.trim().split(/\s+/);
+    const words = line.trim().split(/\s+/);
+    const [kind, name = "", mode, owner, sha256] = words;
     if (kind === "pool" && mode && owner && sha256 && Sha256Schema.safeParse(sha256).success) {
       files[name] = { mode, owner, sha256 };
     } else if (kind === "pool-timer" && AppNameSchema.safeParse(name).success) {
       timers[name] = true;
+    } else if (kind === "pool-token" && AppNameSchema.safeParse(name).success) {
+      tokens.push(name);
+    } else if (kind === "pool-recipe" && AppNameSchema.safeParse(name).success) {
+      const [, , provider, location, ...slots] = words;
+      if (provider !== undefined && location !== undefined && slots.length > 0) {
+        recipes[name] = { provider, location, slots };
+      }
     }
   }
-  return Object.keys(files).length + Object.keys(timers).length === 0
-    ? undefined
-    : { files, timers };
+  if (Object.keys(files).length + Object.keys(timers).length + tokens.length === 0) {
+    return undefined;
+  }
+  return {
+    files,
+    timers,
+    ...(tokens.length === 0 ? {} : { tokens }),
+    ...(Object.keys(recipes).length === 0 ? {} : { recipes }),
+  };
 }
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
-/** The scripts of the `pool` step. Taking the program away is T10021's. */
+/** The scripts of the `pool` step that installs it; `./pool-removal` has those of its removal. */
 export function poolControllerStepScripts(step: HostStep): StepScripts {
   const parsed = PoolStepParamsSchema.safeParse(step.params);
   if (!parsed.success) throw new OpsCrewError("INVALID_INPUT", 'The "pool" step is invalid.');
@@ -524,6 +577,10 @@ export function poolControllerStepScripts(step: HostStep): StepScripts {
     LOCK_FILE: `${controllersDir(p.app)}/${POOL_LOCK_FILE}`,
     RUN_FILE: `${controllersDir(p.app)}/${controllerRunFile("pool")}`,
     SLOTS_FILE: `${controllersDir(p.app)}/${POOL_SLOTS_FILE}`,
+    WANTED_FILE: `${controllersDir(p.app)}/${POOL_WANTED_FILE}`,
+    RECIPE_FILE: poolRecipePath(p.app),
+    PLACE: `${recipe.provider} ${recipe.location}`,
+    NAMES: recipe.slots.map((slot) => slot.name).join(" "),
     DROPIN_FILE: poolDropInPath(p.app),
     TOKEN_FILE: autoscalePoolTokenFile(p.app),
     TIMER_NAME: poolTimer(p.app),
@@ -552,7 +609,7 @@ fi`,
     apply: buildScript(
       "pool.apply",
       scriptParams,
-      `${FAIL_FN}[ -f "$TOKEN_FILE" ] && [ ! -L "$TOKEN_FILE" ] || fail "The credential of the servers on demand ($TOKEN_FILE) must be on app first."
+      `${FAIL_FN}${POOL_FREE_FN}[ -f "$TOKEN_FILE" ] && [ ! -L "$TOKEN_FILE" ] || fail "The credential of the servers on demand ($TOKEN_FILE) must be on app first."
 [ ! -L "$CTRL_DIR" ] || fail "$CTRL_DIR must not be a symlink."
 install -d -m 0755 -o root -g root "$(dirname "$DROPIN_FILE")"
 install -d -m 0750 -o ${CRASH_LOOP_USER} -g ${CRASH_LOOP_USER} "$(dirname "$CTRL_DIR")" "$CTRL_DIR"
@@ -564,6 +621,23 @@ if [ ! -e "$LOCK_FILE" ]; then
 fi
 exec 8< "$LOCK_FILE"
 flock -w 240 8 || fail "The program for servers on demand is still at work. Nothing was changed. Try again in a few minutes."
+# A server of a name, a provider or a location that goes would be on no list any more, and cost on.
+if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
+  goes=no
+  was=$(sed -n -e 's/^  "provider": "\\([^"]*\\)",$/\\1/p' -e 's/^  "location": "\\([^"]*\\)",$/\\1/p' "$RECIPE_FILE" | tr '\\n' ' ')
+  if [ "\${was% }" != "$PLACE" ]; then goes=yes; fi
+  for name in $(${POOL_NAMES_SED} "$RECIPE_FILE"); do
+    case " $NAMES " in *" $name "*) ;; *) goes=yes ;; esac
+  done
+  if [ "$goes" = yes ] && ! pool_free "$SLOTS_FILE" "$BOOT"; then
+    fail "The installed pool has servers that the new plan doesn't, and they aren't deleted yet. Nothing was changed. Run the command again: it deletes them first."
+  fi
+fi
+# The pool comes back: an earlier removal asks for nothing any more.
+if [ -f "$WANTED_FILE" ] && [ ! -L "$WANTED_FILE" ]; then
+  case "$(head -n 1 "$WANTED_FILE")" in "remove 1" | "remove 1 "*) rm -f "$WANTED_FILE" ;; esac
+fi
+rm -f "$CTRL_DIR/${POOL_GONE_FILE}"
 first=yes
 if [ -e "$DROPIN_FILE" ]; then first=no; fi
 # Each file's text comes on stdin, in this order.
@@ -581,7 +655,6 @@ for item in $FILES; do
 done
 # A pool that never was has every slot free. One that lost its files doesn't know: it waits.
 if [ "$first" = yes ] && [ ! -e "$SLOTS_FILE" ]; then
-  ${BOOT_ID_SH.replaceAll("\n", "\n  ")}
   tmp=$(mktemp "$CTRL_DIR/.slots.XXXXXX")
   printf '${newPoolSlots("%s").replaceAll("\n", "\\n")}' "$BOOT" > "$tmp"
   chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"

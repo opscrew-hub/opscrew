@@ -30,6 +30,7 @@ import {
   readServerAddresses,
   requireGitRepo,
   requireNoCreatedCopies,
+  requireNoLeftPool,
   serverWords,
 } from "../shared";
 import { extraServers } from "../shared/servers";
@@ -78,6 +79,20 @@ async function placeOf(deps: Pick<PhaseDeps, "paths">): Promise<{ flags: string;
   };
 }
 
+/**
+ * How to go on with a pool that left the plan while a move is in progress: provision deletes its
+ * servers, but it waits for the move. Undefined when nothing keeps provision from it.
+ */
+function leftPoolHint({ again, abort, noWayBack }: WindowWords) {
+  if (noWayBack === true) {
+    return (provision: string, file: string) =>
+      `\`${provision}\` waits for this move, so it can't delete them now. No move starts with such servers, so OpsCrew's record of them came later. Look in the provider's console: once the pool's project has no server, address or disk, delete ${file}. Then run \`${again}\` again.`;
+  }
+  if (abort === undefined) return undefined;
+  return (provision: string) =>
+    `Run \`${abort.command}\` first (\`${provision}\` waits for the move in progress), then \`${provision}\`: it deletes them at the provider. Then run \`${abort.restart}\` again.`;
+}
+
 /** Every server with a copy of the app ({@link appCopies}), as messages name it. */
 export function copyWords(plan: DeployPlan): string[] {
   return appCopies(plan).map((copy) => serverWords(copy.server));
@@ -93,7 +108,13 @@ export async function requireNoCopiesElsewhere(
   plan: DeployPlan,
   words: MoveWords,
 ): Promise<void> {
-  if (!hasRemoteAppCopies(plan)) return;
+  if (!hasRemoteAppCopies(plan)) {
+    return requireNoLeftPool(deps, plan, {
+      why: `${words.what} can't tell whether a copy there would keep writing while the data is copied`,
+      again: words.again,
+      leftHint: leftPoolHint(words),
+    });
+  }
   const { flags, file } = await placeOf(deps);
   const { abort } = words;
   const created = createdCopies(plan).length === 0 ? "" : ", scaling.pool";
@@ -202,6 +223,11 @@ export async function runningCopies(
         `No move starts with such copies, so they are in the plan since. Take ${ON_DEMAND_FIELDS} out of ${file} again. If \`opscrew provision\` already ran with them, check in the provider's console that none of their servers is left. Then run \`${words.again}\` again.`,
     });
   }
+  await requireNoLeftPool(deps, plan, {
+    why: "it can't tell whether a copy there would keep writing while the data is copied",
+    again: words.again,
+    leftHint: leftPoolHint(words),
+  });
   await requireNoRemovedServers(deps, plan, { ...words, ending: endingOf(words) });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
   const others = new Set(plan.services.flatMap((service) => [service.name, poolerName(service)]));

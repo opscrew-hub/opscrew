@@ -2,9 +2,12 @@ import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { updateServerAddresses } from "../shared";
+import { writePoolRecord } from "../shared/pool-record";
+import { POOL_RECORD } from "../testing/created-servers";
 import { moveWorld } from "./__fixtures__/world";
 import {
   requireCopiesStopped,
+  requireNoCopiesElsewhere,
   requireNoRemovedServers,
   runningCopies,
   stoppedCopiesNote,
@@ -41,6 +44,27 @@ describe("a container Docker names only by its image's id", () => {
     expect(await runningCopies(w.deps, w.plan, w.services, words)).toEqual([
       { server: "data", services: ["mailer"] },
     ]);
+  });
+});
+
+describe("servers on demand that left the plan (100, T10021)", () => {
+  it("says what deletes them, after the abort of a move that provision waits for", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { plan } = w;
+    const move = { what: "a move to another server", again: "opscrew retarget --to own" };
+    await requireNoCopiesElsewhere(w.deps, plan, move);
+
+    await writePoolRecord(w.deps.paths, POOL_RECORD);
+    await expect(requireNoCopiesElsewhere(w.deps, plan, move)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: "Run `opscrew provision`: it deletes them at the provider. Then run `opscrew retarget --to own` again.",
+    });
+    const abort = { command: "opscrew retarget --abort", restart: move.again };
+    await expect(
+      requireNoCopiesElsewhere(w.deps, plan, { ...move, again: "opscrew retarget", abort }),
+    ).rejects.toMatchObject({
+      hint: "Run `opscrew retarget --abort` first (`opscrew provision` waits for the move in progress), then `opscrew provision`: it deletes them at the provider. Then run `opscrew retarget --to own` again.",
+    });
   });
 });
 
