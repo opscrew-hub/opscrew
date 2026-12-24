@@ -733,7 +733,10 @@ changed here: `probeControllerToken` is now `ServerPoolApi.probe`, which a conne
 with the pool's state on `app`, `provision` didn't know those servers either.
 
 1. **One hold.** `.snapshots/.held` says who holds the app: empty for a restore, else
-   `rotation <hash>`, `move <id>` or `promotion <id>`.
+   `rotation <hash>`, `move <id>` or `promotion <id>`; or `encryption <time>` after the data was moved
+   into its encrypted volume (feature 081), until the first deploy of the encrypted plan. That one
+   stops deploys, the controllers and the copy command, but not the unlock or a start of the
+   containers that are there: they use the volume already.
    - One table in `@opscrew/core` lists every marker and what it stops. The check rendered from it
      is in every script that starts, stops or deploys a container, right after the lock.
    - Whoever stops the app to change its data writes the hold first, on `app` and on every server

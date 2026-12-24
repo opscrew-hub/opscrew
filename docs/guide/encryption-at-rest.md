@@ -63,10 +63,37 @@ runs. If a step fails before the app is healthy, OpsCrew restores the old `compo
 app on the original data and empties the half-made copy. When the app's `compose.yaml` already named
 the encrypted volume, there is nothing to go back to: the app stays stopped, and the message says so.
 
+End a [canary](scaling.md#canary-and-percentage-rollouts-opscrew-canary) first: OpsCrew doesn't move the data while one takes traffic.
+
+If a container keeps files in a Docker volume without a name, the plan lists it as **NOT moved**.
+Docker gives a container that is made again a new, empty one, so the app starts without those files.
+They stay in Docker's folder on the server's disk, unencrypted. To take them along, give the volume a
+name in your setup before you approve the move, or copy the files out yourself.
+
 Until you approve the move and it succeeds, your data stays unencrypted on the server's disk and the
 app runs on it as before. Every `npx opscrew provision` offers the move again, and opens no pull
 request before it is done. If the pull request that turns encryption on is already merged, the
 deploy checks the encrypted volume first and stops when the data isn't in it.
+
+#### Merge the pull request next
+
+The branch you deploy from doesn't know about the encrypted volume until you merge the pull request
+that `npx opscrew provision` opens. A deploy from it would start the app on empty folders. So the move
+leaves a hold on the app (`encryption <time>` in `/srv/apps/<app>/.snapshots/.held`):
+
+- a deploy of the version before the pull request stops and changes nothing;
+- the first deploy after the merge that finishes ends the hold;
+- until then, a credential rotation, a restore, moving the app and a database promotion stop and ask
+  you to merge first, and automatic scaling waits;
+- the app itself keeps running, and `npx opscrew status`, `unlock`, `stop`, `start` and `restart` work.
+
+The workflow you already have may name the wrong cause. It says that a restore holds the app, and
+suggests `sh snapshot.sh resume`. **Don't run that command here:** it removes the hold, and the next
+deploy starts the app empty. Merge the pull request instead.
+
+After the merge, don't run an older deploy again in GitHub Actions: it brings back the version that
+doesn't know the volume, and the hold is gone by then. Your data stays in the encrypted volume if that
+happens, and running the newest deploy again puts the app back on it.
 
 OpsCrew never copies over data. When the server's disk and the encrypted volume both hold the app's
 data, `npx opscrew provision` stops before the move. It names both places, with their sizes and when
@@ -126,7 +153,9 @@ in the encrypted volume, and `npx opscrew provision` then shows both copies.
 
 OpsCrew deletes both `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY` from the GitHub environment,
 but **keeps `OPSCREW_DATA_KEY` in your local [SOPS recovery copy](secrets-recovery.md)** so older
-off-site snapshots and provider backups can still be decrypted.
+off-site snapshots and provider backups can still be decrypted. The unlock key goes from your computer
+too, once its line on the server and both secrets are gone. If one of them can't be removed, OpsCrew
+says so, and every later `npx opscrew provision` from that computer tries again.
 
 ### Making it larger
 
@@ -135,9 +164,10 @@ Raise `dataEncryption.sizeGb` in the environment's plan and run `npx opscrew pro
 
 ## How the data unlocks after a reboot
 
-Whenever the server restarts, the LUKS2 key is gone from memory and `/srv/crypt/<app>` is an empty
-immutable directory (`chattr +i`), so no container can start or accidentally write unencrypted files
-to the root disk. While locked, visitors see a plain **503 maintenance page** served by Caddy or
+Whenever the server restarts, the LUKS2 key is gone from memory and `/srv/crypt/<app>` is an
+immutable directory (`chattr +i`) without any of your data, so no container can start or accidentally
+write unencrypted files to the root disk. After a move it holds one small file, which stops a deploy
+that doesn't know the volume. While locked, visitors see a plain **503 maintenance page** served by Caddy or
 nginx (checking `/run/opscrew/unlocked/<app>` mounted read-only).
 
 Three paths unlock the container — each pipes the key over standard input straight to
@@ -158,6 +188,9 @@ opens the data and starts nothing, so the app never runs on data that is half ch
 and the log of the `unlock-<env>` job say what holds it. Finish or undo that, which starts the app
 again. If it finds a database that isn't running, start only that one first: on the server, as the
 `deploy` user, run `docker compose start <its service>` in `/srv/apps/<app>`.
+
+The hold that waits for [your pull request](#merge-the-pull-request-next) is different: an unlock
+starts the app then, since it already runs on the encrypted volume.
 
 ### Scheduled check interval, GitHub delays and required reviewers
 
