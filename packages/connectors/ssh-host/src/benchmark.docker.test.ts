@@ -254,7 +254,7 @@ function changedSince(marker: string): string[] {
     "^/var/lib$",
     "^/tmp$",
     "^/srv$",
-    "^/var/lib/(docker|containerd|waagent|systemd|private|dhcp|logrotate|NetworkManager|chrony|apt/daily|update-notifier|ubuntu-advantage|snapd|cloud|walinuxagent|command-not-found|plocate|php|dpkg/lock|sudo)(/|$)",
+    "^/var/lib/(docker|containerd|containers|waagent|systemd|private|dhcp|logrotate|NetworkManager|chrony|apt/daily|update-notifier|ubuntu-advantage|snapd|cloud|walinuxagent|command-not-found|plocate|php|dpkg/lock|sudo)(/|$)",
     "^/tmp/(opscrew-|vitest|node-|tsx-|clr-|runner|\\.)",
     marker,
   ];
@@ -314,7 +314,11 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       await pause(300);
     }
   };
-  const working = () => sh("systemctl is-active opscrew-benchmark").code === 0;
+  // Its own removal is part of the unit, which is `deactivating` meanwhile.
+  const working = () =>
+    !/^(inactive|failed)$/.test(
+      must("systemctl show -p ActiveState --value opscrew-benchmark").trim(),
+    );
   const runs = (part: string) =>
     sh(`docker ps -q --filter label=opscrew.benchmark --filter name=${part}`).out.trim() !== "";
 
@@ -525,10 +529,7 @@ time.sleep(40)"`;
     await start(postgres("sleep 50"));
     await until("the database", () => runs("server"));
     must("sudo -n systemctl kill -s KILL opscrew-benchmark");
-    await until(
-      "the unit's end",
-      () => !working() && sh("systemctl is-failed opscrew-benchmark").code !== 0,
-    );
+    await until("the unit's end", () => !working());
     // Nobody ran another command: systemd's own ExecStopPost removed it.
     expectAsBefore();
   }, 600_000);

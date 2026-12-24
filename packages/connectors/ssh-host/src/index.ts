@@ -167,6 +167,7 @@ export {
   type BenchmarkServiceTest,
   type BenchmarkTest,
   type BenchmarkTestKind,
+  BenchmarkTestSchema,
   benchmarkPlanHash,
 } from "./benchmark-plan";
 export { packagesFor, renderBenchmarkScript, secretVariable } from "./benchmark-script";

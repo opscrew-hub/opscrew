@@ -490,7 +490,8 @@ for app in $APPS; do
   holder=$!
   n=0
   while [ ! -s "$DIR/locked" ] && [ "$n" -lt 30 ] && kill -0 "$holder" 2>/dev/null; do n=$((n + 1)); sleep 0.1; done
-  if [ ! -s "$DIR/locked" ]; then log "busy $app"; exit 0; fi
+  # The start reads this, then ends the unit.
+  if [ ! -s "$DIR/locked" ]; then log "busy $app"; sleep 30 & wait $!; exit 0; fi
   LOCKS="$LOCKS $holder"
 done
 if [ "$MODE" = docker ]; then

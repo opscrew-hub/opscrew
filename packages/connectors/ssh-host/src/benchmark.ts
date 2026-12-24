@@ -100,7 +100,12 @@ systemd-run --quiet --collect --unit="$UNIT" --description="OpsCrew's benchmark,
   { clean_folder "$RUN"; fail "systemd did not start the benchmark. Nothing was left on the server."; }
 n=0
 while [ "$n" -lt 100 ]; do
-  if [ -s "$DIR/log" ]; then head -n 1 "$DIR/log"; exit 0; fi
+  if [ -s "$DIR/log" ]; then
+    first=$(head -n 1 "$DIR/log")
+    case "$first" in *" busy "*) systemctl stop "$UNIT" > /dev/null 2>&1 || true ;; esac
+    echo "$first"
+    exit 0
+  fi
   working || break
   n=$((n + 1))
   sleep 0.2
