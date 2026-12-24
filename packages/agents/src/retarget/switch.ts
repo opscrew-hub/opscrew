@@ -19,6 +19,7 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { ClosedOldSide, requireOldSideOpen, stillClosed } from "./closed";
 import { newSideGoneToo, noteWholeCopy } from "./copied";
 import {
   dnssrvMove,
@@ -169,8 +170,9 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   if (copied && oldAppStoppedAt !== undefined) await noteWholeCopy(session.deps, oldAppStoppedAt);
   await saveMove(session, { ...moveOf(session), step: "deployed" });
   await auditStep(session, "deployed", "back to the step before the maintenance window");
+  let closed: boolean;
   try {
-    await needsOldSide(session, () => restartOldApp(session, `${what}, and `));
+    closed = await needsOldSide(session, () => restartOldApp(session, `${what}, and `));
   } catch (error) {
     return asOpsCrewError(error);
   }
@@ -179,8 +181,9 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
     : `run \`${RUN_COMMAND}\` again`;
   // A failed apply may have updated some records before it stopped; they point at the new side,
   // whose web server is stopped. Continuing completes the switch; aborting points them back first.
+  // Not for a closed app (107): that refusal comes before the first record.
   const partly =
-    !refused && (managedDns(plan) || dnssrvMove(plan))
+    !refused && !(cause instanceof ClosedOldSide) && (managedDns(plan) || dnssrvMove(plan))
       ? ` Some DNS records of ${dnsHosts(plan).join(" and ")} may already point at ${sideWords(plan.target, "new")}, where the web server is stopped, so some visitors may get errors until you continue or abort: \`${RUN_COMMAND}\` completes the switch, \`${ABORT_COMMAND}\` points them back first.`
       : "";
   // The cause's hint (the command that approves the switch) ends as a sentence of its own.
@@ -188,7 +191,7 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   const before = earlier === "" || /[.!?]$/.test(earlier) ? earlier : `${earlier}.`;
   return new OpsCrewError(
     codeOf(cause),
-    `${what}. The app on ${sideWords(moveOf(session).from.target, "old")} runs again, and the move went back to the step before the maintenance window.${partly}`,
+    `${what}. ${closed ? await stillClosed(session) : `The app on ${sideWords(moveOf(session).from.target, "old")} runs again`}, and the move went back to the step before the maintenance window.${partly}`,
     {
       hint: `${before === "" ? "" : `${before} `}When you are ready, ${again}, or \`${ABORT_COMMAND}\` to undo the move.`,
     },
@@ -332,6 +335,7 @@ async function switchManagedDns(
         ? `Then OpsCrew starts ${edgeWords(plan)} on ${fresh} and checks the app through its domain.`
         : `Then OpsCrew starts ${edgeWords(plan)} on ${fresh}, checks the app through its domain and keeps the app on ${old} stopped. After this the move can no longer be aborted.`,
     ],
+    beforeApply: () => requireOldSideOpen(session, "switch"),
   };
   const prepared = await prepareInfraPlan(session, input);
   if (prepared.kind === "pending") {
@@ -360,6 +364,7 @@ async function switchManagedDns(
     if (monitored !== undefined) return monitored;
   }
   if (prepared.kind === "unchanged") {
+    await requireOpenOrRollBack(session);
     deps.reporter.info(`The DNS records of ${plan.dns.domain} already point to ${fresh}.`);
     const url = UrlSchema.safeParse(prepared.outputs.url);
     await recordSwitched(session, { url: url.success ? url.data : publicUrl(plan, next.ipv4) });
@@ -458,8 +463,18 @@ async function switchByHand(
       next: [...stoppedNote, ...records, `Then run \`${RUN_COMMAND} --dns-switched\`.`],
     };
   }
+  await requireOpenOrRollBack(session);
   await recordSwitched(session, { url: `http://${next.ipv4}` });
   return undefined;
+}
+
+/** Before a switch that changes no record itself: a closed app rolls it back ({@link rollBackSwitch}). */
+async function requireOpenOrRollBack(session: MoveSession): Promise<void> {
+  try {
+    await requireOldSideOpen(session, "switch");
+  } catch (error) {
+    throw await rollBackSwitch(session, error);
+  }
 }
 
 /**
@@ -544,8 +559,12 @@ async function switchDnssrv(
   const monitored = await pointMonitoringAfterWindow(session);
   if (monitored !== undefined) return monitored;
   try {
-    const switched = await switchDnssrvRecords(session, next, fresh, flags);
+    const switched = await switchDnssrvRecords(session, next, fresh, flags, () =>
+      requireOldSideOpen(session, "switch"),
+    );
     if ("stop" in switched) return switched.stop;
+    // Records that point there already: nothing was written, so nothing asked yet.
+    if (!switched.outcome.applied) await requireOldSideOpen(session, "switch");
   } catch (error) {
     throw await rollBackSwitch(session, error);
   }

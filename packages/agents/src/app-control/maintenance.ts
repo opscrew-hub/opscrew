@@ -63,6 +63,7 @@ import { requireNoGameMigration } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { oldSideShell, openableOldPlan } from "../retarget/closed";
 import { requireNoLeftPool } from "../shared";
 import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
 import { refuseMailServer } from "../shared/mail-server";
@@ -235,10 +236,13 @@ export async function maintainApp(
     "a mail server has no maintenance page",
     "Its senders try again for days while it is off: `docker compose stop` in mailcow's folder stops it.",
   );
-  const run = await snapshotRun(
+  const recorded = await snapshotRun(
     deps,
     services.github === undefined ? {} : { github: services.github },
   );
+  // Until a move's window begins, its old side serves the app and this is the only way it opens there.
+  const before = verb === "off" ? openableOldPlan(recorded.plan) : undefined;
+  const run = before === undefined ? recorded : { ...recorded, plan: before };
   const { plan, environment, flags } = run;
   const app = plan.app.name;
   const command = `opscrew maintenance ${verb}${flags}`;
@@ -278,7 +282,11 @@ export async function maintainApp(
     );
 
   const look = async (name: string) => {
-    const docker = await reach(deps, plan, name, services, NOTHING_CHANGED);
+    const docker = await reach(deps, name, NOTHING_CHANGED, () =>
+      before !== undefined && name === APP_SERVER
+        ? oldSideShell(deps, recorded.plan, command, services)
+        : appControlDockerShell(deps, plan, name, services),
+    );
     shells.set(name, docker);
     if (name === APP_SERVER && verb === "off") {
       await requireUnlocked(plan, docker, { what: doing, environment, flags, midMove: true });
@@ -713,13 +721,12 @@ export async function closeAgain(
 /** A shell on one server; `state` says at its error what became of the app. */
 async function reach(
   deps: PhaseDeps,
-  plan: DeployPlan,
   name: string,
-  services: AppControlServices,
   state: string,
+  connect: () => Promise<RemoteExec>,
 ): Promise<RemoteExec> {
   try {
-    return await appControlDockerShell(deps, plan, name, services);
+    return await connect();
   } catch (error) {
     if (error instanceof OpsCrewError) throw error;
     throw new OpsCrewError(

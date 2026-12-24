@@ -205,10 +205,12 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
       Object.assign(h.session.deps, { clock: { now: () => new Date(now) } });
       await switchStep(h.session, {});
       now += 5 * 60_000;
+      const before = structuredClone(dns.stored);
+      expect(before.map((record) => record.content)).toContain(OLD_IPV4);
       closeDuring(h, "Switch the records of");
       const error = await caught(switchStep(h.session, {}));
       expect(error.message).toContain("closed for maintenance");
-      expect(dns.stored.map((record) => record.content)).toEqual([OLD_IPV4]);
+      expect(dns.stored).toEqual(before);
       expect(moveOf(h.session).step).toBe("deployed");
     });
   });

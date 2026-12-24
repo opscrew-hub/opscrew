@@ -28,10 +28,12 @@ import {
   type ServerAddress,
   stopBilling,
 } from "../shared";
+import { readClosed } from "../shared/closed";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { forgetNewSide, newSideOnRecord } from "./both-lost";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
+import { openCommand, planBeforeMove } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
@@ -291,6 +293,19 @@ async function oldCost(session: MoveSession): Promise<CostEstimate | undefined> 
 /** How long an aborted move waits for the old app to answer again: a start, with its health check. */
 const ABORT_HEALTH_WAIT_MS = 2 * 60_000;
 
+/** Whether the app is closed for maintenance on the old side, once the plan is restored. */
+async function closedThere(
+  session: MoveSession,
+  oldAddress: ServerAddress | undefined,
+): Promise<boolean> {
+  const { deps, plan, services, deployKey } = session;
+  // `new` is the plan's target: with the move cleared, that is the old side.
+  const remote = !isCloudProvider(plan.target.provider)
+    ? await moveSide(session, "new").shell?.(session)
+    : oldAddress && remoteFor(deps, services, deployKey.privateKeyFile, oldAddress.ipv4);
+  return remote !== undefined && (await readClosed(remote, plan.app.name)) !== undefined;
+}
+
 /**
  * Once the plan is restored: whether the app answers on the old side, in words. The old side is
  * the plan's target again, reached as provision reaches it: a cloud server at `oldAddress`, the
@@ -307,6 +322,13 @@ export async function reportAborted(
   const app = plan.app.name;
   const words = sideWords(target, "old");
   const cloud = isCloudProvider(target.provider);
+  // An app that `opscrew maintenance on` closed (107) doesn't answer, and shouldn't.
+  if (await closedThere(session, oldAddress)) {
+    deps.reporter.warn(
+      `The move is aborted; ${app} on ${words} is still closed for maintenance. \`${await openCommand(deps)}\` opens it.`,
+    );
+    return;
+  }
   const check = async (): Promise<boolean> => {
     if (cloud) {
       if (oldAddress === undefined) return false;
@@ -444,25 +466,14 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   await restoreOldConnection(deps.paths, { from: from.provider, to: to.provider });
   const cost = await oldCost(session);
   const removedAt = deps.clock.now().toISOString();
-  const { retarget: _aborted, ...rest } = session.plan;
-  // The old side's deploy settings and image build, as recorded when the move started.
-  const { build: _moved, ...unbuilt } = rest.app;
   const restored: DeployPlan = {
-    ...rest,
-    app: move.from.build === undefined ? unbuilt : { ...unbuilt, build: move.from.build },
-    target: oldSideTarget(move),
-    deploy: move.from.deploy,
+    ...planBeforeMove(session.plan),
     // The old side's items run on from their start; the new side's, removed, end now (031 US4).
     // Without the old side's price the plan keeps the new side's lines, no longer billed.
     cost:
       cost === undefined
         ? stopBilling(session.plan.cost, removedAt)
         : abortedCost(cost, move.from.running ?? [], session.plan.cost, removedAt),
-    ...(move.from.objectStorage !== undefined
-      ? { storage: { ...rest.storage, objectStorage: move.from.objectStorage } }
-      : {}),
-    // The old app server's member of the private network is `app` again.
-    ...(rest.network !== undefined ? { network: networkBeforeMove(session.plan) } : {}),
   };
   // Nothing was created, so OpsCrew's state has the lost server again.
   if (cloudLost) await putStateBack(session);
@@ -589,9 +600,10 @@ export async function abortRetarget(
         services,
         ...(options.engine !== undefined ? { engine: options.engine } : {}),
       });
-      await needsOldSide(base, () =>
-        stepBefore(move.step, "migrated") ? recoverInterruptedWindow(base) : restartOldApp(base),
-      );
+      await needsOldSide(base, async () => {
+        if (stepBefore(move.step, "migrated")) await recoverInterruptedWindow(base);
+        else await restartOldApp(base);
+      });
       plan = base.plan;
     }
     const session = await openSession(deps, plan, {

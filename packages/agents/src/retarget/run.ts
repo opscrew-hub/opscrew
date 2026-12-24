@@ -22,6 +22,7 @@ import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { requireOldSideOpen } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
@@ -148,6 +149,8 @@ async function continueMove(
     ...(options.engine !== undefined ? { engine: options.engine } : {}),
     ...(options.approvePlanHash !== undefined ? { approvePlanHash: options.approvePlanHash } : {}),
   });
+  // An app closed since the move began (107) opens nowhere before `opscrew maintenance off`.
+  if (!gone && stepBefore(move.step, "migrated")) await requireOldSideOpen(session, "run");
   if (options.confirmOff !== undefined) session.confirmedOff = true;
   if (options.identity !== undefined) session.identity = options.identity;
   if (gone) {
