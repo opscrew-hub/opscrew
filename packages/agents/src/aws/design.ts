@@ -25,7 +25,13 @@ import {
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
-import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import {
+  applyDeclared,
+  declaredForTarget,
+  readDeclared,
+  withDeclaredComponents,
+  withDeclaredFacts,
+} from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
@@ -243,15 +249,23 @@ export async function runAwsDesign(
     "managed-cloud",
     "AWS",
     declaredPath,
+    { workers: true },
   );
   const facts = withDeclaredFacts(rawFacts, declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
-  // The app's workers (#87): those the analysis found with a command, the previous plan's edits
-  // and the user's own; a worker task priced for each copy of those that run, at its own memory.
+  // The app's workers (#87): those the analysis found with a command, the previous plan's edits,
+  // the user's own and the declared ones (`applyDeclared` puts those in the plan); a worker task
+  // priced for each copy of those that run, at its own memory.
   const designed = designWorkers({ facts, requirements, previous });
-  const running = designed.workers.filter((worker) => worker.enabled);
+  const { processes } = withDeclaredComponents(
+    { app: { memoryMb: 0 }, processes: { workers: designed.workers, cron: [] }, services: [] },
+    declared,
+    rawFacts,
+    deps.paths.app,
+  );
+  const running = processes.workers.filter((worker) => worker.enabled);
   const load = workerLoad(running);
 
   const recommendedPreset = defaultPresetFor(requirements);
@@ -401,12 +415,21 @@ export async function runAwsDesign(
       "INVALID_INPUT",
       `The app's workers (${names.join(", ")}) would never run: OpsCrew runs only the web process on ${finalTarget.compute}.`,
       {
-        hint: "Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml, then run opscrew design again.",
+        hint: "Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml (of opscrew/declared.yaml for one that is there), then run opscrew design again.",
       },
     );
   }
   const idle = idleProcesses("aws", rawFacts, rawDeclared);
   if (idle !== undefined) warnings.push(idle);
+  // A library in the app's code starts these. Where the app runs all the time, so do they.
+  if (
+    finalTarget.compute.startsWith("lambda") &&
+    facts.services.some(({ kind }) => kind === "cron")
+  ) {
+    warnings.push(
+      "The app's code starts scheduled jobs itself. On Lambda they don't run on time, because Lambda runs the app only while it answers a request. Choose a compute that runs it all the time (--set compute.service=ec2-compose), or start the jobs yourself, for example with Amazon EventBridge Scheduler.",
+    );
+  }
   const php = managedPhpNotes({
     cloud: "aws",
     compute: finalTarget.compute,
