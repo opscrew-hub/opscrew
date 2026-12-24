@@ -165,7 +165,8 @@ describe.skipIf(!findExecutable("git"))("an encrypted app's cloud volume (#536)"
     await runProvision(s.deps, { services: s.services, planOnly: true });
     expect(s.events).not.toContain("apply");
     expect(s.events).not.toContain("move out");
-    expect(s.handler.requests).toEqual([]);
+    // It writes the rendered files, as every plan-only run does.
+    expect(s.handler.requests.filter(({ kind }) => kind !== "repo-write")).toEqual([]);
     expect(s.deps.reporter.text()).toContain("shop-encryption");
   });
 });

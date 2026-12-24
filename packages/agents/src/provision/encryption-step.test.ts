@@ -337,6 +337,15 @@ describe("a move that was interrupted (#536)", () => {
     expect((await dataEncryptionStep(s.deps, s.local)).move).toBeUndefined();
   });
 
+  it("reads the disk again once a locked volume is open, and says that it goes on", async () => {
+    const s = await server(encrypted, { ...ENCRYPTED, mounted: false, marker: "in\tswitching" });
+    const done = await dataEncryptionStep(s.deps, s.local);
+    expect(done.move).toMatchObject({ applied: true, plan: { direction: "in" } });
+    const reads = s.ran.filter((text) => /opscrew-host: crypt-move-inventory-in/.test(text));
+    expect(reads).toHaveLength(2);
+    expect(s.handler.requests.find(isMove)?.details).toContain("An earlier move was interrupted");
+  });
+
   it("says in the plan which older copy it only removes", async () => {
     const s = await server(encrypted, {
       ...ENCRYPTED,

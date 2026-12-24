@@ -1150,6 +1150,17 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore while something else holds the a
     }
   });
 
+  it("waits for an interrupted move out of the encrypted volume (#536)", async () => {
+    const w = await world();
+    await w.app.write(".crypt-move", "opscrew-crypt-move 1 out switched\ndata/db\n");
+    const error = await failure(restoreSnapshot(w.deps, ID, { services: w.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("unfinished");
+    expect(error.hint).toContain("`opscrew provision --env staging`");
+    expect(w.handler.requests).toEqual([]);
+    expect(await restores(w, "data")).toEqual([]);
+  });
+
   it("looks again right before it holds the app, whose own snapshot.sh may not know the holder", async () => {
     const w = await world();
     const request = w.handler.request.bind(w.handler);
