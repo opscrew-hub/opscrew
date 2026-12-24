@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { GameSetting } from "./list";
-import { type GameSettingsFileReport, renderGameSettings } from "./report";
+import {
+  type GameSettingsFileReport,
+  type ReportedGameSetting,
+  renderGameSettings,
+} from "./report";
 
 const one = (pointer: string, access: GameSetting["access"] = "read-write"): GameSetting => ({
   pointer,
@@ -8,7 +12,10 @@ const one = (pointer: string, access: GameSetting["access"] = "read-write"): Gam
   type: "string",
   maxLength: 256,
 });
-const report = (settings: readonly GameSetting[], more: object = {}): GameSettingsFileReport => ({
+const report = (
+  settings: readonly ReportedGameSetting[],
+  more: object = {},
+): GameSettingsFileReport => ({
   version: 1,
   file: { root: "data", path: "cfg/a.json" },
   format: "json",
