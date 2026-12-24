@@ -177,12 +177,8 @@ if [ "$POOL" = yes ]; then
     echo "autoscale: refusing symlink" >&2
     exit 2
   fi
-  case "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" in
-    "remove 1" | "remove 1 "*)
-      append_action "refused-state" "The servers on demand are being taken away, so nothing scales." "" false "$EXPECTED_RECIPE_SHA"
-      exit 0
-      ;;
-  esac
+  # The pool goes: that is approved and no trouble, so it isn't said, and no copy starts.
+  case "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" in "remove 1" | "remove 1 "*) exit 0 ;; esac
   if ! read_slots; then
     # Right after the install, or after a start of app, the program hasn't run yet: nothing is wrong.
     if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ] ||

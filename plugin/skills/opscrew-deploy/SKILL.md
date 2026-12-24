@@ -107,9 +107,12 @@ reference file before giving target-specific or day-2 guidance:
 
    If the user wants to approve from chat instead, call `opscrew_plan`, show them the plan, cost
    and policy results, then call `opscrew_apply` with every returned plan hash (`planHash`, plus
-   any `cloudflarePlanHash`, `storagePlanHash`, `hostPlanHash`, `stackPlanHash`, `localPlanHash`,
-   `pagesPlanHash`, `pagesVerificationPlanHash`, `runnerHostPlanHashes`, or
-   `postgresRebuildPlanHash` alone when rebuilding Postgres). OpsCrew asks the user in a dialog
+   any `cloudflarePlanHash`, `storagePlanHash`, `backupsPlanHash`, `hostPlanHash`, `stackPlanHash`,
+   `pagesPlanHash`, `pagesVerificationPlanHash`, `runnerHostPlanHashes`, `otherPlanHashes`, or
+   `postgresRebuildPlanHash` alone when rebuilding Postgres; `opscrew_plan`'s text spells the call
+   out). `plans` lists every plan that waits. `later` says what is left for another run: pass it on.
+   `notChecked` names what OpsCrew couldn't look at, which may need nothing: say so, and go on with
+   step 8 unless `opscrew/plan.yaml` changed since the last provision. OpsCrew asks the user in a dialog
    (destroying plans require typing the server/app name); never claim approval yourself. Unless
    `OPSCREW_APP_ENV_FILE` is set, the user still runs `npx opscrew provision` in their terminal
    afterwards to store app secrets.

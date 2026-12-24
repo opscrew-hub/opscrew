@@ -542,8 +542,18 @@ describe.skipIf(!findExecutable("git"))("provisioning previews (ADR 0026)", () =
 
     // So is a changed recipe: a lower cap.
     await writeArtifact("plan", app.previewPlan, previewOf(app.prod, 2));
+    // A plan-only run shows that host plan with its hash, and neither asks for it nor applies it.
+    const shown2 = await app.deps("preview");
+    const planned = await runProvision(shown2, {
+      services: app.services(new FakeEngine({ changes: [] })),
+      planOnly: true,
+    });
+    expect(planned.previewsHostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(requestsOf(shown2).map((r) => r.kind)).toEqual(["repo-write"]);
+    expect(server.applies).toHaveLength(3);
     const recipeChange = await app.deps("preview");
     await runProvision(recipeChange, { services: app.services(new FakeEngine({ changes: [] })) });
+    expect(hostRequest(recipeChange)?.planHash).toBe(planned.previewsHostPlanHash);
     expect(hostRequest(recipeChange)?.details).toContain("  At most 2 previews at once;");
     expect(server.applies).toHaveLength(4);
     expect(await readFile(join(root, RECIPE, "settings.env"), "utf8")).toContain("CAP=2\n");
@@ -576,6 +586,9 @@ describe.skipIf(!findExecutable("git"))("provisioning previews (ADR 0026)", () =
     expect(app.github.probes).toEqual([]);
     expect(app.server.applies).toEqual([]);
     expect(result.previewsHostPlanHash).toBeUndefined();
+    expect(result.later?.join("\n")).toContain(
+      "The previews' host plan follows once the Cloudflare plan is applied",
+    );
     expect(existsSync(join(app.root, PREVIEW_WORKFLOW))).toBe(true);
     expect(existsSync(join(app.root, RECIPE, "bin/opscrew-preview"))).toBe(true);
   });

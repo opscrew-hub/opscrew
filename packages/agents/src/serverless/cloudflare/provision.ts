@@ -259,7 +259,7 @@ export async function provisionCloudflareWorkers(
         ? undefined
         : (preShared ??
           (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: true })));
-    const uptimePlanHash = await provisionUptime(deps, input.uptime, {
+    const uptimeHashes = await provisionUptime(deps, input.uptime, {
       command,
       phase: "provision",
       planOnly: true,
@@ -268,7 +268,7 @@ export async function provisionCloudflareWorkers(
     return {
       ...(iac.planHash ? { planHash: iac.planHash } : {}),
       ...(shown !== undefined ? shown.fields : {}),
-      ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
+      ...uptimeHashes,
       applied: false,
       outputs: {},
     };

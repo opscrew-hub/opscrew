@@ -888,7 +888,7 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
     });
   });
 
-  it("refuses file creation below sizeGb + 2 GiB free, refuses fallocate failure, refuses chattr +i failure, refuses non-empty .snapshots and visudo failure", () => {
+  it("refuses file creation below sizeGb + 2 GiB free, refuses fallocate failure, refuses chattr +i failure and visudo failure", () => {
     const key = randomBytes(32).toString("base64");
     const plan = planDataCrypt(EMPTY_FACTS, {
       app: "shop",
@@ -926,15 +926,6 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       expect(res.stderr).toContain("immutable (chattr +i)");
     }
 
-    // Non-empty .snapshots directory stops the step (T8106's move).
-    {
-      const h = createHarness();
-      h.write("/srv/apps/shop/.snapshots/20261213T000000Z/about.json", "{}");
-      const res = h.runScript(scripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("already holds snapshots on the root disk");
-    }
-
     // visudo -cf rejects sudoers -> never installed.
     {
       const h = createHarness({ visudoFail: true });
@@ -943,6 +934,28 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       expect(res.stderr).toContain("visudo -cf rejected");
       expect(h.exists("/etc/sudoers.d/opscrew-crypt-shop")).toBe(false);
     }
+  });
+
+  it("sets the container up beside snapshots on the server's disk, and leaves them to the move (#536)", () => {
+    const key = randomBytes(32).toString("base64");
+    const plan = planDataCrypt(EMPTY_FACTS, {
+      app: "shop",
+      serverKind: "created",
+      backing: "file",
+      sizeGb: 5,
+      keyId: cryptKeyId(key),
+    });
+    const scripts = dataCryptStepScripts(firstStep(plan));
+    const h = createHarness();
+    const snapshot = "/srv/apps/shop/.snapshots/20261213T000000Z/about.json";
+    h.write(snapshot, "{}");
+    const res = h.runScript(scripts.apply, `${key}\n${scripts.payload ?? ""}`);
+    expect(res.status, res.stderr).toBe(0);
+    expect(h.read(snapshot)).toBe("{}");
+    expect(h.exists("/etc/opscrew/crypt/shop.conf")).toBe(true);
+    const verify = h.runScript(scripts.verify);
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(h.runScript(scripts.check).stdout).toContain("state=in-place");
   });
 
   it("installs the sudoers rule without sudo's logging settings on a server with sudo-rs, and with them elsewhere", () => {
@@ -1070,6 +1083,52 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
     expect(h.calls()).toContain("cryptsetup resize --key-file=- opscrew-shop");
     expect(h.calls().some((c) => c.startsWith("resize2fs "))).toBe(true);
     expect(h.read("/state/cryptsetup.resize.stdin")).toBe(`${key}\n`);
+  });
+
+  it("plans the growth of a container whose volume or file is larger than what is open (#536)", () => {
+    for (const backing of ["volume", "file"] as const) {
+      const key = randomBytes(32).toString("base64");
+      const scriptsFor = (sizeGb: number) => {
+        const common = { app: "shop", serverKind: "created" as const, sizeGb };
+        const keyId = cryptKeyId(key);
+        return dataCryptStepScripts(
+          firstStep(
+            planDataCrypt(
+              EMPTY_FACTS,
+              backing === "volume"
+                ? { ...common, backing, devicePath: DEVICE_BY_ID, keyId }
+                : { ...common, backing, keyId },
+            ),
+          ),
+        );
+      };
+      const h = createHarness({ diskBytes: 5 * GIB });
+      if (backing === "volume") h.write(DEVICE_BY_ID, "block-placeholder");
+      const small = scriptsFor(5);
+      const made = h.runScript(small.apply, `${key}\n${small.payload ?? ""}`);
+      expect(made.status, made.stderr).toBe(0);
+      expect(h.runScript(small.check).stdout).toContain("state=in-place");
+
+      // The volume grew with the infrastructure; the file in a run that stopped after that.
+      const bytes = String(10 * GIB);
+      h.write(backing === "volume" ? "/state/disk-bytes" : "/state/file-size", bytes);
+      const large = scriptsFor(10);
+      expect(h.runScript(large.check).stdout, backing).toContain("state=change");
+
+      // Resizing the loop device makes the grown file's size its own.
+      h.stub(
+        "losetup",
+        `case "$1" in
+  -j) echo "$(cat "$S/loop"): ($2)" ;;
+  -c) cp "$S/file-size" "$S/disk-bytes" ;;
+esac
+exit 0`,
+      );
+      const grown = h.runScript(large.apply, `${key}\n${large.payload ?? ""}`);
+      expect(grown.status, grown.stderr).toBe(0);
+      expect(h.calls()).toContain("cryptsetup resize --key-file=- opscrew-shop");
+      expect(h.runScript(large.check).stdout, backing).toContain("state=in-place");
+    }
   });
 
   it("applies end-to-end through applyHostPlan, requiring cryptDataKey and returning cryptHeaderBackup", async () => {

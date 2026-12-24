@@ -20,6 +20,7 @@ import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import { appliesNow } from "../retarget/steps";
 import { tunnelModules } from "../rotate/infra";
 import { readableDeployPause } from "../shared/deploy-pause";
+import { leftPool } from "../shared/pool-record";
 import { hasExtraServers } from "../shared/servers";
 import { bucketWindow, forgetBucketKeys, moveBuckets, recoverWindow } from "./buckets";
 import { type MoveTunnel, moveTunnels, takeOverConnector } from "./connector";
@@ -171,6 +172,7 @@ async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Prom
   if (
     !hasExtraServers(plan) &&
     createdCopies(plan).length === 0 &&
+    (await leftPool(deps, plan)) === undefined &&
     (await removedServers(deps, plan)).length === 0
   ) {
     return;

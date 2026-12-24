@@ -68,6 +68,8 @@ export interface DestroyServices
     | "firewalls"
     | "objectStorage"
     | "dnssrv"
+    // Servers autoscaling made (feature 100), at the pool's provider.
+    | "serverPool"
   > {
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: DestroyCloudflareApi | null;
@@ -142,6 +144,8 @@ export interface DestroyOptions {
    * runs there, and approves nothing.
    */
   skipOtherAppsCheck?: boolean;
+  /** `--plan-only`: the plan of the servers on demand is shown too, before {@link confirm}. */
+  planOnly?: boolean;
 }
 
 /**
@@ -198,6 +202,8 @@ export interface DestroyPreview {
    * in words, when it changes something (approved with `allowDestroy` and the same typed name).
    */
   cloudflarePlan?: string;
+  /** With `planOnly`: what a script gives for the servers on demand, which go first (feature 100). */
+  pool?: { script: string };
 }
 
 export interface DestroyResult {

@@ -161,6 +161,7 @@ describe.skipIf(!findExecutable("git"))(
       )?.[1] as string;
       expect(shown).toMatch(/^[0-9a-f]{64}$/);
       expect(shown).not.toBe(planned.planHash);
+      expect(planned.dnsRecordsPlanHash).toBe(shown);
       dns.writes.length = 0;
 
       // The records hash alone is never taken for the infrastructure plan's: provision plans the

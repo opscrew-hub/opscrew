@@ -10,6 +10,8 @@ import {
 import { describe, expect, it } from "vitest";
 import { MONITORING_VERSIONS } from "../monitoring/settings";
 import { appEnvText } from "../shared/app-env";
+import { writePoolRecord } from "../shared/pool-record";
+import { POOL_RECORD } from "../testing/created-servers";
 import { readAppValues, writeAppValues } from "../values/record";
 import { moveWorld } from "./__fixtures__/world";
 import { requireMovable, runMove } from "./index";
@@ -913,6 +915,21 @@ describe("a service's move while the app has copies on other servers (100, decis
     const plan = withCopy(w.plan, "web");
     await expect(runMove(w.deps, { plan, services: w.services })).rejects.toMatchObject(atWindow);
     backOnOldCopy(w);
+  });
+
+  it("lets provision delete servers on demand that left the plan first, and has no window before (T10021)", async () => {
+    // Provision deletes them on its way to the window, so it isn't told to run provision first.
+    const w = await moveWorld({ step: "started" });
+    await writePoolRecord(w.deps.paths, POOL_RECORD);
+    await requireMovable(w.deps, w.plan);
+
+    const later = await moveWorld({ step: "deployed" });
+    await writePoolRecord(later.deps.paths, POOL_RECORD);
+    await expect(
+      runMove(later.deps, { plan: later.plan, services: later.services }),
+    ).rejects.toThrow("servers OpsCrew created on demand (web-9 and job-9)");
+    expect(later.handler.requests).toEqual([]);
+    backOnOldCopy(later);
   });
 
   it("finishes a switch an earlier window began, copies or not", async () => {

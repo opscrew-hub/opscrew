@@ -51,14 +51,92 @@ data placement (extra data servers or read replicas).
 ### Turning it on for an already-deployed app
 
 Run `npx opscrew design --encrypt-data` and `npx opscrew provision`. After the `data-crypt` step
-creates and mounts `/srv/crypt/<app>`, OpsCrew shows a one-time move-in plan listing every data
-folder and named volume, their byte sizes, and an **estimated downtime** (total bytes ÷ 100 MB/s,
-at least 1 minute). You confirm by typing `<app>-encrypt`.
+creates and mounts `/srv/crypt/<app>`, OpsCrew shows a move-in plan listing every data folder and
+named volume, about how large each is, and an **estimated downtime** (total size ÷ 100 MB/s, at
+least 1 minute). You confirm by typing `<app>-encrypt`. The sizes aren't part of what you approve,
+because the app goes on writing until the move stops it.
 
-OpsCrew stops the app, copies and verifies file counts and byte totals into `/srv/crypt/<app>`,
-switches `compose.yaml` and `.snapshots`, starts the app and checks its health, and only then
-removes the old unencrypted folders and runs `fstrim`. Any failure before cleanup restores the old
-`compose.yaml` and restarts the app on the original data.
+OpsCrew stops the app, copies its data into `/srv/crypt/<app>` and compares file counts and byte
+totals, removes the app's containers, switches `compose.yaml` and `snapshot.sh` to the new
+version's, then starts the app and checks its health. Only then does it remove the unencrypted
+folders. The snapshots move last, while the app runs. If a step fails before the app is healthy,
+OpsCrew restores both old files, starts the app on the original data and empties the half-made copy.
+If the app doesn't start there either, the message says so: see what is wrong with
+`npx opscrew status`, then deploy it again. When the app's `compose.yaml` already named the encrypted volume,
+there is nothing to go back to: the app stays stopped, and the message says so.
+
+An app that OpsCrew 0.2.12 or older deployed last is still behind the server's shared proxy, and
+only a deploy gives it its own. OpsCrew then stops before it changes anything on the server. Turn
+encryption off in the plan, deploy the app once with this version, then turn encryption on again.
+OpsCrew stops in the same way when the new `compose.yaml` mounts a file from `/srv/apps/<app>` that
+only a deploy brings, and the message names the file.
+
+End a [canary](scaling.md#canary-and-percentage-rollouts-opscrew-canary) first: OpsCrew doesn't move the data while one takes traffic.
+
+If a container keeps files in a Docker volume without a name, the plan lists it as **NOT moved**.
+Docker gives a container that is made again a new, empty one, so the app starts without those files.
+They stay in Docker's folder on the server's disk, unencrypted. To take them along, give the volume a
+name in your setup before you approve the move, or copy the files out yourself.
+
+Until you approve the move and it succeeds, your data stays unencrypted on the server's disk and the
+app runs on it as before. Every `npx opscrew provision` offers the move again, and opens no pull
+request before it is done. If the pull request that turns encryption on is already merged, the
+deploy checks the encrypted volume first and stops when the data isn't in it.
+
+#### Merge the pull request next
+
+The branch you deploy from doesn't know about the encrypted volume until you merge the pull request
+that `npx opscrew provision` opens. A deploy from it would start the app on empty folders. So the move
+leaves a hold on the app (`encryption <time>` in `/srv/apps/<app>/.snapshots/.held`):
+
+- a deploy of the version before the pull request stops and changes nothing;
+- until the first deploy after the merge, `compose.yaml` belongs to root, so that an older deploy that
+  was already on its way can't put its own back. The deploy after the merge takes it over by itself;
+- the first deploy after the merge that finishes ends the hold;
+- until then, a credential rotation, a restore, moving the app and a database promotion stop and ask
+  you to merge first, and automatic scaling waits;
+- no snapshots are taken until the merged pull request is deployed: a scheduled one is skipped, with
+  a line in `/srv/apps/<app>/.snapshots/scheduled.log`, and one you start yourself stops;
+- the app itself keeps running, and `npx opscrew status`, `unlock`, `stop`, `start` and `restart` work.
+
+The workflow you already have may name the wrong cause. It says that a restore holds the app, and
+suggests `sh snapshot.sh resume`. That command leaves this hold in place, and says to merge the pull
+request instead. Don't remove the hold by hand: the next deploy would start the app empty.
+
+After the merge, don't run an older deploy again in GitHub Actions: it brings back the version that
+doesn't know the volume, and the hold is gone by then. Your data stays in the encrypted volume if that
+happens, and running the newest deploy again puts the app back on it.
+
+OpsCrew never copies over data. When the server's disk and the encrypted volume both hold the app's
+data, `npx opscrew provision` stops before the move. It names both places, with their sizes and when
+each was last written, and gives the commands to bring the unencrypted copy back into the app or to
+keep the encrypted one.
+
+#### If a move is interrupted
+
+A lost connection or a restarted server can stop a move half way. The server keeps a record of how
+far it came (`/srv/apps/<app>/.crypt-move`), so OpsCrew knows which copy is whole. Run
+`npx opscrew provision` again: it shows a plan that goes on from there, whether encryption is now on
+or off. Until then:
+
+- `npx opscrew status` says that a move was interrupted, and what it left on the server's disk;
+- a deploy starts the app only on a whole copy, and stops otherwise;
+- restoring a snapshot stops first, and so does taking one while encryption is on.
+
+#### If a PostgreSQL database was rebuilt into its own folder
+
+OpsCrew can't move the folder that a rebuilt PostgreSQL database may use into an encrypted volume.
+`npx opscrew design` and `npx opscrew provision` then refuse encryption at rest for that environment
+and name the database.
+
+#### If you turned encryption on with OpsCrew 0.2.17
+
+That version offered the move only once. If you didn't approve it, or it failed, your data may still
+be unencrypted on your server, and a later deploy may have started the app on an empty encrypted
+volume. Run `npx opscrew status`: its `Data:` line names any unencrypted data that is left and about
+how large it is. Then run `npx opscrew provision`, which moves that data in, or shows both copies
+and what to do when the encrypted volume holds data too. Delete nothing in `/srv/data/<app>` before
+that: it may be the only copy of what the app had before.
 
 > Older provider backups and whole-server snapshots taken before you enabled encryption still hold
 > the data unencrypted. Delete them in your provider's console once the encrypted deployment is
@@ -69,18 +147,39 @@ removes the old unencrypted folders and runs `fstrim`. Any failure before cleanu
 Run `npx opscrew design --no-encrypt-data` and `npx opscrew provision`. Moving data back out is a
 destroy-class change: OpsCrew requires `allowDestroy` and typing `<app>-encryption`, copies and
 verifies your data back to `/srv/data/<app>`, checks health, and then removes the LUKS2 container,
-scripts' app lines, unit, sudoers rule, config, unlock key line and immutable mount point (an
-attached cloud volume is removed through the infrastructure plan with its own typed confirmation).
+scripts' app lines, unit, sudoers rule, config, unlock key line and immutable mount point. An
+attached cloud volume is removed through the infrastructure plan with its own typed confirmation.
+The data is moved out before that plan is made, and OpsCrew applies no plan that deletes the volume
+while the app's encrypted container is still on it.
+
+The volume has to be open. If it is locked, run `npx opscrew unlock` first, which works while
+encryption is being turned off too.
+
+OpsCrew changes nothing when the server's disk holds data in the same places already: it shows both
+copies and the commands to keep either. A copy you set aside in `/srv/crypt/<app>/before-move-<time>`
+is not copied back and goes with the container.
+
+Let `npx opscrew provision` finish before you merge the pull request it opens. If you edit the plan
+and merge it by hand first, the app starts on empty folders on the server's disk. Its data is still
+in the encrypted volume, and `npx opscrew provision` then shows both copies.
 
 OpsCrew deletes both `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY` from the GitHub environment,
 but **keeps `OPSCREW_DATA_KEY` in your local [SOPS recovery copy](secrets-recovery.md)** so older
-off-site snapshots and provider backups can still be decrypted.
+off-site snapshots and provider backups can still be decrypted. The unlock key goes from your computer
+too, once its line on the server and both secrets are gone. If one of them can't be removed, OpsCrew
+says so, and every later `npx opscrew provision` from that computer tries again.
+
+### Making it larger
+
+Raise `dataEncryption.sizeGb` in the environment's plan and run `npx opscrew provision`. The
+`data-crypt` plan shows the growth, and applying it grows the open volume while the app runs.
 
 ## How the data unlocks after a reboot
 
-Whenever the server restarts, the LUKS2 key is gone from memory and `/srv/crypt/<app>` is an empty
-immutable directory (`chattr +i`), so no container can start or accidentally write unencrypted files
-to the root disk. While locked, visitors see a plain **503 maintenance page** served by Caddy or
+Whenever the server restarts, the LUKS2 key is gone from memory and `/srv/crypt/<app>` is an
+immutable directory (`chattr +i`) without any of your data, so no container can start or accidentally
+write unencrypted files to the root disk. After a move it holds one small file, which stops a deploy
+that doesn't know the volume. While locked, visitors see a plain **503 maintenance page** served by Caddy or
 nginx (checking `/run/opscrew/unlocked/<app>` mounted read-only).
 
 Three paths unlock the container — each pipes the key over standard input straight to
@@ -102,6 +201,9 @@ and the log of the `unlock-<env>` job say what holds it. Finish or undo that, wh
 again. If it finds a database that isn't running, start only that one first: on the server, as the
 `deploy` user, run `docker compose start <its service>` in `/srv/apps/<app>`.
 
+The hold that waits for [your pull request](#merge-the-pull-request-next) is different: an unlock
+starts the app then, since it already runs on the encrypted volume.
+
 ### Scheduled check interval, GitHub delays and required reviewers
 
 - The scheduled check runs every **15 minutes** by default (configurable in `opscrew/plan.yaml`;
@@ -119,7 +221,9 @@ again. If it finds a database that isn't running, start only that one first: on 
 - **`OPSCREW_DATA_KEY`** (32 random bytes, base64): stored in your local
   [SOPS/age recovery copy](secrets-recovery.md) and in the environment's GitHub environment
   secrets. It never sits on the server's disk and never enters plans, logs, audit entries or
-  rendered files.
+  rendered files. If the server has the encrypted container but this computer has no key for it,
+  `npx opscrew provision` stops: bring the key back with `npx opscrew secrets restore`. It never
+  makes a new key for a container that exists, because only the old one opens it.
 - **`OPSCREW_UNLOCK_SSH_KEY`** (a dedicated Ed25519 key per encrypted environment): installed in
   `authorized_keys` with a forced command
   `restrict,command="sudo -n /usr/local/sbin/opscrew-unlock <app> check"`. The sudoers rule allows

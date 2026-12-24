@@ -2,13 +2,8 @@ import { join, posix } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
   type AppRecord,
-  appDirs,
   applyHostPlan,
-  cryptConfigPath,
-  cryptMountPoint,
   type HostFacts,
-  inspectCryptMoveInventory,
-  inspectDataCrypt,
   inspectHost,
   otherActiveApps,
 } from "@opscrew/connector-ssh-host";
@@ -22,7 +17,6 @@ import {
   plural,
   readTextIfExists,
 } from "@opscrew/core";
-import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   additionsPath,
@@ -32,9 +26,7 @@ import {
   checkEnvironmentKey,
   checkGameServerAgent,
   DEPLOY_SECRETS,
-  githubEnvironment,
   homeMode,
-  IMAGES,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
   previewRecipeDir,
@@ -43,11 +35,9 @@ import {
   renderCloudInit,
   renderStorage,
   rootMainFile,
-  runtimeDir,
   tunnelMode,
   usesManagedLoadBalancer,
   usesOriginMtls,
-  usesSharedOriginHeader,
   usesTunnel,
   webOnlyFromCloudflare,
   withServerImports,
@@ -57,6 +47,7 @@ import {
   backupsBucketOf,
   type CloudDeployTarget,
   type DeployPlan,
+  isCloudProvider,
   isCloudTarget,
   isHostingTarget,
   isManagedCloudTarget,
@@ -87,12 +78,7 @@ import {
   renderedCheckKeyLine,
   resumeCheck,
 } from "../check/provision";
-import {
-  checkLeftOut,
-  repositoryCheckSettings,
-  requireCheckSettingsPlace,
-  requireUptimeSettings,
-} from "../check/settings";
+import { checkLeftOut, requireCheckSettingsPlace, requireUptimeSettings } from "../check/settings";
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { setupFeeOf } from "../design/cost";
@@ -215,6 +201,7 @@ import {
 } from "../shared/memory";
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
+import { leftPool, readPoolRecord } from "../shared/pool-record";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
@@ -268,21 +255,12 @@ import {
   withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
-import {
-  provisionDataEncryption,
-  readDataKey,
-  removeDataEncryption,
-  requireValidDataEncryptionPolicies,
-} from "./data-encryption";
+import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
-import {
-  ensureEdgeOriginToken,
-  formatEdgeOriginTokenSecret,
-  setupThirdPartyEdge,
-  syncEdgeOriginHeader,
-} from "./edge-origin-token";
-import { syncOriginMtls } from "./fastly-origin-mtls";
+import { edgeOriginStep } from "./edge-origin-step";
+import { setupThirdPartyEdge } from "./edge-origin-token";
+import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   platformEnvironmentName,
@@ -307,6 +285,7 @@ import {
   ensureLoadBalancerOriginCertificate,
   type LoadBalancerCertResult,
   loadBalancerApprovalNote,
+  loadBalancerCertificateDeletionHash,
   loadBalancerNextStepNote,
   loadBalancerStageForRun,
   recordedLoadBalancer,
@@ -334,7 +313,6 @@ import {
   originTlsSecret,
   planOriginTls,
   readEdgeOver,
-  readOriginTlsValues,
   readServerEdge,
   renewsOriginCertificate,
   requirePreviewCertificate,
@@ -360,6 +338,7 @@ import {
   secondAppPortsStep,
 } from "./own";
 import { provisionOwnSwarm } from "./own-swarm";
+import { keepShownHashes, shownHashFile } from "./pending-plans";
 import {
   findSavedPlan,
   planAndApply,
@@ -367,9 +346,25 @@ import {
   ROTATION_PLAN_SUFFIX,
 } from "./plan-apply";
 import { plannedImports } from "./plan-json";
-import { provisionPortainer } from "./portainer-flow";
+import { planAfterInfrastructure } from "./plan-only";
+import { follows, planStep, type Unplanned } from "./plan-steps";
+import { poolDeletionFile } from "./pool-from-here";
+import {
+  deletePoolOfLostServer,
+  type PoolRemovalInput,
+  previewCreatedServers,
+  removeCreatedServers,
+  removeLeftPoolOfSilentApp,
+} from "./pool-removal";
+import { bringsOriginTls, provisionPortainer } from "./portainer-flow";
 import { postgresExtensionsStep } from "./postgres-extensions";
-import { forgetSwitchPasswords, postgresLoginsStep, switchSnapshot } from "./postgres-logins";
+import {
+  forgetSwitchPasswords,
+  loginsNeedSecrets,
+  loginsWaitText,
+  postgresLoginsStep,
+  switchSnapshot,
+} from "./postgres-logins";
 import { activatePostgres } from "./postgres-rebuild-activate";
 import { cancelPostgres } from "./postgres-rebuild-cancel";
 import { hostCheckpoint } from "./postgres-rebuild-checkpoint";
@@ -389,7 +384,7 @@ import {
   readRequirements,
   recordedEdge,
 } from "./render";
-import { planReplicas, provisionReplicas, withoutFilledCaps } from "./replica";
+import { planReplicas, provisionReplicas, replicasLeft, withoutFilledCaps } from "./replica";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -589,10 +584,24 @@ async function tfvarsShowPublicAddress(root: string, plan: DeployPlan): Promise<
   return values !== undefined && !("proxied" in values && values.proxied === true);
 }
 
+/** Whether an apply deletes the app's own server, which may have the program for servers on demand. */
+function replacesAppServer(plan: DeployPlan, { changes }: Pick<SavedPlan, "changes">): boolean {
+  const provider = createdTarget(plan)?.provider ?? planProvider(plan);
+  if (provider === "own" || !isCloudProvider(provider)) return false;
+  const type = providerProfile(provider).serverResourceType;
+  return changes.some(
+    (change) =>
+      change.type === type &&
+      change.address.startsWith("module.server.") &&
+      (change.action === "delete" || change.action === "replace"),
+  );
+}
+
 /**
  * True when `hash` names a saved host plan (`host-<hash>.json`), local plan (`local-<hash>.json`),
- * object storage order (`object-storage-<hash>.json`) or a new server's install
- * (`server-install-<hash>.json`), each granted by the approval handler.
+ * object storage order (`object-storage-<hash>.json`), a deletion of servers on demand
+ * (`pool-<hash>.json`), a new server's install (`server-install-<hash>.json`) or a plan OpsCrew
+ * showed that has no file (`shown-<hash>.json`), each granted by the approval handler.
  */
 async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<boolean> {
   const name = hash.toLowerCase();
@@ -601,7 +610,9 @@ async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<bool
     (await exists(localPlanFile(deps.paths, name))) ||
     (await exists(storageOrderPlanFile(deps.paths, name))) ||
     (await exists(mailDnsPlanFile(deps.paths, name))) ||
-    exists(serverInstallFile(deps.paths, name))
+    (await exists(poolDeletionFile(deps.paths, name))) ||
+    (await exists(serverInstallFile(deps.paths, name))) ||
+    exists(shownHashFile(deps.paths, name))
   );
 }
 
@@ -728,6 +739,8 @@ async function provisionFlow(
   requireNoNativeMove(plan, plan, "Nothing was changed.");
   // Nor does a move start while the app has copies on other servers (100, decision 11).
   await requireMovable(deps, plan);
+  // Nor for an app renamed while servers on demand carry its old name (100, T10021).
+  await leftPool(deps, plan);
   // Nor is anything applied for a crash-loop rollback the plan's own copies rule out.
   requireCrashLoopOnOneServer(plan);
   /**
@@ -757,6 +770,14 @@ async function provisionFlow(
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
+  /** Servers on demand that the plan doesn't have any more go (feature 100, T10021). */
+  const leftPoolRemoval = (p: DeployPlan): PoolRemovalInput => ({
+    plan: p,
+    what: "left",
+    command: rerun,
+    phase,
+    services,
+  });
   // A server another environment's previews are set up on keeps public SSH, which GitHub's
   // machines reach them over: no switch to a Cloudflare Tunnel meanwhile (FR-2228).
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
@@ -983,7 +1004,16 @@ async function provisionFlow(
     createdHandOffPending(plan, createdNow, await readOwnServerRecord(deps.paths));
   const early =
     ownServer && sharedHost === undefined && !creating
-      ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
+      ? await connectForProvision(deps, {
+          plan,
+          hostKey: options.hostKey,
+          services,
+          phase,
+        }).catch((error: unknown) =>
+          options.planOnly === true
+            ? Promise.reject(error)
+            : deletePoolOfLostServer(deps, leftPoolRemoval(plan), error),
+        )
       : undefined;
   // A preview environment on the user's own server is refused first when the server holds another
   // app: previews need a server with nothing else on it.
@@ -1192,11 +1222,16 @@ async function provisionFlow(
     if (known !== undefined)
       dnssrvHash = (await dnssrvRecordsPlan(dnssrv, plan, known)).plan.planHash;
   }
+  // Likewise the deletion of a certificate the app's load balancer used.
+  const recordedLb = plan.deployment.loadBalancer;
+  const certificateHash =
+    recordedLb === undefined ? undefined : loadBalancerCertificateDeletionHash(plan, recordedLb);
   // The saved infrastructure plans the `--approve` hashes name (applied instead of planning again).
   const saved = await savedInfrastructureHashes(deps, options, plan, [
     ...cloudflarePlanHashes(shared),
     ...uptimeHashes,
     ...(dnssrvHash === undefined ? [] : [dnssrvHash]),
+    ...(certificateHash === undefined ? [] : [certificateHash]),
   ]);
   const approveHash = saved.apply;
   // `--plan-only` commits nothing.
@@ -1804,6 +1839,29 @@ async function provisionFlow(
     deps.reporter.warn(warning);
     return [warning];
   };
+  // Encryption at rest that was turned off: the infrastructure plan deletes its volume, so the
+  // app's data is moved out before that plan is made (7b-4 finds nothing left to do then).
+  if (commits && ownRun === undefined && plan.dataEncryption === undefined) {
+    const off = await dataEncryptionStep(deps, {
+      plan: beforeApply(plan),
+      services,
+      hadDeployment,
+      files,
+      outputs: async () => ({}),
+      beforeInfrastructure: true,
+      repository,
+      github,
+      command,
+      phase,
+    });
+    for (const approval of off.approvals) approvals.push(approvalEntry(approval));
+    if (off.approvals.length > 0) {
+      await writePlanIfChanged(
+        deps,
+        persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+      );
+    }
+  }
   // A server the plan removes at a provider that cancels it at the end of its term.
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
@@ -1830,6 +1888,7 @@ async function provisionFlow(
       // A saved plan's servers taken over are named from its imports (it is not planned again).
       approvalNotes: async (saved) => {
         refuseVolumeShrink(saved);
+        await refuseDataVolumeDeletion(deps, beforeApply(plan), services, saved.changes, command);
         // Open SSH to the storage server only when the saved plan deletes a volume (R5).
         const storageRemoval =
           deletedStorageVolumes(saved.changes).length > 0
@@ -1856,6 +1915,20 @@ async function provisionFlow(
       // user ordered is adopted, by the id the approved plan holds.
       beforeApply: async (saved) => {
         await first.hooks.beforeApply(saved);
+        // The program that deletes a pool's servers goes with the app's server: they go first. An
+        // emptied pool's list is read after it (7c-2), when no program makes any more.
+        const emptied = (await readPoolRecord(deps.paths))?.emptied === true;
+        if (replacesAppServer(plan, saved) && !emptied) {
+          const given = `${rerun} --approve ${saved.planHash}${removalConfirmPhrase(plan, saved)
+            .split(" ")
+            .map((name) => ` --confirm ${name}`)
+            .join("")}`;
+          const removed = await removeCreatedServers(deps, {
+            ...leftPoolRemoval(plan),
+            scriptCommand: given,
+          });
+          approvals.push(...removed.map(approvalEntry));
+        }
         await shutDownCancelled(cancel, saved);
         await adoptApproved(deps, {
           plan,
@@ -1931,29 +2004,82 @@ async function provisionFlow(
     command,
     phase,
   };
+  /** The app's server as its host plans reach it, inspected now. */
+  const appServer = async (current: DeployPlan) =>
+    sharedRun?.network ??
+    (await serverForNetwork(deps, { ...serverPlansInput, plan: current }, APP_SERVER));
+  /** What the previews' host plan needs besides that server (`applyPreviewsHostPlan`). */
+  const previewsInput =
+    previewEnv === undefined || previewKey === undefined
+      ? undefined
+      : {
+          ...(sharedRun !== undefined ? { shared: sharedRun.shared } : {}),
+          recipe: files.filter((file) => file.path.startsWith(`${previewRecipeDir(plan)}/`)),
+          env: previewEnv,
+          key: previewKey,
+          repository,
+          imageName:
+            gitPlatform?.containerImage ??
+            cicdPlatform.containerImage(
+              { host: cicdPlatform.defaultHost, fullPath: repository },
+              plan.app.key,
+              plan.cicd.registryHost,
+            ),
+          branchRules: placed.branchRules,
+          readable: placed.readable ?? [],
+          command: again,
+          phase,
+        };
+  const engineOutputs = () => currentOutputs(applied, engine, dir, engineEnv);
+  const encryptionInput = {
+    services,
+    ownRun,
+    outputs: engineOutputs,
+    hadDeployment,
+    files,
+    repository,
+    github,
+    command,
+    phase,
+  };
   // LinuxGSM has its own approval in addition to the server's base setup.
   let linuxGsmHost: HostPlanOutcome | undefined;
+  const withLinuxGsm = (outcomes: readonly HostPlanOutcome[]) => [
+    ...(linuxGsmHost === undefined ? [] : [linuxGsmHost]),
+    ...outcomes,
+  ];
   const serverHashes = (outcomes: readonly HostPlanOutcome[]) => {
-    const hashes = outcomes.map((outcome) => outcome.hash);
-    if (linuxGsmHost !== undefined) hashes.unshift(linuxGsmHost.hash);
+    const hashes = withLinuxGsm(outcomes).map((outcome) => outcome.hash);
     return hashes.length > 0 ? { serverHostPlanHashes: hashes } : {};
   };
   if (options.planOnly && approveHash === undefined) {
     refuseVolumeShrink(applied.plan);
+    /** Why something may be left although no plan of this run waits. */
+    const unplanned: Unplanned = { later: [], notChecked: [] };
+    const { later, notChecked } = unplanned;
+    /** The host plan of the app's server, when it has one. */
+    let appHost: HostPlanOutcome | undefined;
+    /** The controllers' host plans on a server OpsCrew created. */
+    const cloudPlans: HostPlanOutcome[] = [];
+    let dnsRecordsPlanHash: string | undefined;
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
       if (known !== undefined) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
-        await syncDnssrvRecords(deps, {
-          client: dnssrv,
-          plan,
-          address: known,
-          planOnly: true,
-          command: rerun,
-          phase,
-        });
+        dnsRecordsPlanHash = (
+          await syncDnssrvRecords(deps, {
+            client: dnssrv,
+            plan,
+            address: known,
+            planOnly: true,
+            command: rerun,
+            phase,
+          })
+        ).pendingHash;
       } else {
-        deps.reporter.info(
+        follows(
+          deps,
+          later,
           "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
         );
       }
@@ -1964,7 +2090,8 @@ async function provisionFlow(
     const pending = (applied.plan?.changes.length ?? 0) > 0;
     if (!ownRun && pending && tunnelChange(applied.plan?.changes ?? [], "delete")) {
       // The connector's removal goes before this plan: show it now, so both can be approved.
-      hostPlanHash = (await cloudConnector(true)).hash;
+      appHost = await cloudConnector(true);
+      hostPlanHash = appHost.hash;
       deps.reporter.info(
         `Approve both plans to apply them (\`${command} --approve ${applied.planHash} --approve ${hostPlanHash}\`, typing ${plan.app.name} to confirm): the change on the server goes first, because Cloudflare deletes a tunnel only after its connector has stopped.`,
       );
@@ -1988,6 +2115,7 @@ async function provisionFlow(
           phase,
           command,
         });
+        appHost = host;
         hostPlanHash = host.hash;
         appPending = host.plan.steps.some((step) => step.state === "change");
         linuxGsmHost = await applyOwnLinuxGsm(deps, {
@@ -2003,27 +2131,41 @@ async function provisionFlow(
         });
       } else {
         appPending = true;
-        deps.reporter.info(
+        follows(
+          deps,
+          later,
           "The host plan for your server follows once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's id. Applying it shows the host plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the host plan's hash).",
         );
       }
     } else if (creating) {
       appPending = true;
-      deps.reporter.info(
+      follows(
+        deps,
+        later,
         "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
       );
     } else if (sharedRun === undefined) {
       // The server's runner on a server OpsCrew created: its own host plan, shown and saved.
-      hostPlanHash ??= (
-        await applyCloudRunner(deps, {
-          plan,
-          services,
-          phase,
-          command,
-          planOnly: true,
-          repository: runnerRepository,
-        })
-      )?.hash;
+      appHost ??= await applyCloudRunner(deps, {
+        plan,
+        services,
+        phase,
+        command,
+        planOnly: true,
+        repository: runnerRepository,
+      });
+      hostPlanHash = appHost?.hash;
+      const controller = { plan, services, phase, command, planOnly: true, later };
+      for (const outcome of [
+        await planStep(deps, unplanned, "The host plan for the game server's limits", () =>
+          applyCloudGameAgent(deps, { ...controller, hadGameAgent }),
+        ),
+        await planStep(deps, unplanned, "The crash-loop controller's host plan", () =>
+          applyCloudCrashLoop(deps, { ...controller, hadCrashLoop }),
+        ),
+      ]) {
+        if (outcome !== undefined) cloudPlans.push(outcome);
+      }
       linuxGsmHost = await applyCloudLinuxGsm(deps, {
         plan,
         services,
@@ -2065,7 +2207,7 @@ async function provisionFlow(
       }
     }
     // The Cloudflare uptime Worker's plan, shown with its hash (applied at the check's step).
-    const uptimePlanHash = await provisionUptime(deps, uptime, { command, phase, planOnly: true });
+    const uptimePlans = await provisionUptime(deps, uptime, { command, phase, planOnly: true });
     // The environment's runner on the runner machines it leaves and on its own: their host plans,
     // shown and saved.
     const machines = await provisionRunnerMachines(deps, {
@@ -2076,23 +2218,72 @@ async function provisionFlow(
       planOnly: true,
       repository: machineRepository,
     });
+    const poolApproval =
+      hadDeployment || (await readPoolRecord(deps.paths)) !== undefined
+        ? await previewCreatedServers(deps, { ...leftPoolRemoval(plan), notChecked })
+        : undefined;
     // The app's servers' own host plans (feature 018), then the storage server's (feature 076),
     // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
     const serverPlans = [
       ...(applied.serverFirewallPlans ?? []),
-      ...(await serverHostPlans(deps, { ...serverPlansInput, plan, appPending, planOnly: true })),
+      ...cloudPlans,
+      ...(await serverHostPlans(deps, {
+        ...serverPlansInput,
+        plan,
+        appPending,
+        planOnly: true,
+        later,
+      })),
     ];
     if (storageServerOf(plan) !== undefined) {
       const storagePlanOnly = await storageServerHostPlans(deps, plan, {
         ...serverPlansInput,
         outputs: await currentOutputs(applied, engine, dir, engineEnv),
         planOnly: true,
+        later,
       });
       serverPlans.push(...storagePlanOnly.outcomes);
     }
     serverPlans.push(
-      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true })),
+      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true, later })),
     );
+    // What a run that applies plans once the infrastructure is there and the servers answer.
+    const after = await planAfterInfrastructure(
+      deps,
+      {
+        plan,
+        pending,
+        serverPending: appPending,
+        creating,
+        servers: serverPlansInput,
+        edge: {
+          edge: thirdPartyEdge,
+          outputs: engineOutputs,
+          address:
+            sharedRun?.address ??
+            ownRun?.address ??
+            (await readServerAddresses(deps.paths)).deployment,
+          command,
+          fetch: services.edgeFetch,
+        },
+        encryption: encryptionInput,
+        loadBalancer: { stage: lbStage, managed: lbManaged },
+        hadAutoscale,
+        ...(previewsInput === undefined
+          ? {}
+          : {
+              previews: {
+                input: previewsInput,
+                server: () => appServer(plan),
+                certificatePending:
+                  shared?.main !== undefined &&
+                  bringsOriginTls(shared.main.plan, ctx.originTls?.hostnames ?? []),
+              },
+            }),
+      },
+      unplanned,
+    );
+    serverPlans.push(...after.outcomes);
     // The only change such a run applies, a script's lift of delete protection, keeps its approval.
     if (approvals.length > 0) plan = { ...plan, approvals: [...plan.approvals, ...approvals] };
     if (learned.zoneLearned || approvals.length > 0) {
@@ -2100,11 +2291,15 @@ async function provisionFlow(
     }
     let lbCertDeletePlanHash: string | undefined;
     if (lbStage === "prepare") {
-      deps.reporter.info(
+      follows(
+        deps,
+        later,
         "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
       );
     } else if (lbStage === "rollback") {
-      deps.reporter.info(
+      follows(
+        deps,
+        later,
         "Managed load balancer removal run 2 (destroying the idle load balancer) follows on a later `opscrew provision` after this rollback plan is applied, the deploy unbinds port 18090, and DNS TTL (5 minutes) elapses.",
       );
     } else if (lbStage === "edge" && previousLb !== undefined && !pending) {
@@ -2117,17 +2312,33 @@ async function provisionFlow(
       );
       lbCertDeletePlanHash = certDelPreview.planHash;
     }
-    const planOnlyHash = applied.planHash ?? lbCertDeletePlanHash;
+    later.push(...unfinished(plan, phase));
+    const typedNames = {
+      ...after.typed,
+      ...typedNamesOf([appHost, ...withLinuxGsm(serverPlans), ...machines]),
+      ...(poolApproval?.confirm === undefined
+        ? {}
+        : { [poolApproval.hash]: { phrase: poolApproval.confirm, deletes: true } }),
+    };
     return {
-      ...(planOnlyHash ? { planHash: planOnlyHash } : {}),
+      ...(applied.planHash ? { planHash: applied.planHash } : {}),
+      ...(lbCertDeletePlanHash === undefined
+        ? {}
+        : { loadBalancerCertificatePlanHash: lbCertDeletePlanHash }),
+      ...(dnsRecordsPlanHash === undefined ? {} : { dnsRecordsPlanHash }),
+      ...after.fields,
       ...storageHash,
       ...cloudflareHash,
       ...leavingHashes(leavingHome),
       ...(hostPlanHash !== undefined ? { hostPlanHash } : {}),
       ...(checkKeyPlanHash !== undefined ? { checkKeyPlanHash } : {}),
-      ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
+      ...uptimePlans,
       ...(machines.length > 0 ? { runnerHostPlanHashes: machines.map((m) => m.hash) } : {}),
       ...serverHashes(serverPlans),
+      ...(poolApproval === undefined ? {} : { poolPlanHash: poolApproval.hash }),
+      ...(Object.keys(typedNames).length > 0 ? { typedNames } : {}),
+      ...(later.length > 0 ? { later } : {}),
+      ...(notChecked.length > 0 ? { notChecked } : {}),
       applied: false,
       outputs: {},
     };
@@ -2332,89 +2543,16 @@ async function provisionFlow(
     }
   }
 
-  // 6b. Shared-header edge origin-verification token (ADR 0038 D6): generate once (0600 locally),
-  // approve by hash, and sync via the edge provider's API connector (never in Terraform state).
-  let edgeOriginTokenValue: string | undefined;
-  if (usesSharedOriginHeader(plan) && !tunnelMode(plan) && thirdPartyEdge !== undefined) {
-    const token = await ensureEdgeOriginToken(deps);
-    const edgeDef = edgeProvider(thirdPartyEdge.id);
-    const idOutputName = edgeDef.terraform.root?.resourceIdOutput;
-    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
-    const rawResourceId = idOutputName === undefined ? undefined : outputs[idOutputName];
-    const resourceId =
-      rawResourceId === undefined || rawResourceId === null ? undefined : String(rawResourceId);
-    if (resourceId === undefined || resourceId === "") {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `OpsCrew could not read ${edgeDef.displayName}'s resource id (${idOutputName ?? "unknown output"}) from Terraform state, so it did not configure the origin-verification header or deploy secret.`,
-        {
-          hint: "Check that the edge resource exists in Terraform state, then run `opscrew provision` again.",
-        },
-      );
-    }
-    await syncEdgeOriginHeader(deps, plan, {
-      resourceId,
-      token: token.current,
-      apiKey: thirdPartyEdge.apiKey,
-      command,
-      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
-    });
-    edgeOriginTokenValue = formatEdgeOriginTokenSecret(token);
-  }
-
-  // 6c. Origin mTLS (`mtls-client-cert`, ADR 0038 D6, e.g. Fastly): approve by hash and install
-  // the per-app client cert/key (`pull.pem`) and pinned origin CA (`ssl_ca_cert`) on the edge
-  // backend via its registry connector (never in Terraform state).
-  if (usesOriginMtls(plan) && !tunnelMode(plan) && thirdPartyEdge !== undefined) {
-    const edgeDef = edgeProvider(thirdPartyEdge.id);
-    const idOutputName = edgeDef.terraform.root?.resourceIdOutput;
-    const backendOutputName = edgeDef.terraform.root?.backendNameOutput;
-    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
-    const rawServiceId = idOutputName === undefined ? undefined : outputs[idOutputName];
-    const serviceId =
-      rawServiceId === undefined || rawServiceId === null ? undefined : String(rawServiceId);
-    const rawBackendName = backendOutputName === undefined ? undefined : outputs[backendOutputName];
-    const backendName =
-      rawBackendName === undefined || rawBackendName === null ? undefined : String(rawBackendName);
-    if (
-      serviceId === undefined ||
-      serviceId === "" ||
-      backendName === undefined ||
-      backendName === ""
-    ) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `OpsCrew could not read ${edgeDef.displayName}'s service or backend id (${idOutputName ?? "unknown"} / ${backendOutputName ?? "unknown"}) from Terraform state, so it did not configure origin mTLS.`,
-        {
-          hint: "Check that the edge service exists in Terraform state, then run `opscrew provision` again.",
-        },
-      );
-    }
-    const mtlsValues = await readOriginTlsValues(deps);
-    if (mtlsValues.ORIGIN_PULL_CERT === undefined || mtlsValues.ORIGIN_PULL_KEY === undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `This computer holds no origin mTLS client certificate or key for ${edgeDef.displayName}, so OpsCrew did not update the edge backend.`,
-        {
-          hint: `Run \`${command}\` again to regenerate the local origin mTLS keypair.`,
-        },
-      );
-    }
-    const desiredOriginAddress = address?.ipv4 ?? address?.ipv6;
-    await syncOriginMtls(deps, plan, {
-      apiKey: thirdPartyEdge.apiKey,
-      serviceId,
-      backendName,
-      clientCertPem: mtlsValues.ORIGIN_PULL_CERT,
-      clientKeyPem: mtlsValues.ORIGIN_PULL_KEY,
-      ...(mtlsValues.ORIGIN_TLS_CA_CERT === undefined
-        ? {}
-        : { originCaCertPem: mtlsValues.ORIGIN_TLS_CA_CERT }),
-      ...(desiredOriginAddress === undefined ? {} : { originAddress: desiredOriginAddress }),
-      command,
-      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
-    });
-  }
+  // 6b. How the edge provider proves itself to the server (ADR 0038 D6): its secret header or its
+  // client certificate, approved by hash and set through its API, never in Terraform state.
+  const { token: edgeOriginTokenValue } = await edgeOriginStep(deps, {
+    plan,
+    edge: thirdPartyEdge,
+    outputs: engineOutputs,
+    address,
+    command,
+    fetch: services.edgeFetch,
+  });
 
   let secretsTarget: {
     host: string;
@@ -2465,6 +2603,13 @@ async function provisionFlow(
     // 7. Wait for the server and pin its SSH host key (over the private network once public SSH
     // is closed, where the deploy reaches it then).
     const network = await networkReach(deps, plan, APP_SERVER, ipv4, services.remote);
+    // An app that is off or lost can't delete its servers on demand, and the wait below ends the run.
+    const poolGone = await removeLeftPoolOfSilentApp(deps, leftPoolRemoval(plan));
+    if (poolGone.length > 0) {
+      approvals.push(...poolGone.map(approvalEntry));
+      plan = record(false);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
     const repair = appServerRepair(deps, plan, {
       phase,
       outputs: applied.outputs,
@@ -2548,141 +2693,11 @@ async function provisionFlow(
   // installs the forced-command unlock key, writes GitHub environment secrets & recovery copy
   // before formatting, moves existing data in when enabling on a deployed app, or moves data out
   // and removes encryption artifacts when encryption is turned off.
-  const renderedCompose = files.find(
-    (file) => file.path === `${runtimeDir(plan)}/compose.yaml`,
-  )?.content;
-  const renderedFileMap = Object.fromEntries(files.map((file) => [file.path, file.content]));
-  if (plan.dataEncryption !== undefined) {
-    const cryptRemote =
-      ownRun !== undefined ? ownRun.session.remote : await deployShell(deps, plan, services);
-    if (cryptRemote !== undefined) {
-      const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
-      const cryptOutputs = await currentOutputs(applied, engine, dir, engineEnv);
-      const cryptVolumeOut = cryptOutputs.crypt_volume as { device_path?: unknown } | undefined;
-      const cryptDevicePath =
-        typeof cryptVolumeOut?.device_path === "string" ? cryptVolumeOut.device_path : undefined;
-      const checkSettings = await repositoryCheckSettings(deps.paths, plan);
-      const isPublic =
-        github === undefined
-          ? undefined
-          : await github.api
-              .getRepo(github.owner, github.repo)
-              .then((repo) => !repo.private)
-              .catch(() => undefined);
-      const ghEnvName = githubEnvironment(plan);
-      const hasReviewers =
-        github !== undefined && ghEnvName !== undefined
-          ? await github.api
-              .getEnvironment(github.owner, github.repo, ghEnvName)
-              .then((env) => (env?.reviewers.length ?? 0) > 0)
-              .catch(() => undefined)
-          : undefined;
-      let moveIn:
-        | {
-            items: readonly import("@opscrew/connector-ssh-host").CryptMoveItem[];
-            snapshotsBytes: number;
-            composeYaml: string;
-          }
-        | undefined;
-      if (hadDeployment && renderedCompose !== undefined) {
-        const preCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
-          rootImage: IMAGES.caddy.ref,
-        });
-        if (!preCrypt.backingPresent && !preCrypt.mounted) {
-          const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "in", {
-            rootImage: IMAGES.caddy.ref,
-          });
-          if (inv.items.length > 0 || inv.snapshotsBytes > 0) {
-            moveIn = {
-              items: inv.items,
-              snapshotsBytes: inv.snapshotsBytes,
-              composeYaml: renderedCompose,
-            };
-          }
-        }
-      }
-      const cryptResult = await provisionDataEncryption(deps, {
-        plan,
-        remote: cryptRemote,
-        apply: cryptApply,
-        repository,
-        serverKind: ownRun !== undefined ? "own" : "created",
-        ...(ownRun?.facts === undefined ? {} : { hostFacts: ownRun.facts }),
-        ...(cryptDevicePath === undefined ? {} : { devicePath: cryptDevicePath }),
-        ...(github !== undefined
-          ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
-          : {}),
-        renderedFiles: renderedFileMap,
-        ...(checkSettings === undefined ? {} : { checkSettings }),
-        ...(isPublic === undefined ? {} : { isPublic }),
-        ...(hasReviewers === undefined ? {} : { hasReviewers }),
-        ...(moveIn === undefined ? {} : { moveIn }),
-        command,
-        phase,
-      });
-      if (cryptResult.dataCrypt.approval !== undefined) {
-        approvals.push(approvalEntry(cryptResult.dataCrypt.approval));
-      }
-      if (cryptResult.unlockKey?.approval !== undefined) {
-        approvals.push(approvalEntry(cryptResult.unlockKey.approval));
-      }
-      if (
-        cryptResult.dataCrypt.applied ||
-        cryptResult.unlockKey?.applied === true ||
-        cryptResult.moveIn?.applied === true
-      ) {
-        plan = record(true);
-        await writePlanIfChanged(deps, persisted(plan));
-      }
-    }
-  } else if (
-    hadDeployment &&
-    renderedCompose !== undefined &&
-    (ownRun !== undefined || isCloudTarget(plan.target))
-  ) {
-    const cryptRemote =
-      ownRun !== undefined ? ownRun.session.remote : await deployShell(deps, plan, services);
-    if (cryptRemote !== undefined) {
-      const appDir = appDirs(plan.app.name).app;
-      const probe = await cryptRemote.run(
-        `if [ -d '${appDir}/.crypt' ] || [ -d '${cryptMountPoint(plan.app.name)}' ] || [ -e '${cryptConfigPath(plan.app.name)}' ]; then printf 'present\\n'; else printf 'absent\\n'; fi`,
-      );
-      if (probe.exitCode === 0 && probe.stdout.trim() === "present") {
-        const existingCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
-          rootImage: IMAGES.caddy.ref,
-        });
-        if (existingCrypt.backing !== null && existingCrypt.backing !== undefined) {
-          const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
-          const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "out", {
-            rootImage: IMAGES.caddy.ref,
-          });
-          const removed = await removeDataEncryption(deps, {
-            plan,
-            previousBacking: existingCrypt.backing,
-            remote: cryptRemote,
-            apply: cryptApply,
-            repository,
-            serverKind: ownRun !== undefined ? "own" : "created",
-            ...(ownRun?.facts === undefined ? {} : { hostFacts: ownRun.facts }),
-            ...(github !== undefined
-              ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
-              : {}),
-            items: inv.items,
-            snapshotsBytes: inv.snapshotsBytes,
-            composeYaml: renderedCompose,
-            command,
-            phase,
-          });
-          if (removed.unlockKeyRemoved?.approval !== undefined) {
-            approvals.push(approvalEntry(removed.unlockKeyRemoved.approval));
-          }
-          if (removed.moveOut.applied || removed.unlockKeyRemoved?.applied === true) {
-            plan = record(true);
-            await writePlanIfChanged(deps, persisted(plan));
-          }
-        }
-      }
-    }
+  const encryption = await dataEncryptionStep(deps, { ...encryptionInput, plan });
+  for (const approval of encryption.approvals) approvals.push(approvalEntry(approval));
+  if (encryption.applied) {
+    plan = record(true);
+    await writePlanIfChanged(deps, persisted(plan));
   }
   // 7c. The environment's runner: removed from each runner machine it left, then installed on its
   // own (`runner: host`), each machine's host plan approved by its hash; the server is ready for
@@ -2699,6 +2714,17 @@ async function provisionFlow(
     for (const approval of machineApprovals) approvals.push(approvalEntry(approval));
     plan = record(machines.some((m) => m.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
+  }
+
+  // 7c-2. Servers on demand that the plan doesn't have any more (feature 100): deleted while `app`
+  // still reaches them over the private network, and before anything is installed in their place.
+  if (hadDeployment || (await readPoolRecord(deps.paths)) !== undefined) {
+    const removed = await removeCreatedServers(deps, leftPoolRemoval(plan));
+    if (removed.length > 0) {
+      for (const approval of removed) approvals.push(approvalEntry(approval));
+      plan = record(true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
   }
 
   // 7d. The extra servers OpsCrew created: ready, their host keys pinned, as the app's server. Then
@@ -2795,35 +2821,18 @@ async function provisionFlow(
   // 7e. A preview environment: the previews' recipe on its server, the standing approval GitHub
   // Actions acts under (plan.md "7."), its own host plan approved by its hash with the typed name.
   let previewsHost: Awaited<ReturnType<typeof applyPreviewsHostPlan>> | undefined;
-  if (previewEnv !== undefined && previewKey !== undefined) {
+  if (previewsInput !== undefined) {
     previewsHost = await applyPreviewsHostPlan(deps, plan, {
-      server:
-        sharedRun?.network ??
-        (await serverForNetwork(deps, { ...serverPlansInput, plan }, APP_SERVER)),
-      ...(sharedRun !== undefined ? { shared: sharedRun.shared } : {}),
-      recipe: files.filter((file) => file.path.startsWith(`${previewRecipeDir(plan)}/`)),
-      env: previewEnv,
-      key: previewKey,
-      repository,
-      imageName:
-        gitPlatform?.containerImage ??
-        cicdPlatform.containerImage(
-          { host: cicdPlatform.defaultHost, fullPath: repository },
-          plan.app.key,
-          plan.cicd.registryHost,
-        ),
-      branchRules: placed.branchRules,
-      readable: placed.readable ?? [],
-      command: again,
-      phase,
+      ...previewsInput,
+      server: await appServer(plan),
     });
-    if (previewsHost.tlsApproval) {
-      approvals.push(approvalEntry(previewsHost.tlsApproval));
+    if (previewsHost.tls?.approval) {
+      approvals.push(approvalEntry(previewsHost.tls.approval));
     }
     if (previewsHost.approval) {
       approvals.push(approvalEntry(previewsHost.approval));
     }
-    if (previewsHost.approval || previewsHost.tlsApproval) {
+    if (previewsHost.approval || previewsHost.tls?.approval) {
       plan = record(previewsHost.applied || host?.applied === true);
       await writePlanIfChanged(deps, persisted(plan));
     }
@@ -3569,6 +3578,10 @@ async function loginsFirst(
 ): Promise<{
   options: ProvisionOptions;
   switching?: readonly string[];
+  /** With `planOnly`: the hash of the switch's plan, to approve too. */
+  switchHash?: string;
+  /** The switch this run leaves for one that stores the app's secrets, as a sentence. */
+  waits?: string;
   beforeSwitch?: () => Promise<void>;
   /** A `--plan-only` run that showed a PostgreSQL rebuild's plan (T4508) stops with this. */
   stop?: ProvisionResult;
@@ -3715,7 +3728,15 @@ async function loginsFirst(
       "PHASE_PRECONDITION",
       "No matching PostgreSQL maintenance is pending. Run opscrew_plan again.",
     );
-  const change = await postgresLoginsStep(deps, plan, { command, planOnly: options.planOnly });
+  // The switch gives the database new passwords, which on a server only a run that stores the
+  // deploy secrets hands to the app.
+  const stores = options.secrets !== false || !loginsNeedSecrets(plan);
+  const storing = `opscrew provision${flags}`;
+  const change = await postgresLoginsStep(deps, plan, {
+    command,
+    planOnly: options.planOnly,
+    ...(stores ? {} : { storedBy: storing }),
+  });
   if (change === undefined) return { options };
   const { approveHashes } = options;
   return {
@@ -3728,8 +3749,10 @@ async function loginsFirst(
           },
     switching: change.services,
     ...(options.planOnly === true
-      ? {}
-      : { beforeSwitch: () => switchSnapshot(deps, plan, change, { command, snapshot }) }),
+      ? { switchHash: change.hash }
+      : !stores
+        ? { waits: loginsWaitText(change, storing) }
+        : { beforeSwitch: () => switchSnapshot(deps, plan, change, { command, snapshot }) }),
   };
 }
 
@@ -3758,10 +3781,17 @@ export async function runPhaseFlow(
           result.prUrl ? `deployment files in ${result.prUrl}` : `applied: ${result.applied}`,
         );
       }
-      return result;
+      const whole: ProvisionResult = {
+        ...result,
+        ...(logins.switchHash === undefined ? {} : { postgresLoginsPlanHash: logins.switchHash }),
+        ...(logins.waits === undefined ? {} : { later: [...(result.later ?? []), logins.waits] }),
+      };
+      if (options.planOnly === true) await keepShownHashes(deps.paths, whole);
+      return whole;
     } finally {
-      // A plan-only run that showed a switch keeps none of the new logins' passwords it rendered.
-      if (options.planOnly === true && logins.switching !== undefined) {
+      // A run that only showed a switch, or left it for another one, keeps none of the new logins'
+      // passwords it rendered: with them, the next run would take the switch for made.
+      if (logins.beforeSwitch === undefined && logins.switching !== undefined) {
         await forgetSwitchPasswords(deps, logins.switching);
       }
     }
@@ -4183,6 +4213,30 @@ async function knownBitbucketTarget(
     pinnedForName.length > 0 ? pinnedForName : keysFor(knownHostsText, input.knownServer.ipv4);
   if (keys.length === 0) return undefined;
   return { host, knownHosts: `${keys.map((key) => `${name} ${key}`).join("\n")}\n` };
+}
+
+/** What an earlier run of `plan` left unfinished, a sentence each: only a run that applies goes on. */
+export function unfinished(plan: DeployPlan, phase: ProvisionPhase): string[] {
+  const notes: string[] = [];
+  if (plan.move !== undefined && plan.move.step !== "switched") {
+    notes.push(`The move of ${plan.move.service} to another server isn't finished.`);
+  }
+  const standbys = phase === "provision" ? replicasLeft(plan) : [];
+  if (standbys.length > 0) {
+    notes.push(
+      `The standby of ${listText(standbys)} still has to be copied or removed, which has approvals of its own.`,
+    );
+  }
+  return notes;
+}
+
+/** What approving each host plan of `outcomes` needs typed, by the plan's hash. */
+function typedNamesOf(outcomes: readonly (HostPlanOutcome | undefined)[]) {
+  return Object.fromEntries(
+    outcomes.flatMap((outcome) =>
+      outcome?.typed === undefined ? [] : [[outcome.hash, outcome.typed] as const],
+    ),
+  );
 }
 
 /** The plans of leaving home a `--plan-only` run names for its approval command. */

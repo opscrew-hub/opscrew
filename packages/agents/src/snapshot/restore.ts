@@ -35,12 +35,13 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { requireUnlockedHost } from "../crypt";
+import { requireNoUnfinishedMove, requireUnlockedHost } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { ON_DEMAND_FIELDS } from "../shared/created-copies";
+import { requireNoLeftPool } from "../shared/pool-record";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { requireNoFinishingCopies } from "./finishing-copies";
@@ -205,11 +206,9 @@ async function restoreOnHosts(
   const hosts = await dataHosts(run);
   const servers = [...hosts.keys()];
   const app = hosts.get(APP_SERVER) ?? (await serverHost(run, APP_SERVER));
-  await requireUnlockedHost(plan, app, {
-    what: "restore a snapshot",
-    environment,
-    flags,
-  });
+  const guarded = { what: "restore a snapshot", environment, flags };
+  await requireUnlockedHost(plan, app, guarded);
+  await requireNoUnfinishedMove(plan, app, guarded);
   await requireNoOtherHold(run, app);
   await requireNoFinishingCopies(run, app);
   const partsOf = (server: string): SnapshotPart[] =>
@@ -732,6 +731,12 @@ export async function restoreSnapshot(
         hint: `Scale back to one server (remove app.servers${createdCopies(run.plan).length === 0 ? "" : `, ${ON_DEMAND_FIELDS}`} and worker servers in opscrew/plan.yaml and run \`opscrew provision${run.flags}\`) before running \`opscrew restore ${id}${run.flags}\`.`,
       },
     );
+  }
+  if (target === "servers") {
+    await requireNoLeftPool(run.deps, run.plan, {
+      why: "it doesn't restore a snapshot: copies there would keep writing to the database",
+      again: `opscrew restore ${id}${run.flags}`,
+    });
   }
   if (options.from === "offsite") requireOffsite(run, id, options);
   await requireNoDeployOrMove(run, "restore a snapshot");

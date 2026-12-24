@@ -6,6 +6,7 @@ import { shellQuote } from "../runtime/services";
 import { opscrew } from "./shared";
 import { snapshotScript } from "./snapshot-script";
 import { SNAPSHOT_SCRIPT, snapshotParts, snapshotScheduleLines } from "./snapshots";
+import { endEncryptionHold } from "./switch";
 
 /**
  * For each service on another server, that the game host reaches it over the private network: one
@@ -56,5 +57,6 @@ export function linuxGsmCheckScript(
     `  echo "Could not confirm live tasks for ${linuxGsmService(plan)}. Check the service on the server and run opscrew verify." >&2`,
     "  exit 1",
     "fi",
+    ...endEncryptionHold(plan),
   ];
 }

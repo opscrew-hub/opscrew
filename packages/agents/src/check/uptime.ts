@@ -54,7 +54,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { approveLaterHint } from "../provision/plan-apply";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
-import type { ProvisionServices } from "../provision/types";
+import type { ProvisionResult, ProvisionServices } from "../provision/types";
 import { adapterBlocked, PlanRefusedError, repositoryOf } from "../shared";
 import { readValidJson } from "../shared/files";
 import { ensureReportKey, type ReportKey, readReportKey } from "./key";
@@ -605,17 +605,18 @@ export async function planProvisionUptime(
  * in place (so it takes their first report), the servers' host step `uptime-report`
  * (`reportHostPlan`), set up or removed, approved by its own hash. With `planOnly` each plan is only
  * shown, with a line naming its hash for scripts. Returns the hash of a Cloudflare plan with
- * changes.
+ * changes, and with `planOnly` the host plan's when it has any.
  */
 export async function provisionUptime(
   deps: PhaseDeps,
   step: UptimeStep | undefined,
   input: { command: string; phase: PhaseName; planOnly?: boolean },
-): Promise<string | undefined> {
-  if (step === undefined) return undefined;
+): Promise<Pick<ProvisionResult, "uptimePlanHash" | "uptimeReportPlanHash">> {
+  if (step === undefined) return {};
   const hash = await provisionWorker(deps, step, input);
+  const worker = hash === undefined ? {} : { uptimePlanHash: hash };
   const { reports } = step;
-  if (reports === undefined) return hash;
+  if (reports === undefined) return worker;
   const { report } = reports;
   const url = step.plan.reportUrl;
   if (report !== undefined && url === null) {
@@ -650,8 +651,9 @@ export async function provisionUptime(
     deps.reporter.info(
       `The uptime report has a host plan of its own: uptime-report plan ${outcome.hash}. In a script, approve it too (\`--approve ${outcome.hash}\`).`,
     );
+    return { ...worker, uptimeReportPlanHash: outcome.hash };
   }
-  return hash;
+  return worker;
 }
 
 /** {@link provisionUptime}'s Cloudflare plan: the hash of one with changes. */

@@ -50,6 +50,10 @@ async function setupUnlock(options: {
   lastLogLine?: string;
   approve?: boolean;
   hasKey?: boolean;
+  /** The plan has encryption turned off, and the server still has the volume. */
+  off?: boolean;
+  /** The server has no volume. */
+  noVolume?: boolean;
   /** What holds the app: the script then starts nothing. */
   held?: string;
 }) {
@@ -59,7 +63,7 @@ async function setupUnlock(options: {
   const deps = await createTestPhaseDeps({
     approvalHandler: handler,
   });
-  const plan = encryptedPlan();
+  const plan = options.off === true ? testPlan({ deployed: true }) : encryptedPlan();
   await writeArtifact("plan", deps.paths.files.plan, plan);
   await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
 
@@ -71,10 +75,13 @@ async function setupUnlock(options: {
       if (command.includes("backingPresent=")) {
         return {
           exitCode: 0,
-          stdout: `${inspectLines({
-            unlockedMarker: options.unlocked ? "2026-12-13T05:00:00Z user" : null,
-            mounted: options.unlocked === true,
-          })}\n`,
+          stdout:
+            options.noVolume === true
+              ? "backing=\nbackingPresent=no\nmounted=no\n"
+              : `${inspectLines({
+                  unlockedMarker: options.unlocked ? "2026-12-13T05:00:00Z user" : null,
+                  mounted: options.unlocked === true,
+                })}\n`,
           stderr: "",
         };
       }
@@ -125,6 +132,19 @@ async function setupUnlock(options: {
 }
 
 describe("unlockData (T8115, SC-8105)", () => {
+  it("opens the volume of an app whose encryption is being turned off (#536)", async () => {
+    const s = await setupUnlock({ off: true });
+    expect(await unlockData(s.deps, { services: s.services })).toMatchObject({
+      outcome: "unlocked",
+    });
+    const none = await setupUnlock({ off: true, noVolume: true });
+    await expect(unlockData(none.deps, { services: none.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("not enabled"),
+    });
+    expect(none.requests).toEqual([]);
+  });
+
   it("says already unlocked and asks nothing when data is already open", async () => {
     const s = await setupUnlock({ unlocked: true });
     const result = await unlockData(s.deps, { services: s.services });
