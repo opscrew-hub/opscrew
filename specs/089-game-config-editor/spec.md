@@ -444,9 +444,9 @@ fields out.
   | `xml` | `.xml`, `.conf` |
   | `yaml` | `.yml`, `.yaml`, `.txt` |
   | `armacfg` | `.cfg` |
-  | `sii` | `.sii` |
+  | `sii` | `.sii`, `.cfg` (Project CARS) |
   | `toml` | `.toml` |
-  | `lua` | `.lua` |
+  | `lua` | `.lua`, `.cfg` (Necesse) |
   | `json`, beside `.json` | `.eco` (Eco), `.config` (Starbound) |
 
   `keyvalue` also takes `//` comments (Squad, Survive the Nights).
@@ -470,9 +470,10 @@ fields out.
   1 to 8 names, each block's name and then the setting's.
   - **`armacfg`** (Arma 3, DayZ): `name = value;`, `class Name { … };`, `//` and `/* */` comments.
   - **`sii`** (both truck simulators): `name: value` lines inside `class : id { … }` inside
-    `SiiNunit { … }`; the pointer is `/<class>/<name>`.
-  - **`lua`** (Just Cause 2): `Name = { key = value, … }` tables whose values are literals, with `--`
-    comments. Any other statement refuses the file.
+    `SiiNunit { … }`; the pointer is `/<class>/<name>`. Project CARS' `name : value` lines have no
+    block, so their pointer is `/<name>`. A file with `@include` still works; the line is kept.
+  - **`lua`** (Just Cause 2, Necesse): `Name = { key = value, … }` tables whose values are literals,
+    with `--` and `//` comments. Any other statement refuses the file.
   - **`toml`** (Velocity): `[table]` headers and `key = value` lines, with `#` comments.
   - In all four, a value may be a string, a number or a boolean that ends on its line. Arrays, inline
     tables and multi-line strings are kept and can't be granted. A repeated name in one block is
@@ -497,6 +498,8 @@ fields out.
   stays only where native allows it (controls with a dialect).
 - **FR-8968:** the approval note, the design summary, SecOps, the bounds manifest and both agents
   show and check all of the above, and name a `root: home` file with its full path.
+- **FR-8970:** a read of a `cvars` file with an `exec` line says `runsOtherFiles: true`, because a file
+  run later can override a setting.
 - **SC-8909:** for each new format, and for packed values, a round trip on real files' shapes changes
   only the patched values. For `yaml`, a randomized test compares every reading with the `yaml`
   library's.

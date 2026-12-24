@@ -502,9 +502,8 @@ them, and later tasks reuse them.
 
 ## Wave 5: every catalog game (#565, one pull request, for 0.2.18)
 
-One pull request, `claude/565-config-formats`. It merges only after the founder confirms the second
-ADR 0043 amendment (plan.md). T8918 comes last, in its own commits, so it can be left out if the
-confirmation covers only the rest.
+One pull request, `claude/565-config-formats`. The founder confirmed ADR 0043's amendment for it on
+2026-12-24. T8918 comes last.
 
 - [ ] T8913 The grants: formats, selectors, packed members, session names
   - **Owns:** `packages/plan-schema/src/game-server.ts`, `declared.ts` and their tests, the generated
@@ -517,7 +516,7 @@ confirmation covers only the rest.
 - [ ] T8914 The `cvars` adapter, and `//` comments in `keyvalue`
   - **Owns:** `packages/server-agent/src/game-config/cvars.ts`, `keyvalue.ts` and their tests and
     fixtures.
-  - **Accept:** FR-8963, D11; one fixture in the shape of each engine D11 names; an attempt to break
+  - **Accept:** FR-8963, FR-8970, D11; one fixture in the shape of each engine D11 names; an attempt to break
     out of a value is refused; `keyvalue` files without `//` read and write as before.
   - **Effort:** high.
 - [ ] T8915 The `xml` and `yaml` adapters
@@ -547,6 +546,3 @@ confirmation covers only the rest.
   - **Owns:** the files of T8913 and T8917, for `root` alone.
   - **Accept:** FR-8965, SC-8911, D13; the approval shows the full path.
   - **Effort:** high.
-- [ ] T8919 Project CARS, Necesse and OpenRA: a dialect each, or a reason to stay refused
-  - **Accept:** the lead writes the rules here once the survey on #565 shows an example line of each.
-  - **Effort:** medium.

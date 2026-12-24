@@ -460,8 +460,21 @@ Two edits to Principle I's game-server bullet:
   what isn't in its grammar; none evaluates anything.
 - `toml` 1.0 and `lua` 5.1 define more string and number forms than these games use. A form outside
   the dialect is kept, and a field on it reads as `invalid`.
-- **Not decided yet:** Project CARS, Necesse and OpenRA have syntaxes of their own. Each gets a
-  dialect here or a reason to stay refused once the survey shows an example line.
+- **Two games share a dialect:** Necesse writes `slots = 10, // comment` inside `SERVER = { }`, which
+  is `lua`'s shape with `//` comments, so `lua` takes both marks and `.cfg`. Project CARS writes
+  `name : "My Server"` at the top level, which is `sii`'s line without its blocks, so `sii` takes
+  `.cfg` and pointers of one name.
+- **OpenRA stays refused** until its file is confirmed: the survey found no default file to read.
+
+### D16. What the survey says about each file (#565)
+
+- **`requireStopped`** is the catalog's to set: every game except those the survey found never write
+  their file (Rust, Source, GoldSrc, id Tech 3, Teeworlds, FiveM, Luanti). An edit the game overwrites
+  is lost without a word; a stop costs one restart, which most settings need anyway.
+- **A later `exec`** can override a setting. When a `cvars` file has an `exec` line, the read's reply
+  says so (`runsOtherFiles: true`), so a caller can tell the owner.
+- **Repeated keys** in one INI section (twelve Unreal games' lists) stay as built: that key is
+  `ambiguous`, and the others in the file work.
 
 ### D13. `root: home`
 
@@ -471,7 +484,7 @@ Two edits to Principle I's game-server bullet:
   `.config`, `.local/share` and `.klei` open, and `.config/systemd`, `.config/environment.d`,
   `.config/tmux` and `.config/autostart` stay refused.
 - **Recovery** keys its copy by root and path, so two files with one relative path never share it.
-- **Built and merged last,** after the founder confirms the amendment.
+- **Built last,** because it touches the paths every other part uses.
 
 ### D14. A native agent always has the tmux console
 
@@ -479,35 +492,10 @@ Two edits to Principle I's game-server bullet:
 game moves to bare metal, and the native plan's schema then refuses it. Design sets
 `console: linuxgsm` for every native agent, and drops `rcon` without a dialect.
 
-### Second ADR 0043 amendment (proposed 2026-12-24; not in force until the founder confirms it)
+### Second ADR 0043 amendment (confirmed: the founder, 2026-12-24)
 
-The lead adds it to ADR 0043 with the date of the confirmation. No code of this extension merges
-before that.
-
-> ## Amendment (#565): the config editor covers every catalog game
->
-> **Decision.**
-> - **More formats.** A typed `writableConfigs` entry may also name `cvars`, `xml`, `yaml`, `armacfg`,
->   `sii`, `toml` or `lua`. Every rule of the 2026-12-16 amendment stays:
->   the plan grants each file and field, reads return only granted fields, patches change only the
->   granted values' bytes, and content the adapter can't place exactly is refused.
-> - **Source and Quake style `server.cfg`.** The game runs this file as console commands. The agent may edit it
->   as data only: one granted setting alone on its line, with a value that can't end its quotes,
->   start another command or a comment, or expand a variable. Names of console commands can't be
->   granted. LinuxGSM's own configs and every file a shell reads stay refused.
-> - **One member of a packed value.** A field may name one member of a value that packs many settings
->   (Palworld's `OptionSettings`). Its secret members can't be granted, are never returned, and keep
->   their bytes.
-> - **One exact file outside the game's data folder,** native only. A plan may grant one named file in
->   the game user's own home, such as Project Zomboid's `Zomboid/Server/pzserver.ini`. The folder
->   around it isn't opened. LinuxGSM's folders, logs, backups, OpsCrew's own folders and the home's
->   shell, SSH and system files can't be granted. The approval shows the file's full path.
-> - **Session names.** `SessionName`, `SessionSettings` and `GameSession` no longer count as
->   secret-shaped; every other name with Session in it still does.
->
-> **What this widens.** A leaked token can read and set the granted fields in more files, one of them
-> outside the data folder. The helper already runs as the game user, who owns those files; no new
-> user, sudo rule or folder is added.
+ADR 0043, "Amendment (2026-12-24, #565)", holds the text. The constitution's bullet already covers it:
+it names relative config paths and typed fields, not formats or a folder.
 
 ## Shared files
 
