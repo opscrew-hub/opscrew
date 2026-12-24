@@ -875,6 +875,27 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
   }
 
   /**
+   * After the created file at `path` was moved to `temp` to be removed: when the game wrote it since
+   * the last check, gives it its name back, over no file the game has made there meanwhile.
+   */
+  async function checkMoved(root: EntryRoot, path: string, temp: string, before: OpenedFile) {
+    const moved = await readFile(root, temp, "changed-during-write").catch(() => undefined);
+    if (moved !== undefined && sameBytes(moved.bytes, before.bytes)) return;
+    try {
+      await files.link(root, temp, path);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") {
+        throw new Refused(
+          "write-failed",
+          undefined,
+          `The game wrote ${path} while the agent undid its change, and the agent couldn't put the file back: it is now ${temp} in the same folder. Give it its old name by hand before the next change, which would remove it.`,
+        );
+      }
+    }
+    throw new Refused("changed-during-write");
+  }
+
+  /**
    * Replaces the file with `bytes` (research.md R6), or creates one that isn't there, never over
    * another (plan.md D18); without `bytes` it removes the file. A patch passes the recovery copy and
    * record to keep; a rollback passes `"drop"`, which removes them once the file is in place.
@@ -933,7 +954,14 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
           throw new Refused("changed-during-write");
         }
         if (bytes !== undefined) await renameTemp("file", path);
-        else await files.rename(from, path, fileTemp);
+        else {
+          await files.rename(from, path, fileTemp);
+          await checkMoved(from, path, fileTemp, current).catch((error: unknown) => {
+            // Only here is the game's file still under its other name, which is not for removing.
+            if (error instanceof Refused && error.code === "write-failed") temps.delete("file");
+            throw error;
+          });
+        }
       } else {
         await files.link(from, fileTemp, path).catch((error: unknown) => {
           throw errorCode(error) === "EEXIST" ? new Refused("stale-revision") : error;
