@@ -236,6 +236,59 @@ describe("SecOps policies for app.publicPorts (feature 067)", () => {
   });
 });
 
+describe("the first app's firewall and the other apps on its server (094, 108)", () => {
+  const ALL = ["0.0.0.0/0", "::/0"];
+  const CLOUDFLARE = ["173.245.48.0/20", "2400:cb00::/32"];
+
+  /** The plan of an app without a website, with `target` changes. */
+  function firstApp(target: Record<string, unknown>) {
+    const plan = testPlan([{ port: 27015, protocol: "udp" }]);
+    const { port: _port, healthPath: _path, ...app } = plan.app;
+    return DeployPlanSchema.parse({
+      ...plan,
+      app: { ...app, healthCheck: { kind: "process" } },
+      dns: { provider: "none", proxied: false, www: false },
+      target: { ...plan.target, ...target },
+    });
+  }
+  /** Its server's rules: SSH, the web ports from `web`, its own port and `more`. */
+  const rules = (web: string[], more: Parameters<typeof hetznerPlanJson>[0] = []) =>
+    hetznerPlanJson([
+      { protocol: "tcp", port: "22", source_ips: ["203.0.113.7/32"] },
+      { protocol: "tcp", port: "80", source_ips: web },
+      { protocol: "tcp", port: "443", source_ips: web },
+      { protocol: "udp", port: "443", source_ips: web },
+      { protocol: "udp", port: "27015", source_ips: ALL },
+      ...more,
+    ]);
+  const policy = (results: ReturnType<typeof evaluatePlanPolicies>, id: string) =>
+    results.find((result) => result.policyId === id);
+
+  it("allows the ports target.sharedPorts lists, and no other", () => {
+    const plan = firstApp({ sharedPorts: [{ app: "valheim", port: 2466, protocol: "udp" }] });
+    const shared = { protocol: "udp", port: "2466", source_ips: ALL };
+    const results = evaluatePlanPolicies(rules(ALL, [shared]), plan);
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(policy(results, "no-open-admin-ports")?.message).toContain("udp/2466");
+    const other = { protocol: "udp", port: "2467", source_ips: ALL };
+    const refused = evaluatePlanPolicies(rules(ALL, [shared, other]), plan);
+    expect(policy(refused, "no-open-admin-ports")).toMatchObject({ passed: false });
+  });
+
+  it("holds the web ports to Cloudflare with target.sharedWeb, and only then", () => {
+    const shared = firstApp({ sharedWeb: "cloudflare" });
+    expect(
+      policy(evaluatePlanPolicies(rules(CLOUDFLARE), shared), "origin-cloudflare-only"),
+    ).toMatchObject({ passed: true, title: "Web ports accept only Cloudflare" });
+    expect(
+      policy(evaluatePlanPolicies(rules(ALL), shared), "origin-cloudflare-only"),
+    ).toMatchObject({ passed: false });
+    const without = evaluatePlanPolicies(rules(ALL), firstApp({}));
+    expect(policy(without, "origin-cloudflare-only")).toBeUndefined();
+    expect(blockingPolicyFailures(without)).toEqual([]);
+  });
+});
+
 describe("closedPublicPorts (094, FR-9427)", () => {
   const ALL = ["0.0.0.0/0", "::/0"];
   const open = (protocol: string, port: string, source_ips = ALL) => ({

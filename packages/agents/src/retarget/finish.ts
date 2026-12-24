@@ -27,6 +27,7 @@ import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../s
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { moveProvider } from "../shared/vps-target";
+import { movedSiteLines } from "../shares/web-ports";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
@@ -348,6 +349,8 @@ async function finish(
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );
   }
+  // A website beside a first app whose server's firewall doesn't fit it yet (108).
+  remaining.push(...(await movedSiteLines(deps, finalPlan)));
   // The cancelled old server, billed until its contract ends.
   remaining.unshift(...cancelled);
   await auditStep(

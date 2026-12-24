@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import type { GitClient, PullRequest } from "@opscrew/connector-github";
 import type { PhaseName } from "@opscrew/contracts";
 import {
@@ -9,7 +8,6 @@ import {
   listText,
   OpsCrewError,
   officialPluginSpec,
-  sha256Hex,
   shortAgeRecipient,
   upperFirst,
   writeFileAtomic,
@@ -36,10 +34,8 @@ import {
   isManagedCloudTarget,
   isServerlessProvider,
   type ManagedCloudProvider,
-  serializeArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
 import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
@@ -57,6 +53,7 @@ import {
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
 import { consumeApprovedArtifacts } from "../shared/files";
+import { onlyRecordsDiffer } from "../shared/provisioned-plan";
 import {
   checkWorkflowFiles,
   deployReviewLines,
@@ -1142,53 +1139,8 @@ async function changesOf(
 }
 
 /**
- * A plan file without what OpsCrew records as it deploys and verifies (`updatedAt`,
- * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `provisionedPlanSha256`,
- * `provisionedBy`, `generatedBy`), which alone is no change to propose.
- */
-function withoutRecords(text: string): Record<string, unknown> {
-  const { updatedAt: _updated, deployment, ...rest } = parse(text) ?? {};
-  const {
-    firstDeployAt: _first,
-    lastApplyAt: _apply,
-    lastPlanHash: _hash,
-    provisionedPlanSha256: _provisioned,
-    provisionedBy: _provisionedBy,
-    generatedBy: _generatedBy,
-    ...kept
-  } = deployment ?? {};
-  return { ...rest, deployment: kept };
-}
-
-/**
- * What `deployment.provisionedPlanSha256` records for `plan` as OpsCrew `version` provisions it:
- * the SHA-256 of the plan with that version, without the plan's records ({@link withoutRecords}),
- * `deployment.url`, `approvals` and `cost` (no workflow reads them, and other commands change
- * them: `opscrew verify` writes and removes the address), and `cicd.skipPaths` and
- * `app.sharedPaths`, the two settings `opscrew workflows update` writes into the pipeline files
- * without a provision. With the version in it, another OpsCrew's update doesn't match: its files
- * can expect server changes only its provision makes.
- */
-export function provisionedPlanSha256(plan: DeployPlan, version: string): string {
-  const {
-    app,
-    cicd,
-    deployment,
-    approvals: _approvals,
-    cost: _cost,
-    ...rest
-  } = withoutRecords(serializeArtifact("plan", plan));
-  const { sharedPaths: _shared, ...ownApp } = app as Record<string, unknown>;
-  const { skipPaths: _skip, ...pipeline } = cicd as Record<string, unknown>;
-  const { url: _url, ...recorded } = deployment as Record<string, unknown>;
-  return sha256Hex(
-    JSON.stringify({ ...rest, app: ownApp, cicd: pipeline, deployment: recorded, version }),
-  );
-}
-
-/**
  * True when, of `paths`, only the plan file `planPath` differs from HEAD (staged, unstaged or
- * untracked files count), and only in its records ({@link withoutRecords}).
+ * untracked files count), and only in its records ({@link onlyRecordsDiffer}).
  */
 async function onlyPlanRecords(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -1203,7 +1155,7 @@ async function onlyPlanRecords(
   if (![...only.code].every((c) => c === " " || c === "M")) return false;
   const committed = await gitOutput(deps, ["show", `HEAD:${planPath}`]);
   const current = await readFile(join(deps.paths.root, planPath), "utf8");
-  return isDeepStrictEqual(withoutRecords(committed), withoutRecords(current));
+  return onlyRecordsDiffer(committed, current);
 }
 
 /** A group of a deployment's files, as a pull request names and lists it. */

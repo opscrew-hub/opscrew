@@ -41,6 +41,7 @@ import {
   staticSpaFacts,
   testPlan,
 } from "../testing";
+import { botPlan } from "./__fixtures__/first-apps";
 import { exportFacts } from "./facts";
 import { firstApp, firstAppView } from "./first-app";
 
@@ -155,23 +156,12 @@ describe("firstAppView", () => {
     expect(fence.tried).toEqual([]);
   });
 
-  it("refuses a second app with web on a first app without web, from the folder and the facts (094)", async () => {
-    const plain = testPlan({ deployed: true, postgres: false });
-    const worker = DeployPlanSchema.parse({
-      ...plain,
-      app: { name: "shop", healthCheck: { kind: "process" }, env: [] },
-      deploy: { ...plain.deploy, strategy: "recreate" },
-    });
-    const project = await sharedServerProject({ plan: worker });
+  it("shows a first app without a website, from the folder and the facts (108)", async () => {
+    const project = await sharedServerProject({ plan: botPlan() });
     const facts = await factsOf(project);
-    const web = testPlan({ domain: "landing.example.com" });
     for (const ref of [project.ref, { facts }]) {
-      await expect(firstAppView(project.deps, ref, web)).rejects.toMatchObject({
-        code: "PHASE_PRECONDITION",
-        message: expect.stringMatching(/^"shop" serves no web .*Nothing was changed\.$/),
-        hint: expect.stringContaining("`opscrew interview`"),
-      });
-      expect((await firstAppView(project.deps, ref, worker)).plan.app.name).toBe("shop");
+      const { plan } = await firstAppView(project.deps, ref);
+      expect(plan.app).toMatchObject({ name: "shop", healthCheck: { kind: "process" } });
     }
   });
 

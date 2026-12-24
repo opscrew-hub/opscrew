@@ -98,7 +98,12 @@ server without a domain.
 - **On a server OpsCrew created,** the cloud provider's firewall belongs to the first app. After you
   add, change or remove another app with public ports, go to the first app's folder and run
   `npx opscrew design`, then `npx opscrew provision`. Design writes the other apps' ports in its plan
-  as `target.sharedPorts`; don't write them yourself.
+  as `target.sharedPorts`; don't write them yourself. The web's own ports, 80 and 443, are open there
+  from the start, also on a bot's or a game's server.
+
+A website that joins an app with public ports is served with DNS only, because callers use the
+server's own address. See
+[A website beside a bot or a game](shared-server.md#a-website-beside-a-bot-or-a-game).
 
 See [A second app on another app's server](shared-server.md#ports-other-than-the-webs), and for games
 [Several games on one server](game-server-agent.md#several-games-on-one-server), where OpsCrew also

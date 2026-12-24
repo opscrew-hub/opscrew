@@ -111,6 +111,7 @@ import {
   tunnelOf,
   type UptimeReportFacts,
   UptimeReportFactsSchema,
+  usesWebPorts,
   type WebFilterRules,
 } from "./facts";
 import {
@@ -1329,11 +1330,39 @@ function ownPublicPortRules(facts: HostFacts): string[] {
     .filter((spec): spec is string => spec !== undefined);
 }
 
+/** The `opscrew-web` rules on the server, as `<port>/<protocol>`, in their order. */
+function ownWebRules(facts: HostFacts): string[] {
+  return facts.firewall.ufwRules
+    .filter((rule) => rule.comment === UFW_WEB_COMMENT)
+    .map((rule) => /^allow (\d{1,5}\/(?:tcp|udp))$/.exec(rule.rule)?.[1])
+    .filter((spec): spec is string => spec !== undefined);
+}
+
+/** Why OpsCrew's web rules stay while `users` ({@link webPortUsers}) listen on the web ports. */
+function webRulesStay(users: readonly string[]): string {
+  const one = users.length === 1;
+  return `OpsCrew's rules for the web ports stay: ${listText(users)} ${one ? "isn't" : "aren't"} OpsCrew's, and ${one ? "its" : "their"} visitors need them.`;
+}
+
 function ufwStep({ facts, desired, own, others, found, findings }: SetupContext): HostStep {
   const sshPorts = realSshPorts(facts, desired);
-  // `web` keeps OpsCrew's web rules; `opens` adds them (never on a server with no web).
   const web = desired.access === "public";
+  // `opens` adds OpsCrew's web rules: never for an app with no web.
   const opens = web && desired.web !== false;
+  const webRulesHere = ownWebRules(facts);
+  // `keepsWeb` keeps them: for an app with no website, while another app's needs them (108); one
+  // beside no such app removes what a website left, unless something that isn't OpsCrew's listens
+  // on the web ports, such as the user's own web server.
+  const webUsers =
+    webOf(desired) === false && webRulesHere.length > 0 && !others.some(usesWebPorts)
+      ? webPortUsers(facts, opscrewProjects(facts))
+      : [];
+  const kept = webUsers.length > 0 ? webRulesStay(webUsers) : undefined;
+  const keepsWeb =
+    opens ||
+    kept !== undefined ||
+    (webOf(desired) === false && others.some(usesWebPorts)) ||
+    (web && (webOf(desired) !== false || webRulesHere.length === 0));
   const wantedPublicPorts = desired.publicPorts ?? [];
   const wantedPublicSet = new Set(wantedPublicPorts);
   const portText = sshPorts.join(", ");
@@ -1392,7 +1421,7 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
     sshPorts: sshPorts.join(" "),
     sshRulePorts: sshRulePorts.join(" "),
     webRules: webRules.join(" "),
-    web,
+    web: keepsWeb,
     enable,
     install: facts.firewall.ufw === "absent",
     ...(denyIncoming ? { denyIncoming } : {}),
@@ -1428,10 +1457,8 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
       "One or more declared public ports conflict with ports already used on this server.",
     );
   }
-  // The apps on a server share one access mode (see conflicts): web rules no app needs go.
-  const staleWeb = web
-    ? []
-    : facts.firewall.ufwRules.filter((rule) => rule.comment === UFW_WEB_COMMENT);
+  // The apps with a website share one access mode (see conflicts): web rules no app needs go.
+  const staleWeb = keepsWeb ? [] : webRulesHere;
   const missing = [...sshRulePorts, ...webRules, ...publicPortAdd];
   if (
     !enable &&
@@ -1441,7 +1468,14 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
     stalePublicPorts.length === 0
   ) {
     if (!facts.pendingUndo.ufw) {
-      return step("ufw", `Firewall (ufw) allows ${allowed}`, "in-place", params, "Already set.");
+      const title = `Firewall (ufw) allows ${allowed}`;
+      return step(
+        "ufw",
+        kept === undefined ? title : `${title}. ${kept}`,
+        "in-place",
+        params,
+        "Already set.",
+      );
     }
   }
   if (enable || denyIncoming) {
@@ -1455,16 +1489,32 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
       return step("ufw", TITLES.ufw, "blocked", params, "Other services would be cut off.");
     }
   }
-  const what = enable
+  // A site that moves to a tunnel closes them too, which its access mode already says.
+  const closes =
+    staleWeb.length > 0 && webOf(desired) === false
+      ? `the web ports (${staleWeb.join(", ")})`
+      : undefined;
+  const adds = enable || denyIncoming || missing.length > 0;
+  const allows = enable
     ? `Turn on the ufw firewall: deny incoming traffic except ${allowed}`
     : denyIncoming
       ? `Make the ufw firewall deny incoming traffic except ${allowed}`
       : `Add ufw rules for ${allowed}`;
+  const what =
+    closes === undefined
+      ? allows
+      : adds
+        ? `${allows}, and close ${closes}`
+        : `Close ${closes} in ufw`;
   const extra = opens
     ? ""
-    : web
-      ? " No web ports are opened: this server runs only the app's services."
-      : " No web ports are opened: the app is served through the Cloudflare Tunnel.";
+    : kept !== undefined
+      ? ` ${kept}`
+      : web
+        ? staleWeb.length > 0
+          ? " OpsCrew's rules for the web ports go: no app on this server needs them."
+          : " No web ports are opened: this server runs only the app's services."
+        : " No web ports are opened: the app is served through the Cloudflare Tunnel.";
   const lead = denyIncoming
     ? `ufw is on, but it lets everything in: its default policy for incoming traffic is "allow", so only connections a rule denies are stopped. OpsCrew makes sure the SSH rule for the port sshd really uses is there first (existing rules for it are kept and count), then sets the default to deny incoming; the server puts "allow" back on its own unless new logins work afterwards. The old default is recorded, so undoing OpsCrew's host changes (opscrew destroy --undo-host) puts it back too.`
     : `${params.install ? "ufw is installed first. " : ""}The SSH rule for the port sshd really uses is added before anything else (existing rules for it are kept and count); the server turns the firewall back off on its own unless new logins work afterwards.`;
@@ -1529,20 +1579,30 @@ const TITLE_WEB_FILTER_IPV6 = `Let only Cloudflare reach the web ports (a filter
 /**
  * The `web-filter` step: behind Cloudflare's proxy (the user's explicit choice) only Cloudflare's
  * ranges reach the ports 80 and 443 Docker publishes, fail closed; otherwise a filter left from an
- * earlier setup is removed. No step when there is no filter and none is wanted.
+ * earlier setup is removed. No step when there is no filter and none is wanted, nor for an app
+ * without a website while another app's is behind the filter (108): that app's plan owns it.
  */
-function webFilterStep({ facts, desired, found, findings }: SetupContext): HostStep | undefined {
+function webFilterStep({
+  facts,
+  desired,
+  others,
+  found,
+  findings,
+}: SetupContext): HostStep | undefined {
   const wf = facts.webFilter;
-  // The apps on a server share one access mode (see conflicts): no other app needs a filter
+  // The apps with a website share one access mode (see conflicts): no other app needs a filter
   // this app does not want.
   if (desired.webFilter === undefined) {
     if (!webFilterPresent(facts)) return undefined;
+    if (webOf(desired) === false && others.some((other) => other.access === "web-filter")) {
+      return undefined;
+    }
     return step(
       "web-filter",
       TITLES.removeWebFilter,
       "change",
       { remove: true },
-      `The site is no longer served directly behind Cloudflare's proxy. ${WEB_FILTER_REMOVAL}`,
+      `${webOf(desired) === false ? "No app on this server is" : "The site is no longer"} served directly behind Cloudflare's proxy. ${WEB_FILTER_REMOVAL}`,
     );
   }
   const ipv6 =
@@ -2792,7 +2852,7 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
 /**
  * A second app's refusals before any change, each naming the other app: the reserved name, the
  * first app's name, a name OpsCrew reads as a preview (`<other>-pr-<n>`) of the first app or of a
- * recorded app, an app with web on a first app with none, then what {@link claimFindings} finds
+ * recorded app, then what {@link claimFindings} finds
  * over the records and the first app's description as if it were one (its hostnames, its public
  * and LinuxGSM ports, how it is served, whether it serves the web, and an app without a domain),
  * for the app's hostnames and its public and LinuxGSM ports (feature 094).
@@ -2813,7 +2873,9 @@ function secondAppConflicts(
     new RegExp(`^${other}-pr-[1-9][0-9]{0,5}$`).test(desired.app),
   );
   if (previewOf !== undefined) found.push(findings.previewName(desired.app, previewOf));
-  // The first app has no record: its plan describes it, its LinuxGSM ports among its ports.
+  // The first app has no record: its plan describes it. The LinuxGSM ports it keeps for itself
+  // are apart from its public ones, which decide whether it takes part in the way of serving.
+  const publicPorts = first.publicPorts ?? [];
   const firstRecord = appRecord({
     app: first.app,
     projectId: "",
@@ -2822,16 +2884,14 @@ function secondAppConflicts(
     services: [],
     memoryMb: first.memoryMb,
     deployKey: "",
-    publicPorts: [...(first.publicPorts ?? []), ...(first.linuxGsmPorts ?? [])],
+    publicPorts,
+    loopbackPorts: (first.linuxGsmPorts ?? []).filter((port) => !publicPorts.includes(port)),
     web: first.web,
   });
   const apps =
     desired.app === first.app
       ? facts.apps
       : [...facts.apps, { name: first.app, record: firstRecord }];
-  const web = webOf(desired);
-  // Neither the first app's cloud firewall nor its server's ufw opens the web ports (Later).
-  if (first.web === false && web !== false) found.push(findings.firstAppWithoutWeb(first.app));
   const claim = {
     app: desired.app,
     projectId: desired.projectId,
@@ -2839,7 +2899,7 @@ function secondAppConflicts(
     hostnames: desired.hostnames,
     publicPorts: desired.publicPorts,
     linuxGsmPorts: desired.linuxGsmPorts,
-    web,
+    web: webOf(desired),
   };
   found.push(...claimFindings(apps, [], claim, findings, nativeGames(facts)));
   return found.length > before ? "See the findings." : undefined;
@@ -2965,7 +3025,8 @@ function secondAppPlan(
  * `/srv/gamesrv/<app>` only with `deleteData`, unless `opts.keepGameFiles` keeps them (a move,
  * which copies only the app's data folders). A second app's game and its agent go as root through
  * the login's Docker access (feature 094). On a server the user owns, the app's own
- * `opscrew-public-port` rules that no other active app's record lists go too (094, Q7).
+ * `opscrew-public-port` rules that no other active app's record lists go too (094, Q7), and with the
+ * last website OpsCrew's web rules in ufw and its web filter (108, FR-10808).
  */
 export function planTeardown(
   facts: HostFacts,
@@ -3149,15 +3210,66 @@ export function planTeardown(
           (spec) => own.publicPorts?.includes(spec) === true && !othersPorts.has(spec),
         )
       : [];
-  if (closing.length > 0) {
+  // The last website on a server that keeps other apps (a bot, a game) takes its web rules in ufw
+  // and its web filter with it (108, FR-10808): first the ports close, then the filter goes.
+  const lastWebsite =
+    image === undefined &&
+    own?.state === "active" &&
+    usesWebPorts(own) &&
+    others.length > 0 &&
+    !others.some(usesWebPorts);
+  // Its rules stay while something that isn't OpsCrew's listens on the web ports.
+  const webRulesLeft = lastWebsite ? ownWebRules(f) : [];
+  const webUsers = webRulesLeft.length > 0 ? webPortUsers(f, opscrewProjects(f)) : [];
+  const webClosing = webUsers.length > 0 ? [] : webRulesLeft;
+  if (webUsers.length > 0 && closing.length === 0) {
+    const title = `Keep the web ports (${webRulesLeft.join(", ")}) open in ufw. ${webRulesStay(webUsers)}`;
+    steps.push(step("ufw", title, "in-place", {}, "Nothing to close.", "app"));
+  }
+  if (closing.length > 0 || webClosing.length > 0) {
+    const what = [
+      ...(closing.length > 0
+        ? [
+            `the public ${closing.length === 1 ? "port" : "ports"} ${closing.join(", ")} of "${app}"`,
+          ]
+        : []),
+      ...(webClosing.length > 0 ? [`the web ports (${webClosing.join(", ")})`] : []),
+    ];
+    const why = [
+      ...(closing.length > 0
+        ? [
+            `Only the "${UFW_PUBLIC_PORT_COMMENT}" rules for the app's own ports go; a port another app on this server lists stays open.`,
+          ]
+        : []),
+      ...(webClosing.length > 0
+        ? [
+            `Only OpsCrew's own "${UFW_WEB_COMMENT}" rules for the web ports go: no other app on this server has a website.`,
+          ]
+        : []),
+      ...(webUsers.length > 0 ? [webRulesStay(webUsers)] : []),
+    ];
     steps.push(
       step(
         "ufw",
-        `Close the public ${closing.length === 1 ? "port" : "ports"} ${closing.join(", ")} of "${app}" in ufw`,
+        `Close ${listText(what)} in ufw`,
         "change",
-        { publicPortRemove: closing.join(" ") },
-        `Only the "${UFW_PUBLIC_PORT_COMMENT}" rules for the app's own ports go; a port another app on this server lists stays open.`,
+        {
+          ...(closing.length > 0 ? { publicPortRemove: closing.join(" ") } : {}),
+          ...(webClosing.length > 0 ? { webRemove: webClosing.join(" ") } : {}),
+        },
+        why.join(" "),
         "app",
+      ),
+    );
+  }
+  if (lastWebsite && webFilterPresent(f)) {
+    steps.push(
+      step(
+        "web-filter",
+        TITLES.removeWebFilter,
+        "change",
+        { remove: true },
+        `No other app on this server has a website. ${WEB_FILTER_REMOVAL}`,
       ),
     );
   }

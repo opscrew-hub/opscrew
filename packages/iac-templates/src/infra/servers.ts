@@ -11,7 +11,7 @@ import {
   type StorageServer,
 } from "@opscrew/plan-schema";
 import { cloudProvider, ordersInLocation } from "@opscrew/providers";
-import { usesCompactEdgeCidrs } from "../predicates";
+import { sharesWebFromCloudflare, usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
 import { moduleBlock, type VariableSpec } from "./hcl";
 import { movedBlocks } from "./moved";
@@ -211,8 +211,19 @@ export function createdServerTfvars(call: CreatedServerCall): Record<string, unk
   };
 }
 
-/** CIDRs allowed to reach ports 80/443: compact edge CIDRs when proxied and restricted, else open. */
+/**
+ * CIDRs allowed to reach ports 80/443: compact edge CIDRs when proxied and restricted, Cloudflare's
+ * with `target.sharedWeb`, else open.
+ * @throws Error with `target.sharedWeb` and no ranges: the ports never open to everyone instead.
+ */
 export function httpAllowedCidrs(plan: DeployPlan, ctx: RenderContext): string[] {
+  if (sharesWebFromCloudflare(plan)) {
+    const cloudflare = ctx.cloudflareRanges ?? [];
+    if (cloudflare.length > 0) return [...cloudflare];
+    throw new Error(
+      "target.sharedWeb needs Cloudflare's IP ranges to render the server's firewall",
+    );
+  }
   const ranges = ctx.edgeRanges ?? ctx.cloudflareRanges;
   if (usesCompactEdgeCidrs(plan) && ranges && ranges.length > 0) return [...ranges];
   return ["0.0.0.0/0", "::/0"];
