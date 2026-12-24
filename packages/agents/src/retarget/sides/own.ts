@@ -44,6 +44,7 @@ import {
   ownServerLoginCheck,
   requireOwnServerRecord,
 } from "../../shared/own-server";
+import { oldPrimaries, oldPrimaryLeftOut } from "../old-primary";
 import type { MoveServer } from "../removal";
 import { type MoveSession, recordNewServer } from "../session";
 import { appliesNow, pendingStop } from "../steps";
@@ -160,6 +161,7 @@ async function prepare(
     deployKeyFile: session.deployKey.privateKeyFile,
     phase: "retarget",
     command,
+    placesServices: true,
   });
   await requireNoForeignPreviews(deps.paths, plan, run.facts, command);
   // The proxy every OpsCrew app on the server shares: another one is refused while others are there.
@@ -287,9 +289,13 @@ async function remove(
   const gameKept = gameFiles
     ? ` The game server's files in ${linuxGsmHomeDir(app)} stay there: the move does not copy them.`
     : "";
+  // A server left in a second move never had the old primary.
+  const primaries = oldPrimaries(plan).filter(({ name }) =>
+    facts.containers.some((one) => one.project === app && one.name === `${app}-${name}-1`),
+  );
   const dataWarning =
     which === "old"
-      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
+      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side${oldPrimaryLeftOut(primaries)}, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
       : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} That is the move's copy; the app and its data stay on the old side.${gameKept}`;
   const hostSteps = changes.map((step) => step.title);
   deps.reporter.info(

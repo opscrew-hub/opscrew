@@ -346,7 +346,7 @@ class Project {
   }
 
   down(): void {
-    spawnSync("docker", ["rm", "-f", `${this.name}-held`], { env: this.env });
+    spawnSync("docker", ["rm", "-f", "-v", `${this.name}-held`], { env: this.env });
     spawnSync("docker", ["compose", "down", "--volumes", "--remove-orphans", "--timeout", "5"], {
       cwd: this.dir,
       env: this.env,

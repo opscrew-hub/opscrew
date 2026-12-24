@@ -68,13 +68,13 @@ class CliCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
       headSha: "a".repeat(40),
     };
   }
-  async taggedDigest() {
+  override async taggedDigest() {
     return undefined;
   }
-  async imageFacts() {
+  override async imageFacts() {
     return undefined;
   }
-  async workflowRun() {
+  override async workflowRun() {
     return undefined;
   }
   async getWorkflowRun(_owner: string, _repo: string, runId: number) {
@@ -87,7 +87,7 @@ class CliCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
     return [];
   }
   async rerunWorkflowRun() {}
-  async runArtifacts() {
+  override async runArtifacts() {
     return [];
   }
   async listCheckRuns() {

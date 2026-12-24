@@ -3,6 +3,7 @@ import {
   ADDON_ROTATION_HASH,
   type Credential,
   chooseDeployBranch,
+  cloudRotationLine,
   credentialInventory,
   credentialListLines,
   credentialsRecordFile,
@@ -16,6 +17,7 @@ import {
   isAppName,
   listedCredentials,
   mailcowPasswordsText,
+  managedCloudName,
   type PhaseDeps,
   type ProvisionServices,
   publishDeploySetup,
@@ -24,11 +26,14 @@ import {
   type RefreshRecoveryResult,
   type RotateServicesOptions,
   readPendingRotation,
+  refuseCloudRotation,
   replaceToken,
+  requireDeploysGo,
   requireGitRepo,
   rotateAccessToken,
   rotateAutoscaleControllerToken,
   rotateBeszel,
+  rotateCloudAppSecrets,
   rotateDataKey,
   rotateDevice,
   rotateEdgeOriginToken,
@@ -62,7 +67,12 @@ import {
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
-import { type DeployPlan, onOneServer, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudTarget,
+  onOneServer,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { checkConfirmName, FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
@@ -147,6 +157,14 @@ function requestOf(name: string, given: string): Request {
   throw new OpsCrewError("INVALID_INPUT", `${name} is not a name \`opscrew rotate\` takes.`, {
     hint: `Run \`opscrew rotate${given}\` to list the credentials by the names it takes, such as db, device:laptop or grant:laptop/db.`,
   });
+}
+
+/** The name the command took for `request`, for a message. */
+function nameOf(request: Request): string {
+  if (request.kind === "key") return request.which;
+  if (request.kind === "device") return `device:${request.device}`;
+  if (request.kind === "grant") return `grant:${request.device}/${request.service}`;
+  return request.kind;
 }
 
 /**
@@ -467,8 +485,18 @@ async function list(ctx: CliContext, flags: RotateFlags): Promise<void> {
     );
     return;
   }
-  const where = { app: plan.app.name, environment: name, flag, opscrew: "opscrew" };
-  ctx.stdout(`${credentialListLines(credentials, where, deps.clock.now()).join("\n")}\n`);
+  const cloud = managedCloudName(plan.target.provider);
+  const where = {
+    app: plan.app.name,
+    environment: name,
+    flag,
+    opscrew: "opscrew",
+    ...(cloud === undefined ? {} : { cloud }),
+  };
+  const atCloud = cloudRotationLine(plan, flag);
+  ctx.stdout(
+    `${[...credentialListLines(credentials, where, deps.clock.now()), ...(atCloud === undefined ? [] : ["", atCloud])].join("\n")}\n`,
+  );
 }
 
 /**
@@ -543,6 +571,7 @@ async function rotateServicesOf(
   return (
     await rotateSiteAppSecrets(deps, plan, names, {
       github: { ...github(), api },
+      services: provision,
       ...(undo ? { undo: true } : {}),
     })
   ).copy;
@@ -613,6 +642,7 @@ async function rotate(
     if (rotated.prUrl !== undefined) ctx.stdout(`Pull request: ${rotated.prUrl}\n`);
     return;
   }
+  refuseCloudRotation(plan, request.kind, [nameOf(request)], flag);
   if (request.kind === "controller-token") {
     const rotated = await rotateAutoscaleControllerToken(deps, plan, {
       command: `opscrew rotate controller-token${flag}`,
@@ -627,6 +657,23 @@ async function rotate(
   }
   if (request.kind === "monitoring" || request.kind === "beszel") {
     if (undo) return forgetAddonRotation(ctx, deps, request.kind, flag);
+  }
+  // On AWS, Azure and Google Cloud the app's secrets are in the cloud's own store: no repository.
+  if (isManagedCloudTarget(plan.target) && request.kind === "services") {
+    const engine = await provision.engine?.(plan.infra.engine);
+    const rotated = await rotateCloudAppSecrets(
+      deps,
+      plan,
+      flags.all === true ? ["app"] : request.names,
+      {
+        undo,
+        dropPrevious: flags.dropPrevious === true,
+        ...(engine === undefined ? {} : { engine }),
+      },
+    );
+    ctx.stdout(`Replaced ${listText(rotated.names)} of ${plan.app.name} in ${name}.\n`);
+    printNextSteps(ctx, [rotated.next]);
+    return;
   }
   // `--all`: every service and the app's own secrets in one plan (the typed name once for those
   // that log users out); every other credential is named after it, to rotate one by one.
@@ -660,6 +707,11 @@ async function rotate(
     }
     return repository.github;
   };
+  /** The client of a rotation that starts a run and follows it. */
+  const following = async () => servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+  /** Refuses the rotation `again`, whose new value needs a deploy, while the deploys are paused. */
+  const deploysGo = (again: string) => async () =>
+    requireDeploysGo(deps, plan, { ...github(), api: await following() }, again);
   const remote = provision.remote === undefined ? {} : { remote: provision.remote };
   const waits = {
     ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
@@ -681,7 +733,7 @@ async function rotate(
       copy = (
         await rotateSshKey(deps, plan, request.which, {
           // The proof dispatches a deploy (or a check run) and follows it.
-          github: { ...github(), api: services.rotate?.github ?? (await followingApi(deps)) },
+          github: { ...github(), api: await following() },
           provision,
           ...remote,
           ...(provision.engine === undefined ? {} : { engine: provision.engine }),
@@ -788,8 +840,9 @@ async function rotate(
           ...(provision.remote === undefined ? {} : { remote: provision.remote }),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-links${givenFlags(flags)}`,
+          checkDeploys: deploysGo(`opscrew rotate storage-links${givenFlags(flags)}`),
           deploy: async (next) => {
-            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            const api = await following();
             return pushStorageEnvAndRedeploy(
               deps,
               plan,
@@ -814,8 +867,9 @@ async function rotate(
           services: provision,
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
+          checkDeploys: deploysGo(`opscrew rotate storage-sftp${givenFlags(flags)}`),
           deploy: async (next) => {
-            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            const api = await following();
             await pushStorageEnvAndRedeploy(
               deps,
               plan,

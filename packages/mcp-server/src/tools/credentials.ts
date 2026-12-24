@@ -1,8 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
+  cloudRotationLine,
   credentialInventory,
   credentialListLines,
   listedCredentials,
+  managedCloudName,
   tokenExpiries,
 } from "@opscrew/agents";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -36,9 +38,20 @@ export function registerCredentialsTool(server: McpServer, deps: ResolvedMcpDeps
           await credentialInventory(phase, plan),
           await tokenExpiries(phase, plan),
         );
-        const where = { app: plan.app.name, environment: name, flag, opscrew: "npx opscrew" };
+        const cloud = managedCloudName(plan.target.provider);
+        const where = {
+          app: plan.app.name,
+          environment: name,
+          flag,
+          opscrew: "npx opscrew",
+          ...(cloud === undefined ? {} : { cloud }),
+        };
+        const atCloud = cloudRotationLine(plan, flag);
         return {
-          text: credentialListLines(credentials, where, phase.clock.now()).join("\n"),
+          text: [
+            ...credentialListLines(credentials, where, phase.clock.now()),
+            ...(atCloud === undefined ? [] : ["", atCloud]),
+          ].join("\n"),
           data: { app: plan.app.name, environment: name, credentials },
         };
       }),

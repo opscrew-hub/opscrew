@@ -343,6 +343,25 @@ describe("waitForWorkflowRun", () => {
       expect(clock.sleeps).toEqual([1000, 1000]);
     });
   }
+  it("says which attempt ended, for a run that was run again meanwhile", async () => {
+    const { fetch } = fakeFetch({
+      "GET /repos/acme/shop/actions/runs/42": [
+        {
+          body: { ...run(42, "in_progress", null, "2026-10-13T10:00:01Z"), run_attempt: 1 },
+        },
+        {
+          body: { ...run(42, "completed", "success", "2026-10-13T10:00:01Z"), run_attempt: 2 },
+        },
+      ],
+    });
+    const result = await client(fetch, fakeClock()).waitForWorkflowRun("acme", "shop", {
+      workflowFile: FILE,
+      ref: "main",
+      runId: 42,
+      pollMs: 1000,
+    });
+    expect(result).toMatchObject({ conclusion: "success", attempt: 2 });
+  });
   it("reads a run GitHub answers 404 for right after its dispatch again, then follows it", async () => {
     const clock = fakeClock();
     const { fetch, calls } = fakeFetch({

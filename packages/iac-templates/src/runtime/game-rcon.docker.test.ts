@@ -469,7 +469,7 @@ function dockerAgent(name: string, plan: DeployPlan, schemaVersion: number, netw
 afterAll(() => {
   const remove = (args: string[]) =>
     spawnSync("docker", args, { env: DOCKER_ENV, stdio: "ignore" });
-  for (const name of containers.reverse()) remove(["rm", "-f", name]);
+  for (const name of containers.reverse()) remove(["rm", "-f", "-v", name]);
   for (const name of networks) remove(["network", "rm", name]);
   for (const dir of folders) rmSync(dir, { recursive: true, force: true });
   for (const ref of pulled) remove(["image", "rm", ref]);

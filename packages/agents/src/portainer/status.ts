@@ -4,6 +4,7 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { portainerPasswordFile } from "../provision/own";
 import { readServerAddresses } from "../shared";
+import { managedCloudName } from "../shared/managed-cloud";
 import { readOwnServerRecord } from "../shared/own-server";
 import { dashboardOnNetwork } from "../vpn/dashboards";
 import { PORTAINER_LOCAL_URL } from "./settings";
@@ -11,6 +12,8 @@ import { PORTAINER_LOCAL_URL } from "./settings";
 /** What `opscrew portainer status` shows. Never the password itself. */
 export interface PortainerStatus {
   enabled: boolean;
+  /** The cloud that runs the app, where OpsCrew puts no Portainer. */
+  notOn?: string;
   /** The pinned Portainer CE version (when enabled). */
   version?: string;
   /** `local`: only through an SSH tunnel; `subdomain`: also behind Cloudflare Access. */
@@ -77,7 +80,14 @@ export async function portainerStatusOf(
   const passwordFileExists = await exists(passwordFile);
   const portainer = plan.portainer?.enabled ? plan.portainer : undefined;
   if (portainer === undefined) {
-    return { enabled: false, localUrl: PORTAINER_LOCAL_URL, passwordFile, passwordFileExists };
+    const notOn = managedCloudName(plan.target.provider);
+    return {
+      enabled: false,
+      ...(notOn === undefined ? {} : { notOn }),
+      localUrl: PORTAINER_LOCAL_URL,
+      passwordFile,
+      passwordFileExists,
+    };
   }
   const server = await serverEndpoint(deps, plan);
   const hostname = portainerHostname(plan);
@@ -102,6 +112,9 @@ export async function portainerStatusOf(
 
 /** Plain-English lines for a {@link PortainerStatus}: how to open Portainer, never the password. */
 export function describePortainerStatus(status: PortainerStatus): string {
+  if (status.notOn !== undefined) {
+    return `OpsCrew puts no Portainer beside an app on ${status.notOn}. \`opscrew status\` shows whether the app runs.`;
+  }
   if (!status.enabled) {
     return "Portainer is off for this project. Turn it on with `opscrew portainer enable`.";
   }

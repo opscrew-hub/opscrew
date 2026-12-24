@@ -665,7 +665,7 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     expect(s.host.applies).toHaveLength(0);
   });
 
-  describe("MongoDB on a CPU without AVX (FR-1312)", () => {
+  describe("MongoDB on a server it does not start on (FR-1312)", () => {
     const mongoPlan = (arch: "amd64" | "arm64" = "amd64") => {
       const plan = ownPlan({ arch });
       return DeployPlanSchema.parse({
@@ -719,6 +719,91 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
         });
         expect(run.facts.arch).toBe(arch);
       }
+    });
+
+    type Kernel = { release: string; upstream?: string };
+    /** Provision's own look at a server with `kernel`, and what stopped it. */
+    const prepare = async (
+      kernel: Kernel | undefined,
+      arch: "amd64" | "arm64",
+      plan?: DeployPlan,
+    ) => {
+      const facts = HostFactsSchema.parse({
+        ...freshFacts({ arch }),
+        ...(kernel === undefined ? {} : { kernel }),
+      });
+      const s = await setup({ plan: plan ?? mongoPlan(arch), facts });
+      const outcome = await prepareOwnServer(s.deps, {
+        plan: plan ?? mongoPlan(arch),
+        options: { hostKey: ED25519_FINGERPRINT },
+        services: s.services,
+        deployPublicKey: OTHER_DEPLOY_KEY,
+        deployKeyFile: s.deps.paths.files.deployKey,
+        phase: "provision",
+        command: "opscrew provision",
+        placesServices: true,
+      }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(s.host.applies).toHaveLength(0);
+      return outcome;
+    };
+
+    it("stops before any change on a kernel MongoDB refuses, saying why and what to do", async () => {
+      const facts = HostFactsSchema.parse({
+        ...freshFacts(),
+        kernel: { release: "7.0.0-15-generic", upstream: "7.0.6" },
+      });
+      const s = await setup({ plan: mongoPlan(), facts });
+      const error = await runProvision(s.deps, {
+        services: s.services,
+        hostKey: ED25519_FINGERPRINT,
+      }).catch((e: unknown) => e);
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message:
+          "Your server runs the Linux kernel 7.0.0-15-generic (Linux 7.0.6). MongoDB doesn't start on Linux 6.19.0 to 7.0.13, so the service mongodb could not start there. Nothing was changed.",
+      });
+      expect((error as OpsCrewError).hint).toContain("sudo apt update && sudo apt full-upgrade");
+      expect((error as OpsCrewError).hint).toContain("7.0.0-31");
+      expect((error as OpsCrewError).hint).toContain("stops everything on the server");
+      expect((error as OpsCrewError).hint).toContain("hosted MongoDB such as MongoDB Atlas");
+      expect(s.handler.requests).toEqual([]);
+      expect(s.host.applies).toHaveLength(0);
+      expect(s.engine.calls).toEqual([]);
+    });
+
+    it.each<[Kernel, "amd64" | "arm64"]>([
+      [{ release: "6.19.0" }, "amd64"],
+      [{ release: "6.19.5-aws" }, "arm64"],
+      [{ release: "6.20.0" }, "amd64"],
+      [{ release: "7.0.13-generic" }, "amd64"],
+      // Ubuntu's, whose signature could not be read: MongoDB takes the release then.
+      [{ release: "7.0.0-31-generic" }, "arm64"],
+      [{ release: "7.0.0-28-generic", upstream: "7.0.13" }, "arm64"],
+    ])("refuses the kernel %j on %s", async (kernel, arch) => {
+      expect(await prepare(kernel, arch)).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("MongoDB doesn't start on Linux 6.19.0 to 7.0.13"),
+      });
+    });
+
+    it.each<[Kernel | undefined, "amd64" | "arm64"]>([
+      [undefined, "amd64"], // an inspection from before OpsCrew read the kernel
+      [{ release: "6.8.0-90-generic" }, "amd64"],
+      [{ release: "6.18.99" }, "arm64"],
+      [{ release: "7.0.14" }, "amd64"],
+      [{ release: "7.0.0-31-generic", upstream: "7.0.14" }, "arm64"],
+      [{ release: "7.1.0" }, "amd64"],
+      [{ release: "8.0.0" }, "amd64"],
+      [{ release: "6.19" }, "amd64"], // MongoDB cannot read it either, and starts
+    ])("lets MongoDB run on the kernel %j on %s", async (kernel, arch) => {
+      expect(await prepare(kernel, arch)).toBeUndefined();
+    });
+
+    it("says nothing about the kernel to an app without MongoDB", async () => {
+      expect(await prepare({ release: "7.0.6" }, "amd64", ownPlan())).toBeUndefined();
     });
   });
 
@@ -1625,6 +1710,9 @@ describe.skipIf(!findExecutable("git"))("a deploy key's rotation on a server the
         headSha: "abc1234def",
       };
     }
+    async runAttemptJobs() {
+      return [{ name: "Deploy to the server", conclusion: "success" }];
+    }
   }
 
   it("keeps both deploy keys through the setup host plan, then the new one only", async () => {
@@ -1676,9 +1764,31 @@ describe.skipIf(!findExecutable("git"))("a deploy key's rotation on a server the
     expect(last?.steps.find((step) => step.id === "app-record")?.params.deployKey).toBe(fresh);
   });
 
-  it("goes through the server's setup host plan by default (ownHostPlans)", async () => {
-    const plan = ownPlan({ proxied: false, deployed: true });
-    const s = await setup({ plan });
+  const deployed = ownPlan({ proxied: false, deployed: true });
+  it.each<[string, DeployPlan, HostFacts]>([
+    ["by default (ownHostPlans)", deployed, freshFacts()],
+    [
+      "also where an updated kernel stopped MongoDB",
+      DeployPlanSchema.parse({
+        ...deployed,
+        services: [
+          ...deployed.services,
+          {
+            kind: "mongodb",
+            version: "8.0",
+            memoryMb: 512,
+            reason: "The app uses mongoose.",
+            licence: "SSPL-1.0",
+          },
+        ],
+      }),
+      HostFactsSchema.parse({
+        ...freshFacts(),
+        kernel: { release: "7.0.0-15-generic", upstream: "7.0.6" },
+      }),
+    ],
+  ])("goes through the server's setup host plan %s", async (_case, plan, facts) => {
+    const s = await setup({ plan, facts });
     const old = (await ensureDeployKey(s.deps.paths, s.deps.redactor)).publicKeyOpenSsh;
     // Provision's setup first: the server holds the old key alone, its host key pinned.
     const run = await prepareOwnServer(s.deps, {

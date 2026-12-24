@@ -68,7 +68,7 @@ describe.skipIf(SKIP !== undefined)("gixy-ng and runGixy (014)", () => {
   }, TEN_MINUTES);
 
   afterAll(async () => {
-    await docker(["rm", "-f", container]);
+    await docker(["rm", "-f", "-v", container]);
   }, TWO_MINUTES);
 
   /** gixy-ng as if installed here: `gixy` runs in the container, on the file's path there. */

@@ -11,6 +11,7 @@ import {
   cloudflareEdgeCoverage,
   type DeployPlan,
   environmentsOf,
+  isManagedCloudProvider,
   isServerlessProvider,
   isServerlessTarget,
   likelyCloudflareZone,
@@ -61,6 +62,7 @@ import {
   serverlessName,
 } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
+import { managedCloudName } from "../shared/managed-cloud";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { type FirstApp, firstApp } from "../shares/first-app";
 import { firstAppFolderNeeded } from "../shares/reference";
@@ -75,6 +77,7 @@ import { addPreviewEnvironment } from "./previews";
 import { readEnvironmentRequirements, writeEnvironmentRequirements } from "./requirements";
 import { requireMachineFits, runnerChoice } from "./runner";
 import { followedBranches, matchedBranches } from "./setup";
+import { requireServerReleases } from "./source";
 
 /**
  * What `opscrew env add` asks: the setup when the repository has a branch named like the
@@ -252,7 +255,14 @@ export function environmentQuestions(
 ): EnvironmentQuestion[] {
   const { prodPlan, base, environments } = context;
   const machines = context.runnerHosts ?? [];
-  const interview = buildQuestions(facts, base);
+  // On prod's cloud too, whose package this project has then.
+  const cloud = prodPlan.target.provider;
+  const interview = buildQuestions(
+    facts,
+    base,
+    [],
+    isManagedCloudProvider(cloud) ? { managedProviders: [cloud] } : {},
+  );
   const asked = (id: QuestionId) => interview.find((q) => q.id === id) as Question;
   const provider = asked("provider");
   const { default: _baseDomainDefault, ...domainQuestion } = asked("domain");
@@ -721,6 +731,19 @@ export async function addEnvironment(
     previous: base,
   });
   const deploySource = deploySourceOf(answers, environments);
+  if (deploySource.from === "promote") {
+    const { source } = deploySource;
+    const cloud = managedCloudName(requirements.provider);
+    if (cloud !== undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `OpsCrew can't deploy ${name} with ${source}'s releases on ${cloud}. Nothing was changed.`,
+        { hint: "Deploy it from a branch of its own (--from main --branch <branch>)." },
+      );
+    }
+    const { plan } = environmentPaths(paths, source).files;
+    requireServerReleases(await readArtifact("plan", plan), name, source);
+  }
   // A branch given up front must go with main; the setup's goes when the answer promotes instead.
   const explicit = text(given, "branch") || undefined;
   if (explicit !== undefined && deploySource.from === "promote") {

@@ -113,6 +113,12 @@ export interface ManagedCloudStatusSummary {
   }[];
 }
 
+/** What the cloud's own autoscaling did with the app's copies lately (read-only). */
+export interface ManagedCloudScalingSummary {
+  /** Since when it has run at least the `most` copies asked about, up to now (ISO 8601). */
+  readonly atMostSince?: string;
+}
+
 /** A single redacted log line fetched from managed cloud logging (e.g., CloudWatch Logs). */
 export interface ManagedCloudLogLine {
   readonly timestamp: string;
@@ -128,6 +134,8 @@ export interface ManagedCloudSnapshotEntry {
   readonly createdAt: string;
   readonly status: string;
   readonly sizeGb?: number;
+  /** True for a backup the cloud took on its own schedule. */
+  readonly automatic?: boolean;
 }
 
 /** Result of an isolated throwaway restore drill (ADR 0034). */
@@ -148,6 +156,11 @@ export interface ManagedCloudConnectorDeps {
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly maxPollAttempts?: number;
+  /**
+   * Tells the user what a read left out, in one plain sentence (it stopped at its page limit).
+   * Optional.
+   */
+  readonly warn?: (message: string) => void;
 }
 
 /**
@@ -172,7 +185,20 @@ export interface ManagedCloudConnector {
     readonly environment: string;
     readonly region: string;
     readonly computeKind: string;
+    /** The app's enabled workers, by name, for a compute that runs each as a service of its own. */
+    readonly workers?: readonly string[];
   }): Promise<ManagedCloudStatusSummary>;
+  /**
+   * How long the cloud's autoscaling has kept the app at `most` copies. Read-only. `undefined`
+   * when nothing scales there. Optional.
+   */
+  readScaling?(input: {
+    readonly appName: string;
+    readonly environment: string;
+    readonly region: string;
+    readonly computeKind: string;
+    readonly most: number;
+  }): Promise<ManagedCloudScalingSummary | undefined>;
   readLogs(input: {
     readonly logGroup: string;
     readonly region: string;
@@ -181,6 +207,10 @@ export interface ManagedCloudConnector {
     readonly limit?: number;
     readonly filterPattern?: string;
   }): Promise<readonly ManagedCloudLogLine[]>;
+  /**
+   * Writes the secrets one after another, in their order. A failure's error carries `written`: the
+   * names written before it.
+   */
   writeSecrets(input: {
     readonly region: string;
     readonly secrets: readonly ManagedCloudSecretWrite[];

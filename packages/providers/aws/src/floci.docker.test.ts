@@ -150,7 +150,7 @@ describe.skipIf(!RUN_DOCKER_TESTS)(
         );
         expect(destroy.stdout).toContain("Destroy complete!");
       } finally {
-        await runCmd("docker", ["rm", "-f", containerName]).catch(() => undefined);
+        await runCmd("docker", ["rm", "-f", "-v", containerName]).catch(() => undefined);
         await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
       }
     }, 600_000);

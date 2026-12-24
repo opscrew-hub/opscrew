@@ -81,11 +81,19 @@ export {
 } from "./rotate/app-site";
 export { dropPreviousNames, isAppName } from "./rotate/app-values";
 export {
+  type CloudRotation,
+  type CloudRotationOptions,
+  cloudRotationLine,
+  refuseCloudRotation,
+  rotateCloudAppSecrets,
+} from "./rotate/cloud";
+export {
   type DataKeyGitHub,
   type DataKeyRotation,
   type RotateDataKeyServices,
   rotateDataKey,
 } from "./rotate/data-key";
+export { requireDeploysGo } from "./rotate/deploys";
 export {
   type EdgeOriginTokenRotationOptions,
   type EdgeOriginTokenRotationResult,
@@ -198,6 +206,7 @@ export { previousEntries } from "./shared/app-secrets";
 export * from "./shared/apply-command";
 export * from "./shared/approval-text";
 export { type ModuleFirewall, wantedFirewalls } from "./shared/firewalls";
+export { isCloudHost, managedCloudName } from "./shared/managed-cloud";
 export * from "./shared/own-server-design";
 export * from "./shared/phase-deps";
 export * from "./shared/phase-status";
@@ -219,6 +228,7 @@ export {
   changeAppValues,
   changePlatformAppValues,
   checkValueChange,
+  cloudValuesNote,
   formatPlainAppValue,
   isBuildValue,
   type RecordedValues,

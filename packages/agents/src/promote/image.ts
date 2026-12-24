@@ -5,14 +5,14 @@ import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { ghcrReadCredential } from "../localhost/image";
 import { ghcrPackage } from "../shared/github";
-import type { PromoteGitHubApi } from "./types";
+import type { ImageReads, PromoteGitHubApi } from "./types";
 
 /**
  * The app's image on GHCR: `ghcr.io/<owner>/<repo>`, a further app's `ghcr.io/<owner>/<repo>/<key>`
  * (plan-schema's `ghcrImageFor`), read through `github` (promote's calls by default) with
  * `credential` when given.
  */
-export interface AppImage<Api extends PromoteGitHubApi = PromoteGitHubApi> {
+export interface AppImage<Api extends ImageReads = PromoteGitHubApi> {
   github: Api;
   owner: string;
   /** The GitHub repository's name. */
@@ -26,7 +26,7 @@ export interface AppImage<Api extends PromoteGitHubApi = PromoteGitHubApi> {
  * The plan's app image on GHCR in `github`'s repository, read with `OPSCREW_GHCR_READ_TOKEN` when
  * it is set (GHCR may refuse a fine-grained token), else with the client's own token.
  */
-export function appImageOf<Api extends PromoteGitHubApi>(
+export function appImageOf<Api extends ImageReads>(
   deps: Pick<PhaseDeps, "env" | "redactor">,
   plan: Pick<DeployPlan, "app">,
   github: { api: Api; owner: string; repo: string },
@@ -66,13 +66,16 @@ export function imageReference(
   return `${ghcrImageFor(`${image.owner}/${image.repo}`, image.key)}@${digest}`.toLowerCase();
 }
 
-function digestOfTag(image: AppImage, tag: string): Promise<string | undefined> {
+function digestOfTag(image: AppImage<ImageReads>, tag: string): Promise<string | undefined> {
   const { github, owner, repo, key, credential } = image;
   return github.taggedDigest(owner, ghcrPackage(repo, key), tag, credential);
 }
 
 /** What GHCR shows of the app's image `digest`: its provenance and platforms (`imageFacts`). */
-export function imageFactsOf(image: AppImage, digest: string): Promise<ImageFacts | undefined> {
+export function imageFactsOf(
+  image: AppImage<ImageReads>,
+  digest: string,
+): Promise<ImageFacts | undefined> {
   const { github, owner, repo, key, credential } = image;
   return github.imageFacts(owner, ghcrPackage(repo, key), digest, credential);
 }
@@ -146,7 +149,7 @@ export async function chooseImage(
  * @throws OpsCrewError `PHASE_PRECONDITION` naming both CPUs and how to build for the target's.
  */
 export function checkPlatform(
-  image: AppImage,
+  image: AppImage<ImageReads>,
   digest: string,
   platforms: ImageFacts["platforms"],
   target: string,
@@ -187,7 +190,7 @@ export function checkPlatform(
  * @throws OpsCrewError `PHASE_PRECONDITION` saying which check failed.
  */
 export async function checkProvenance(
-  image: AppImage,
+  image: AppImage<ImageReads>,
   digest: string,
   provenance: ImageFacts["provenance"],
   branch: string,
