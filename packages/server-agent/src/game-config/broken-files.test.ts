@@ -3,6 +3,7 @@ import { expandFakeSecrets } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import type { FieldValue, GameConfigAdapter, GameConfigField } from "./adapter";
 import { armacfgAdapter, luaAdapter, siiAdapter, tomlAdapter } from "./assignments";
+import { miniyamlAdapter, unturnedAdapter } from "./blocks";
 import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { keyValueAdapter } from "./keyvalue";
@@ -54,6 +55,16 @@ const FILES: [string, unknown, string[]][] = [
   ],
   ["assignments/necesse.cfg", luaAdapter, ["/SERVER/slots", "/SERVER/language", "/SERVER/new"]],
   ["assignments/velocity.toml", tomlAdapter, ["/motd", "/advanced/kick/message", "/query/new"]],
+  [
+    "blocks/unturned.txt",
+    unturnedAdapter,
+    ["/Browser/Desc_Hint", "/Server/Use_FakeIP", "/Gameplay/Crosshair", "/Zombies/new", "/new"],
+  ],
+  [
+    "blocks/openra.yaml",
+    miniyamlAdapter,
+    ["/Server/Name", "/Server/QuitMessage", "/Player/Color", "/Player/Hotkeys/new", "/Game/new"],
+  ],
 ];
 
 const PARTS = [
@@ -153,9 +164,10 @@ describe("files with a few characters changed", () => {
       const gone = text.slice(head, text.length - tail);
       if (read?.state === "missing") expect(gone, where).toBe("");
       else expect(gone, where).not.toMatch(/\n/);
-      expect(after.split("\n").length - text.split("\n").length, where).toBe(
-        read?.state === "missing" ? 1 : 0,
-      );
+      const lines = after.split("\n").length - text.split("\n").length;
+      // Unturned's and OpenRA's files have names without a value, which get one where they stand.
+      const inPlace = name.startsWith("blocks/") && lines === 0;
+      if (!inPlace) expect(lines, where).toBe(read?.state === "missing" ? 1 : 0);
       const again = adapter.parse(out);
       if ("code" in again) throw new Error(`refuses its own output: ${where}`);
       expect(adapter.read(again, [field]), where).toEqual([{ pointer, state: "set", value }]);

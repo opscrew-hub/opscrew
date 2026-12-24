@@ -173,6 +173,27 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
       ["\\n", "\\\\"].map((unit) => escapes(unit, 's={z=1,a="', '"}')),
     ),
   ],
+  [
+    "unturned",
+    "/z",
+    [full("a\n", "z 1\n"), full("//\n", "z 1\n"), full("a\n{\n}\n", "z 1\n")].concat(
+      full("{\n}\n", "z 1\nb\n[\n", "]\n"),
+    ),
+    [
+      long((name, value) => `${name} ${value}\n`, "z 1\n"),
+      ...[full("\n", "z 1\n"), full("x\n", "z 1\nb\n[\n", "]\n")],
+      ...[escapes("\\n", "z 1\na ", "\n"), escapes('\\"', 'z 1\na "', '"\n')],
+    ],
+  ],
+  [
+    "miniyaml",
+    "/z",
+    [full("a:\n", "z: 1\n"), full("#\n", "z: 1\n")],
+    [
+      long((name, value) => `${name}: ${value}\n`, "z: 1\n"),
+      ...[full("\n", "z: 1\n"), escapes("\\#", "z: 1\na: ", "\n")],
+    ],
+  ],
 ];
 
 /** Reads and patches each file in argv's folder, printing one reply code or `ok` per line. */

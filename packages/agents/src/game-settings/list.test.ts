@@ -111,6 +111,36 @@ describe("listGameSettings", () => {
     expect(settings("a.conf", "<config><slots>1</slots></config>").format).toBe("xml");
   });
 
+  it("finds a game's own format only where no other format reads the file", () => {
+    const unturned = "Version 1\nServer\n{\n\tVAC_Secure true\n\tMotd\n}\n";
+    expect(settings("Config.txt", unturned)).toMatchObject({
+      format: "unturned",
+      settings: [
+        { pointer: "/Version", type: "integer" },
+        { pointer: "/Server/VAC_Secure", type: "boolean", text: ["true", "false"] },
+        { pointer: "/Server/Motd", type: "string", access: "read-write" },
+      ],
+    });
+    const openra = "Server:\n\tName: x\n\tListenPort: 1234\n";
+    expect(settings("settings.yaml", openra)).toMatchObject({
+      format: "miniyaml",
+      settings: [
+        { pointer: "/Server/Name", access: "read-write" },
+        { pointer: "/Server/ListenPort", access: "read" },
+      ],
+    });
+    // YAML's own reading of the quotes and the comment stands, in any depth.
+    const yaml = 'server:\n    name: "x" # y\n    slots: 8\n';
+    expect(settings("a.yaml", yaml).format).toBe("yaml");
+    expect(settings("a.yaml", yaml.replaceAll("    ", "  ")).format).toBe("yaml");
+    expect(settings("a.yaml", yaml, "miniyaml").format).toBe("miniyaml");
+    // A broken file of another format isn't taken for a game's own.
+    expect(list("a.txt", "slots=1\nKilimanjaro ((\n")).toMatchObject({
+      code: "no-format",
+      line: 2,
+    });
+  });
+
   it("names the formats when several read the file with different settings", () => {
     // The same name in each, but only one of them takes the quotes and the `;` off its value.
     expect(list("a.cfg", 'hostname = "x";\n')).toMatchObject({ code: "several-formats" });

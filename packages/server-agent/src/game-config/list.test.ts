@@ -30,6 +30,32 @@ function types(values: readonly ListedValue[]): Record<string, string> {
 describe("listGameConfig", () => {
   it.each<[GameConfigFormat, string, Record<string, string>]>([
     [
+      "unturned",
+      "Version 1\nServer\n{\n\tPvP true\n\tRate 1.5\n\tName A server\n\tHint\n\tLinks\n\t[\n\t]\n\ta 1\n\tA 2\n}\nTop 1\n{\nb x\n}\n",
+      {
+        "/Version": "integer",
+        "/Server/PvP": "boolean true/false",
+        "/Server/Rate": "number",
+        "/Server/Name": "string",
+        "/Server/Hint": "string",
+        "/Server/Links": "unplaced",
+        "/Server/a": "unplaced",
+        "/Top/b": "string",
+      },
+    ],
+    [
+      "miniyaml",
+      "Server:\n\tPvP: True\n\tPort: 1234 # x\n\tMotd:\n\ta: 1\n\ta: 2\nTop: x\n\tb: 1.5\n",
+      {
+        "/Server/PvP": "boolean True/False",
+        "/Server/Port": "integer",
+        "/Server/Motd": "string",
+        "/Server/a": "unplaced",
+        "/Top": "string",
+        "/Top/b": "number",
+      },
+    ],
+    [
       "json",
       `{"name": "x", "slots": 8, "rate": 1.5, "big": 9007199254740993, "on": true, "none": null,
         "game": {"mods": [1], "1": {"a/b": "", "empty": {}}}, "twice": 1, "twice": 2}`,
@@ -279,9 +305,13 @@ describe("the list and the adapters", () => {
       if (value.state !== "listed") continue;
       const field = { ...value.field, access: "read-write" as const };
       const [read] = adapter.read(doc, [field]);
-      if (read?.state !== "set") throw new Error(`${value.pointer} reads as ${read?.state}`);
+      // A name without a value is listed as text.
+      const unset = read?.state === "missing" && field.type === "string";
+      if (read?.state !== "set" && !unset) {
+        throw new Error(`${value.pointer} reads as ${read?.state}`);
+      }
       if (!value.writable) continue;
-      const next = OTHER[field.type](read.value);
+      const next = read?.state === "set" ? OTHER[field.type](read.value) : "Other";
       const out = adapter.patch(doc, new Map([[value.pointer, next]]), [field]);
       if ("code" in out) throw new Error(`${value.pointer}: ${out.code}`);
     }

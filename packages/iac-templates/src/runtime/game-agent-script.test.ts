@@ -1782,7 +1782,17 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
       protocol: 1,
       formats: { ...Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])), ini: 2 },
       readPointers: 50,
-      newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
+      newFiles: [
+        "ini",
+        "properties",
+        "keyvalue",
+        "cvars",
+        "yaml",
+        "armacfg",
+        "toml",
+        "unturned",
+        "miniyaml",
+      ],
     });
   });
 

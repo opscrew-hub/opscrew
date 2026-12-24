@@ -2156,7 +2156,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ]);
       expect(issuesOf(agentWith(typed("csv", "a.csv", [intField("/a")])))).toEqual([
         expect.stringContaining(
-          "format must be json (.json, .eco, .config), ini (.ini, .cfg, .conf), properties (.properties), keyvalue (.properties, .ini, .cfg, .conf, .txt), cvars (.cfg, .con), xml (.xml, .conf), yaml (.yml, .yaml, .txt), armacfg (.cfg), sii (.sii, .cfg), toml (.toml) or lua (.lua, .cfg)",
+          "format must be json (.json, .eco, .config), ini (.ini, .cfg, .conf), properties (.properties), keyvalue (.properties, .ini, .cfg, .conf, .txt), cvars (.cfg, .con), xml (.xml, .conf), yaml (.yml, .yaml, .txt), armacfg (.cfg), sii (.sii, .cfg), toml (.toml), lua (.lua, .cfg), unturned (.txt) or miniyaml (.yaml)",
         ),
       ]);
       expect(pointerIssues("json", "a.json", intField("/a", { max: 1.5 }))).toEqual([

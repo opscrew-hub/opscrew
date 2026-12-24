@@ -1229,6 +1229,8 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
         entry("sii", "server_config.sii", "/server_config/max_players"),
         entry("toml", "velocity.toml", "/show-max-players"),
         entry("lua", "config.lua", "/Server/MaxPlayers"),
+        entry("unturned", "Servers/a/Config.txt", "/Server/Max_Ping_Milliseconds"),
+        entry("miniyaml", "Support/settings.yaml", "/Server/JoinChatDelay"),
         entry("ini", "Pal.ini", "/S/OptionSettings/ServerPlayerMaxNum"),
         entry("ini", "Game.ini", "/~1Script~1Engine.GameSession/MaxPlayers"),
         entry("ini", "GameUserSettings.ini", "/SessionSettings/SessionName"),

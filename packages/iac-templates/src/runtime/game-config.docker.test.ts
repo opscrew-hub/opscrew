@@ -334,7 +334,17 @@ function scenario(
             ini: 2,
           },
           readPointers: 50,
-          newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
+          newFiles: [
+            "ini",
+            "properties",
+            "keyvalue",
+            "cvars",
+            "yaml",
+            "armacfg",
+            "toml",
+            "unturned",
+            "miniyaml",
+          ],
         },
       });
     }, 600_000);

@@ -824,7 +824,7 @@ describe("typed config grants (feature 089)", () => {
     expect(typed).toContain(GAME_CONFIG_SCRIPT.trimEnd());
     expect(typed).toContain('const RECOVERY_ROOT = "/game-config-recovery";');
     expect(typed).toContain(
-      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":2,"properties":1,"keyvalue":1,"cvars":1,"xml":1,"yaml":1,"armacfg":1,"sii":1,"toml":1,"lua":1},"readPointers":50,"newFiles":["ini","properties","keyvalue","cvars","yaml","armacfg","toml"]};',
+      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":2,"properties":1,"keyvalue":1,"cvars":1,"xml":1,"yaml":1,"armacfg":1,"sii":1,"toml":1,"lua":1,"unturned":1,"miniyaml":1},"readPointers":50,"newFiles":["ini","properties","keyvalue","cvars","yaml","armacfg","toml","unturned","miniyaml"]};',
     );
     expect(typed).toContain("actions: bounds.allowedActions, config: CONFIG_CAPABILITY }");
     const legacy = script(legacyPlan());

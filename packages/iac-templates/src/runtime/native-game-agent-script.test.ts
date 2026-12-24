@@ -1193,7 +1193,8 @@ describe("native typed config-edit (feature 089)", () => {
       const grant = { path, format, fields: [{ pointer: "/a", access: "read", ...field }] };
       const own = { ...bounds, writableConfigs: [legacy, grant] };
       const native = await helper(f.env, { op: "read", file: path }, { bounds: own }).then(
-        ({ reply }) => reply.code,
+        // A format that can start from nothing answers for a file that isn't there.
+        ({ reply }) => (reply.fileMissing ? "missing-file" : reply.code),
         (error: Error) => error.message,
       );
       expect(["missing-file", "Invalid game data or action bounds."]).toContain(native);
@@ -1538,7 +1539,17 @@ describe("native typed config-edit (feature 089)", () => {
           ini: 2,
         },
         readPointers: 50,
-        newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
+        newFiles: [
+          "ini",
+          "properties",
+          "keyvalue",
+          "cvars",
+          "yaml",
+          "armacfg",
+          "toml",
+          "unturned",
+          "miniyaml",
+        ],
       },
     });
     // An envelope field doesn't make it a bad request.
