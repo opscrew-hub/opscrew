@@ -25,6 +25,11 @@ Portainer add-on, split placement, private networks, teardown, retargeting, or C
   Portainer's API (with `PORTAINER_API_KEY`) in the user's Portainer. On the user's own server it
   reads them only after the SSH host key was confirmed once; otherwise ask the user to run
   `npx opscrew status` in a terminal.
+- **Measuring a server.** When the user wants to know what a new server, or their own one before the
+  first provision, can do, call `opscrew_benchmark`: they approve its plan in a dialog, its tests
+  run for about five minutes or more while apps there answer more slowly, and everything it brought
+  is removed. In a terminal it is `npx opscrew benchmark`. Pass `internet` only when the user asks
+  for the internet speed: the result is published with the server's IP address.
 - **App values (without full re-provisioning).** On an already-provisioned server or site
   deployment, do **not** re-run full `npx opscrew provision` just to change an environment variable
   or feature flag:

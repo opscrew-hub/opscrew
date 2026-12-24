@@ -1,5 +1,5 @@
 /** `opscrew benchmark` in a script and in a terminal, against a faked server (feature 106, T10603). */
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   BenchmarkPlanFileSchema,
@@ -35,7 +35,12 @@ async function setup() {
   /** One command: its exit code, what it printed, and stdout as JSON. */
   const benchmark = async (
     args: string[],
-    o: { approvals?: ScriptedApprovalHandler; onStop?: (stop: () => void) => () => void } = {},
+    o: {
+      approvals?: ScriptedApprovalHandler;
+      onStop?: (stop: () => void) => () => void;
+      /** Flags of `opscrew` itself, before the command. */
+      global?: string[];
+    } = {},
   ) => {
     const ctx = projectContext(projects.project(), { interactive: o.approvals !== undefined });
     const code = await run(
@@ -49,6 +54,7 @@ async function setup() {
           runId: () => (ids++ === 0 ? RUN : OTHER),
         },
       }),
+      ...(o.global ?? []),
       "benchmark",
       "--env",
       "staging",
@@ -79,7 +85,31 @@ describe("opscrew benchmark", () => {
     const file = join(projects.project().root, "report.json");
     await writeFile(file, done.output);
     expect((await benchmark(["--fetch", RUN, "--json"])).json()).toEqual(report);
-    expect((await benchmark(["--plan-only", "--previous", "report.json"])).code).toBe(0);
+    const again = await benchmark(["--plan-only", "--previous", "report.json"]);
+    expect(again.code).toBe(0);
+    expect(again.output).toContain(`--env staging --previous report.json --approve ${plan.hash}\n`);
+  });
+
+  it("writes the plan to the report.json of a workflow too, with or without --json", async () => {
+    const { benchmark } = await setup();
+    const file = join(projects.project().root, "opscrew-report.json");
+    const hashes: string[] = [];
+    for (const json of [["--json"], []]) {
+      expect((await benchmark(["--plan-only", ...json], { global: ["--report", file] })).code).toBe(
+        0,
+      );
+      const text = await readFile(file, "utf8");
+      expect(text).not.toContain(SERVER_IPV4);
+      const report = JSON.parse(text);
+      expect(report).toMatchObject({
+        status: "needs-approval",
+        environment: "staging",
+        plans: [{ kind: "host-apply", planHash: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+      });
+      hashes.push(report.plans[0].planHash);
+    }
+    // The run's id isn't part of the hash: the same tests are the same plan.
+    expect(new Set(hashes).size).toBe(1);
   });
 
   it("shows the plan in a terminal, asks once, and prints the report", async () => {

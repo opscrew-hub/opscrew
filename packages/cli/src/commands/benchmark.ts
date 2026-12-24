@@ -287,18 +287,20 @@ async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
   if (flags.planOnly === true) {
     ctx.report?.markPlanOnly();
     const { file, text } = await offerBenchmark(deps, options);
-    if (json) printJson(ctx, file);
-    else {
+    const planned = [{ label: "host plan of the benchmark", hash: file.hash }];
+    const approve = [
+      again,
+      ...(flags.for === undefined ? [] : [`--for ${flags.for}`]),
+      ...(flags.internet === true ? ["--internet"] : []),
+      ...(flags.previous === undefined ? [] : [`--previous ${flags.previous}`]),
+      `--approve ${file.hash}`,
+    ].join(" ");
+    if (json) {
+      ctx.report?.recordPlannedHashes(planned, approve);
+      printJson(ctx, file);
+    } else {
       ctx.stdout(`\n${text}\n`);
-      const more = [
-        ...(flags.for === undefined ? [] : [` --for ${flags.for}`]),
-        ...(flags.internet === true ? [" --internet"] : []),
-      ].join("");
-      printPlanHashes(
-        ctx,
-        [{ label: "host plan of the benchmark", hash: file.hash }],
-        `${again}${more} --approve ${file.hash}`,
-      );
+      printPlanHashes(ctx, planned, approve);
     }
     return;
   }

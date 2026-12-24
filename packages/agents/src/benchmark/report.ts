@@ -448,7 +448,7 @@ export function reportOf(
         ? "The internet speed was measured by M-Lab, which publishes the result."
         : internet
           ? "The internet speed was asked for, but it could not be measured."
-          : "The internet speed wasn't measured. `--internet` measures it with M-Lab, after asking you.",
+          : "The internet speed wasn't measured: M-Lab publishes each result, so OpsCrew measures it only when you ask for it.",
     },
     cleanup: { complete: o.removal.clean, left: o.removal.left },
   });

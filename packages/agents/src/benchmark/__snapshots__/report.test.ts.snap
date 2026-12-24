@@ -90,7 +90,7 @@ CPU, one core again at the end
 During the run the host gave 0.5 % of the server's CPU time to others; the CPU figures would have been better by about that much. A share that stays high is the provider's to explain.
 The server dropped 3 UDP packets during the run; a game, a call or a stream would have missed them.
 
-The internet speed wasn't measured. \`--internet\` measures it with M-Lab, after asking you.
+The internet speed wasn't measured: M-Lab publishes each result, so OpsCrew measures it only when you ask for it.
 
 Everything the benchmark brought to the server is removed."
 `;

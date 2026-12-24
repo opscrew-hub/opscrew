@@ -138,7 +138,17 @@ A command that reports its own outcome and then stops with exit code 1 ends with
 - a restore drill (`opscrew restore --drill`) that didn't pass;
 - a move that isn't finished yet, such as one waiting for you to merge a pull request: `opscrew
   retarget`, `opscrew cloudflare move` or `opscrew game migrate`;
-- a report `opscrew bug-report publish` didn't post, for example because you declined.
+- a report `opscrew bug-report publish` didn't post, for example because you declined;
+- a [benchmark](benchmark.md) that ended early or failed, or one whose `--stop` left something behind.
+
+When something else is at work on the server, the failure also has `running`: `what` (`benchmark`,
+`hold` for a restore, a rotation or a move that isn't finished, `app-command` for another command on an
+app, or `move`) and, when known, `app`, `runId` and `endsAt` (UTC). Your client can say what runs there
+and when to try again:
+
+```json
+{"type":"result","ok":false,"exitCode":1,"code":"PHASE_PRECONDITION","message":"A benchmark runs on the server, …","hint":"…","running":{"what":"benchmark","runId":"0123456789ab","endsAt":"2026-12-24T12:10:00.000Z"}}
+```
 
 With `--plan-only`, a success lists every plan the run stopped before, each needing its own
 approval, and `approve`, the exact command that applies them, when the terminal prints one:
@@ -306,6 +316,8 @@ give the terminal command instead.
   user types the app's name in the form, or `<app>-drill` for a drill. A drill that doesn't pass is
   an error result. Other restore options (`--only`, `--from offsite`, `--server` and the like) stay
   in the terminal.
+
+Another dialog tool, `opscrew_benchmark`, does what [`opscrew benchmark`](benchmark.md) does.
 
 The approver in the audit log is `user via <client> (elicitation)`, as for OpsCrew's other dialog
 tools.
