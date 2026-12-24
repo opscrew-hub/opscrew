@@ -742,6 +742,15 @@ function withoutHarmlessSession(key: string): string {
   return rest === "" || rest.endsWith("/") || rest.endsWith(".") ? rest : key;
 }
 
+/**
+ * Ordinary words that end in `PASS` (`TREPASS` is how Unturned writes it). Only a whole name part
+ * counts: `lobbypass` is a password. Exported so the server agent's copy is tested against it.
+ */
+export const ORDINARY_GAME_CONFIG_PASS_WORDS: ReadonlySet<string> = new Set([
+  ...["BYPASS", "COMPASS", "ENCOMPASS", "GYROCOMPASS", "ASTROCOMPASS", "TRESPASS", "TREPASS"],
+  ...["OVERPASS", "UNDERPASS", "SURPASS"],
+]);
+
 /** The words {@link isSecretGameConfigKey} reads, exported so the server agent's copy is tested against them. */
 export const SECRET_GAME_CONFIG_KEY_TOKENS: ReadonlySet<string> = SECRET_KEY_TOKENS;
 /** The substrings {@link isSecretGameConfigKey} reads, exported for the same parity test. */
@@ -751,8 +760,8 @@ export const SECRET_GAME_CONFIG_KEY_SUBSTRINGS: readonly string[] = SECRET_KEY_S
  * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`,
  * `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`,
  * `CERT`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`, or any name part ending in `PASS` or `PW`).
- * The names of {@link HARMLESS_SESSION_NAMES} are not, nor is the name part `BYPASS`, as in
- * `Bypass_Buildable_Placement`. Only a whole part counts: `lobbypass` is a password.
+ * The names of {@link HARMLESS_SESSION_NAMES} are not, nor are the name parts of
+ * {@link ORDINARY_GAME_CONFIG_PASS_WORDS}, as in `Bypass_Buildable_Placement`.
  */
 export function isSecretGameConfigKey(key: string): boolean {
   return holdsSecretWord(withoutHarmlessSession(key));
@@ -764,24 +773,25 @@ function holdsSecretWord(name: string): boolean {
   return keyTokens(name).some(
     (token) =>
       SECRET_KEY_TOKENS.has(token) ||
-      (token.endsWith("PASS") && token !== "BYPASS") ||
+      (token.endsWith("PASS") && !ORDINARY_GAME_CONFIG_PASS_WORDS.has(token)) ||
       token.endsWith("PW"),
   );
 }
 
 /** The same for a control's parameter, which is no setting of a game, so `bypass` counts too. */
 export function isSecretGameControlParam(name: string): boolean {
-  return isSecretGameConfigKey(name) || keyTokens(name).includes("BYPASS");
+  return isSecretGameConfigKey(name) || keyTokens(name).some((token) => token.endsWith("PASS"));
 }
 
 /**
- * The same for the name of an `ini` section, which may also end in `GameSession` after a game's own
- * name (spec FR-8966), as `/Script/Mordhau.MordhauGameSession` does. What is before it is still
- * checked, and so is every key in the section.
+ * The same for the name of an `ini` section, which may also end in `GameSession` or `SaveSession`
+ * after a game's own name (spec FR-8966), as `/Script/Mordhau.MordhauGameSession` does. What is
+ * before it is still checked, and so is every key in the section.
  */
 function isSecretGameConfigSection(section: string): boolean {
-  return section.endsWith("GameSession")
-    ? holdsSecretWord(section.slice(0, -"GameSession".length))
+  const own = /(?:Game|Save)Session$/;
+  return own.test(section)
+    ? holdsSecretWord(section.replace(own, ""))
     : isSecretGameConfigKey(section);
 }
 

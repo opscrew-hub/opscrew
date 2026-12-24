@@ -693,7 +693,7 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `authorized_keys`), `.netrc`, `.git/`, `secrets/`, `opscrew/*`, and secret-shaped key names
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
   `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`,
-  except the word `BYPASS`) are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
+  except ordinary words such as `BYPASS`, `COMPASS` or `TRESPASS`) are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
   reads can't be granted, nor named as `buildMarkerPath`: anything in an `lgsm`, `config-lgsm`,
   `tmux`, `environment.d`, `systemd`, `user-tmpfiles.d`, `.config/containers`, `pip`, `.pip`, `gnupg`
   or `.gnupg` folder, `pip.conf`, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
@@ -1076,8 +1076,8 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   above). In XML every element, attribute and `[@attribute=value]` value on the way counts. Three
   names of ARK's hold the word Session and are fine, spelled exactly like this: `SessionSettings`,
   `SessionName` (the server's name) and `GameSession` (whose `MaxPlayers` is the player limit).
-  An INI section may also end in `GameSession` after the game's own name, such as
-  `/Script/Mordhau.MordhauGameSession` or `TIGameSession`; the keys in it are checked as everywhere.
+  An INI section may also end in `GameSession` or `SaveSession` after the game's own name, such as
+  `/Script/Mordhau.MordhauGameSession`, `TIGameSession` or `/Script/FactoryGame.FGSaveSession`; the keys in it are checked as everywhere.
   `SessionId`, `SessionKey` and every other such name stay refused.
 - **Read-write fields may not name a port, an address, code, a location, loaded content, an admin, a
   moderator or a database.**
