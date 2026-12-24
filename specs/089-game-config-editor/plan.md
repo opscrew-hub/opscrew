@@ -508,7 +508,10 @@ granted in one go, and the approved plan still names each one. The safety model 
 - **The file is read over the command's own SSH login** and taken apart on the user's computer by the same
   adapters, which get a `list()` beside `read` and `patch`. The agents' scripts don't change for it.
 - **T8919 checks which login may read the file** natively, where it belongs to the game's user. It uses a path
-  that commands already have; a new sudo rule needs the lead first.
+  that commands already have; a new sudo rule needs the lead first. For servers at a cloud provider it should
+  work with what the app's recovery copy holds (the deploy key and the known host keys), since the hosted
+  dashboard runs it that way. If only an admin's login can read the file, the lead hears it first and tells
+  the dashboard on #565.
 - **Not as requests to the agent** (`files` and `outline`, the dashboard's second proposal). The agent would
   gain a standing right to look into files no plan names, for a list that is made once per game. The runs
   that make and apply the plan have an SSH login anyway.

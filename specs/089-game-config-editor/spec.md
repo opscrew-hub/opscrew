@@ -148,7 +148,8 @@ Some games write their settings file back while running or at shutdown. The plan
   - So is a granted INI key repeated in its section, or found again with other letter case.
   - Other fields in the file still work.
   - INI section names match without regard to case.
-- **A path through an array** (`/game/mods/0/name`) is refused in the plan.
+- **A path through an array** (`/game/mods/0/name`) reads as `invalid` and can't be patched. The plan can't
+  tell it from an object whose members are named `0` and `1` (Soulmask), so it accepts the name (#565).
 - **Numbers past 2^53** elsewhere in a JSON file stay exactly as written. A granted integer outside
   the safe range reads as `invalid`.
 - **The file's form:**
@@ -543,6 +544,10 @@ description. A description adds labels, limits and help; it is never needed.
   `pointers` list of at most 50 and answers for those, with the same revision for an unchanged file.
   Without the list, a file with more than 50 answers `too-many-fields` and says to name them. The hello
   announces this. A plan with at most 50 per file keeps its bytes.
+- **FR-8986 (`--json`)** has a `version` of its shape. A boolean written as text comes with its two spellings
+  (`text`), as in a typed entry. Hidden settings and those the format can't place are counted apart. A
+  refusal is JSON too, with a stable code, the message and, for several formats, their names: no such file,
+  no format reads it, several formats, no login, not a game server.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
 - **SC-8913:** no output, log line or file written by the command holds a value from the settings file.
