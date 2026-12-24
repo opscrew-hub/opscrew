@@ -57,6 +57,9 @@ interface WorkflowJob {
   }>;
 }
 
+/** In the line that takes `compose.yaml` over from root. */
+const TAKE_OVER = /\[ ! -w \S*\/compose\.yaml \]/;
+
 describe("deploy workflow unlock step (081, T8109)", () => {
   it("places one unlock step before start with only the data key secret and SSH connection env, never anywhere else in the YAML", () => {
     const plan = encryptedPlan();
@@ -124,13 +127,11 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       };
       const plan = encryptedPlan(environment === undefined ? {} : { environment });
       const lines = upload(plan);
-      const at = lines.findIndex((line) => line.includes("compose.yaml.new"));
+      const at = lines.findIndex((line) => TAKE_OVER.test(line));
       expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes("/.controllers/paused")));
       expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes("/.snapshots/.held")));
       expect(at).toBeLessThan(lines.findIndex((line) => /^(?:scp|cp) -r /.test(line)));
-      expect(upload({ ...plan, dataEncryption: undefined }).join("\n")).not.toContain(
-        "compose.yaml.new",
-      );
+      expect(upload({ ...plan, dataEncryption: undefined }).join("\n")).not.toMatch(TAKE_OVER);
 
       const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-upload-"));
       try {
@@ -175,9 +176,9 @@ describe("deploy workflow unlock step (081, T8109)", () => {
           .join("\n");
       const plan = encryptedPlan();
       const text = lines(plan);
-      expect(text).toContain("compose.yaml.new");
-      expect(text.indexOf("compose.yaml.new")).toBeLessThan(text.search(/^(?:scp .*|cp )-r /m));
-      expect(lines({ ...plan, dataEncryption: undefined })).not.toContain("compose.yaml.new");
+      expect(text).toMatch(TAKE_OVER);
+      expect(text.search(TAKE_OVER)).toBeLessThan(text.search(/^(?:scp .*|cp )-r /m));
+      expect(lines({ ...plan, dataEncryption: undefined })).not.toMatch(TAKE_OVER);
     }
   });
 
