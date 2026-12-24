@@ -646,8 +646,7 @@ your own with a public address.
 OpsCrew needs proof that it reaches nothing else of yours.
 
 - **UpCloud:** its way to hold a token to some servers is a sub-account. By UpCloud's documentation a
-  sub-account may change its own details, which include its rights and its password, and nothing says that
-  it is refused.
+  sub-account may change its own details, which include its rights, and nothing says that it is refused.
 - **IONOS Cloud:** a token there can be held to one data centre, but any token can make more tokens for
   the same user. Whoever took it from your app's server could make one that still works after you
   deleted yours.

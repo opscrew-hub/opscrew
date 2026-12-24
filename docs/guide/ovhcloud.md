@@ -213,7 +213,8 @@ app that runs somewhere else: see
 - **What OpsCrew checks,** without changing anything:
   - **The account's rights.** OpsCrew asks OVHcloud's IAM about your OVHcloud account itself and about
     everything that IAM lists in it. Any right outside the new project stops the install, and so does one
-    in the project that isn't in the list above.
+    in the project that isn't in the list above. The answers don't show a condition in a policy,
+    nor anything that IAM leaves out of its list, so give the account that one policy and nothing else.
   - **A real server of yours,** in the project of `OVH_CLOUD_PROJECT_SERVICE`, which the account has to be
     refused. You need one there, such as the one your app runs on. Without one OpsCrew can't show that the
     account is held to its project, and stops.
@@ -227,7 +228,10 @@ app that runs somewhere else: see
   - **An SSH key of the same name** comes with each server, since OVHcloud never gives the name of a key
     twice. Nobody has its private half, and OpsCrew deletes it with the server.
   - **The security group** `<app>-<environment>-<id>` lets nothing in. It costs nothing, and OpsCrew
-    deletes it with the last server.
+    deletes it with the last server and the last key.
+  - **What may stay:** a key whose server OVHcloud never made or never showed, and the group with it. They
+    cost nothing, and OpsCrew doesn't list them. Once you have turned servers on demand off, delete what
+    still has the pool's id in its name.
 - **When OVHcloud's answer to a create gets lost,** OpsCrew looks for the server. As long as it doesn't
   find one, it waits a quarter of an hour before it makes that server again, so that you never pay for two.
 

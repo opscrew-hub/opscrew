@@ -217,16 +217,17 @@ OpsCrew can create Droplets here when your app's load rises and delete them when
 app that runs somewhere else: see
 [On-demand cloud pool autoscaling](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
 
-- **A team and a token of their own.** A DigitalOcean token reaches everything of its kind in its team, so
-  these servers need another team. A team is free and has its own bill.
+- **A team and a token of their own.** A token's scopes can't be held to some Droplets of a team, so these
+  servers need another team. A team is free and has its own bill.
   1. In the control panel, create a team for these servers alone.
   2. Switch to it with the profile icon at the top right, and create a personal access token there with
      these custom scopes and no others:
 
      | For | Scopes |
      |---|---|
-     | The account, regions, sizes and images | `account:read`, `regions:read`, `sizes:read`, `image:read` |
+     | The account, regions and sizes | `account:read`, `regions:read`, `sizes:read` |
      | Droplets | `droplet:create`, `droplet:read`, `droplet:delete` |
+     | What `droplet:create` needs as well | `actions:read`, `image:read`, `snapshot:read`, `vpc:read` |
      | SSH keys | `ssh_key:create`, `ssh_key:read`, `ssh_key:delete` |
      | Firewalls | `firewall:create`, `firewall:read`, `firewall:delete` |
      | Tags | `tag:create`, `tag:read`, `tag:delete` |
@@ -241,7 +242,9 @@ app that runs somewhere else: see
     servers.
   - **The token** is refused what a pool doesn't need: billing, Spaces keys, databases, Kubernetes
     clusters, apps, domains and more. DigitalOcean can't say which scopes a token has, so OpsCrew tries to
-    read each. It can't see a scope that only creates or changes such things.
+    read each. A scope that creates or changes something comes only with the one that reads it, so that
+    shows too. A few scopes have nothing to read, such as `organization:create_team`, and OpsCrew can't see
+    those: give the token none.
   - **A real Droplet of yours** in your own token's team is out of its reach. So you need one there, such
     as the one your app runs on. Without one OpsCrew can't show that the token is held to its team, and
     stops.
@@ -251,12 +254,16 @@ app that runs somewhere else: see
   `shop-prod-3f9a0c51b7e2-auto-1`. The part in the middle is the
   [pool's own id](scaling.md#the-pools-own-id), which is also in the tag `opscrew-pool-id:…`: OpsCrew uses
   and deletes only what has it.
-  - **An SSH key** comes with each Droplet, since DigitalOcean takes a key only once in a team. Nobody has
-    its private half, and OpsCrew deletes it with the Droplet.
+  - **An SSH key** comes with each Droplet. It tells OpsCrew that the Droplet was asked for, and with it
+    DigitalOcean sends no root password by email. Nobody has its private half, and OpsCrew deletes it with
+    the Droplet.
   - **The firewall** `<app>-<environment>-<id>` lets nothing in, on every Droplet with that tag. It costs
     nothing, and OpsCrew deletes it with the last server. DigitalOcean puts the tag on a Droplet just after
     it made it. Until then, and before the server's own firewall is up, its SSH port answers, but nobody
     has a key for it.
+  - **What may stay:** a key whose Droplet DigitalOcean never made or never showed, and the firewall with
+    it. They cost nothing, and OpsCrew doesn't list them. Once you have turned servers on demand off, delete
+    what still has the pool's id in its name.
 - **When DigitalOcean's answer to a create gets lost,** OpsCrew looks for the Droplet. As long as it
   doesn't find one, it waits a quarter of an hour before it makes that server again, so that you never pay
   for two.
