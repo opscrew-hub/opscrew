@@ -574,6 +574,18 @@ describe("rebootServer", () => {
     expect(provider.events).toEqual(["find:shop-staging"]);
   });
 
+  it("leaves an app closed for maintenance closed, and waits only for its page (107)", async () => {
+    const world = await keyedWorld(stagingPlan([]), {
+      fetch: async () =>
+        new Response("closed", { status: 503, headers: { "X-OpsCrew-Maintenance": "on" } }),
+    });
+    const result = await rebootServer(world.deps, {
+      services: services(world, fakeServerApi().api),
+    });
+    expect(result.checked).toBe(false);
+    expect(world.deps.reporter.text()).toContain("The app is closed for maintenance");
+  });
+
   it("points at the provider's console when the app does not answer within 5 minutes", async () => {
     const { fetch } = healthyFetch(100);
     let nowMs = 0;

@@ -236,7 +236,8 @@ describe.skipIf(!runDocker)("a closed app's page in Docker (107)", () => {
   }
 
   async function backend(net: string, app: string, body = `${app} answers`): Promise<string> {
-    const name = `opscrew-closed-${net}-${body.replaceAll(" ", "-")}`;
+    // Docker's DNS takes names of 63 characters at most.
+    const name = `${net}-${body.replaceAll(" ", "-")}`;
     containers.push(name);
     await docker([
       ...["run", "-d", "--name", name, "--network", net, "--network-alias", `${app}-backend`],

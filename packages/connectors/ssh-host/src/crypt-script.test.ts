@@ -492,6 +492,28 @@ describe.skipIf(!SH_OK)("opscrew-unlock in a real POSIX shell (T8103)", () => {
     },
   );
 
+  it("starts a closed app's databases, and nothing that closing it stopped", () => {
+    const marker = JSON.stringify({
+      closedAt: "2026-12-24T10:00:00Z",
+      runId: "local-0123456789ab",
+      reason: 'The "db" move',
+      services: ["app", "mailer"],
+    });
+    for (const alreadyUnlocked of [false, true]) {
+      const fx = createFixture({ alreadyUnlocked });
+      fx.write(`/srv/apps/${APP}/.maintenance`, marker);
+      fx.stub(
+        "docker",
+        'case "$*" in *" ps -a --services") printf "%s\\n" app app-proxy db mailer ;; esac',
+      );
+      const res = fx.runUnlock([APP, "user"], `${randomBytes(32).toString("base64")}\n`);
+      expect(res.status, res.stderr).toBe(0);
+      const started = fx.calls().flatMap((call) => / start (\S+)$/.exec(call)?.[1] ?? []);
+      expect(started).toEqual(["app-proxy", "db"]);
+      expect(fx.calls().some((call) => call.startsWith("systemctl start"))).toBe(false);
+    }
+  });
+
   it("serializes two concurrent unlocks on the lock: the second waits and then records already", async () => {
     const key = randomBytes(32).toString("base64");
     const fx = createFixture();

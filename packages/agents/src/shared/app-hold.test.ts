@@ -109,6 +109,21 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     }
   });
 
+  it("is not taken for a move of an app closed for maintenance, and is for a promotion (107)", async () => {
+    const s = server();
+    await takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" });
+    await releaseHold(deps, s.shell, plan, promotion);
+    s.write(".maintenance", "{}");
+    const asked = { since: AT, flags: " --env staging", refuseClosed: "move it" };
+    await expect(takeHold(deps, s.shell, plan, move, asked)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("OpsCrew does not move it meanwhile"),
+      hint: expect.stringContaining("opscrew maintenance off --env staging"),
+    });
+    expect(s.held()).toBeUndefined();
+    expect(await takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" })).toBe("new");
+  });
+
   it("marks the app as stopped, which a hold that ends leaves unless the app runs", async () => {
     const s = server();
     await takeHold(deps, s.shell, plan, move, { since: AT, flags: "", stopped: true });

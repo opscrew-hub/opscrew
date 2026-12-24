@@ -41,7 +41,7 @@ const container = (service: string, at: number) => ({
   image: "sha256:111111111111",
 });
 
-/** `shop` in staging: web and cron on `app`, a second web copy and the worker `mailer` on `data`. */
+/** `shop` in staging: web, cron and the worker `mailer` on `app`, and a second copy of web and `mailer` on `data`. */
 function twoServers(): DeployPlan {
   const plan = splitStagingPlan();
   return DeployPlanSchema.parse({
@@ -65,7 +65,7 @@ async function world(
   const { plan = twoServers(), approve = true } = o;
   const w = await snapshotWorld(plan, { answer: () => approve });
   const app: FakeServerState = {
-    containers: ["app", "cron", "cache", "app-proxy"].map(container),
+    containers: ["app", "mailer", "cron", "cache", "app-proxy"].map(container),
     ...o.app,
   };
   const data: FakeServerState = {
@@ -94,7 +94,7 @@ async function world(
       if (command.includes("mktemp .maintenance")) return [`${server}: close`];
       if (/^rm -f \.maintenance/m.test(command)) return [`${server}: open`];
       const [, verb, services] =
-        /^docker compose (up -d --no-deps|stop) ([a-z0-9 -]+)$/m.exec(command) ?? [];
+        /^docker compose (up -d --no-deps|stop) ([a-z0-9][a-z0-9 -]*)$/m.exec(command) ?? [];
       return [`${server}: ${verb === "stop" ? "stop" : "start"} ${services}`];
     });
   const states = () =>
@@ -119,13 +119,13 @@ const CLOSING = [
   "data: close",
   "app: stop app",
   "data: stop app",
-  "app: stop cron",
+  "app: stop mailer cron",
   "data: stop mailer",
 ];
 const OPENING = [
   "app: start app",
   "data: start app",
-  "app: start cron",
+  "app: start mailer cron",
   "data: start mailer",
   "data: open",
   "app: open",
@@ -138,6 +138,7 @@ describe("opscrew maintenance on (107)", () => {
     expect(w.steps()).toEqual(CLOSING);
     expect(w.states()).toEqual({
       "app@app": "exited",
+      "mailer@app": "exited",
       "cron@app": "exited",
       "cache@app": "running",
       "app-proxy@app": "running",
@@ -146,7 +147,8 @@ describe("opscrew maintenance on (107)", () => {
       "db@data": "running",
     });
     const { closedAt } = w.app.closed as { closedAt: string };
-    expect(w.data.closed).toEqual(w.app.closed);
+    expect(w.app.closed).toMatchObject({ services: ["app", "mailer", "cron"] });
+    expect(w.data.closed).toEqual({ ...(w.app.closed as object), services: ["app", "mailer"] });
     expect(result).toEqual({
       verb: "on",
       environment: "staging",
@@ -158,7 +160,7 @@ describe("opscrew maintenance on (107)", () => {
       summary: expect.stringContaining("Closed the app"),
       planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       servers: [
-        { name: "app", services: ["app", "cron"] },
+        { name: "app", services: ["app", "mailer", "cron"] },
         { name: "data", services: ["app", "mailer"] },
       ],
       warnings: [],
@@ -309,7 +311,7 @@ describe("opscrew maintenance off (107)", () => {
       summary: expect.stringContaining("Opened the app"),
       planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       servers: [
-        { name: "app", services: ["app", "cron"] },
+        { name: "app", services: ["app", "mailer", "cron"] },
         { name: "data", services: ["app", "mailer"] },
       ],
       warnings: [],
