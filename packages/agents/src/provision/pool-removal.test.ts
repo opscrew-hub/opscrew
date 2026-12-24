@@ -188,6 +188,8 @@ describe.skipIf(!findExecutable("git"))("provision", () => {
   it("doesn't go on over servers that left the plan, and finishes once they are gone", async () => {
     const s = await ownProject();
     await provisionOwn(s);
+    await s.git(s.root, "checkout", "-q", "main");
+    await s.git(s.root, "merge", "-q", "opscrew/deploy-setup");
     await writePoolRecord(s.deps.paths, POOL_RECORD);
     const pool = new FakeServerPool(createdServer("web-9", 1));
     pool.keeps.add("2");
