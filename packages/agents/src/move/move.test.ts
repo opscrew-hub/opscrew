@@ -146,7 +146,7 @@ describe("runMove", () => {
     // The order on the servers: stop the app, copy, switch, start, stop the old copy.
     const app = w.servers.app.calls.filter((c) => !c.includes("ps --status"));
     expect(app.map((c) => c.replace(/^cd \S+ && /, ""))).toEqual([
-      // Whether it is closed for maintenance (107), asked again right before it stops.
+      // Whether it is closed for maintenance (107), asked again right before it stops and starts.
       expect.stringContaining(".maintenance"),
       "cat /srv/apps/shop/app.env",
       expect.stringContaining("pg_database_size"),
@@ -155,6 +155,7 @@ describe("runMove", () => {
       expect.stringContaining("pg_dump"),
       expect.stringContaining("pg_restore --list"),
       "rm -f /srv/apps/shop/opscrew-move.dump",
+      expect.stringContaining(".maintenance"),
       expect.stringContaining("cat > /srv/apps/shop/app.env.opscrew"),
       // OpsCrew's agent created again where it runs, so it masks the new settings.
       expect.stringContaining(
@@ -864,7 +865,7 @@ describe("runMove", () => {
       expect(error.hint).toContain("opscrew maintenance off");
       expect(app.running.has("app")).toBe(false);
       expect(app.running.has("db")).toBe(true);
-      expect(app.env).toBe(w.env.before);
+      expect(app.env).toBe(`${w.env.before}\n`);
       expect((await planOnDisk(w)).move?.step).toBe("deployed");
     });
   });

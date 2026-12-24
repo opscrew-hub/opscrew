@@ -14,7 +14,7 @@ describe.skipIf(process.platform === "win32")("resume_writers", () => {
     const writers = ["app", "mailer", "db-pooler"].map((service) => ({
       service,
       id: `${service}-id`,
-      policy: "unless-stopped",
+      policy: "unless-stopped" as const,
       retries: 0,
     }));
     const script = [

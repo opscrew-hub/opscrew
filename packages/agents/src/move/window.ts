@@ -234,8 +234,13 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
       await stopService(app.remote, "app", ops);
       await audited(deps, "stop app", app.name);
       if (copies) await copyDatabase(sized, ops, size);
-      // Closed since, from a checkout that doesn't record this move: the start would open it.
-      await requireOpenApp(sized);
+      // From a checkout that doesn't record this move, say: the start below would open it.
+      if (await isClosed(sized)) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `${plan.app.name} was closed for maintenance meanwhile`,
+        );
+      }
       // A copy started elsewhere meanwhile wrote to the old copy after its dump.
       await requireCopiesStopped(deps, plan, run.services, words, true);
       if (changes) {
