@@ -734,6 +734,7 @@ export {
 } from "./mailcow-data";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export {
+  type NativeGameAction,
   type NativeGameState,
   nativeGameCommand,
   nativeGameUnitScripts,

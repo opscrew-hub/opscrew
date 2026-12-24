@@ -5,12 +5,12 @@
  * runs it only under its own hash-approved plan, which names the unit and the stop.
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { HOLD_FILE, OpsCrewError } from "@opscrew/core";
-import { APPS_DIR } from "./constants";
-import { linuxGsmUnitName } from "./linuxgsm";
+import { OpsCrewError } from "@opscrew/core";
+import { linuxGsmUnitName, linuxGsmUnitPath } from "./linuxgsm";
 import { linesOf } from "./parse";
 import { callOptions, dockerRootCommand, type HostPrivilege, rootCall } from "./privilege";
-import { asLogin, buildScript, FAIL_FUNCTION, shellQuote } from "./shell";
+import { removeRestoreGuard, restoreGuardThere, writeRestoreGuard } from "./restore-guard";
+import { asLogin, buildScript, FAIL_FUNCTION } from "./shell";
 
 /**
  * What the game does: `running` (also when systemd doesn't count its tasks), `stopped` (also when
@@ -19,35 +19,26 @@ import { asLogin, buildScript, FAIL_FUNCTION, shellQuote } from "./shell";
  */
 export type NativeGameState = "running" | "stopped" | "changing" | "updating";
 
-/** The guard's file among the unit's drop-ins ({@link guardLines}). */
-const GUARD_NAME = "opscrew-restore.conf";
-
 /** How long a stop may take, as the game agent's own. */
 const STOP_TIMEOUT_MS = 5 * 60_000 + 30_000;
 /** How long a start may take: LinuxGSM's start can check for updates first. */
 const START_TIMEOUT_MS = 10 * 60_000;
 
-/**
- * The drop-in that a restore's stop adds to the game's unit: while a restore holds the app, nothing
- * starts the game, a reboot included. It says so to systemd without disabling the unit, so a unit
- * its owner disabled or enabled stays as it is, and once the hold is gone it changes nothing. `+`
- * reads the hold as root: the game's own user can't.
- */
-function guardLines(app: string): string[] {
-  return [
-    "# OpsCrew: the game stays stopped while an unfinished restore holds the app.",
-    "[Service]",
-    `ExecCondition=+/bin/sh -c '! head -n 1 ${APPS_DIR}/${app}/${HOLD_FILE} 2>/dev/null | grep -qx restore'`,
-  ];
-}
+/** What OpsCrew does to the unit; `guard` and `release` neither stop nor start the game. */
+export type NativeGameAction = "guard" | "stop" | "start" | "release";
 
-/** The fixed scripts, exported so that tests run them. */
-export function nativeGameUnitScripts(app: string): Record<"state" | "stop" | "start", string> {
+/**
+ * The fixed scripts, exported so that tests run them: `guard` writes the drop-in that keeps the
+ * unit from starting while a restore holds the app (`restore-guard.ts`), `release` deletes it, and
+ * so does `start` before it starts the game.
+ */
+export function nativeGameUnitScripts(app: string): Record<"state" | NativeGameAction, string> {
   const params = { UNIT: linuxGsmUnitName(app) };
-  const guarded = {
-    ...params,
-    GUARD_DIR: `/etc/systemd/system/${linuxGsmUnitName(app)}.d`,
-  };
+  const path = linuxGsmUnitPath(app);
+  const release = `${FAIL_FUNCTION}
+if ${restoreGuardThere(path)}; then
+  { ${removeRestoreGuard(path)} && systemctl daemon-reload; } || fail "OpsCrew could not let $UNIT start again."
+fi`;
   return {
     state: buildScript(
       "native-game-state",
@@ -57,13 +48,17 @@ unit=$(systemctl show -p ActiveState --value "$UNIT")
 tasks=$(systemctl show -p TasksCurrent --value "$UNIT")
 printf 'update %s\\nunit %s\\ntasks %s\\n' "$update" "$unit" "$tasks"`,
     ),
+    guard: buildScript(
+      "native-game-guard",
+      params,
+      `${FAIL_FUNCTION}
+{ ${writeRestoreGuard(app, path)} && systemctl daemon-reload; } ||
+  fail "OpsCrew could not keep $UNIT from starting during the restore."`,
+    ),
     stop: buildScript(
       "native-game-stop",
-      guarded,
+      params,
       `${FAIL_FUNCTION}
-file="$GUARD_DIR/${GUARD_NAME}"
-{ mkdir -p "$GUARD_DIR" && printf '%s\\n' ${guardLines(app).map(shellQuote).join(" ")} > "$file.new" && chmod 0644 "$file.new" && mv -f "$file.new" "$file" && systemctl daemon-reload; } ||
-  fail "OpsCrew could not keep $UNIT from starting during the restore."
 systemctl stop "$UNIT" || fail "systemd could not stop $UNIT (see: journalctl -u $UNIT)."
 case "$(systemctl show -p ActiveState --value "$UNIT")" in
   inactive | failed) ;;
@@ -72,12 +67,8 @@ esac`,
     ),
     start: buildScript(
       "native-game-start",
-      guarded,
-      `${FAIL_FUNCTION}
-if [ -e "$GUARD_DIR/${GUARD_NAME}" ]; then
-  { rm -f "$GUARD_DIR/${GUARD_NAME}" && systemctl daemon-reload; } || fail "OpsCrew could not let $UNIT start again."
-  rmdir "$GUARD_DIR" 2>/dev/null || true
-fi
+      params,
+      `${release}
 verb=start
 if [ "$(systemctl show -p ActiveState --value "$UNIT")" = active ] && [ "$(systemctl show -p TasksCurrent --value "$UNIT")" = 0 ]; then
   verb=restart # Its last process ended, but systemd still calls it active: a start does nothing.
@@ -89,6 +80,7 @@ if [ "$state" != active ] || [ "$tasks" = 0 ]; then
   fail "$UNIT started, but the game does not run (see: journalctl -u $UNIT)."
 fi`,
     ),
+    release: buildScript("native-game-release", params, release),
   };
 }
 
@@ -134,14 +126,21 @@ export async function readNativeGame(remote: RemoteExec, app: string): Promise<N
   return unit === "inactive" || unit === "failed" ? "stopped" : "changing";
 }
 
+const DOING: Record<NativeGameAction, string> = {
+  guard: "keep the game from starting during the restore",
+  stop: "stop the game",
+  start: "start the game",
+  release: "let the game start again",
+};
+
 /**
- * Stops or starts the game's unit as root and checks that it did.
+ * Does `action` to the game's unit as root and checks that it did.
  * @throws OpsCrewError `COMMAND_FAILED` when it did not, or the server did not answer.
  */
 export async function setNativeGame(
   remote: RemoteExec,
   app: string,
-  action: "stop" | "start",
+  action: NativeGameAction,
   root: { privilege: HostPrivilege; rootImage?: string },
 ): Promise<void> {
   const call = rootCall(
@@ -150,10 +149,9 @@ export async function setNativeGame(
     undefined,
     root.rootImage,
   );
-  const timeoutMs = action === "stop" ? STOP_TIMEOUT_MS : START_TIMEOUT_MS;
+  const timeoutMs = action === "start" ? START_TIMEOUT_MS : STOP_TIMEOUT_MS;
   const result = await answered(remote.run(call.command, callOptions(call, timeoutMs)));
-  if (result.exitCode !== 0 || result.timedOut === true)
-    throw failure(result, `${action} the game`);
+  if (result.exitCode !== 0 || result.timedOut === true) throw failure(result, DOING[action]);
 }
 
 /**

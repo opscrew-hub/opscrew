@@ -4,10 +4,12 @@
  * before the restore and starts it once the data is back, only when it ran, under the restore's own
  * approval, through the way the login already becomes root on that server. While the data may be
  * partly changed the game stays stopped, and the hold says that it ran, so the restore that puts
- * the last of that data back starts it again.
+ * the last of that data back starts it again. From before the restore until then a drop-in beside its
+ * unit keeps systemd from starting it, a game its owner had stopped included.
  */
 import {
   type HostPrivilege,
+  type NativeGameAction,
   nativeGameCommand,
   probePrivilege,
   readNativeGame,
@@ -111,15 +113,20 @@ export function nativeGameLines(game: NativeGame, left: boolean): string[] {
   const { unit, plan, commands } = game;
   const partly =
     "If the restore fails and the data may be partly changed, the game stays stopped until that data is put back, also when that server reboots, and OpsCrew says how.";
+  // Its unit is still enabled, so only the drop-in keeps a reboot from starting it.
+  const atBoot =
+    game.root === undefined
+      ? ". Don't reboot that server before the restore ends: the game would start, and OpsCrew's login can't become root to prevent it."
+      : ", also when that server reboots before the data is back.";
   const stays = {
     restart: `The game stops: OpsCrew stops ${unit} before the restore, which disconnects its players. It stays stopped afterwards, also when that server reboots.`,
     start: `The game (${unit}) is stopped since an earlier restore that didn't finish, and stays stopped.`,
-    leave: `The game (${unit}) is stopped, and stays stopped.`,
+    leave: `The game (${unit}) is stopped, and stays stopped${atBoot}`,
   }[plan];
   const starts = {
     restart: `The game stops: OpsCrew stops ${unit} before the restore, which disconnects its players, and starts it again once the data is back. It is down while the current data is copied and the snapshot is restored: usually a few minutes, longer for a large database. ${partly}`,
     start: `The game (${unit}) is stopped since an earlier restore that didn't finish. OpsCrew starts it again once the data is back. ${partly}`,
-    leave: `The game (${unit}) is stopped, and OpsCrew leaves it stopped: start it after the restore with \`${commands.start}\` on its server.`,
+    leave: `The game (${unit}) is stopped, and OpsCrew leaves it stopped${atBoot} Start it after the restore with \`${commands.start}\` on its server.`,
   }[plan];
   return [
     left ? stays : starts,
@@ -130,13 +137,20 @@ export function nativeGameLines(game: NativeGame, left: boolean): string[] {
   ];
 }
 
+/** What the audit log calls each action. */
+const AUDITED: Record<NativeGameAction, string> = {
+  guard: "keep the game stopped for a restore",
+  stop: "stop the game for a restore",
+  start: "start the game for a restore",
+  release: "let the game start again after a restore",
+};
+
 /** `action` on the game's unit, audited. */
-async function setGame(run: SnapshotRun, game: NativeGame, action: "stop" | "start") {
+async function setGame(run: SnapshotRun, game: NativeGame, action: NativeGameAction) {
   const { deps, plan } = run;
   if (game.root === undefined) throw new Error("no way to become root on the game's server");
-  deps.reporter.step(
-    action === "stop" ? "Stopping the game on the app's server" : "Starting the game again",
-  );
+  if (action === "stop") deps.reporter.step("Stopping the game on the app's server");
+  if (action === "start") deps.reporter.step("Starting the game again");
   let done = false;
   try {
     await setNativeGame(game.remote, plan.app.name, action, game.root);
@@ -146,14 +160,14 @@ async function setGame(run: SnapshotRun, game: NativeGame, action: "stop" | "sta
       .append({
         kind: "remote-exec",
         actor: "opscrew",
-        action: `${action} the game for a restore`,
+        action: AUDITED[action],
         target: `server ${APP_SERVER}`,
         decision: "approved",
         detail: `${game.unit}: ${done ? "done" : "failed"}`,
       })
       .catch((error: unknown) => {
         deps.reporter.warn(
-          `OpsCrew could not write the game's ${action} in its audit log: ${deps.redactor.redact(errorMessage(error))}`,
+          `OpsCrew could not write in its audit log that it was to ${AUDITED[action]}: ${deps.redactor.redact(errorMessage(error))}`,
         );
       });
   }
@@ -161,7 +175,8 @@ async function setGame(run: SnapshotRun, game: NativeGame, action: "stop" | "sta
 
 /**
  * Stops the game under the restore's hold as the approval said, after `note` recorded in that hold
- * that it ran. Returns whether the restore starts it at its end.
+ * that it ran, and keeps it from starting until the restore ends, also when its owner had stopped it.
+ * Returns whether the restore starts it at its end.
  * @throws OpsCrewError when it changed since the approval or did not stop: no data was changed yet.
  * One that did not stop is started again, unless an earlier restore's data must still go back
  * (`left`, in words).
@@ -181,9 +196,29 @@ export async function stopNativeGame(
       { hint: "Run the restore again: its approval then says that the game stops." },
     );
   }
-  if (state === "stopped") return game.plan === "start";
+  if (state === "stopped") {
+    if (game.root !== undefined) {
+      try {
+        await setGame(run, game, "guard");
+      } catch (error) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `${errorMessage(error)} So nothing was restored and no data was changed. The game is still stopped.`,
+          {
+            hint:
+              left === undefined
+                ? "Fix what it names, then run the restore again."
+                : `Fix what it names, then finish the earlier restore. ${left}`,
+            cause: error,
+          },
+        );
+      }
+    }
+    return game.plan === "start";
+  }
   await note();
   try {
+    await setGame(run, game, "guard");
     await setGame(run, game, "stop");
   } catch (error) {
     if (left !== undefined) {
@@ -224,6 +259,19 @@ export async function startNativeGame(
       },
     );
   }
+}
+
+/**
+ * After a restore that leaves the game stopped, its data whole: lets its owner, or a boot, start it.
+ * What stays behind does nothing once the hold is gone, so a failure is only said.
+ */
+export async function releaseNativeGame(run: SnapshotRun, game: NativeGame): Promise<void> {
+  if (game.root === undefined) return;
+  await setGame(run, game, "release").catch((error: unknown) => {
+    run.deps.reporter.warn(
+      `${run.deps.redactor.redact(errorMessage(error))} OpsCrew's file beside its unit (${game.unit}) stayed. It does nothing while no restore holds the app, and the next restore, install or removal of the game deletes it.`,
+    );
+  });
 }
 
 /** `lines` run under the app's start lock, which a deploy or a rotation holds while it changes the app. */

@@ -614,8 +614,14 @@ services on extra servers for bare-metal LinuxGSM, so the deploy wouldn't skip t
 - **The agent during a restore.** With a service on another server, the agent refuses `start`,
   `restart` and `game-update` while OpsCrew's hold is in the app's folder. With every service on the
   game host the agent's script is unchanged, so its owner must not start the game from the dashboard
-  during a restore. A reboot during a restore starts the game on either layout, since its unit is
-  enabled.
+  during a restore.
+- **A start by systemd during a restore.** Before OpsCrew stops the game for a restore it puts one file beside
+  the unit, `/etc/systemd/system/<unit>.d/opscrew-restore.conf`, owned by root. While the restore's hold is in
+  the app's folder, systemd then doesn't start the game, at boot or otherwise. The file can only prevent a
+  start. The restore writes it and removes it, within its own approval and as root in the way named above. It
+  can outlive a restore that its user ended by hand; without the hold it does nothing, and the next install,
+  restore or removal of the game deletes it. The server's inspection accepts this file and no other beside the
+  unit. A login that can't become root writes no file, and a reboot then starts the game; the guide says so.
 - **Refused before any change:** moving a live game's service between servers, and retarget of a
   native game with extra servers.
 - **Unchanged:** the agent's bounds and reach, and its script but for the refusal above; the game host's public ports; the

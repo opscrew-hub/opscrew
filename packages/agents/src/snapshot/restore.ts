@@ -69,6 +69,7 @@ import {
   MARKER_COMMANDS,
   type NativeGame,
   nativeGameOf,
+  releaseNativeGame,
   requireGameStopped,
   startNativeGame,
   stopNativeGame,
@@ -877,6 +878,7 @@ async function restoreEach(
   }
   // Its data is whole again: the game first, while the hold still keeps a deploy out.
   const notStarted = game !== undefined && starts ? await startNativeGame(run, game) : undefined;
+  if (game !== undefined && !starts) await releaseNativeGame(run, game);
   const resumed = await release([]);
   if (resumed.exitCode !== 0) {
     const said = scriptSaid(resumed, deps.redactor.redact);

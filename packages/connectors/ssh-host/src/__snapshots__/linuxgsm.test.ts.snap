@@ -236,6 +236,9 @@ if [ "$SEPARATE_AGENT" != "1" ]; then
   rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"
 fi
 
+# A restore's drop-in keeps the game stopped only while a restore holds the app: a stale one goes.
+{ [ -e /srv/apps/armar/.snapshots/.held ] && { [ ! -s /srv/apps/armar/.snapshots/.held ] || head -n 1 /srv/apps/armar/.snapshots/.held | grep -qx -e restore -e ""; }; } || { rm -f /etc/systemd/system/opscrew-gamesrv-armar.service.d/opscrew-restore.conf /etc/systemd/system/opscrew-gamesrv-armar.service.d/opscrew-restore.conf.new && { rmdir /etc/systemd/system/opscrew-gamesrv-armar.service.d 2>/dev/null || true; }; }
+
 systemctl daemon-reload
 systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."
 "
@@ -531,6 +534,9 @@ mv -f "$tmp_jsudo" "$JOURNAL_SUDOERS_PATH"
 if [ "$SEPARATE_AGENT" != "1" ]; then
   rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"
 fi
+
+# A restore's drop-in keeps the game stopped only while a restore holds the app: a stale one goes.
+{ [ -e /srv/apps/armar/.snapshots/.held ] && { [ ! -s /srv/apps/armar/.snapshots/.held ] || head -n 1 /srv/apps/armar/.snapshots/.held | grep -qx -e restore -e ""; }; } || { rm -f /etc/systemd/system/opscrew-gamesrv-armar.service.d/opscrew-restore.conf /etc/systemd/system/opscrew-gamesrv-armar.service.d/opscrew-restore.conf.new && { rmdir /etc/systemd/system/opscrew-gamesrv-armar.service.d 2>/dev/null || true; }; }
 
 systemctl daemon-reload
 systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."
