@@ -108,7 +108,9 @@ CMD mkdir -p /site && echo here >/site/index.html && httpd -p "$PORT" -h /site &
   it("serves each name over TLS, with the value the app was given, unchanged", async () => {
     for (const name of ["localhost", "shop.localhost"]) {
       const url = `https://${name}:18443/`;
-      expect(await curl("--resolve", `${name}:18443:127.0.0.1`, url)).toBe(VALUE);
+      // Caddy is up a moment before it has made the certificate of each name.
+      const retry = ["--retry", "20", "--retry-delay", "1", "--retry-all-errors"];
+      expect(await curl(...retry, "--resolve", `${name}:18443:127.0.0.1`, url)).toBe(VALUE);
     }
   });
 

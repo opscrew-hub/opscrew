@@ -195,7 +195,18 @@ export async function applyCloudChoices(
     deployed !== undefined && deployed.compute !== target.compute && !known("compute")
       ? [`compute=${deployed.compute}`, ...settingsOf(deployed, "compute", known)]
       : [];
-  if (stays.length > 0) {
+  if (deployed !== undefined && deployed.compute === target.compute && otherPreset) {
+    // An option that OpsCrew picked, not the user, changes no sizes of what runs.
+    const sizes = input.presetGiven ? [] : settingsOf(deployed, "compute", known);
+    const now = target.components.compute?.config ?? {};
+    const others = sizes.filter((flag) => chosenIn(flag) !== String(now[pathOf(flag).slice(8)]));
+    stays.push(...others);
+    if (others.length > 0) {
+      lines.push(
+        `The app keeps what it runs with now: ${listText(others)}. An option you choose with \`--option\` changes that.`,
+      );
+    }
+  } else if (stays.length > 0) {
     lines.push(
       `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: once you approve that plan, it deletes the service that runs now, with its address.`,
     );

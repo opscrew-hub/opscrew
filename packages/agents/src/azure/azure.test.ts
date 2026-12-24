@@ -594,7 +594,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         setFlags: [],
         presetGiven: true,
         applyOverrides: ({ target: given }) => {
-          if ("cache" in given.components)
+          if ("cache" in (given as AzureTarget).components)
             throw new OpsCrewError("INVALID_INPUT", "No cache here.");
           throw new Error("the cache left the plan");
         },
