@@ -1,7 +1,8 @@
 # Deploy to Amazon Web Services (AWS)
 
-OpsCrew can deploy your app to **managed AWS services**: Lambda Web Functions, Lightsail Containers,
-ECS Fargate, EC2 + Docker Compose, RDS PostgreSQL/MySQL, S3 + CloudFront, and CloudWatch.
+OpsCrew can deploy your app to **managed AWS services**: ECS on Fargate or EC2, EC2 + Docker
+Compose, Lightsail Containers, Lambda Web Functions, RDS for PostgreSQL or MySQL, ElastiCache for
+Valkey, CloudFront and CloudWatch.
 
 ## 1. Choose AWS
 
@@ -49,15 +50,43 @@ cheaper/higher-availability alternatives:
 
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
-| `aws-lean` | Lambda Web Functions (for stateless Node/Python web apps) or EC2 + Compose / Lightsail Containers | Side projects, low-traffic apps, tight budgets |
-| `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ + S3/CloudFront | Production SaaS with managed upgrades and zero server patching |
-| `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ / Aurora Serverless v2 + ElastiCache Valkey | High-availability workloads with strict uptime needs |
+| `aws-lean` | EC2 + Compose for an app with a database, a cache or workers; otherwise Lightsail Containers, or Lambda Web Functions for an app that reads no environment variable | Side projects, low-traffic apps, tight budgets |
+| `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ | Production SaaS with managed upgrades and zero server patching |
+| `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ | High-availability workloads with strict uptime needs |
 
 Override any individual component decision with repeatable `--set` flags:
 
 ```bash
 npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set pins.noNat=true
 ```
+
+### The app's database and cache
+
+An app that uses PostgreSQL or MySQL gets an RDS database, and one that uses Redis an ElastiCache
+for Valkey cache with one node. Both are in private subnets, where only the app reaches them.
+OpsCrew connects the app to them: it sets `DATABASE_URL`, `REDIS_URL` or your framework's own
+variables.
+
+- **The password is OpsCrew's.** RDS creates the database with a password AWS manages. After the
+  apply you approved, OpsCrew sets one of its own through the RDS API, as the approval says, and
+  writes it to the app's settings. It is never in the infrastructure files or the state. This
+  computer keeps it, and so does the [recovery copy](secrets-recovery.md).
+- **Connections are encrypted.** For `node-postgres`, which would refuse RDS's own certificate
+  authority, the address says `sslmode=no-verify`: the connection is encrypted, on a private
+  network, but the app doesn't check whose certificate it is.
+- **New password:** `npx opscrew rotate database`. On EC2 + Compose it makes the password, and your
+  next `npx opscrew provision` sets it and gives it to the deploy.
+- **Your own database or cache instead:** remove `components.database` or `components.cache` from
+  `opscrew/plan.yaml` and give the app its address in its variable.
+- **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
+  app itself.
+
+Design doesn't offer what OpsCrew can't set up and connect: Aurora, DocumentDB, Keyspaces, a
+database on the instance's own disk, S3 buckets, SES, EventBridge schedules, and a database or cache
+beside Lambda or Lightsail, which don't reach the private network. A plan that names one is refused
+before the apply, and the message says what to do. For files, mail and scheduled jobs, use a service
+of your own and give the app its settings. **An app that already has a bucket of OpsCrew's keeps
+it**, also when you run `design` again.
 
 ## 4. Built-in cost traps & security guardrails
 
@@ -497,9 +526,9 @@ compute receives them in its own way:
 | Compute | How the app gets its values |
 | --- | --- |
 | ECS Fargate, ECS on EC2 | As environment variables. The task definition names each parameter, or each key of the secret, and ECS reads the values with the task's execution role as each task starts. Only that role can read them, and only these. |
-| Lambda | Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
+| Lambda | Design picks Lambda by itself only for an app that reads no variable. Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
-| EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision reads the values from `.env` (or asks for them in a terminal) and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
+| EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision takes the values as above and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
 
 **Every variable in the store needs a value before the app can start.** On ECS a task whose variable has
 no value doesn't start: it stops with an error naming the missing parameter or key, and the
@@ -540,7 +569,8 @@ task or a deployment starts.
   makes a new one. OpsCrew keeps no old value, so there is no undo. If AWS stops answering halfway, OpsCrew says which secrets were written and which aren't confirmed;
   run the same command again, which is safe. Provision also
   writes the values set in its terminal, so don't leave an old one there. On EC2 + Compose, change the
-  value where provision reads it and run `npx opscrew provision`.
+  value where provision reads it and run `npx opscrew provision`. `npx opscrew rotate database` gives
+  the app's RDS database a new password (section 3).
 - **The infrastructure's state:** `terraform.tfstate`, beside the files in the app's infrastructure
   folder, stays on the computer that ran `npx opscrew provision`, and the
   [recovery copy](secrets-recovery.md) doesn't hold it. Keep a copy of it yourself. On a computer
