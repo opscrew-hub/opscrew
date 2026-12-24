@@ -663,8 +663,10 @@ This part is built, and applies once on-demand servers can be turned on.
   can't be brought along: the workflow run shows a warning, that copy gets no requests or new jobs,
   and `app` tries again every minute.
 - **A server that stops answering** gets no requests. If it wasn't on the current release and settings,
-  `app` gives it up after 3 minutes and deletes it, with whatever job it was doing. While the private
-  network of `app` itself is down, no server is given up.
+  `app` gives it up after 3 minutes and deletes it, with whatever job it was doing. When no other
+  server of the app answers either, the private network of `app` itself may be what is down, so it
+  waits 30 minutes. A computer of yours on that network that is off doesn't count. While the private
+  network is off on `app`, no server is given up.
 - **`npx opscrew rotate`** gives created copies a new password or secret before the old one stops
   working. After `rotate network` the load brings new servers in place of the old ones. `rotate
   deploy-key` has nothing to change on them.
@@ -673,6 +675,11 @@ This part is built, and applies once on-demand servers can be turned on.
   off the private network: delete them in your provider's console.
 - **`npx opscrew stop` and `restart`** stop created copies and delete their servers, a worker's once its
   job is done. The load brings new ones when the app runs again.
+- **Taking servers on demand out of the plan, or `npx opscrew destroy`**, stops every created copy
+  first (a worker finishes its job within its grace period), then deletes the servers and last the
+  program and the credential that made them. Until that is done, no deploy, rotation or promotion
+  starts a copy there again. If `app` doesn't answer, `npx opscrew provision` deletes the servers from
+  your computer.
 - **A canary can't start while a created web copy gets requests**, since its visitors would get the
   current release only. Wait until the load is lower and `npx opscrew status` shows none, or end them:
   set `scaling.autoscale.minCopies` and `maxCopies` to 1 with `allowScaleInRemoval: true`, run
