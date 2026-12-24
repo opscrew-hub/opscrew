@@ -24,6 +24,7 @@ import {
   APP_SERVER,
   type CloudProvider,
   type DeployPlan,
+  isCloudProvider,
   type PlanService,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -161,8 +162,10 @@ async function knownServer(
         ? [{ address, type: address.slice(module.length).split(".")[0] as string }]
         : [],
     );
-    const at = CLOUD_PROVIDERS.find(({ id }) => held.some((each) => isServerOf(id, each)));
-    if (at !== undefined) return { name, provider: at.id };
+    const at = CLOUD_PROVIDERS.map(({ id }) => id)
+      .filter(isCloudProvider)
+      .find((id) => held.some((each) => isServerOf(id, each)));
+    if (at !== undefined) return { name, provider: at };
   }
   // Its address alone, without its place in the state: only asking there is left.
   if (record.servers?.[name] !== undefined) return { name, provider: undefined };

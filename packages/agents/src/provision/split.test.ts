@@ -32,13 +32,14 @@ import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { openPublicSsh } from "../secure/public-ssh";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { lastServerSetup } from "../shared/host-plan";
+import { ensureStatePassphrase } from "../shared/secret-files";
 import { hasDeployment, reopenedPlan } from "../shared/server-address";
 import {
   readServerAddresses,
   recordOwnServer,
   updateServerAddresses,
 } from "../shared/server-record";
-import { ensureDeployKey, ensureStatePassphrase } from "../shared/ssh-keys";
+import { ensureDeployKey } from "../shared/ssh-keys";
 import { writeKnownHost } from "../shared/wait";
 import {
   createProject,
@@ -1859,8 +1860,8 @@ describe.skipIf(!findExecutable("git"))("provision --server-lost <name> (105)", 
 
     await runProvision(s.deps, { services: s.services });
     expect(titles(s, "host-apply").filter((title) => title.includes("old"))).toEqual([]);
-    const committed = await s.git(s.root, "show", "HEAD:.github/workflows/deploy.yml");
-    expect(committed).not.toContain("OPSCREW_SERVER_OLD");
+    const workflow = await readFile(join(s.root, ".github/workflows/opscrew-deploy.yml"), "utf8");
+    expect(workflow).not.toContain("OPSCREW_SERVER_OLD");
   });
 
   it("refuses a server that answers with its recorded host key, and one it can't place", async () => {
