@@ -27,6 +27,7 @@ import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint, requireNoLeftPool } from "../shared";
 import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
+import { holdUnit } from "../shared/hold-unit";
 import { refuseMailServer } from "../shared/mail-server";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
@@ -208,7 +209,7 @@ export async function controlApp(
     const hold = facts.held === undefined ? undefined : parseHold(facts.held);
     // The containers that are there may start under some holds: see core's table.
     if (hold !== undefined && (HOLD_STOPS[hold.by] as readonly string[]).includes("app-control")) {
-      const { who, end } = describeHold(hold, flags);
+      const { who, end } = describeHold(hold, flags, holdUnit(plan));
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${who} holds the app on server ${serverName}. ${NOTHING_CHANGED}`,

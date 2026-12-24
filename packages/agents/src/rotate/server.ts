@@ -68,6 +68,7 @@ import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
 import { codeOf, continued, hintOf } from "../shared/errors";
+import { holdUnit } from "../shared/hold-unit";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
 import { READ_TIMEOUT_MS, scriptSaid } from "../snapshot/hosts";
@@ -427,7 +428,7 @@ async function requireReadyServers(
           `Finish it by running its \`opscrew rotate\` again, or put its old values back with its \`--undo\`, then run \`${again}\`.`,
         );
       case "held": {
-        const { who, end } = describeHold(parseHold(what), flags);
+        const { who, end } = describeHold(parseHold(what), flags, holdUnit(plan));
         throw refuse(
           `On ${host.words}, ${who.charAt(0).toLowerCase()}${who.slice(1)} holds the app, so its credentials can't change now.`,
           end,
