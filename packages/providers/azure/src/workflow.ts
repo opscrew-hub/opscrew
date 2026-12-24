@@ -4,10 +4,20 @@
  * Uses `azure/login@v2` with Federated Identity Credentials (`id-token: write`, ZERO stored client
  * secrets) and pins the job's GitHub `environment:` to match `azurerm_federated_identity_credential`'s
  * `subject = "repo:<owner>/<repo>:environment:<env>"`.
+ *
+ * Each deploy pushes the image to the app's own registry and gives the app its settings (issue
+ * #540): its variables as references to their secrets in the Key Vault, never a value.
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
-import { azureAppResourceName, azureResourceGroupName } from "./connector";
+import {
+  azureAppResourceName,
+  azureKeyVaultName,
+  azureRegistryName,
+  azureResourceGroupName,
+  azureRuntimeIdentityName,
+} from "./connector";
+import { azureSecretReferences, hasOwnRegistry } from "./services";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
 export const AZURE_WORKFLOW_ACTIONS = {
@@ -29,6 +39,12 @@ export interface RenderAzureWorkflowInput {
   readonly dockerfile?: string;
   /** Values the image's build reads and a browser gets anyway, by name. */
   readonly buildArgs?: Readonly<Record<string, string>>;
+  /** The app's port in its container. */
+  readonly containerPort?: number;
+  /** The app's variables whose values the Key Vault has. */
+  readonly secretNames?: readonly string[];
+  /** The app's plain settings, for Container Apps. */
+  readonly appEnv?: Readonly<Record<string, string>>;
 }
 
 /** Escapes a scalar for safe inclusion inside YAML double quotes. */
@@ -41,6 +57,9 @@ function yamlString(value: string): string {
     .replace(/\t/g, "\\t")}"`;
 }
 
+/** `value` for a step's `env`, where `${{` is the value's own text, not an expression of GitHub's. */
+const literal = (value: string) => yamlString(value).replaceAll("${{", "${{ '${{' }}");
+
 /** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
 function buildInputs(input: {
   readonly dockerfile?: string;
@@ -52,11 +71,7 @@ function buildInputs(input: {
   const file = input.dockerfile;
   return {
     env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
-      // `${{` in a value is the value's own text, not an expression of GitHub's.
-      .map(
-        ([name, value]) =>
-          `\n          ${name}: ${yamlString(value).replaceAll("${{", "${{ '${{' }}")}`,
-      )
+      .map(([name, value]) => `\n          ${name}: ${literal(value)}`)
       .join(""),
     flags: `${file === undefined ? "" : ' -f "$DOCKERFILE"'}${args.map(([name]) => ` --build-arg ${name}`).join("")}`,
   };
@@ -66,6 +81,10 @@ function buildInputs(input: {
 function safeVarName(name: string, fallback: string): string {
   return /^[A-Z][A-Z0-9_]*$/.test(name) ? name : fallback;
 }
+
+/** A shell command over several lines, one argument of `args` on each. */
+const command = (start: string, args: readonly string[]) =>
+  [start, ...args.map((arg) => `            ${arg}`)].join(" \\\n");
 
 export function renderAzureDeployWorkflow(
   input: RenderAzureWorkflowInput,
@@ -80,17 +99,57 @@ export function renderAzureDeployWorkflow(
   const rgName = azureResourceGroupName(input.appName, input.environment);
   const appResourceName = azureAppResourceName(input.appName, input.environment);
 
+  const ownRegistry = hasOwnRegistry(input.target);
+  const references = azureSecretReferences(input.secretNames ?? []);
+  const plain = Object.entries({
+    ...(input.containerPort === undefined ? {} : { PORT: String(input.containerPort) }),
+    ...input.appEnv,
+  }).sort(([a], [b]) => (a < b ? -1 : 1));
+  const vaultEnv =
+    references.length === 0
+      ? ""
+      : `
+          VAULT_URL: ${yamlString(`https://${azureKeyVaultName(input.appName, input.environment)}.vault.azure.net`)}`;
+
   let deployStep: string;
   if (input.target.compute === "app-service") {
-    deployStep = `      - name: Deploy container image to Azure App Service
+    const settings = [
+      ...(input.containerPort === undefined
+        ? []
+        : [`"PORT=${input.containerPort}"`, `"WEBSITES_PORT=${input.containerPort}"`]),
+      ...(ownRegistry ? ['"DOCKER_REGISTRY_SERVER_URL=https://$REGISTRY"'] : []),
+      ...references.map(
+        ({ variable, vaultName }) =>
+          `"${variable}=@Microsoft.KeyVault(SecretUri=$VAULT_URL/secrets/${vaultName})"`,
+      ),
+    ];
+    const setSettings =
+      settings.length === 0
+        ? ""
+        : `${command("          az webapp config appsettings set", [
+            '--resource-group "$RG_NAME"',
+            '--name "$WEBAPP_NAME"',
+            "--output none",
+            "--settings",
+            ...settings,
+          ])}
+`;
+    deployStep = `      - name: Deploy the image and the app's settings to Azure App Service
         env:
           RG_NAME: ${yamlString(rgName)}
           WEBAPP_NAME: ${yamlString(appResourceName)}
-          IMAGE_REF: \${{ steps.build.outputs.image }}
+          IMAGE_REF: \${{ steps.build.outputs.image }}${
+            ownRegistry
+              ? `
+          REGISTRY: \${{ steps.registry.outputs.server }}`
+              : ""
+          }${vaultEnv}
         run: |
-          az webapp config container set \\
+          set -euo pipefail
+${setSettings}          az webapp config container set \\
             --resource-group "$RG_NAME" \\
             --name "$WEBAPP_NAME" \\
+            --output none \\
             --container-image-name "$IMAGE_REF"
           az webapp restart --resource-group "$RG_NAME" --name "$WEBAPP_NAME"`;
   } else if (input.target.compute === "vm-compose") {
@@ -106,17 +165,84 @@ export function renderAzureDeployWorkflow(
             --command-id RunShellScript \\
             --scripts "docker pull '$IMAGE_REF' && docker compose -f /opt/opscrew/compose.yml up -d"`;
   } else {
-    deployStep = `      - name: Deploy container revision to Azure Container Apps
+    // Each value in the step's environment under a name of its own, so none is read by the shell.
+    const plainEnv = plain
+      .map(([, value], index) => `\n          SETTING_${index + 1}: ${literal(value)}`)
+      .join("");
+    const identity = `/subscriptions/\${{ vars.${subscriptionIdVar} }}/resourceGroups/${rgName}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${azureRuntimeIdentityName(input.appName, input.environment)}`;
+    const setSecrets =
+      references.length === 0
+        ? ""
+        : `${command("          az containerapp secret set", [
+            '--resource-group "$RG_NAME"',
+            '--name "$CONTAINER_APP"',
+            "--output none",
+            "--secrets",
+            ...references.map(
+              ({ vaultName, appName }) =>
+                `"${appName}=keyvaultref:$VAULT_URL/secrets/${vaultName},identityref:$APP_IDENTITY"`,
+            ),
+          ])}
+`;
+    deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
         env:
           RG_NAME: ${yamlString(rgName)}
           CONTAINER_APP: ${yamlString(appResourceName)}
-          IMAGE_REF: \${{ steps.build.outputs.image }}
+          IMAGE_REF: \${{ steps.build.outputs.image }}${vaultEnv}${
+            references.length === 0
+              ? ""
+              : `
+          APP_IDENTITY: ${yamlString(identity)}`
+          }${plainEnv}
         run: |
-          az containerapp update \\
-            --resource-group "$RG_NAME" \\
-            --name "$CONTAINER_APP" \\
-            --image "$IMAGE_REF"`;
+          set -euo pipefail
+${setSecrets}          # The last variable makes a copy of its own of every run, so one started again reads the
+          # secrets again.
+${command("          az containerapp update", [
+  '--resource-group "$RG_NAME"',
+  '--name "$CONTAINER_APP"',
+  "--output none",
+  '--image "$IMAGE_REF"',
+  "--replace-env-vars",
+  ...plain.map(([name], index) => `"${name}=$SETTING_${index + 1}"`),
+  ...references.map(({ variable, appName }) => `"${variable}=secretref:${appName}"`),
+  '"OPSCREW_DEPLOY=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
+])}`;
   }
+
+  const signIn = `      - name: Authenticate to Azure via GitHub OIDC (keyless)
+        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
+        with:
+          client-id: \${{ vars.${clientIdVar} }}
+          tenant-id: \${{ vars.${tenantIdVar} }}
+          subscription-id: \${{ vars.${subscriptionIdVar} }}
+`;
+  const { prefix, key } = azureRegistryName(input.appName, input.environment);
+  const registry = ownRegistry
+    ? `${signIn}
+      - name: Sign in to the app's own container registry
+        id: registry
+        env:
+          SUBSCRIPTION_ID: \${{ vars.${subscriptionIdVar} }}
+          REGISTRY_PREFIX: ${yamlString(prefix)}
+          REGISTRY_KEY: ${yamlString(key)}
+        run: |
+          set -euo pipefail
+          subscription=$(printf '%s' "$SUBSCRIPTION_ID" | tr '[:upper:]' '[:lower:]')
+          suffix=$(printf '%s' "$subscription/$REGISTRY_KEY" | sha256sum | cut -c1-8)
+          az acr login --name "$REGISTRY_PREFIX$suffix"
+          echo "server=$REGISTRY_PREFIX$suffix.azurecr.io" >> "$GITHUB_OUTPUT"
+`
+    : `      - name: Log in to GitHub Container Registry
+        uses: ${AZURE_WORKFLOW_ACTIONS.login}
+        with:
+          registry: ghcr.io
+          username: \${{ github.actor }}
+          password: \${{ secrets.GITHUB_TOKEN }}
+`;
+  const imageName = ownRegistry
+    ? `\${{ steps.registry.outputs.server }}/${input.appName}`
+    : `ghcr.io/\${{ github.repository }}`;
 
   const content = `# Generated by OpsCrew (@opscrew/provider-azure, Feature 038)
 # Keyless OIDC deployment: zero static Azure client secrets stored in GitHub.
@@ -130,8 +256,7 @@ on:
 
 permissions:
   id-token: write
-  contents: read
-  packages: write
+  contents: read${ownRegistry ? "" : "\n  packages: write"}
 
 concurrency:
   group: ${yamlString(`opscrew-azure-${input.appName}-${input.environment}`)}
@@ -145,17 +270,11 @@ jobs:
       - name: Checkout repository
         uses: ${AZURE_WORKFLOW_ACTIONS.checkout}
 
-      - name: Log in to GitHub Container Registry
-        uses: ${AZURE_WORKFLOW_ACTIONS.login}
-        with:
-          registry: ghcr.io
-          username: \${{ github.actor }}
-          password: \${{ secrets.GITHUB_TOKEN }}
-
+${registry}
       - name: Build and push container image
         id: build
         env:
-          IMAGE_NAME: ghcr.io/\${{ github.repository }}${build.env}
+          IMAGE_NAME: ${imageName}${build.env}
         run: |
           IMAGE_LOWER=$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
           IMAGE_TAG="$IMAGE_LOWER:\${{ github.sha }}"
@@ -163,14 +282,12 @@ jobs:
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Authenticate to Azure via GitHub OIDC (keyless)
-        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
-        with:
-          client-id: \${{ vars.${clientIdVar} }}
-          tenant-id: \${{ vars.${tenantIdVar} }}
-          subscription-id: \${{ vars.${subscriptionIdVar} }}
-
-${deployStep}
+${
+  ownRegistry
+    ? ""
+    : `${signIn}
+`
+}${deployStep}
 `;
 
   return {

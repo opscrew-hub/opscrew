@@ -59,6 +59,7 @@ import {
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import {
   type AzurePluginOptions,
+  azureEngineEnv,
   loadAzurePlugin,
   requireAzureTarget,
   resolveAzureConnector,
@@ -207,9 +208,10 @@ interface Round {
  * the domain on Cloudflare and no zone, stops before anything changes.
  */
 export async function runAzureProvision(
-  deps: PhaseDeps,
+  phase: PhaseDeps,
   options: RunAzureProvisionOptions,
 ): Promise<AzureProvisionResult> {
+  const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAzureTarget(plan);
   const zone = options.cloudflare;
@@ -305,8 +307,15 @@ export async function runAzureProvision(
     branch: plan.cicd.branch,
     ...(values.names.length > 0 ? { secretNames: values.names } : {}),
     ...managedBuildInputs(plan, values),
-    imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
+    containerPort: requireWebProcess(plan, "the Azure render").port,
+    ...managedRenderInputs(plan),
+    imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
+  if (target.components.registry === undefined && target.compute !== "vm-compose") {
+    deps.reporter.warn(
+      "This plan is from before OpsCrew gave an app on Azure a container registry of its own. Azure can start the app's image from GitHub's registry only when that package is public. Run `opscrew design` again for a registry of its own (about $5 a month).",
+    );
+  }
   safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
   const workflowRendered: RenderedFile = {
     path: plan.cicd.workflowPath,

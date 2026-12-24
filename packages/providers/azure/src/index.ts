@@ -10,6 +10,7 @@ import { renderAzureHcl } from "./hcl";
 import { applyAzureOverrides, parseAzureSetFlag } from "./overrides";
 import { AZURE_REGIONS } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
+import { azureAppServices } from "./services";
 import { renderAzureDeployWorkflow } from "./workflow";
 
 const CONTRACT_VERSION = 1 as const;
@@ -18,6 +19,7 @@ export {
   type AzureCredentials,
   AzureProviderError,
   azureAppResourceName,
+  azureDatabaseInstance,
   azureDbServerName,
   azureKeyVaultName,
   azureResourceGroupName,
@@ -132,6 +134,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       warnings: result.warnings,
     };
   },
+  appServices: ({ target }) => azureAppServices(StandaloneAzureTargetSchema.parse(target)),
   renderHcl: (input) => {
     const parts = input.githubRepo.trim().split("/");
     const owner = parts[0]?.trim();
@@ -174,8 +177,11 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         : { subscriptionIdVar: input.subscriptionIdVar }),
       ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
       ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
+      ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
     }),
-  workflowTemplate: { id: "azure-deploy", revision: 1 },
+  workflowTemplate: { id: "azure-deploy", revision: 2 },
 };
 
 export default AZURE_MANAGED_PROVIDER;

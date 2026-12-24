@@ -20,6 +20,11 @@ import type {
 } from "@opscrew/contracts";
 
 const ARM_BASE = "https://management.azure.com";
+/** The keys of an Azure Managed Redis are read with this version of its API. */
+const REDIS_API_VERSION = "2025-07-01";
+const VAULT_API_VERSION = "7.4";
+/** Azure gives a new role in up to ten minutes: how long a first write waits for it. */
+const ROLE_WAIT = { tries: 40, ms: 15_000 };
 const LOG_ANALYTICS_BASE = "https://api.loganalytics.io";
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
@@ -82,6 +87,38 @@ export function azureKeyVaultName(appName: string, environment: string): string 
   return `${prefix}-${suffix}`;
 }
 
+/** The identity the app runs as, and reads its secrets and its image with. */
+export function azureRuntimeIdentityName(appName: string, environment: string): string {
+  return `id-opscrew-runtime-${appName}-${environment}`;
+}
+
+/**
+ * The app's container registry: its name is `prefix` and the first eight hexadecimal digits of the
+ * SHA-256 of `<subscription id, lower case>/<key>`, so the infrastructure and the deploy workflow
+ * each work it out.
+ */
+export function azureRegistryName(
+  appName: string,
+  environment: string,
+): { prefix: string; key: string } {
+  const plain = `${appName}${environment}`.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return { prefix: `cr${plain.slice(0, 38)}`, key: `${appName}/${environment}` };
+}
+
+/** The app's database server as `setDatabasePassword` takes it. */
+export function azureDatabaseInstance(
+  appName: string,
+  environment: string,
+  engine: "postgresql" | "mysql",
+): string {
+  return `${azureResourceGroupName(appName, environment)}/${engine}/${azureDbServerName(appName, environment)}`;
+}
+
+/** A Key Vault's secret for the app's variable `name`: a vault takes no underscore. */
+export function azureVaultSecretName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9-]/g, "-");
+}
+
 /** Each engine's Flexible Server API: its version that has the backups' calls, by its reference. */
 const FLEXIBLE_SERVERS = {
   postgres: {
@@ -105,7 +142,9 @@ function databaseApi(service: string) {
 /** The app's resource group, from its database server's name (`azureDbServerName`). */
 const resourceGroupOf = (server: string) => `rg-${server.replace(/-db$/, "")}`;
 
-/** The most pages one read of the backups asks for. */
+const VAULT_URL_RE = /^https:\/\/[a-z0-9-]+\.vault\.azure\.net$/i;
+
+/** The most pages one read of the backups or of a Key Vault's names asks for. */
 const MAX_PAGES = 20;
 
 function readCredentials(env: Readonly<Record<string, string | undefined>>): AzureCredentials {
@@ -259,10 +298,10 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
   }
 
   async function armRequest(
-    method: "GET" | "PUT" | "POST" | "DELETE",
+    method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE",
     urlPath: string,
     payload?: unknown,
-  ): Promise<{ status: number; json?: unknown; text: string }> {
+  ): Promise<{ status: number; json?: unknown; text: string; headers: Headers }> {
     const { token, subscriptionId } = await acquireToken("https://management.azure.com/.default");
     const url = `${ARM_BASE}${urlPath.replace("{subscriptionId}", encodeURIComponent(subscriptionId))}`;
     const res = await deps.fetch(url, {
@@ -280,7 +319,64 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     } catch {
       json = undefined;
     }
-    return { status: res.status, json, text };
+    return { status: res.status, json, text, headers: res.headers };
+  }
+
+  const succeeded = (status: number) => status >= 200 && status < 300;
+
+  /**
+   * Waits for the change `started` began to finish at Azure, where its headers say: at
+   * `Azure-AsyncOperation`, whose answer has a status, or else at `Location`, which answers 202
+   * until then.
+   */
+  async function finished(started: { status: number; headers: Headers }, what: string) {
+    const operation = started.headers.get("azure-asyncoperation");
+    const link = operation ?? started.headers.get("location");
+    if (started.status !== 202 && operation === null) return;
+    if (link === null || !link.startsWith(`${ARM_BASE}/`)) {
+      // The token goes to Azure's own API alone.
+      throw new AzureProviderError(
+        "PROVIDER_ERROR",
+        `Azure took ${what}, but didn't say where its progress is, so OpsCrew can't tell whether it is done.`,
+      );
+    }
+    for (let attempt = 0; attempt < maxPolls; attempt++) {
+      const poll = await armRequest("GET", link.slice(ARM_BASE.length));
+      const status = isObject(poll.json) ? poll.json.status : undefined;
+      const failed = !succeeded(poll.status) || status === "Failed" || status === "Canceled";
+      if (failed) {
+        throw new AzureProviderError(
+          "COMMAND_FAILED",
+          `Azure could not finish ${what} (HTTP ${poll.status}): ${answered(poll.text)}`,
+        );
+      }
+      if (operation === null ? poll.status !== 202 : status === "Succeeded") return;
+      await sleep(5_000);
+    }
+    throw new AzureProviderError(
+      "COMMAND_FAILED",
+      `Azure is still working on ${what} after ${Math.round((maxPolls * 5) / 60)} minutes.`,
+    );
+  }
+
+  /** The app's Key Vault: the one of the infrastructure's outputs, else by its name if it exists. */
+  async function vaultUrlOf(appName: string, environment: string): Promise<string | undefined> {
+    const named = deps.env.AZURE_KEY_VAULT_URL?.trim().replace(/\/+$/, "");
+    if (named && VAULT_URL_RE.test(named)) return named;
+    const vault = azureKeyVaultName(appName, environment);
+    const rg = azureResourceGroupName(appName, environment);
+    const res = await armRequest(
+      "GET",
+      `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.KeyVault/vaults/${encodeURIComponent(vault)}?api-version=2023-07-01`,
+    );
+    if (res.status === 404) return undefined;
+    if (!succeeded(res.status)) {
+      throw new AzureProviderError(
+        "COMMAND_FAILED",
+        `Azure didn't say whether the app's Key Vault ${vault} exists (HTTP ${res.status}): ${answered(res.text)}`,
+      );
+    }
+    return `https://${vault}.vault.azure.net`;
   }
 
   return {
@@ -495,7 +591,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
     async writeSecrets(input): Promise<{ readonly written: readonly string[] }> {
       const { token } = await acquireToken("https://vault.azure.net/.default");
       const vaultUrl = deps.env.AZURE_KEY_VAULT_URL?.trim().replace(/\/+$/, "");
-      if (!vaultUrl || !/^https:\/\/[a-z0-9-]+\.vault\.azure\.net$/i.test(vaultUrl)) {
+      if (!vaultUrl || !VAULT_URL_RE.test(vaultUrl)) {
         throw new AzureProviderError(
           "PHASE_PRECONDITION",
           "AZURE_KEY_VAULT_URL must be set to a valid https://<vault>.vault.azure.net URL to write secrets out-of-band.",
@@ -505,7 +601,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       const sanitizedToRaw = new Map<string, string>();
       const prepared: Array<{ kvName: string; value: string; description?: string }> = [];
       for (const secret of input.secrets) {
-        const kvName = secret.name.replace(/[^a-zA-Z0-9-]/g, "-");
+        const kvName = azureVaultSecretName(secret.name);
         const existing = sanitizedToRaw.get(kvName.toLowerCase());
         if (existing !== undefined && existing !== secret.name) {
           throw new AzureProviderError(
@@ -524,20 +620,32 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       const written: string[] = [];
       try {
         for (const item of prepared) {
-          const url = `${vaultUrl}/secrets/${encodeURIComponent(item.kvName)}?api-version=7.4`;
-          const res = await deps.fetch(url, {
-            method: "PUT",
-            headers: {
-              authorization: `Bearer ${token}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              value: item.value,
-              ...(item.description ? { contentType: item.description } : {}),
-            }),
-          });
+          const url = `${vaultUrl}/secrets/${encodeURIComponent(item.kvName)}?api-version=${VAULT_API_VERSION}`;
+          const put = () =>
+            deps.fetch(url, {
+              method: "PUT",
+              headers: {
+                authorization: `Bearer ${token}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                value: item.value,
+                ...(item.description ? { contentType: item.description } : {}),
+              }),
+            });
+          let res = await put();
+          let text = res.ok ? "" : await res.text();
+          // The infrastructure gave whoever runs this the role to write a moment ago.
+          for (
+            let tries = 1;
+            res.status === 403 && /ForbiddenByRbac/.test(text) && tries < ROLE_WAIT.tries;
+            tries++
+          ) {
+            await sleep(ROLE_WAIT.ms);
+            res = await put();
+            text = res.ok ? "" : await res.text();
+          }
           if (!res.ok) {
-            const text = await res.text();
             throw new AzureProviderError(
               "COMMAND_FAILED",
               deps.redactor.redact(
@@ -559,6 +667,124 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         throw Object.assign(own, { written });
       }
       return { written };
+    },
+
+    async storedSecrets(input): Promise<readonly string[]> {
+      if (input.names.length === 0) return [];
+      // First, so a missing token for the vault is said before anything is planned or applied.
+      const { token } = await acquireToken("https://vault.azure.net/.default");
+      const vaultUrl = await vaultUrlOf(input.appName, input.environment);
+      if (vaultUrl === undefined) return [];
+      const there = new Set<string>();
+      let next: string | undefined = `${vaultUrl}/secrets?api-version=${VAULT_API_VERSION}`;
+      for (let page = 0; next !== undefined; page++) {
+        // The answer has the names alone, never a value.
+        const res = await deps.fetch(next, { headers: { authorization: `Bearer ${token}` } });
+        const text = await res.text();
+        if (!res.ok || page === MAX_PAGES) {
+          throw new AzureProviderError(
+            "COMMAND_FAILED",
+            res.ok
+              ? `The Key Vault ${vaultUrl} has more secrets than OpsCrew reads, so it can't tell which of the app's values are there.`
+              : `The Key Vault ${vaultUrl} didn't list its secrets' names (HTTP ${res.status}): ${answered(text)}`,
+            res.status === 403
+              ? {
+                  hint: "Give the identity you run OpsCrew with the role Key Vault Secrets Officer on that vault, then try again. A role that was just given can take ten minutes.",
+                }
+              : {},
+          );
+        }
+        let body: unknown;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = undefined;
+        }
+        const items = isObject(body) && Array.isArray(body.value) ? body.value : [];
+        for (const item of items.filter(isObject)) {
+          const enabled = !isObject(item.attributes) || item.attributes.enabled !== false;
+          const name = typeof item.id === "string" ? item.id.split("/").at(-1) : undefined;
+          if (enabled && name !== undefined) there.add(name.toLowerCase());
+        }
+        const link = isObject(body) && typeof body.nextLink === "string" ? body.nextLink : "";
+        // The vault writes its own port into the link; the token goes to the vault alone.
+        if (link !== "" && new URL(link).origin !== new URL(vaultUrl).origin) {
+          throw new AzureProviderError(
+            "PROVIDER_ERROR",
+            "The Key Vault's list of secrets goes on at an address that isn't the vault, so OpsCrew stopped reading it.",
+          );
+        }
+        next = link === "" ? undefined : link;
+      }
+      return input.names.filter((name) => there.has(azureVaultSecretName(name).toLowerCase()));
+    },
+
+    async setDatabasePassword(input): Promise<void> {
+      const [rg = "", engine = "", server = "", ...rest] = input.instance.split("/");
+      if (rg === "" || server === "" || rest.length > 0 || !/^(postgresql|mysql)$/.test(engine)) {
+        throw new AzureProviderError(
+          "INVALID_INPUT",
+          `"${input.instance}" names no database server of OpsCrew's on Azure.`,
+        );
+      }
+      const { namespace, apiVersion } = databaseApi(engine);
+      const serverPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(server)}?api-version=${apiVersion}`;
+      const current = await armRequest("GET", serverPath);
+      const login =
+        isObject(current.json) && isObject(current.json.properties)
+          ? current.json.properties.administratorLogin
+          : undefined;
+      if (!succeeded(current.status)) {
+        throw new AzureProviderError(
+          "COMMAND_FAILED",
+          `Azure didn't give the database server ${server} (HTTP ${current.status}): ${answered(current.text)}`,
+        );
+      }
+      if (login !== input.user) {
+        // The call below changes the administrator's password, whoever that is.
+        throw new AzureProviderError(
+          "PHASE_PRECONDITION",
+          `The database server ${server} has ${typeof login === "string" && login !== "" ? `the administrator ${login}` : "no administrator with a password"}, not ${input.user}.`,
+        );
+      }
+      const change = () =>
+        armRequest("PATCH", serverPath, {
+          properties: { administratorLoginPassword: input.password },
+        });
+      let res = await change();
+      // Azure makes one change of a server at a time, and the apply's last one can still run.
+      for (let tries = 1; res.status === 409 && tries < maxPolls; tries++) {
+        await sleep(10_000);
+        res = await change();
+      }
+      if (!succeeded(res.status)) {
+        throw new AzureProviderError(
+          "COMMAND_FAILED",
+          `Azure refused the new password (HTTP ${res.status}): ${answered(res.text)}`,
+        );
+      }
+      await finished(res, "the change of the password");
+    },
+
+    async readCachePassword(input): Promise<string | undefined> {
+      const [rg = "", cache = ""] = input.instance.split("/");
+      const res = await armRequest(
+        "POST",
+        `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.Cache/redisEnterprise/${encodeURIComponent(cache)}/databases/default/listKeys?api-version=${REDIS_API_VERSION}`,
+      );
+      // Deleted at Azure by hand: the next apply makes it again.
+      if (res.status === 404) return undefined;
+      const key = isObject(res.json) ? res.json.primaryKey : undefined;
+      if (succeeded(res.status) && typeof key === "string" && key !== "") {
+        deps.redactor.addLiteral(key, "azure-cache-key");
+        return key;
+      }
+      throw new AzureProviderError(
+        "COMMAND_FAILED",
+        succeeded(res.status)
+          ? `Azure gave no access key for the cache ${cache}.`
+          : `Azure didn't give the access key of the cache ${cache} (HTTP ${res.status}): ${answered(res.text)}`,
+      );
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {

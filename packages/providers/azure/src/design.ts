@@ -144,6 +144,13 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
       monthlyCostUsd: 0,
       config: { natGateway: false, privateDnsZone: true },
     },
+    registry: {
+      service: "container-registry",
+      why: "Azure Container Registry Basic (10 GB): your own registry for the app's image, which the app reads with its managed identity, so the image stays private and no registry password is stored.",
+      alternatives: [],
+      monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.containerRegistryBasicMonthly, region),
+      config: { sku: "Basic" },
+    },
     secrets: {
       service: "key-vault",
       why: "Azure Key Vault Standard ($0/mo base) with RBAC and purge protection; values populated out-of-band (never in .tfstate).",
@@ -218,7 +225,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
     const ha = preset === "production-ha";
     components.cache = {
       service: "managed-redis",
-      why: "Azure Managed Redis (azurerm_managed_redis) replaces retiring Azure Cache for Redis with private VNet access.",
+      why: "Azure Managed Redis (azurerm_managed_redis) replaces retiring Azure Cache for Redis with private VNet access; any Redis client signs in with the cache's own key.",
       alternatives: [
         {
           service: "azure-cache-for-redis",
@@ -233,7 +240,10 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
           : AZURE_UNIT_RATES_USD.managedRedisB0Monthly,
         region,
       ),
-      config: { sku: ha ? "Balanced_B1" : "Balanced_B0", highAvailability: ha },
+      config: {
+        sku: ha ? "Balanced_B1" : "Balanced_B0",
+        highAvailability: ha,
+      },
     };
   }
 

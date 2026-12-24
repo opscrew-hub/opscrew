@@ -70,6 +70,28 @@ export function resolveAzureConnector(
   });
 }
 
+/**
+ * `env` for the infrastructure engine: its Azure providers read a service principal and the
+ * subscription only from `ARM_*`, and the user sets `AZURE_*` for OpsCrew. The user's own `ARM_*`
+ * stay as they are.
+ */
+export function azureEngineEnv(env: PhaseDeps["env"]): PhaseDeps["env"] {
+  const own = Object.fromEntries(
+    ["SUBSCRIPTION_ID", "TENANT_ID", "CLIENT_ID", "CLIENT_SECRET"].flatMap((name) => {
+      const value = env[`AZURE_${name}`]?.trim();
+      return value ? [[`ARM_${name}`, value]] : [];
+    }),
+  );
+  // A service principal of the user's own is not mixed with this one.
+  const signedIn = ["ARM_CLIENT_ID", "ARM_USE_OIDC", "ARM_USE_MSI"].some((name) => env[name]);
+  const { ARM_SUBSCRIPTION_ID, ...signIn } = own;
+  return {
+    ...(ARM_SUBSCRIPTION_ID === undefined ? {} : { ARM_SUBSCRIPTION_ID }),
+    ...(signedIn ? {} : signIn),
+    ...env,
+  };
+}
+
 export function requireAzureTarget(plan: DeployPlan): AzureTarget {
   if (plan.target.provider !== "azure") {
     throw new OpsCrewError(

@@ -49,6 +49,7 @@ import {
 } from "../shared/managed-dns-removal";
 import {
   type AzurePluginOptions,
+  azureEngineEnv,
   loadAzurePlugin,
   requireAzureTarget,
   resolveAzureConnector,
@@ -224,12 +225,13 @@ export async function runAzureVerify(
 
 /** `opscrew drift` for Azure targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAzureDrift(
-  deps: PhaseDeps,
+  phase: PhaseDeps,
   options: AzurePlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
   },
 ): Promise<DriftReport> {
+  const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const { port } = requireWebProcess(plan, "the Azure render");
   const plugin = await loadAzurePlugin(deps, options);
@@ -536,7 +538,7 @@ export async function runAzureAdvise(
  * for the user to delete by hand.
  */
 export async function runAzureDestroy(
-  deps: PhaseDeps,
+  phase: PhaseDeps,
   options: AzurePlanInput & { readonly engine: IacEngine },
 ): Promise<{
   readonly planSummary: PlanSummary;
@@ -544,6 +546,7 @@ export async function runAzureDestroy(
   /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
   readonly recordsLeft: readonly string[];
 }> {
+  const deps: PhaseDeps = { ...phase, env: azureEngineEnv(phase.env) };
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   const planFile = path.join(deps.paths.stateDir, `azure-destroy-${deps.paths.environment}.tfplan`);
