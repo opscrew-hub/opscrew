@@ -66,7 +66,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
-import { cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
+import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
   deployedStep,
@@ -1468,6 +1468,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     sshOpts,
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+    ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
@@ -2300,6 +2301,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     dir,
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
+    ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),

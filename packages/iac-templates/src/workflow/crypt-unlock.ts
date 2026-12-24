@@ -13,6 +13,7 @@ import { APPS_DIR } from "../edge";
 import { IMAGES } from "../pins";
 import { CRYPT_MOVE_FILE, cryptMountPoint, UNLOCK_SCRIPT } from "../runtime/crypt-paths";
 import { shellQuote } from "../runtime/services";
+import type { On } from "./env-files";
 import { deploySecretName, provisionCommand } from "./shared";
 import { cryptDataPlaces } from "./switch";
 
@@ -88,6 +89,22 @@ export function cryptUnlockStep(
     `    KEY: ${cryptDataKeySecret(plan)}`,
     "  run: |",
     ...lines.map((line) => `    ${line}`),
+  ];
+}
+
+/**
+ * Before an encrypted plan's files are copied into the app's folder `dir`: the deploy user takes
+ * over the `compose.yaml` that the move into the encrypted volume leaves there. It stays root's
+ * until here, so that an older version's upload can't land over it (the SSH connector's
+ * `crypt-move.ts`). Empty without `dataEncryption`.
+ */
+export function composeTakeOver(plan: DeployPlan, dir: string, on: On): string[] {
+  if (plan.dataEncryption === undefined) return [];
+  const file = `${dir}/compose.yaml`;
+  return [
+    on(
+      `if [ -f ${file} ] && [ ! -w ${file} ]; then cp ${file} ${file}.new && mv -f ${file}.new ${file}; fi`,
+    ),
   ];
 }
 
