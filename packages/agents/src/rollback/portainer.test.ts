@@ -12,6 +12,7 @@ import {
   PORTAINER_TOKEN,
   type PortainerWorld,
   portainerWorld,
+  STOPPED,
 } from "../snapshot/__fixtures__/portainer";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { stagingPlan } from "../snapshot/__fixtures__/world";
@@ -315,6 +316,9 @@ const MARK = (world: World) => `${imageOf(world.b)}\n${WAY_OUT}\nrestored\n`;
 
 /** The mark while the data may be partly changed: no `restored` line, only the copy's restore. */
 const PARTIAL = (world: World, image = imageOf(world.b)) => `${image}\n${WAY_OUT}\n`;
+
+/** What the snapshots volume notes of stopped containers and partly changed data (#571). */
+const noteOf = (world: World) => world.volume().get(STOPPED)?.data?.toString() ?? "";
 
 /** The mark the undo leaves when the deploy branch still names b: for c, its way out the rollback. */
 const BACK = (world: World) =>
@@ -734,6 +738,8 @@ describe.skipIf(!SH_AVAILABLE)(
           `OpsCrew put the data back as it was before the rollback (the snapshot ${SAVED}), but your Portainer has no container of the version that ran left, so the app stays stopped. The deploy branch ${DEPLOY_BRANCH} still names the version the rollback went to (the workflow's revert was cancelled or could not push), so OpsCrew marked the data for the version that ran: no other version starts on it. To write that version back to the branch, run \`${STAGING} --to ${w.c.digest} --database keep\`, or write the compose.yaml of the commit before the newest one back to ${DEPLOY_BRANCH} by hand.`,
         );
         expect(w.volume().get(".restored")?.data?.toString()).toBe(BACK(w));
+        // Whole again, though no container of the app started since.
+        expect(noteOf(w)).not.toContain("part ");
         // The mark keeps b off the data before the put-back begins, not only after it.
         const putBackAt = w.events.indexOf(`restore ${SAVED}`);
         expect(w.events.lastIndexOf("mark c", putBackAt)).toBeGreaterThan(
@@ -815,6 +821,9 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(w.volume().get(".restored")?.data?.toString()).toBe(
         `${imageOf(w.b)}\n${STAGING}\nrestored\n`,
       );
+      // The data is b's snapshot, whole, before anything started on it.
+      expect(noteOf(w)).toContain("container ");
+      expect(noteOf(w)).not.toContain("part ");
 
       w.github.waitError = undefined;
       w.github.conclusion = "failure";

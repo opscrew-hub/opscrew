@@ -381,7 +381,6 @@ export async function readStopped(
     // One that is not noted replaced those that are; Docker dates one that never ran to the year 1.
     if (startedAt !== noted.get(id) && !startedAt.startsWith("0001-")) ranSince = true;
   }
-  if (app.length === 0) stopped.app = noted;
   if (!ranSince) return stopped;
   for (const name of [...stopped.parts.keys()]) {
     const own = ofService(containers, name);

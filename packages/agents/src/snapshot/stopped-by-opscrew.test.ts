@@ -96,6 +96,10 @@ async function stored(services?: ServiceEntry[]) {
     const from = /\/snapshots\/(\w+)\/([a-z]+\.(?:dump|tar|rdb))/.exec(script);
     const name = names.find((part) => FILES[part] === (copy ?? from)?.[2]);
     if (name === undefined || script.startsWith("set -e")) return run;
+    if (copy === null && copies.get(from?.[1] ?? "")?.has(name) !== true) {
+      data.set(name, "partly");
+      return { exitCode: 1 };
+    }
     if (copy !== null) {
       const id = copy[1] ?? "";
       if (!copies.has(id)) copies.set(id, new Map());
@@ -412,16 +416,38 @@ describe.skipIf(!SH_AVAILABLE)("the note of what OpsCrew stopped and left", () =
     }
   });
 
-  it("changes nothing when it can't be written", async () => {
+  it.each([
+    ["running", "the app runs again"],
+    ["exited", "the app stays stopped, as it was"],
+  ] as const)("changes nothing when it can't be written, the app %s", async (state, how) => {
     const s = await stored();
+    s.of("app").state = state;
     const play = s.world.docker.onStart;
     s.world.docker.onStart = (each) =>
       (each.cmd[2] ?? "").includes("part db") ? { exitCode: 1 } : play?.(each);
     const error = await failure(s.restore(OLD));
-    expect(error.message).toContain("and changed nothing; the app runs again.");
+    expect(error.message).toContain(`and changed nothing; ${how}.`);
+    expect(error.message).not.toContain("An earlier restore");
     expect([...s.data.values()]).toEqual(["now", "now", "now"]);
     expect(s.world.ran.some((each) => (each.cmd[2] ?? "").includes("pg_restore"))).toBe(false);
-    expect(s.of("app").state).toBe("running");
+    expect(s.of("app").state).toBe(state);
+    expect(noted(s.world)).toEqual({});
+  });
+
+  it("lists no part before all of them are copied, so a copy that fails changes nothing", async () => {
+    const s = await stored();
+    s.world.copies.set("sqlite.tar", 1);
+    const listed: Record<string, string>[] = [];
+    const play = s.world.docker.onStart;
+    s.world.docker.onStart = (each) => {
+      if ((each.cmd[2] ?? "").includes(".taking/")) listed.push(noted(s.world));
+      return play?.(each);
+    };
+    const error = await failure(s.restore(OLD));
+    expect(error.message).toContain("and changed nothing; the app runs again.");
+    expect([...s.data.values()]).toEqual(["now", "now", "now"]);
+    expect(listed.length).toBeGreaterThan(0);
+    for (const parts of listed) expect(parts).toEqual({});
     expect(noted(s.world)).toEqual({});
   });
 
@@ -466,11 +492,11 @@ describe.skipIf(!SH_AVAILABLE)("the note of what OpsCrew stopped and left", () =
   it("takes from the file only the plan's parts and snapshot ids", async () => {
     const s = await stuck("OpsCrew");
     const file = s.world.volume().get(STOPPED);
-    const text = `${file?.data?.toString()}part gone ${FIRST}\npart db;id ${FIRST}\npart sqlite a.b\n`;
+    const text = `part ghost ${FIRST}\npart db;id ${FIRST}\npart sqlite a.b\n${file?.data?.toString()}`;
     if (file !== undefined) s.world.volume().set(STOPPED, { ...file, data: Buffer.from(text) });
-    const { hint = "" } = await failure(s.control("restart"));
+    const { message, hint } = await failure(s.control("restart"));
     expect(hint).toContain(`opscrew restore ${FIRST}`);
-    expect(hint).not.toMatch(/gone |;id|a\.b/);
+    expect(`${message} ${hint}`).not.toMatch(/ghost|;id|a\.b/);
   });
 
   it("says a copy holds partly changed data only when it holds that part", async () => {
