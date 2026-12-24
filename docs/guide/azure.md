@@ -180,6 +180,14 @@ stopped in between is finished by the next one. On a computer that has none of t
 Azure already has stay as they are. An empty value counts as missing, and Key Vault takes values up to
 25 KB: OpsCrew checks both before it plans anything.
 
+**The approval says where a value came from when that isn't sure to be what the app uses.** For an app
+that was provisioned before, it names each value that OpsCrew makes up, and each one that only this
+computer's record has and the Key Vault lost. When an apply stopped after it deleted the app's old
+compute, it also names each value that may have been set there by hand and is gone. `provision --plan-only`
+prints the same lines. If the app already has the value, bring the record first:
+`npx opscrew secrets restore`, or run `provision` on the computer that has it. A move between Container
+Apps, App Service and VM + Compose changes no value in the Key Vault: all three read the same one.
+
 Each deploy then gives the app its settings. For every value in the Key Vault, the deploy workflow has
 only a reference, as an environment variable of the same name: the app's managed identity reads the
 value, and the workflow's own identity can't read the vault. It can read a Container App's secret

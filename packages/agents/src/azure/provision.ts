@@ -526,7 +526,7 @@ export async function runAzureProvision(
     // asked and applied even when it changes nothing. The binding's round has none left to write.
     const earlier = await options.engine.output(infraDir, { env: deps.env });
     // A new server has a first password that nobody knows, also where the app's stays the same.
-    if (options.planOnly !== true) values.newDatabase?.(planSummary.changes);
+    values.newDatabase?.(planSummary.changes);
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
     const lost = changes.join(" ");
