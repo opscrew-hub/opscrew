@@ -607,6 +607,29 @@ time.sleep(40)"`;
     expectAsBefore();
   }, 600_000);
 
+  it("stops when a program outside Docker is ended right after one of its own", async () => {
+    const { run } = await start([
+      ...postgres(`exec python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"`, "tools"),
+      ...LONG,
+    ]);
+    const events: BenchmarkEvent[] = [];
+    for (let from = 1; !events.some((event) => event.event === "failed"); ) {
+      const reading = await readBenchmark(server, run, from);
+      expect(reading.state).toBe("working");
+      events.push(...reading.events);
+      from = reading.next;
+    }
+    expect(events.find((event) => event.event === "failed")).toMatchObject({ code: 137 });
+    // Over the limit of its own unit: the machine has memory left.
+    sh(
+      "sudo -n systemd-run --quiet --wait --collect --unit=bench-other -p MemoryMax=32M -p MemorySwapMax=0 sh -c 'head -c 200m /dev/zero | tail > /dev/null'",
+    );
+    const all = await follow(run);
+    expect(all.find((event) => event.event === "stopped")).toMatchObject({ why: "killed" });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
+    expectAsBefore();
+  }, 600_000);
+
   it("stops when an app on the server gets unhealthy", async () => {
     const { run } = await start(LONG);
     await until("the test", () => runs("load"));
@@ -743,9 +766,35 @@ time.sleep(40)"`;
     });
     await dropRootImage(deploy, CADDY);
     expectAsBefore();
-    // One a container uses stays.
-    await dropRootImage(deploy, NODE);
+    // One a container uses stays, and there is nothing more to do about it.
+    expect(await dropRootImage(deploy, NODE)).toBe(true);
     expect(await rootImageMissing(deploy, NODE)).toBe(false);
+  }, 600_000);
+
+  it("says that the image it became root in is still there when the stop itself uses it", async () => {
+    const deploy = new Server("bench-deploy");
+    must(`docker image rm -f ${CADDY} > /dev/null 2>&1 || true`);
+    must(`touch ${marker}`);
+    before = inventory();
+    const plan = planOf(LONG);
+    const run = id();
+    await startBenchmark(deploy, {
+      plan,
+      run,
+      approvedHash: benchmarkPlanHash(plan),
+      rootImage: CADDY,
+      dropRootImage: true,
+    });
+    // As from another computer, which finds the image there and knows only this answer.
+    const stopped = await stopBenchmark(deploy, { rootImage: CADDY });
+    expect(stopped).toMatchObject({ found: true, clean: true, rootImage: true });
+    expect(await stopBenchmark(deploy, { rootImage: CADDY, forget: run })).toMatchObject({
+      clean: true,
+      rootImage: true,
+    });
+    expect(await dropRootImage(deploy, CADDY)).toBe(true);
+    expect(await rootImageMissing(deploy, CADDY)).toBe(true);
+    expectAsBefore();
   }, 600_000);
 
   it("runs without Docker, as nobody, and installs nothing", async () => {

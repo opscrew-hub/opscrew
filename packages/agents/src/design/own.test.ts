@@ -427,7 +427,8 @@ describe("runDesign for a server the user owns", () => {
     const summaryWith = async (reports: (typeof report)[]) => {
       const deps = await setup(ownRequirements());
       await recordOwnServerAnswers(deps.paths, answers(true));
-      if (reports.length > 0) await writeBenchmarkStore(deps.paths, { pending: [], reports });
+      if (reports.length > 0)
+        await writeBenchmarkStore(deps.paths, { pending: [], reports, rootImages: [] });
       return (await runDesign(deps, { ownServer: { facts } })).chosen.summary;
     };
     const plain = await summaryWith([]);

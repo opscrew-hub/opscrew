@@ -81,7 +81,7 @@ describe("a benchmark", () => {
     expect(details).toEqual([]);
     // The report is kept here, and the server's copy is gone.
     const store = await readBenchmarkStore(deps.paths);
-    expect(store).toEqual({ pending: [], reports: [report] });
+    expect(store).toEqual({ pending: [], reports: [report], rootImages: [] });
     expect(server.logs.size).toBe(0);
     expect(server.calls.at(-1)).toBe("benchmark-stop");
     const file = await readFile(path.join(deps.paths.stateDir, "benchmark.json"), "utf8");
@@ -237,6 +237,7 @@ describe("a benchmark", () => {
     await writeBenchmarkStore(deps.paths, {
       pending: [{ runId: RUN, server: "app" }],
       reports: [],
+      rootImages: [],
     });
     expect(server.logs.size).toBe(0);
     expect(await resumeBenchmark(deps, options)).toBeUndefined();
@@ -295,6 +296,57 @@ describe("a benchmark", () => {
     await run();
     await endBenchmark(deps, undefined, options);
     expect([...server.images]).toEqual([SECOND_APP_ROOT_IMAGE]);
+  });
+
+  it("removes the image it became root in after a longer cut, and from another computer", async () => {
+    const { deps, server, options, run } = await world();
+    const cut = async () => {
+      let reads = 0;
+      server.onRead = () => {
+        reads += 1;
+        if (reads === 2) server.silent = 100;
+      };
+      await expect(run()).rejects.toThrow(/goes on there/);
+      server.silent = 0;
+      server.onRead = () => {};
+      // The run's own start brought it, and the run is still at work.
+      expect(server.working).toBeDefined();
+      expect([...server.images]).toEqual([SECOND_APP_ROOT_IMAGE]);
+    };
+    await cut();
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual(["app"]);
+    expect((await resumeBenchmark(deps, options))?.report.outcome).toBe("completed");
+    expect(server.images.size).toBe(0);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
+
+    // Another computer knows only what the server says.
+    await cut();
+    const other = await world();
+    await endBenchmark(other.deps, undefined, options);
+    expect(server.images.size).toBe(0);
+    // This one finds the report there, and it goes with the image it takes.
+    expect((await resumeBenchmark(deps, options))?.report.outcome).toBe("stopped");
+    expect(server.images.size).toBe(0);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
+  });
+
+  it("removes the image also when the server lost the run, and tries again after a cut", async () => {
+    const { deps, server, options } = await world();
+    server.images.add(SECOND_APP_ROOT_IMAGE);
+    const lost = {
+      pending: [{ runId: RUN, server: "app" }],
+      reports: [],
+      rootImages: ["app"],
+    };
+    await writeBenchmarkStore(deps.paths, lost);
+    server.keepsImages = true;
+    expect(await resumeBenchmark(deps, options)).toBeUndefined();
+    expect(server.images.size).toBe(1);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual(["app"]);
+    server.keepsImages = false;
+    await endBenchmark(deps, undefined, options);
+    expect(server.images.size).toBe(0);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
   });
 
   it("asks M-Lab at most four times a day", async () => {

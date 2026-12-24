@@ -1,7 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell parameter expansion in scripts.
 /** The benchmark's scripts and plan (feature 106): what they may contain, and that `sh` reads them. */
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { serverWide, UNIT, V1, V2 } from "./__fixtures__/kernel-log";
 import { BASH_AVAILABLE } from "./__fixtures__/shell-harness";
 import {
   parseBenchmarkEvent,
@@ -185,6 +189,8 @@ describe("the runner", () => {
     expect(containers.length).toBe(3);
     for (const command of containers) {
       expect(command).toContain('--label "$LABEL=$RUN"');
+      // By which the kernel's log names it.
+      expect(command).toContain('--cidfile "$DIR/ids/$IDS"');
       expect(command).toMatch(/--memory \S+m --memory-swap \S+m --cpus \S+ /);
       expect(command).toContain("--cap-drop ALL");
       expect(command).toContain("--security-opt no-new-privileges");
@@ -241,6 +247,189 @@ describe("the runner", () => {
     expect(calls).toContain("MODE=host");
     expect(calls).not.toMatch(/^image 'debian/m);
     expect(calls).toContain("WORK=/srv/data/.opscrew-benchmark-$RUN");
+  });
+});
+
+/** The server at one look of the guard's: the kernel's log, and how many programs it ended so far. */
+interface KernelLook {
+  /** Absent: the log can't be read. */
+  log?: readonly string[];
+  kills: number;
+  /** What the log gets a moment later. */
+  later?: readonly string[];
+}
+
+/**
+ * What the runner says at each of `looks` after the first, under the real `sh`: `spent` when only
+ * the test at work is lost, `stopped killed` when the run ends, `on` when nothing happened.
+ */
+function kernelLooks(looks: readonly KernelLook[], own: readonly string[], mode = "docker") {
+  const dir = mkdtempSync(join(tmpdir(), "opscrew-benchmark-kills-")).replace(/\\/g, "/");
+  try {
+    mkdirSync(join(dir, "ids"));
+    own.forEach((id, n) => {
+      // As `docker run --cidfile` writes it: without a line's end.
+      writeFileSync(join(dir, "ids", String(n)), id);
+    });
+    looks.forEach(({ log, kills, later }, n) => {
+      const text = (lines: readonly string[]) => lines.map((line) => `${line}\n`).join("");
+      if (log !== undefined) writeFileSync(join(dir, `log.${n}`), text(log));
+      if (later !== undefined) writeFileSync(join(dir, `later.${n}`), text(later));
+      writeFileSync(join(dir, `kills.${n}`), `nr_free_pages 1\noom_kill ${kills}\nballoon 0\n`);
+    });
+    const script = renderBenchmarkScript(fullPlan(), RUN);
+    const functions = script
+      .slice(script.indexOf("oom_kills() {"), script.indexOf("guard() {"))
+      .replaceAll("/dev/kmsg", `${dir}/kmsg`)
+      .replaceAll("/proc/vmstat", `${dir}/vmstat`);
+    const run = spawnSync("sh", ["-s"], {
+      encoding: "utf8",
+      input: `set -u
+DIR='${dir}' MODE=${mode} RUN=${RUN} ENDING='' SPENT=''
+end_run() { ENDING=1; echo "stopped $*"; }
+sleep() { [ ! -f "$DIR/later.$n" ] || cat "$DIR/later.$n" >> "$DIR/kmsg"; rm -f "$DIR/later.$n"; }
+at() { n=$1; rm -f "$DIR/kmsg"; [ ! -f "$DIR/log.$n" ] || cp "$DIR/log.$n" "$DIR/kmsg"; cp "$DIR/kills.$n" "$DIR/vmstat"; }
+${functions}
+at 0
+begin_kills
+for look in ${looks
+        .slice(1)
+        .map((_, n) => n + 1)
+        .join(" ")}; do
+  at "$look"
+  SPENT=''
+  no_kill || continue
+  if [ -n "$SPENT" ]; then echo spent; else echo on; fi
+done
+`,
+    });
+    expect(run.stderr).toBe("");
+    return run.stdout.trim().split("\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe.skipIf(!BASH_AVAILABLE)("a program the kernel ended for lack of memory", () => {
+  const before = ["6,1200,100000,-;docker0: port 1(veth0) entered forwarding state"];
+  /** The log had `before`, then came `lines` and as many kills as they name. */
+  const after = (lines: readonly string[], kills: number, own = [V2.id]) =>
+    kernelLooks(
+      [
+        { log: before, kills: 11 },
+        { log: [...before, ...lines], kills: 11 + kills },
+      ],
+      own,
+    );
+
+  it("costs only its test when the run's own container reached its limit, on cgroup v1 and v2", () => {
+    expect(after(V1.kill, 1, ["0".repeat(64), V1.id])).toEqual(["spent"]);
+    expect(after(V2.kill, 1)).toEqual(["spent"]);
+    expect(after([...V2.kill, ...V2.next], 2)).toEqual(["spent"]);
+  });
+
+  it("ends the run when it was in another container, or outside Docker", () => {
+    expect(after(V1.kill, 1, [V2.id])).toEqual(["stopped killed"]);
+    expect(after(V2.kill, 1, [V1.id])).toEqual(["stopped killed"]);
+    expect(after(V2.kill, 1, [])).toEqual(["stopped killed"]);
+    expect(after(UNIT, 1)).toEqual(["stopped killed"]);
+    expect(after([...V2.kill, ...UNIT], 2)).toEqual(["stopped killed"]);
+  });
+
+  it("ends the run when the whole server had no memory, also when the victim is the run's own", () => {
+    const own = serverWide(`/system.slice/docker-${V2.id}.scope`, 1300);
+    expect(after(own, 1)).toEqual(["stopped killed"]);
+    expect(after(serverWide(`/docker/${V1.id}`, 1300), 1, [V1.id])).toEqual(["stopped killed"]);
+    expect(after([...own, ...V2.kill], 2)).toEqual(["stopped killed"]);
+    // The limit of a group around the containers isn't the run's either.
+    const around = V2.kill.map((line) =>
+      line.replace(/oom_memcg=[^,]+/, "oom_memcg=/system.slice"),
+    );
+    expect(after(around, 1)).toEqual(["stopped killed"]);
+  });
+
+  it("is counted once: a later one elsewhere ends the run", () => {
+    const first = [...before, ...V2.kill];
+    expect(
+      kernelLooks(
+        [
+          { log: before, kills: 11 },
+          { log: first, kills: 12 },
+          { log: first, kills: 12 },
+          { log: [...first, ...V2.next], kills: 13 },
+          { log: [...first, ...V2.next, ...UNIT], kills: 14 },
+        ],
+        [V2.id],
+      ),
+    ).toEqual(["spent", "on", "spent", "stopped killed"]);
+    // Nor does one from before the run stand for one of the run's.
+    expect(
+      kernelLooks(
+        [
+          { log: first, kills: 12 },
+          { log: first, kills: 13 },
+        ],
+        [V2.id],
+      ),
+    ).toEqual(["stopped killed"]);
+  });
+
+  it("ends the run when the log can't tell whose it was", () => {
+    // Not readable at all, or not at the start; or the lines with the container are missing.
+    expect(kernelLooks([{ kills: 11 }, { kills: 12 }], [V2.id])).toEqual(["stopped killed"]);
+    expect(kernelLooks([{ kills: 11 }, { log: V2.kill, kills: 12 }], [V2.id])).toEqual([
+      "stopped killed",
+    ]);
+    expect(kernelLooks([{ log: before, kills: 11 }, { kills: 12 }], [V2.id])).toEqual([
+      "stopped killed",
+    ]);
+    expect(after([], 1)).toEqual(["stopped killed"]);
+    expect(after(V2.kill.slice(-1), 1)).toEqual(["stopped killed"]);
+    // The log was full, so the first of two kills is gone from it.
+    const full = (kills: number) =>
+      kernelLooks(
+        [
+          { log: before, kills: 11 },
+          { log: V2.next, kills: 11 + kills },
+        ],
+        [V2.id],
+      );
+    expect(full(2)).toEqual(["stopped killed"]);
+    // Every kill is accounted for, so what else is gone doesn't matter.
+    expect(full(1)).toEqual(["spent"]);
+    expect(
+      kernelLooks(
+        [
+          { log: before, kills: 11 },
+          { log: [...before, ...V2.kill], kills: 12 },
+        ],
+        [V2.id],
+        "host",
+      ),
+    ).toEqual(["stopped killed"]);
+  });
+
+  it("goes by the log's own numbers: no clock, and no line a program wrote", () => {
+    const clock = (time: string) => V2.kill.map((line) => line.replace(/,\d+,-;/, `,${time},-;`));
+    expect(after(clock("0"), 1)).toEqual(["spent"]);
+    expect(after(clock("99999999999999"), 1)).toEqual(["spent"]);
+    // What a program writes there has another first number than the kernel's own.
+    const said = V2.kill.map((line) => line.replace(/^\d/, "12"));
+    expect(after(said, 1)).toEqual(["stopped killed"]);
+    expect(after([...said, ...V2.next], 1)).toEqual(["spent"]);
+  });
+
+  it("waits a moment for the kernel's line", () => {
+    const look = (later: readonly string[]) =>
+      kernelLooks(
+        [
+          { log: before, kills: 11 },
+          { log: before, kills: 12, later },
+        ],
+        [V2.id],
+      );
+    expect(look(V2.kill)).toEqual(["spent"]);
+    expect(look(UNIT)).toEqual(["stopped killed"]);
   });
 });
 
@@ -415,6 +604,13 @@ describe("starting, reading and stopping", () => {
       found: true,
       clean: true,
       left: [],
+    });
+    // The run brought the image a login becomes root in, and it is still there.
+    await expect(stopBenchmark(root("root-image\nremoved\n"))).resolves.toEqual({
+      found: true,
+      clean: true,
+      left: [],
+      rootImage: true,
     });
     await expect(stopBenchmark(root("nothing\n"))).resolves.toEqual({
       found: false,

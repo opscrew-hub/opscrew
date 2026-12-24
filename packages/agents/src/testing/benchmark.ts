@@ -120,6 +120,10 @@ export class BenchmarkTestServer {
   left: string[] = [];
   /** The images on it; a root call through Docker brings the one it runs in. */
   readonly images = new Set<string>();
+  /** The login can't remove an image just now. */
+  keepsImages = false;
+  /** The image the run at work brought, which its own end removes when nothing uses it. */
+  private brought = "";
   /** Changes the log a run will write. */
   change: (log: string[]) => string[] = (log) => log;
   /** Runs before each reading of the log. */
@@ -149,8 +153,9 @@ export class BenchmarkTestServer {
         return answer(this.images.has(value("IMAGE")) ? "there" : "missing");
       }
       if (name === "benchmark-image-drop") {
+        if (this.silent > 0 || this.keepsImages) return answer("", 255);
         this.images.delete(value("IMAGE"));
-        return answer("");
+        return answer("gone");
       }
       const root = /--pid=host .* (\S+) nsenter /.exec(command)?.[1];
       if (root !== undefined) this.images.add(root);
@@ -163,6 +168,7 @@ export class BenchmarkTestServer {
         case "benchmark-look":
           return answer(this.lookOutput());
         case "benchmark-start":
+          this.brought = value("ROOT_IMAGE");
           return this.start(text, value("RUN"), answer);
         case "benchmark-read":
           return answer(this.read(/\/([0-9a-f]{12})\/log/.exec(text)?.[1] ?? "", value("FROM")));
@@ -203,7 +209,11 @@ export class BenchmarkTestServer {
         (line, n) => n >= working.written && / (end|done|stopped|tools)( |$)/.test(line),
       );
       working.written = next === -1 ? log.length : next + 1;
-      if (working.written === log.length) this.working = undefined;
+      if (working.written === log.length) {
+        this.working = undefined;
+        this.images.delete(this.brought);
+        this.brought = "";
+      }
     }
     const written = this.working?.run === run ? this.working.written : log.length;
     return ["@@log", ...log.slice(Number(from) - 1, written), "@@end"].join("\n");
@@ -220,6 +230,9 @@ export class BenchmarkTestServer {
       const log = (this.logs.get(working.run) ?? []).slice(0, working.written);
       this.logs.set(working.run, [...log, `${at} stopped asked`, `${at} cleaned`, `${at} done`]);
       this.working = undefined;
+      // The stop itself runs in the image, so the run's end can't remove it.
+      if (this.images.has(this.brought)) lines.push("root-image");
+      this.brought = "";
       lines.push(...this.left, "removed");
     } else lines.push(...this.left, this.left.length > 0 ? "removed" : "nothing");
     if (forget !== "") this.logs.delete(forget);

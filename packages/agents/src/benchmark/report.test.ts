@@ -105,6 +105,10 @@ describe("the plan's file", () => {
     expect(planText(fileOf(), choose().plan)).toContain(
       "automatic scaling, the rollback after a crash loop and scheduled restore drills pause",
     );
+    // What isn't OpsCrew's runs beside its apps too.
+    expect(planText(fileOf(), choose().plan)).toMatch(
+      /more slowly meanwhile, and so does whatever else runs on the server\./,
+    );
   });
 
   it("reads as a plan a person can approve", () => {
@@ -135,7 +139,7 @@ describe("the report", () => {
       expect(figure.verdict).toBeNull();
       expect(figure.low <= figure.value && figure.value <= figure.high).toBe(true);
     }
-    expect(reportText(report)).toMatchSnapshot();
+    expect(reportText(report, "")).toMatchSnapshot();
   });
 
   it("takes the host's share only from around the CPU tests, and says nothing it doesn't know", () => {
@@ -148,12 +152,12 @@ describe("the report", () => {
       `${BENCHMARK_START + 900} steal cpu  1 0 0 0 0 0 0 9000`,
     ]);
     expect(report.stealPercent).toBe(2);
-    expect(reportText(report)).toContain(
+    expect(reportText(report, "")).toContain(
       "While the CPU tests were at work, the host gave 2.0 % of the CPU time they asked for to others",
     );
     const without = reportFrom((log) => log.filter((line) => !/ steal /.test(line))).report;
     expect(without.stealPercent).toBeNull();
-    expect(reportText(without)).toContain("isn't known");
+    expect(reportText(without, "")).toContain("isn't known");
   });
 
   it("says when a test's own container reached its memory limit, and blames no server", () => {
@@ -176,7 +180,7 @@ describe("the report", () => {
       `${BENCHMARK_START + 92} done`,
     ]).report;
     expect(killed.reason?.message).toBe(
-      "The kernel ended a program on the server for lack of memory, and it wasn't the benchmark's, so OpsCrew stopped the benchmark.",
+      "The kernel ended a program on the server for lack of memory, so OpsCrew stopped the benchmark.",
     );
   });
 
@@ -292,7 +296,7 @@ describe("the report", () => {
       code: "not-reached",
       message: "The benchmark ended before its turn.",
     });
-    expect(reportText(report)).toContain("What was measured until then follows.");
+    expect(reportText(report, "")).toContain("What was measured until then follows.");
   });
 
   it("says so when the log is gone, breaks off, or has no figure", () => {
@@ -334,7 +338,11 @@ describe("the report", () => {
   it("says what is left when the removal didn't work", () => {
     const { report } = reportFrom(undefined, { removal: { clean: false, left: ["containers"] } });
     expect(report.cleanup).toEqual({ complete: false, left: ["containers"] });
-    expect(reportText(report)).toContain("Still on the server: containers.");
+    expect(reportText(report, " --app blog --env staging")).toContain(
+      "Still on the server: containers. `opscrew benchmark --stop --app blog --env staging` tries again to remove it.",
+    );
+    const data = { ...report, server: "data", environment: "staging" };
+    expect(reportText(data, "")).toContain("`opscrew benchmark --stop --server-name data` tries");
   });
 
   it("says which internet speed was measured", () => {
