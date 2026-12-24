@@ -7,7 +7,6 @@
  * per-controller summary.
  */
 import { join } from "node:path";
-import type { ServerPoolApi } from "@opscrew/contracts";
 import {
   errorText,
   isUserFacingError,
@@ -25,7 +24,7 @@ import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
+import { type PoolCredentialOptions, reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
 import { shortImage } from "../rollback/versions";
 import { recordAutoscaleAudit, recordCrashLoopAudit } from "../scaling";
 import { readValidJson } from "../shared/files";
@@ -40,6 +39,7 @@ import {
   isControllerAlertAction,
   type PoolServerSummary,
   parseControllersOutput,
+  poolIdOnApp,
   readApprovedControllerHashes,
   serversOnDemandText,
 } from "./controllers";
@@ -349,7 +349,7 @@ export async function controllerStatusReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   optionsOrOutput: ComponentStatusOptions | string = {},
-  poolOptions?: { pool?: ServerPoolApi | undefined },
+  poolOptions?: Pick<PoolCredentialOptions, "pool">,
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   const report = await readControllerStatus(deps, plan, optionsOrOutput, poolOptions);
   // Servers on demand that no plan names any more: nothing else in the status would say so.
@@ -366,7 +366,7 @@ export async function controllerStatusReport(
 export async function unreadPoolReport(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { pool?: ServerPoolApi | undefined } = {},
+  options: Pick<PoolCredentialOptions, "pool"> = {},
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   const read = await unreadPoolLine(deps, plan);
   if (read === undefined) return { lines: [] };
@@ -384,13 +384,17 @@ export async function unreadPoolReport(
   };
 }
 
-/** What the provider says about the pool's token, as an alert or a note; neither when it is fine. */
+/**
+ * What the provider says about the pool's token, as an alert or a note; neither when it is fine.
+ * `poolId`: the pool's own id in the recipe on `app`, when that was read.
+ */
 async function poolIsolation(
   deps: PhaseDeps,
   plan: DeployPlan,
-  pool: ServerPoolApi | undefined,
+  pool: PoolCredentialOptions["pool"],
+  poolId?: string,
 ): Promise<Pick<ControllersStatus, "poolIsolationAlert" | "poolIsolationNote">> {
-  const probed = await reprobeAutoscalePoolToken(deps, plan, { pool });
+  const probed = await reprobeAutoscalePoolToken(deps, plan, { pool, poolId });
   if (probed?.status === "failed") return { poolIsolationAlert: probed.detail };
   if (probed?.status === "skipped") return { poolIsolationNote: probed.reason };
   // A provider that can't be asked says nothing about the token (T10021).
@@ -402,7 +406,7 @@ async function readControllerStatus(
   deps: PhaseDeps,
   plan: DeployPlan,
   optionsOrOutput: ComponentStatusOptions | string,
-  poolOptions: { pool?: ServerPoolApi | undefined } | undefined,
+  poolOptions: Pick<PoolCredentialOptions, "pool"> | undefined,
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   if (!onOneServer(plan.target.provider)) {
     return { lines: [] };
@@ -419,6 +423,7 @@ async function readControllerStatus(
     plan,
     poolOptions?.pool ??
       (typeof optionsOrOutput === "string" ? undefined : optionsOrOutput.services?.serverPool),
+    typeof optionsOrOutput === "string" ? poolIdOnApp(optionsOrOutput) : undefined,
   );
 
   let stdout: string;

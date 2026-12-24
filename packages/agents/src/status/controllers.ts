@@ -385,6 +385,12 @@ function parseJsonSection<T extends z.ZodType>(
   }
 }
 
+/** The own id of the pool of servers on demand, from the recipe in what `app` answered. */
+export function poolIdOnApp(stdout: string): string | undefined {
+  const recipe = sections(stdout, CONTROLLERS_MARK).get("pool-recipe");
+  return parseJsonSection(recipe, PoolRecipeSchema)?.poolId;
+}
+
 /** Extracts a valid 64-char SHA-256 hex digest from a section's first line. */
 function parseHashSection(lines: readonly string[] | undefined): string | undefined {
   const value = lines?.[0]?.trim().toLowerCase();

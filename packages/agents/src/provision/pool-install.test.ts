@@ -186,7 +186,8 @@ describe("preparing an app's pool", () => {
   });
 
   it("stops when the two have different ids, before it asks the provider", async () => {
-    for (const env of [ENV, {}]) {
+    const envs: Record<string, string>[] = [ENV, {}];
+    for (const env of envs) {
       const { error, pool } = await prepare({ env, record: true, app: program({ poolId: OTHER }) });
       expect(error).toMatchObject({
         code: "PHASE_PRECONDITION",

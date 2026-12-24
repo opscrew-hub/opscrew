@@ -4,8 +4,8 @@
  * point 16).
  *
  * It goes through the program's own contract with the provider (`ServerPoolApi`): the provider's list
- * says what is the pool's, and only its empty list says that all of it is gone. Until then this
- * computer's record stays (`shared/pool-record`).
+ * says what carries the pool's own id, and only its empty list says that all of it is gone. Until then
+ * this computer's record stays (`shared/pool-record`).
  */
 import { rm } from "node:fs/promises";
 import { join, posix } from "node:path";
@@ -39,6 +39,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError } from "../shared";
+import { newPoolId } from "../shared/pool-id";
 import {
   clearPoolRecord,
   type PoolRecord,
@@ -94,7 +95,7 @@ export function poolMore(answer: string): PoolMore {
 
 export interface PoolFromHereInput {
   plan: DeployPlan;
-  /** The pool whose servers go: this computer's record. */
+  /** The pool whose servers go: this computer's record, or without one the plan's, which has no id. */
   record: PoolRecord;
   /** The command that goes on after a stop, with its flags. */
   command: string;
@@ -320,8 +321,11 @@ async function openPool(
   const { envVars, provider } = access;
   const variables = listText(envVars);
   const again = `If ${provider.displayName} refuses the token, create one for the pool's project at ${provider.consoleUrl} and set ${variables} to it. Then run \`${input.command}\` again: it goes on with what is left.`;
+  // Nothing carries a new id: without the pool's own, only an empty project says that nothing is left.
+  const poolId = input.record.poolId ?? newPoolId();
   if (input.services?.serverPool !== undefined) {
-    return { pool: input.services.serverPool, access, provider: provider.displayName, again };
+    const pool = input.services.serverPool(poolId);
+    return { pool, access, provider: provider.displayName, again };
   }
   if (access.credential === undefined) {
     throw new OpsCrewError(
@@ -332,7 +336,8 @@ async function openPool(
       },
     );
   }
-  return { pool: access.open(access.credential), access, provider: provider.displayName, again };
+  const pool = access.open(access.credential, poolId);
+  return { pool, access, provider: provider.displayName, again };
 }
 
 /** Forgets the pool: nothing of it is left, and nothing makes any of it again. */
@@ -381,7 +386,7 @@ export async function readPoolList(
   let probed: PoolProbeResult = { ok: true };
   try {
     ({ resources } = await pool.list());
-    // What it lists has the pool's labels. An empty list says nothing about whose project it is.
+    // What it lists carries the pool's id. An empty list says nothing about whose project it is.
     if (resources.length === 0) probed = await probePool(deps, access, pool);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
@@ -398,6 +403,15 @@ export async function readPoolList(
     target: record.provider,
     decision: "allow",
   });
+  if (!probed.ok && record.poolId === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer doesn't know the id of ${app}'s pool of servers on demand, so OpsCrew can't tell which servers at ${provider} are its own. ${deps.redactor.redact(probed.reason)} Servers it made cost money until they are deleted. Nothing was deleted.`,
+      {
+        hint: `Run \`${command}\` on the computer that set the pool up: its record has the id. ${byHand(deps, input)} Make sure first that they are ${app}'s: another app with the same name and environment would have the same names there.`,
+      },
+    );
+  }
   if (!probed.ok) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -480,11 +494,6 @@ export async function planPoolDeletion(
     lines: [
       `OpsCrew deletes these at ${provider}, from this computer, with the pool's own token:`,
       ...sorted.map((resource) => `- ${resourceText(resource)}`),
-      ...(record.tried === true
-        ? []
-        : [
-            `This computer has no record that OpsCrew made them. Another app of yours with the name ${app} and the environment ${plan.environment?.name ?? "prod"} would have the same labels there: check the ids at ${provider} first, and don't approve this if one of them isn't ${app}'s.`,
-          ]),
       `They cost money until they are deleted${poolCostText(record, names)}. They run copies of the app and hold none of its data. A job a worker runs there now is cut off.`,
       `${silent ?? "The program that made them isn't on app any more."} ${token}`,
     ],

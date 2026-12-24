@@ -136,7 +136,9 @@ describe("deleteCreatedServersFromHere", () => {
       message: expect.stringMatching(
         /doesn't know the id of shop's pool.*server web-9 \(id 41\).*Nothing was deleted/s,
       ),
-      hint: expect.stringMatching(/computer that set.*delete them there yourself.*`opscrew provi/s),
+      hint: expect.stringMatching(
+        /`opscrew provision` on the computer that set.*delete the servers web-9 and job-9/s,
+      ),
     });
     expect([w.pool.deleted, w.handler.requests]).toEqual([[], []]);
     // An empty project is the user's word, as ever.

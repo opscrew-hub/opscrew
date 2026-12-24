@@ -53,6 +53,7 @@ import {
   type DeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { requireSamePoolId } from "../shared/pool-id";
 import {
   leftPool,
   type PoolRecord,
@@ -83,7 +84,6 @@ import {
   savePoolDeletion,
   showPoolDeletion,
 } from "./pool-from-here";
-import { earlierServers } from "./pool-owner";
 import type { ProvisionServices } from "./types";
 
 export interface PoolRemovalInput {
@@ -151,7 +151,7 @@ type Removal =
 
 /**
  * The pool that goes with the whole app: this computer's record. Without one another computer may have
- * installed the plan's: from then on its slots have keys.
+ * installed the plan's: from then on its slots have keys. Its id only that computer and `app` know.
  */
 export async function wholePool(
   deps: Pick<PhaseDeps, "paths">,
@@ -445,6 +445,7 @@ async function planOnApp(
     );
   }
   const recipe = facts.pool?.recipes?.[app];
+  requireSamePoolId(deps, known, { plan, onApp: recipe?.poolId, command });
   if (program && known === undefined && what === "left") {
     // Without its recipe OpsCrew can't tell, so it changes nothing.
     if (recipe === undefined) {
@@ -459,13 +460,7 @@ async function planOnApp(
     const { provider, location, slots } = recipe;
     if (!poolLeavesPlan({ provider, location, names: slots }, plan)) return undefined;
   }
-  const listed = program ? earlierServers(facts, plan, known) : undefined;
-  const hostPlan = planPoolRemoval({
-    app,
-    facts,
-    wholeApp: what === "everything",
-    earlierServers: listed?.own === true,
-  });
+  const hostPlan = planPoolRemoval({ app, facts, wholeApp: what === "everything" });
   if (hostPlan === undefined) return undefined;
   // An unused credential is no rotation's.
   if (what === "left" && (program || more.left))
@@ -487,41 +482,31 @@ async function planOnApp(
     approveCommand: scriptCommand,
     phase,
     secrets: async () => ({}),
-    ...(listed?.own === false
+    ...(program
       ? {
-          title: `Remove the program that makes ${app}'s servers on demand`,
-          planOf: "the program for servers on demand",
+          title: `Delete ${app}'s servers on demand`,
+          planOf: "the servers on demand",
           upToDate: `${app} has no servers on demand.`,
           intro: [
-            `The provider has ${listed.text} with the labels of ${app} (${plan.environment?.name ?? "prod"}), and neither this computer nor app has a record of making that. Another project of yours may have, so OpsCrew leaves it there. If nothing needs it, delete it at the provider: it costs money.`,
+            `Every server, address and disk of the pool is deleted at the provider${names.length === 0 ? "" : ` (at most ${listText(names)})`}. They run copies of the app and hold none of its data. Until the provider's list is empty, the program and its token stay on app and nothing else changes.`,
           ],
-          applying: `Removing the program that makes ${app}'s servers on demand`,
+          allowDestroy: true,
+          confirmPhrase: autoscaleConfirmPhrase(plan),
+          applying: `Deleting ${app}'s servers on demand; this can take some minutes`,
         }
-      : program
+      : more.left
         ? {
-            title: `Delete ${app}'s servers on demand`,
-            planOf: "the servers on demand",
-            upToDate: `${app} has no servers on demand.`,
-            intro: [
-              `Every server, address and disk of the pool is deleted at the provider${names.length === 0 ? "" : ` (at most ${listText(names)})`}. They run copies of the app and hold none of its data. Until the provider's list is empty, the program and its token stay on app and nothing else changes.`,
-            ],
-            allowDestroy: true,
-            confirmPhrase: autoscaleConfirmPhrase(plan),
-            applying: `Deleting ${app}'s servers on demand; this can take some minutes`,
+            title: `Remove what is left on app of ${app}'s servers on demand`,
+            planOf: "what is left of the servers on demand",
+            upToDate: `Nothing is left on app of ${app}'s servers on demand.`,
+            applying: `Removing what is left on app of ${app}'s servers on demand`,
           }
-        : more.left
-          ? {
-              title: `Remove what is left on app of ${app}'s servers on demand`,
-              planOf: "what is left of the servers on demand",
-              upToDate: `Nothing is left on app of ${app}'s servers on demand.`,
-              applying: `Removing what is left on app of ${app}'s servers on demand`,
-            }
-          : {
-              title: `Delete the unused controller token of "${app}"`,
-              planOf: "the unused controller token",
-              upToDate: `"${app}" has no unused controller token.`,
-              applying: `Deleting the unused controller token of "${app}"`,
-            }),
+        : {
+            title: `Delete the unused controller token of "${app}"`,
+            planOf: "the unused controller token",
+            upToDate: `"${app}" has no unused controller token.`,
+            applying: `Deleting the unused controller token of "${app}"`,
+          }),
   };
   return { by: "app", step, known, names, ends: program || known !== undefined };
 }

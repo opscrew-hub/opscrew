@@ -70,7 +70,8 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared";
-import { poolRecordOf, readPoolRecord, recordPool, requireNoLeftPool } from "../shared/pool-record";
+import { poolIdOf, recordPool } from "../shared/pool-id";
+import { poolRecordOf, requireNoLeftPool } from "../shared/pool-record";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -78,7 +79,7 @@ import {
   readApprovedControllerHashes,
   recordApprovedControllerHash,
 } from "../status/controllers";
-import { requireListsServers } from "./autoscale-pool";
+import { askBeforeToken, requireListsServers } from "./autoscale-pool";
 import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
 import {
   type CreatedServerInputs,
@@ -96,7 +97,6 @@ import {
   preparePool,
   rehearsalError,
 } from "./pool-install";
-import { earlierServers, strangersError } from "./pool-owner";
 import type { ServerReach } from "./secrets";
 import type { ProvisionServices } from "./types";
 
@@ -451,6 +451,8 @@ export function planCopiesOf(plan: Pick<DeployPlan, "servers" | "processes">): P
 
 /** What the program that makes the pool's servers needs besides the plan. */
 export interface PoolInputs extends CreatedServerInputs {
+  /** The pool's own id (`../shared/pool-id`). */
+  poolId: string;
   /**
    * Whether the provider's API has prices, which only the API tells (`ServerPoolApi.hourlyPrice`).
    * Left out, it counts as having them: a create whose price then can't be read is refused.
@@ -468,6 +470,7 @@ export function desiredPoolOf(plan: DeployPlan, inputs: PoolInputs): DesiredPool
   if (pool === undefined || created === undefined) return undefined;
   const { billing } = cloudProvider(pool.provider).offering;
   return {
+    poolId: inputs.poolId,
     provider: pool.provider,
     location: pool.location,
     startedHours: billing.model !== "hourly" || billing.counts === "started-hour",
@@ -943,6 +946,7 @@ function poolProgramStep(input: {
 }): { hostPlan: HostPlan; step: HostPlanStep } {
   const { deps, plan, desired, credential, facts, remote, apply, command, phase } = input;
   const { name } = plan.app;
+  const { pool } = desired;
   const record = poolRecordOf(plan);
   const hostPlan = planAutoscale({ app: name, desired, facts, only: "pool", credential });
   const intro = autoscaleApprovalDetails(plan);
@@ -963,7 +967,9 @@ function poolProgramStep(input: {
       confirmPhrase: autoscaleConfirmPhrase(plan),
       secrets: async (changes) => {
         // On record before the first server can be made, so that none is ever forgotten.
-        if (record !== undefined) await recordPool(deps.paths, record);
+        if (record !== undefined && pool !== undefined) {
+          await recordPool(deps.paths, record, pool.poolId);
+        }
         return credential !== undefined && changes.some(({ id }) => id === "autoscale-pool")
           ? { controllerToken: credential }
           : {};
@@ -1072,10 +1078,13 @@ export async function renewCreatedServerKeys(
     decision: "allow",
   });
   if (Object.keys(facts?.pool?.keys?.[name] ?? {}).length === 0) return undefined;
+  const onApp = facts?.pool?.recipes?.[name]?.poolId;
+  const poolId = await poolIdOf(deps, { plan, onApp, command });
   const copyKey = await (host?.ensureCopyKey ?? ensureCopyControlKeyOnApp)(remote, name);
   const desired = desiredAutoscaleOf(plan, {
     copyKeySha256: copyKey.sha256,
     pool: {
+      poolId,
       copyPublicKey: copyKey.publicKey,
       endpoints: await publicEndpoints(deps, plan),
       retiredKeys: givenUpKeys(plan, facts),
@@ -1287,14 +1296,21 @@ export async function applyAutoscaleController(
     return outcomes;
   }
 
+  // `app` may have answered only now, or its pool may have gone meanwhile, so the id is another one.
+  const onApp = poolFacts?.recipes?.[plan.app.name]?.poolId;
+  const poolId =
+    plan.scaling?.pool === undefined
+      ? undefined
+      : await poolIdOf(deps, { plan, onApp, command: input.command });
   const prepared =
-    input.pool ??
-    (await preparePool(deps, {
-      plan,
-      command: input.command,
-      remote: async () => appRemote,
-      pool: input.services.serverPool,
-    }));
+    input.pool?.poolId === poolId
+      ? input.pool
+      : await preparePool(deps, {
+          plan,
+          command: input.command,
+          remote: async () => appRemote,
+          pool: input.services.serverPool,
+        });
   // Only root on `app` sees whether its token is there, so this is known no sooner.
   if (
     prepared !== undefined &&
@@ -1302,21 +1318,6 @@ export async function applyAutoscaleController(
     appCtx.autoscaleFacts?.pool?.tokens?.includes(plan.app.name) !== true
   ) {
     throw missingPoolCredential(plan, prepared.access, input.command);
-  }
-  const at = plan.scaling?.pool;
-  if (
-    prepared?.earlier !== undefined &&
-    at !== undefined &&
-    poolRehearsed(appCtx.autoscaleFacts, plan.app.name, at)
-  ) {
-    // This very `app` tried a server and saw the list empty after it, so these aren't from before.
-    throw strangersError({
-      plan,
-      access: prepared.access,
-      others: prepared.earlier,
-      command: input.command,
-      unchanged: "Nothing was changed.",
-    });
   }
 
   const copies = controlledCopies(plan);
@@ -1449,10 +1450,11 @@ export async function applyAutoscaleController(
   const desired = desiredAutoscaleOf(plan, {
     copyKeySha256: copyKey.sha256,
     hostKeys,
-    ...(plan.scaling?.pool === undefined
+    ...(poolId === undefined
       ? {}
       : {
           pool: {
+            poolId,
             copyPublicKey: copyKey.publicKey,
             endpoints: await publicEndpoints(deps, plan),
             retiredKeys: givenUpKeys(plan, appCtx.autoscaleFacts),
@@ -1503,14 +1505,8 @@ export async function applyAutoscaleController(
       ({ id, state }) => id === "autoscale-pool" && state === "change",
     );
     if (prepared?.api !== undefined && credentialChanges) {
-      await requireListsServers(
-        deps,
-        plan,
-        prepared.access,
-        prepared.api,
-        appRemote,
-        input.command,
-      );
+      const program = await askBeforeToken(deps, plan, appRemote, input.command);
+      await requireListsServers(plan, prepared.access, prepared.api, program, input.command);
     }
     const changes = poolPlan.steps.some(({ state }) => state === "change");
     const released = hasPoolRelease(facts, plan.app.name);
@@ -1547,7 +1543,7 @@ export async function applyAutoscaleController(
     if (link !== undefined && input.planOnly !== true) {
       // This computer may not have it, when another one installed the pool's program.
       if (poolRecord !== undefined) {
-        await recordPool(deps.paths, poolRecord, poolRehearsed(facts, plan.app.name, desired.pool));
+        await recordPool(deps.paths, poolRecord, desired.pool.poolId);
       }
       const text = poolRecipeText(plan.app.name, desired.environment, desired.pool);
       await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(text));
@@ -1562,10 +1558,11 @@ export async function applyAutoscaleController(
       );
     }
     if (!hasPoolRelease(facts, plan.app.name)) {
+      // Without a release nothing asked this `app` for a server, so what is there is older than it.
       const before =
-        prepared?.earlier === undefined
+        prepared?.listed === undefined
           ? ""
-          : ` ${prepared.access.provider.displayName} still has ${prepared.earlier} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
+          : ` ${prepared.access.provider.displayName} still has ${prepared.listed} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
       const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling is off.${before}`;
       if (input.planOnly === true) follows(deps, input.later, waits);
       else if (input.next !== undefined) input.next.push(waits);
@@ -1574,26 +1571,7 @@ export async function applyAutoscaleController(
     }
   }
 
-  // From before `app` was made anew: this run found them at the provider, and now the program lists them.
-  const earlier =
-    prepared?.earlier === undefined
-      ? undefined
-      : earlierServers(facts, plan, await readPoolRecord(deps.paths));
-  if (earlier !== undefined && !earlier.own && prepared !== undefined) {
-    throw strangersError({
-      plan,
-      access: prepared.access,
-      others: earlier.text,
-      command: input.command,
-      unchanged: "It wasn't touched, and scaling isn't on.",
-    });
-  }
-  const hostPlan = planAutoscale({
-    app: plan.app.name,
-    desired,
-    facts,
-    ...(earlier === undefined ? {} : { earlierServers: true }),
-  });
+  const hostPlan = planAutoscale({ app: plan.app.name, desired, facts });
   const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: appRemote,
@@ -1610,13 +1588,7 @@ export async function applyAutoscaleController(
     confirmPhrase: phrase,
     ...(allowsScaleIn(plan) ? { allowDestroy: true } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async (changes) => {
-      // From here on servers of these names can be this app's, also when this run is cut.
-      if (poolRecord !== undefined && changes.some(({ id }) => id === "pool-rehearsal")) {
-        await recordPool(deps.paths, poolRecord, true);
-      }
-      return {};
-    },
+    secrets: async () => ({}),
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch((error: unknown) =>
     stillEarlier(stoppedInRehearsal(error, { plan, desired, hostPlan, command: input.command })),

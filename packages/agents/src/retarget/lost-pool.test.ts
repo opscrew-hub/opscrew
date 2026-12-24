@@ -283,7 +283,7 @@ describe("a plan with a pool", () => {
     // The pool's id was lost with app, and only that computer's record still has it.
     const error = await caught(planLostPool(deps, plan, { ...how, services }));
     expect(error.message).toMatch(/server web-9 \(id 1\).*Nothing was deleted/s);
-    expect(error.hint).toMatch(/computer that set.*delete them there yourself/s);
+    expect(error.hint).toMatch(/computer that set.*delete the servers web-9 and job-9/s);
     // Once none is left there, the user's word is enough.
     pool.resources = [];
     const planned = await planLostPool(deps, plan, { ...how, services });

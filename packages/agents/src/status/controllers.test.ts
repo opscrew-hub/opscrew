@@ -477,6 +477,7 @@ describe("the servers on demand (100, T10019)", () => {
     controller: "pool",
     app: "shop",
     environment: "prod",
+    poolId: "0a1b2c3d4e5f",
     provider: "hetzner",
     location: "nbg1",
     startedHours: true,
