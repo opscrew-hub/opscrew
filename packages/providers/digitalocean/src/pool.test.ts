@@ -236,7 +236,7 @@ const forbidden = () =>
  * What happens to a request: `lost` is carried out and its answer lost; a response replaces it; a
  * function runs just before it, and may answer it.
  */
-type Fault = "lost" | Response | (() => Response | undefined);
+type Fault = "lost" | Response | ((token: string) => Response | undefined);
 
 interface Setup {
   ocean?: FakeDigitalOcean;
@@ -266,7 +266,7 @@ function setup({ ocean = new FakeDigitalOcean(), faults = {} }: Setup = {}) {
       const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
       calls.push({ call, token, body });
       const next = faults[call]?.shift();
-      const fault = typeof next === "function" ? next() : next;
+      const fault = typeof next === "function" ? next(token) : next;
       if (fault instanceof Response) return fault;
       const response = ocean.answer(method, url, token, body);
       if (fault === "lost") throw new TypeError("fetch failed");
@@ -720,7 +720,7 @@ describe("probe", () => {
     const { pool, calls, changes } = setup({ ocean });
     expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
     const tried = calls.filter(({ call }) => call === `GET ${DROPLETS}/${app.id}`);
-    expect(tried.map(({ token }) => token)).toEqual([poolToken]);
+    expect(tried.map(({ token }) => token)).toEqual([poolToken, ownToken]);
     expect(changes()).toEqual([]);
   });
 
@@ -814,6 +814,24 @@ describe("probe", () => {
     expect(error.hint).toContain("DIGITALOCEAN_TOKEN");
   });
 
+  it("takes no Droplet for proof that only OpsCrew's own list still has", async () => {
+    const ocean = new FakeDigitalOcean();
+    const { id } = ocean.addDroplet("gone", {}, OWN_TEAM);
+    const gone = () => refusal(404, "not_found");
+    const probed = () => {
+      const faults = { [`GET ${DROPLETS}/${id}`]: [gone, gone] };
+      return setup({ ocean, faults }).pool.probe(PROVISIONING);
+    };
+    expect((await failure(probed())).code).toBe("PHASE_PRECONDITION");
+    const app = ocean.addDroplet("shop", {}, OWN_TEAM);
+    expect(await probed()).toEqual({ ok: true });
+    const faults = {
+      [`GET ${DROPLETS}/${id}`]: [gone, gone],
+      [`GET ${DROPLETS}/${app.id}`]: [json(200, { droplet: app })],
+    };
+    expect(await reasonOf(setup({ ocean, faults }))).toContain(`Droplet shop (id ${app.id})`);
+  });
+
   it.each<[string, string, () => Response]>([
     ["the pool's own list is refused", `GET ${DROPLETS}`, forbidden],
     ["the account isn't readable", "GET /v2/account", forbidden],
@@ -845,7 +863,8 @@ describe("probe", () => {
     ["a rate limit", () => refusal(429, "too_many_requests"), false],
   ])("takes %s about the app's Droplet as DigitalOcean means it", async (_what, answer, ok) => {
     const { ocean, app } = withApp();
-    const faults = { [`GET ${DROPLETS}/${app.id}`]: Array(5).fill(answer) };
+    const poolsOnly = (token: string) => (token === poolToken ? answer() : undefined);
+    const faults = { [`GET ${DROPLETS}/${app.id}`]: Array(5).fill(poolsOnly) };
     const { pool } = setup({ ocean, faults });
     if (ok) expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
     else await failure(pool.probe(PROVISIONING));

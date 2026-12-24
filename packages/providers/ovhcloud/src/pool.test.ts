@@ -297,7 +297,7 @@ const denied = (action: string) =>
  * What happens to a request: `lost` is carried out and its answer lost; a response replaces it; a
  * function runs just before it, and may answer it.
  */
-type Fault = "lost" | Response | (() => Response | undefined);
+type Fault = "lost" | Response | ((client: string) => Response | undefined);
 
 interface Setup {
   ovh?: FakeOvhcloud;
@@ -344,7 +344,7 @@ function setup({ ovh = new FakeOvhcloud(), faults = {} }: Setup = {}) {
       const body = text === "" ? undefined : JSON.parse(text);
       calls.push({ call, client, body });
       const next = faults[call]?.shift();
-      const fault = typeof next === "function" ? next() : next;
+      const fault = typeof next === "function" ? next(client) : next;
       if (fault instanceof Response) return fault;
       const response = ovh.answer(method, url, client, body, headers);
       if (fault === "lost") throw new TypeError("fetch failed");
@@ -818,7 +818,7 @@ describe("probe", () => {
     const { pool, calls, changes } = setup({ ovh });
     expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
     const tried = calls.filter(({ call }) => call.endsWith(`${SERVERS}/${app.id}`));
-    expect(tried.map(({ client }) => client)).toEqual([POOL_CLIENT]);
+    expect(tried.map(({ client }) => client)).toEqual([POOL_CLIENT, OWN_CLIENT]);
     // It changes nothing: the check only asks what the account may do.
     expect(new Set(changes())).toEqual(new Set([CHECK]));
   });
@@ -958,6 +958,20 @@ describe("probe", () => {
     expect(error.hint).toContain("OVH_CLOUD_PROJECT_SERVICE");
   });
 
+  it("takes no server for proof that only OpsCrew's own list still has", async () => {
+    const ovh = new FakeOvhcloud();
+    const path = `GET /v2/publicCloud/project/${OWN_PROJECT}${SERVERS}`;
+    const { id } = ovh.addServer("gone", {}, OWN_PROJECT);
+    const gone = () => refusal(404, "Client::NotFound::DoesNotExist");
+    const faults = () => ({ [`${path}/${id}`]: [gone, gone] });
+    const error = await failure(setup({ ovh, faults: faults() }).pool.probe(PROVISIONING));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    const app = ovh.addServer("shop", {}, OWN_PROJECT);
+    expect(await setup({ ovh, faults: faults() }).pool.probe(PROVISIONING)).toEqual({ ok: true });
+    const read = { ...faults(), [`${path}/${app.id}`]: [json(200, app)] };
+    expect(await reasonOf(setup({ ovh, faults: read }))).toContain(`server shop (id ${app.id})`);
+  });
+
   it.each<[string, string, Response]>([
     ["the pool's own list is refused", `GET ${SERVERS}`, denied("instance/get")],
     ["a kind isn't known any more", "GET /storage/block/volume", refusal(404, "Client::NotFound")],
@@ -986,7 +1000,7 @@ describe("probe", () => {
   ])("takes %s about the app's server as OVHcloud means it", async (_what, answer, ok) => {
     const { ovh, app } = withApp();
     const call = `GET /v2/publicCloud/project/${OWN_PROJECT}${SERVERS}/${app.id}`;
-    const again = () => answer.clone();
+    const again = (client: string) => (client === POOL_CLIENT ? answer.clone() : undefined);
     const { pool } = setup({ ovh, faults: { [call]: [again, again, again, again, again] } });
     if (ok) expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
     else await failure(pool.probe(PROVISIONING));

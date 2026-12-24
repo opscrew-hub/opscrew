@@ -862,7 +862,7 @@ describe("probe", () => {
       const { pool, calls, changes, made } = setup({ scaleway });
       expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
       const tried = made(`GET /instance/v1/zones/nl-ams-1/servers/${app.id}`);
-      expect(tried.map(({ key }) => key)).toEqual([poolKey]);
+      expect(tried.map(({ key }) => key)).toEqual([poolKey, ownKey]);
       expect(changes()).toEqual([]);
       expect(calls.some(({ key }) => key === "")).toBe(false);
     },
@@ -1024,6 +1024,22 @@ describe("probe", () => {
     const error = await failure(pool.probe(PROVISIONING));
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.hint).toContain("in another project");
+  });
+
+  it("takes no server for proof that only OpsCrew's own list still has", async () => {
+    const scaleway = new FakeScaleway();
+    const path = "GET /instance/v1/zones/nl-ams-1/servers";
+    const { id } = scaleway.addServer("gone", { project: OWN_PROJECT }, "nl-ams-1");
+    const gone = () => refusal(404, "not_found");
+    const faults = () => ({ [`${path}/${id}`]: [gone, gone] });
+    const error = await failure(setup({ scaleway, faults: faults() }).pool.probe(PROVISIONING));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    const app = scaleway.addServer("shop", { project: OWN_PROJECT }, "nl-ams-1");
+    const passed = await setup({ scaleway, faults: faults() }).pool.probe(PROVISIONING);
+    expect(passed).toEqual({ ok: true });
+    const read = { ...faults(), [`${path}/${app.id}`]: [json(200, { server: app })] };
+    const reason = await reasonOf(setup({ scaleway, faults: read }));
+    expect(reason).toContain(`server shop (id ${app.id})`);
   });
 
   it("stops without OpsCrew's own key", async () => {
