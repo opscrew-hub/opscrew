@@ -404,7 +404,9 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   if (wanted === undefined && allServers.length > 0) {
     refuse(
       "wanted",
-      "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted. Look at `npx opscrew status`: it says why the controller doesn't run.",
+      said?.remove === true
+        ? "App restarted while its servers on demand were being taken away, so none is deleted now. Run `npx opscrew provision`, or `npx opscrew destroy` when the whole app goes, again: it goes on with them."
+        : "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted. Look at `npx opscrew status`: it says why the controller doesn't run.",
     );
   }
 
