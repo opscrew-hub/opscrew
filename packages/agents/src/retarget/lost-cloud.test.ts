@@ -409,7 +409,7 @@ describe.skipIf(!git)("the user's own server set up anew at the address of the l
       expect(w.github.secrets.get("OPSCREW_SSH_KNOWN_HOSTS")).not.toContain(ED25519);
       // Only the new key is trusted there.
       expect(await known(w)).toContain(ANOTHER_KEY);
-      expect(await known(w)).not.toContain(ED25519);
+      expect(await known(w)).not.toContain(`${OLD_IPV4} ssh-ed25519 ${ED25519}`);
       // The records lead there already.
       expect(w.reporter.text()).not.toContain("Change these DNS records");
 

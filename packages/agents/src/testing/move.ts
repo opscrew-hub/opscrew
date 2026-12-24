@@ -594,7 +594,9 @@ export class FakeMoveEngine implements IacEngine {
     const failure = this.failApply?.(effect);
     if (failure) return { ok: false, outputs: {}, log: failure };
     for (const m of effect.destroys) {
-      if (this.state.servers[m]?.protected) {
+      const server = this.state.servers[m];
+      // One that is gone, or out of the state, is not deleted by the plan.
+      if (server?.protected && !this.#serverMissing(m, server)) {
         return { ok: false, outputs: {}, log: `Error: server deletion is protected (module.${m})` };
       }
     }
