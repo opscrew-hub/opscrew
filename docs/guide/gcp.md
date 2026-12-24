@@ -56,6 +56,14 @@ brings its own compute. An app that is deployed also stays on its compute, with 
 give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
 Moving deletes the service that runs, with its address, once you approve that plan.
 
+**What a change deletes is said twice.** `design` compares its choice with what is deployed, and warns
+in each run when Google Cloud would delete the app's database, cache, bucket or server for it. It also
+says when Google Cloud would refuse the change, such as MySQL instead of PostgreSQL. The approval of
+`provision`, and `provision --plan-only`, name each of them from the plan itself, whatever caused it.
+A database made anew starts empty, and OpsCrew sets its password again. That needs the computer that
+set the app up, or its values from `npx opscrew secrets restore`: without them, that `provision`
+stops before the approval.
+
 **A deployed app stays in its region and its Google Cloud project,** where its network and data are.
 OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>` and
 `--set pins.projectId=<project id>`, and `provision` (also with `--plan-only`), `rotate`, `snapshot`
