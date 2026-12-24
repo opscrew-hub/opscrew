@@ -65,6 +65,11 @@ export function planText(file: BenchmarkPlanFile, plan: BenchmarkPlan): string {
     others.length === 0
       ? "Nothing else runs in an app there, so nothing gets slower."
       : `${listText(others)} ${others.length === 1 ? "stays" : "stay"} online, but ${others.length === 1 ? "answers" : "answer"} more slowly meanwhile. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start.`,
+    ...(plan.app === null || plan.apps.includes(plan.app) || plan.slower.includes(plan.app)
+      ? []
+      : [
+          `OpsCrew has no folder for ${plan.app} on this server yet, so nothing there holds it: don't merge its first deploy before the benchmark ends.`,
+        ]),
     `No test touches an app's database, cache, files or volumes.${copies ? " Each service is measured in a throwaway copy of the same image, with made-up data and the same memory limit." : ""}${calls.length === 0 ? "" : ` Of what runs there it calls only ${listText(calls)}.`}`,
     `It stops by itself when less than ${MIN_AVAILABLE_MB} MB of memory or ${MIN_FREE_DISK_MB / 1024} GB of disk is free, when programs wait for memory, when the server ends a program because its memory is used up, or when an app that was healthy stops answering. Ctrl+C stops it too.`,
     `It brings ${listText(brings)}${copies || file.internet !== undefined ? ", and images the server doesn't have yet" : ""}. Nothing is installed, and everything it brought is removed at the end, also after a failure or a stop.`,

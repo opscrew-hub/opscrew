@@ -41,6 +41,8 @@ export const BenchmarkContainerFactSchema = z.object({
   health: z.enum(["starting", "healthy", "unhealthy"]).optional(),
   /** The loopback web address its health check calls: the only address a benchmark may call. */
   healthUrl: z.string().optional(),
+  /** Its health check is turned off, as OpsCrew does for an app without a web address. */
+  webless: z.literal(true).optional(),
 });
 export type BenchmarkContainerFact = z.infer<typeof BenchmarkContainerFactSchema>;
 
@@ -118,7 +120,10 @@ export const BenchmarkFactsSchema = z.object({
 });
 export type BenchmarkFacts = z.infer<typeof BenchmarkFactsSchema>;
 
-/** `docker inspect`'s template: one line of JSON per container, with no label but Compose's two. */
+/**
+ * `docker inspect`'s template: one line of JSON per container, with no label but Compose's two and
+ * nothing of its environment, which holds secrets, but the port a health check may read there.
+ */
 const CONTAINER_FORMAT = [
   '{"project":{{json (index .Config.Labels "com.docker.compose.project")}}',
   '"service":{{json (index .Config.Labels "com.docker.compose.service")}}',
@@ -126,7 +131,8 @@ const CONTAINER_FORMAT = [
   '"image":{{json .Config.Image}}',
   '"memory":{{.HostConfig.Memory}}',
   '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}',
-  '"test":{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}}}',
+  '"test":{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}}',
+  '"port":[{{range .Config.Env}}{{$v := split . "="}}{{if and (eq (index $v 0) "PORT") (eq (len $v) 2)}}{{json (index $v 1)}},{{end}}{{end}}null]}',
 ].join(",");
 
 /** The look's script: it reads, and writes nothing. */
@@ -229,17 +235,44 @@ export function stealPercent(first: string, last: string): number | undefined {
   return Math.min(100, Math.max(0, ((b.steal - a.steal) / (b.total - a.total)) * 100));
 }
 
-/** A loopback address in a health check: `http://127.0.0.1:3000/healthz`. */
-const HEALTH_URL =
-  /\bhttp:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})(\/[A-Za-z0-9._~,=:@%/?+-]*)?/;
+const LOOPBACK = String.raw`\bhttp:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):`;
+const URL_PATH = "/[A-Za-z0-9._~,=:@%/?+-]*";
+/** How a health check names its port: the number, or the container's `PORT` in a shell. */
+const PORT = String.raw`(\d{1,5}|\$PORT\b|\$\{PORT\})`;
 
-/** The loopback web address `test` (a container's health check) calls, or none. */
-export function healthUrlOf(test: readonly string[] | null | undefined): string | undefined {
+/** The ways a health check says which loopback address it calls: the port, then the path. */
+const HEALTH_CHECKS: readonly RegExp[] = [
+  // `http://127.0.0.1:3000/healthz`.
+  new RegExp(`${LOOPBACK}${PORT}(${URL_PATH})?`),
+  // The port from the environment, as OpsCrew's checks in JavaScript, Python, Ruby and PHP do:
+  // `'http://127.0.0.1:'+process.env.PORT+'/healthz'`.
+  new RegExp(
+    `${LOOPBACK}'\\s*[+.]\\s*(process\\.env\\.PORT|os\\.environ\\['PORT'\\]|ENV\\['PORT'\\]|getenv\\('PORT'\\))\\s*[+.]\\s*'(${URL_PATH})'`,
+  ),
+  // OpsCrew's check in bash: `/dev/tcp/127.0.0.1/3000`, and the path as printf's word.
+  new RegExp(`/dev/tcp/127\\.0\\.0\\.1/${PORT}\\s.*'GET %s HTTP[^']*' '(${URL_PATH})'`),
+];
+
+/**
+ * The loopback web address `test` (a container's health check) calls, or none. `port` is the
+ * container's own `PORT`, which the check may read.
+ */
+export function healthUrlOf(
+  test: readonly string[] | null | undefined,
+  port?: string | null,
+): string | undefined {
   if (!Array.isArray(test)) return undefined;
-  const match = HEALTH_URL.exec(test.join(" "));
-  const port = Number(match?.[1]);
-  if (match === null || !(port >= 1 && port <= 65535)) return undefined;
-  return `http://127.0.0.1:${port}${match[2] ?? "/"}`;
+  const text = test.join(" ");
+  for (const pattern of HEALTH_CHECKS) {
+    const match = pattern.exec(text);
+    if (match === null) continue;
+    const named = /^\d+$/.test(match[1] ?? "") ? match[1] : port;
+    if (!/^\d{1,5}$/.test(named ?? "")) return undefined;
+    const number = Number(named);
+    if (number < 1 || number > 65535) return undefined;
+    return `http://127.0.0.1:${number}${match[2] ?? "/"}`;
+  }
+  return undefined;
 }
 
 const ContainerLineSchema = z.object({
@@ -250,6 +283,7 @@ const ContainerLineSchema = z.object({
   memory: z.number().int().nonnegative().catch(0),
   health: z.enum(["starting", "healthy", "unhealthy"]).nullable().catch(null),
   test: z.array(z.string()).nullable().catch(null),
+  port: z.array(z.string().nullable()).catch([]),
 });
 
 function container(line: string): BenchmarkContainerFact[] {
@@ -262,8 +296,12 @@ function container(line: string): BenchmarkContainerFact[] {
   const parsed = ContainerLineSchema.safeParse(value);
   // A benchmark's own container isn't something that runs on the server.
   if (!parsed.success || parsed.data.benchmark) return [];
-  const { project, service, image, memory, health, test } = parsed.data;
-  const healthUrl = healthUrlOf(test);
+  const { project, service, image, memory, health, test, port } = parsed.data;
+  // The last one counts, as in the container.
+  const healthUrl = healthUrlOf(
+    test,
+    port.findLast((value) => value !== null),
+  );
   return [
     {
       ...(project ? { project } : {}),
@@ -272,6 +310,7 @@ function container(line: string): BenchmarkContainerFact[] {
       memoryBytes: memory,
       ...(health === null ? {} : { health }),
       ...(healthUrl === undefined ? {} : { healthUrl }),
+      ...(test?.[0] === "NONE" ? { webless: true as const } : {}),
     },
   ];
 }

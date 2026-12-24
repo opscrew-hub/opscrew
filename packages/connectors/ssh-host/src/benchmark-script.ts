@@ -529,9 +529,12 @@ done < /proc/vmstat
 # would touch the app leaves it alone. The kernel lets go of it however the run ends.
 for app in $APPS; do
   lock=${APPS_DIR}/$app/.start.lock
-  [ -f "$lock" ] && [ ! -L "$lock" ] || continue
+  [ -d "${APPS_DIR}/$app" ] || continue
   rm -f "$DIR/locked"
-  flock -F -n -E 75 "$lock" sh -c 'echo 1 > "$1"; exec sleep 86400' sh "$DIR/locked" &
+  # The start made it where it was missing.
+  if [ -f "$lock" ] && [ ! -L "$lock" ]; then
+    flock -F -n -E 75 "$lock" sh -c 'echo 1 > "$1"; exec sleep 86400' sh "$DIR/locked" &
+  else false & fi
   holder=$!
   n=0
   while [ ! -s "$DIR/locked" ] && [ "$n" -lt 30 ] && kill -0 "$holder" 2>/dev/null; do n=$((n + 1)); sleep 0.1; done

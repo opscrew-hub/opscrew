@@ -165,7 +165,7 @@ interface Jobs {
   services: { id: string; service: BenchmarkedService }[];
   /** The web addresses to call: each app's own health address, in its own container. */
   webs: { id: string; project: string; service: string; url: string }[];
-  /** A web app whose health address OpsCrew can't call. */
+  /** An app whose health address OpsCrew can't call, or doesn't know. */
   unaddressed: { id: string; title: string }[];
   game?: { app: string; container: boolean; port: number } | undefined;
 }
@@ -267,13 +267,21 @@ function jobsOf(options: ChooseOptions): Jobs {
     }
   }
   // OpsCrew's other apps on the server, as their containers show them.
+  const webs = new Set<string>();
   for (const container of facts.containers) {
     const { project, service, image } = container;
     if (project === undefined || project === app || service === undefined) continue;
     if (!facts.apps.includes(project)) continue;
-    if (service === "app" && container.healthUrl !== undefined) {
-      found.plain.add("web");
-      found.webs.push({ id: idOf("web", project), project, service, url: container.healthUrl });
+    const web = idOf("web", project);
+    // One of an app's copies says it for all of them.
+    if (service === "app" && container.webless !== true && !webs.has(web)) {
+      webs.add(web);
+      if (container.healthUrl === undefined) {
+        found.unaddressed.push({ id: web, title: `The web address of ${project}` });
+      } else {
+        found.plain.add("web");
+        found.webs.push({ id: web, project, service, url: container.healthUrl });
+      }
     }
     const known = KIND_BY_IMAGE.get(repositoryOf(image));
     if (known === undefined) continue;
@@ -507,16 +515,8 @@ export function chooseTests(options: ChooseOptions): TestChoice {
     };
     if (small) smallServer(tls);
     else add(tls);
-    const unaddressed =
-      jobs.webs.length + jobs.unaddressed.length === 0
-        ? [{ id: "web", title: "The app's web address" }]
-        : jobs.unaddressed;
-    for (const web of unaddressed) {
-      leftOut.push({
-        ...web,
-        code: "no-address",
-        why: "OpsCrew knows no health address of an app there that it could call.",
-      });
+    if (jobs.webs.length + jobs.unaddressed.length === 0) {
+      jobs.unaddressed.push({ id: "web", title: "The app's web address" });
     }
     for (const { id, project, service, url } of jobs.webs) {
       // A fixed rate that any app answers without trouble: it shows the delay, not the limit.
@@ -535,6 +535,13 @@ export function chooseTests(options: ChooseOptions): TestChoice {
       if (facts.docker) add(web);
       else noDocker(web);
     }
+  }
+  for (const web of jobs.unaddressed) {
+    leftOut.push({
+      ...web,
+      code: "no-address",
+      why: "OpsCrew knows no health address of an app there that it could call.",
+    });
   }
   if (["game", "radio", "bot"].some((job) => jobs.plain.has(job as "game"))) {
     const wake: BenchmarkTest = {

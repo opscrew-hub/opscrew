@@ -810,21 +810,26 @@ export async function runInfraCommand(
   }
   const snapshots = (data: string) =>
     `take snapshots of ${data} with \`opscrew snapshot${flag}\`, on a schedule with \`opscrew snapshot schedule on${flag}\` and an encrypted copy off the server with \`opscrew snapshot offsite on --to <provider>${flag}\``;
-  const benchmark =
-    result.result.newServer === true
-      ? [`run \`opscrew benchmark${flag}\` to measure what the new server can do, if you like.`]
-      : [];
+  const fresh = result.result.newServer === true;
   // A mail server is set up by this run itself: no deploy run follows it.
   if (result.result.mailServer !== undefined) {
     printNextSteps(ctx, [
       `run \`opscrew verify${flag}\` to check the mail server from outside and write ${result.runbook}.`,
       secureServerStep(flag, result.securityReport),
       `${snapshots("the mail and mailcow's settings")}.`,
-      ...benchmark,
+      ...(fresh
+        ? [`run \`opscrew benchmark${flag}\` if you want to know what the new server can do.`]
+        : []),
     ]);
     return;
   }
   printNextSteps(ctx, [
+    // First of all: nothing else is at work there yet, and a deploy would wait for its end.
+    ...(fresh
+      ? [
+          `before you merge the first deploy, run \`opscrew benchmark${flag}\` if you want to know what the new server can do.`,
+        ]
+      : []),
     ...push,
     verifyStep(flag, result.runbook, deploys),
     result.site
@@ -833,7 +838,6 @@ export async function runInfraCommand(
     ...(result.own
       ? [`${snapshots("the app's data")}; backing up the server itself stays yours.`]
       : []),
-    ...benchmark,
   ]);
 }
 

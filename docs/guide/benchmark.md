@@ -47,7 +47,9 @@ measured until then.
   healthy stops answering.
 - **A test that doesn't fit is left out,** and the plan says which one and why. Below 1 GB of memory
   only the CPU, the disk and the network are tested.
-- **Other work on the server waits or refuses.** A deploy waits until the benchmark ends. A restore,
+- **Other work on the server waits or refuses.** A deploy waits until the benchmark ends, an app's
+  first one too. Only an app that has no folder on the server yet can't be held: the plan says so,
+  and its first deploy is best merged after the benchmark. A restore,
   a snapshot, a rotation, a rollback, a move, a restart or `opscrew stop` refuses to start, and says
   when the benchmark is planned to end. A benchmark refuses to start beside any of those, too.
 
@@ -64,6 +66,9 @@ volumes, the folder, and the images the server didn't have before. It removes on
 carries this run's own mark, never something of yours with a similar name. If the server restarts in
 the middle, the next benchmark first removes what was left; `npx opscrew benchmark --stop` does it
 at once.
+
+One empty file can stay: the lock a deploy takes in the app's folder, `.start.lock`. The app's first
+deploy makes it anyway; before that one, the benchmark makes it to hold the deploy back.
 
 The finished report waits in the server's memory, not on its disk, for 24 hours at most. It is
 gone once OpsCrew has fetched it.

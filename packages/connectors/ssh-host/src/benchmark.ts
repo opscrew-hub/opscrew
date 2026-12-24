@@ -111,6 +111,18 @@ for app in $APPS; do
   if ${moveWaitingTest("$dir")}; then echo "held $app move waiting"; exit 76; fi
 done
 if [ -e "$REPORT" ]; then echo used; exit 77; fi
+# An app that was never deployed has no start lock yet: its first deploy makes it. It is made now,
+# empty and as the folder's owner, so that this deploy waits too. It stays: a deploy may wait at it.
+for app in $APPS; do
+  dir=${APPS_DIR}/$app; lock=$dir/.start.lock
+  [ -d "$dir" ] || continue
+  if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+    setpriv --reuid="$(stat -c %u "$dir")" --regid="$(stat -c %g "$dir")" --clear-groups \\
+      sh -c 'umask 022; set -C; : > "$1"' sh "$lock" 2>/dev/null || true
+  fi
+  { [ -f "$lock" ] && [ ! -L "$lock" ]; } ||
+    fail "OpsCrew could not hold the app $app on the server, so a deploy could run beside the benchmark. Nothing was started."
+done
 clean_earlier > /dev/null
 DIR=$BASE/$RUN
 made=''
