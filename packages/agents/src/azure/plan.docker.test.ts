@@ -410,6 +410,30 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     expect(unanswered).toEqual([]);
   }, 1_500_000);
 
+  it("refuses the standby that the engine would ask Azure for on a MySQL server that is there", async () => {
+    const at = await listen(new FakeResourceManager());
+    const app = { compute: "container-apps", engine: "mysql", sets: [], at } as const;
+    const { deps, again, apply } = await designed(app);
+    await apply((await again()).planSummary);
+    const design = (...setFlags: string[]) =>
+      runAzureDesign(deps, { optionId: "azure-balanced", setFlags, preview: true });
+    const only = /standby in another zone only when/;
+    await expect(design("database.zoneRedundant=true")).rejects.toThrow(only);
+    // Also when the plan has it from elsewhere: the engine plans it in place, and Azure refuses it.
+    const { plan } = await design();
+    if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+    const { database, ...others } = plan.target.components;
+    if (database === undefined) throw new Error("no database");
+    const config = { ...database.config, zoneRedundant: true, geoRedundantBackup: false };
+    const components = { ...others, database: { ...database, config } };
+    await expect(again({ ...plan, target: { ...plan.target, components } })).rejects.toThrow(only);
+    // What the refusal names instead makes a new server.
+    const anew = await design("database.zoneRedundant=true", "database.geoRedundantBackup=true");
+    const { planSummary } = await again(anew.plan);
+    expect([...plannedChanges(planSummary).deleted]).toEqual(["database"]);
+    expect(unanswered).toEqual([]);
+  }, 1_500_000);
+
   /**
    * What OpsCrew 0.2.17 rendered otherwise for the computes whose settings go with an upgrade: the
    * web app's name had no part of its own, and the server got its Compose file from cloud-init

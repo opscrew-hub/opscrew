@@ -309,7 +309,7 @@ const inState = (type: string, name: string, attributes: object) => ({
 });
 
 /** The state of an app that `azure-balanced` made, or `azure-production-ha`. */
-function deployedAs(preset: "balanced" | "production-ha") {
+function deployedAs(preset: "balanced" | "production-ha", mysql = false) {
   const ha = preset === "production-ha";
   const template = {
     min_replicas: ha ? 2 : 1,
@@ -324,13 +324,13 @@ function deployedAs(preset: "balanced" | "production-ha") {
     }),
     inState("azurerm_container_app_environment", "app", { zone_redundancy_enabled: ha }),
     inState("azurerm_container_app", "app", { template: [template] }),
-    inState("azurerm_postgresql_flexible_server", "app", {
+    inState(`azurerm_${mysql ? "mysql" : "postgresql"}_flexible_server`, "app", {
       name: "opscrew-shop-api-prod-0a1b2c3d-db",
-      sku_name: ha ? "GP_Standard_D2ds_v5" : "B_Standard_B2s",
+      sku_name: mysql ? "GP_Standard_D2ads_v5" : ha ? "GP_Standard_D2ds_v5" : "B_Standard_B2s",
       high_availability: ha ? [{ mode: "ZoneRedundant" }] : [],
       backup_retention_days: ha ? 35 : 7,
       geo_redundant_backup_enabled: ha,
-      public_network_access_enabled: false,
+      ...(mysql ? { public_network_access: "Disabled" } : { public_network_access_enabled: false }),
     }),
     inState("azapi_resource", "cache", {
       body: {
@@ -613,12 +613,17 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
 
     describe("of a deployed app, by what is there", () => {
       /** An app that `preset` made, and the later designs of it. */
-      const deployed = async (preset: "balanced" | "production-ha") => {
+      const deployed = async (preset: "balanced" | "production-ha", mysql = false) => {
         const { deps } = await setUp();
         const { files } = deps.paths;
         const architecture = await readArtifact("architecture", files.architecture);
         const storage = { kind: "s3" as const, evidence: ["dependency:@aws-sdk/client-s3"] };
-        const services = [...architecture.facts.services, storage];
+        const services = [
+          ...architecture.facts.services.map((one) =>
+            mysql && one.kind === "postgres" ? { ...one, kind: "mysql" as const } : one,
+          ),
+          storage,
+        ];
         const facts = { ...architecture.facts, services };
         await writeArtifact("architecture", files.architecture, { ...architecture, facts });
         const design = async (optionId?: string, ...setFlags: string[]) => {
@@ -631,7 +636,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
           return { target, lines: lines.join("\n"), loses: loses.join("\n") };
         };
         const { target } = await design(`azure-${preset}`);
-        const resources = deployedAs(preset);
+        const resources = deployedAs(preset, mysql);
         await writeManagedState(deps, await readArtifact("plan", files.plan), { resources });
         expect((await design(`azure-${preset}`)).loses).toBe("");
         return { deps, design, target };
@@ -669,6 +674,55 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
             /database\.geoRedundantBackup=false.*would choose database\.geoRedundantBackup=true.*made anew without its data/s,
           );
         }
+      });
+
+      it("refuses a standby that Azure gives a MySQL server only when it is made", async () => {
+        const { deps, design } = await deployed("balanced", true);
+        const taken = await deployed("production-ha", true);
+        expect(
+          (await taken.design("azure-production-ha", "database.zoneRedundant=false")).loses,
+        ).toMatch(/loses its standby in another zone.*OpsCrew can't give it back/);
+        const before = await readFile(deps.paths.files.plan, "utf8");
+        const refused = {
+          code: "INVALID_INPUT",
+          message: expect.stringMatching(/MySQL.*standby in another zone only when.*is made/),
+          hint: expect.stringMatching(
+            /--set database\.zoneRedundant=false.*mysqldump.*--set database\.zoneRedundant=true --set database\.geoRedundantBackup=true.*without its data/s,
+          ),
+        };
+        const standby = "database.zoneRedundant=true";
+        await expect(design("azure-balanced", standby)).rejects.toMatchObject(refused);
+        // The plan stays as it was, so the next design isn't refused.
+        expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+        expect((await design("azure-balanced")).loses).toBe("");
+        // Another option that would bring it, with the backups kept as they are.
+        const same = "database.geoRedundantBackup=false";
+        await expect(design("azure-production-ha", same)).rejects.toMatchObject(refused);
+
+        // A server that is made anyway gets it.
+        const anew = await design("azure-balanced", standby, "database.geoRedundantBackup=true");
+        expect(anew.loses).toMatch(/made anew without its data.*mysqldump/);
+        expect(anew.target.components.database?.config.zoneRedundant).toBe(true);
+      });
+
+      it("only warns of that standby when the plan has it already", async () => {
+        const { deps, design } = await deployed("balanced", true);
+        const plan = await readArtifact("plan", deps.paths.files.plan);
+        if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+        // As someone writes it there who turned it on at Azure, which the state doesn't have yet.
+        const choices = ["database.zoneRedundant=true"];
+        await writeArtifact("plan", deps.paths.files.plan, {
+          ...plan,
+          target: { ...plan.target, choices },
+        });
+        const { target } = await design("azure-balanced");
+        expect(target.components.database?.config).toMatchObject({
+          zoneRedundant: true,
+          geoRedundantBackup: false,
+        });
+        expect(deps.reporter.warn).toHaveBeenCalledWith(
+          expect.stringMatching(/standby in another zone only when.*`opscrew provision` stops/s),
+        );
       });
 
       it("warns that zone redundancy makes the app anew", async () => {
@@ -994,6 +1048,23 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     const other = await approvalOf([DATABASE, "app", ANEW, server(false), server(false)]);
     expect(other).toMatch(/database is deleted and made anew without its data/);
     expect(other).not.toContain("--set");
+    // Azure gives a MySQL server its standby only when it makes the server.
+    const MYSQL = "azurerm_mysql_flexible_server";
+    const standby = { ...server(false), high_availability: [{ mode: "ZoneRedundant" }] };
+    for (const planOnly of [false, true]) {
+      await expect(
+        provision([[MYSQL, "app", ["update"], server(false), standby]], planOnly),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/standby in another zone only when.*Nothing was changed/s),
+        hint: expect.stringContaining("--set database.zoneRedundant=false"),
+      });
+      const asked = vi.mocked(deps.approvals.request).mock.calls.map(([one]) => one.kind);
+      expect(asked).not.toContain("iac-apply");
+    }
+    // Not one that has it, one that is made anew, or PostgreSQL, which takes it at any time.
+    await approvalOf([MYSQL, "app", ["update"], standby, { ...standby, sku_name: "GP_x" }]);
+    await approvalOf([MYSQL, "app", ANEW, server(false), standby]);
+    await approvalOf([DATABASE, "app", ["update"], server(false), standby]);
     const gone = await approvalOf([DATABASE, "app", ["delete"], server(false)]);
     expect(gone).toMatch(/database is deleted with all its data/);
     expect(await approvalOf([DATABASE, "app", ANEW])).toMatch(/without its data/);
