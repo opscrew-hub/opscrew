@@ -788,6 +788,16 @@ async function appServerReport(
   openedShells?: Map<string, RemoteExec>,
 ): Promise<Omit<ComponentStatusReport, "check">> {
   const { check, ...read } = options;
+  const move = plan.retarget;
+  if (move?.lost !== undefined && (move.step === "started" || move.step === "renamed")) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    return {
+      lines: [
+        ...componentStatusLines(plan, undefined, APP_SERVER, below),
+        `The server ${plan.app.name} ran on is lost, and the new one isn't there yet, so none of them runs. Run \`opscrew retarget${flags}\` to go on with the move.`,
+      ],
+    };
+  }
   let status: ComponentStatus & { agent?: AgentState };
   try {
     await check?.();

@@ -264,12 +264,23 @@ function requireKept(run: SnapshotRun, copy: LostCopy): string[] {
   );
 }
 
+/** The copy that was chosen, and what the others there could do. */
+interface ChosenCopy {
+  copy: LostCopy;
+  /** Why the copy lacks a part. */
+  why: ReadonlyMap<string, string>;
+  /** The ids of the other copies in the bucket. */
+  others: string[];
+  /** The newest other copy that has a part which this one lacks, by the part's name. */
+  elsewhere: ReadonlyMap<string, { id: string; taken: string }>;
+}
+
 /** Stops on the parts that no source brings back and nobody named, with the ways on. */
 function requireNamed(
   missing: readonly string[],
   parts: readonly string[],
   input: LostDataInput,
-  from: { copy: LostCopy; why: ReadonlyMap<string, string>; others: string[] } | undefined,
+  from: ChosenCopy | undefined,
 ): void {
   if (missing.length === 0) return;
   const them = missing.length === 1 ? "it" : "them";
@@ -284,14 +295,24 @@ function requireNamed(
       ].join(" "),
     );
   }
-  const { copy, why, others } = from;
+  const { copy, why, others, elsewhere } = from;
+  const having = missing.flatMap((part) => {
+    const other = elsewhere.get(part);
+    return other === undefined ? [] : [{ part, other }];
+  });
   const named = input.again({ empty: [...(input.empty ?? []), ...missing] });
   const start = `without that data, name it: \`${named}\`.`;
   throw refused(
     `The copy ${copy.id} (${formatUtc(copy.taken)}) can't bring back ${listText(missing.map((part) => `${partWords(part)}${why.has(part) ? ` (${why.get(part)})` : ""}`))}.`,
-    others.length === 0
-      ? `To start ${start}`
-      : `Take another copy with \`--restore <id>\` (${listText(others.slice(0, NAMED_COPIES))}). Or, to start ${start}`,
+    having.length === 0
+      ? `${others.length === 0 ? "" : "No other copy there has it either. "}To start ${start}`
+      : [
+          ...having.map(
+            ({ part, other }) =>
+              `The copy ${other.id} (${formatUtc(other.taken)}) has ${partWords(part)}: to take all of the data from that one, add \`--restore ${other.id}\`.`,
+          ),
+          `Or, to start ${start}`,
+        ].join(" "),
   );
 }
 
@@ -348,6 +369,13 @@ export async function lostData(
       : undefined;
   const back = new Set(from?.copy.parts.map(({ owner }) => owner) ?? []);
   const missing = () => open().filter((part) => !back.has(part));
+  // A part that another copy has is never asked about: the user would give it up unknowingly.
+  requireNamed(
+    missing().filter((part) => from?.elsewhere.has(part)),
+    parts,
+    input,
+    from,
+  );
   if (deps.interactive && input.nameEmpty !== undefined) {
     for (const owner of missing()) {
       if (await input.nameEmpty({ owner, loses: partLoses(plan, owner) })) named.add(owner);
@@ -358,6 +386,29 @@ export async function lostData(
   return from === undefined || back.size === 0 ? { empty } : { empty, copy: from.copy };
 }
 
+/** The newest of the copies `ids` that has each of `parts`; one that can't be read has none. */
+async function copiesWith(
+  plan: DeployPlan,
+  parts: readonly string[],
+  ids: readonly string[],
+  read: (id: string) => Promise<About | undefined>,
+): Promise<Map<string, { id: string; taken: string }>> {
+  const found = new Map<string, { id: string; taken: string }>();
+  for (const id of ids) {
+    if (parts.every((part) => found.has(part))) break;
+    const about = await read(id).catch((error: unknown) => {
+      if (error instanceof OpsCrewError && error.code === "ARTIFACT_INVALID") return undefined;
+      throw error;
+    });
+    if (about === undefined) continue;
+    const held = heldParts(plan, about).parts;
+    for (const part of parts) {
+      if (held.has(part) && !found.has(part)) found.set(part, { id, taken: about.taken });
+    }
+  }
+  return found;
+}
+
 /** The copy the parts `open` come back from: `--restore`'s, or the newest complete one. */
 async function chooseCopy(
   deps: PhaseDeps,
@@ -365,7 +416,7 @@ async function chooseCopy(
   services: NonNullable<RetargetOptions["services"]>,
   input: LostDataInput,
   { open, flags }: { open: readonly string[]; flags: string },
-): Promise<{ copy: LostCopy; why: ReadonlyMap<string, string>; others: string[] }> {
+): Promise<ChosenCopy> {
   const { name } = plan.app;
   const noun = offsiteNoun(plan);
   const parts = listText(open.filter((part) => part !== "monitoring").map(partWords));
@@ -420,7 +471,14 @@ async function chooseCopy(
               `Other copies there: ${listText(others.slice(0, NAMED_COPIES))}. To take one of them, stop here and add \`--restore <id>\`.`,
             );
           }
-          return { copy, why: held, others };
+          const lacking = open.filter(
+            (part) => part !== "monitoring" && !copy.parts.some(({ owner }) => owner === part),
+          );
+          const elsewhere = await copiesWith(plan, lacking, others, async (other) => {
+            const { about } = await bucketAbout(run, bucket, identity, other, APP_SERVER);
+            return missingFiles(there, about).length === 0 ? about : undefined;
+          });
+          return { copy, why: held, others, elsewhere };
         }
         why = "it holds none of that data";
       } else {
@@ -450,7 +508,11 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
   const { name } = plan.app;
   const { copy, empty } = data;
   const parts = lostParts(plan);
-  if (parts.length === 0) return [`Data: ${name} kept none on that server.`];
+  const gitea =
+    giteaOf(plan) === undefined
+      ? []
+      : ["Your self-hosted Gitea was on that server too, and this move doesn't bring it back."];
+  if (parts.length === 0) return [`Data: ${name} kept none on that server.`, ...gitea];
   const loses = (part: string) => `  - ${upperFirst(partWords(part))}: ${partLoses(plan, part)}`;
   if (copy === undefined) {
     return [
@@ -458,6 +520,7 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
         ? "Data that was on that server. OpsCrew has no copy to bring back, so all of it is lost:"
         : "Data that was on that server. You start each part empty, so all of it is lost here:",
       ...parts.map(loses),
+      ...gitea,
     ];
   }
   const taken = formatUtc(copy.taken);
@@ -481,9 +544,7 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
           return `The app's own files are older than ${db}: the files are as at ${taken}, and ${db} went on after that${since === undefined ? "" : ` (it was promoted on ${formatUtc(since)})`}. Rows in it may name files that are gone.`;
         })
       : []),
-    ...(giteaOf(plan) === undefined
-      ? []
-      : ["Your self-hosted Gitea was on that server too, and this move doesn't bring it back."]),
+    ...gitea,
     ...copy.notes,
   ];
 }
@@ -492,7 +553,14 @@ const RestoreRecordSchema = z.strictObject({
   /** The move it belongs to (its `startedAt`). */
   startedAt: z.string(),
   /** The copy the user approved; none when every part starts empty after all. */
-  copy: z.strictObject({ id: z.string(), sha256: z.string(), version: z.string() }).optional(),
+  copy: z
+    .strictObject({
+      id: z.string(),
+      sha256: z.string(),
+      version: z.string(),
+      taken: z.string(),
+    })
+    .optional(),
   /** The snapshot's parts a restore began to write on the new server. */
   begun: z.array(z.string()),
   /** Every part is back, so only the app's start is left. */
@@ -532,7 +600,7 @@ export async function forgetRestoreRecord(deps: Pick<PhaseDeps, "paths">): Promi
 /** The record of `copy`, approved now, for the move that started at `startedAt`. */
 export const newRestoreRecord = (startedAt: string, copy: LostCopy): RestoreRecord => ({
   startedAt,
-  copy: { id: copy.id, sha256: copy.sha256, version: copy.version },
+  copy: { id: copy.id, sha256: copy.sha256, version: copy.version, taken: copy.taken },
   begun: [],
   restored: false,
   ran: false,

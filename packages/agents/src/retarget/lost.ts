@@ -34,9 +34,11 @@ import {
 import { hasLogin, portainerStackName } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  type CloudProvider,
   type DeployPlan,
   isCloudProvider,
   isCloudTarget,
+  readArtifact,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -60,7 +62,7 @@ import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
 import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
-import { askProvider, newServerMade, type ProviderAnswer } from "./lost-provider";
+import { askProvider, endItHint } from "./lost-provider";
 import {
   LOST_FLAG,
   LOST_NAME,
@@ -70,11 +72,12 @@ import {
   startCommand,
 } from "./lost-refusals";
 import { dataLines, type LostData, readRestoreRecord } from "./lost-source";
+import { foundById, lookInState, newServerMade, type StateEngine } from "./lost-state";
 import { oldPrimaries } from "./old-primary";
 import { oldServer, sameAddress, sharesHost } from "./servers";
 import { auditMove, type MoveSession, moveOf, remoteFor } from "./session";
 import { placeWords, sideWords } from "./sides";
-import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND } from "./texts";
+import { ABORT_COMMAND, FINISH_COMMAND, managedDns, providerWords, RUN_COMMAND } from "./texts";
 import type { RetargetOptions } from "./types";
 import { stepBefore } from "./window";
 
@@ -131,20 +134,34 @@ async function askFor(
     id?: string | undefined;
     /** False once a new server of its name is at the same provider. */
     byName?: boolean | undefined;
+    /**
+     * The state that still has a created server, on the checks before anything of it is given up:
+     * only the look by its id there proves that it is deleted. Later the state forgot it.
+     */
+    state?: (() => Promise<StateEngine>) | undefined;
   },
 ): Promise<LostAnswer & { id?: string | undefined }> {
-  const { id, byName, confirmedOff, ...asked } = how;
+  const { id, byName, confirmedOff, state, ...asked } = how;
   const local = await readServerAddresses(deps.paths);
   const move = plan.retarget;
   const target = move === undefined ? plan.target : oldSideTarget(move);
-  let listed: Extract<ProviderAnswer, { kind: "gone" }> | undefined;
+  let listed: { proof: "deleted" | "silent"; lines: string[]; id?: string | undefined } | undefined;
   if (isCloudTarget(target)) {
     const answer = await askProvider(deps, plan, target.provider, services, {
       id: id ?? local.retarget?.fromId,
       byName,
     });
     if (answer.kind === "listed") return { ...answer, kind: "answers" };
-    listed = answer;
+    listed = { proof: "silent", lines: [answer.line], id: answer.id };
+    // One its provider cancelled is still there until its term ends.
+    if (state !== undefined && answer.id === undefined) {
+      const seen = await lookById(deps, target.provider, state, {
+        confirmedOff,
+        id: id ?? local.retarget?.fromId,
+      });
+      if (seen.kind !== "lost") return seen;
+      listed = { proof: seen.proof, lines: [answer.line, ...seen.lines] };
+    }
   }
   const answer = await askOldSide({
     deps,
@@ -164,9 +181,75 @@ async function askFor(
   return {
     kind: "lost",
     proof: listed.proof,
-    lines: [listed.line, ...answer.lines],
+    lines: [...listed.lines, ...answer.lines],
     id: id ?? listed.id,
   };
+}
+
+/**
+ * Whether `provider` still has the app's server by the id in OpsCrew's state (`lost-state.ts`):
+ * `deleted` needs its "not found", while the same token still finds something else of the app. A
+ * look that fails is no answer, unless the user says that the server is gone (`confirmedOff`).
+ */
+export async function lookById(
+  deps: PhaseDeps,
+  provider: CloudProvider,
+  open: () => Promise<StateEngine>,
+  how: { confirmedOff?: boolean | undefined; id?: string | undefined },
+): Promise<LostAnswer> {
+  const { name, noun } = providerWords(provider);
+  const id = how.id === undefined ? "its id" : `its id (${how.id})`;
+  deps.reporter.step(`Looking for the ${noun} at ${name} by its id (it changes nothing)`);
+  const seen = await lookInState(deps, open, provider);
+  switch (seen.kind) {
+    case "there":
+      return {
+        kind: "answers",
+        how: `${name} still finds your ${noun} by ${id}, also if someone renamed it or switched it off.`,
+        hint: endItHint(provider),
+      };
+    case "deleted":
+      return {
+        kind: "lost",
+        proof: "deleted",
+        lines: [
+          `${name}: has no ${noun} with ${id} any more, while your token still finds what else ${seen.others.length === 1 ? "is" : "are"} there of the app (${listText(seen.others)}), so it is deleted.`,
+        ],
+      };
+    case "blind":
+      return {
+        kind: "lost",
+        proof: "silent",
+        lines: [
+          `${name}: finds no ${noun} with ${id}, but finds nothing else of the app there either. Your token may be one of another account or project, so OpsCrew doesn't count it as deleted.`,
+        ],
+      };
+    case "unknown":
+      return {
+        kind: "lost",
+        proof: "silent",
+        lines: [
+          foundById(provider)
+            ? `${name}: OpsCrew's records on this computer have no id of that ${noun}, so it could look for it only by its name. One that was renamed would not be found.`
+            : `${name}: OpsCrew finds a ${noun} there only by its name. One that was renamed would not be found.`,
+        ],
+      };
+    case "failed":
+      if (how.confirmedOff === true) {
+        return {
+          kind: "lost",
+          proof: "silent",
+          lines: [
+            `${name}: OpsCrew could not look for the ${noun} by its id (${seen.why}). You say that it is gone (${OFF_FLAG}).`,
+          ],
+        };
+      }
+      return {
+        kind: "unclear",
+        why: `It could not look for the ${noun} at ${name} by its id: ${seen.why}`,
+        hint: `Try again in a few minutes. If it fails again, look in ${destroyTexts(provider).console}: when no ${noun} of the app is there under any name, run the same command again with \`${OFF_FLAG}\`.`,
+      };
+  }
 }
 
 /**
@@ -214,7 +297,12 @@ export async function requireLost(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: NonNullable<RetargetOptions["services"]>,
-  how: { confirmedOff: boolean; id: string | undefined },
+  how: {
+    confirmedOff: boolean;
+    id: string | undefined;
+    /** The state's engine, for a server OpsCrew created. */
+    state: () => Promise<StateEngine>;
+  },
 ): Promise<LostProof> {
   const words = sideWords(plan.target, "old");
   deps.reporter.step(
@@ -232,7 +320,12 @@ export async function requireLost(
  */
 export async function giveUpAnswer(
   session: Pick<MoveSession, "deps" | "plan" | "services">,
-  how: { confirmedOff: boolean; id: string | undefined; domain: boolean },
+  how: {
+    confirmedOff: boolean;
+    id: string | undefined;
+    domain: boolean;
+    state: () => Promise<StateEngine>;
+  },
 ): Promise<LostAnswer & { id?: string | undefined }> {
   const { deps, plan, services } = session;
   const words = sideWords(moveOf(session).from.target, "old");
@@ -324,15 +417,22 @@ export async function requireLostValues(
 
 /**
  * The version that ran on the lost server, whose containers can't be asked: the last promotion or
- * rollback this computer recorded, else the one its data's copy was made with (`copied`).
+ * rollback this computer recorded, or the one its data's copy was made with (`copied`), whichever
+ * is newer. Another computer may have promoted since this one's record.
  */
 async function lostVersion(
   session: MoveSession,
 ): Promise<{ digest: string; copied: boolean } | undefined> {
   const promoted = await readPromotion(session.deps.paths);
-  if (promoted !== undefined) return { digest: promoted.digest, copied: false };
-  const version = session.copyVersion ?? (await readRestoreRecord(session))?.copy?.version;
-  return version === undefined || version === "" ? undefined : { digest: version, copied: true };
+  const copy = session.copyVersion ?? (await readRestoreRecord(session))?.copy;
+  const copied = copy === undefined || copy.version === "" ? undefined : copy;
+  if (
+    promoted !== undefined &&
+    (copied === undefined || Date.parse(promoted.at) >= Date.parse(copied.taken))
+  ) {
+    return { digest: promoted.digest, copied: false };
+  }
+  return copied === undefined ? undefined : { digest: copied.version, copied: true };
 }
 
 /** The image that ran on the lost server ({@link lostVersion}). `outcome` ends the refusal. */
@@ -544,13 +644,37 @@ const goBackHint = (flags: string): string =>
   `Run \`${ABORT_COMMAND}${flags}\` to undo the move and keep the app where it was. To move it with its data then, run \`${RUN_COMMAND} --to <target>${flags}\` without --server-lost.`;
 
 /**
+ * Stops when another command took the move on, ended it or undid it while this run waited for an
+ * approval: what this one is about to make would be a second server, or one of no move.
+ */
+async function requireSameMove(session: MoveSession): Promise<void> {
+  const { deps } = session;
+  const mine = moveOf(session);
+  const { retarget: now } = await readArtifact("plan", deps.paths.files.plan);
+  if (
+    now?.startedAt === mine.startedAt &&
+    now.step === mine.step &&
+    (now.abort === undefined) === (mine.abort === undefined)
+  ) {
+    return;
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Another OpsCrew command changed this move while this one waited, so this one stopped. Nothing was created.",
+    { hint: `Run \`opscrew status${await flagsOf(deps)}\` to see where the app stands now.` },
+  );
+}
+
+/**
  * The second full check, right before the first change on the new side (plan 2.2). Skipped once
  * something exists there: from then on the move only goes forward. Skipped too where the new
  * server has the old one's address: only the new one's pinned host key can log in there.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the old side answers or OpsCrew can't tell.
  */
 export async function requireStillLost(session: MoveSession): Promise<void> {
-  if (!isLostMove(session) || (await newSideExists(session)) || (await inPlace(session))) return;
+  if (!isLostMove(session)) return;
+  await requireSameMove(session);
+  if ((await newSideExists(session)) || (await inPlace(session))) return;
   const { deps, plan, services, confirmedOff } = session;
   const words = sideWords(moveOf(session).from.target, "old");
   deps.reporter.step(`Asking once more whether ${words} still exists, before anything is created`);
@@ -578,16 +702,17 @@ export async function requireStillLost(session: MoveSession): Promise<void> {
   );
 }
 
-/** The stop when a lost server's provider lists it again before the new one is planned. */
+/** The stop when a lost server's provider has it again before the new one is planned. */
 export async function listedAgain(
   session: Pick<MoveSession, "plan" | "deps">,
-  answer: Extract<ProviderAnswer, { kind: "listed" }>,
+  answer: Exclude<LostAnswer, { kind: "lost" }>,
 ): Promise<OpsCrewError> {
+  const back = goBackHint(await flagsOf(session.deps));
   return notLost(
     sideWords(moveOf(session).from.target, "old"),
-    { ...answer, kind: "answers" },
+    answer,
     "Nothing was created.",
-    goBackHint(await flagsOf(session.deps)),
+    answer.kind === "answers" ? back : `${answer.hint} Or go back: ${back}`,
   );
 }
 
@@ -606,11 +731,12 @@ async function stillByName(session: MoveSession): Promise<boolean> {
 async function askOnce(session: MoveSession): Promise<LostAnswer> {
   const { deps, plan, services } = session;
   try {
-    const domain = !managedDns(plan) || stepBefore(moveOf(session).step, "created");
+    // From then on the domain may lead to the new side: OpsCrew or the user changed its records.
+    const domain = stepBefore(moveOf(session).step, "created") && !(await newSideExists(session));
     return await askFor(deps, plan, services, {
       byName: await stillByName(session),
       tries: 1,
-      domain: domain && stepBefore(moveOf(session).step, "switched"),
+      domain,
     });
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

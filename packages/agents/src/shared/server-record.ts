@@ -672,6 +672,11 @@ const ServerAddressesSchema = z.strictObject({
       /** A lost server's id at its provider (feature 105), which tells it from a new one there. */
       fromId: z.string().min(1).optional(),
       /**
+       * OpsCrew's infrastructure state no longer has the lost server (feature 105): the SHA-256 of
+       * the state file right after that, or `none` without one. A server in it is the new one.
+       */
+      forgotten: z.string().min(1).optional(),
+      /**
        * The user gave the old side of a move that began with it up (`--server-lost app`, feature
        * 105), for this way on: a later run of it doesn't ask the user again.
        */

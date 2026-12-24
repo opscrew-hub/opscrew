@@ -57,6 +57,7 @@ function dies(h: MoveHarness, own: RetargetServices = h.services, listed = false
   };
   const id = OLD_IDS.hetzner;
   if (!listed) h.engine.gone.add(id);
+  Object.assign(h.engine, { stateResources: async () => h.engine.serverResources() });
   const hetzner = own.servers?.hetzner;
   const services: RetargetServices = {
     ...own,

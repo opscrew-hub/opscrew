@@ -1,7 +1,8 @@
 /**
  * A lost server that OpsCrew created (feature 105, T10502): its provider's list says whether it
- * still exists, also when it is switched off, and the infrastructure state says what it left
- * behind. Reads only, except for what {@link forgetInState} takes out of OpsCrew's own state.
+ * still exists, also when it is switched off (`lost-state.ts` looks for it by its id too), and the
+ * infrastructure state says what it left behind. Reads only, except for what {@link forgetServers}
+ * takes out of OpsCrew's own state.
  */
 import type { AppServer } from "@opscrew/contracts";
 import { exists, isUserFacingError, OpsCrewError, tfstateFile } from "@opscrew/core";
@@ -25,10 +26,9 @@ export const lostServerId = async (deps: Pick<PhaseDeps, "paths">): Promise<stri
 export type ProviderAnswer =
   /** It lists the server, in whatever state. */
   | { kind: "listed"; how: string; hint: string }
-  /** It lists no such server, only a cancelled one, or it can't list servers at all. */
+  /** It lists no such server, only a cancelled one, or it can't list servers at all. No proof. */
   | {
       kind: "gone";
-      proof: "deleted" | "silent";
       line: string;
       /** The cancelled server's id. */
       id?: string;
@@ -52,14 +52,12 @@ export async function askProvider(
   },
 ): Promise<ProviderAnswer> {
   const { name, noun } = providerWords(provider);
-  const { console } = destroyTexts(provider);
   const app = plan.app.name;
   const api = services.servers?.[provider] ?? vpsConnector(provider, deps).servers;
   if (api === undefined) {
     return {
       kind: "gone",
-      proof: "silent",
-      line: `${name}: OpsCrew can't list its servers there, so only silence says that yours is gone.`,
+      line: `${name}: OpsCrew can't list its servers there.`,
     };
   }
   let found: AppServer[];
@@ -81,39 +79,45 @@ export async function askProvider(
       },
     );
   }
+  // Where a server's id is its name, the lost one's is the new one's too.
+  const id = lost.byName === false && lost.id === app ? undefined : lost.id;
   const ours = found.filter(
-    (server) => server.id === lost.id || (lost.byName !== false && server.name === app),
+    (server) => server.id === id || (lost.byName !== false && server.name === app),
   );
   const alive = ours.find((server) => server.cancelledUntil === undefined);
   if (alive !== undefined) {
-    const keep = snapshotsOutlive(provider)
-      ? `First take a snapshot of it there, or a backup, and check that deleting the ${noun} doesn't delete that too.`
-      : `First copy off it what you still need: ${name} deletes a ${noun}'s snapshots and backups with it.`;
-    const end = cancelTerm(provider) === undefined ? "delete" : "cancel";
     return {
       kind: "listed",
       how: `${name} still lists your ${noun} ${alive.name} (id ${alive.id}, ${alive.status}), and a ${noun} that is listed can be started again, also when it is switched off.`,
-      hint: `If it can still be started, start it in ${console}: then this move isn't needed. To give it up: ${keep} Then ${end} the ${noun} there and run the same command again. If that ${noun} isn't this app's, give it another name there.`,
+      hint: `${endItHint(provider)} If that ${noun} isn't this app's, give it another name there.`,
     };
   }
   const [cancelled] = ours;
   if (cancelled?.cancelledUntil !== undefined) {
     return {
       kind: "gone",
-      proof: "silent",
       id: cancelled.id,
       line: `${name}: your ${noun} ${cancelled.name} (id ${cancelled.id}) is cancelled and ends on ${cancelled.cancelledUntil.slice(0, 10)}.`,
     };
   }
   return {
     kind: "gone",
-    proof: "deleted",
-    line: `${name}: lists no ${noun} ${app} in the account or project of your token, so it is deleted.`,
+    line: `${name}: lists no ${noun} ${app} in the account or project of your token.`,
   };
 }
 
+/** What to do about a server that is still there, and how to give it up for good. */
+export function endItHint(provider: CloudProvider): string {
+  const { name, noun } = providerWords(provider);
+  const keep = snapshotsOutlive(provider)
+    ? `First take a snapshot of it there, or a backup, and check that deleting the ${noun} doesn't delete that too.`
+    : `First copy off it what you still need: ${name} deletes a ${noun}'s snapshots and backups with it.`;
+  const end = cancelTerm(provider) === undefined ? "delete" : "cancel";
+  return `If it can still be started, start it in ${destroyTexts(provider).console}: then this move isn't needed. To give it up: ${keep} Then ${end} the ${noun} there and run the same command again.`;
+}
+
 /** A resource of a server module, as a plan or the state names it. */
-interface ModuleResource {
+export interface ModuleResource {
   /** Its address, `module.server.<type>.<name>`. */
   address: string;
   type: string;
@@ -170,30 +174,8 @@ function moduleTypes(provider: CloudProvider): Set<string> {
   );
 }
 
-/**
- * Whether the move's new server exists at its provider: in the state, also when the apply that made
- * it stopped part way. Its key or firewall alone is no server. On the lost server's own provider
- * the state can't tell the two apart, so the provider's list does: any other server than the lost
- * one that has the app's name.
- */
-export async function newServerMade(
-  session: MoveSession,
-  provider: CloudProvider,
-): Promise<boolean> {
-  const { deps, plan, services } = session;
-  const inState = (await appResources(session)).some((each) => isServerOf(provider, each));
-  if (!inState || moveOf(session).from.target.provider !== provider) return inState;
-  const api = services.servers?.[provider] ?? vpsConnector(provider, deps).servers;
-  if (api === undefined) return false;
-  const lost = await lostServerId(deps);
-  return (await api.findAppServers(plan.app.name, [plan.app.name])).some(
-    (server) =>
-      server.name === plan.app.name && server.id !== lost && server.cancelledUntil === undefined,
-  );
-}
-
-/** Takes the lost server itself out of OpsCrew's state: nothing changes at its provider. */
-async function forgetServer(
+/** Takes the servers among `resources` out of OpsCrew's state: nothing changes at their provider. */
+export async function forgetServers(
   session: MoveSession,
   resources: readonly ModuleResource[],
 ): Promise<void> {
@@ -203,21 +185,13 @@ async function forgetServer(
 }
 
 /**
- * `--finish --server-lost app` of an ordinary move whose old server was cancelled at its provider:
- * the server itself leaves OpsCrew's state, so that the removal doesn't cancel it a second time.
+ * `--finish --server-lost app` of an ordinary move whose old server was cancelled at its provider,
+ * or isn't proven deleted there: the server itself leaves OpsCrew's state, so that the removal
+ * neither cancels it a second time nor deletes it.
  */
 export async function forgetOldServer(session: MoveSession): Promise<void> {
   await useLayout(session, "switched");
-  await forgetServer(session, await moduleResources(session, OLD_MODULE));
-}
-
-/**
- * Right before the plan that creates the new server: the lost one leaves OpsCrew's state, so that
- * the plan neither changes nor cancels it. The plan's own look at the provider doesn't do that for a
- * server that was only cancelled, nor for one its connector made, not a Terraform provider.
- */
-export async function forgetLost(session: MoveSession): Promise<void> {
-  await forgetServer(session, await appResources(session));
+  await forgetServers(session, await moduleResources(session, OLD_MODULE));
 }
 
 /**
@@ -242,7 +216,7 @@ export async function abortLeftovers(session: MoveSession): Promise<boolean> {
   // The state changes below need the root initialised for both providers.
   await useLayout(session, "abort-remove");
   if (lost.kind === "gone" && [...rest, ...strays].every(isLeftover)) {
-    await forgetServer(session, rest);
+    await forgetServers(session, rest);
     return true;
   }
   const { name } = providerWords(to);

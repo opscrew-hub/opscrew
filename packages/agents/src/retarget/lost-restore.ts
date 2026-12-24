@@ -21,7 +21,7 @@ import {
   sha256Hex,
   upperFirst,
 } from "@opscrew/core";
-import { MOVE_COPIED, MOVE_WAITING } from "@opscrew/iac-templates";
+import { MOVE_COPIED, MOVE_WAITING, snapshotParts } from "@opscrew/iac-templates";
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { commandFlags } from "../environments/choice";
@@ -59,6 +59,7 @@ import {
   lostData,
   lostRun,
   newRestoreRecord,
+  ownerOf,
   type RestoreRecord,
   readRestoreRecord,
   writeRestoreRecord,
@@ -67,6 +68,7 @@ import { auditMove, auditStep, type MoveSession, moveOf, saveMove } from "./sess
 import { moveSide, sideWords } from "./sides";
 import { emptyPostgres } from "./sides/postgres";
 import type { MoveSide } from "./sides/types";
+import { forgetDeployed } from "./steps";
 import { FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 import {
@@ -87,6 +89,29 @@ const KEY_FLAG = "--key-file <file>";
 const HOLD = `(umask 077 && mkdir -p ${SERVER_SNAPSHOTS} && : > ${HOLD_FILE})`;
 /** Ends a restore's hold, and nobody else's. */
 const UNHOLD = `if [ -f ${HOLD_FILE} ]; then h="$(head -n 1 ${HOLD_FILE})"; if [ -z "$h" ] || [ "$h" = restore ]; then rm -f ${HOLD_FILE}; fi; fi`;
+
+/** Ends this run's own hold, which is empty, and no other command's. */
+const DROP_HOLD = `[ -s ${HOLD_FILE} ] || rm -f ${HOLD_FILE}`;
+/** Whether the app waits for its data: `none` without the marker, `copied` once it may start. */
+const READ_MARKER = `cat ${MOVE_WAITING} 2> /dev/null || echo none`;
+
+/** Another run started the app on its data meanwhile: this one must not write over it. */
+class StartedMeanwhile extends OpsCrewError {}
+
+/**
+ * The snapshot's parts an earlier run may have begun to put back on the new server. Without this
+ * computer's record another one may have begun with any of them, once the services are there.
+ */
+function begunParts(
+  { plan }: Pick<MoveSession, "plan">,
+  record: RestoreRecord | undefined,
+): string[] {
+  if (record !== undefined) return record.begun;
+  if (plan.retarget === undefined || stepBefore(plan.retarget.step, "deployed")) return [];
+  return snapshotParts(plan, APP_SERVER)
+    .filter((part) => ownerOf(part) !== undefined)
+    .map((part) => part.name);
+}
 
 const flagsOf = ({ deps }: Pick<MoveSession, "deps">): Promise<string> =>
   commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
@@ -253,6 +278,8 @@ async function recordSources(session: MoveSession, data: LostData): Promise<void
     (before?.begun ?? []).length === 0
   ) {
     await forgetRestoreRecord(deps);
+    // One that ran already, held for the data, started no app: it runs again.
+    await forgetDeployed(session);
     return;
   }
   const record: RestoreRecord =
@@ -261,7 +288,7 @@ async function recordSources(session: MoveSession, data: LostData): Promise<void
       : newRestoreRecord(startedAt, data.copy);
   await writeRestoreRecord(deps, {
     ...record,
-    begun: before?.begun ?? [],
+    begun: begunParts(session, before),
     ran: before?.ran ?? false,
   });
 }
@@ -295,16 +322,21 @@ export async function restoreLost(session: MoveSession): Promise<RetargetResult 
   const { deps, plan, services } = session;
   const record = await readRestoreRecord(session);
   const id = moveOf(session).lost?.restore;
-  if (record === undefined && !copiesData(plan)) return undefined;
   const fresh = moveSide(session, "new");
   const words = sideWords(plan.target, "new");
+  const nothing = record === undefined && !copiesData(plan);
   if (fresh.shell === undefined || fresh.deployed === undefined) {
+    if (nothing) return undefined;
     throw new Error("A lost server's data goes to a server.");
   }
   const flags = await flagsOf(session);
   const run = lostRun(deps, plan, services, flags);
   const host = deployHost(plan, await fresh.shell(session), words);
   const ctx: Restoring = { session, fresh, host, run, words, flags };
+  const marker = await readMarker(ctx);
+  // The first deploy started the app already, on parts that all start empty. One that still waits
+  // was held for a copy, and another computer changed that since.
+  if (nothing && marker !== "") return undefined;
   const { image } = await fresh.deployed(session);
   if (image === undefined) {
     throw new OpsCrewError(
@@ -315,13 +347,6 @@ export async function restoreLost(session: MoveSession): Promise<RetargetResult 
       },
     );
   }
-  const marker = (
-    await onHost(
-      ctx,
-      `cat ${MOVE_WAITING} 2> /dev/null || echo none`,
-      "read whether the app waits for its data",
-    )
-  ).trim();
   // Without this computer's record (another computer ran the restore) the marker says it.
   const back =
     record === undefined ? marker === MOVE_COPIED : record.restored && record.copy?.id === id;
@@ -351,6 +376,20 @@ export async function restoreLost(session: MoveSession): Promise<RetargetResult 
   return undefined;
 }
 
+const readMarker = async (ctx: Restoring): Promise<string> =>
+  (await onHost(ctx, READ_MARKER, "read whether the app waits for its data")).trim();
+
+/** Stops before this run writes to data on which another one started the app meanwhile. */
+async function requireStillWaits(ctx: Restoring): Promise<void> {
+  if ((await readMarker(ctx)) === "") return;
+  const { session, words, flags } = ctx;
+  throw new StartedMeanwhile(
+    "PHASE_PRECONDITION",
+    `Another OpsCrew command started ${session.plan.app.name} on ${words} on its data meanwhile, so this one stopped before it wrote over that.`,
+    { hint: `Run \`${RUN_COMMAND}${flags}\` to go on from where the other one is.` },
+  );
+}
+
 /** The stop of a run without the key: nothing failed, and the app stays off. */
 function keyStop(session: MoveSession, id: string, words: string): RetargetResult {
   const { name } = session.plan.app;
@@ -375,7 +414,12 @@ async function bringBack(
   const copy = source?.copy;
   let record =
     (await readRestoreRecord(session)) ??
-    ({ startedAt: move.startedAt, begun: [], restored: false, ran: false } as RestoreRecord);
+    ({
+      startedAt: move.startedAt,
+      begun: begunParts(session, undefined),
+      restored: false,
+      ran: false,
+    } as RestoreRecord);
   const save = async (change: Partial<RestoreRecord>) => {
     record = { ...record, ...change };
     await writeRestoreRecord(deps, record);
@@ -392,6 +436,7 @@ async function bringBack(
     const names = parts.map((part) => part.name);
     const left = record.begun.filter((part) => !names.includes(part));
     if (left.length > 0) {
+      await requireStillWaits(ctx);
       await emptyParts(ctx, left);
       await save({ begun: record.begun.filter((part) => names.includes(part)) });
     }
@@ -419,6 +464,7 @@ async function bringBack(
         });
       }
       for (const part of parts) {
+        await requireStillWaits(ctx);
         await save({ begun: [...new Set([...record.begun, part.name])] });
         await restorePart(ctx, copy, part.name, record.ran);
       }
@@ -432,6 +478,12 @@ async function bringBack(
     }
   } catch (error) {
     const clean = await withoutAddresses(session);
+    if (error instanceof StartedMeanwhile) {
+      await quietly(session, clean, `end the restore's hold on ${words}`, async () => {
+        await onHost(ctx, DROP_HOLD, "end it");
+      });
+      throw error;
+    }
     // The marker keeps the app off, so nothing is lost by ending the hold. A hold that stays is
     // the next run's to take over.
     await quietly(session, clean, `end the restore's hold on ${words}`, async () => {

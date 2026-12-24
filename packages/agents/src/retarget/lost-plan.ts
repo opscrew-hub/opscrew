@@ -8,15 +8,15 @@ import { destroyTexts } from "../destroy/texts";
 import type { SavedPlan } from "../provision";
 import { planStop } from "../shared";
 import { moveProvider } from "../shared/vps-target";
-import { listedAgain } from "./lost";
+import { listedAgain, lookById } from "./lost";
 import {
   askProvider,
-  forgetLost,
   isLeftoverResource,
   isServerOf,
   isServerResource,
   lostServerId,
 } from "./lost-provider";
+import { forgetLost } from "./lost-state";
 import { planBounded } from "./plans";
 import { type MoveSession, moveOf } from "./session";
 import { sideWords } from "./sides";
@@ -26,8 +26,9 @@ const APP_MODULE = "module.server.";
 
 /**
  * Right before that plan is made, off a server OpsCrew created: its provider is asked once more,
- * and the lost server leaves OpsCrew's state, so the plan doesn't touch it.
- * @throws OpsCrewError `PHASE_PRECONDITION` when the provider lists the lost server again.
+ * also by the server's id, and the lost server leaves OpsCrew's state, so the plan doesn't touch it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the provider still has the lost server, or OpsCrew
+ * can't tell.
  */
 export async function beforeLostPlan(session: MoveSession): Promise<void> {
   const { deps, plan, services } = session;
@@ -36,7 +37,14 @@ export async function beforeLostPlan(session: MoveSession): Promise<void> {
   const answer = await askProvider(deps, plan, target.provider, services, {
     id: await lostServerId(deps),
   });
-  if (answer.kind === "listed") throw await listedAgain(session, answer);
+  if (answer.kind === "listed") throw await listedAgain(session, { ...answer, kind: "answers" });
+  // One its provider cancelled is still there until its term ends.
+  if (answer.id === undefined) {
+    const { confirmedOff } = session;
+    // The files of that plan are written, and its `init` has run.
+    const seen = await lookById(deps, target.provider, async () => session, { confirmedOff });
+    if (seen.kind !== "lost") throw await listedAgain(session, seen);
+  }
   await forgetLost(session);
 }
 

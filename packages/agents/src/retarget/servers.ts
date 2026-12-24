@@ -203,6 +203,7 @@ export async function startMoveServers(
       from: _from,
       next: _next,
       fromId: _id,
+      forgotten: _hash,
       gaveUp: _word,
       ...kept
     } = current.retarget ?? {};

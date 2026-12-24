@@ -27,7 +27,7 @@ import { comesBackText, giveUpAnswer, notLost, requireConfirmOff, rotationText }
 import { forgetOldServer } from "./lost-provider";
 import { LOST_FLAG, LOST_NAME, NOTHING, refused, SERVER_LOST_TITLE } from "./lost-refusals";
 import { oldPrimaries } from "./old-primary";
-import { auditMove, type MoveSession, moveOf, stateOutputs } from "./session";
+import { auditMove, type MoveSession, moveOf, stateOutputs, useLayout } from "./session";
 import { placeWords, sideWords } from "./sides";
 import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { GiveUpOptions } from "./types";
@@ -158,6 +158,10 @@ export async function giveUpOldSide(
     id: await oldServerId(session),
     // After the switch the domain leads to the new side.
     domain: mode !== "finish",
+    state: async () => ({
+      ...session,
+      prepare: () => useLayout(session, mode === "finish" ? "switched" : "both"),
+    }),
   });
   const recorded = (await readServerAddresses(deps.paths)).retarget?.gaveUp;
   if (answer.kind !== "lost") {
@@ -218,8 +222,9 @@ export async function giveUpOldSide(
   session.command = command;
   if (!created) return;
   if (mode === "finish") {
-    // One its provider cancelled ends by itself: the removal takes only what is around it.
-    if (answer.id !== undefined && answer.proof === "silent") await forgetOldServer(session);
+    // One its provider cancelled ends by itself, and one that isn't proven deleted may still be
+    // there: the removal takes only what is around it.
+    if (answer.proof === "silent") await forgetOldServer(session);
     return;
   }
   // The state still has that server, and an engine that looked for it would want to make it again.
@@ -253,7 +258,11 @@ export async function needsOldSide<T>(
     }
     const { root, environment, app } = session.deps.paths;
     const flags = await commandFlags(root, environment, app);
-    const way = `If ${sideWords(move.from.target, "old")} is gone for good, run \`${giveUpCommand(move)}${flags}\`: it asks whether it still exists, and goes on without it.`;
+    const old = sideWords(move.from.target, "old");
+    const way =
+      move.lost === undefined
+        ? `If ${old} is gone for good, run \`${giveUpCommand(move)}${flags}\`: it asks whether it still exists, and goes on without it.`
+        : `Or switch that server off, which counts as gone, and run \`${FINISH_COMMAND}${flags}\` again: OpsCrew then only forgets it.`;
     throw new OpsCrewError(error.code, error.message, {
       hint: `${error.hint === undefined ? "" : `${error.hint} `}${way}`,
       cause: error,

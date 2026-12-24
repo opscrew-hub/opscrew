@@ -59,6 +59,7 @@ import {
   hasState,
   hostingNotAvailable,
   infrastructureOutputs,
+  projectEngine,
   readPortainerConnection,
   readServerAddresses,
   restoreOldConnection,
@@ -97,6 +98,7 @@ import {
   newRestoreRecord,
   writeRestoreRecord,
 } from "./lost-source";
+import type { StateEngine } from "./lost-state";
 import { recordMoveKey, startNetwork } from "./network";
 import {
   type OldPrimary,
@@ -106,7 +108,7 @@ import {
 } from "./old-primary";
 import { promotionToEnd } from "./promotion";
 import { endMoveServers, sharesHost, startMoveServers } from "./servers";
-import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
+import { auditStep, type MoveSession, openSession, reinit, saveMove, userRecords } from "./session";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import type { SideVolume } from "./sides/types";
 import { firstDeployInputs } from "./steps";
@@ -1250,6 +1252,7 @@ export async function startMove(
     const proof = await requireLost(deps, plan, services, {
       confirmedOff: options.confirmOff !== undefined,
       id: await createdServerId(deps, plan, options),
+      state: () => stateEngine(deps, plan, options),
     });
     const { empty: named = [], option } = options;
     lost = {
@@ -1365,7 +1368,7 @@ export async function startMove(
     if (options.confirmOff !== undefined) session.confirmedOff = true;
     if (options.identity !== undefined) session.identity = options.identity;
     const copy = lost?.data.copy;
-    if (copy !== undefined) session.copyVersion = copy.version;
+    if (copy !== undefined) session.copyVersion = { version: copy.version, taken: copy.taken };
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
     // The new Portainer's record and token, before any change.
@@ -1492,6 +1495,21 @@ function lostRecord(
     proof: proof.proof,
     ...(data.copy === undefined ? {} : { restore: data.copy.id }),
   };
+}
+
+/** The engine on the state as the last provision left it, before a move has a session. */
+async function stateEngine(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { engine: preference, services }: Pick<RetargetOptions, "services" | "engine">,
+): Promise<StateEngine> {
+  const { engine, env } = await projectEngine(deps, plan, {
+    ...(preference === undefined ? {} : { preference }),
+    services: { engine: services?.engine },
+    passphrase: { requiredBy: RUN_COMMAND },
+  });
+  const dir = join(deps.paths.root, plan.infra.dir);
+  return { engine, env, dir, prepare: () => reinit({ deps, engine, env, dir }) };
 }
 
 /** The id of a lost server OpsCrew created, from the infrastructure state, when it says so. */

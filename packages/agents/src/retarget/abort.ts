@@ -37,6 +37,7 @@ import { oldSideTarget, previousTarget } from "./layouts";
 import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
 import { abortLeftovers } from "./lost-provider";
 import { forgetRestoreRecord } from "./lost-source";
+import { putStateBack } from "./lost-state";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -448,6 +449,8 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     // The old app server's member of the private network is `app` again.
     ...(rest.network !== undefined ? { network: networkBeforeMove(session.plan) } : {}),
   };
+  // Nothing was created, so OpsCrew's state has the lost server again.
+  if (cloudLost) await putStateBack(session);
   // A lost server was never renamed, so the layout of its module alone is the plan's own.
   await writeFinalFiles(
     session,

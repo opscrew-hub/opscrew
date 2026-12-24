@@ -129,8 +129,8 @@ export interface MoveSession {
   identity?: string;
   /** Set when this run gave up the old side of an ordinary move (`gave-up.ts`): it is never asked. */
   gaveUp?: { proof: "deleted" | "silent"; confirmedAt: string };
-  /** The version a lost server's copy was made with, before the move is recorded. */
-  copyVersion?: string;
+  /** The version a lost server's copy was made with, and when, before the move is recorded. */
+  copyVersion?: { version: string; taken: string };
 }
 
 /** The app's DNS records on Cloudflare that are the user's, not OpsCrew's (a Portainer side). */

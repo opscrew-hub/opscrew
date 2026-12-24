@@ -1902,6 +1902,13 @@ async function provisionFlow(
     }
     throw first.stopped(error);
   }
+  // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
+  if (
+    runnerUnread !== undefined &&
+    !(applied.plan !== undefined && remakesLostServer(plan, applied.plan))
+  ) {
+    throw runnerUnread.error;
+  }
   if (options.planOnly === true && applied.plan !== undefined) {
     for (const note of lostServerNotes(plan, applied.plan, flags)) deps.reporter.warn(note);
     warnClosed(applied.plan);

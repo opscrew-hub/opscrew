@@ -1141,6 +1141,11 @@ function deployedFile(session: Pick<MoveSession, "deps">): string {
   return join(session.deps.paths.stateDir, "retarget-deployed.json");
 }
 
+/** Makes the next run deploy the new side again: what its first deploy must start has changed. */
+export async function forgetDeployed(session: Pick<MoveSession, "deps">): Promise<void> {
+  await rm(deployedFile(session), { force: true });
+}
+
 /** True when the deploy workflow already deployed this move's new side. */
 async function deployedInThisMove(session: MoveSession): Promise<boolean> {
   const startedAt = await readValidJson(deployedFile(session), z.string());
@@ -1262,7 +1267,7 @@ export async function deployStep(
   const bucket = movingBucket(plan);
   if (bucket !== undefined) await copyBucket(session, "copy", await bucketKeys(session, bucket));
   await saveMove(session, { ...moveOf(session), step: "deployed" });
-  await rm(deployedFile(session), { force: true });
+  await forgetDeployed(session);
   if (waits) {
     deps.reporter.success(
       `The app's image and services are ready on ${words}; the app starts there once its data is ${isLostMove(session) ? "back." : "copied, and the old side still serves users."}`,

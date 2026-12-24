@@ -12,6 +12,10 @@ export interface MoveInProgress {
   hint: string;
 }
 
+/** The ways on of a move off a lost server (feature 105), which has no old side to go back to. */
+export const LOST_MOVE_WAYS =
+  "Run `opscrew retarget` to continue it, and `opscrew retarget --finish` after the switch. Only while the new side doesn't exist yet, `opscrew retarget --abort` undoes it.";
+
 /**
  * The plain-English notice for a move in progress (`plan.retarget` exists), or `undefined` when
  * no move is under way. `plan.target` is already the provider the move goes to. Once an abort
@@ -27,6 +31,9 @@ export function moveInProgress(
       message: `A move to ${to} is being aborted.`,
       hint: "Run `opscrew retarget --abort` to finish the abort; it continues where it stopped and puts the app back on the previous server.",
     };
+  }
+  if (plan.retarget.lost !== undefined) {
+    return { message: `A move to ${to} is in progress.`, hint: LOST_MOVE_WAYS };
   }
   return {
     message: `A move to ${to} is in progress.`,

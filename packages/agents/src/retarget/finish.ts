@@ -39,6 +39,7 @@ import {
   rotationText,
   slotLines,
 } from "./lost";
+import { dropKeptState } from "./lost-state";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { endMoveServers } from "./servers";
@@ -279,6 +280,7 @@ async function finish(
   // A run killed while the engine ran may have left the key of the bucket being left there.
   await rm(previousBucketKeyFile(deps.paths), { force: true });
   await endMoveServers(deps, session.servers.next);
+  await dropKeptState(deps);
   const place = placeWords(fresh);
   await deps.state.markPhase("retarget", "ok", `moved to ${place}`);
   if (cloud) {
