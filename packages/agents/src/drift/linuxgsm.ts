@@ -35,6 +35,7 @@ import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { loginShell } from "../shared/servers";
 import type { ComponentStatusOptions } from "../status/run";
 import { AREA_TITLES, type HostDifference } from "./host";
+import { namedDifferences } from "./servers";
 
 const PLAN = "opscrew/plan.yaml";
 
@@ -247,7 +248,8 @@ export async function linuxGsmDrift(
       target: "server",
       decision: "allow",
     });
-    return linuxGsmDifferences(plan, current);
+    // With extra servers, each difference names the game host too (093).
+    return namedDifferences(plan, APP_SERVER, linuxGsmDifferences(plan, current));
   } catch (error) {
     // A Docker game server's server is only checked for leftovers: other checks say it's unreachable.
     if (lgsm !== undefined) notes.push(`${cannot} ${errorText(error)}`);

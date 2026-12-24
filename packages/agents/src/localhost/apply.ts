@@ -268,7 +268,7 @@ export async function applyLocal(
               ? "There is no earlier version on this computer to go back to."
               : switched.back === "unchanged"
                 ? "The previous version keeps running."
-                : switched.back === "held"
+                : switched.back === "held" || switched.back?.startsWith("held restore")
                   ? "A restore holds the app here, so OpsCrew changed nothing: finish it with `opscrew restore <copy>`, or run `sh snapshot.sh resume` in the app's folder, then run `opscrew provision` again."
                   : ((await heldByRotation(deps, switched.back)) ??
                     `OpsCrew could not put the previous version back: run \`docker compose ps\` in ${folder}.`);
