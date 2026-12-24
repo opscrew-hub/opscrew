@@ -46,9 +46,11 @@ export const DATA_FOLDER_PREFIX = ".opscrew-benchmark-";
  * The shell functions that remove a run: `clean_brought` its containers, images and files,
  * `clean_folder` its folder. Each works from the run's id and its lists only, so it also removes
  * what another version of OpsCrew left. `clean_folder` fails, and keeps the lists, while something
- * is still there.
+ * is still there. It sets `ROOT_LEFT` to the image the run brought for a login that becomes root in
+ * one, while that is still there.
  */
 export const CLEAN_FUNCTIONS = `BASE=${BENCHMARK_DIR}
+ROOT_LEFT=''
 own() { [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/run" ] && [ ! -L "$1/run" ] && [ "$(cat "$1/run")" = "$2" ]; }
 clean_containers() { # <run id>
   [ -f "$BASE/$1/docker" ] || return 0
@@ -103,6 +105,11 @@ clean_folder() { # <run id>
     [ ! -e "$BASE/$1" ] || return 1
   else
     clean_brought "$1" || return 1
+    if [ -s "$BASE/$1/root-image" ]; then
+      # Whoever is root in it just now keeps it from going.
+      image=$(cat "$BASE/$1/root-image")
+      if docker image inspect "$image" > /dev/null 2>&1; then ROOT_LEFT=$image; fi
+    fi
     made=''; if [ -f "$BASE/$1/made-base" ]; then made=1; fi
     rm -rf --one-file-system -- "$BASE/$1" || return 1
     [ -z "$made" ] || rmdir -- "$BASE" 2>/dev/null || true
@@ -132,6 +139,7 @@ const CLEAN_MODE = `if [ "\${1:-}" = clean ]; then
   fi
   if [ "\${SERVICE_RESULT:-}" = timeout ]; then log "stopped time"
   elif ! grep -Eq '^[0-9]+ (measured|stopped)( |$)' "$REPORT/log"; then log "stopped interrupted"; fi
+  if [ -n "$ROOT_LEFT" ]; then log root-image; fi
   log "$removal"
   systemd-run --quiet --collect --unit="${REPORT_UNIT_PREFIX}$RUN" --description="Removes the report of OpsCrew's benchmark" \\
     --on-active=${REPORT_WAIT_SECONDS} /bin/sh -c 'rm -rf -- "$1"; rmdir -- "$2" 2>/dev/null; exit 0' sh "$REPORT" "$REPORTS" ||

@@ -21,19 +21,25 @@ const StoreSchema = z.object({
   schemaVersion: z.literal(1),
   /** The runs this computer started and has no report of yet, one for each server. */
   pending: z.array(z.object({ runId: BenchmarkRunIdSchema, server: z.string() })).default([]),
+  /**
+   * The servers on which a benchmark of this computer's brought the image a login becomes root in,
+   * until it is removed again.
+   */
+  rootImages: z.array(z.string()).default([]),
   /** The newest last. One of a later version is left out. */
   reports: z.array(z.unknown()).default([]),
 });
 
 export interface BenchmarkStore {
   pending: { runId: string; server: string }[];
+  rootImages: string[];
   reports: BenchmarkReport[];
 }
 
 const fileOf = (paths: ProjectPaths): string => path.join(paths.stateDir, "benchmark.json");
 
 export async function readBenchmarkStore(paths: ProjectPaths): Promise<BenchmarkStore> {
-  const none: BenchmarkStore = { pending: [], reports: [] };
+  const none: BenchmarkStore = { pending: [], rootImages: [], reports: [] };
   let value: unknown;
   try {
     value = JSON.parse(await readFile(fileOf(paths), "utf8"));
@@ -42,9 +48,10 @@ export async function readBenchmarkStore(paths: ProjectPaths): Promise<Benchmark
   }
   const parsed = StoreSchema.safeParse(value);
   if (!parsed.success) return none;
-  const { pending, reports } = parsed.data;
+  const { pending, rootImages, reports } = parsed.data;
   return {
     pending,
+    rootImages,
     reports: reports.flatMap((report) => {
       const known = BenchmarkReportSchema.safeParse(report);
       return known.success ? [known.data] : [];
@@ -72,6 +79,21 @@ export function withReport(store: BenchmarkStore, report: BenchmarkReport): Benc
 /** The store once there is nothing more to fetch of `runId`. */
 export function withoutPending(store: BenchmarkStore, runId: string): BenchmarkStore {
   return { ...store, pending: store.pending.filter((run) => run.runId !== runId) };
+}
+
+/** Keeps whether a benchmark's root image is to be removed from `server`. */
+export async function keepRootImage(
+  paths: ProjectPaths,
+  server: string,
+  there: boolean,
+): Promise<void> {
+  const store = await readBenchmarkStore(paths);
+  if (store.rootImages.includes(server) === there) return;
+  const others = store.rootImages.filter((name) => name !== server);
+  await writeBenchmarkStore(paths, {
+    ...store,
+    rootImages: there ? [...others, server] : others,
+  });
 }
 
 /** When an internet test was started, by the server's id. */

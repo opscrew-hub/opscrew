@@ -48,6 +48,7 @@ import {
 } from "./report";
 import {
   internetTests,
+  keepRootImage,
   readBenchmarkStore,
   withoutPending,
   withReport,
@@ -217,6 +218,7 @@ interface Followed {
 async function follow(
   deps: PhaseDeps,
   server: BenchmarkServer,
+  root: RootCalls,
   runId: string,
   plan: BenchmarkPlan | undefined,
   options: BenchmarkOptions,
@@ -246,7 +248,7 @@ async function follow(
     if (!stopped && (result === "aborted" || signal?.aborted === true)) {
       stopped = true;
       deps.reporter.step("Stopping the benchmark and removing what it brought");
-      await stopBenchmark(server.remote, { ...rootOf(server), run: runId });
+      await root.stop({ run: runId });
       continue;
     }
     if (result === "aborted") continue;
@@ -295,23 +297,53 @@ async function follow(
   }
 }
 
-const rootOf = (server: BenchmarkServer) =>
-  server.rootImage === undefined ? {} : { rootImage: server.rootImage };
-
 /**
- * Does `work`, which becomes root on the server, and removes the image that takes there when the
- * server didn't have it before (`brought`) and nothing else uses it.
+ * The root calls of one command. The image that a login becomes root in through Docker comes with
+ * the first of them, and again with each one after a run's end removed it.
  */
+interface RootCalls {
+  /** The image is there for a benchmark, not from before: this command's, or an earlier run's. */
+  readonly brought: boolean;
+  /** Before a root call. */
+  before(): Promise<void>;
+  /** {@link stopBenchmark}, which may tell that a run of another computer brought the image. */
+  stop(options: { run?: string; forget?: string }): Promise<BenchmarkRemoval>;
+}
+
+/** Does `work`, then removes the image its root calls run in when a benchmark brought it. */
 async function asRootOn<T>(
-  server: BenchmarkServer,
-  work: (brought: boolean) => Promise<T>,
+  deps: PhaseDeps,
+  { name, remote, rootImage }: BenchmarkServer,
+  work: (root: RootCalls) => Promise<T>,
 ): Promise<T> {
-  const { remote, rootImage } = server;
-  if (rootImage === undefined || !(await rootImageMissing(remote, rootImage))) return work(false);
+  if (rootImage === undefined) {
+    const stop = (options: { run?: string; forget?: string }) => stopBenchmark(remote, options);
+    return work({ brought: false, before: async () => {}, stop });
+  }
+  let brought = (await readBenchmarkStore(deps.paths)).rootImages.includes(name);
+  const before = async () => {
+    if (brought || !(await rootImageMissing(remote, rootImage))) return;
+    // Kept first: a computer that goes away finds it again.
+    await keepRootImage(deps.paths, name, true);
+    brought = true;
+  };
   try {
-    return await work(true);
+    return await work({
+      get brought() {
+        return brought;
+      },
+      before,
+      stop: async (options) => {
+        await before();
+        const removal = await stopBenchmark(remote, { rootImage, ...options });
+        if (removal.rootImage === true) brought = true;
+        return removal;
+      },
+    });
   } finally {
-    await dropRootImage(remote, rootImage);
+    if (brought) {
+      await keepRootImage(deps.paths, name, !(await dropRootImage(remote, rootImage)));
+    }
   }
 }
 
@@ -319,6 +351,7 @@ async function asRootOn<T>(
 async function finish(
   deps: PhaseDeps,
   server: BenchmarkServer,
+  root: RootCalls,
   runId: string,
   followed: Followed,
   known: TestChoice | undefined,
@@ -337,7 +370,7 @@ async function finish(
   }
   let removal: Pick<BenchmarkRemoval, "clean" | "left">;
   try {
-    removal = await stopBenchmark(server.remote, { ...rootOf(server), run: runId });
+    removal = await root.stop({ run: runId });
   } catch {
     // The run's own last words, when the server doesn't answer any more.
     const clean = events.some((event) => event.event === "cleaned");
@@ -355,7 +388,7 @@ async function finish(
     previous: [...store.reports, ...(options.previous === undefined ? [] : [options.previous])],
   });
   await writeBenchmarkStore(deps.paths, withReport(store, report));
-  await stopBenchmark(server.remote, { ...rootOf(server), run: runId, forget: runId }).catch(
+  await root.stop({ run: runId, forget: runId }).catch(
     // It goes by itself after a day.
     () => undefined,
   );
@@ -438,25 +471,22 @@ export async function runBenchmark(
     detail: `${runId}, plan ${hash}`,
   });
   deps.reporter.step("Starting the benchmark: its tools come first (about a minute)");
-  return asRootOn(server, async (brought) => {
+  return asRootOn(deps, server, async (root) => {
     let started: Awaited<ReturnType<typeof startBenchmark>>;
     try {
+      await root.before();
       started = await startBenchmark(server.remote, {
         plan,
         run: runId,
         approvedHash: hash,
         note: noteOf(choice),
-        ...rootOf(server),
+        ...(server.rootImage === undefined ? {} : { rootImage: server.rootImage }),
         // The run removes it as well, in case nobody comes back for its report.
-        dropRootImage: brought,
+        dropRootImage: root.brought,
       });
     } catch (error) {
       // A start that was cut off may have got further than its answer.
-      const removal = await stopBenchmark(server.remote, {
-        ...rootOf(server),
-        run: runId,
-        forget: runId,
-      }).catch(() => undefined);
+      const removal = await root.stop({ run: runId, forget: runId }).catch(() => undefined);
       if (removal?.clean === true) await forgetRun();
       throw error;
     }
@@ -464,8 +494,8 @@ export async function runBenchmark(
       await forgetRun();
       throw await refusalOf(deps, started.refusal, runId, options);
     }
-    const followed = await follow(deps, server, runId, plan, options);
-    return finish(deps, server, runId, followed, choice, options);
+    const followed = await follow(deps, server, root, runId, plan, options);
+    return finish(deps, server, root, runId, followed, choice, options);
   });
 }
 
@@ -533,6 +563,8 @@ export async function resumeBenchmark(
   const first = await readBenchmark(server.remote, pending.runId, 1);
   if (first.state === "gone") {
     await writeBenchmarkStore(deps.paths, withoutPending(store, pending.runId));
+    // The run may have been cut off before it could remove the image it brought.
+    await asRootOn(deps, server, async () => undefined);
     deps.reporter.warn(
       "The report of your last benchmark is no longer on the server: it waits there for a day, and not over a restart.",
     );
@@ -544,9 +576,9 @@ export async function resumeBenchmark(
       : "Your last benchmark ended without this computer: here is its report",
   );
   const plan = noteIn(first.events)?.plan;
-  return asRootOn(server, async () => {
-    const followed = await follow(deps, server, pending.runId, plan, options);
-    return finish(deps, server, pending.runId, followed, undefined, options);
+  return asRootOn(deps, server, async (root) => {
+    const followed = await follow(deps, server, root, pending.runId, plan, options);
+    return finish(deps, server, root, pending.runId, followed, undefined, options);
   });
 }
 
@@ -580,8 +612,8 @@ export async function fetchBenchmark(
       `Fetch it when it's through, or stop it with \`opscrew benchmark --stop ${runId}${flags}\`: what was measured until then is reported.`,
     );
   }
-  return asRootOn(server, () =>
-    finish(deps, server, runId, { events: first.events, lost: false }, undefined, options),
+  return asRootOn(deps, server, (root) =>
+    finish(deps, server, root, runId, { events: first.events, lost: false }, undefined, options),
   );
 }
 
@@ -605,11 +637,8 @@ export async function endBenchmark(
   const server = await benchmarkServer(deps, options.server, options.services);
   const running = await runningBenchmark(server.remote);
   deps.reporter.step("Stopping the benchmark on the server and removing what it brought");
-  const removal = await asRootOn(server, () =>
-    stopBenchmark(server.remote, {
-      ...rootOf(server),
-      ...(runId === undefined ? {} : { run: runId }),
-    }),
+  const removal = await asRootOn(deps, server, (root) =>
+    root.stop(runId === undefined ? {} : { run: runId }),
   );
   await deps.audit.append({
     kind: "remote-exec",

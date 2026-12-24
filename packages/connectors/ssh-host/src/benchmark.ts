@@ -136,13 +136,15 @@ for app in $APPS; do
     fail "OpsCrew could not hold the app $app on the server, so a deploy could run beside the benchmark. Nothing was started."
 done
 clean_earlier > /dev/null
+# One that a run before this brought is this one's to remove.
+ROOT_IMAGE=\${ROOT_IMAGE:-$ROOT_LEFT}
 DIR=$BASE/$RUN
 made=''
 if mkdir -m 0755 "$BASE" 2>/dev/null; then made=1; fi
 [ -d "$BASE" ] && [ ! -L "$BASE" ] || fail "OpsCrew could not make its folder $BASE. Nothing was changed."
 mkdir -m 0711 "$DIR" || fail "OpsCrew could not make its folder $DIR. Nothing was changed."
 printf '%s\\n' "$RUN" > "$DIR/run"
-if [ -n "$ROOT_IMAGE" ]; then printf '%s\\n' "$ROOT_IMAGE" > "$DIR/pulled"; fi
+if [ -n "$ROOT_IMAGE" ]; then printf '%s\\n' "$ROOT_IMAGE" | tee "$DIR/root-image" > "$DIR/pulled"; fi
 if [ -n "$made" ]; then : > "$DIR/made-base"; fi
 ( umask 077; cat > "$DIR/run.sh" )
 [ -s "$DIR/run.sh" ] || { clean_folder "$RUN"; fail "The benchmark's script did not reach the server. Nothing was changed."; }
@@ -260,15 +262,22 @@ else echo missing; fi`,
   return result?.exitCode === 0 && result.stdout.trim() === "missing";
 }
 
-/** Removes `image` as the login, after the last root call; one that something uses stays. */
-export async function dropRootImage(remote: RemoteExec, image: string): Promise<void> {
+/**
+ * Removes `image` as the login, after the last root call; one that something uses stays. `false`
+ * when that has to be tried again.
+ */
+export async function dropRootImage(remote: RemoteExec, image: string): Promise<boolean> {
   const script = buildScript(
     "benchmark-image-drop",
     { IMAGE: requireRootImage(image) },
-    `docker image rm "$IMAGE" > /dev/null 2>&1 || true`,
+    `if ! docker info > /dev/null 2>&1; then echo unknown
+elif ! docker image inspect "$IMAGE" > /dev/null 2>&1 || docker image rm "$IMAGE" > /dev/null 2>&1; then echo gone
+elif [ -n "$(docker ps -aq --filter "ancestor=$IMAGE")" ]; then echo used
+else echo left; fi`,
     { tolerant: true },
   );
-  await remote.run(asLogin(script), { timeoutMs: 60_000 }).catch(() => undefined);
+  const result = await remote.run(asLogin(script), { timeoutMs: 60_000 }).catch(() => undefined);
+  return result?.exitCode === 0 && /^(gone|used)$/.test(result.stdout.trim());
 }
 
 const SKIPS = ["memory", "disk", "tool", "image", "container"] as const;
@@ -506,6 +515,8 @@ if [ -d "$BASE" ]; then echo "left folder"; fi
 if command -v docker > /dev/null 2>&1; then
   if [ -n "$(docker ps -aq --filter "label=${BENCHMARK_LABEL}" 2>/dev/null)" ]; then echo "left containers"; fi
 fi
+# The image a run brought for becoming root: this may run in it, so whoever asked removes it.
+if [ -n "$ROOT_LEFT" ] || grep -Eqs '^[0-9]+ root-image$' "$REPORTS"/*/log; then echo root-image; fi
 if [ -n "$FORGET" ]; then
   systemctl stop "${REPORT_UNIT_PREFIX}$FORGET.timer" > /dev/null 2>&1 || true
   rm -rf -- "$REPORTS/$FORGET" || echo "left report"
@@ -528,6 +539,8 @@ export interface BenchmarkRemoval {
   clean: boolean;
   /** What is still there when it isn't clean. */
   left: ("files" | "containers" | "the run itself")[];
+  /** The image the login became root in is there because a run brought it ({@link dropRootImage}). */
+  rootImage?: true;
   /** Another run than the one asked for is at work, so nothing was done. */
   other?: RunningBenchmark;
 }
@@ -569,5 +582,6 @@ export async function stopBenchmark(
         : []),
       ...(left.includes("containers") ? (["containers"] as const) : []),
     ],
+    ...(lines.includes("root-image") ? { rootImage: true } : {}),
   };
 }
