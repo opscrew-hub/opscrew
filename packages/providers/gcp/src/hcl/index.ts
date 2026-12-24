@@ -10,7 +10,7 @@
  *   explicit `deletion_protection`, and the image and variables left to each deploy
  * - Compute Engine + Compose with Caddy HTTPS TLS, IAP SSH (`35.235.240.0/20`), OS Login, and
  *   instance-scoped deploy IAM (zero project-wide `compute.instanceAdmin.v1`)
- * - Private Cloud SQL (`edition = "ENTERPRISE"`, `ipv4_enabled = false`, `ssl_mode = "ENCRYPTED_ONLY"`,
+ * - Private Cloud SQL (`edition = "ENTERPRISE"`, `ipv4_enabled = false`, `ssl_mode = "ENCRYPTED_ONLY"` unless the plan says the app's driver can't,
  *   MySQL `binary_log_enabled`, Postgres IAM auth + DB + runtime IAM user); the app's own user is made
  *   through Cloud SQL's API after the apply, so its password is never in the state
  * - Memorystore for Valkey (`google_memorystore_instance`) + PSC Service Connection Policy
@@ -670,6 +670,11 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
     .slice(0, 63);
   const isMysql = db.service === "cloud-sql-mysql";
   const publicAccess = ctx.target.guardrails.privateDatabase === false;
+  // From the internet only with TLS, whatever the plan says of the app's own connections.
+  const sslMode =
+    db.config.requireTls === false && !publicAccess
+      ? "ALLOW_UNENCRYPTED_AND_ENCRYPTED"
+      : "ENCRYPTED_ONLY";
   const regionalHa = db.config.regionalHa === true;
   let tier = typeof db.config.tier === "string" ? db.config.tier : "db-f1-micro";
   if (regionalHa && tier === "db-f1-micro") {
@@ -714,7 +719,7 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
 
     ip_configuration {
       ipv4_enabled    = ${publicAccess ? "true" : "false"}
-      ssl_mode        = "ENCRYPTED_ONLY"
+      ssl_mode        = "${sslMode}"
       ${publicAccess ? "" : "private_network = local.active_vpc_id"}
     }
 

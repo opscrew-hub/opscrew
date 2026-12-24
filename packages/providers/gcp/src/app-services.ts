@@ -76,6 +76,13 @@ export function requireGcpAppServices(target: GcpTarget): void {
       },
     );
   }
+  const { requireTls } = database?.config ?? {};
+  if (requireTls !== undefined && typeof requireTls !== "boolean") {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `database.requireTls is ${JSON.stringify(requireTls)}, and it can only be true or false.`,
+    );
+  }
   for (const [size, sizes, set] of [
     [database?.config.tier, DATABASE_TIERS, "database.tier"],
     [cache?.config.nodeType, CACHE_NODES, "cache.nodeType"],
