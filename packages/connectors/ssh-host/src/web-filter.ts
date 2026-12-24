@@ -314,7 +314,9 @@ After=${WEB_FILTER_SERVICE}
  * restarts the filter, and Docker, which requires it, with it, so both put their rules back; a
  * reload runs the script again, then restarts Docker without waiting for it (`--no-block`: the
  * restart waits for this reload, which waiting on it would deadlock), so Docker's chains come back
- * too; a stop stops both (fail closed). The unit itself stays the same.
+ * too; a stop stops both (fail closed). Docker's unit allows three starts in a minute, and a restart
+ * past that would leave Docker stopped, so the reload first sets Docker's count of starts back to
+ * zero (`reset-failed` does, on a running unit too). The unit itself stays the same.
  */
 export const WEB_FILTER_NFT_DROP_IN_TEXT = `# Managed by OpsCrew: nftables.service flushes every table when it stops, restarts or reloads
 # (with iptables-nft, iptables' tables too), so OpsCrew's web filter follows it and installs its
@@ -326,6 +328,7 @@ ReloadPropagatedFrom=nftables.service
 
 [Service]
 ExecReload=${WEB_FILTER_SCRIPT}
+ExecReload=-/bin/systemctl reset-failed docker.service
 ExecReload=/bin/systemctl --no-block try-restart docker.service
 `;
 

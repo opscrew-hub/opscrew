@@ -244,8 +244,8 @@ describe("switchMove: refusals", () => {
       }
       const error = await refused(h.run());
       expect(error.message).toContain(`The deploys of ${key} are paused`);
-      expect(error.hint).toContain("opscrew cloudflare move --abort");
-      expect(error.hint).toContain("opscrew provision");
+      expect(error.hint).toContain("Run `opscrew provision` (during this move");
+      expect(error.hint).toContain("then run `opscrew cloudflare move --switch` again");
       expect(h.readOnly()).toBe(true);
       expect(h.asked()).toHaveLength(when === "before" ? 0 : 1);
     }

@@ -1,5 +1,6 @@
 import type {
   IacEngineInfo,
+  ManagedCloudProviderId,
   ResourceChange,
   ResourceDrift,
   VpsProviderId,
@@ -172,9 +173,16 @@ export interface DriftReport {
   checkedAt: string;
   /**
    * Provider of the deployment, named in the report: `portainer` for the user's Portainer,
-   * `localhost` for this computer, `hosting` for a hosting account, or the server-less target.
+   * `localhost` for this computer, `hosting` for a hosting account, a managed cloud, or the
+   * server-less target.
    */
-  provider: VpsProviderId | "portainer" | "localhost" | ServerlessProvider | "hosting";
+  provider:
+    | VpsProviderId
+    | ManagedCloudProviderId
+    | "portainer"
+    | "localhost"
+    | ServerlessProvider
+    | "hosting";
   /**
    * Plain-English remarks about the check itself, for example that the provider schemas could
    * not be read, so values the cloud maintains itself may show as drift. Absent when there are none.

@@ -138,6 +138,11 @@ For a worker, the first three ids are `size.app.worker-<name>-autoscale-at-most`
 `reliability.app.worker-<name>-autoscale-refusing`. Advise says nothing about the copies of an
 autoscaler that is paused or was never approved; [`opscrew status`](logs-and-status.md) shows that.
 
+On [AWS](aws.md) (ECS), [Azure](azure.md) (Container Apps) and [Google Cloud](gcp.md) (Cloud Run), the
+cloud scales the app itself, and advise reads from it how long every copy has run: only the first
+proposal is there, with the setting that raises the most copies. When the cloud can't be read, or shows
+no autoscaling of the app, advise lists that under what it could not read.
+
 **Autoscaling isn't proposed as a way to save money yet.** On servers you keep, it saves nothing: a
 server with a stopped copy costs the same. It saves only where OpsCrew creates a server when the
 load needs it and deletes it after, which

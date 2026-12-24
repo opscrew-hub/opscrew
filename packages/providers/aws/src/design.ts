@@ -176,7 +176,7 @@ function selectCompute(
         compute: "ec2-compose",
         decision: {
           service: "ec2-compose",
-          why: "Single Graviton EC2 instance running Docker Compose (includes web + workers + Caddy HTTPS, zero ALB fee, supports `opscrew retarget --to aws`).",
+          why: "Single Graviton EC2 instance running Docker Compose (includes web + workers + Caddy HTTPS, zero ALB fee).",
           alternatives: [
             {
               service: "ecs-fargate",

@@ -127,6 +127,7 @@ describe.skipIf(!findExecutable("git"))("a move at a provider that cancels", () 
     // before the apply.
     expect(trail(h.events.slice(mark))).toEqual([
       `${h.newServer.ipv4} start caddy`,
+      `${h.newServer.ipv4} remove marker`,
       `confirm ${APP}`,
       "approve iac-apply",
       "apply deletes=4",
@@ -136,7 +137,12 @@ describe.skipIf(!findExecutable("git"))("a move at a provider that cancels", () 
     expect(servers.poweredOff).toEqual([
       {
         id: OLD_ID,
-        after: [`${h.newServer.ipv4} start caddy`, `confirm ${APP}`, "approve iac-apply"],
+        after: [
+          `${h.newServer.ipv4} start caddy`,
+          `${h.newServer.ipv4} remove marker`,
+          `confirm ${APP}`,
+          "approve iac-apply",
+        ],
       },
     ]);
     expectGated(h.events, true);

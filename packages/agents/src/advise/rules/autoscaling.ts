@@ -11,7 +11,9 @@ import {
   type AutoscalerReading,
   type Basis,
   type Proposal,
+  type ProposalPrice,
   type Readings,
+  type Reason,
   THRESHOLDS,
 } from "../types";
 import { type CopyGroup, copyGroups, oneMoreServer } from "./copies";
@@ -85,53 +87,84 @@ function idOf(
   return `${category}.${APP_SERVER}.${of}autoscale-${what}`;
 }
 
+/** Autoscaling at its most copies, on the app's servers or at a cloud that scales it itself. */
+export interface AtMostCopies {
+  id: string;
+  /** What the copies are of: `the app`. */
+  words: string;
+  most: number;
+  /** Since when every copy has run, and when that was read (ISO 8601). */
+  since: string;
+  at: string;
+  /** What starts a copy (`cpu_percent above 70`), when the plan says. */
+  triggers?: string;
+  /** False when its recipe never lets it stop a copy. */
+  stops: boolean;
+  /** What says so: `` `allowScaleInRemoval: false` in `scaling.autoscale` ``. */
+  recipe: string;
+  /** What one copy more needs. */
+  more?: { reasons: Reason[]; price?: ProposalPrice };
+  /** How to let it run more copies, and how to let it stop one. */
+  raise: string;
+  release: string;
+}
+
+/** The proposal for autoscaling that ran every copy it may for `autoscaleAtMostHours`. */
+export function atMostProposal(input: AtMostCopies): Omit<Proposal, "server"> | undefined {
+  const { words, most, since, at, stops, triggers, more } = input;
+  const hours = (Date.parse(at) - Date.parse(since)) / HOUR_MS;
+  if (!(hours >= THRESHOLDS.autoscaleAtMostHours)) return undefined;
+  const starts = triggers === undefined ? "" : ` (it starts one at ${triggers})`;
+  return {
+    id: input.id,
+    category: "size",
+    urgency: stops ? "soon" : "when-convenient",
+    title: stops
+      ? `Let autoscaling run more than ${most} copies of ${words}`
+      : `Let autoscaling stop copies of ${words} again`,
+    reasons: [
+      {
+        text: `Autoscaling runs every copy of ${words} it may (${most}), and hasn't stopped one since ${formatUtc(since)}`,
+        figure: `for ${plural(Math.floor(hours), "hour")}`,
+        basis: { kind: "one-reading", at },
+      },
+      stops
+        ? {
+            text: `So the load never fell far enough to stop one${starts}, and when it rises further autoscaling can do no more`,
+            basis: PLAN,
+          }
+        : {
+            text: `The recipe never lets it stop a copy (${input.recipe}), so it stays at its most from the first busy moment on, and this says nothing about the load now`,
+            basis: PLAN,
+          },
+      ...(more?.reasons ?? []),
+    ],
+    ...(more?.price === undefined ? {} : { price: more.price }),
+    apply: { kind: "manual", text: stops ? input.raise : input.release },
+  };
+}
+
 /** Autoscaling has run every copy it may for `autoscaleAtMostHours`: it can't give more room. */
 function atMost(readings: Readings, reading: AutoscalerReading, scaled: Scaled): Proposal[] {
   const { group, running, most, stops, where, triggers } = scaled;
   // Without a first change, every copy has run since it was installed.
   const since = scaled.lastScaleAt ?? reading.installedAt;
   if (running === undefined || running < most || since === undefined) return [];
-  const hours = (Date.parse(reading.at) - Date.parse(since)) / HOUR_MS;
-  if (hours < THRESHOLDS.autoscaleAtMostHours) return [];
   const { flags, plan } = readings;
-  const basis: Basis = { kind: "one-reading", at: reading.at };
-  const kept = !createsServers(plan);
-  const more = kept && stops ? oneMoreServer(readings, group) : { reasons: [] };
-  return [
-    {
-      id: idOf("size", group, "at-most"),
-      category: "size",
-      urgency: stops ? "soon" : "when-convenient",
-      server: APP_SERVER,
-      title: stops
-        ? `Let autoscaling run more than ${most} copies of ${group.words}`
-        : `Let autoscaling stop copies of ${group.words} again`,
-      reasons: [
-        {
-          text: `Autoscaling runs every copy of ${group.words} it may (${most}), and hasn't stopped one since ${formatUtc(since)}`,
-          figure: `for ${plural(Math.floor(hours), "hour")}`,
-          basis,
-        },
-        stops
-          ? {
-              text: `So the load never fell far enough to stop one (it starts one at ${triggers}), and when it rises further autoscaling can do no more`,
-              basis: PLAN,
-            }
-          : {
-              text: `The recipe never lets it stop a copy (\`allowScaleInRemoval: false\` in \`${where}\`), so it stays at its most from the first busy moment on, and this says nothing about the load now`,
-              basis: PLAN,
-            },
-        ...more.reasons,
-      ],
-      ...("price" in more && more.price !== undefined ? { price: more.price } : {}),
-      apply: {
-        kind: "manual",
-        text: stops
-          ? `Add a server for the copy, raise \`maxCopies\` and, if the price needs it, \`monthlyBudgetCap\` in \`${where}\` of opscrew/plan.yaml, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``
-          : `Set \`allowScaleInRemoval: true\` in \`${where}\` of opscrew/plan.yaml, then run \`opscrew provision${flags}\`; if the app needs more copies than these, raise \`maxCopies\` too`,
-      },
-    },
-  ];
+  const found = atMostProposal({
+    id: idOf("size", group, "at-most"),
+    words: group.words,
+    most,
+    since,
+    at: reading.at,
+    triggers,
+    stops,
+    recipe: `\`allowScaleInRemoval: false\` in \`${where}\``,
+    ...(!createsServers(plan) && stops ? { more: oneMoreServer(readings, group) } : {}),
+    raise: `Add a server for the copy, raise \`maxCopies\` and, if the price needs it, \`monthlyBudgetCap\` in \`${where}\` of opscrew/plan.yaml, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``,
+    release: `Set \`allowScaleInRemoval: true\` in \`${where}\` of opscrew/plan.yaml, then run \`opscrew provision${flags}\`; if the app needs more copies than these, raise \`maxCopies\` too`,
+  });
+  return found === undefined ? [] : [{ ...found, server: APP_SERVER }];
 }
 
 /**

@@ -589,7 +589,11 @@ describe("a move's marker on the new server (FR-3027)", () => {
         command: "mkdir -p /srv/apps/shop && : > /srv/apps/shop/.move.waiting",
         timeoutMs: MIN,
       },
-      { command: "printf '%s\\n' copied > /srv/apps/shop/.move.waiting", timeoutMs: MIN },
+      {
+        // The first thing on a new server when the move copies no data: it has no folder yet.
+        command: "mkdir -p /srv/apps/shop && printf '%s\\n' copied > /srv/apps/shop/.move.waiting",
+        timeoutMs: MIN,
+      },
       { command: "rm -f /srv/apps/shop/.move.waiting", timeoutMs: MIN },
     ]);
     const error = await caught(

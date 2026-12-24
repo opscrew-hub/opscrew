@@ -61,6 +61,7 @@ import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import type { OwnServerServices, PortainerServices } from "../provision/types";
 import { type RunnerGitHubApi, runnerChecks } from "../runners";
 import { appServerShell, hidesServerAddress, serverAddress, withoutServerAddress } from "../shared";
+import { isCloudHost, managedCloudName } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
 import { readExistingServerFirewalls } from "../shared/server-firewall";
 import { hasExtraServers } from "../shared/servers";
@@ -414,6 +415,19 @@ const HOSTING_DEEP: NoServer = {
   hint: "Nothing to do: the host runs the server and its SSH.",
 };
 
+/** Why no server is checked for an app that `cloud` runs, and what checks it instead. */
+function cloudChecksSkipped(cloud: string): string {
+  return `${cloud} runs the app's servers, so there is none for OpsCrew to log in to. \`opscrew provision\` checks the network, encryption and access settings of each plan before you approve it, and \`opscrew drift\` shows what was changed there since.`;
+}
+
+/** An app that `cloud` runs: no server to audit but its hostname's TLS. */
+function cloudDeep(cloud: string): NoServer {
+  return {
+    message: `${cloud} runs the app's servers, so the server audit and the SSH audit do not apply. The TLS audit still runs.`,
+    hint: "Nothing to do: there is no server or SSH of OpsCrew's to audit.",
+  };
+}
+
 /** The deeper checks on this computer: a local stack has no server, SSH or public TLS to audit. */
 function localDeepSkipped(): DeepToolResult[] {
   return (["lynis", "ssh-audit", "testssl"] as const).map((tool) =>
@@ -546,8 +560,15 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
   const localhost = plan.target.provider === "localhost";
   const site = isServerlessProvider(plan.target.provider) ? plan.target.provider : undefined;
   const hosting = plan.target.provider === "hosting";
+  // An app that AWS, Azure or Google Cloud runs, with no server of OpsCrew's.
+  const cloud = isCloudHost(plan) ? undefined : managedCloudName(plan.target.provider);
   const address =
-    plan.target.provider === "own" || portainer || localhost || site !== undefined || hosting
+    plan.target.provider === "own" ||
+    portainer ||
+    localhost ||
+    site !== undefined ||
+    hosting ||
+    cloud !== undefined
       ? undefined
       : await serverAddress(deps, plan);
   const host = address?.ipv4;
@@ -623,6 +644,8 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
   } else if (hosting) {
     account = await hostingSecurityChecks(deps, plan);
     hostChecks = account.checks;
+  } else if (cloud !== undefined) {
+    hostChecksSkipped = cloudChecksSkipped(cloud);
   } else if (sshHost === undefined) {
     hostChecksSkipped =
       plan.target.provider === "own"
@@ -732,16 +755,20 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
               ? siteDeep(site)
               : hosting
                 ? HOSTING_DEEP
-                : own?.firstApp !== undefined
-                  ? firstAppHardening(own.firstApp)
-                  : away
-                    ? { skipped: NOT_CHECKED_AWAY, sshPort: own?.sshPort ?? 22 }
-                    : {
-                        ...(remote !== undefined ? { remote } : {}),
-                        ...(hostChecksSkipped !== undefined ? { skipped: hostChecksSkipped } : {}),
-                        ...(sshHost !== undefined ? { sshHost } : {}),
-                        sshPort: own?.sshPort ?? 22,
-                      },
+                : cloud !== undefined
+                  ? cloudDeep(cloud)
+                  : own?.firstApp !== undefined
+                    ? firstAppHardening(own.firstApp)
+                    : away
+                      ? { skipped: NOT_CHECKED_AWAY, sshPort: own?.sshPort ?? 22 }
+                      : {
+                          ...(remote !== undefined ? { remote } : {}),
+                          ...(hostChecksSkipped !== undefined
+                            ? { skipped: hostChecksSkipped }
+                            : {}),
+                          ...(sshHost !== undefined ? { sshHost } : {}),
+                          sshPort: own?.sshPort ?? 22,
+                        },
           options.docker ?? localDocker(deps.runner),
         );
 
@@ -772,6 +799,16 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
             host: siteHost(site),
             notes: siteSecureNotes(site),
             probesSkipped: siteProbesSkipped(site),
+          },
+        }
+      : {}),
+    ...(cloud !== undefined
+      ? {
+          site: {
+            host: cloud,
+            notes: [],
+            probesSkipped:
+              "the app has no server of OpsCrew's to probe. `opscrew verify` checks that it answers.",
           },
         }
       : {}),

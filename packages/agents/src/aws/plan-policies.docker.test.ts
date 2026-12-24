@@ -27,6 +27,7 @@ import { type ProjectFacts, writeArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import { runAwsDesign, runAwsProvision } from "./index";
 
 const execFileAsync = promisify(execFile);
@@ -85,8 +86,9 @@ async function testDeps(endpoint: string): Promise<{ deps: PhaseDeps; root: stri
     reporter: { info: vi.fn(), step: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() },
     approvals: new ApprovalGate({
       handler: {
-        request: async () => ({
-          approved: false,
+        // The workflow is written before the plan; nothing else is approved.
+        request: async (request) => ({
+          approved: request.kind === "repo-write",
           approver: "tester",
           decidedAt: "2026-12-02T12:00:00.000Z",
         }),
@@ -182,7 +184,7 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
   }, 120_000);
 
   afterAll(async () => {
-    await execFileAsync("docker", ["rm", "-f", container]).catch(() => undefined);
+    await execFileAsync("docker", ["rm", "-f", "-v", container]).catch(() => undefined);
     await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
   });
 
@@ -205,6 +207,8 @@ describe.skipIf(!RUN)("AWS first-provision policy gate on a real OpenTofu plan (
         engine,
         githubRepo: "acme/shop",
         connector,
+        // The app's domain is on Cloudflare: without its zone, provision stops before it plans.
+        cloudflare: fakeManagedZone().managed,
         allowWorkspaceFallback: true,
         planOnly: true,
       });

@@ -2,7 +2,7 @@
  * Azure operational phases (Feature 038, T3806):
  * status, logs (Log Analytics), verify, drift, backups/restore drills (approval-gated),
  * Key Vault secret rotation (out-of-band), advise, destroy (typed confirmation + hash-bound apply),
- * and retarget --to azure (`vm-compose` bridge).
+ * and `planAzureRetarget`, which no command uses: `opscrew retarget` refuses Azure (issue #531).
  */
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -16,7 +16,7 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import {
   type AzurePreset,
   type AzureTarget,
@@ -28,8 +28,18 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
-import { addressUrl, readManagedAddress } from "../shared/managed-address";
+import { managedDrift } from "../drift/managed";
+import type { DriftReport } from "../drift/types";
+import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import {
+  approveManagedRotation,
+  requireManagedAccess,
+  requireSameAccount,
+  rotationCommand,
+  takeManagedSnapshot,
+  writeManagedSecrets,
+} from "../shared/managed-cloud";
 import { appRecord } from "../shared/managed-dns";
 import {
   outputsBeforeDestroy,
@@ -42,6 +52,7 @@ import {
   requireAzureTarget,
   resolveAzureConnector,
 } from "./loader";
+import { withBinding } from "./provision";
 
 export interface AzurePlanInput extends AzurePluginOptions {
   readonly plan?: DeployPlan;
@@ -94,6 +105,7 @@ export async function runAzureLogs(
   deps: PhaseDeps,
   options: AzurePlanInput & {
     readonly workspaceId?: string;
+    readonly engine?: IacEngine;
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
@@ -104,8 +116,21 @@ export async function runAzureLogs(
   const connector = resolveAzureConnector(plugin, deps, options);
   const workspaceId =
     options.workspaceId ??
-    deps.env.AZURE_LOG_ANALYTICS_WORKSPACE_ID ??
-    `log-opscrew-${plan.app.name}-${deps.paths.environment}`;
+    (await readOwnId(deps, plan, {
+      output: "log_analytics_workspace_id",
+      variable: "AZURE_LOG_ANALYTICS_WORKSPACE_ID",
+      what: "Log Analytics workspace",
+      engine: options.engine,
+    }));
+  if (workspaceId === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew doesn't know the id of the app's Log Analytics workspace, so it could not read the logs.",
+      {
+        hint: `Run the command on the computer that ran \`opscrew provision\`, with OpenTofu or Terraform there, or set AZURE_LOG_ANALYTICS_WORKSPACE_ID to the Workspace ID the Azure portal shows for log-opscrew-${plan.app.name}-${deps.paths.environment}.`,
+      },
+    );
+  }
   const lines = await connector.readLogs({
     logGroup: workspaceId,
     region: target.region,
@@ -196,55 +221,34 @@ export async function runAzureVerify(
   return { ok: checks.every((c) => c.ok), checks };
 }
 
+/** `opscrew drift` for Azure targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAzureDrift(
   deps: PhaseDeps,
   options: AzurePlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
   },
-): Promise<{
-  readonly driftedFiles: readonly string[];
-  readonly driftedResources: number;
-  readonly planSummary: PlanSummary;
-}> {
+): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  /** The files with the domain bound or not: provision binds it once its records are in DNS. */
+  const render = (rendered: AzureTarget) =>
+    plugin.renderHcl({
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      target: rendered,
+      ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
+      dnsProvider: plan.dns.provider,
+      githubRepo: options.githubRepo,
+      branch: plan.cicd.branch,
+      containerPort: requireWebProcess(plan, "the Azure render").port,
+      secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+      ...managedRenderInputs(plan),
+    });
 
-  const expectedFiles = plugin.renderHcl({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    target,
-    ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
-    dnsProvider: plan.dns.provider,
-    githubRepo: options.githubRepo,
-    branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the Azure render").port,
-    secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
-    ...managedRenderInputs(plan),
-  });
-
-  const driftedFiles: string[] = [];
-  for (const file of expectedFiles) {
-    const onDisk = await readTextIfExists(path.join(infraDir, file.path));
-    if (onDisk !== file.content) {
-      driftedFiles.push(`${plan.infra.dir}/${file.path}`);
-    }
-  }
-
-  const planFile = path.join(deps.paths.stateDir, `azure-drift-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    refreshOnly: true,
-    env: deps.env,
-  });
-
-  return {
-    driftedFiles,
-    driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
-    planSummary,
-  };
+  const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);
+  await requireManagedAccess(deps, plugin, resolveAzureConnector(plugin, deps, options));
+  return managedDrift(deps, { plan, engine: options.engine, renders });
 }
 
 export async function runAzureSnapshotList(
@@ -257,6 +261,9 @@ export async function runAzureSnapshotList(
   return connector.listSnapshots({
     region: target.region,
     identifierPrefix: azureDbServerName(plan.app.name, deps.paths.environment),
+    ...(target.components.database?.service === undefined
+      ? {}
+      : { service: target.components.database.service }),
   });
 }
 
@@ -267,25 +274,13 @@ export async function runAzureSnapshotTake(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  if (dbComponent === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Azure plan for ${plan.app.name} has no managed database component to snapshot.`,
-    );
-  }
-  const stamp = deps.clock
-    .now()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d+Z$/, "Z")
-    .toLowerCase();
-  const dbId = azureDbServerName(plan.app.name, deps.paths.environment);
-  return connector.takeSnapshot({
+  return takeManagedSnapshot(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    service: dbComponent.service,
-    instanceId: options.instanceId ?? dbId,
-    snapshotId: options.snapshotId ?? `${dbId}-${stamp}`,
+    instanceId: options.instanceId ?? azureDbServerName(plan.app.name, deps.paths.environment),
+    ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
 
@@ -362,6 +357,7 @@ export async function runAzureRestoreDrill(
     const latestList = await connector.listSnapshots({
       region: target.region,
       identifierPrefix: dbId,
+      ...(dbComponent?.service === undefined ? {} : { service: dbComponent.service }),
     });
     const latest = latestList[0];
     if (latest === undefined) {
@@ -428,44 +424,33 @@ export async function runAzureRotateSecrets(
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
 
-  const canonical = JSON.stringify({
-    app: plan.app.name,
-    environment: deps.paths.environment,
+  // Without its address (the connector then refuses the write) there is no vault to name.
+  const vault = deps.env.AZURE_KEY_VAULT_URL?.trim();
+  const store = vault ? `Azure Key Vault (${vault})` : "Azure Key Vault";
+  const { secrets } = options;
+  const { hash: planHash, account } = await approveManagedRotation(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    secrets: [...options.secrets]
-      .map((s) => ({ store: s.store, name: s.name }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    store,
+    secrets,
   });
-  const planHash = createHash("sha256").update(canonical).digest("hex");
-
-  const decision = await deps.approvals.request({
-    kind: "remote-exec",
-    title: `Rotate ${options.secrets.length} Azure Key Vault secret(s) for ${plan.app.name} (${target.region})`,
-    details: `Out-of-band update in Azure Key Vault: ${options.secrets.map((s) => s.name).join(", ")}`,
-    planHash,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "PLAN_NOT_APPROVED",
-      `Azure secret rotation was not approved (${decision.reason ?? "declined"}). Nothing was rotated.`,
-    );
-  }
-  await deps.approvals.assertApprovedRemoteExec(planHash);
-
-  const res = await connector.writeSecrets({
+  await requireSameAccount(deps, plugin, connector, account);
+  const names = secrets.map((secret) => secret.name);
+  const written = await writeManagedSecrets(deps, {
+    provider: "azure",
+    connector,
     region: target.region,
-    secrets: options.secrets,
-  });
-  await deps.audit.append({
-    at: deps.clock.now().toISOString(),
-    kind: "secret-set",
-    actor: "opscrew",
+    store,
+    writes: secrets,
+    names,
     action: "azure-rotate-secrets",
-    target: planHash,
-    decision: "allow",
-    detail: `Rotated ${res.written.length} secret(s) out-of-band: ${res.written.join(", ")}`,
+    hash: planHash,
+    detail: (done) => `Rotated ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+    again: await rotationCommand(deps, names),
   });
-  return { planHash, written: res.written };
+  return { planHash, written };
 }
 
 export interface AzureAdviceItem {

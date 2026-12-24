@@ -24,6 +24,7 @@ import {
   registeredName,
   registrationMissing,
   syncPlanRegistration,
+  useDomain,
 } from "./project";
 import { purchaseRecordPath, readPurchaseRecord } from "./record";
 import {
@@ -242,7 +243,7 @@ export async function domainStatus(
       pendingPurchase,
       next: [
         ...finishPending,
-        "This project has no domain yet. Find one with `opscrew domain search <name>`, or use one you own with `opscrew dns --domain <domain>`.",
+        `This project has no domain yet. Find one with \`opscrew domain search <name>\`, or to use one you own ${useDomain(files.plan, "<domain>")}.`,
       ],
     };
   }

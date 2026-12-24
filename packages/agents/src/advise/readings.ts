@@ -75,7 +75,7 @@ export type AdviseGitHub = Pick<
 /** What advise reads through besides `deps`: fakes in tests. */
 export interface ReadingsOptions {
   /** The servers' shells by address, the user's own server and Portainer, as `status` reads them. */
-  services?: Pick<ProvisionServices, "remote" | "own" | "portainer" | "otherApps">;
+  services?: Pick<ProvisionServices, "remote" | "own" | "portainer" | "otherApps" | "engine">;
   /** GitHub's reads (default: the client of the user's token; `null`: no token). */
   github?: AdviseGitHub | null;
   /** The Cloudflare token's check (default: `CLOUDFLARE_API_TOKEN`'s client; `null`: none set). */

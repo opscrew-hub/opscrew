@@ -21,6 +21,7 @@ import {
   createProject,
   createTestPhaseDeps,
   ED25519_FINGERPRINT,
+  FakeGitHub,
   FakeHostServer,
   FakeHosts,
   freshFacts,
@@ -140,6 +141,7 @@ async function moving(o: Setup = {}) {
       sleep: async () => undefined,
       now: () => 0,
     },
+    github: { api: new FakeGitHub(), owner: "acme", repo: "shop", defaultBranch: "main" },
     deployKey: await ensureDeployKey(deps.paths, deps.redactor),
     servers: { from: { ipv4: OLD_IPV4 } },
     command: "opscrew retarget",
@@ -210,6 +212,34 @@ describe.skipIf(!findExecutable("git"))("a side on a server the user owns", () =
     expect(error.message).toContain("Nothing was changed.");
     expect(s.host.applies).toHaveLength(0);
     expect(s.handler.requests.filter((r) => r.kind === "host-apply")).toHaveLength(0);
+  });
+
+  it("refuses a new server whose kernel MongoDB does not start on, before any change", async () => {
+    const s = await moving({
+      facts: HostFactsSchema.parse({ ...freshFacts(), kernel: { release: "6.19.3" } }),
+    });
+    const { plan } = s.session;
+    const session = {
+      ...s.session,
+      plan: DeployPlanSchema.parse({
+        ...plan,
+        services: [
+          ...plan.services,
+          {
+            kind: "mongodb",
+            version: "8.0",
+            memoryMb: 512,
+            reason: "The app uses mongoose.",
+            licence: "SSPL-1.0",
+          },
+        ],
+      }),
+    } as MoveSession;
+    await expect(ownSide("new", s.services).prepare(session)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("MongoDB doesn't start on Linux 6.19.0 to 7.0.13"),
+    });
+    expect(s.host.applies).toHaveLength(0);
   });
 
   it("lists the monitoring stack's volumes only when the server's record says it is the app's", async () => {

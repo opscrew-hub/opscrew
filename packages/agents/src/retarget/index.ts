@@ -4,6 +4,7 @@ export { moveServerAnswers } from "./answers";
 export { finishRetarget } from "./finish";
 export { runRetarget } from "./run";
 export { placeWords, sideWords } from "./sides";
+export { cloudNoMove } from "./start";
 export {
   ABORT_COMMAND,
   FINISH_COMMAND,

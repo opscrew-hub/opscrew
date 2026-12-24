@@ -81,11 +81,12 @@ export interface MoveSide {
    */
   deploy(session: MoveSession): Promise<SideStop>;
   /**
-   * A server's new side, for a move that copies data (FR-3027): writes the marker in the app's
-   * folder ({@link MoveMarker}): `waiting` keeps the deploys there to the app's image and services
-   * until the data is there; `copied` lets the deploy before the window start the app on the data
-   * copied while the old side serves, with the check left to the move; none (removed) once the
-   * window started the app on the final data and it answers. Portainer's side has none.
+   * A server's new side (FR-3027): writes the marker in the app's folder ({@link MoveMarker}):
+   * `waiting` keeps the deploys there to the app's image and services until the data is there;
+   * `copied` lets the deploys start the app before the switch, on the data copied while the old
+   * side serves or with none to copy, with the check left to the move; none (removed) once the
+   * window started the app on the final data and it answers, or once the switch is settled.
+   * Portainer's side has none.
    */
   markMove?(session: MoveBase, marker: MoveMarker): Promise<void>;
   /** A server's side: what its last deploy left in the app's folder. */

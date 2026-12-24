@@ -3,9 +3,25 @@ import { postgresColdFencePlan, postgresColdFenceScripts } from "@opscrew/connec
 import { sha256Hex } from "@opscrew/core";
 import { IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { stagingPlan } from "./__fixtures__/world";
 import { coldPostgresScript } from "./cold-postgres";
+
+/** Whether this file pulled the image its containers run (they have no network and pull nothing). */
+let pulled = false;
+
+beforeAll(() => {
+  if (process.env.OPSCREW_DOCKER_TESTS !== "1") return;
+  const ref = IMAGES.python.ref;
+  if (spawnSync("docker", ["image", "inspect", ref], { stdio: "ignore" }).status === 0) return;
+  const pull = spawnSync("docker", ["pull", "-q", ref], { encoding: "utf8" });
+  if (pull.status !== 0) throw new Error(`docker pull ${ref} failed:\n${pull.stderr}`);
+  pulled = true;
+}, 300_000);
+
+afterAll(() => {
+  if (pulled) spawnSync("docker", ["image", "rm", IMAGES.python.ref], { stdio: "ignore" });
+}, 60_000);
 
 it.skipIf(process.env.OPSCREW_DOCKER_TESTS !== "1")(
   "installs the fence as root without overwriting existing data or following links",

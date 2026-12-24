@@ -6,6 +6,7 @@ import { wrongTarget } from "../providers";
 import { shellQuote } from "../runtime/services";
 import { answerCheck, siteBuildSteps, siteExists, siteFiles, siteUrl } from "../serverless/site";
 import type { RenderContext, RenderedFile } from "../types";
+import { PAGES_PUBLISH_JOB } from "./deploy-job";
 import { pushPaths, siteReads } from "./paths";
 import { pausedJob, unpaused } from "./pause";
 import {
@@ -19,9 +20,6 @@ import {
   workflowStart,
 } from "./shared";
 import { templateOf } from "./template";
-
-/** The name of the job that publishes the site; skipped while the deploys are paused. */
-export const PAGES_PUBLISH_JOB = "Publish on GitHub Pages";
 
 /** The largest site GitHub Pages publishes: 1 GB. */
 const PAGES_SITE_BYTES = 1024 ** 3;

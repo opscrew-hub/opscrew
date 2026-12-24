@@ -10,6 +10,7 @@ import { writePlan } from "../shared";
 import { changeGenerated } from "../shared/app-secrets";
 import { gitClient } from "../shared/github";
 import { refuseMailServer } from "../shared/mail-server";
+import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranch } from "./branches";
 import { type RunnerAnswer, withRunner } from "./runner";
 import { withDeploySource } from "./source";
@@ -61,6 +62,13 @@ export async function setEnvironment(
   if (settings.branch !== undefined) {
     const branch = await requireBranch(paths, gitClient(deps), settings.branch);
     plan = { ...plan, cicd: { ...plan.cicd, branch } };
+  }
+  if (settings.from !== undefined && settings.from !== "main") {
+    refuseOnCloud(
+      plan,
+      "deploy an environment with another one's releases",
+      `It deploys each push to its branch: \`opscrew env set ${paths.environment} --branch <branch>\` chooses which.`,
+    );
   }
   if (settings.from !== undefined) {
     plan = await withDeploySource(paths, plan, settings.from);

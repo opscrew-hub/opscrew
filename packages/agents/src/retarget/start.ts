@@ -18,8 +18,10 @@ import {
   type DesignOption,
   isCloudProvider,
   isCloudTarget,
+  isManagedCloudProvider,
   isServerlessProvider,
   linuxGsmOf,
+  type ManagedCloudProvider,
   monitoringOf,
   monitoringServerName,
   PHP_RUNTIME_MATRIX,
@@ -40,6 +42,7 @@ import { rubySettingsOf } from "../design/ruby-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
+import { followsBranch, workflowBranch } from "../environments/branches";
 import { recordOwnServerAnswers } from "../interview/own-server";
 import { recordPortainerAnswers } from "../interview/portainer";
 import type { NetworkHostFacts } from "../network";
@@ -60,6 +63,8 @@ import {
   serverAddress,
   setAsideOldConnection,
 } from "../shared";
+import { requireNoOtherPause } from "../shared/deploy-pause";
+import { managedCloudName } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
 import { extraServers, hasExtraServers } from "../shared/servers";
@@ -76,10 +81,18 @@ import {
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
 import { recordMoveKey, startNetwork } from "./network";
+import {
+  type OldPrimary,
+  oldPrimariesOn,
+  oldPrimaryNotMoved,
+  oldPrimaryWarning,
+} from "./old-primary";
+import { promotionToEnd } from "./promotion";
 import { endMoveServers, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import type { SideVolume } from "./sides/types";
+import { firstDeployInputs } from "./steps";
 import {
   ABORT_COMMAND,
   downtimeUntilDnsChange,
@@ -198,6 +211,18 @@ export function siteServerNoMove(plan: Pick<DeployPlan, "app">): OpsCrewError {
     `Moving ${plan.app.name} between a site host and a server changes the app's whole design, so OpsCrew does not do it as a move. Nothing was changed.`,
     {
       hint: "Run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target.",
+    },
+  );
+}
+
+/** An app on AWS, Azure or Google Cloud stays there: no move to it or away from it. */
+export function cloudNoMove(provider: ManagedCloudProvider): OpsCrewError {
+  const cloud = managedCloudName(provider);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew doesn't move an app to or away from ${cloud}: a move runs the app on a second server next to the old one and copies its data, and it can't do that on ${cloud}. Nothing was changed.`,
+    {
+      hint: "Copy the app's data out yourself, run `opscrew destroy`, then `opscrew interview`, `opscrew design` and `opscrew provision` for the new target, and put the data back there.",
     },
   );
 }
@@ -719,6 +744,7 @@ export function moveSummary(
   changes: string[],
   portainer: boolean,
   bucket?: { moves: MovingBucket; count: number },
+  left: readonly OldPrimary[] = [],
 ): RetargetSummary {
   const from = plan.target;
   const to = next.target;
@@ -757,7 +783,10 @@ export function moveSummary(
     ? `; the app stays offline from then ${untilSwitched(plan)}`
     : "";
   const cloudOld = isCloudProvider(from.provider);
-  const world = gameWorldWarning(plan, from, { old, fresh });
+  const warnings = [
+    gameWorldWarning(plan, from, { old, fresh }),
+    oldPrimaryWarning(left, old),
+  ].filter((warning) => warning !== undefined);
   const prepare = isCloudTarget(to)
     ? `Create ${fresh} (${to.serverType} in ${to.location}) next to ${old}.`
     : to.provider === "own" && to.shares !== undefined
@@ -765,12 +794,15 @@ export function moveSummary(
       : to.provider === "own"
         ? `Set up ${fresh} for the app with a host plan you approve by its hash, beside any other apps there.`
         : "Check your Portainer environment for the app's stacks.";
+  const run = followsBranch(plan)
+    ? `run the deploy workflow on ${plan.cicd.branch}`
+    : `run the deploy workflow with the version ${old} runs`;
   const deploy =
     to.provider === "portainer"
       ? `Point the GitHub deploy secrets at ${fresh}, set up the app's stacks there with the version ${old} runs (a stack plan you approve by its hash) and check the app; the stack's Caddy stays stopped until the switch.`
       : to.provider === "own" && to.shares !== undefined
-        ? `Point the GitHub deploy secrets at the server of "${to.shares.app}", run the deploy workflow on ${plan.cicd.branch} and check the app there${services}; the proxy there keeps serving "${to.shares.app}", and is reloaded for the app once DNS switches.`
-        : `Point the GitHub deploy secrets at ${fresh}, run the deploy workflow on ${plan.cicd.branch} and check the app there${services}; its web server stays stopped until the switch.`;
+        ? `Point the GitHub deploy secrets at the server of "${to.shares.app}", ${run} and check the app there${services}; the proxy there keeps serving "${to.shares.app}", and is reloaded for the app once DNS switches.`
+        : `Point the GitHub deploy secrets at ${fresh}, ${run} and check the app there${services}; its web server stays stopped until the switch.`;
   return {
     from,
     to,
@@ -795,7 +827,7 @@ export function moveSummary(
     ...(minutes !== undefined ? { expectedDowntimeMinutes: minutes } : {}),
     ...(preCopy !== undefined ? { preCopyMinutes: preCopy } : {}),
     changes,
-    ...(world !== undefined ? { warnings: [world] } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -887,6 +919,7 @@ async function emptyChoices(
   plan: DeployPlan,
   volumes: readonly SideVolume[],
   options: Pick<RetargetOptions, "empty" | "chooseEmpty">,
+  left: readonly OldPrimary[],
 ): Promise<string[]> {
   const names = servicesOn(plan, APP_SERVER).map((service) => service.name);
   const allowed = new Set([
@@ -901,7 +934,7 @@ async function emptyChoices(
       "INVALID_INPUT",
       `--empty ${listText(unknown)}: no service of the app's server is named so. Nothing was changed.`,
       {
-        hint: `Name a service on the app's server${names.length > 0 ? ` (${listText(names)})` : ""}, or app for the app's own files.`,
+        hint: `Name a service on the app's server${names.length > 0 ? ` (${listText(names)})` : ""}, or app for the app's own files.${oldPrimaryNotMoved(left, unknown)}`,
       },
     );
   }
@@ -1000,15 +1033,7 @@ async function newTargetId(
   const { provider } = await requireRequirements(deps);
   if (provider === "localhost") throw thisComputerNoMove();
   if (provider === "hosting") throw hostingNotAvailable("`opscrew retarget`");
-  if (provider === "aws" || provider === "azure" || provider === "gcp") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Moving directly to a ${provider.toUpperCase()} managed-services target via \`opscrew retarget\` is not supported on the single-server VPS move path. Nothing was changed.`,
-      {
-        hint: `Run \`opscrew design\` with ${provider.toUpperCase()} or install \`@opscrew/provider-${provider}\` first.`,
-      },
-    );
-  }
+  if (isManagedCloudProvider(provider)) throw cloudNoMove(provider);
   if (isServerlessProvider(provider)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -1048,6 +1073,7 @@ export async function startMove(
   const from = plan.target;
   if (from.provider === "localhost") throw thisComputerNoMove();
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);
+  if (isManagedCloudProvider(from.provider)) throw cloudNoMove(from.provider);
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
   if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
   // A side over SSH is reached at its public address before it joins the app's private network.
@@ -1179,9 +1205,22 @@ export async function startMove(
     const fresh = moveSide(session, "new");
     // The new Portainer's record and token, before any change.
     if (fresh.kind === "portainer") await (await fresh.docker(session)).close();
+    // The version the new side starts with, when it is the one that runs now.
+    await firstDeployInputs(session, "Nothing was changed.");
+    // Deploys paused for a promotion that the branch doesn't hold yet: the move can't deploy.
+    await promotionToEnd(session, "Nothing was changed.");
+    // Any other pause would stop the first deploy, once the new side is made. OpsCrew sets up a
+    // Portainer's stacks itself, and starts no workflow in the rest of that move either.
+    await requireNoOtherPause(session.github, plan, {
+      branch: workflowBranch(plan, session.github.defaultBranch),
+      what: "the move",
+      workflow: fresh.kind !== "portainer",
+      next: `Then run \`${RUN_COMMAND}\` again.`,
+    });
     deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
     const volumes = await old.volumes(session);
-    const empty = await emptyChoices(deps, plan, volumes, options);
+    const left = await oldPrimariesOn(session, old);
+    const empty = await emptyChoices(deps, plan, volumes, options, left);
     const data: MoveData[] = volumes.map((volume) => ({
       owner: volume.owner,
       key: volume.key,
@@ -1207,6 +1246,7 @@ export async function startMove(
       buildChanges(plan, next),
       old.kind === "portainer" || fresh.kind === "portainer",
       measured && { moves: measured.moves, count: measured.size.count },
+      left,
     );
     deps.reporter.info(summaryText(summary, plan, bucketLines, next.notes ?? []));
     if (options.confirmStart !== undefined && !(await options.confirmStart(summary))) {

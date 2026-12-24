@@ -445,6 +445,8 @@ describe.skipIf(!shWorks())(
       const copied = run(switchCommands(plain, [], localFiles("shop.localhost")));
       expect(copied.status, copied.output).toBe(0);
       expect(copied.stdout.split("\n")).toContain(MOVE_COPIED_NOTICE);
+      // The same notice for a move that copies no data (#509).
+      expect(MOVE_COPIED_NOTICE).not.toMatch(/cop(y|ie)/);
       expect(copied.output).not.toContain(MOVE_WAITING_NOTICE);
       expect(route("shop")).toBe("shop-app-2:3000 shop.localhost");
       expect(read(`${work}/docker.log`)).toContain("docker rm c1\n");

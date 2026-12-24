@@ -1,10 +1,11 @@
 import { type HostFacts, inspectHost } from "@opscrew/connector-ssh-host";
 import type { ResourceChange } from "@opscrew/contracts";
-import { OpsCrewError, tfstateFile } from "@opscrew/core";
+import { tfstateFile } from "@opscrew/core";
 import { usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
+  isManagedCloudTarget,
   isServerlessProvider,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -23,9 +24,11 @@ import { ownEngineEnv, ownTarget } from "../provision/own";
 import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
+import { stateHoldsNothing } from "../shared/infra-state";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
 import { adoptionDrift } from "./adopted";
+import { cloudDrift, nothingDeployed } from "./cloud";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { dataCryptDrift } from "./crypt";
 import { firewallDrift } from "./firewalls";
@@ -36,7 +39,6 @@ import {
   driftEngine,
   finishDriftReport,
   inspectState,
-  stateHoldsNothing,
   storageDrift,
 } from "./infra";
 import { linuxGsmDrift } from "./linuxgsm";
@@ -90,6 +92,9 @@ const NO_CLOUD_RESOURCES_NOTE =
  * On a hosting account it compares the account and the agent's deploy key with OpsCrew's record and
  * the committed files (`report.hosting`, see `hostingDrift`).
  *
+ * On a managed cloud (AWS, Azure, Google Cloud) it compares the infrastructure files, the live
+ * resources and the running workflow (`cloudDrift`).
+ *
  * In a preview environment it also compares the recipe on the preview server with the committed
  * one (`previewRecipeDrift`).
  */
@@ -103,13 +108,8 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
 
   // 1. Preconditions: no move in progress, a deployment and its state (no network yet)
   requireNoMoveInProgress(plan);
-  if (!hasDeployment(plan)) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "Nothing is deployed yet, so there is nothing to check for drift.",
-      { hint: "Run `opscrew provision` first." },
-    );
-  }
+  if (isManagedCloudTarget(plan.target)) return cloudDrift(deps, plan, options);
+  if (!hasDeployment(plan)) throw nothingDeployed();
   if (plan.target.provider === "portainer") return portainerDrift(deps, plan, options);
   if (isOwnSwarmPlan(plan)) return ownSwarmDrift(deps, plan, options);
   if (plan.target.provider === "localhost") return localDrift(deps, plan);
