@@ -5,6 +5,8 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { recordPortainerConnection, recordServerAddress, updateServerAddresses } from "../shared";
+import { FakeHold } from "../shared/__fixtures__/app-hold";
+import { takeHold } from "../shared/app-hold";
 import {
   createTestPhaseDeps,
   fakeCertificate,
@@ -60,6 +62,57 @@ describe("status/stopped (T7910)", () => {
     expect(rep.lines).toEqual([
       "The app: stopped (since 2026-12-12 10:00 UTC) on app and data. Start it with `opscrew start`.",
       "  Site check: a failing site check is expected while the app is stopped, not a fault.",
+    ]);
+  });
+
+  it("says a promotion holds the app, not that it is stopped, by the marker its hold leaves", async () => {
+    const base = networked(splitPlan()).plan;
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+    });
+    const deps = await createTestPhaseDeps();
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      deployment: { ipv4: SERVER_IPV4 },
+      servers: { data: { ipv4: "203.0.113.20" } },
+    }));
+    const hold = new FakeHold();
+    const run: RemoteExec["run"] = async (command, options) => {
+      const answer = hold.answer(command, options?.input);
+      if (answer === undefined) throw new Error(`not expected: ${command}`);
+      return answer;
+    };
+    await takeHold(
+      deps,
+      { name: "app", remote: { host: SERVER_IPV4, run }, port: 22 },
+      plan,
+      { by: "promotion", what: "db", again: "opscrew db promote" },
+      { since: "2026-12-24T10:00:00.000Z", flags: "", stopped: true },
+    );
+    const remote = (address: string): RemoteExec => ({
+      host: address,
+      run: async (cmd) => ({
+        exitCode: 0,
+        stdout: !cmd.includes(".stopped")
+          ? "shop-app-1|running\nshop-db-1|running\n"
+          : address === SERVER_IPV4
+            ? `${STOPPED_READ_PRESENT}\n${hold.stopped}\n`
+            : `${STOPPED_READ_ABSENT}\n`,
+        stderr: "",
+      }),
+    });
+
+    const { status, lines } = await appStoppedReport(deps, plan, { services: { remote } });
+    expect(status).toEqual({
+      kind: "stopped",
+      since: "2026-12-24T10:00:00Z",
+      servers: ["app"],
+      unreadable: [],
+      by: "promotion",
+    });
+    expect(lines).toEqual([
+      "The app: a database promotion holds it (since 2026-12-24 10:00 UTC), so no deploy, restore or controller changes it. If none runs now, run the same `opscrew db promote` again: it finishes the promotion, or ends it without promoting while the old primary still runs.",
     ]);
   });
 

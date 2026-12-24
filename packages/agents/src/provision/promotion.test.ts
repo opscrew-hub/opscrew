@@ -15,15 +15,22 @@ import {
   workerVariables,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appEnvOf } from "../replica/__fixtures__/switch";
 import { credentialsRecordFile, keepValueGenerations } from "../rotate/record";
 import { appEnvText, copyServerAppEnv, parseDotenv } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { testPlan } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
 import { type MovingWorld, movingWorld, pauseOf, RANGE, SETUP } from "./__fixtures__/promotion";
 import { promotionNotRecorded } from "./promotion";
+
+// A plan with a pool can't be saved until T10008 turns it on.
+vi.mock("@opscrew/plan-schema", async (original) => {
+  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
+  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
+});
 
 const PLAN = "opscrew/plan.yaml";
 const EDGE = "opscrew/runtime/edge/compose.yaml";
@@ -215,6 +222,30 @@ describe.skipIf(!findExecutable("git"))("publishing a promotion during a Cloudfl
       COPY_APP_ENV,
       "OPSCREW_SERVER_W_2_APP_ENV",
     ]);
+  });
+
+  it("stores the one set of settings of the copies on servers created on demand", async () => {
+    const w = await movingWorld({
+      pooled: true,
+      change: (plan) => withCreatedCopies(plan, { installed: true }),
+    });
+    const promoted = await w.promote();
+    await w.provision();
+    const asked = w.handler.requests.at(-1)?.details ?? "";
+    expect(asked).toContain("OPSCREW_POOL_APP_ENV: DATABASE_URL");
+    expect(asked).toContain("OPSCREW_POOL_WORKER_DB_ENV: DATABASE_URL");
+    const app = Object.fromEntries(parseDotenv(w.github.secrets.get("OPSCREW_APP_ENV") ?? ""));
+    expect(app.DATABASE_URL).toContain(w.standbyAddress);
+    const stored = Object.fromEntries(
+      parseDotenv(w.github.secrets.get("OPSCREW_POOL_APP_ENV") ?? ""),
+    );
+    expect(stored).toMatchObject({
+      SESSION_SECRET: "kept-as-it-is",
+      DATABASE_URL: expect.stringContaining(w.standbyAddress),
+    });
+    expect(w.github.secrets.get("OPSCREW_POOL_WORKER_DB_ENV")).toBe(
+      appEnvText(workerVariables(promoted, w.secret, "job-9")),
+    );
   });
 
   /** The app's settings on GitHub after the promotion was published, by name. */

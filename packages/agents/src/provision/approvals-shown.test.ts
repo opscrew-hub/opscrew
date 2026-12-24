@@ -87,7 +87,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "promote/run.ts": { elsewhere: 1 },
   "promote/site.ts": { elsewhere: 1 },
   "provision/autoscale-pool.ts": { elsewhere: 1 },
-  "provision/autoscale.ts": { planned: 5 },
+  // The program for servers on demand is planned too; `opscrew rotate network` renews its keys.
+  "provision/autoscale.ts": { planned: 6, elsewhere: 1 },
   "provision/crash-loop.ts": { planned: 1 },
   "provision/data-encryption.ts": { planned: 5 },
   "provision/deploy-branch.ts": { applying: 1 },

@@ -1335,6 +1335,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if ("autoscale" in node && (key === "workerAutoscale" || key === "pool")) continue;
           // Feature 105: `retarget.lost`, a move off a server that is gone.
           if ("oldAppStoppedAt" in node && key === "lost") continue;
+          // Feature 100: a pool can stop making servers for the web copies (a maximum of 1).
+          if (key === "maxCopies" && "statelessCopies" in node) {
+            out[key] = { ...(value as object), minimum: 2 };
+            continue;
+          }
           // Feature 100: a metric the autoscaler never measured is gone.
           if (key === "metric" && "scaleOutAbove" in node) {
             const metric = value as { enum: string[] };

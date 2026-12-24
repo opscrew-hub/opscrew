@@ -19,6 +19,12 @@ import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import { AUTOSCALE_INSPECT_SNIPPET, parseAutoscaleFacts, planAutoscale } from "./autoscale";
 import { autoscalePoolTokenFile } from "./autoscale-pool";
+import { createdBootId } from "./created-boot";
+import {
+  CREATED_COPIES_SCRIPT,
+  createdSlotsText,
+  renderCreatedCopiesScript,
+} from "./created-copies";
 import { hostPlanHash } from "./hash";
 import {
   POOL_CONTROLLER_PROGRAM,
@@ -49,7 +55,21 @@ const POOL: DesiredPool = DesiredPoolSchema.parse({
     serverType: "cpx22",
     hourlyPrice: { amount: 0.0136, currency: "EUR" },
   })),
+  created: {
+    interface: "wg-opscrew4",
+    firstBoot: "#cloud-config\nkey: @@OPSCREW_SLOT_KEY@@\n",
+    servers: ["web-2", "web-3"].map((name, i) => ({
+      name,
+      address: `10.200.4.${i + 5}`,
+      service: "app",
+    })),
+  },
 });
+/** The public keys `app` made, by server. */
+const KEYS: Record<string, string> = {
+  "web-2": `${"A".repeat(42)}E=`,
+  "web-3": `${"B".repeat(42)}E=`,
+};
 const RECIPE = poolRecipeText("shop", "prod", POOL);
 
 function posix(p: string): string {
@@ -275,6 +295,16 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     },
   );
 
+  it("keeps the servers of a promotion, which marks the app as stopped while it runs", async () => {
+    const app = await App.create();
+    const wanted = wantedFile("web-2 new", "web-3 used");
+    app.put("pool.wanted", wanted);
+    app.write("apps/shop/.snapshots/.held", "promotion db:2026-12-24T05:00:00.000Z\n");
+    app.write("apps/shop/.stopped", "{}");
+    app.run(0, [says([])]);
+    expect(app.got(1, "wanted")).toBe(wanted);
+  });
+
   it("writes what comes next before the round that does it, and reads the files again", async () => {
     const app = await App.create();
     expect(app.run(0, [says([SLOT("asked")], ["again"]), says([SLOT("making")])])).toBe(2);
@@ -496,6 +526,7 @@ describe("the step that installs it", () => {
     recipeSha256: sha256Hex(RECIPE),
     programSha256: POOL_SHA256,
     nodeImage: NODE_IMAGE,
+    servers: ["web-2", "web-3"],
   });
   const files: [string, string, string][] = [
     [POOL_CONTROLLER_SCRIPT, "755", renderPoolScript()],
@@ -504,11 +535,31 @@ describe("the step that installs it", () => {
     [POOL_TIMER_UNIT, "644", POOL_TIMER_TEXT],
     [poolDropInPath("shop"), "644", dropIn],
     [poolRecipePath("shop"), "644", RECIPE],
+    [CREATED_COPIES_SCRIPT, "755", renderCreatedCopiesScript()],
+    ["/etc/opscrew/controllers/shop/first-boot.template", "600", POOL.created.firstBoot],
   ];
-  const facts = (more = "pool-timer shop") =>
+  const table: [string, string, string] = [
+    "/srv/apps/shop/.controllers/created.slots",
+    "644",
+    createdSlotsText(
+      POOL.created.servers.map((server) => ({
+        ...server,
+        boot: createdBootId({
+          templateSha256: sha256Hex(POOL.created.firstBoot),
+          address: server.address,
+          service: server.service,
+          publicKey: KEYS[server.name] ?? "",
+        }),
+      })),
+    ),
+  ];
+  const facts = (more = "pool-timer shop", keys = KEYS) =>
     parseAutoscaleFacts(
       [
-        ...files.map(([path, mode, text]) => `pool ${path} ${mode} root ${sha256Hex(text)}`),
+        ...[...files, table].map(
+          ([path, mode, text]) => `pool ${path} ${mode} root ${sha256Hex(text)}`,
+        ),
+        ...Object.entries(keys).map(([name, key]) => `pool-key shop ${name} ${key}`),
         more,
       ].join("\n"),
     );
@@ -521,10 +572,12 @@ describe("the step that installs it", () => {
       findings: [],
       steps: [poolControllerStep(undefined, { ...options, desired })],
     });
-    const [first] = POOL.slots;
+    const [first, ...rest] = POOL.slots;
     if (first === undefined) throw new Error("no slot");
     const dearer = { ...first, hourlyPrice: { ...first.hourlyPrice, amount: 0.0137 } };
-    expect(hostPlanHash(plan(POOL))).not.toBe(hostPlanHash(plan({ ...POOL, slots: [dearer] })));
+    expect(hostPlanHash(plan(POOL))).not.toBe(
+      hostPlanHash(plan({ ...POOL, slots: [dearer, ...rest] })),
+    );
     expect(step.params).toMatchObject({
       recipe: RECIPE,
       recipeSha256: sha256Hex(RECIPE),
@@ -538,7 +591,7 @@ describe("the step that installs it", () => {
   it("is in place only when every file is the approved one and the timer runs", () => {
     expect(poolControllerStep(facts(), options).state).toBe("in-place");
     expect(poolControllerStep(facts(""), options).state).toBe("change");
-    for (const [path] of files) {
+    for (const [path] of [...files, table]) {
       const read = facts();
       const file = read.pool?.files[path];
       if (file === undefined) throw new Error(path);
@@ -551,8 +604,36 @@ describe("the step that installs it", () => {
     expect(poolControllerStep(mine, options).state).toBe("change");
   });
 
+  it("makes a key for each server on app, once, and new ones for those that are given up", () => {
+    const { "web-3": _gone, ...one } = KEYS;
+    expect(poolControllerStep(facts(undefined, one), options).state).toBe("change");
+    const other = { ...KEYS, "web-3": `${"C".repeat(42)}E=` };
+    expect(poolControllerStep(facts(undefined, other), options).state).toBe("change");
+    const retired = (key: string) => ({
+      ...options,
+      desired: { ...POOL, created: { ...POOL.created, retiredKeys: [key] } },
+    });
+    const again = poolControllerStep(facts(), retired(KEYS["web-2"] ?? ""));
+    expect([again.state, again.params.retiredKeys]).toEqual(["change", KEYS["web-2"]]);
+    // It ran before: the keys that are given up are gone.
+    expect(poolControllerStep(facts(), retired(`${"D".repeat(42)}E=`)).state).toBe("in-place");
+    expect(facts().pool?.keys).toEqual({ shop: KEYS });
+    // What the user approves names what the provider gets to see.
+    expect(step.reason).toContain("Each gets a key of its own for the app's private network");
+    expect(() =>
+      poolControllerStep(undefined, {
+        ...options,
+        desired: { ...POOL, created: { ...POOL.created, servers: POOL.created.servers.slice(1) } },
+      }),
+    ).toThrow(/aren't the same ones/);
+  });
+
   it("gives the credential to the service through systemd only", () => {
     expect(dropIn).toContain(`LoadCredential=controller-token:${autoscalePoolTokenFile("shop")}\n`);
+    // A first-boot file has its server's key, so the deploy user can't read it either.
+    expect(dropIn).toContain(
+      "LoadCredential=first-boot-web-2:/etc/opscrew/controllers/shop/first-boot-web-2\n",
+    );
     expect(POOL_SERVICE_TEXT).toContain("User=deploy\n");
     expect(POOL_SERVICE_TEXT).toContain(`ExecStart=${POOL_CONTROLLER_SCRIPT}\n`);
     expect(POOL_TIMER_TEXT).toContain("OnUnitActiveSec=60s\n");
@@ -575,6 +656,14 @@ describe("the step that installs it", () => {
       { ...step.params, programSha256: "9".repeat(64) },
       { ...step.params, scriptSha256: "9".repeat(64) },
       { ...step.params, nodeImage: "node:24" },
+      { ...step.params, copiesSha256: "9".repeat(64) },
+      { ...step.params, firstBoot: `${POOL.created.firstBoot}#` },
+      { ...step.params, servers: "[]" },
+      {
+        ...step.params,
+        servers: String(step.params.servers).replace('"web-2"', '"web-2; reboot"'),
+      },
+      { ...step.params, retiredKeys: "$(reboot)" },
       { ...step.params, more: "x" },
     ]) {
       expect(() => poolControllerStepScripts({ ...step, params })).toThrow();
@@ -595,6 +684,9 @@ describe("the step that installs it", () => {
     expect(at("flock -w 240 8")).toBeGreaterThan(0);
     expect(at("flock -w 240 8")).toBeLessThan(at('mv -f "$tmp" "$path"'));
     expect(at("systemctl daemon-reload")).toBeLessThan(at("exec 8<&-"));
+    // systemd refuses a unit whose credentials aren't there.
+    expect(at("(umask 077 && make_slots)")).toBeGreaterThan(at('mv -f "$tmp" "$path"'));
+    expect(at("(umask 077 && make_slots)")).toBeLessThan(at("systemctl daemon-reload"));
   });
 
   it("isn't in the plan of a controller whose servers stay", () => {

@@ -221,7 +221,7 @@ export const COPY_CONTROL_BUSY_EXIT = 75;
  * or something holds the app: a deploy watches the containers it started, and one stopped under it
  * would read as a crash. `$1` is what the answer says besides the app.
  */
-const TAKE_LOCK = `take_lock() {
+export const TAKE_LOCK = `take_lock() {
   if [ -L "$APP_DIR/.start.lock" ] || [ -L "$APP_DIR/.snapshots" ]; then refuse symlink 2; fi
   exec 9>"$APP_DIR/.start.lock"
   if ! flock -n 9 || ${holdTest("$APP_DIR")}; then

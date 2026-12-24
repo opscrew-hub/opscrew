@@ -36,13 +36,16 @@ export interface SwitchState {
    * `opscrew_standby`).
    */
   peer?: { server: string; slot: string };
+  /** How the app's server ends bringing the copies on created servers along (100). */
+  bring: CommandResult;
 }
 
 /**
  * `server` (named `name`) taught the commands of a promotion and a rebuild, each logged as
  * `<name>: <step>` in `log`: the promotion's hold and its end, the standby's readings, `fence`, `promote`, `proveWrite`,
  * `clearStandby`, the env files' reads and writes, the app's restart, the pooler's, the health
- * check and the agent's reload. Everything else goes to the copy's fake.
+ * check, the agent's reload and what a promotion does for the copies on created servers (they are
+ * brought along, or taken off the network). Everything else goes to the copy's fake.
  */
 export function teach(server: FakeDatabaseServer, name: string, log: string[]): SwitchState {
   const state: SwitchState = {
@@ -51,6 +54,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     restartOff: false,
     held: new FakeHold((step) => log.push(`${name}: ${step}`)),
     files: new Map(),
+    bring: ok(),
   };
   state.held.services = () => server.running;
   const base = server.run.bind(server);
@@ -66,7 +70,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
       /the app's hold|app-control\.read/.test(`${input ?? ""}${command}`) ||
-      /docker update --restart=no|RestartPolicy|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent/.test(
+      /docker update --restart=no|RestartPolicy|-mindepth 1 -delete|^(if \[ -f \S+ \]; then )?cat \/srv|cat > \/srv|--force-recreate (app|db-pooler|mailer)|service=app --format|opscrew-agent|created-copies\.sh|nsenter|sudo -n true/.test(
         command,
       );
     if (!own) {
@@ -114,9 +118,24 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       return ok();
     }
     const read = /^cat \/srv\/apps\/shop\/(\S+)$/.exec(command)?.[1];
-    if (read !== undefined) {
-      const text = state.files.get(read);
-      return text === undefined ? { exitCode: 1, stdout: "", stderr: "No such file" } : ok(text);
+    const maybe =
+      /^if \[ -f \S+ \]; then cat \/srv\/apps\/shop\/(\S+); else exit (\d+); fi$/.exec(
+        command,
+      );
+    if (read !== undefined || maybe !== null) {
+      const text = state.files.get(read ?? maybe?.[1] ?? "");
+      return text === undefined
+        ? { exitCode: Number(maybe?.[2] ?? 1), stdout: "", stderr: "No such file" }
+        : ok(text);
+    }
+    if (command.includes("created-copies.sh")) {
+      seen("bring created copies");
+      return state.bring;
+    }
+    if (command.includes("sudo -n true")) return ok("docker\n");
+    if (command.includes("nsenter")) {
+      seen("drop created servers");
+      return ok();
     }
     const written = /cat > \/srv\/apps\/shop\/(\S+)\.opscrew/.exec(command)?.[1];
     if (written !== undefined) {
@@ -214,6 +233,29 @@ export function dbOf(plan: DeployPlan): PlanService {
   const service = plan.services.find((s) => s.name === "db");
   if (service === undefined) throw new Error("no db");
   return service;
+}
+
+/**
+ * {@link switchWorld} with `db` on the app's server (the server `data` gone) and its standby on
+ * `standby`; the app's server unreachable.
+ */
+export async function appPrimaryWorld(): Promise<SwitchWorld> {
+  const w = await switchWorld();
+  const { server: _data, ...db } = dbOf(w.plan);
+  const network = w.plan.network;
+  const onApp = DeployPlanSchema.parse({
+    ...w.plan,
+    servers: w.plan.servers?.filter((s) => s.name !== "data"),
+    network: network && {
+      ...network,
+      members: network.members.filter((m) => m.name !== "data"),
+    },
+    services: w.plan.services.map((s) => (s.name === "db" ? db : s)),
+    deployment: { ...w.plan.deployment, placement: {} },
+  });
+  await writeArtifact("plan", w.deps.paths.files.plan, onApp);
+  w.state.app.unreachable = true;
+  return { ...w, plan: onApp };
 }
 
 /** {@link switchWorld} with a copy of the web process on `web-2` and one of `mailer` on `w-2`, both scaled. */

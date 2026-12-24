@@ -1,9 +1,12 @@
 // Feature 048 (T4802): `opscrew values` changes an environment's app values in GitHub's secrets,
 // OpsCrew's record and the plan, and nothing else; no value is ever shown.
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { GitPlatformClient, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { gitPlatform } from "@opscrew/git-platforms";
+import { CREATED_ENV_SECRETS, copyServerEnvSecrets } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -12,11 +15,13 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
+import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { STORAGE_KEY_VARS } from "../provision/storage";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { recordServerAddress } from "../shared";
 import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import { appEnvText, buildLinesText, readDotenvLine } from "../shared/app-env";
+import { generatedValuesFile } from "../shared/app-secrets";
 import {
   createTestPhaseDeps,
   FakeGitHub,
@@ -27,6 +32,7 @@ import {
   testPlan,
   withBucket,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { sitePlan } from "../testing/serverless";
 import {
   appValueRows,
@@ -158,6 +164,40 @@ describe("changeAppValues on a server", () => {
       "The app gets the new values at its next deploy: a push to main that changes the app, or `opscrew values set --redeploy` next time.",
     );
     expect(w.github.dispatches).toEqual([]);
+  });
+
+  it("stores it in the settings of the copies on other servers too, with their own addresses", async () => {
+    const base = testPlan({ deployed: true });
+    const split = networked(splitPlan()).plan;
+    // A web copy beside the database, and two copies on servers a pool creates (100).
+    const plan = withCreatedCopies({
+      ...split,
+      app: { ...split.app, servers: ["data"] },
+      deployment: base.deployment,
+    });
+    const w = await world(plan, { onDisk: base });
+    const change = () => w.change({ set: { STRIPE_SECRET_KEY: NEW_KEY } });
+    await expect(change()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect([...w.github.secrets.keys()]).toEqual([]);
+
+    const values = generatedValuesFile(w.deps);
+    await mkdir(dirname(values), { recursive: true });
+    await writeFile(values, JSON.stringify({ dbPassword: fakeSecret("generic-password", "db") }));
+    await change();
+    const beside = copyServerEnvSecrets("data").appEnv;
+    expect([...w.github.secrets.keys()]).toEqual([
+      "OPSCREW_APP_ENV",
+      beside,
+      CREATED_ENV_SECRETS.appEnv,
+    ]);
+    for (const text of w.github.secrets.values()) {
+      expect(valueIn(text, "STRIPE_SECRET_KEY")).toBe(NEW_KEY);
+    }
+    expect(valueIn(w.github.secrets.get(beside), "DATABASE_URL")).toContain("@db:");
+    const address = split.network?.members.find((member) => member.name === "data")?.address;
+    expect(valueIn(w.github.secrets.get(CREATED_ENV_SECRETS.appEnv), "DATABASE_URL")).toContain(
+      `@${address}:`,
+    );
   });
 
   it("keeps a multi-line PEM exactly", async () => {

@@ -26,9 +26,31 @@ database, and end in figures without a meaning.
 - **FR-10601:** `opscrew benchmark` first reads the server, changing nothing: CPU model and cores, bare
   metal or virtual, memory in all and available, free disk, swap and zram, load, pressure, CPU steal,
   UDP receive errors, listen overflows, conntrack use, and which apps run there. `--check` stops here.
-- **FR-10602:** The tests follow from the plan's app: web, PostgreSQL or MySQL, Redis or Valkey, game,
+- **FR-10602:** The tests follow from the plan's app: web, every service
+  OpsCrew can run for an app (`SelfHostedServiceKindSchema`, and SQLite), game,
   radio, bot or worker. `--for <job>` sets it for a server without an app. A server with several apps
-  gets the tests of all of them, once each.
+  gets the tests of all of them, once each. The contributor's scripts are a starting point, not the limit
+  (the founder, 2026-12-24). Every server gets the first three tests:
+  - **CPU:** one core, all cores, and one core again at the end of the run, which shows a server that
+    slows down under steady load;
+  - **memory:** read and write speed in order, and at random places, for one core and for all;
+  - **disk:** random reads and writes, and synced writes;
+  - **web:** the health address at a fixed rate, and how many TLS handshakes a second the CPU can do;
+  - **each service the app has** (the founder, 2026-12-24: all of them), always as a throwaway server of
+    the app's own image, version and memory limit:
+    - databases (PostgreSQL, MySQL, MariaDB, MongoDB, SQLite): reads, and reads and writes;
+    - caches (Valkey, Redis, Dragonfly): reads and writes;
+    - search (OpenSearch, Elasticsearch, Meilisearch, Typesense): adding documents, and searches;
+    - ClickHouse and Neo4j: inserting made-up rows or nodes, and queries over them;
+    - brokers (RabbitMQ, NATS, Kafka, Redpanda): messages in and out a second, and their delay;
+    - Garage: storing and reading small and large files;
+  - **game, radio and bot:** how late the CPU wakes a waiting program, and for a running game how fast it
+    answers its own status query, idle and while one other core is busy.
+- **FR-10619:** The internet speed (download, upload, delay) is measured only when the user asks for it
+  (`--internet`, or its own question in the interview, no by default). Before that OpsCrew says that the
+  test is M-Lab's, that M-Lab publishes the result with the server's public IP address and that this can't
+  be undone, how much traffic it can use, with a link to M-Lab's privacy policy. The run's plan names it.
+  Without it the report says that the internet speed wasn't measured.
 - **FR-10603:** A test that the available memory or disk can't hold is left out or made smaller, and the
   report says so. Below 1 GB of memory only CPU, disk and network tests run.
 
@@ -38,7 +60,8 @@ database, and end in figures without a meaning.
   server that gets slower meanwhile.
 - **FR-10605:** No test touches an app's database, cache, files or volumes. Databases are throwaway
   servers of the app's own image, version and memory limit. HTTP tests call only the app's health
-  address on that server; no other address can be given.
+  address on that server, and game tests only the status query its health check already uses; no other
+  address can be given.
 - **FR-10606:** One test at a time. The run stops when available memory falls below 200 MB, memory
   pressure stays high, the kernel kills a process, free disk falls below 2 GB, or an app on the server
   that was healthy stops answering. What was measured until then is reported.
@@ -90,7 +113,7 @@ database, and end in figures without a meaning.
 
 ## Not in this feature
 
-- Network speed to the outside: it needs a second machine and may cost traffic. The report says so.
+- Simulated players: each game has its own protocol.
 - Changing a game's, a database's or a web server's own configuration.
 - Comparing servers of different users, or publishing results.
 - A benchmark that runs on a schedule.

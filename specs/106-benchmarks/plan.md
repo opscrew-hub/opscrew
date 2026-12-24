@@ -8,10 +8,18 @@
    is ordinary desired state in `opscrew/plan.yaml`, applied by the host plan OpsCrew already has. So the
    safety model doesn't change: both are approved by hash, and no standing approval is added.
 2. **Tools run in throwaway containers** where Docker is there (R2):
-   - `pgbench` and `mysqlslap` from the app's own database image, `redis-benchmark` or
-     `valkey-benchmark` from its cache image. T10602 confirms that each image has its tool;
+   - `pgbench`, `mysqlslap` or `mariadb-slap` from the app's own database image; for MongoDB a short
+     timed script in its image's `mongosh`; `redis-benchmark` or `valkey-benchmark` from its cache image,
+     and Valkey's against Dragonfly, which speaks the same protocol;
+   - the other services, each to be confirmed by T10602 the same way: `sqlite3` with a timed script;
+     `clickhouse-benchmark` and `cypher-shell` from their own images; Kafka's own producer and consumer
+     performance scripts for Kafka and Redpanda; RabbitMQ's PerfTest; `nats bench`; the search engines'
+     HTTP API with `oha`; Garage's S3 API with signed requests. A new kind of service without a test
+     fails a unit test, so none is forgotten later. T10602 confirms that each image has its tool;
    - `sysbench`, `fio` and `rt-tests` (`cyclictest`) from Debian's packages, installed inside a
      `debian` slim container pinned by digest in `pins.ts`;
+   - memory with `sysbench memory` (in order and `rnd`) and TLS with `openssl speed`, in that same
+     container. The memory test's block stays below the container's limit, so it can't push an app out;
    - HTTP at a fixed rate with `oha`, a release binary pinned by checksum. `wrk` and `ab` understate
      slow answers (R1), and p99 needs a fixed rate.
 3. **Without Docker** (a native game server), the Debian packages are unpacked into the run's folder and
@@ -54,6 +62,16 @@
     `opscrew-tuning.service`. The step already keeps the values from before for the undo.
 11. **Radio and game figures:** `cyclictest` shows how steady the CPU is for a game's tick. UDP is read
     from the kernel's counters while the game runs; there is no synthetic UDP score.
+    The status query during a run is the one that shows what players would feel; simulated players aren't
+    built, because each game has its own protocol.
+
+12. **Internet speed by M-Lab's NDT 7** (FR-10619; a contributor's idea of a free service, 2026-12-24). Its
+    [developer terms](https://www.measurementlab.net/develop/) let any tool use it, commercial ones too,
+    without a key, when the user agreed to it first. Its official Go client runs in a throwaway container,
+    pinned like the other tools; T10602 confirms its licence and how it's published. M-Lab asks for at
+    most 4 tests a day, so OpsCrew runs one per benchmark and refuses a fifth in a day. Not used:
+    Speedtest's command (its site couldn't be read; its licence is for personal use as far as we know),
+    Cloudflare's (no terms for other tools found) and LibreSpeed's public servers (no terms found).
 
 ## Tests
 

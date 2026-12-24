@@ -167,6 +167,11 @@ function otherInterfaces(wireguardInterfaces: readonly string[], iface: string):
   return wireguardInterfaces.filter((name) => name !== iface && OPSCREW_INTERFACE.test(name));
 }
 
+/** Whether a server publishes a service that a copy of the app uses. */
+export function servesCopies(published: ServerNetworkFacts["published"]): boolean {
+  return published.some((p) => p.dashboard !== true && p.service !== APP_KAMAL_PROXY_SERVICE);
+}
+
 /**
  * The `network` and `network-filter` params of the server `server` (`app`, an extra server, or the
  * monitoring server another environment owns, for its interface on this plan's network), without
@@ -200,9 +205,7 @@ export function networkSteps(
       ...(facts.presharedPeers?.has(m.name) === true ? { presharedKey: true } : {}),
     };
   });
-  const needed =
-    server === APP_SERVER ||
-    facts.published.some((p) => p.dashboard !== true && p.service !== APP_KAMAL_PROXY_SERVICE);
+  const needed = server === APP_SERVER || servesCopies(facts.published);
   const created = (needed ? installedSlots(plan) : []).map((slot) => ({
     name: slot.name,
     publicKey: slot.publicKey,

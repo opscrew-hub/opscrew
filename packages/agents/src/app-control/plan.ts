@@ -24,6 +24,7 @@ import {
   APP_SERVER,
   appCopyServers,
   companionsOf,
+  createdCopies,
   type DeployPlan,
   gameServerAgentOf,
   isHostingProvider,
@@ -89,6 +90,8 @@ export interface AppControlHashInput {
     readonly containers: readonly PlannedContainer[];
     readonly marker?: "absent" | "valid" | "invalid";
   }[];
+  /** The servers created on demand whose copies stop (100); left out without any. */
+  readonly created?: readonly string[];
 }
 
 /** Input to {@link appControlRequest}. */
@@ -108,6 +111,8 @@ export interface AppControlRequestInput {
   readonly parkedWorkers?: readonly string[];
   readonly staleControllers?: readonly string[];
   readonly markerOnly?: boolean;
+  /** The servers created on demand whose copies stop (100). */
+  readonly created?: readonly string[];
 }
 
 const CACHE_KINDS: ReadonlySet<string> = new Set(["valkey", "redis", "dragonfly"]);
@@ -305,7 +310,7 @@ function startStepsFor(plan: DeployPlan, services: readonly string[]): AppContro
  * - Stop: the web process, workers and cron on the app server -> copy servers -> the app server's
  *   other services -> extra servers; stateless first, then data (`-t 120`). The app server comes
  *   first, so its marker stops the controllers before a copy stops, and its services last, so a
- *   worker on a copy can still finish its job.
+ *   worker on a copy (also one on a server created on demand) can still finish its job.
  * - Start: extra servers -> app server -> copy servers (respecting `activeCopies` for parked
  *   autoscaler copies on whole-app start/restart); data first (`--wait --wait-timeout 300`), then
  *   stateless.
@@ -396,7 +401,8 @@ export function steps(
     const onCopies = copies.flatMap((server) => stop(server));
     const onApp = sel.byServer[APP_SERVER] ?? [];
     const processes = new Set(["app", ...processServices(plan)]);
-    const first = onCopies.length === 0 ? onApp : onApp.filter((name) => processes.has(name));
+    const elsewhere = onCopies.length > 0 || createdCopies(plan).length > 0;
+    const first = elsewhere ? onApp.filter((name) => processes.has(name)) : onApp;
     return {
       actions: [
         ...stop(APP_SERVER, first),
@@ -563,6 +569,7 @@ export function appControlHash(input: AppControlHashInput): string {
         image: c.image,
       })),
     })),
+    ...(input.created !== undefined ? { created: input.created } : {}),
   };
   return sha256Hex(canonicalJson(payload));
 }
@@ -644,6 +651,15 @@ export function appControlRequest(input: AppControlRequestInput): ApprovalReques
   if (input.parkedWorkers !== undefined && input.parkedWorkers.length > 0) {
     lines.push(
       `Workers the autoscaler stopped stay stopped: ${listText([...input.parkedWorkers])}.`,
+    );
+  }
+
+  if (input.created !== undefined && input.created.length > 0) {
+    const names = listText([...input.created]);
+    lines.push(
+      input.verb === "stop"
+        ? `The copies on servers created on demand (${names}) stop after the app's own, a worker once its job is done (10 minutes at most), and those servers are deleted.`
+        : `First the copies on servers created on demand (${names}) stop, a worker once its job is done (10 minutes at most), and those servers are deleted: the autoscaler makes new ones when the load asks for them.`,
     );
   }
 

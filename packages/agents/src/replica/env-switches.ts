@@ -5,6 +5,9 @@
  */
 import { errorMessage, OpsCrewError } from "@opscrew/core";
 import {
+  CREATED_ENV_SECRETS,
+  createdEnvFiles,
+  createdSetEnvFiles,
   hasWorkerDbEnv,
   processServices,
   RELEASE_DB_ENV,
@@ -17,6 +20,7 @@ import {
   appCopyServers,
   type DeployPlan,
   type PlanService,
+  poolServers,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
@@ -71,17 +75,12 @@ export async function keptServiceSecrets(
 }
 
 /**
- * The servers that run the app (its own, then the copies' of 033), each with its env files as the
- * deploy renders them before and after the promotion (`app.env`, and the release's and workers'
- * database env files), the variables that change in them, and its processes.
+ * The app's settings as each server gets them from a plan, by name, and the services' passwords in
+ * them, with what this computer keeps for `before`'s services.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer does not keep a service's
  * generated password.
  */
-export async function serverSwitches(
-  deps: Pick<PhaseDeps, "paths">,
-  before: DeployPlan,
-  after: DeployPlan,
-): Promise<ServerSwitch[]> {
+async function renderedSettings(deps: Pick<PhaseDeps, "paths">, before: DeployPlan) {
   const services = await keptServiceSecrets(deps, before);
   const notKept = (what: string) =>
     new OpsCrewError(
@@ -104,6 +103,60 @@ export async function serverSwitches(
       throw notKept(errorMessage(error).replace(/\.$/, ""));
     }
   };
+  return { secret, appEnv };
+}
+
+/** An env file of the created servers' copies, on the app's server, and what changes in it. */
+export interface CreatedEnvChange extends EnvFileChange {
+  /** The deploy secret with its text, by unprefixed name. */
+  secret: string;
+  /** The file the next deploy's upload replaces, which has the same text. */
+  uploaded: string;
+}
+
+/**
+ * The same for the copies on servers created on demand (100): `app` keeps one set of env files for
+ * all of them. Nothing for an app without them.
+ * @throws OpsCrewError as {@link serverSwitches}.
+ */
+export async function createdSwitch(
+  deps: Pick<PhaseDeps, "paths">,
+  before: DeployPlan,
+  after: DeployPlan,
+): Promise<CreatedEnvChange[]> {
+  const [created] = poolServers(after);
+  if (created === undefined) return [];
+  const { secret, appEnv } = await renderedSettings(deps, before);
+  const uploads = createdEnvFiles(after);
+  return createdSetEnvFiles(after)
+    .map(({ file, secret: name }, i) => ({
+      file,
+      secret: name,
+      uploaded: uploads[i]?.file ?? file,
+      changes:
+        name === CREATED_ENV_SECRETS.appEnv
+          ? differing(appEnv(before, created.name), appEnv(after, created.name))
+          : differing(
+              workerVariables(before, secret, created.name),
+              workerVariables(after, secret, created.name),
+            ),
+    }))
+    .filter(({ changes }) => changes.size > 0);
+}
+
+/**
+ * The servers that run the app (its own, then the copies' of 033), each with its env files as the
+ * deploy renders them before and after the promotion (`app.env`, and the release's and workers'
+ * database env files), the variables that change in them, and its processes.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer does not keep a service's
+ * generated password.
+ */
+export async function serverSwitches(
+  deps: Pick<PhaseDeps, "paths">,
+  before: DeployPlan,
+  after: DeployPlan,
+): Promise<ServerSwitch[]> {
+  const { secret, appEnv } = await renderedSettings(deps, before);
   return [APP_SERVER, ...appCopyServers(after)].map((server) => {
     const processes = processServices(after, server);
     const workers = hasWorkerDbEnv(after) && (server === APP_SERVER || processes.length > 0);

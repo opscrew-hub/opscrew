@@ -15,6 +15,7 @@ import { commandFlags } from "../environments/choice";
 import { localRoots } from "../localhost/services";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { portainerClientFor } from "../shared";
+import { isPromotionMarker } from "../shared/app-hold";
 import { appServers } from "../shared/servers";
 import type { ComponentStatusOptions } from "./run";
 import { serverShell } from "./servers";
@@ -26,16 +27,21 @@ export const STOPPED_READ_ABSENT = "---OPSCREW-STOPPED-ABSENT---";
 
 const READ_TIMEOUT_MS = 15_000;
 
+/** Set when the marker is a promotion's, under which the app runs on ({@link isPromotionMarker}). */
+interface MarkedBy {
+  by?: "promotion";
+}
+
 /** What reading `.stopped` on one server found. */
 export type ServerStoppedReading =
   | { kind: "absent" }
-  | { kind: "stopped"; since: string }
+  | ({ kind: "stopped"; since: string } & MarkedBy)
   | { kind: "unreadable" };
 
 /** Overall stopped-on-purpose state for `opscrew status`. */
 export type AppStoppedStatus =
   | { kind: "absent" }
-  | { kind: "stopped"; since: string; servers: string[]; unreadable: string[] }
+  | ({ kind: "stopped"; since: string; servers: string[]; unreadable: string[] } & MarkedBy)
   | { kind: "unreadable"; servers: string[] }
   | { kind: "portainer-stopped" };
 
@@ -64,9 +70,13 @@ export function parseStoppedMarkerText(text: string): ServerStoppedReading {
     return { kind: "unreadable" };
   }
   const parsed = StoppedMarkerSchema.safeParse(json);
-  return parsed.success
-    ? { kind: "stopped", since: parsed.data.stoppedAt }
-    : { kind: "unreadable" };
+  if (!parsed.success) return { kind: "unreadable" };
+  const { stoppedAt, runId } = parsed.data;
+  return {
+    kind: "stopped",
+    since: stoppedAt,
+    ...(isPromotionMarker(runId) ? { by: "promotion" as const } : {}),
+  };
 }
 
 /** Parses stdout from {@link stoppedReadCommand}. */
@@ -176,11 +186,14 @@ export async function readAppStoppedStatus(
   const stoppedServers: string[] = [];
   const unreadableServers: string[] = [];
   let since: string | undefined;
+  let marked: MarkedBy = {};
   for (const name of appServers(plan)) {
     const reading = await readServerStopped(deps, plan, name, options, shells);
     if (reading.kind === "stopped") {
       stoppedServers.push(name);
       if (name === APP_SERVER || since === undefined) since = reading.since;
+      // A promotion marks only the app's own server.
+      if (reading.by !== undefined) marked = { by: reading.by };
     } else if (reading.kind === "unreadable") {
       unreadableServers.push(name);
     }
@@ -191,6 +204,7 @@ export async function readAppStoppedStatus(
       since,
       servers: stoppedServers,
       unreadable: unreadableServers,
+      ...marked,
     };
   }
   if (unreadableServers.length > 0) {
@@ -204,6 +218,7 @@ export async function readAppStoppedStatus(
  * - empty when no marker / not stopped (output unchanged, including for a one-service stop);
  * - valid marker: `"The app: stopped (since <time>) on <servers>. Start it with \`opscrew start<flags>\`."`
  *   plus a site-check line explaining that not answering is expected while stopped, not a fault;
+ * - a promotion's marker: who holds the app and how that ends, since the app runs on under it;
  * - Portainer stack status 2: `"The app: stopped (Portainer reports the stack stopped). Start it with \`opscrew start<flags>\`."`
  *   plus the expected site-check line;
  * - unreadable marker: says the marker can't be read, without quoting any of its text.
@@ -227,6 +242,11 @@ export function stoppedStatusLines(
   if (status.kind === "unreadable") {
     return [
       `The app: the stopped marker on ${listText(status.servers)} can't be read. Start it with \`opscrew start${flags}\` or stop it again with \`opscrew stop${flags}\`.`,
+    ];
+  }
+  if (status.by === "promotion") {
+    return [
+      `The app: a database promotion holds it (since ${formatUtc(status.since)}), so no deploy, restore or controller changes it. If none runs now, run the same \`opscrew db promote${flags}\` again: it finishes the promotion, or ends it without promoting while the old primary still runs.`,
     ];
   }
   const lines = [

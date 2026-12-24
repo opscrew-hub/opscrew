@@ -34,10 +34,10 @@ const CHECKS = [
   'app_waits "$APP_DIR"',
   "if see_waits",
 ];
-/** What `see_waits`, which also says why, does first of all. */
+/** What `see_waits`, which also says why, does first of all: a promotion's hold also marks a stop. */
 const SEE_WAITS = `see_waits() {
-  if app_stopped "$APP_DIR"; then RUN=stopped
-  elif app_held "$APP_DIR"; then RUN=held
+  if app_held "$APP_DIR"; then RUN=held
+  elif app_stopped "$APP_DIR"; then RUN=stopped
 `;
 /** How soon it comes: past the lines that wait for the lock, and before anything else happens. */
 const SOON = 12;
