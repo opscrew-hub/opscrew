@@ -1,4 +1,5 @@
 import type { Finding, FindingCategory, ScanContext, Severity } from "@opscrew/contracts";
+import { Redactor } from "@opscrew/core";
 import { findingId } from "../scan/finding";
 import {
   asNumber,
@@ -26,6 +27,7 @@ function toFindings(context: ScanContext, report: unknown): Finding[] {
   const inProject = (target: string) =>
     scanned.has(target) || context.files.some((f) => f.startsWith(`${target}/`));
   const findings: Finding[] = [];
+  const redactor = new Redactor();
   const results = asRecord(report)?.Results;
   for (const result of Array.isArray(results) ? results : []) {
     const record = asRecord(result);
@@ -47,6 +49,8 @@ function toFindings(context: ScanContext, report: unknown): Finding[] {
       const line = asNumber(asRecord(m.CauseMetadata)?.StartLine);
       const message = asString(m.Message);
       const ruleId = `trivy/${id}`;
+      // Redacted before the cut, so a cut can never split a secret.
+      const evidence = message === undefined ? undefined : redactor.redact(message);
       const references = [
         asString(m.PrimaryURL),
         ...(Array.isArray(m.References) ? m.References : []),
@@ -61,8 +65,8 @@ function toFindings(context: ScanContext, report: unknown): Finding[] {
         category,
         file,
         ...(line !== undefined && line > 0 ? { line } : {}),
-        ...(message
-          ? { evidence: message.length > 200 ? `${message.slice(0, 199)}…` : message }
+        ...(evidence
+          ? { evidence: evidence.length > 200 ? `${evidence.slice(0, 199)}…` : evidence }
           : {}),
         description: asString(m.Description) ?? message ?? `Trivy check ${id} failed.`,
         remediation: asString(m.Resolution) ?? "Follow the linked guidance for this check.",

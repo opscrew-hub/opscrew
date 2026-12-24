@@ -331,7 +331,8 @@ export class OvhcloudVpsClient {
 
     const rawText = await response.text().catch(() => "");
     if (!response.ok) {
-      const detail = this.redactor.redact(rawText.slice(0, 300));
+      // Redacted before the cut, so a cut can never split a secret.
+      const detail = this.redactor.redact(rawText).slice(0, 300);
       let code: ErrorCode = "PROVIDER_ERROR";
       let hint = OVHCLOUD_VPS_CREDENTIALS_HINT;
       if (response.status === 401 || response.status === 403) {

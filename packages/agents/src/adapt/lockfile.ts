@@ -4,7 +4,13 @@
  * install from the lockfile gets the new dependencies.
  */
 import { join, posix } from "node:path";
-import { exists, findExecutable, isUserFacingError, readTextIfExists } from "@opscrew/core";
+import {
+  exists,
+  findExecutable,
+  isUserFacingError,
+  readTextIfExists,
+  redactOutput,
+} from "@opscrew/core";
 import type { SiteDetection } from "@opscrew/detect";
 import type { PhaseDeps } from "../context";
 import { under } from "../design/code-changes";
@@ -46,7 +52,7 @@ export type LockfileUpdate =
  * no lockfile; `failed`, with the command to run, when the package manager is missing or fails.
  */
 export async function updateLockfile(
-  deps: Pick<PhaseDeps, "runner" | "env" | "paths">,
+  deps: Pick<PhaseDeps, "runner" | "env" | "paths" | "redactor">,
   dir: string,
   manager: PackageManager,
 ): Promise<LockfileUpdate> {
@@ -80,7 +86,8 @@ export async function updateLockfile(
   try {
     const result = await deps.runner.run(bin, args, { cwd, env: deps.env, timeoutMs: 600_000 });
     if (result.exitCode !== 0) {
-      const last = `${result.stderr}\n${result.stdout}`.trim().split("\n").at(-1) ?? "";
+      const said = redactOutput(`${result.stderr}\n${result.stdout}`, deps.redactor.redact);
+      const last = said.trim().split("\n").at(-1) ?? "";
       return failed(`${manager} failed${last === "" ? "" : ` (${last.trim()})`}`);
     }
   } catch (error) {

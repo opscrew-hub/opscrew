@@ -19,7 +19,7 @@
  * pluggable `wp_new_blog_notification` with one that sends nothing, so no email is attempted.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { holdTest, OpsCrewError } from "@opscrew/core";
+import { holdTest, OpsCrewError, Redactor } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import { shellQuote } from "./shell";
@@ -229,11 +229,11 @@ export function renderWordPressScript(
 
 /**
  * The first 300 characters of the installer's last `lines` lines of error output, or of PHP's
- * fatal error when there is one, for the message (the caller redacts it): WordPress's own message
- * is one line ({@link PROGRAM}'s `wp_die`).
+ * fatal error when there is one, for the message: WordPress's own message is one line
+ * ({@link PROGRAM}'s `wp_die`). Redacted whole before any part is taken, so no secret is split.
  */
-function said(stderr: string, lines = 3): string {
-  const all = stderr.trim().split("\n");
+function said(redactor: Redactor, stderr: string, lines = 3): string {
+  const all = redactor.redact(stderr).trim().split("\n");
   // PHP's fatal error, rather than the tail of its stack trace.
   const fatal = all.findLast((line) => /(?:^|\s)(?:PHP )?Fatal error:/.test(line));
   const tail = (fatal ?? all.slice(-lines).join(" ")).trim().slice(0, 300);
@@ -250,6 +250,7 @@ async function run(
   docker: RemoteExec,
   mode: Mode,
   target: WordPressTarget | WordPressInstallParams,
+  redactor: Redactor,
 ): Promise<string> {
   const script = renderWordPressScript(mode, target);
   const result = await docker.run(script, {
@@ -296,7 +297,7 @@ async function run(
     case 83:
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `WordPress's installer made no admin user, though it may have written the site's tables.${said(result.stderr)}`,
+        `WordPress's installer made no admin user, though it may have written the site's tables.${said(redactor, result.stderr)}`,
         {
           hint: "WordPress now calls the site installed, so running the command again changes nothing: empty the app's database or restore it from a snapshot taken before (`opscrew snapshots`), check the app's logs (`opscrew logs`), then run the command again.",
         },
@@ -304,7 +305,7 @@ async function run(
     case 84:
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `WordPress stopped in the app's container, so it was not installed.${said(result.stderr, 1)}`,
+        `WordPress stopped in the app's container, so it was not installed.${said(redactor, result.stderr, 1)}`,
         {
           hint: "Check that the app's database is running and takes the app's login (`opscrew status`, `opscrew logs`), then run the command again.",
         },
@@ -312,7 +313,7 @@ async function run(
     case 85:
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `WordPress would not record the site's own address, so it was not installed.${said(result.stderr)}`,
+        `WordPress would not record the site's own address, so it was not installed.${said(redactor, result.stderr)}`,
         {
           hint: "Check WP_HOME in the app's values (`opscrew values list`), and that the site's own settings don't set another WP_SITEURL, then deploy and run the command again.",
         },
@@ -329,7 +330,7 @@ async function run(
     default:
       throw new WordPressOutcomeUnknownError(
         "COMMAND_FAILED",
-        `WordPress's installer failed in the app's container (exit ${result.exitCode}).${said(result.stderr)}`,
+        `WordPress's installer failed in the app's container (exit ${result.exitCode}).${said(redactor, result.stderr)}`,
         {
           hint: "Check that the app's database is running (`opscrew status`) and the app's logs (`opscrew logs`), then run the command again.",
         },
@@ -339,7 +340,7 @@ async function run(
   if (state === undefined) {
     throw new WordPressOutcomeUnknownError(
       "COMMAND_FAILED",
-      `WordPress's installer ended without saying how it went.${said(result.stderr)}`,
+      `WordPress's installer ended without saying how it went.${said(redactor, result.stderr)}`,
       { hint: "Check the app's logs (`opscrew logs`), then run the command again." },
     );
   }
@@ -348,15 +349,16 @@ async function run(
 
 /**
  * Whether WordPress calls the site installed (`is_blog_installed()`), read in the app's running
- * container; changes nothing.
+ * container; changes nothing. A failure's words are redacted with `redactor`.
  * @throws OpsCrewError when the container is not the app's running one, has no PHP, or WordPress
  * fails to load.
  */
 export async function readWordPressInstall(
   docker: RemoteExec,
   target: WordPressTarget,
+  redactor = new Redactor(),
 ): Promise<"installed" | "not-installed"> {
-  const state = await run(docker, "check", target);
+  const state = await run(docker, "check", target, redactor);
   if (state !== "installed" && state !== "not-installed") {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -369,15 +371,16 @@ export async function readWordPressInstall(
 /**
  * Installs WordPress with `params` in the app's running container: `done`, or `installed` when
  * WordPress already called the site installed (nothing changed then). The password goes only on
- * standard input.
+ * standard input. A failure's words are redacted with `redactor`.
  * @throws OpsCrewError for a deploy, a hold, a changed container or a failed installer, each
  * saying what to do next.
  */
 export async function installWordPress(
   docker: RemoteExec,
   params: WordPressInstallParams,
+  redactor = new Redactor(),
 ): Promise<"done" | "installed"> {
-  const state = await run(docker, "install", params);
+  const state = await run(docker, "install", params, redactor);
   if (state !== "done" && state !== "installed") {
     throw new WordPressOutcomeUnknownError(
       "COMMAND_FAILED",

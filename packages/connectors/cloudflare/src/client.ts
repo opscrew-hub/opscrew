@@ -836,6 +836,16 @@ export class WorkerSecretsChangedError extends OpsCrewError {
   }
 }
 
+/**
+ * A write that Cloudflare may have carried out (`PROVIDER_ERROR`): it gave no clear answer, or the
+ * read that confirms the change failed or doesn't show it. A clear refusal is never one.
+ */
+export class UnconfirmedWriteError extends OpsCrewError {
+  constructor(message: string, options: { hint: string; cause?: unknown }) {
+    super("PROVIDER_ERROR", message, options);
+  }
+}
+
 interface FailHints {
   /** Hint for 401/403. */
   auth?: string;
@@ -893,9 +903,8 @@ const ACCESS_APPS_EDIT_HINTS: FailHints = {
  * The error for a write Cloudflare gave no clear answer to (a 5xx, a timeout, a lost connection
  * or an unreadable answer): it is not sent again, and it may have been carried out.
  */
-function mayHaveReached(what: string, detail: string, cause?: unknown): OpsCrewError {
-  return new OpsCrewError(
-    "PROVIDER_ERROR",
+function mayHaveReached(what: string, detail: string, cause?: unknown): UnconfirmedWriteError {
+  return new UnconfirmedWriteError(
     `OpsCrew got no clear answer from Cloudflare when it tried to ${what} (${detail}). The change may still have reached Cloudflare.`,
     {
       hint: "Run the command again: OpsCrew reads the current state first and shows what is left to do.",
@@ -2465,11 +2474,16 @@ export class CloudflareClient {
     });
     // A forced activation answers only the deployment's id (seen live): confirm it by reading.
     this.#parseWrite(z.looseObject({ id: z.string().min(1) }), answer.body.result, what);
-    const [latest] = (await this.listWorkerDeployments(accountId, worker)) ?? [];
+    const deployments = await this.listWorkerDeployments(accountId, worker).catch(
+      (error: unknown) => {
+        const said = error instanceof Error ? error.message : String(error);
+        throw mayHaveReached(what, lowerFirst(said.replace(/\.$/, "")), error);
+      },
+    );
+    const [latest] = deployments ?? [];
     const serving = latest?.versions.find((v) => v.percentage === 100)?.id;
     if (serving !== versionId) {
-      throw new OpsCrewError(
-        "PROVIDER_ERROR",
+      throw new UnconfirmedWriteError(
         `Cloudflare accepted the request to ${what}, but the Worker's latest deployment ${serving !== undefined ? `serves version ${serving}` : "does not serve one version at 100%"}.`,
         { hint: "Run the command again: OpsCrew reads the current state first." },
       );

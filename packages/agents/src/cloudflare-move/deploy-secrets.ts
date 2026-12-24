@@ -38,7 +38,7 @@ import { moveFolder, recordedHash, recordHash } from "./paths";
 import { clearPending, type MovePlanKey, writePending } from "./progress";
 import { shadowOutputs, shadowRoots } from "./shadow";
 import { pendingStop } from "./shared";
-import { A_TOKEN_VAR, accountWords, B_TOKEN_VAR, MOVE_PHASE } from "./texts";
+import { A_TOKEN_VAR, accountWords, B_TOKEN_VAR, environmentDeps, MOVE_PHASE } from "./texts";
 import type { MoveEnvironment, MoveSession, StepStop } from "./types";
 
 /** B's Workers deploy token, which GitHub gets as the site's `_NEW` deploy token. */
@@ -293,7 +293,7 @@ async function deployToBoth(
   const { command } = session;
   const github = { ...session.github, api: session.githubApi };
   await runDeployWorkflow(
-    session.deps,
+    environmentDeps(session, environment),
     github,
     onWorkflowBranch(environment.plan, session.github.defaultBranch),
     MOVE_PHASE,

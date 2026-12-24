@@ -340,14 +340,15 @@ function parseJsonSafe(text: string): unknown {
   }
 }
 
-function extractErrorDetail(body: unknown): string {
+/** The error text of an answer; a plain-text one is redacted, then cut, so no secret is split. */
+function extractErrorDetail(body: unknown, redact: (text: string) => string): string {
   if (typeof body === "object" && body !== null) {
     const rec = body as Record<string, unknown>;
     for (const key of ["message", "error_description", "detail", "title", "error"]) {
       if (typeof rec[key] === "string" && rec[key].trim() !== "") return rec[key].trim();
     }
   }
-  return typeof body === "string" && body.trim() !== "" ? body.trim().slice(0, 240) : "";
+  return typeof body === "string" && body.trim() !== "" ? redact(body.trim()).slice(0, 240) : "";
 }
 
 /**
@@ -446,7 +447,7 @@ export class NetcupClient {
     }
     const { status } = failure.response;
     const text = await failure.response.text().catch(() => "");
-    const detail = extractErrorDetail(parseJsonSafe(text));
+    const detail = extractErrorDetail(parseJsonSafe(text), (part) => this.redact(part));
     let code: ErrorCode = "PROVIDER_ERROR";
     let hint: string | undefined;
     if (status === 401 || status === 403) {
@@ -503,7 +504,7 @@ export class NetcupClient {
 
     const json = parseJsonSafe(text);
     if (!response.ok) {
-      const detail = extractErrorDetail(json);
+      const detail = extractErrorDetail(json, (part) => this.redact(part));
       if (response.status === 400 || response.status === 401) {
         throw this.makeError(
           "CREDENTIALS_INVALID",

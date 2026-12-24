@@ -153,7 +153,11 @@ export async function readRenewalFailure(
     const result = await remote.run(certbotFailureCommand(EDGE_PROJECT, plan.app.name), {
       timeoutMs: 30_000,
     });
-    failure = result.exitCode === 0 ? parseCertbotFailure(result.stdout, plan.app.name) : undefined;
+    // Redacted before the reason is cut, so a cut can never split a secret.
+    failure =
+      result.exitCode === 0
+        ? parseCertbotFailure(deps.redactor.redact(result.stdout), plan.app.name)
+        : undefined;
   } catch {
     failure = undefined;
   }
@@ -164,7 +168,7 @@ export async function readRenewalFailure(
     target: "server",
     decision: "allow",
   });
-  return failure === undefined ? undefined : deps.redactor.redact(failure);
+  return failure;
 }
 
 /** Options of {@link tlsStatusReport}. */

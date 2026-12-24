@@ -23,6 +23,7 @@ import { checkMoveStart, otherAppHostnames } from "./checks";
 import { besideConnector, moveTunnels } from "./connector";
 import { addNewCredentials } from "./deploy-secrets";
 import { readMarks, writeMark } from "./marks";
+import { requireNoMaintenanceToPrepare } from "./promotion";
 import {
   advancedMove,
   type MoveStart,
@@ -86,6 +87,7 @@ export async function prepareMove(
   await requireNoUptimeEntry(session);
   requireRecordedZone(session);
   await requireNoBucketCopies(session);
+  await requireNoMaintenanceToPrepare(session);
   await bSetup(session);
   const others = await otherAppHostnames(session);
   if (!session.environments.every(isPrepared)) {
