@@ -1176,7 +1176,11 @@ describe.skipIf(!findExecutable("git"))(
         ...s.services,
         engine: async () => new OwnEngine([], {}),
         remote: rootShell,
-        own: { host: adapter, remote: rootShell, verifyLogin: async () => true },
+        own: {
+          host: adapter,
+          remote: ({ host }) => rootShell(host),
+          verifyLogin: async () => true,
+        },
       };
       const asked: DestroyPreview[] = [];
       const run = (deleteData: boolean, confirmed = true) =>
