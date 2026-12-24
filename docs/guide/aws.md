@@ -72,12 +72,15 @@ npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
 brings its own compute. An app that is deployed also stays in its region, where its network and data
-are, until you give `--set region=<region>`: that makes everything anew there and copies no data.
+are, until you give `--set region=<region>`: that makes everything anew there and copies no data. It
+stays on its compute too, with its sizes, until you give `--set compute=<compute>` or another
+`--option`: design says which compute it would pick now. Moving deletes the service that runs, with
+its address, once you approve that plan.
 
 ### The app's database and cache
 
-An app that uses PostgreSQL or MySQL gets an RDS database, and one that uses Redis an ElastiCache
-for Valkey cache with one node. Both are in private subnets, where only the app reaches them.
+An app that uses PostgreSQL or MySQL gets an RDS database, and one that uses Redis, or a job
+queue on it, an ElastiCache for Valkey cache with one node. Both are in private subnets, where only the app reaches them.
 OpsCrew connects the app to them: it sets `DATABASE_URL`, `REDIS_URL` or your framework's own
 variables.
 
@@ -85,13 +88,27 @@ variables.
   apply you approved, OpsCrew sets one of its own through the RDS API, as the approval says, and
   writes it to the app's settings. It is never in the infrastructure files or the state. This
   computer keeps it, and so does the [recovery copy](secrets-recovery.md).
-- **Connections are encrypted.** For `node-postgres`, which would refuse RDS's own certificate
-  authority, the address says `sslmode=no-verify`: the connection is encrypted, on a private
-  network, but the app doesn't check whose certificate it is.
+- **Connections to the database are encrypted when the app's driver does it** from what OpsCrew gives
+  it. Then the database refuses any other. Where OpsCrew can't make the driver use TLS (an app with
+  `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
+  without it, only from the app's private network. `design` and the approval say which one
+  it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a
+  restart. A database that an earlier OpsCrew made stays as it is: to change it, attach a parameter
+  group with `rds.force_ssl` (PostgreSQL) or `require_secure_transport` (MySQL) in the AWS console
+  and restart it.
+- **Whose certificate it is, the app doesn't check:** RDS's certificate authority isn't one that
+  drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
+- **The cache takes only connections with TLS.** `REDIS_URL` says so (`rediss://`), and PHP's clients
+  read it from the host. An app that reads only `REDIS_HOST` must turn TLS on in its Redis client, or
+  read `REDIS_URL`: `design` and the pull request say when that's your app.
 - **New password:** `npx opscrew rotate database`. On EC2 + Compose it makes the password, and your
   next `npx opscrew provision` sets it and gives it to the deploy.
 - **Your own database or cache instead:** remove `components.database` or `components.cache` from
   `opscrew/plan.yaml` and give the app its address in its variable.
+- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
+  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
+  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
+  copied.
 - **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
   app itself.
 
@@ -227,7 +244,8 @@ workflow notes that the function doesn't exist yet. Run `npx opscrew provision` 
 the function from that image, with its URL and the domain's record. Each later deploy updates the
 function itself, and a later apply keeps the image it deployed. Lambda takes an image whose app never
 starts, so the deploy asks the app's health route: when it answers only with server errors for 2
-minutes, the deploy puts the earlier image back and fails.
+minutes, the deploy puts the earlier image back and fails. What the new version changed in a
+database stays changed.
 
 On ECS, a deploy whose new version never starts fails after 10 minutes, and the version before it
 keeps serving; ECS goes on trying the new one until your next deploy.
@@ -550,6 +568,12 @@ compute receives them in its own way:
 | Lambda | Design picks Lambda by itself only for an app that reads no variable. Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
 | EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision takes the values as above and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
+
+**What the store takes:** Parameter Store takes values up to 4 KB, without `{{` in them. Secrets
+Manager takes any text, up to 64 KB for all of the app's values together. OpsCrew checks this before it
+plans anything, and names the variable that doesn't fit. Neither takes an empty value, so an empty one
+counts as missing: set `optional: true` on it and the app starts without it. On EC2 + Compose an empty
+value stays one.
 
 **Every variable in the store needs a value before the app can start.** On ECS a task whose variable has
 no value doesn't start: it stops with an error naming the missing parameter or key, and the

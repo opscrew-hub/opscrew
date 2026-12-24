@@ -53,7 +53,10 @@ opscrew design --option gcp-balanced --set compute.minInstances=2 --set database
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
 brings its own compute. An app that is deployed also stays in its region, where its network and data
-are, until you give `--set region=<region>`: that makes everything anew there and copies no data.
+are, until you give `--set region=<region>`: that makes everything anew there and copies no data. It
+stays on its compute too, with its sizes, until you give `--set compute=<compute>` or another
+`--option`: design says which compute it would pick now. Moving deletes the service that runs, with
+its address, once you approve that plan.
 
 Supported compute kinds: `cloud-run` (default) and `compute-engine` (one server with Docker Compose:
 `e2-small`, or `e2-micro`, `e2-medium` or `e2-standard-2` with `--set compute.machineType=<type>`; its
@@ -65,9 +68,12 @@ slowly or stops. OpsCrew 0.2.17 and older had the processor on, and billed, all 
 `provision` changes that.
 
 **A deploy whose new version never starts fails**, and the version before it keeps serving. On Cloud
-Run Google sees to that. On Compute Engine the deploy waits up to 4 minutes for the app to answer on
-its port, then puts the earlier version back; what the new one logged is on the server, in
-`/opt/opscrew/failed.log`.
+Run Google sees to that, but it checks only that the app opened its port, not its health route: a
+version that starts and then answers with errors takes over. On Compute Engine the deploy asks the
+app's health route (`app.healthPath`) for up to 4 minutes. Three answers in a row without an error
+(a status below 500) and without a restart make the new version stay. Otherwise the deploy puts the
+earlier one back, and what the new one logged is on the server, in `/opt/opscrew/failed.log`. What the
+new version changed in the database stays changed.
 
 **On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
 (Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values
@@ -84,14 +90,23 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   `opscrew` with a password of its own through the Cloud SQL API, as the approval says, and writes it
   to the app's settings. It is never in the infrastructure files or the state. This computer keeps
   it, and so does the [recovery copy](secrets-recovery.md).
-- **Connections to the database are encrypted.** For `node-postgres`, which would refuse Cloud SQL's
-  own certificate authority, the address says `sslmode=no-verify`: the connection is encrypted, on a
-  private network, but the app doesn't check whose certificate it is.
+- **Connections to the database are encrypted when the app's driver does it** from what OpsCrew gives
+  it. Then the database refuses any other. Where OpsCrew can't make the driver use TLS (an app with
+  `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
+  without it, only from the app's private network. `design` and the approval say which one
+  it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it for new
+  connections, without a restart.
+- **Whose certificate it is, the app doesn't check:** Cloud SQL's certificate authority isn't one that
+  drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache has no password and no TLS**, because Google's sign-in and certificates there need a
   client of its own: only what runs on the app's private network can reach it.
 - **New password:** `npx opscrew rotate database`, then start a deploy at once.
 - **Your own database or cache instead:** remove `components.database` or `components.cache` from
   `opscrew/plan.yaml` and give the app its address in its variable.
+- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
+  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
+  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
+  copied.
 - **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
   before the app itself.
 
@@ -113,7 +128,8 @@ before it changes anything and names it; set `optional: true` on a variable the 
 The approval lists the names it will write. After the apply, OpsCrew writes the values to Secret Manager,
 never into the infrastructure's plan or state, and the next run writes only what changed. A run that
 stopped in between is finished by the next one. On a computer that has none of the values, those
-Google Cloud already has stay as they are.
+Google Cloud already has stay as they are. An empty value counts as missing, and Secret Manager takes
+values up to 64 KB: OpsCrew checks both before it plans anything.
 
 Each value is a secret of its own, `opscrew_<app>_<environment>_<NAME>`, so apps in one project don't
 read each other's. The deploy workflow attaches them to the app by name, and the app reads the values
@@ -137,7 +153,7 @@ Every GCP plan is checked deterministically by `@opscrew/secops` before you are 
 - **Zero static SA keys:** Blocks `google_service_account_key` resources completely.
 - **No primitive roles:** Refuses `roles/owner`, `roles/editor`, and `roles/viewer` IAM bindings.
 - **Direct VPC Egress only:** Blocks legacy `google_vpc_access_connector`.
-- **Private Cloud SQL & uniform Cloud Storage:** Enforces `ipv4_enabled = false`, `ssl_mode = "ENCRYPTED_ONLY"`, `uniform_bucket_level_access = true`, and `public_access_prevention = "enforced"`.
+- **Private Cloud SQL & uniform Cloud Storage:** Enforces `ipv4_enabled = false`, `uniform_bucket_level_access = true`, and `public_access_prevention = "enforced"`.
 - **No secrets in Terraform state:** Blocks `google_secret_manager_secret_version` in HCL; secret values are written out-of-band via OpsCrew's GCP connector after plan-hash approval.
 - **Firewall rules:** Refuses ingress firewall rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `0.0.0.0/0` or `::/0`.
 
