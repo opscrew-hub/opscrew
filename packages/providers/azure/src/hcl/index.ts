@@ -177,6 +177,8 @@ function resourceProviders(target: AzureTarget): string[] {
             ? "Microsoft.DBforMySQL"
             : "Microsoft.DBforPostgreSQL",
         ]),
+    // What an App Service app writes goes to the logs through it.
+    ...(target.compute === "app-service" ? ["Microsoft.Insights"] : []),
     "Microsoft.KeyVault",
     "Microsoft.ManagedIdentity",
     "Microsoft.Network",
@@ -764,6 +766,21 @@ resource "azurerm_linux_web_app" "app" {
   }
 }
 
+# What the app writes, and what Azure says of starting it, where OpsCrew's logs command reads them.
+resource "azurerm_monitor_diagnostic_setting" "app" {
+  name                       = "opscrew-logs"
+  target_resource_id         = azurerm_linux_web_app.app.id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.app.id
+
+  enabled_log {
+    category = "AppServiceConsoleLogs"
+  }
+
+  enabled_log {
+    category = "AppServicePlatformLogs"
+  }
+}
+
 locals {
   app_fqdn = azurerm_linux_web_app.app.default_hostname
 }
@@ -920,6 +937,28 @@ ${grace === undefined ? "" : `    termination_grace_period_seconds = ${grace}\n`
       image  = var.container_image
       cpu    = ${cpu}
       memory = ${hclString(`${memoryGb}Gi`)}${envBlocks}
+
+      # Azure sends visitors to a new version, and stops the old one, once these find that it
+      # listens. The values are those that Azure's portal gives an app; Azure adds none by itself.
+      # An HTTP check would refuse an app that answers "not found" or "sign in first".
+      startup_probe {
+        transport               = "TCP"
+        port                    = var.container_port
+        initial_delay           = 1
+        interval_seconds        = 1
+        timeout                 = 3
+        failure_count_threshold = 240
+      }
+
+      readiness_probe {
+        transport               = "TCP"
+        port                    = var.container_port
+        initial_delay           = 3
+        interval_seconds        = 5
+        timeout                 = 5
+        success_count_threshold = 1
+        failure_count_threshold = 48
+      }
     }
   }
 

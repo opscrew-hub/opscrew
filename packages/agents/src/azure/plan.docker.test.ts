@@ -77,7 +77,8 @@ function answerOf(url: URL, origin: string): object | undefined {
   const [, subscription] =
     /^\/subscriptions\/([0-9a-f-]+)(?:\/providers)?$/.exec(url.pathname) ?? [];
   if (url.pathname.endsWith("/providers") && subscription !== undefined) {
-    const names = "App Cache Cdn Compute ContainerRegistry DBforMySQL DBforPostgreSQL KeyVault";
+    const names =
+      "App Cache Cdn Compute ContainerRegistry DBforMySQL DBforPostgreSQL Insights KeyVault";
     return {
       value: `${names} ManagedIdentity Network OperationalInsights Storage Web`
         .split(" ")

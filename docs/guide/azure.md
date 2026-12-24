@@ -31,14 +31,22 @@ Deployments from GitHub Actions never use static Azure secrets: OpsCrew configur
 
 | Preset | Compute | Database | Cache | Edge | Cost traps avoided |
 | --- | --- | --- | --- | --- | --- |
-| `azure-lean` | Container Apps Consumption (`min_replicas: 0`) | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
-| `azure-balanced` | Container Apps Consumption (`min_replicas: 1`) | Flexible Server `B_Standard_B2ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
+| `azure-lean` | App Service `B1`, one small server | PostgreSQL/MySQL Flexible Server `B_Standard_B1ms` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
+| `azure-balanced` | Container Apps Consumption (`min_replicas: 1`) | Flexible Server `B_Standard_B2s` (private VNet) | Azure Managed Redis `Balanced_B0` | Cloudflare or built-in TLS | No NAT Gateway (~$37/mo), no Front Door ($35/mo) |
 | `azure-production-ha` | Zone-redundant Container Apps (`min_replicas: 2`) | Flexible Server `GP_Standard_D2ds_v5` zone-redundant HA | Azure Managed Redis `Balanced_B1` HA | Azure Front Door (or Cloudflare if pinned) | Explicit 90-day Log Analytics cap |
+
+What the first two differ in for your visitors:
+
+- **`azure-lean`** has the lowest price, and the app is always awake. Each deploy stops it for a minute or
+  two, and there is one copy of it.
+- **`azure-balanced`** has no gap at a deploy: the old version answers until the new one is ready. It adds
+  copies under load. It costs about $37 a month more for the app itself, $26 of that for the network that
+  Container Apps needs.
 
 You can override any component before provisioning and see the exact monthly cost delta:
 
 ```bash
-opscrew design --option azure-lean --set compute=app-service
+opscrew design --option azure-lean --set compute=container-apps
 opscrew design --option azure-balanced --set pins.noNat=true --set observability.logsRetentionDays=60
 ```
 
@@ -53,6 +61,9 @@ and `target.choices` in `opscrew/plan.yaml`:
 - When a kept setting doesn't fit any more, `design` stops and names it.
 - A deployed app also stays in its region until you give `--set region=...`. That makes everything anew in
   the new region, and doesn't copy the data.
+- A deployed app keeps its compute and its database's size too, also when OpsCrew's own choice for the
+  preset is another now. `design` says so and names the `--set` that changes it. Another compute gives
+  the app another address at Azure, and the app is down until its next deploy.
 - A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
   there.
 
@@ -61,7 +72,7 @@ The estimate is for the list prices of the parts OpsCrew makes, before traffic a
 - Container Apps in a network of its own comes with a load balancer and two public addresses, about $26 a
   month beside the app's own running time.
 - The storage and the cache each have a private endpoint (about $7 a month) and a private DNS zone ($0.50).
-  The database has such a zone too.
+  The database has such a zone too, and 32 GB of storage.
 
 Each plan also has a container registry of the app's own (Azure Container Registry Basic, about $5 a
 month with 10 GB). A deploy pushes the image there and the app reads it with its managed identity, so
@@ -118,19 +129,26 @@ kind of compute.
 ### When a deploy counts as done
 
 The workflow's run is green only once the new version runs. When it doesn't start, the run fails, says
-why as far as Azure tells, and where to read the app's own lines.
+why as far as Azure tells, and where to read the app's own lines. The version before it goes back, with
+the settings it had, and the run says whether it answers. When no version ran before, the app is down
+until a deploy works.
 
 | Compute | What the run waits for | When the new version doesn't start |
 | --- | --- | --- |
-| Container Apps | Azure finds the new version ready, for up to ten minutes | The old version goes on serving |
-| App Service | The app answers twice in a row at its health route, for up to about ten minutes | The app is down until a deploy works |
-| VM + Compose | The app answers for ten seconds without a restart, for up to three minutes | The app is down until a deploy works |
+| Container Apps | The new version listens on its port, for up to ten minutes, then answers twice in a row at its health route | The old version answers until the new one listens. One that listens but answers with errors has visitors for up to a few minutes, until the version before it is back |
+| App Service | The app answers twice in a row at its health route, for up to about ten minutes | The app is down meanwhile, and until the version before it has started |
+| VM + Compose | The app answers for ten seconds without a restart, for up to three minutes | The app is down meanwhile, and until the version before it has started |
 
-- On App Service and VM + Compose, any answer below 500 counts, so a health route that asks for a
-  sign-in or isn't there is no problem. The route is `app.healthPath` in `opscrew/plan.yaml`.
+- Any answer below 500 counts, so a health route that asks for a sign-in or isn't there is no problem.
+  The route is `app.healthPath` in `opscrew/plan.yaml`.
+- A run that somebody cancels puts the version before it back too. On VM + Compose, the server finishes
+  the deploy by itself instead.
+- A new version that changed the database isn't undone there: the version before it runs with the
+  database as it is.
 - On App Service, every deploy stops the old version before it starts the new one, so the app is away for
   as long as it takes to start: usually a minute or two. Azure would otherwise go on answering with the old
-  version, and the run couldn't tell which one it was.
+  version, and the run couldn't tell which one it was. When the old one still answers two minutes after the
+  stop, the run fails and starts the app again.
 - To bring the old version back, revert the commit and push.
 
 ### PostgreSQL extensions
@@ -189,7 +207,8 @@ With `--set compute=vm-compose`, the app runs on one Ubuntu server with Docker C
   managed identity. The values are in no file, workflow or log; Docker keeps them on the server as the
   container's settings. When one is missing or the image can't be pulled, the run fails and says so,
   and the app stays as it was. When the new version starts but
-  [doesn't keep answering](#when-a-deploy-counts-as-done), the old one is gone already.
+  [doesn't keep answering](#when-a-deploy-counts-as-done), the server starts the last one that did
+  again. What the failed one logged is in `/opt/opscrew/failed.log`, and the run says how to read it.
 - **Nothing answers before the first deploy.** Later, a deploy that changes something restarts the app:
   Caddy holds requests for up to 30 seconds meanwhile.
 - **Data:** keep it in the database, the cache or object storage. OpsCrew keeps no volume for the app on
@@ -264,7 +283,7 @@ that address when there's no domain.
 ## 6. Day-2 operations & destroy
 
 - `opscrew status`: whether the Container App runs, its address and the managed services, read through Azure's API. `opscrew verify` checks your access and that the app answers over HTTPS.
-- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose); `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
+- `opscrew logs`: the app's lines from the app's Log Analytics workspace, secrets masked, oldest first (not on VM + Compose). On App Service that is what the app wrote since a provision with this version of OpsCrew; `--since` and `--tail` work. It can't follow (`--follow`), read one service (`--service`) or a failed release (`--failed`), and says so. It reads the workspace of the environment's own infrastructure, so run it on the computer that provisioned the app. When OpsCrew can't read which one that is, `logs` uses `AZURE_LOG_ANALYTICS_WORKSPACE_ID` and says so; `rotate` stops before any change, whatever `AZURE_KEY_VAULT_URL` names, also after a first provision that stopped before the Key Vault was there.
 - `opscrew drift`: compares the infrastructure files with your plan and names what was changed at Azure outside OpsCrew, setting by setting, the fewest and most copies (`minReplicas`, `maxReplicas`) included. It changes nothing.
 - `opscrew advise`: advice on cost and safety, and to raise the most copies once autoscaling has run all of them for 24 hours. It changes nothing.
 - `opscrew secure`: scans the repository and your domain's settings. Azure runs the servers, so there is no server check.

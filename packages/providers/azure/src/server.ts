@@ -82,7 +82,13 @@ from urllib import error, parse, request
 
 PORT = ${port}
 HEALTH_PATH = ${quoted(healthPath)}
-DOWN = " The old version is gone already, so the app is down until a deploy works. Its last lines: in the Azure portal, open the server's Run command, and run \`docker logs --tail 50 opscrew-app-1\` with RunShellScript."
+FOLDER = "/opt/opscrew"
+COMPOSE = FOLDER + "/compose.yml"
+# What the last version that ran was made from, without any value: \`image\`, \`port\`, \`path\`, the
+# names of its \`secrets\` in their order, and its \`compose\` file.
+GOOD = FOLDER + "/good.json"
+GOOD_IMAGE = "opscrew-app:good"
+FAILED = FOLDER + "/failed.log"
 SECRETS = ${JSON.stringify(secrets.map(({ variable, vaultName }) => [variable, vaultName]))}
 given = os.environ
 web = request.build_opener(request.ProxyHandler({}))
@@ -132,14 +138,55 @@ def running_app():
     return since, address
 
 
-def app_answers(address):
+def app_answers(address, port, path):
     """Any answer counts, also "not found" or "sign in first", but none that says the app failed."""
     try:
-        app = client.HTTPConnection(address, PORT, timeout=10)
-        app.request("GET", HEALTH_PATH)
+        app = client.HTTPConnection(address, port, timeout=10)
+        app.request("GET", path)
         return app.getresponse().status < 500
     except (OSError, client.HTTPException):
         return False
+
+
+def keeps_answering(port, path):
+    """Docker is content as soon as the app's process runs, so the app itself is asked: three times
+    over ten seconds, all of the same start."""
+    first, answered = "", 0
+    for _ in range(36):
+        since, address = running_app()
+        if since != first:
+            first, answered = since, 0
+        answered = answered + 1 if address and app_answers(address, port, path) else 0
+        if answered == 3:
+            return True
+        time.sleep(5)
+    return False
+
+
+def last_good():
+    """What the last version that ran was made from, or None when none ever did."""
+    try:
+        with open(GOOD) as kept:
+            return json.load(kept)
+    except (OSError, ValueError):
+        return None
+
+
+def container_settings():
+    """The variables of the container that runs now."""
+    inspect = ["docker", "inspect", "--format", "{{json .Config.Env}}", "opscrew-app-1"]
+    done = subprocess.run(inspect, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        return dict(one.split("=", 1) for one in json.loads(done.stdout) or [])
+    except ValueError:
+        return {}
+
+
+def write(path, text):
+    """The whole file or nothing of it, for root only."""
+    with open(path + ".new", "w") as file:
+        file.write(text)
+    os.replace(path + ".new", path)
 
 
 with tempfile.TemporaryDirectory(dir="/run") as config:
@@ -152,10 +199,11 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         )
         return done.returncode == 0
 
+    values = {}
     if SECRETS:
         bearer = {"Authorization": "Bearer " + token("https://vault.azure.net")}
-        for index, (variable, name) in enumerate(SECRETS, 1):
-            env[f"OPSCREW_SECRET_{index}"] = ask(
+        for variable, name in SECRETS:
+            values[variable] = ask(
                 f"The Key Vault, asked for {variable},",
                 f"{given['OPSCREW_VAULT']}/secrets/{name}?api-version=7.4",
                 bearer,
@@ -177,27 +225,63 @@ with tempfile.TemporaryDirectory(dir="/run") as config:
         if not docker("login", registry, "--username", user, "--password-stdin", text=password):
             stop("Docker couldn't sign in to the app's registry. The app stays as it was.")
 
-    compose = ("compose", "--file", "/opt/opscrew/compose.yml")
+    compose = ("compose", "--file", COMPOSE)
+
+    def start(names, values):
+        """Starts what the Compose file says, whose variables have these names, in this order."""
+        for index, name in enumerate(names, 1):
+            env[f"OPSCREW_SECRET_{index}"] = values.get(name, "")
+        return docker(
+            *compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"
+        )
+
+    def give_up(problem):
+        """Starts the version before this one again, and says whether it runs."""
+        with open(FAILED, "w") as log:
+            subprocess.run(
+                ["docker", "logs", "--tail", "200", "opscrew-app-1"], stdout=log, stderr=log
+            )
+        said = (
+            "The new version didn't start. "
+            + problem
+            + f" What it logged is on the server: in the Azure portal, open the server's Run command, and run \`cat {FAILED}\` with RunShellScript."
+        )
+        if good is None:
+            stop(said + "\\nNo version ran before it, so the app is down until a deploy works.")
+        write(COMPOSE, good["compose"])
+        env["OPSCREW_IMAGE"] = good["image"]
+        # The vault's values are the newest; what only the version before it had is in its container.
+        if start(good["secrets"], {**settings, **values}) and keeps_answering(
+            good["port"], good["path"]
+        ):
+            stop(said + "\\nThe version before it runs again.")
+        stop(
+            said
+            + "\\nThe version before it doesn't answer either, so the app is down until a deploy works."
+        )
+
     if not docker(*compose, "pull", "--quiet"):
         stop("The server couldn't pull the images. The app stays as it was.")
-    if not docker(*compose, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "180"):
-        stop("The app didn't start." + DOWN)
-    # Docker is content as soon as the app's process runs, so the app itself is asked: three times
-    # over ten seconds, all of the same start.
-    first, answered = "", 0
-    for _ in range(36):
-        since, address = running_app()
-        if since != first:
-            first, answered = since, 0
-        answered = answered + 1 if address and app_answers(address) else 0
-        if answered == 3:
-            break
-        time.sleep(5)
-    else:
-        stop(
-            f"The app didn't keep answering on port {PORT} at {HEALTH_PATH} for ten seconds, over three minutes: it stops by itself, listens elsewhere or answers with an error."
-            + DOWN
+    good = last_good()
+    settings = {} if good is None else container_settings()
+    names = [variable for variable, _ in SECRETS]
+    if not start(names, values):
+        give_up("Docker couldn't start it.")
+    if not keeps_answering(PORT, HEALTH_PATH):
+        give_up(
+            f"It didn't keep answering on port {PORT} at {HEALTH_PATH} for ten seconds, over three minutes: it stops by itself, listens elsewhere or answers with an error."
         )
+    # For the deploy after this one: its image under a name that no cleanup takes, then the rest.
+    if docker("tag", given["OPSCREW_IMAGE"], GOOD_IMAGE):
+        with open(COMPOSE) as file:
+            made = {
+                "image": GOOD_IMAGE,
+                "port": PORT,
+                "path": HEALTH_PATH,
+                "secrets": names,
+                "compose": file.read(),
+            }
+        write(GOOD, json.dumps(made))
     # Old releases' images, so the disk doesn't fill up.
     docker("image", "prune", "--all", "--force", "--filter", "until=168h")
 
@@ -208,7 +292,7 @@ print("opscrew-ready " + given["OPSCREW_DEPLOY"])`;
  * \`OPSCREW_VAULT\`, \`OPSCREW_DEPLOY\` and, for the app's own registry, \`OPSCREW_REGISTRY\` and
  * \`OPSCREW_TENANT\`. It prints \`opscrew-ready <OPSCREW_DEPLOY>\` once the app runs: Azure reports a
  * script that failed as a success. The app runs once it answers on \`port\` at \`healthPath\` and
- * goes on doing so.
+ * goes on doing so. When it doesn't, the last version that did is started again.
  */
 export function serverDeployScript(
   port: number,

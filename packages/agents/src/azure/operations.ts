@@ -507,7 +507,7 @@ export async function runAzureAdvise(
       severity: "warn",
       title: "Avoid Azure Front Door base fee on non-HA plans",
       detail:
-        "Azure Front Door Standard adds ~$35/mo base cost. Keep Cloudflare or built-in Container Apps TLS (`--set pins.noFrontDoor=true`).",
+        "Azure Front Door Standard adds ~$35/mo base cost. Keep Cloudflare or the built-in HTTPS (`--set pins.noFrontDoor=true`).",
       estimatedMonthlySavingsUsd: target.components.edge.monthlyCostUsd,
     });
   }

@@ -32,6 +32,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { managedDeployed } from "../shared/managed-cloud";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
@@ -130,6 +131,56 @@ function declaredExtensions(declared: DeclaredApp | undefined): string[] {
   );
 }
 
+/** OpsCrew's own design `now`, as it was while plans didn't list what `--set` gave. */
+function designedThen(now: AzureTarget | undefined): AzureTarget | undefined {
+  if (now === undefined) return undefined;
+  const { compute, database } = now.components;
+  const components = { ...now.components };
+  if (now.preset === "lean" && compute !== undefined) {
+    const config = { minReplicas: 0, maxReplicas: 3, cpu: 0.5, memoryGb: 1 };
+    components.compute = { ...compute, service: "container-apps", config };
+  }
+  if (database?.config.sku === "B_Standard_B2s") {
+    components.database = { ...database, config: { ...database.config, sku: "B_Standard_B2ms" } };
+  }
+  return { ...now, compute: "container-apps", components };
+}
+
+/**
+ * What a deployed app keeps though OpsCrew chooses another now: another compute has another address,
+ * and a smaller database is the user's decision. `given` is what was chosen anyway.
+ */
+function keptAsDeployed(
+  earlier: AzureTarget,
+  now: AzureTarget,
+  given: readonly string[],
+): { choices: string[]; lines: string[] } {
+  const choices: string[] = [];
+  const lines: string[] = [];
+  // Another option is a choice of its own.
+  if (earlier.preset !== now.preset) return { choices, lines };
+  if (earlier.compute !== now.compute && !given.some((one) => /^compute(\.service)?=/.test(one))) {
+    choices.push(`compute=${earlier.compute}`);
+    lines.push(
+      `The app is deployed on ${earlier.compute}, so it stays there. OpsCrew now starts an app like it on ${now.compute}: \`--set compute=${now.compute}\` moves it, which gives it another address at Azure and takes it down until its next deploy.`,
+    );
+  }
+  const [had, has] = [earlier.components.database, now.components.database];
+  const sku = had?.config.sku;
+  if (
+    sku !== undefined &&
+    had?.service === has?.service &&
+    sku !== has?.config.sku &&
+    !given.some((one) => /^database\.(config\.)?sku=/.test(one))
+  ) {
+    choices.push(`database.sku=${sku}`);
+    lines.push(
+      `The app's database is deployed on ${sku}, so it keeps that size. OpsCrew now starts one on ${has?.config.sku}: \`--set database.sku=${has?.config.sku}\` changes it, and the database restarts.`,
+    );
+  }
+  return { choices, lines };
+}
+
 /**
  * The earlier plan with what its design was given by `--set`. A plan from before OpsCrew listed that
  * has it in its values: what differs from `plain`, OpsCrew's own design of that preset, as far as that
@@ -143,7 +194,7 @@ function withChoices(
 ): DeployPlan | undefined {
   if (previous?.target.provider !== "azure") return previous;
   const { target } = previous;
-  const own = plain(target.preset);
+  const own = designedThen(plain(target.preset));
   const differing = (name: string, now: object, before: object) =>
     Object.entries(now)
       .filter(([field, value]) => (before as Record<string, unknown>)[field] !== value)
@@ -294,12 +345,24 @@ export async function runAzureDesign(
           setFlags: [`database.extensions=${extensions.join(",")}`],
         });
   if (named !== undefined) finalTarget = AzureTargetSchema.parse(named.target);
+  const earlier = withChoices(
+    previous,
+    (preset) => designedByPreset.get(preset)?.target,
+    extensions,
+  );
+  if (earlier?.target.provider === "azure" && (await managedDeployed(deps.paths, earlier))) {
+    const { choices: listed = [] } = earlier.target;
+    const stays = keptAsDeployed(earlier.target, finalTarget, [...listed, ...setFlags]);
+    earlier.target.choices = [...stays.choices, ...listed];
+    lines.push(...stays.lines);
+    for (const line of stays.lines) deps.reporter.info(line);
+  }
   const {
     overridden = named,
     choices,
     lines: kept,
   } = await applyCloudChoices(deps, {
-    previous: withChoices(previous, (preset) => designedByPreset.get(preset)?.target, extensions),
+    previous: earlier,
     target: finalTarget,
     setFlags,
     applyOverrides: (input) => plugin.applyOverrides(input),

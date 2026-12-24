@@ -5,6 +5,7 @@
  */
 import type { AzureTarget } from "@opscrew/plan-schema";
 import { AzureProviderError } from "./connector";
+import { azureComputeDefaults } from "./design";
 import { azurePostgresExtensions } from "./extensions";
 import { azureComponentUsd, estimateAzureMonthlyCost, roundUsd } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
@@ -51,7 +52,30 @@ export function parseAzureSetFlag(expr: string): AzureOverrideEntry {
 }
 
 /** Why the plan has a service that isn't OpsCrew's choice, whose reasons no longer count. */
-const CHOSEN = "You chose it with --set.";
+const CHOSEN = "Chosen with --set, or kept from the earlier design.";
+
+/** Puts the app on `service`, with the settings that go with it and those that were given. */
+function switchCompute(draft: AzureTarget, service: string): void {
+  const { compute } = draft.components;
+  if (compute === undefined) return;
+  if (compute.service !== service) {
+    const old = azureComputeDefaults(compute.service, draft.preset);
+    const given = Object.entries(compute.config).filter(([name, value]) => old[name] !== value);
+    compute.config = {
+      ...azureComputeDefaults(service, draft.preset),
+      ...Object.fromEntries(given),
+    };
+    compute.why = CHOSEN;
+  }
+  compute.service = service;
+  compute.monthlyCostUsd = azureComponentUsd(
+    "compute",
+    service,
+    compute.config,
+    compute.monthlyCostUsd,
+    draft.region,
+  );
+}
 
 export function applyAzureOverrides(
   target: AzureTarget,
@@ -69,23 +93,7 @@ export function applyAzureOverrides(
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
       (draft as unknown as Record<string, unknown>)[head] = entry.value;
-      if (
-        head === "compute" &&
-        typeof entry.value === "string" &&
-        draft.components.compute !== undefined
-      ) {
-        if (draft.components.compute.service !== entry.value) {
-          draft.components.compute.why = CHOSEN;
-        }
-        draft.components.compute.service = entry.value;
-        draft.components.compute.monthlyCostUsd = azureComponentUsd(
-          "compute",
-          entry.value,
-          draft.components.compute.config,
-          draft.components.compute.monthlyCostUsd,
-          draft.region,
-        );
-      }
+      if (head === "compute" && typeof entry.value === "string") switchCompute(draft, entry.value);
       changes.push(`${head}: ${String(prev)} -> ${String(entry.value)}`);
       continue;
     }
@@ -122,11 +130,14 @@ export function applyAzureOverrides(
       }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
-        if (prev !== entry.value) comp.why = CHOSEN;
-        comp.service = entry.value;
         if (head === "compute") {
           (draft as unknown as Record<string, unknown>).compute = entry.value;
+          switchCompute(draft, entry.value);
+          changes.push(`compute.service: ${prev} -> ${entry.value}`);
+          continue;
         }
+        if (prev !== entry.value) comp.why = CHOSEN;
+        comp.service = entry.value;
         comp.monthlyCostUsd = azureComponentUsd(
           head,
           comp.service,

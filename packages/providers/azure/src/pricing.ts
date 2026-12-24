@@ -9,7 +9,7 @@
 import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 
-export const AZURE_PRICES_AS_OF = "2026-11-27";
+export const AZURE_PRICES_AS_OF = "2026-12-24";
 
 export const AZURE_REGIONS: readonly ManagedCloudRegion[] = [
   { id: "eastus2", label: "East US 2 (Virginia)", geography: "us-east", priceMultiplier: 1.0 },
@@ -44,19 +44,22 @@ export const AZURE_UNIT_RATES_USD = {
    * public addresses. https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#managed-resources
    */
   containerAppsNetworkMonthly: 25.55,
-  appServiceB1Monthly: 13,
-  appServiceP0v3Monthly: 68,
-  vmComposeB2atsMonthly: 11,
-  flexiblePostgresB1msMonthly: 15,
-  flexiblePostgresB2msMonthly: 52,
-  flexiblePostgresD2dsSingleMonthly: 125,
-  flexibleMysqlB1msMonthly: 14,
-  flexibleMysqlD2adsSingleMonthly: 125,
-  managedRedisB0Monthly: 12,
-  managedRedisB1Monthly: 21,
+  appServiceB1Monthly: 12.41,
+  appServiceP0v3Monthly: 56.58,
+  /** `Standard_B2ats_v2` 6.86, its 32 GB disk 1.54 and its public address 3.65. */
+  vmComposeB2atsMonthly: 12.05,
+  // Each database with 32 GB of storage, 3.68 a month.
+  flexiblePostgresB1msMonthly: 16.09,
+  flexiblePostgresB2sMonthly: 53.32,
+  flexiblePostgresB2msMonthly: 102.96,
+  flexiblePostgresD2dsSingleMonthly: 133.62,
+  flexibleMysqlB1msMonthly: 16.09,
+  flexibleMysqlD2adsSingleMonthly: 128.51,
+  managedRedisB0Monthly: 11.68,
+  managedRedisB1Monthly: 23.36,
   privateEndpointMonthly: 7.3,
   privateDnsZoneMonthly: 0.5,
-  containerRegistryBasicMonthly: 5,
+  containerRegistryBasicMonthly: 5.07,
   blobStorageLrsMonthly: 1,
   blobStorageGrsMonthly: 2,
   keyVaultStandardMonthly: 0.5,
@@ -125,12 +128,12 @@ export function azureComponentUsd(
   }
   const servers = config.zoneRedundant === true ? 2 : 1;
   if (name === "database" && service === "flexible-postgres") {
-    const server =
-      config.sku === "GP_Standard_D2ds_v5"
-        ? rates.flexiblePostgresD2dsSingleMonthly
-        : config.sku === "B_Standard_B2ms"
-          ? rates.flexiblePostgresB2msMonthly
-          : rates.flexiblePostgresB1msMonthly;
+    const sizes: Readonly<Record<string, number>> = {
+      B_Standard_B2s: rates.flexiblePostgresB2sMonthly,
+      B_Standard_B2ms: rates.flexiblePostgresB2msMonthly,
+      GP_Standard_D2ds_v5: rates.flexiblePostgresD2dsSingleMonthly,
+    };
+    const server = sizes[String(config.sku)] ?? rates.flexiblePostgresB1msMonthly;
     return priced(server * servers + rates.privateDnsZoneMonthly);
   }
   if (name === "database" && service === "flexible-mysql") {
@@ -180,7 +183,7 @@ export function estimateAzureMonthlyCost(target: AzureTarget): {
   }
   if (target.components.edge?.service === "azure-front-door") {
     warnings.push(
-      `Azure Front Door Standard adds ~$${regionalUsd(AZURE_UNIT_RATES_USD.frontDoorStandardMonthly, target.region).toFixed(2)}/mo base fee; keep Cloudflare or Container Apps built-in TLS on smaller apps.`,
+      `Azure Front Door Standard adds ~$${regionalUsd(AZURE_UNIT_RATES_USD.frontDoorStandardMonthly, target.region).toFixed(2)}/mo base fee; keep Cloudflare or the built-in HTTPS on smaller apps.`,
     );
   }
   if (target.pins.budgetCapUsd !== undefined && totalMonthlyUsd > target.pins.budgetCapUsd) {

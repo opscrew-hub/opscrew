@@ -58,6 +58,58 @@ function hasService(facts: ProjectFacts, ...kinds: readonly string[]): boolean {
 
 const NETWORK_PRICE = `About $${Math.round(AZURE_UNIT_RATES_USD.containerAppsNetworkMonthly)} a month of the price is the load balancer and the two addresses that Azure adds for an app in a network of its own.`;
 
+/** The settings `service` starts with in `preset`, also when `--set` chooses it. */
+export function azureComputeDefaults(
+  service: string,
+  preset: AzurePreset,
+): AzureComponentDecision["config"] {
+  if (service === "app-service") return { sku: "B1" };
+  if (service !== "container-apps") return {};
+  return {
+    lean: { minReplicas: 0, maxReplicas: 3, cpu: 0.5, memoryGb: 1 },
+    balanced: { minReplicas: 1, maxReplicas: 6, cpu: 0.5, memoryGb: 1 },
+    "production-ha": { minReplicas: 2, maxReplicas: 10, cpu: 1, memoryGb: 2, zoneRedundant: true },
+  }[preset];
+}
+
+/** The compute OpsCrew starts with, why, and why not the others. */
+const COMPUTE: Readonly<
+  Record<
+    AzurePreset,
+    {
+      readonly kind: AzureComputeKind;
+      readonly why: string;
+      readonly whyNot: Partial<Record<AzureComputeKind, string>>;
+    }
+  >
+> = {
+  lean: {
+    kind: "app-service",
+    why: "Azure App Service on one small server (B1), which Azure keeps up to date, with HTTPS: a fixed price, and the app is always awake. Each deploy stops the app for a minute or two.",
+    whyNot: {
+      "container-apps": `Its deploys have no gap, and it costs more. ${NETWORK_PRICE}`,
+      "vm-compose":
+        "A server of your own to keep up to date, for about the same price. Each deploy restarts the app there too.",
+    },
+  },
+  balanced: {
+    kind: "container-apps",
+    why: `Azure Container Apps with one copy of the app always running, and up to six under load. Deploys have no gap: the old version answers until the new one is ready. ${NETWORK_PRICE}`,
+    whyNot: {
+      "app-service":
+        "It costs less, but it is one small server without a second copy, and each deploy stops the app for a minute or two.",
+    },
+  },
+  "production-ha": {
+    kind: "container-apps",
+    why: `Azure Container Apps with two copies of the app or more, in different zones of the region. Deploys have no gap: the old version answers until the new one is ready. ${NETWORK_PRICE}`,
+    whyNot: {
+      "app-service":
+        "It costs less, but it is one small server without a second copy, and each deploy stops the app for a minute or two.",
+    },
+  },
+};
+
 function selectCompute(
   preset: AzurePreset,
   region: string,
@@ -65,61 +117,21 @@ function selectCompute(
   kind: AzureComputeKind;
   decision: AzureComponentDecision;
 } {
-  if (preset === "lean") {
-    return {
-      kind: "container-apps",
-      decision: {
-        service: "container-apps",
-        why: `Azure Container Apps Consumption includes 180k vCPU-s free/mo, scale-to-zero, and built-in managed HTTPS ingress. ${NETWORK_PRICE}`,
-        alternatives: [
-          {
-            service: "app-service",
-            monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.appServiceB1Monthly, region),
-            whyNot: "Fixed B1 VM billing even during idle periods.",
-          },
-          {
-            service: "vm-compose",
-            monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.vmComposeB2atsMonthly, region),
-            whyNot: "Requires OS patching and manual container runtime upkeep.",
-          },
-        ],
-        monthlyCostUsd: 0,
-        config: { minReplicas: 0, maxReplicas: 3, cpu: 0.5, memoryGb: 1 },
-      },
-    };
-  }
-  if (preset === "balanced") {
-    return {
-      kind: "container-apps",
-      decision: {
-        service: "container-apps",
-        why: `Azure Container Apps Consumption with 1 warm replica avoids cold starts while scaling automatically. ${NETWORK_PRICE}`,
-        alternatives: [
-          {
-            service: "app-service",
-            monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.appServiceP0v3Monthly, region),
-            whyNot: "Higher fixed cost for P0v3 tier with VNet integration.",
-          },
-        ],
-        monthlyCostUsd: 0,
-        config: { minReplicas: 1, maxReplicas: 6, cpu: 0.5, memoryGb: 1 },
-      },
-    };
-  }
+  const { kind, why, whyNot } = COMPUTE[preset];
+  const priced = (service: string) =>
+    azureComponentUsd("compute", service, azureComputeDefaults(service, preset), 0, region);
   return {
-    kind: "container-apps",
+    kind,
     decision: {
-      service: "container-apps",
-      why: `Zone-redundant Azure Container Apps with 2+ warm replicas for zero-downtime rolling revisions. ${NETWORK_PRICE}`,
-      alternatives: [
-        {
-          service: "app-service",
-          monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.appServiceP0v3Monthly * 2, region),
-          whyNot: "Requires 2x P0v3 instances for HA with slower container scale-out.",
-        },
-      ],
-      monthlyCostUsd: 0,
-      config: { minReplicas: 2, maxReplicas: 10, cpu: 1, memoryGb: 2, zoneRedundant: true },
+      service: kind,
+      why,
+      alternatives: Object.entries(whyNot).map(([service, reason]) => ({
+        service,
+        monthlyCostUsd: priced(service),
+        whyNot: reason,
+      })),
+      monthlyCostUsd: priced(kind),
+      config: azureComputeDefaults(kind, preset),
     },
   };
 }
@@ -179,7 +191,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
         preset === "lean"
           ? "B_Standard_B1ms"
           : preset === "balanced"
-            ? "B_Standard_B2ms"
+            ? "B_Standard_B2s"
             : "GP_Standard_D2ds_v5";
       components.database = {
         service: "flexible-postgres",
@@ -267,10 +279,10 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
     };
   } else {
     components.edge = {
-      service: keepCloudflare ? "cloudflare-edge" : "container-apps-tls",
+      service: keepCloudflare ? "cloudflare-edge" : "built-in-tls",
       why: keepCloudflare
         ? "Keeps Cloudflare DNS + proxy at $0/mo (with `asuid` custom-domain TXT record DNS-only) and avoids $35/mo Front Door."
-        : "Uses built-in managed HTTPS TLS on Container Apps at $0/mo and avoids $35/mo Azure Front Door base cost.",
+        : "Uses the HTTPS certificate that comes with the app's compute at $0/mo and avoids $35/mo Azure Front Door base cost.",
       alternatives: [
         {
           service: "azure-front-door",

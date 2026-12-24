@@ -7,7 +7,7 @@
  *
  * Each deploy pushes the image to the app's own registry and gives the app its settings (issue
  * #540): its variables as references to their secrets in the Key Vault, never a value. The run is
- * green only once the new version answers.
+ * green only once the new version answers. When it doesn't, the version before it goes back.
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
@@ -92,6 +92,70 @@ function safeVarName(name: string, fallback: string): string {
 const command = (start: string, args: readonly string[]) =>
   [start, ...args.map((arg) => `            ${arg}`)].join(" \\\n");
 
+const WEBAPP_LOGS =
+  "What the app wrote: npx opscrew logs, or the web app's Log stream in the Azure portal.";
+const CONTAINER_APP_LOGS =
+  "What the app wrote: npx opscrew logs, az containerapp logs show --resource-group $RG_NAME --name $CONTAINER_APP --revision $latest, or its Log stream in the Azure portal.";
+
+/** Whether the web app stops, and whether it starts, for both steps that ask. */
+const WEBAPP_FUNCTIONS = `          host=$(az webapp show --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --query defaultHostName --output tsv)
+          # Any answer of the app's own counts, also "not found" or "sign in first". Azure answers for
+          # an app that is stopped or doesn't start.
+          answers() {
+            : >"$RUNNER_TEMP/answer"
+            status=$(curl --silent --globoff --max-time 10 --output "$RUNNER_TEMP/answer" --write-out '%{http_code}' "https://$host$HEALTH_PATH" || true)
+            [ "\${status:-0}" -ge 200 ] && [ "$status" -lt 500 ] && ! grep -qi "web app is stopped" "$RUNNER_TEMP/answer"
+          }
+          stops() {
+            for _ in $(seq 24); do
+              if ! answers; then return 0; fi
+              sleep 5
+            done
+            return 1
+          }
+          starts() {
+            in_a_row=0
+            for _ in $(seq 45); do
+              if answers; then in_a_row=$((in_a_row + 1)); else in_a_row=0; fi
+              if [ "$in_a_row" -ge 2 ]; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }`;
+
+/** Whether a new version of the Container App is ready, and whether it answers, for both steps. */
+const CONTAINER_APP_FUNCTIONS = `          # The app's newest version, the newest that Azure found ready, and the newest one's own address.
+          look() {
+            found=$(az containerapp show --resource-group "$RG_NAME" --name "$CONTAINER_APP" --output tsv \\
+              --query "join('|', [properties.latestRevisionName || '', properties.latestReadyRevisionName || '', properties.latestRevisionFqdn || ''])")
+            IFS='|' read -r latest ready address <<<"$found"
+          }
+          gets_ready() {
+            for _ in $(seq 60); do
+              look || true
+              if [ -n "$latest" ] && [ "$latest" != "$before" ] && [ "$latest" = "$ready" ]; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }
+          # Twice in a row, at the address that only this version has. That also wakes one that sleeps.
+          # Any answer below 500 counts, also "not found" or "sign in first", but none of Azure's own.
+          answers() {
+            in_a_row=0
+            for _ in $(seq 12); do
+              : >"$RUNNER_TEMP/answer"
+              status=$(curl --silent --globoff --max-time 30 --output "$RUNNER_TEMP/answer" --write-out '%{http_code}' "https://$address$HEALTH_PATH" || true)
+              if [ "\${status:-0}" -ge 200 ] && [ "$status" -lt 500 ] && ! grep -qi "container app is stopped or does not exist" "$RUNNER_TEMP/answer"; then
+                in_a_row=$((in_a_row + 1))
+              else
+                in_a_row=0
+              fi
+              if [ "$in_a_row" -ge 2 ]; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }`;
+
 export function renderAzureDeployWorkflow(
   input: RenderAzureWorkflowInput,
 ): ManagedCloudRenderedFile {
@@ -139,11 +203,12 @@ export function renderAzureDeployWorkflow(
       ),
       '"OPSCREW_DEPLOY=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
     ];
+    const env = `          RG_NAME: ${yamlString(rgName)}
+          WEBAPP_NAME: ${yamlString(names.webApp)}
+          HEALTH_PATH: ${literal(healthPath)}`;
     deployStep = `      - name: Deploy the image and the app's settings to Azure App Service
         env:
-          RG_NAME: ${yamlString(rgName)}
-          WEBAPP_NAME: ${yamlString(names.webApp)}
-          HEALTH_PATH: ${literal(healthPath)}
+${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${
             ownRegistry
               ? `
@@ -152,6 +217,15 @@ export function renderAzureDeployWorkflow(
           }${vaultEnv}
         run: |
           set -euo pipefail
+          # What runs now, for the step that puts it back. The settings have no secret, only where the
+          # vault has it. Nothing is changed before the image is written down.
+          az webapp config appsettings list --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --output json >"$RUNNER_TEMP/opscrew-settings.json"
+          image=$(az webapp config show --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --query linuxFxVersion --output tsv)
+          case "$image" in
+            # What Azure shows until the first deploy is no version of the app.
+            *"|mcr.microsoft.com/"*) image="" ;;
+          esac
+          printf '%s' "\${image#*|}" >"$RUNNER_TEMP/opscrew-image"
           # Azure keeps the secrets it read for a day, and reads them again when a setting changes:
           # the last one is another on every run.
 ${command("          az webapp config appsettings set", [
@@ -166,30 +240,54 @@ ${command("          az webapp config appsettings set", [
             --name "$WEBAPP_NAME" \\
             --output none \\
             --container-image-name "$IMAGE_REF"
-          host=$(az webapp show --resource-group "$RG_NAME" --name "$WEBAPP_NAME" --query defaultHostName --output tsv)
-          # Any answer of the app's own counts, also "not found" or "sign in first". Azure answers for
-          # an app that is stopped or doesn't start.
-          answers() {
-            : >"$RUNNER_TEMP/answer"
-            status=$(curl --silent --globoff --max-time 10 --output "$RUNNER_TEMP/answer" --write-out '%{http_code}' "https://$host$HEALTH_PATH" || true)
-            [ "\${status:-0}" -ge 200 ] && [ "$status" -lt 500 ] && ! grep -qi "web app is stopped" "$RUNNER_TEMP/answer"
-          }
+${WEBAPP_FUNCTIONS}
           # Azure lets the old version answer while the new one starts, and says nowhere which of them
           # did. So the old one stops first: an answer after that is the new one's.
           az webapp stop --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
-          for _ in $(seq 24); do
-            answers || break
-            sleep 5
-          done
+          if ! stops; then
+            echo "::error title=The old version didn't stop::It still answered $HEALTH_PATH with $status two minutes after Azure was told to stop it, so this run can't tell the new version from it. Run this workflow again."
+            exit 1
+          fi
           az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
-          in_a_row=0
-          for _ in $(seq 45); do
-            if answers; then in_a_row=$((in_a_row + 1)); else in_a_row=0; fi
-            if [ "$in_a_row" -ge 2 ]; then exit 0; fi
-            sleep 10
-          done
-          echo "::error::The new version didn't answer at https://$host$HEALTH_PATH in about ten minutes (the last status was $status). The old version is stopped, so the app is down until a deploy works. What the app says: az webapp log tail --resource-group $RG_NAME --name $WEBAPP_NAME, or its Log stream in the Azure portal."
-          exit 1`;
+          if ! starts; then
+            echo "::error title=The new version didn't start::It didn't answer $HEALTH_PATH in about ten minutes: the last answer was with $status. ${WEBAPP_LOGS}"
+            exit 1
+          fi
+
+      # Also when somebody cancels the run: the app is stopped for a part of it.
+      - name: Put the version before it back
+        if: \${{ failure() || cancelled() }}
+        env:
+${env}
+        run: |
+          set -euo pipefail
+          # Without it, the run changed nothing.
+          if [ ! -e "$RUNNER_TEMP/opscrew-image" ]; then exit 0; fi
+          image=$(cat "$RUNNER_TEMP/opscrew-image")
+          if [ -z "$image" ]; then
+            az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+            echo "::error title=No version ran before it::The app is down until a deploy works."
+            exit 0
+          fi
+          az webapp stop --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+          az webapp config appsettings set \\
+            --resource-group "$RG_NAME" \\
+            --name "$WEBAPP_NAME" \\
+            --output none \\
+            --settings "@$RUNNER_TEMP/opscrew-settings.json"
+          az webapp config container set \\
+            --resource-group "$RG_NAME" \\
+            --name "$WEBAPP_NAME" \\
+            --output none \\
+            --container-image-name "$image"
+${WEBAPP_FUNCTIONS}
+          stops || true
+          az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME"
+          if starts; then
+            echo "::notice title=The version before it runs again::$image, with its settings."
+          else
+            echo "::error title=The app is down::The version before it, $image, doesn't answer $HEALTH_PATH either: the last answer was with $status. The app is down until a deploy works. ${WEBAPP_LOGS}"
+          fi`;
   } else if (input.target.compute === "vm-compose") {
     const given = [
       ["OPSCREW_DEPLOY", "$deploy"],
@@ -247,7 +345,7 @@ ${script}
           # Azure reports a script that failed as a success, so the script says so once the app runs.
           case "$said" in
             *"opscrew-ready $deploy"*) ;;
-            *) echo "::error::The deploy to the server failed. Its messages above say why, and whether the old version still runs."; exit 1 ;;
+            *) echo "::error title=The deploy to the server failed::Its messages above say why, and whether the version before it runs."; exit 1 ;;
           esac`;
   } else {
     // Each value in the step's environment under a name of its own, so none is read by the shell.
@@ -268,10 +366,12 @@ ${script}
             ),
           ])}
 `;
+    const env = `          RG_NAME: ${yamlString(rgName)}
+          CONTAINER_APP: ${yamlString(appResourceName)}
+          HEALTH_PATH: ${literal(healthPath)}`;
     deployStep = `      - name: Deploy the image and the app's settings to Azure Container Apps
         env:
-          RG_NAME: ${yamlString(rgName)}
-          CONTAINER_APP: ${yamlString(appResourceName)}
+${env}
           IMAGE_REF: \${{ steps.build.outputs.image }}${vaultEnv}${
             references.length === 0
               ? ""
@@ -280,14 +380,16 @@ ${script}
           }${plainEnv}
         run: |
           set -euo pipefail
-          # The app's newest version, and the newest that Azure found ready.
-          versions() {
-            az containerapp show --resource-group "$RG_NAME" --name "$CONTAINER_APP" --output tsv \\
-              --query "join(' ', [properties.latestRevisionName || '', properties.latestReadyRevisionName || ''])"
-          }
-          found=$(versions)
-          read -r before _ <<<"$found"
-${setSecrets}          # The last variable makes a copy of its own of every run, so one started again reads the
+${CONTAINER_APP_FUNCTIONS}
+          look
+          before=$latest previous=$ready
+          # What Azure shows until the first deploy is no version of the app.
+          if [ -n "$previous" ]; then
+            image=$(az containerapp revision show --resource-group "$RG_NAME" --name "$CONTAINER_APP" --revision "$previous" --query "properties.template.containers[0].image" --output tsv)
+            case "$image" in mcr.microsoft.com/*) previous="" ;; esac
+          fi
+${setSecrets}          printf '%s %s' "$before" "$previous" >"$RUNNER_TEMP/opscrew-version"
+          # The last variable makes a copy of its own of every run, so one started again reads the
           # secrets again.
 ${command("          az containerapp update", [
   '--resource-group "$RG_NAME"',
@@ -300,16 +402,45 @@ ${command("          az containerapp update", [
   '"OPSCREW_DEPLOY=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
 ])}
           # Azure takes the update before the new version runs, and keeps the old one if it never does.
-          for _ in $(seq 60); do
-            found=$(versions || true)
-            read -r latest ready <<<"$found"
-            if [ -n "$latest" ] && [ "$latest" != "$before" ] && [ "$latest" = "$ready" ]; then exit 0; fi
-            sleep 10
-          done
-          why=$(az containerapp revision show --resource-group "$RG_NAME" --name "$CONTAINER_APP" --revision "$latest" --output tsv \\
-            --query "join(' ', [properties.runningState || '', properties.runningStateDetails || '', properties.provisioningError || ''])" | tr '\\n' ' ' || true)
-          echo "::error::The new version, $latest, didn't get ready in ten minutes, so the old version goes on serving. Azure says of it: \${why:-nothing}. What the app says: az containerapp logs show --resource-group $RG_NAME --name $CONTAINER_APP --revision $latest, or its Log stream in the Azure portal."
-          exit 1`;
+          if ! gets_ready; then
+            why=$(az containerapp revision show --resource-group "$RG_NAME" --name "$CONTAINER_APP" --revision "$latest" --output tsv \\
+              --query "join(' ', [properties.runningState || '', properties.runningStateDetails || '', properties.provisioningError || ''])" | tr '\\n' ' ' || true)
+            echo "::error title=The new version didn't start::$latest didn't get ready in ten minutes. Azure says of it: \${why:-nothing}. ${CONTAINER_APP_LOGS}"
+            exit 1
+          fi
+          # Ready means that it listens. Whether it works, only the app says.
+          if ! answers; then
+            echo "::error title=The new version didn't start::$latest listens, but answered $HEALTH_PATH with $status. ${CONTAINER_APP_LOGS}"
+            exit 1
+          fi
+
+      - name: Put the version before it back
+        if: \${{ failure() || cancelled() }}
+        env:
+${env}
+        run: |
+          set -euo pipefail
+          # Without it, the run changed nothing.
+          if [ ! -e "$RUNNER_TEMP/opscrew-version" ]; then exit 0; fi
+          IFS=' ' read -r before previous <"$RUNNER_TEMP/opscrew-version" || true
+${CONTAINER_APP_FUNCTIONS}
+          look
+          if [ "$latest" = "$before" ]; then
+            echo "::notice title=Nothing changed::The version before it still runs."
+            exit 0
+          fi
+          if [ -z "$previous" ]; then
+            echo "::error title=No version ran before it::The app is down until a deploy works."
+            exit 0
+          fi
+          # A copy with everything the earlier one had: its image, its settings and its checks.
+          before=$latest
+          az containerapp revision copy --resource-group "$RG_NAME" --name "$CONTAINER_APP" --from-revision "$previous" --output none
+          if gets_ready && answers; then
+            echo "::notice title=The version before it runs again::$previous, as $latest."
+          else
+            echo "::error title=The app is down::The version before it, $previous, doesn't answer $HEALTH_PATH either: the last answer was with \${status:-none}. The app is down until a deploy works. ${CONTAINER_APP_LOGS}"
+          fi`;
   }
 
   const signIn = `      - name: Authenticate to Azure via GitHub OIDC (keyless)
