@@ -492,6 +492,14 @@ export async function runAzureProvision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     });
     const planSummary = planned.summary;
+    const { text: changes, refused } = plannedChanges(planSummary);
+    if (refused !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${refused.message} Nothing was changed at Azure.`,
+        { hint: refused.hint },
+      );
+    }
 
     const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
     const failures = blockingPolicyFailures(policyResults);
@@ -525,7 +533,7 @@ export async function runAzureProvision(
     if (!binding && makesDatabase(planSummary)) values.newDatabase?.();
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
-    const lost = plannedChanges(planSummary).text.join(" ");
+    const lost = changes.join(" ");
     if (options.planOnly === true || nothing) {
       // The approval of a later run may only have this plan's hash.
       if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);

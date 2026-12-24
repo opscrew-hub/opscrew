@@ -42,6 +42,7 @@ import {
   deployedParts,
   KEPT_SETTINGS,
   partsOfTarget,
+  refusedStandby,
 } from "./deployed";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
 
@@ -482,6 +483,21 @@ export async function runAzureDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
+  const refused = had && refusedStandby(had.parts, partsOfTarget(finalTarget));
+  if (had !== undefined && refused !== undefined) {
+    // Someone can have turned it on at Azure since: the plan has it then, and only `provision` asks.
+    const planned =
+      partsOfTarget(had.planned).settings["database.zoneRedundant"] === true ||
+      had.planned.choices?.some(
+        (flag) => pathOf(flag) === "database.zoneRedundant" && flag.endsWith("=true"),
+      );
+    if (planned !== true) {
+      throw new OpsCrewError("INVALID_INPUT", refused.message, { hint: refused.hint });
+    }
+    warnings.push(
+      `${refused.message} opscrew/plan.yaml already asks for one: \`opscrew provision\` stops before it changes anything, unless you turned it on at Azure yourself. ${refused.hint}`,
+    );
+  }
   const changes = had === undefined ? [] : changesText(had.parts, partsOfTarget(finalTarget));
   if (changes.length > 0) {
     warnings.push(

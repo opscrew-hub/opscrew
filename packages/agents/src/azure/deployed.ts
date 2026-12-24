@@ -366,6 +366,36 @@ export function deletedParts(had: AzureParts, gets: AzureParts): ReadonlySet<Azu
   return deleted;
 }
 
+/**
+ * What to say when `gets` has a standby in another zone for a MySQL server that has none and stays:
+ * Azure gives it one only when it makes the server, though the engine plans it in place. PostgreSQL
+ * takes one at any time.
+ * https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-high-availability#limitations
+ * https://learn.microsoft.com/en-us/azure/postgresql/high-availability/how-to-configure-high-availability
+ */
+export function refusedStandby(
+  had: AzureParts,
+  gets: AzureParts,
+  deleted: ReadonlySet<AzurePart> = deletedParts(had, gets),
+): { message: string; hint: string } | undefined {
+  if (
+    had.database !== "flexible-mysql" ||
+    gets.database !== had.database ||
+    deleted.has("database") ||
+    had.settings["database.zoneRedundant"] !== false ||
+    gets.settings["database.zoneRedundant"] !== true
+  ) {
+    return undefined;
+  }
+  const inside = had.settings["guardrails.privateDatabase"] === false;
+  const other = had.settings["database.geoRedundantBackup"] !== true;
+  return {
+    message:
+      "Azure gives a MySQL server a standby in another zone only when the server is made, and the app's database has none.",
+    hint: `To keep the database as it is, run \`opscrew design --set database.zoneRedundant=false\`. A standby takes a new server, and the data doesn't come along: copy it out yourself first with \`mysqldump\`${inside ? "" : " from a machine in the app's network"}, then run \`opscrew design --set database.zoneRedundant=true --set database.geoRedundantBackup=${other}\`. Azure changes those backups only with a new server too, so the next \`opscrew provision\` deletes this database and makes an empty one without its data, for your copy.`,
+  };
+}
+
 const COMPUTE_NAMES: Readonly<Record<AzureComputeKind, string>> = {
   "container-apps": "Container App",
   "app-service": "web app",
@@ -459,7 +489,11 @@ export function changesText(
     }
     if (lost("database.zoneRedundant")) {
       said.push(
-        `Its database loses its standby in another zone${keeps(["database.zoneRedundant"])}.`,
+        `Its database loses its standby in another zone${keeps(["database.zoneRedundant"])}.${
+          had.database === "flexible-mysql"
+            ? " OpsCrew can't give it back to a MySQL server later."
+            : ""
+        }`,
       );
     }
     if (smaller("database.backupRetentionDays")) {
@@ -531,10 +565,14 @@ const ChangeSchema = z.looseObject({
   change: z.looseObject({ before: z.unknown(), after: z.unknown() }),
 });
 
-/** What `plan` deletes, makes anew or makes smaller, from the engine's own account of it. */
+/**
+ * What `plan` deletes, makes anew or makes smaller, from the engine's own account of it, and what
+ * Azure would refuse of it ({@link refusedStandby}).
+ */
 export function plannedChanges(plan: Pick<PlanSummary, "changes" | "planJson">): {
   deleted: ReadonlySet<AzurePart>;
   text: string[];
+  refused: { message: string; hint: string } | undefined;
 } {
   const listed = z
     .looseObject({ resource_changes: z.array(z.unknown()).default(() => []) })
@@ -566,7 +604,11 @@ export function plannedChanges(plan: Pick<PlanSummary, "changes" | "planJson">):
       one.action === "delete" || one.action === "replace" ? (partOf(one) ?? []) : [],
     ),
   );
-  return { deleted, text: changesText(had, gets, deleted) };
+  return {
+    deleted,
+    text: changesText(had, gets, deleted),
+    refused: refusedStandby(had, gets, deleted),
+  };
 }
 
 /** Whether `plan` makes the database's server, for the first time or anew. */
