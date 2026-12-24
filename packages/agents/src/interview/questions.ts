@@ -15,6 +15,7 @@ import {
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { frameworkName } from "../analyze/summary";
+import { INTERNET_TERMS } from "../benchmark/tests";
 import { hostedKinds } from "../design/components";
 import { NO_WEB_TARGET_REASON } from "../design/plan";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
@@ -509,6 +510,40 @@ export interface AdvancedConfirmQuestion extends Omit<Question, "id"> {
   default: false;
   required: false;
 }
+
+/** Prompt ids of {@link BENCHMARK_QUESTIONS} (never persisted in requirements). */
+export const BENCHMARK_ID = "benchmark";
+export const BENCHMARK_INTERNET_ID = "benchmark.internet";
+
+interface BenchmarkQuestion extends Omit<Question, "id"> {
+  id: typeof BENCHMARK_ID | typeof BENCHMARK_INTERNET_ID;
+  kind: "confirm";
+  default: false;
+}
+
+/**
+ * Asked in a terminal once the interview is through, for a server of the user's own (feature 106,
+ * FR-10617): whether to measure it, and, only after a yes, whether to measure the internet speed
+ * too, with all that publishes (FR-10619). Both are no by default.
+ */
+export const BENCHMARK_QUESTIONS: { measure: BenchmarkQuestion; internet: BenchmarkQuestion } = {
+  measure: {
+    id: BENCHMARK_ID,
+    prompt: "Measure what your server can do now?",
+    help: "OpsCrew looks at the server and shows the tests, how long they take and what gets slower meanwhile; nothing runs before you approve that. `opscrew benchmark` does the same at any time.",
+    kind: "confirm",
+    default: false,
+    required: false,
+  },
+  internet: {
+    id: BENCHMARK_INTERNET_ID,
+    prompt: "Measure the server's internet speed too?",
+    help: INTERNET_TERMS.consent,
+    kind: "confirm",
+    default: false,
+    required: false,
+  },
+};
 
 /** Builds the default-mode opt-in confirmation prompt tailored to the chosen target and app. */
 export function customizeAdvancedQuestion(

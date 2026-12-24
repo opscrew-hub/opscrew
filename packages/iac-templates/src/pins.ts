@@ -231,6 +231,16 @@ export const IMAGES = {
   pgbouncer: {
     ref: "ghcr.io/cloudnative-pg/pgbouncer:1.26.1@sha256:9f648625e11f67f5171f1edd31648c7d02a1a4a5e1b8adf7d4a9db30dce8c22b",
   },
+  // The 106 benchmark's tools (2026-12-24, specs/106-benchmarks): each runs in a throwaway container
+  // of `opscrew benchmark` only.
+  /** NATS's own tools image (Apache-2.0), for `nats bench`; amd64 and arm64. */
+  natsBox: {
+    ref: "natsio/nats-box:0.20.2@sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f",
+  },
+  /** RabbitMQ's own load tool PerfTest, as its team publishes it; amd64 and arm64. */
+  rabbitmqPerfTest: {
+    ref: "pivotalrabbitmq/perf-test:2.26.0@sha256:2d371331163b50dbc23372b90c4065a13e0d255d30771b94a2aa5a4efb74c598",
+  },
   // The 014 checks and edge (2026-10-21, research.md R1 and R5).
   /** ssh-audit, run on the user's machine against the server's SSH port (`secure --deep`). */
   sshAudit: {
@@ -1001,6 +1011,27 @@ export const TOOLS = {
       arm64: "eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9",
     },
   },
+  /**
+   * oha (MIT), the HTTP load tool of `opscrew benchmark` (feature 106): it can keep a fixed rate and
+   * count an answer's delay from when its request was due (the release assets `oha-linux-<arch>`).
+   */
+  oha: {
+    version: "1.17.0",
+    sha256: {
+      amd64: "85c6eb98066b8c8bd513b2dd96fafd8f9863249ea653606bae1ca2e3a75c43d2",
+      arm64: "0b360c858f6277a5fca691d38adbd2dbc8c344d049ddf1a12fee8a762351ea24",
+    },
+  },
+  /**
+   * M-Lab's own JavaScript client of its NDT 7 speed test (Apache-2.0, no dependencies), for
+   * `opscrew benchmark --internet` (feature 106). Its Go client is published as source only. When
+   * the version changes, change the URL and the SHA-256 of the npm tarball with it.
+   */
+  mlabNdt7: {
+    version: "0.1.5",
+    url: "https://registry.npmjs.org/@m-lab/ndt7/-/ndt7-0.1.5.tgz",
+    sha256: "fec1c72e4d5b45636d867faf6cccc60605f8837049c0a2df0c5e961bdb7bbfdf",
+  },
   /** The cosign release `sigstore/cosign-installer` installs; the installer verifies it. */
   cosign: {
     version: "v3.1.3",
@@ -1189,7 +1220,7 @@ export const PLATFORM_RUNNERS: Readonly<Partial<Record<string, PlatformRunnerPin
 /** A tool {@link TOOL_RELEASES} lists: every tool with a checksum per architecture. */
 export type ReleasedTool = Exclude<
   ToolKey,
-  "cosign" | "lynis" | "githubRunner" | "wrangler" | "hugo" | "linuxgsm"
+  "cosign" | "lynis" | "githubRunner" | "wrangler" | "hugo" | "linuxgsm" | "mlabNdt7"
 >;
 
 /**
@@ -1245,6 +1276,11 @@ export const TOOL_RELEASES: Record<
     tag: (v) => `v${v}`,
     asset: { amd64: () => "tini-static-amd64", arm64: () => "tini-static-arm64" },
     sha256SumFile: true,
+  },
+  oha: {
+    repo: "hatoo/oha",
+    tag: (v) => `v${v}`,
+    asset: { amd64: () => "oha-linux-amd64", arm64: () => "oha-linux-arm64" },
   },
 };
 

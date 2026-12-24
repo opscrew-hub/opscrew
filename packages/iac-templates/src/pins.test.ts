@@ -214,6 +214,8 @@ describe("pins.ts", () => {
     expect(Object.keys(IMAGES).sort()).toEqual(
       [
         "alloy",
+        "natsBox",
+        "rabbitmqPerfTest",
         "alpine",
         "beszel",
         "beszelAgent",
@@ -897,6 +899,7 @@ describe("the pin script's helpers", () => {
     expect(Object.keys(TOOL_RELEASES).sort()).toEqual([
       "age",
       "cloudflared",
+      "oha",
       "pack",
       "railpack",
       "supercronic",
