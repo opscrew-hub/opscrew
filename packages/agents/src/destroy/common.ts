@@ -930,6 +930,8 @@ export async function recordTeardown(
     url,
     provisionedPlanSha256: _provisioned,
     provisionedBy: _provisionedBy,
+    // No firewall is left that could hold the web ports to Cloudflare.
+    sharedWeb: _sharedWeb,
     ...kept
   } = plan.deployment;
   const recorded = approvals.flatMap((record) =>

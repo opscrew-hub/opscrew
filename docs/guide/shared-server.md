@@ -334,10 +334,12 @@ Design finds the website on the server and sets `target.sharedWeb: cloudflare` i
 plan. You never write it yourself. The first app's provision then limits ports 80 and 443 to
 Cloudflare's addresses.
 
-- The website's `provision` ends with this step, and its `status`, `verify` and `secure` repeat it
-  while the first app's plan doesn't have it. When the website was set up from the server's facts,
-  they can't always see that you already took the step. If you did, export the facts again and run
-  the website's interview with them.
+- Design says so, the website's `provision` ends with this step, and its `status`, `verify` and
+  `secure` repeat it until the first app's provision has changed the firewall. After its design
+  alone the ports are still open, so they then name only `opscrew provision`.
+- When the website was set up from the server's facts, they can't always see that you already took
+  the step. If you did, export the facts again and run the website's interview with them.
+- If the first app's plan can't be read, the website's commands say so and go on.
 - If the first app's plan disagrees with the websites on the server, the first app's provision stops
   before any change, names the website and says to run design.
 - If OpsCrew can't reach the server to check, provision warns and goes on, or stops, as it does for
@@ -346,9 +348,28 @@ Cloudflare's addresses.
   already there.
 
 After you remove the last website behind Cloudflare, `destroy` says that the first app's plan still
-limits the ports. Nothing breaks if you leave it. To open them again, run the same two commands.
+limits the ports. The bot or the game doesn't need them. But a later website that isn't behind
+Cloudflare's proxy needs the step below first.
 
-This step is only for Cloudflare. A website behind [Bunny.net](bunny.md), [Gcore](gcore.md) or
+### When a website can't be reached
+
+Once ports 80 and 443 are limited to Cloudflare, a website with DNS only, or behind another
+provider, can't be reached there, and its certificate can't be issued. This happens when such a
+website joins after one behind Cloudflare left, or when you switch the only website to DNS only. The
+website's design, `provision`, `status`, `verify` and `secure` say so. After the website's
+provision, run the same two commands in the first app's folder:
+
+```bash
+npx opscrew design
+npx opscrew provision
+```
+
+Design sees how the website is served and removes `target.sharedWeb`, and provision opens the ports
+to everyone.
+
+### Other providers and your own server
+
+The step is only for Cloudflare. A website behind [Bunny.net](bunny.md), [Gcore](gcore.md) or
 [Fastly](fastly.md) keeps ports 80 and 443 open, and the server's reverse proxy checks that each
 request came through that provider, as their guides describe.
 

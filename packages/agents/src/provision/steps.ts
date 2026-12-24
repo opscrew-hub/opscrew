@@ -4,7 +4,12 @@ import type { IacEngine, PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
 import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, type OneTimeCost } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  isCloudTarget,
+  type OneTimeCost,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
@@ -168,6 +173,15 @@ export function publicOutputs(outputs: Record<string, unknown>): Record<string, 
 }
 
 /**
+ * `deployment.sharedWeb` once the infrastructure is as `plan` asks (applied, or nothing to change):
+ * its `target.sharedWeb`, which the server's firewall has from then on (spec 108).
+ */
+export function appliedSharedWeb(plan: DeployPlan): Pick<DeployPlan["deployment"], "sharedWeb"> {
+  const sharedWeb = isCloudTarget(plan.target) ? plan.target.sharedWeb : undefined;
+  return sharedWeb === undefined ? {} : { sharedWeb };
+}
+
+/**
  * `opscrew/plan.yaml` after this run, for `record(otherApplied)`: the approvals (`approvals` is
  * read when called, so later ones count), the domain URL, the infrastructure apply (`iac`) and,
  * with `otherApplied`, a change on the server or in Portainer. A new deployment after
@@ -189,7 +203,7 @@ export function deploymentRecord(
 ): (otherApplied: boolean, current?: DeployPlan) => DeployPlan {
   const now = deps.clock.now().toISOString();
   const { plan, url, iac, approvals, setupFee } = input;
-  const { destroyedAt, url: _url, ...previous } = plan.deployment;
+  const { destroyedAt, url: _url, sharedWeb: _before, ...previous } = plan.deployment;
   const first = previous.lastApplyAt === undefined || destroyedAt !== undefined;
   return (otherApplied, current = plan) => {
     const deployment = {
@@ -197,6 +211,7 @@ export function deploymentRecord(
       ...(url ? { url } : {}),
       ...(iac.planHash && iac.applied ? { lastPlanHash: iac.planHash } : {}),
       ...(iac.applied || otherApplied ? { lastApplyAt: now } : {}),
+      ...appliedSharedWeb(plan),
     };
     const running = deployment.lastApplyAt === undefined ? plan.cost : startBilling(plan.cost, now);
     const recorded = {

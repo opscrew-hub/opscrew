@@ -210,8 +210,8 @@ export type SharedWeb = z.output<typeof SharedWebSchema>;
 
 /**
  * `target.sharedWeb` is only for an app without a website: one that serves the web decides with its
- * own `dns.proxied` (spec 108 D1). A native game serves none, whatever `app.port` says. Called from `DeployPlanObjectSchema`; a mail server refuses it
- * in `checkMailServer`.
+ * own `dns.proxied` (spec 108 D1). A native game serves none, whatever `app.port` says. Called from
+ * `DeployPlanObjectSchema`; a mail server refuses it in `checkMailServer`.
  */
 export function checkSharedWeb(
   plan: {

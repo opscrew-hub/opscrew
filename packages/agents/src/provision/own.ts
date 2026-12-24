@@ -14,7 +14,14 @@ import {
   planUndo,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine, PhaseName } from "@opscrew/contracts";
-import { OpsCrewError, type ProjectPaths, plural, sha256Hex, toPosixRelative } from "@opscrew/core";
+import {
+  lowerFirst,
+  OpsCrewError,
+  type ProjectPaths,
+  plural,
+  sha256Hex,
+  toPosixRelative,
+} from "@opscrew/core";
 import {
   addressUpdaterName,
   drillName,
@@ -129,12 +136,8 @@ import {
 } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
-import {
-  pastCloudflare,
-  portsNotShared,
-  sharedPortsStep,
-  sharedWebStep,
-} from "../status/other-apps";
+import { siteServing, webPortsBeside } from "../shares/web-ports";
+import { portsNotShared, sharedPortsStep } from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
 import { planCopiesOf } from "./autoscale";
 import {
@@ -546,27 +549,34 @@ export async function secondAppPortsStep(
 }
 
 /**
- * The second app's last line once its website is provisioned behind Cloudflare's proxy, while the
- * plan of its first app (`first`) leaves the server's web ports open to everyone (spec FR-10805):
+ * The second app's last line once its website is provisioned, while the firewall of its first app's
+ * (`first`) server doesn't fit how the site is served (spec FR-10805, FR-10807; {@link webPorts}):
  * the first app's next step, to take before the site's first deploy. None for any other app, or
- * once that plan has `target.sharedWeb`.
+ * once that step is taken.
  */
 export async function secondAppWebStep(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   first: Pick<FirstAppView, "plan"> | undefined,
 ): Promise<string[]> {
-  if (first === undefined || !pastCloudflare(plan, first.plan)) return [];
-  const ref = await readShares(deps.paths);
-  const root = ref !== undefined && "root" in ref ? ref.root : undefined;
-  const skip = root === undefined ? " Skip this when that plan already has it." : "";
+  const serving = siteServing(plan);
+  if (first === undefined || serving === undefined) return [];
+  const { notice } = await webPortsBeside(deps, serving, first.plan);
+  if (notice === undefined) return [];
   const when =
     plan.deployment.firstDeployAt === undefined
       ? " Take this step before this site's first deploy."
       : "";
-  return [
-    `Next: ${sharedWebStep(first.plan.app.name, root)}.${when} Until then, everyone can also reach this site past Cloudflare's proxy.${skip}`,
-  ];
+  const until =
+    notice.kind === "past"
+      ? "everyone can also reach this site past Cloudflare's proxy"
+      : "this site can't be reached";
+  // Without the first app's folder, its plan is the one the server's facts were exported with.
+  const skip =
+    notice.step === notice.reported
+      ? " Skip this if it was done after the server's facts were exported."
+      : "";
+  return [`Next: ${lowerFirst(notice.step)}${when} Until then, ${until}.${skip}`];
 }
 
 /** The stop when the plan shares another app's server but this computer has no reference to it. */

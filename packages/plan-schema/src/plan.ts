@@ -3504,6 +3504,12 @@ const DeployPlanFieldsSchema = z.strictObject({
       /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
       provisionedBy: z.string().min(1).optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
+      /**
+       * `target.sharedWeb` as the last apply left the server's firewall: until `opscrew provision`
+       * ran, the plan's own says only what it will be (spec 108). Absent: the web ports weren't
+       * held to Cloudflare for the other apps' websites.
+       */
+      sharedWeb: SharedWebSchema.optional(),
       /** When the first deploy `opscrew verify` saw succeed started; set once, never updated. */
       firstDeployAt: IsoDateTimeSchema.optional(),
       /** When `opscrew destroy` removed the infrastructure. */

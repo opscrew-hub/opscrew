@@ -204,6 +204,7 @@ import { releaseText, runningRelease } from "../shared/running-release";
 import { servesWeb } from "../shares/first-app";
 import type { OtherAppsServices } from "../shares/guard";
 import type { ServingThere } from "../shares/serving";
+import { siteServing, webPortsBeside } from "../shares/web-ports";
 import { vercelAdditions } from "./additions";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
@@ -978,6 +979,15 @@ async function priceOwnServer(
   const serving = await ownServerAccess(deps, input, requirements, noWeb, declaredPath, mail);
   const access = servingAccess(serving);
   const first = input?.shares?.first;
+  const proxied = serving === "proxy";
+  const site =
+    first === undefined || noWeb !== undefined
+      ? undefined
+      : {
+          proxied,
+          there: input?.shares?.there,
+          web: await webPortsBeside(deps, proxied ? "cloudflare" : "dns-only", first),
+        };
   const sizedFacts = noWeb === undefined ? facts : { ...facts, appKind: "worker" as const };
   const own = await buildOwnServerOption({
     facts: sizedFacts,
@@ -994,13 +1004,7 @@ async function priceOwnServer(
     ...(first === undefined
       ? {}
       : {
-          shares: sharedServerOption(
-            first,
-            input?.apps ?? [],
-            noWeb === undefined
-              ? { proxied: serving === "proxy", there: input?.shares?.there }
-              : undefined,
-          ),
+          shares: sharedServerOption(first, input?.apps ?? [], site),
         }),
     ...(extraDiskGb === undefined || extraDiskGb <= 0 ? {} : { extraDiskGb }),
   });
@@ -3178,10 +3182,19 @@ async function design(
   for (const line of homeLines) reporter.info(line);
   // A website next to an app with public ports: why it is served with DNS only (feature 108).
   const there = shares?.there;
+  // And whether the firewall of the server it shares fits how it is served, with the first app's step.
+  const siteServed = siteServing(plan);
+  const web =
+    shares === undefined || siteServed === undefined
+      ? undefined
+      : await webPortsBeside(deps, siteServed, shares.first);
   const sharedSiteLines = [
     ...(there?.why === "ports" && servesWeb(plan)
       ? [`This site is served with DNS only: ${besidePortsText(there.app)}.`]
       : []),
+    ...(web?.notice === undefined
+      ? []
+      : [`${web.notice.message} Once this app is provisioned, ${lowerFirst(web.notice.reported)}`]),
     ...beside.lines,
   ].map(say);
   for (const line of sharedSiteLines) reporter.info(line);

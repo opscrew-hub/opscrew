@@ -54,13 +54,13 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { runPhase } from "../shared/phase-status";
+import { sharedWebPortsCheck, siteWebPorts } from "../shares/web-ports";
 import {
   deployShell,
   RECORD_CERTIFICATES,
   readRenewalFailure,
   recordCertificateCheck,
 } from "../status/certificates";
-import { sitePastCloudflare } from "../status/other-apps";
 import {
   type CloudflareRanges,
   checkDeployRun,
@@ -386,12 +386,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     url = checkedUrl;
     github = await githubContext(deps, fetch);
 
-    // A second app's site whose first app doesn't limit the web ports to Cloudflare yet (108).
-    const past = await sitePastCloudflare(deps, plan);
+    // A second app's site that its first app's firewall doesn't fit yet (108).
+    const web = (await siteWebPorts(deps, plan))?.notice;
     const outcome = await runVerifyChecks({
       plan,
       flag,
-      ...(past !== undefined ? { pastCloudflare: past.reported } : {}),
+      ...(web?.kind === "past" ? { pastCloudflare: web.reported } : {}),
       ...(server !== undefined ? { server } : {}),
       resolver: options.resolver ?? defaultDnsResolver,
       fetch,
@@ -440,6 +440,8 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           flag,
         })
       : outcome.checks;
+    // Past Cloudflare's proxy is `origin-not-direct`'s, which tries it.
+    if (web?.kind !== "past") checked = [...checked, ...sharedWebPortsCheck(web)];
   }
   const say = (text: string) =>
     deps.redactor.redact(withoutRoute(replaceNames(text, hidden, "your server"), route));

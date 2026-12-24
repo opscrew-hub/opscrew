@@ -13,7 +13,6 @@ import {
   readServerAddresses,
 } from "../shared";
 import type { OwnHome } from "../shared/server-record";
-import type { PastCloudflare } from "../status/other-apps";
 
 /** How `opscrew secure` checks a server the user owns. Local state only; never committed. */
 export interface OwnSecureTarget {
@@ -59,25 +58,6 @@ export function firstAppHardeningCheck(first: string): CheckResult {
   return checkResult("server-hardening", "Server hardening", "info", "skip", message, {
     remediation: hint,
   });
-}
-
-/**
- * A second app's site that can also be reached past Cloudflare's proxy (`past`), as a check that
- * says so with the first app's step (spec 108, FR-10805); none once that step is taken, or for any
- * other app. `opscrew verify` tries it from outside.
- */
-export function sitePastCloudflareCheck(past: PastCloudflare | undefined): CheckResult[] {
-  if (past === undefined) return [];
-  return [
-    checkResult(
-      "web-only-from-cloudflare",
-      "Only Cloudflare reaches this site",
-      "medium",
-      "warn",
-      past.message,
-      { remediation: past.reported },
-    ),
-  ];
 }
 
 /**

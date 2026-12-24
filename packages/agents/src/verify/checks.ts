@@ -91,7 +91,8 @@ export interface VerifyCheckContext {
   ipv6Route?: () => Promise<boolean>;
   /**
    * What to do when the origin answers past Cloudflare's proxy on a server whose firewall is another
-   * app's (`sitePastCloudflare`), instead of this app's own next step.
+   * app's and doesn't hold the web ports to Cloudflare yet (`siteWebPorts`), instead of
+   * {@link firstAppOriginRemediation}.
    */
   pastCloudflare?: string;
   /**
@@ -910,6 +911,11 @@ export async function checkSensitiveFile(
 const OWN_ORIGIN_REMEDIATION =
   "Run `opscrew drift` to see whether OpsCrew's web filter (in Docker's DOCKER-USER chain) is missing or was changed, then `opscrew provision`: it shows the change that lets only Cloudflare's IP ranges reach ports 80 and 443 (published on IPv4 only). If a rule of your own in DOCKER-USER comes before OpsCrew's (`sudo iptables -S DOCKER-USER`), or another program listens on port 443 over IPv6, remove it.";
 
+/** {@link OWN_ORIGIN_REMEDIATION} for a second app: the cloud firewall is its first app's. */
+function firstAppOriginRemediation(first: string): string {
+  return `This server's firewall belongs to "${first}". In its project, run \`opscrew drift\` to see whether its rules for ports 80 and 443 were changed, then \`opscrew provision\`, which puts them back.`;
+}
+
 /**
  * The origin check on a server the user owns behind OpsCrew's web filter: 443 must not answer on
  * its IPv4 address (already probed: `open4`) nor, when it has one and this computer can reach
@@ -924,6 +930,8 @@ async function ownOriginResult(
   const id = "origin-not-direct";
   const title = "The server is not reachable around Cloudflare";
   const ipv6 = ctx.server?.ipv6;
+  const { target } = ctx.plan;
+  const first = target.provider === "own" ? target.shares?.app : undefined;
   // `undefined`: this computer cannot try the IPv6 address.
   const open6 =
     ipv6 === undefined
@@ -938,7 +946,11 @@ async function ownOriginResult(
       "medium",
       "fail",
       `Port 443 on your server's ${where} answers directly, so visitors can reach it around Cloudflare's protection.`,
-      { remediation: ctx.pastCloudflare ?? OWN_ORIGIN_REMEDIATION },
+      {
+        remediation:
+          ctx.pastCloudflare ??
+          (first === undefined ? OWN_ORIGIN_REMEDIATION : firstAppOriginRemediation(first)),
+      },
     );
   }
   const note =

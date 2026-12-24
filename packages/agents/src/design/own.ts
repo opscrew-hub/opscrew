@@ -1,5 +1,5 @@
 import type { ComputeCatalog, ComputeOffer, Currency } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { listText, lowerFirst, OpsCrewError } from "@opscrew/core";
 import { EDGE_PROXIES, type EdgeProxy, edgeProxy } from "@opscrew/iac-templates";
 import {
   type CostEstimate,
@@ -20,6 +20,7 @@ import { deepDomainProblem } from "../shared/deep-domain";
 import type { MemoryLimit } from "../shared/memory";
 import { isUnpriced } from "../shared/unpriced";
 import type { ServingThere } from "../shares/serving";
+import type { WebPorts } from "../shares/web-ports";
 import { type Components, memoryText } from "./components";
 import { convertMoney } from "./cost";
 import { MAIL_SERVER_BACKUPS_NOTE } from "./mail-server";
@@ -202,6 +203,8 @@ export interface SharedSiteServing {
   proxied: boolean;
   /** The app there that decides it (`servingThere`); absent when none does (feature 108). */
   there?: ServingThere | undefined;
+  /** What the server's firewall lets in, and whether that fits this site (`webPorts`). */
+  web: WebPorts;
 }
 
 /** Why a website next to an app with public ports is served with DNS only (spec FR-10802). */
@@ -211,44 +214,65 @@ export function besidePortsText(app: string): string {
 
 /**
  * What a second app's option says of how its website is served beside the first app (`app`): its
- * summary's sentence and its trade-off.
+ * summary's sentences and its trade-off.
  */
 function sharedServedText(
   app: string,
   site: SharedSiteServing,
 ): { summary: string; tradeoff: string } {
-  const { proxied, there } = site;
-  if (there?.why === "ports") {
-    const why = besidePortsText(there.app);
+  const { proxied, there, web } = site;
+  const why = there?.why === "ports" ? besidePortsText(there.app) : undefined;
+  // As another website there is; the first app's own is what its plan sets.
+  const other = there?.why === "web" && there.app !== app ? there.app : undefined;
+  const asOther = other === undefined ? "" : `, as "${other}" is`;
+  const { notice } = web;
+  if (!proxied && notice !== undefined) {
+    // The first app's design opens the ports only once this app's record says how it is served.
+    const served = why === undefined ? `${asOther}. ` : `: ${why}. `;
+    return {
+      summary: `The app is served with DNS only${served}${notice.message} Once this app is provisioned, ${lowerFirst(notice.reported)}`,
+      tradeoff: `DNS only${served}${notice.message} Provision ends with the step that changes it.`,
+    };
+  }
+  if (why !== undefined) {
     return {
       summary: `The app is served with DNS only: ${why}. The server lets everyone reach ports 80 and 443.`,
       tradeoff: `DNS only: ${why}. The server answers everyone on ports 80 and 443.`,
     };
   }
-  // The first app has no website: its plan holds the firewall, and the first site there changes it.
-  if (there === undefined) {
+  // The first app has a website: its plan holds the firewall, and this site follows it.
+  if (there?.app === app) {
     return proxied
       ? {
-          summary: `The app is served behind Cloudflare's proxy. "${app}" has no website, so its plan still lets everyone reach ports 80 and 443: provision ends with the step that lets only Cloudflare's addresses reach them.`,
-          tradeoff: `Served behind Cloudflare's proxy: until you take the step in the folder of "${app}" that provision ends with, the server also answers everyone else on ports 80 and 443.`,
+          summary: `The app is served behind Cloudflare's proxy: the server's firewall lets only Cloudflare's addresses reach ports 80 and 443, as the plan of "${app}" sets it.`,
+          tradeoff: `Served behind Cloudflare's proxy, as "${app}" is: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it.`,
         }
       : {
-          summary:
-            "The app is served with DNS only: the server lets everyone reach ports 80 and 443.",
-          tradeoff:
-            "DNS only: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.",
+          summary: `The app is served with DNS only: the server lets everyone reach ports 80 and 443, as the plan of "${app}" sets it.`,
+          tradeoff: `DNS only, as "${app}" is: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.`,
         };
   }
-  const plan = there.app === app ? `, as the plan of "${app}" sets it` : "";
-  return proxied
-    ? {
-        summary: `The app is served behind Cloudflare's proxy${there.app === app ? "" : `, as "${there.app}" is`}: the server's firewall lets only Cloudflare's addresses reach ports 80 and 443${plan === "" ? `, once the plan of "${app}" says so` : plan}.`,
-        tradeoff: `Served behind Cloudflare's proxy, as "${there.app}" is: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it${plan === "" ? `, once the plan of "${app}" says so` : ""}.`,
-      }
-    : {
-        summary: `The app is served with DNS only${there.app === app ? "" : `, as "${there.app}" is`}: the server lets everyone reach ports 80 and 443${plan}.`,
-        tradeoff: `DNS only, as "${there.app}" is: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.`,
-      };
+  // It has none: the firewall is as its last provision left it.
+  if (!proxied) {
+    return {
+      summary: `The app is served with DNS only${asOther}: the server lets everyone reach ports 80 and 443.`,
+      tradeoff: `DNS only${asOther}: the server answers everyone on ports 80 and 443, and Cloudflare only answers DNS, so it neither hides nor protects the server.`,
+    };
+  }
+  if (notice === undefined) {
+    return {
+      summary: `The app is served behind Cloudflare's proxy${asOther}. The firewall of "${app}"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
+      tradeoff: `Served behind Cloudflare's proxy${asOther}: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it.`,
+    };
+  }
+  return {
+    summary: `The app is served behind Cloudflare's proxy${asOther}. ${
+      web.planned === "cloudflare"
+        ? `The firewall of "${app}"'s server still lets everyone reach ports 80 and 443, though its plan already has target.sharedWeb`
+        : `"${app}" has no website, so its plan still lets everyone reach ports 80 and 443`
+    }: provision ends with the step that lets only Cloudflare's addresses reach them.`,
+    tradeoff: `Served behind Cloudflare's proxy${asOther}: until you take the step in the project of "${app}" that provision ends with, the server also answers everyone else on ports 80 and 443.`,
+  };
 }
 
 /** The other apps' memory limits as a memory line names them: `"shop" 1024 MB`. */

@@ -347,18 +347,24 @@ describe("design for a second app on the server of another app", () => {
           target: { ...plan.target, ...planned },
           deployment: { ...plan.deployment, ...applied },
         });
+      /** The option's summary, and in `said` what design prints. */
+      let said = "";
       const summary = async (options: Parameters<typeof secondApp>[0]) => {
         const app = await secondApp(options);
         const { chosen } = await design(app);
-        expect(app.deps.reporter.text()).toContain(chosen.summary);
+        said = app.deps.reporter.text();
         return chosen.summary;
       };
       // Behind Cloudflare: held already, or only in the plan.
       expect(await summary({ plan: bot(limits, limits) })).toContain(
         `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
       );
+      expect(said).not.toContain("Once this app is provisioned");
       expect(await summary({ plan: bot(limits, {}) })).toContain(
         `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server still lets everyone reach ports 80 and 443, though its plan already has target.sharedWeb: provision ends with the step that lets only Cloudflare's addresses reach them.`,
+      );
+      expect(said).toContain(
+        'Once this app is provisioned, in the project of "shop", run `opscrew provision`: its plan already has target.sharedWeb: cloudflare',
       );
       // Not behind it: a leftover limit keeps visitors away.
       const cut = `This site can't be reached: the firewall of "shop"'s server lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy. Once this app is provisioned, in the project of "shop", run \`opscrew design\`, then \`opscrew provision\`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443.`;
@@ -366,6 +372,7 @@ describe("design for a second app on the server of another app", () => {
       const alone = await summary({ plan: bot(limits, limits), ...elsewhere });
       expect(alone).toContain(`The app is served with DNS only. ${cut}`);
       expect(alone).not.toContain("the server lets everyone reach");
+      expect(said).toContain(cut);
       const ports = await summary({
         plan: bot(limits, limits, botPlan("shop", [3000])),
         memoryGb: 8,
