@@ -367,6 +367,45 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     1_500_000,
   );
 
+  it.concurrent.each(["postgres", "mysql"] as const)(
+    "plans nothing for what Azure and its user change of a %s database, such as a larger disk (#558)",
+    async (engine) => {
+      const azure = new FakeResourceManager();
+      const sets = ["database.zoneRedundant=true", "database.storageGb=64"];
+      const app = { compute: "app-service", engine, sets, at: await listen(azure) } as const;
+      const { deps, again, apply, parts } = await designed(app);
+      await apply((await again()).planSummary);
+      const disk = async () => (await parts()).is?.settings["database.storageGb"];
+      expect(await disk()).toBe(64);
+      azure.ageDatabase(engine);
+      const { planSummary } = await again();
+      expect(differences(planSummary.planJson)).toEqual([]);
+      expect(planSummary.changes).toEqual([]);
+
+      // The state has it from here on, and a later design counts it.
+      await apply(planSummary);
+      expect(await disk()).toBe(128);
+      const design = (...setFlags: string[]) =>
+        runAzureDesign(deps, { optionId: "azure-balanced", setFlags, preview: true });
+      const { plan, target } = await design();
+      expect(target.components.database?.config.storageGb).toBe(128);
+      expect((await again(plan)).planSummary.changes.map(({ type }) => type)).not.toContain(
+        `azurerm_${engine === "mysql" ? "mysql" : "postgresql"}_flexible_server`,
+      );
+      await expect(design("database.storageGb=256")).rejects.toThrow(/disk of 128 GB/);
+
+      // A server that is made anew gets the size that was chosen for it.
+      const anew = await design("database.geoRedundantBackup=false", "database.storageGb=256");
+      const { planSummary: second } = await again(anew.plan);
+      expect([...plannedChanges(second).deleted]).toEqual(["database"]);
+      const made = second.changes.find(({ type }) => type.endsWith("_flexible_server"));
+      expect(made?.action).toBe("replace");
+      expect(differences(second.planJson).join("\n")).toMatch(/128.* -> .*(?:256|262144)/);
+      expect(unanswered).toEqual([]);
+    },
+    1_500_000,
+  );
+
   it("says of a later design what the engine then plans to delete", async () => {
     const at = await listen(new FakeResourceManager());
     const app = { compute: "container-apps", engine: "postgres", sets: [], at } as const;

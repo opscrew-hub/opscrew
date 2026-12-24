@@ -187,6 +187,34 @@ export class FakeResourceManager {
     }
   }
 
+  /**
+   * What a database's server is after a while, by Azure's doing or its user's: its disk has grown to
+   * 128 GB, it runs in its standby's zone since a failure, on a newer version, and with settings of
+   * the user's own.
+   */
+  ageDatabase(engine: "postgres" | "mysql"): void {
+    const mysql = engine === "mysql";
+    const server = this.one(`Microsoft.DBfor${mysql ? "MySQL" : "PostgreSQL"}/flexibleServers`);
+    const properties = server.properties as Json;
+    const standby = properties.highAvailability as Json;
+    [properties.availabilityZone, standby.standbyAvailabilityZone] = [
+      standby.standbyAvailabilityZone,
+      properties.availabilityZone,
+    ];
+    properties.version = mysql ? "9.5" : "17";
+    properties.maintenanceWindow = {
+      customWindow: "Enabled",
+      dayOfWeek: 3,
+      startHour: 2,
+      startMinute: 0,
+    };
+    Object.assign(
+      properties.storage as Json,
+      { storageSizeGB: 128 },
+      mysql ? { autoIoScaling: "Enabled", iops: 684 } : { autoGrow: "Enabled", iops: 500, tier: "P10" },
+    );
+  }
+
   #role(url: URL, path: string): Json | undefined {
     const wanted = /roleName eq '([^']+)'/.exec(url.searchParams.get("$filter") ?? "")?.[1];
     const role = (name: string) => ({

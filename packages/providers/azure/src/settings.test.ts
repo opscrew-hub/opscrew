@@ -153,12 +153,11 @@ describe("the infrastructure of an app on Azure (#540)", () => {
       const { database } = design(["mysql"], sets).components;
       return database?.monthlyCostUsd;
     };
-    const { flexibleMysqlD2adsSingleMonthly: single, privateDnsZoneMonthly: zone } =
-      AZURE_UNIT_RATES_USD;
-    expect(priced(["database.sku=GP_Standard_D2ads_v5"])).toBe(single + zone);
+    const zone = AZURE_UNIT_RATES_USD.privateDnsZoneMonthly;
+    expect(priced(["database.sku=GP_Standard_D2ads_v5"])).toBeCloseTo(128.51 + zone);
     // Two servers, on the smallest size that can have a second.
     const redundant = ["database.zoneRedundant=true"];
-    expect(priced(redundant)).toBe(2 * single + zone);
+    expect(priced(redundant)).toBeCloseTo(2 * 128.51 + zone);
     expect(files(design(["mysql"], redundant))["database.tf"]).toContain('"GP_Standard_D2ads_v5"');
   });
 
@@ -213,6 +212,37 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(files(design([], ["compute=app-service"]))["compute.tf"]).toContain(
       "    ignore_changes = [app_settings, connection_string, site_config[0].application_stack]\n",
     );
+  });
+
+  it("leaves to Azure and its user what they change of a database (#558)", () => {
+    const left = (kind: string, ...sets: string[]) =>
+      /\n {4}ignore_changes = \[(.+)\]\n/.exec(
+        files(design([kind], sets))["database.tf"] ?? "",
+      )?.[1];
+    // A smaller disk than there is, or an older version, would make the database anew.
+    const postgres = "auto_grow_enabled, maintenance_window, storage_mb, version, zone";
+    expect(left("postgres")).toBe(postgres);
+    expect(left("postgres", "database.zoneRedundant=true")).toBe(
+      `${postgres}, high_availability[0].standby_availability_zone`,
+    );
+    for (const sets of [[], ["database.zoneRedundant=true"]]) {
+      expect(left("mysql", ...sets)).toBe("maintenance_window, storage, version");
+    }
+  });
+
+  it("makes a database with the disk that is asked for, of a size that Azure has (#558)", () => {
+    const disk = (kind: string, ...sets: string[]) =>
+      /(?:storage_mb|size_gb)\s+= (\d+)/.exec(
+        files(design([kind], sets))["database.tf"] ?? "",
+      )?.[1];
+    expect(disk("postgres")).toBe("32768");
+    expect(disk("postgres", "database.storageGb=128")).toBe("131072");
+    expect(disk("mysql")).toBe("32");
+    expect(disk("mysql", "database.storageGb=100")).toBe("100");
+    expect(() => design(["postgres"], ["database.storageGb=100"])).toThrow(/32, 64, 128/);
+    for (const wrong of ["19", "20.5", "20000", "large"]) {
+      expect(() => design(["mysql"], [`database.storageGb=${wrong}`])).toThrow(/from 20 to 16384/);
+    }
   });
 
   it("asks a new version on Container Apps whether it listens before anybody gets it", () => {
@@ -317,6 +347,146 @@ describe("the price of an app on Azure (#540)", () => {
     expect(price([])).toBeCloseTo(49.64 + 3.68 + 0.5);
     expect(price(["database.sku=B_Standard_B2ms"])).toBeCloseTo(99.28 + 3.68 + 0.5);
     expect(price(["database.sku=GP_Standard_D2ds_v5"])).toBeCloseTo(129.94 + 3.68 + 0.5);
+  });
+
+  /**
+   * A month of each size in East US 2, by Azure's own price list
+   * (https://prices.azure.com/api/retail/prices, 730 hours a month).
+   */
+  const LISTED: Record<string, Record<string, number>> = {
+    postgres: {
+      B_Standard_B1ms: 12.41,
+      B_Standard_B2s: 49.64,
+      B_Standard_B2ms: 99.28,
+      GP_Standard_D2ds_v5: 129.94,
+      GP_Standard_D4ds_v5: 259.88,
+      MO_Standard_E2ds_v5: 182.5,
+    },
+    mysql: {
+      B_Standard_B1ms: 12.41,
+      B_Standard_B2s: 49.64,
+      GP_Standard_D2ads_v5: 124.83,
+      GP_Standard_D8ads_v5: 499.32,
+      MO_Standard_E4ads_v5: 344.85,
+    },
+    cache: {
+      Balanced_B0: 11.68,
+      Balanced_B1: 23.36,
+      Balanced_B5: 113.88,
+      MemoryOptimized_M10: 157.68,
+    },
+    "app-service": { B1: 12.41, B2: 24.82, P0v3: 56.58, P1v3: 113.15 },
+    "vm-compose": { Standard_B2ats_v2: 6.86, Standard_B2as_v2: 54.9, Standard_D2as_v5: 62.78 },
+  };
+  const PRESETS = ["lean", "balanced", "production-ha"] as const;
+  const listed = (kind: string, size = "") => {
+    const price = LISTED[kind]?.[size];
+    if (price === undefined) throw new Error(`The files have ${size || "no size"} for ${kind}.`);
+    return price;
+  };
+  const read = (text: string, pattern: RegExp) => pattern.exec(text)?.[1] ?? "";
+  /** Each of `one` with each of `other`. */
+  const pairs = (one: readonly string[][], other: readonly string[][]) =>
+    one.flatMap((left) => other.map((right) => [...left, ...right]));
+  const each = (path: string, values: readonly (string | number | boolean)[]) => [
+    [],
+    ...values.map((value) => [`${path}=${value}`]),
+  ];
+  const changed = (services: string[], preset: AzurePreset, sets: string[]) =>
+    applyAzureOverrides(designed(services, preset).target, sets);
+
+  it.each(["postgres", "mysql"])(
+    "is of the %s server in the files, whatever changes its size (#558)",
+    (kind) => {
+      const settings = pairs(
+        each("database.sku", Object.keys(LISTED[kind] ?? {})),
+        pairs(each("database.zoneRedundant", [true, false]), each("database.storageGb", [64, 512])),
+      );
+      for (const preset of PRESETS) {
+        for (const sets of settings) {
+          const { target } = changed([kind], preset, sets);
+          const { "database.tf": text = "" } = files(target);
+          const megabytes = Number(read(text, /storage_mb\s+= (\d+)/));
+          const disk = megabytes / 1024 || Number(read(text, /size_gb\s+= (\d+)/));
+          const servers = text.includes('mode = "ZoneRedundant"') ? 2 : 1;
+          const server = listed(kind, read(text, /sku_name\s+= "(.+)"/));
+          const by = [preset, ...sets].join(" ");
+          expect(target.components.database?.monthlyCostUsd, by).toBeCloseTo(
+            servers * (server + 0.115 * disk) + 0.5,
+            1,
+          );
+        }
+      }
+    },
+  );
+
+  it("is of the cache in the files, whatever changes its size (#558)", () => {
+    const settings = pairs(
+      each("cache.sku", Object.keys(LISTED.cache ?? {})),
+      each("cache.highAvailability", [true, false]),
+    );
+    for (const preset of PRESETS) {
+      for (const sets of settings) {
+        const { target } = changed(["redis"], preset, sets);
+        const { "cache.tf": text = "" } = files(target);
+        const nodes = /highAvailability\s+= "Enabled"/.test(text) ? 2 : 1;
+        const node = listed("cache", read(text, /sku = \{\s+name = "(.+)"/));
+        const by = [preset, ...sets].join(" ");
+        const price = target.components.cache?.monthlyCostUsd;
+        expect(price, by).toBeCloseTo(nodes * node + PRIVATE_ADDRESS, 1);
+      }
+    }
+  });
+
+  it("is of the compute in the files, whatever changes its size (#558)", () => {
+    const price = {
+      "app-service": (text: string) => listed("app-service", read(text, /sku_name\s+= "(.+)"/)),
+      // With its disk and its address.
+      "vm-compose": (text: string) =>
+        listed("vm-compose", read(text, /\n {2}size\s+= "(.+)"/)) + 1.54 + 3.65,
+      // Of the copies that always run, by their size; without one, a third of a copy.
+      "container-apps": (text: string) => {
+        const copies = Number(read(text, /min_replicas = (\d+)/));
+        const cpu = Number(read(text, /cpu\s+= ([\d.]+)/));
+        const memory = Number(read(text, /memory = "([\d.]+)Gi"/));
+        return (copies || 1 / 3) * (32.2 * cpu + 7.9 * memory) + 25.55;
+      },
+    };
+    const settings = {
+      "app-service": each("compute.sku", Object.keys(LISTED["app-service"] ?? {})),
+      "vm-compose": each("compute.vmSize", Object.keys(LISTED["vm-compose"] ?? {})),
+      "container-apps": pairs(each("compute.minReplicas", [0, 1, 2, 5]), [
+        [],
+        ["compute.cpu=0.25", "compute.memoryGb=0.5"],
+        ["compute.cpu=2", "compute.memoryGb=4"],
+      ]),
+    };
+    for (const preset of PRESETS) {
+      for (const kind of ["app-service", "vm-compose", "container-apps"] as const) {
+        for (const sets of settings[kind]) {
+          const { target } = changed([], preset, [`compute=${kind}`, ...sets]);
+          const { "compute.tf": text = "" } = files(target);
+          const by = [preset, kind, ...sets].join(" ");
+          expect(target.components.compute?.monthlyCostUsd, by).toBeCloseTo(price[kind](text), 1);
+        }
+      }
+    }
+  });
+
+  it("says of a size without a price that it isn't in the total, and guesses none (#558)", () => {
+    for (const [services, flag, component, rest] of [
+      [["postgres"], "database.sku=GP_Standard_D2s_v9", "database", 0.5],
+      [["mysql"], "database.sku=GP_Standard_D2s_v9", "database", 0.5],
+      [["redis"], "cache.sku=Balanced_B2", "cache", PRIVATE_ADDRESS],
+      [[], "compute.sku=S1", "compute", 0],
+    ] as const) {
+      const { target, warnings } = changed([...services], "lean", [flag]);
+      expect(target.components[component]?.monthlyCostUsd, flag).toBeCloseTo(rest);
+      expect(warnings.join("\n"), flag).toMatch(
+        new RegExp(`no price for ${flag.replace("=", " ")}.*total`),
+      );
+    }
+    expect(changed(["postgres", "redis"], "lean", []).warnings).toEqual([]);
   });
 
   it("is the same in an alternative as after choosing it", () => {
