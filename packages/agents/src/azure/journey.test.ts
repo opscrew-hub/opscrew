@@ -50,6 +50,8 @@ const UNIQUE = createHash("sha256")
   .slice(0, 8);
 /** What Azure runs until the first deploy. */
 const SAMPLE = "mcr.microsoft.com/dotnet/samples:aspnetapp";
+/** What somebody gave a setting of the web app in Azure's portal. */
+const USERS_VALUE = "what-only-the-user-knows";
 /** The name Azure gives the server's public address. */
 const SERVER_NAME = "shop-1.westeurope.cloudapp.azure.com";
 
@@ -400,6 +402,10 @@ interface DeployOptions {
   cancelled?: boolean;
   /** App Service answers with the old version after it was told to stop. */
   goesOn?: boolean;
+  /** The words of `az` that fail while the version before is put back; `INT`: that step is ended. */
+  refuses?: string;
+  /** Azure doesn't finish what a cancelled run asked of it while this one waits. */
+  busy?: boolean;
 }
 
 /** Runs the deploy workflow's steps in a shell, up to one that fails, and then those for that. */
@@ -433,6 +439,7 @@ async function deploy(
     await writeFile(join(state, "revisions"), `${SAMPLE}\n`);
     await writeFile(join(state, "ready"), "1");
     for (const file of ["image", "serves"]) await writeFile(join(state, file), SAMPLE);
+    await writeFile(join(state, "settings"), "USERS_OWN\n");
   }
   await writeFile(join(state, `version-${sha}`), version);
   for (const [name, content] of [
@@ -466,10 +473,33 @@ az() {
   { printf '%s\\037' "$@"; printf '\\036'; } >> "$FAKE/az"
   # The value of a flag.
   of() { local flag=$1; shift; while [ $# -gt 0 ]; do if [ "$1" = "$flag" ]; then echo "$2"; fi; shift; done; }
+  settings() {
+    sort -u "$STATE/settings" | while read -r name; do
+      printf '%s{"name":"%s","value":"%s"}' "$comma" "$name" "${USERS_VALUE}"; comma=,
+    done
+  }
+  if [ "$RESTORING" = true ]; then
+    case "$*" in
+      *"$REFUSES"*)
+        # What it was given may be in what it says.
+        echo "az failed: $(cat "$FAKE/opscrew-settings.json" 2>/dev/null)" >&2
+        return 1 ;;
+      "webapp config container"*)
+        if [ "$REFUSES" = INT ] && [ ! -e "$FAKE/ended" ]; then touch "$FAKE/ended"; kill -INT $$; kill -TERM $$; fi ;;
+    esac
+  fi
   revision() { local name; name=$(of --"$1" "\${@:2}"); sed -n "\${name##*--}p" "$STATE/revisions"; }
   case "$1 $2 $3" in
     "containerapp show "*)
-      local latest; latest=$(wc -l < "$STATE/revisions")
+      local latest state=Succeeded
+      if [ -e "$STATE/pending" ]; then
+        state=InProgress
+        echo x >> "$FAKE/looked"
+        if [ "$BUSY" = false ] && [ "$(wc -l < "$FAKE/looked")" -gt 2 ]; then
+          cat "$STATE/pending" >> "$STATE/revisions"; rm "$STATE/pending"; state=Succeeded
+        fi
+      fi
+      latest=$(wc -l < "$STATE/revisions")
       if [ "$latest" -gt "$(cat "$STATE/ready")" ]; then
         echo x >> "$FAKE/waited"
         case "$(behaves "$(tail -n 1 "$STATE/revisions")")" in
@@ -477,8 +507,10 @@ az() {
           *) if [ "$(wc -l < "$FAKE/waited")" -gt 2 ]; then echo "$latest" > "$STATE/ready"; fi ;;
         esac
       fi
-      echo "shop--$latest|shop--$(cat "$STATE/ready")|shop--$latest.example.azure" ;;
-    "containerapp update "*) of --image "$@" >> "$STATE/revisions" ;;
+      echo "shop--$latest|shop--$(cat "$STATE/ready")|shop--$latest.example.azure|$state" ;;
+    "containerapp update "*)
+      if [ "$CANCELLED" = true ]; then of --image "$@" > "$STATE/pending"; exit 143; fi
+      of --image "$@" >> "$STATE/revisions" ;;
     "containerapp revision copy") revision from-revision "$@" >> "$STATE/revisions" ;;
     "containerapp revision show")
       case "$(of --query "$@")" in
@@ -493,7 +525,23 @@ az() {
     "webapp config show") echo "DOCKER|$(cat "$STATE/image")" ;;
     "webapp config container") of --container-image-name "$@" > "$STATE/image" ;;
     "webapp config appsettings")
-      if [ "$4" = list ]; then echo '[{"name":"PORT","value":"3000"}]'; fi ;;
+      case "$4 $(of --query "$@")" in
+        "list [].name") cat "$STATE/settings" ;;
+        "list "*) comma=""; echo "[$(settings)]" ;;
+        "set "*)
+          while [ "$1" != --settings ]; do shift; done
+          case "$2" in
+            @*) grep -o '"name":"[^"]*"' "\${2#@}" | cut -d '"' -f 4 >> "$STATE/settings" ;;
+            *) shift; printf '%s\\n' "\${@%%=*}" >> "$STATE/settings" ;;
+          esac
+          sort -u -o "$STATE/settings" "$STATE/settings" ;;
+        "delete "*)
+          while [ "$1" != --setting-names ]; do shift; done
+          shift
+          printf '%s\\n' "$@" > "$FAKE/deleted"
+          grep -vxF -f "$FAKE/deleted" "$STATE/settings" > "$FAKE/left" || true
+          cp "$FAKE/left" "$STATE/settings" ;;
+      esac ;;
   esac
   case "$1 $2" in
     "network public-ip") echo "${SERVER_NAME}" ;;
@@ -541,6 +589,9 @@ ${filled(step.run)}`;
         FAILS: fails,
         CANCELLED: String(options.cancelled ?? false),
         GOES_ON: String(options.goesOn ?? false),
+        RESTORING: String(step.if !== undefined),
+        REFUSES: options.refuses ?? "nothing",
+        BUSY: String(options.busy ?? false),
         GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: "77",
         GITHUB_RUN_ATTEMPT: "2",
@@ -907,7 +958,9 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
     expect((await run("good", "starts")).failed).toBe(false);
     const second = await run("bad2", "crashes");
     expect(second.failed).toBe(true);
-    expect(second.log).toMatch(/The version before it runs again\./);
+    expect(second.log).toMatch(
+      /The version before it runs again\. What the new version changed in the database stays\./,
+    );
     expect(second.log).toMatch(/cat \S*opscrew\/failed\.log/);
     expect(composed(second).services.app).toMatchObject({
       image: "opscrew-app:good",
@@ -1005,8 +1058,12 @@ describe("a new version that doesn't start on Azure (#540)", () => {
       (await readFile(join(root, "azure-state", file), "utf8")).trim().split("\n");
     return {
       now,
-      run: async (sha: string, options: DeployOptions = {}) =>
-        deploy(root, await workflow(), azure, { sha, ...options }),
+      /** `change`: what is another in this version's workflow. */
+      run: async (sha: string, options: DeployOptions = {}, change = (text: string) => text) =>
+        deploy(root, change(await workflow()), azure, { sha, ...options }),
+      /** Another behaviour of a version that was deployed. */
+      behave: (sha: string, version: Version) =>
+        writeFile(join(root, `azure-state/version-${sha}`), version),
     };
   };
 
@@ -1024,7 +1081,9 @@ describe("a new version that doesn't start on Azure (#540)", () => {
       expect(failed).toBe(true);
       expect(log).toMatch(/^::error title=The new version didn't start::/m);
       expect(log).toMatch(says);
-      expect(log).toMatch(/^::notice title=The version before it runs again::/m);
+      expect(log).toMatch(
+        /^::notice title=The version before it runs again::.*What the new version changed in the database stays\./m,
+      );
       const runs =
         compute === "app-service"
           ? await now("serves")
@@ -1039,7 +1098,9 @@ describe("a new version that doesn't start on Azure (#540)", () => {
       const { run, now } = await app(compute);
       const { failed, log } = await run("bad", { version: "never starts" });
       expect(failed).toBe(true);
-      expect(log).toMatch(/::error title=No version ran before it::.*until a deploy works/);
+      expect(log).toMatch(
+        /::error title=No version ran before it::.*nothing to put back.*may be down until a deploy works/,
+      );
       const kept = await now(compute === "app-service" ? "serves" : "revisions");
       expect(kept.at(-1)).toMatch(/:bad$/);
       // The next good one isn't in its way.
@@ -1065,6 +1126,91 @@ describe("a new version that doesn't start on Azure (#540)", () => {
     expect(await now("serves")).toEqual([expect.stringMatching(/:good$/)]);
   });
 
+  it.each([
+    "webapp stop",
+    "webapp config appsettings list",
+    "webapp config appsettings set",
+    "webapp config container set",
+    "INT",
+  ])(
+    "starts App Service also when putting the version back ends at %s, and says so",
+    async (refuses) => {
+      const { run, now } = await app("app-service");
+      await run("good");
+      const deployed = await run("bad", { version: "never starts", refuses });
+      expect(deployed.failed).toBe(true);
+      expect(deployed.log).toMatch(
+        /^::error title=The app may be down::.*couldn't be put back.*may be down until a deploy works/m,
+      );
+      expect(deployed.log).not.toMatch(/runs again::/);
+      // The settings can hold what somebody put there by hand.
+      expect(deployed.log).not.toContain(USERS_VALUE);
+      expect(askedOf(deployed, "webapp").at(-1)).toBe("start");
+      expect(await now("serves")).toHaveLength(1);
+    },
+  );
+
+  it("says so when App Service can't even be started again", async () => {
+    const { run } = await app("app-service");
+    await run("good");
+    const { log } = await run("bad", { version: "never starts", refuses: "webapp start" });
+    expect(log).toMatch(/^::error title=The app may be down::/m);
+  });
+
+  it("takes a setting away again that only the new version had on App Service", async () => {
+    const { run, now } = await app("app-service");
+    await run("good");
+    const before = await now("settings");
+    expect(before).toEqual(expect.arrayContaining(["USERS_OWN", "APP_SECRET", "PORT"]));
+    const added = (text: string) =>
+      text.replace(/( +)"APP_SECRET=/, '$1"ONLY_NEW=1" \\\n$1"AND_THIS=2" \\\n$&');
+    const { calls, log } = await run("bad", { version: "never starts" }, added);
+    expect(calls.flat()).toContain("ONLY_NEW=1");
+    expect(log).toMatch(/runs again::/);
+    expect(await now("settings")).toEqual(before);
+  });
+
+  it("waits on Container Apps for what a cancelled run asked, and then puts the version back", async () => {
+    const { run, now } = await app("container-apps");
+    await run("good");
+    const { failed, log } = await run("next", { cancelled: true });
+    expect(failed).toBe(true);
+    expect(log).toMatch(/::notice title=The version before it runs again::/);
+    expect((await now("revisions")).at(-1)).toMatch(/:good$/);
+    expect(await now("ready")).toEqual(["4"]);
+  });
+
+  it("says so when Azure doesn't finish that in time, and claims nothing", async () => {
+    const { run } = await app("container-apps");
+    await run("good");
+    const { log } = await run("next", { cancelled: true, busy: true });
+    expect(log).toMatch(/^::warning title=Azure is still at work::/m);
+    expect(log).toMatch(/still runs::.*may still replace it/);
+    expect(log).not.toMatch(/Nothing changed|The app is down/);
+  });
+
+  it("calls Container Apps down only when the new version took the visitors", async () => {
+    const refuses = "containerapp revision copy";
+    for (const [version, says] of [
+      ["never starts", /::warning title=The version before it still runs::.*refused/],
+      ["errors", /::error title=The app may be down::.*refused.*the new version has the visitors/],
+    ] as const) {
+      const { run } = await app("container-apps");
+      await run("good");
+      const { failed, log } = await run("bad", { version, refuses });
+      expect(failed).toBe(true);
+      expect(log).toMatch(says);
+      expect(log).not.toMatch(/The app is down|runs again/);
+    }
+    // The copy never gets ready either, and Azure leaves the visitors where they are.
+    const { run, behave } = await app("container-apps");
+    await run("good");
+    await behave("good", "never starts");
+    const { log } = await run("bad", { version: "never starts" });
+    expect(log).toMatch(/::warning title=The version before it still runs::/);
+    expect(log).not.toMatch(/The app is down/);
+  });
+
   it("doesn't take the old version for the new one when it goes on after the stop", async () => {
     const { run, now } = await app("app-service");
     for (const before of [undefined, "good"]) {
@@ -1083,6 +1229,7 @@ describe("a new version that doesn't start on Azure (#540)", () => {
     const deployed = await run("good");
     expect(deployed.failed, deployed.log).toBe(false);
     expect(askedOf(deployed, "webapp")).toEqual([
+      "config appsettings list",
       "config appsettings list",
       "config show",
       "config appsettings set",

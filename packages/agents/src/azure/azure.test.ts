@@ -477,7 +477,9 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
           allowWorkspaceFallback: true,
         });
         const { compute, choices, components } = done.target;
-        return { compute, choices, sku: components.database?.config.sku, lines: done.lines };
+        const { lines, warnings } = done;
+        const moves = warnings.filter((one) => /another address/.test(one));
+        return { compute, choices, sku: components.database?.config.sku, lines, moves };
       };
       /** The plan as OpsCrew's own choice was before, listed (`[]`) or from before it was. */
       const before = async (preset: string, choices: string[] | undefined) => {
@@ -525,8 +527,67 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         expect(database.lines.join("\n")).toMatch(/--set database\.sku=B_Standard_B2s/);
         // Another option is a choice of its own.
         await before("balanced", listed);
-        expect(await design("lean")).toMatchObject({ compute: "app-service" });
+        const moved = await design("lean");
+        expect(moved).toMatchObject({
+          compute: "app-service",
+          moves: [
+            expect.stringMatching(
+              /azure-lean .*from container-apps to app-service.*another address.*down until its next deploy.*from B_Standard_B2ms to B_Standard_B1ms/,
+            ),
+          ],
+        });
+        // It is also what the terminal shows.
+        expect(deps.reporter.warn).toHaveBeenCalledWith(moved.moves[0]);
+        expect([kept, database].flatMap(({ moves }) => moves)).toEqual([]);
       }
+    });
+
+    it("says nothing of moving an app that isn't deployed", async () => {
+      const { deps, design } = await setUp();
+      await design(["compute=container-apps"]);
+      const options = { optionId: "azure-balanced", allowWorkspaceFallback: true };
+      const { warnings } = await runAzureDesign(deps, options);
+      expect(warnings.join("\n")).not.toContain("another address");
+    });
+
+    it("names the workers and cron jobs that won't run", async () => {
+      const { deps, design } = await setUp();
+      const idle = async (declared?: DeclaredApp) =>
+        (await design([], declared)).warnings.filter((one) => /only the web process/.test(one));
+      expect(await idle()).toEqual([]);
+      const architecture = await readArtifact("architecture", deps.paths.files.architecture);
+      const evidence = ["Procfile"];
+      await writeArtifact("architecture", deps.paths.files.architecture, {
+        ...architecture,
+        facts: {
+          ...architecture.facts,
+          workers: [
+            { name: "worker", command: "node w.js", source: "procfile", single: false, evidence },
+            { name: "bullmq", source: "library", single: false, evidence: ["dependency:bullmq"] },
+          ],
+          cronJobs: [{ schedule: "0 3 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+        },
+      });
+      const found = await idle();
+      expect(found).toEqual([
+        expect.stringMatching(/workers? .*worker.*bullmq.*cron jobs? .*cleanup.*won't run/),
+      ]);
+      expect(deps.reporter.warn).toHaveBeenCalledWith(found[0]);
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        processes: {
+          workers: [
+            { name: "worker", command: "node w.js", enabled: false },
+            { name: "bullmq", command: "node b.js", enabled: false },
+            { name: "mailer", command: "node m.js" },
+          ],
+          cron: [{ name: "cleanup", schedule: "@daily", command: "node c.js", enabled: false }],
+        },
+      });
+      const [own = "", ...rest] = await idle(declared);
+      expect(rest).toEqual([]);
+      expect(own).toContain("mailer");
+      expect(own).not.toMatch(/bullmq|cleanup|cron/);
     });
 
     it("takes the declared file's extensions over the kept ones", async () => {

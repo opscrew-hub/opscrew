@@ -4,7 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { forbiddenFetch, managedCloudProject, ScriptedRunner } from "@opscrew/agents/testing";
+import {
+  forbiddenFetch,
+  managedCloudProject,
+  ScriptedRunner,
+  writeManagedState,
+} from "@opscrew/agents/testing";
 import { materializeFixture } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -238,6 +243,31 @@ describe("the design tools for AWS, Azure and Google Cloud (#540)", () => {
     expect(selected.isError, textOf(selected)).toBeFalsy();
     const plan = await readArtifact("plan", path.join(lastRoot, "opscrew", "plan.yaml"));
     expect(plan.target.provider).toBe(provider);
+  });
+});
+
+describe("the design tools for an app that is deployed on Azure (#540)", () => {
+  it("say what another option moves, and which processes won't run", async () => {
+    await managedCloudProject("azure");
+    const call = await connect();
+    await writeFile(path.join(lastRoot, "Procfile"), "web: node index.js\nmailer: node mail.js\n");
+    const saved = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "$80", provider: "azure" },
+    });
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    await call("opscrew_select_design", { optionId: "azure-balanced" });
+    const plan = await readArtifact("plan", path.join(lastRoot, "opscrew", "plan.yaml"));
+    // biome-ignore lint/suspicious/noExplicitAny: only the root counts.
+    await writeManagedState({ paths: { root: lastRoot } } as any, plan);
+    // It recommends lean for these answers.
+    const offered = await call("opscrew_design_options");
+    const chosen = await call("opscrew_select_design", { optionId: "azure-lean" });
+    for (const result of [offered, chosen]) {
+      const text = textOf(result);
+      expect(result.isError, text).toBeFalsy();
+      expect(text).toMatch(/azure-lean .*from container-apps to app-service.*another address/);
+      expect(text).toMatch(/mailer.*won't run/);
+    }
   });
 });
 
