@@ -10,7 +10,6 @@
  * on one is `invalid`.
  */
 import {
-  type ConfigRefusal,
   type GameConfigAdapter,
   type GameConfigField,
   ItemList,
@@ -20,15 +19,16 @@ import {
 import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
-  eolOf,
   type Insertion,
+  lineAfter,
   type Mark,
-  refuseAt,
+  type NewFile,
   type Scan,
   type SpanDoc,
   type SpanSpot,
   spanAdapter,
   trimmed,
+  Unplaced,
 } from "./spans";
 
 type DialectId = "armacfg" | "sii" | "lua" | "toml";
@@ -38,7 +38,7 @@ interface Value extends Mark {
   readonly quote: '"' | "'" | "";
 }
 
-interface Block {
+export interface Block {
   /** Per name (in lower case where case doesn't matter): what has it, more than one if repeated. */
   readonly entries: Map<string, Entry[]>;
 }
@@ -51,7 +51,7 @@ interface Entry {
   readonly line?: { readonly start: number; readonly end: number };
 }
 
-interface AssignmentScan extends Scan {
+export interface AssignmentScan extends Scan {
   readonly root: Block;
 }
 
@@ -76,13 +76,8 @@ interface Dialect {
   readonly bareText: (word: string) => boolean;
   /** The line of a new setting, without its indentation. */
   readonly added: (name: string, encoded: string, inBlock: boolean) => string | undefined;
-}
-
-/** Why a scan stops: something at `offset` that isn't in the dialect. */
-class Unplaced extends Error {
-  constructor(readonly offset: number) {
-    super("unplaced");
-  }
+  /** How a new file's blocks look; absent for a dialect whose files need more (spec FR-8988). */
+  readonly newFile?: Pick<NewFile, "indent" | "open" | "close">;
 }
 
 const MAX_DEPTH = 64;
@@ -95,7 +90,7 @@ const NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
 const LONG_COMMENT = /--\[=*\[/y;
 const CLOSING: Record<string, string> = { "{": "}", "[": "]", "(": ")" };
 
-const isBlock = (value: Value | Block | undefined): value is Block =>
+export const isBlock = (value: Value | Block | undefined): value is Block =>
   value !== undefined && "entries" in value;
 const newBlock = (): Block => ({ entries: new Map() });
 
@@ -768,6 +763,7 @@ const DIALECTS: Record<DialectId, Dialect> = {
     encode: (plain) => (UNSURE.test(plain) ? undefined : plain.replace(/"/g, '""')),
     bareText: () => false,
     added: (name, encoded) => `${name} = ${encoded};`,
+    newFile: { indent: "\t", open: (path) => [`class ${path[path.length - 1]}`, "{"], close: "};" },
   },
   sii: {
     comments: ["#", "//"],
@@ -808,10 +804,15 @@ const DIALECTS: Record<DialectId, Dialect> = {
     decode: tomlText,
     encode: (plain, quote) => (quote === "'" ? plain : escaped(plain, quote)),
     bareText: () => false,
-    added: (name, encoded) =>
-      `${/^[A-Za-z0-9_-]+$/.test(name) ? name : `"${escaped(name, '"')}"`} = ${encoded}`,
+    added: (name, encoded) => `${tomlName(name)} = ${encoded}`,
+    newFile: { indent: "", open: (path) => [`[${path.map(tomlName).join(".")}]`] },
   },
 };
+
+/** A key of a toml file, in quotes when it needs them. */
+function tomlName(name: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(name) ? name : `"${escaped(name, '"')}"`;
+}
 
 /** Where a line for a missing `name` of `block` goes: after its last value alone on a line. */
 function addTo(text: string, dialect: Dialect, block: Block, name: string, inBlock: boolean) {
@@ -822,28 +823,18 @@ function addTo(text: string, dialect: Dialect, block: Block, name: string, inBlo
   if (after === undefined || dialect.added(name, "", inBlock) === undefined) return undefined;
   const { start, end } = after;
   const indent = /^[ \t]*/.exec(text.slice(start, end))?.[0] ?? "";
-  return (encoded: string): Insertion => {
-    const line = `${indent}${dialect.added(name, encoded, inBlock)}`;
-    const lf = text.indexOf("\n", end);
-    return lf === -1
-      ? { at: text.length, text: `${eolOf(text)}${line}` }
-      : { at: lf + 1, text: `${line}${eolOf(text)}` };
-  };
+  return (encoded: string): Insertion =>
+    lineAfter(text, end, `${indent}${dialect.added(name, encoded, inBlock)}`);
 }
 
 function assignmentsAdapter(id: DialectId): GameConfigAdapter<SpanDoc<AssignmentScan>> {
   const dialect = DIALECTS[id];
   const keyOf = (name: string) => (dialect.caseless ? name.toLowerCase() : name);
 
-  function scan(text: string): AssignmentScan | ConfigRefusal {
+  function scan(text: string): AssignmentScan {
     const reader = new Reader(text, dialect);
-    try {
-      const root = dialect.document(reader);
-      return { marks: reader.marks, root };
-    } catch (error) {
-      if (error instanceof Unplaced) return refuseAt(text, error.offset);
-      throw error;
-    }
+    const root = dialect.document(reader);
+    return { marks: reader.marks, root };
   }
 
   function locate(text: string, { root }: AssignmentScan, pointer: string): SpanSpot<Value> {
@@ -890,6 +881,9 @@ function assignmentsAdapter(id: DialectId): GameConfigAdapter<SpanDoc<Assignment
   return spanAdapter<AssignmentScan, Value>({
     id,
     version: 1,
+    ...(dialect.newFile === undefined
+      ? {}
+      : { newFile: { ...dialect.newFile, caseless: dialect.caseless, line: dialect.added } }),
     scan,
     locate,
     read,

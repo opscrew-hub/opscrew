@@ -1,0 +1,46 @@
+// > Made for OpsCrew's tests, in the shape of Unturned's Config.txt.
+// > Settings without a value use the default for the mode.
+Version 1
+
+// > The server's page in the list.
+Browser
+{
+	// > An address of a small picture.
+	Icon https://example.com/icon.png
+	Desc_Hint OpsCrew fixture server
+	// > Shown in full, with \n for a new line.
+	Desc_Full First line\nSecond line
+	Desc_Server_List
+
+	Login_Token {{FAKE:generic-password:unturned}}
+	Links
+	[
+		{
+			Message "Our rules" // shown first
+			Url https://example.com/rules
+		}
+	]
+}
+
+// > How the server treats its players.
+Server
+{
+	VAC_Secure true
+	Max_Ping_Milliseconds 750
+	Timeout_Queue_Seconds 15.5
+	Use_FakeIP
+}
+
+// A note of the owner's.
+Zombies
+{
+	Spawn_Chance 0.25
+	Respawn_Day_Time
+}
+
+Gameplay
+{
+	Repair_Level_Max
+	Crosshair "true" // the owner's own
+	Hitmarkers false
+}

@@ -46,6 +46,8 @@ const typedConfigSchema = z.strictObject({
     "sii",
     "toml",
     "lua",
+    "unturned",
+    "miniyaml",
   ]),
   fields: z
     .array(
@@ -56,7 +58,7 @@ const typedConfigSchema = z.strictObject({
       }),
     )
     .min(1)
-    .max(50),
+    .max(200),
   requireStopped: z.boolean().optional(),
 });
 
