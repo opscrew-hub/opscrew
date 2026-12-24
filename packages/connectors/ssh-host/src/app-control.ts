@@ -17,7 +17,14 @@
  *   step passes.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { HOLD_FILE, holdTest, OpsCrewError, parseHold, sha256Hex } from "@opscrew/core";
+import {
+  HOLD_FILE,
+  holdTest,
+  OpsCrewError,
+  otherHoldTest,
+  parseHold,
+  sha256Hex,
+} from "@opscrew/core";
 import { z } from "zod";
 import { AUTOSCALE_SCRIPT } from "./autoscale";
 import { APPS_DIR } from "./constants";
@@ -558,7 +565,7 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
     'APP_DIR="$APPS_DIR/$APP"',
     'cd "$APP_DIR"',
     lockLine,
-    `if ${holdTest()}; then exit 76; fi`,
+    `if ${otherHoldTest()}; then exit 76; fi`,
     CONTAINER_HELPERS,
     "_actual=$(_list_containers | _sha256_stdin)",
     'if [ "$_actual" != "$EXPECTED" ]; then exit 77; fi',

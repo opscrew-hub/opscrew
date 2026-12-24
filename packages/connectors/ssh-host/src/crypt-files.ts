@@ -10,7 +10,14 @@
  * - `/etc/sudoers.d/opscrew-crypt-<app>` (four fixed-argument command lines);
  * - SHA-256 helpers for hash-bound host plans.
  */
-import { describeHold, HOLD_FILE, holdLine, holdTest, parseHold, sha256Hex } from "@opscrew/core";
+import {
+  describeHold,
+  HOLD_FILE,
+  holdLine,
+  otherHoldTest,
+  parseHold,
+  sha256Hex,
+} from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR, OPSCREW_DIR } from "./constants";
 
@@ -288,8 +295,8 @@ const HOLDER_ARMS = (
 
 /**
  * Renders `/usr/local/sbin/opscrew-unlock <app> <check|deploy|user>` (POSIX `sh`, `set -eu`,
- * never `set -x`). While something holds the app ({@link holdTest}), it opens the data, starts
- * nothing and says who holds it: the hold's end starts the app. Passes standard input straight through to `cryptsetup open --key-file=-`
+ * never `set -x`). While something but its own encryption holds the app ({@link otherHoldTest}), it
+ * opens the data, starts nothing and says who holds it: the hold's end starts the app. Passes standard input straight through to `cryptsetup open --key-file=-`
  * without ever reading or storing the key in the script.
  */
 export function renderUnlockScript(): string {
@@ -343,7 +350,7 @@ fi
 
 if [ -f "$UNLOCKED_FILE" ] && [ -e "$MAPPER_DEV" ] && mountpoint -q "$MNT"; then
   cat >/dev/null
-  if ${holdTest("$APP_DIR")}; then
+  if ${otherHoldTest("$APP_DIR")}; then
     say_held
   elif [ ! -f "$STOPPED_FILE" ] && ! systemctl is-active --quiet "$UNIT"; then
     systemctl start "$UNIT" >/dev/null 2>&1 || true
@@ -408,7 +415,7 @@ if [ "$marker" != "$EXPECTED_MARKER" ]; then
 fi
 
 (umask 022 && printf '%s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SOURCE" > "$UNLOCKED_FILE")
-if ${holdTest("$APP_DIR")}; then
+if ${otherHoldTest("$APP_DIR")}; then
   say_held
 elif [ ! -f "$STOPPED_FILE" ]; then
   if ! systemctl start "$UNIT"; then

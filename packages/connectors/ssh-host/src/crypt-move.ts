@@ -11,17 +11,21 @@
  *   `.start.lock` and the unlock script's lock (`flock`), a refusal to copy over a destination that
  *   holds data, byte-and-file-count verification, rollback on any pre-removal failure, a record
  *   (`.crypt-move`) that any later run goes on from after an interruption, preservation of feature
- *   079's `.stopped` state, and full cleanup on move-out;
+ *   079's `.stopped` state, and full cleanup on move-out. The move in leaves the `encryption` hold
+ *   (`@opscrew/core`'s table), which the first deploy of the encrypted plan ends;
  * - {@link applyCryptMoveIn} and {@link applyCryptMoveOut}: enforce plan hash, typed confirmation,
  *   `allowDestroy` (for out), and Compose digest before running on the server.
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import {
+  APP_WAITS_FNS,
   canonicalJson,
   HELD_MESSAGE,
-  holdTest,
+  holdLine,
   isPlanHash,
+  LOCKED_HOLD_ID,
   OpsCrewError,
+  otherHoldTest,
   sha256Hex,
 } from "@opscrew/core";
 import { z } from "zod";
@@ -43,7 +47,7 @@ import {
   cryptUnitPath,
   cryptUnlockedMarker,
 } from "./crypt-files";
-import { runAsRoot } from "./privilege";
+import { readFailure, runAsRoot } from "./privilege";
 import { buildScript, shellQuote } from "./shell";
 
 /** Copy throughput assumed for the downtime estimate: 100 MB/s (design 12). */
@@ -86,6 +90,17 @@ export function cryptMoveKey(item: Pick<CryptMoveItem, "kind" | "name">): string
   return `${item.kind === "data" ? "data" : "volumes"}/${item.name}`;
 }
 
+/**
+ * A volume without a name that one of the app's containers keeps files in. Docker gives a container
+ * that is made again a new, empty one, so the move leaves these files behind.
+ */
+export const AnonymousVolumeSchema = z.strictObject({
+  service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/),
+  /** Where the container mounts it. */
+  path: z.string().regex(/^\/[^\p{Cc}]{0,255}$/u),
+});
+export type AnonymousVolume = z.infer<typeof AnonymousVolumeSchema>;
+
 /** Input to {@link planCryptMoveIn} and {@link planCryptMoveOut}. */
 export const CryptMoveInputSchema = z.strictObject({
   app: CryptAppNameSchema,
@@ -93,6 +108,7 @@ export const CryptMoveInputSchema = z.strictObject({
   deployUser: CryptDeployUserSchema.default("deploy"),
   items: z.array(CryptMoveItemSchema),
   snapshotsBytes: z.int().nonnegative().default(0),
+  anonymous: z.array(AnonymousVolumeSchema).default([]),
   composeYaml: z.string().min(1),
 });
 export type CryptMoveInput = z.input<typeof CryptMoveInputSchema>;
@@ -108,6 +124,8 @@ export const CryptMovePlanSchema = z.strictObject({
   confirmPhrase: z.string().min(1),
   items: z.array(CryptMoveItemSchema),
   snapshotsBytes: z.int().nonnegative(),
+  /** What the move doesn't take along: the app starts with these empty. */
+  anonymous: z.array(AnonymousVolumeSchema).default([]),
   totalBytes: z.int().nonnegative(),
   downtimeEstimateMinutes: z.int().min(1),
   backupNotice: z.string().min(1),
@@ -181,6 +199,11 @@ function buildMovePlan(
   if (input.snapshotsBytes > 0) {
     itemLines.push(`  - snapshots: ${aboutSize(input.snapshotsBytes)}`);
   }
+  for (const { service, path } of input.anonymous) {
+    itemLines.push(
+      `  - NOT moved: what ${service} keeps in ${path}, a Docker volume without a name. ${service} starts with that folder empty; the old files stay in Docker's folder on the server's disk, unencrypted`,
+    );
+  }
 
   const heading =
     direction === "in"
@@ -205,6 +228,7 @@ function buildMovePlan(
     confirmPhrase,
     items,
     snapshotsBytes: input.snapshotsBytes,
+    anonymous: input.anonymous,
     totalBytes,
     downtimeEstimateMinutes,
     backupNotice: CRYPT_MOVE_BACKUP_NOTICE,
@@ -230,30 +254,48 @@ const FAIL = `fail() {
 }`;
 
 /** What is on the server and what an unfinished move says of it: for the moves and the inventory. */
-const MOVE_HELPERS = `holds_data() {
-  [ -n "$(find "$1" -type f -print -quit 2>/dev/null)" ]
+const MOVE_HELPERS = `# A folder that can't be read is no empty one: its data would be left behind, or lost.
+holds_data() {
+  _hold=''
+  # The app's hold is no snapshot.
+  case "$1" in "$SNAP" | "$VSNAP") _hold="$1/.held" ;; esac
+  [ -d "$1" ] || return 1
+  _rc=0
+  _found=$(find "$1" -ignore_readdir_race -type f ! -path "$_hold" -print -quit 2>/dev/null) || _rc=1
+  [ -z "$_found" ] || return 0
+  [ "$_rc" = 0 ] || fail "OpsCrew could not read $1 on the server, so it can't tell whether it holds data. Check the server's disk or volume, then run the command again."
+  return 1
 }
 real_folder() {
   [ -d "$1" ] && [ ! -L "$1" ]
 }
 
-# What an unfinished move says of itself: its direction, how far it came, and what it moves.
+# What an unfinished move says of itself: its direction, how far it came, and what it moves. A
+# record that is damaged says nothing: then both copies are the app's data, and nobody picks one.
 MOVE_FILE="$APP_DIR/${CRYPT_MOVE_FILE}"
 SNAP="$APP_DIR/.snapshots"
 VSNAP="$MOUNT_POINT/snapshots"
 m_dir='' m_phase=''
 if [ -f "$MOVE_FILE" ]; then
-  _tag='' _version=''
-  read -r _tag _version m_dir m_phase < "$MOVE_FILE" || true
-  case "$_tag $_version $m_dir" in
-    "opscrew-crypt-move 1 in" | "opscrew-crypt-move 1 out") ;;
-    *) fail "$MOVE_FILE is not a record this OpsCrew version knows, so it changed nothing." ;;
-  esac
-  case "$m_phase" in
-    copying | switching | switched) ;;
-    *) fail "$MOVE_FILE is not a record this OpsCrew version knows, so it changed nothing." ;;
+  _record=$(head -n 1 "$MOVE_FILE" 2>/dev/null | tr -d '\\000')
+  case "$_record" in
+    "opscrew-crypt-move 1 in copying" | "opscrew-crypt-move 1 in switching" | "opscrew-crypt-move 1 in switched" | "opscrew-crypt-move 1 out copying" | "opscrew-crypt-move 1 out switching" | "opscrew-crypt-move 1 out switched")
+      m_phase="\${_record##* }"
+      m_dir="\${_record#opscrew-crypt-move 1 }"
+      m_dir="\${m_dir% *}" ;;
+    "opscrew-crypt-move "[2-9]*)
+      fail "A newer version of OpsCrew began a move of this app's data ($MOVE_FILE), so this version changed nothing. Update OpsCrew, then run the command again." ;;
   esac
 fi
+
+# What is left of a move of the snapshots; OpsCrew 0.2.17 gave them other names.
+SNAP_OLD="$SNAP.crypt-old" SNAP_NEW="$SNAP.crypt-new"
+if [ ! -e "$SNAP_OLD" ] && [ -e "$SNAP.crypt-move.bak" ]; then SNAP_OLD="$SNAP.crypt-move.bak"; fi
+if [ ! -e "$SNAP_NEW" ] && [ -e "$SNAP.crypt-move.new" ]; then SNAP_NEW="$SNAP.crypt-move.new"; fi
+old_snapshots() {
+  # A link there was to take the folder's place, and didn't yet.
+  [ -e "$SNAP_OLD" ] && [ ! -L "$SNAP_OLD" ]
+}
 moved_keys() {
   [ -z "$m_dir" ] || sed 1d "$MOVE_FILE"
 }
@@ -283,10 +325,10 @@ half() {
   return 1
 }
 # The volume's snapshots are half a copy, or older than the ones on the disk. Whole ones on both
-# sides have \`.snapshots.crypt-old\` beside them.
+# sides have \`$SNAP_OLD\` beside them.
 volume_snapshots_stale() {
-  [ ! -L "$SNAP" ] && [ ! -e "$SNAP.crypt-old" ] || return 1
-  holds_data "$SNAP" || [ -e "$SNAP.crypt-new" ] || return 1
+  [ ! -L "$SNAP" ] && ! old_snapshots || return 1
+  holds_data "$SNAP" || [ -e "$SNAP_NEW" ] || return 1
   if listed snapshots; then return 0; fi
   case "$m_dir $m_phase $SIDE" in "out switching disk" | "out switched disk") return 0 ;; esac
   return 1
@@ -296,6 +338,23 @@ only_teardown_left() {
   case "$m_dir $m_phase $SIDE" in "out switching disk" | "out switched disk") ;; *) return 1 ;; esac
   [ ! -L "$SNAP" ]
 }`;
+
+/**
+ * Whether the open volume can be read: one whose disk was detached stays mounted, and its folders
+ * would look empty.
+ */
+const VOLUME_READABLE = `volume_readable() {
+  _disk=$(sed -n 's/^target=//p' "$CONFIG_PATH" 2>/dev/null || true)
+  [ -z "$_disk" ] || [ -e "$_disk" ] || return 1
+  [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" 2>/dev/null | head -n 1)" = "$MARKER" ] || return 1
+  _top=$(ls -A "$MOUNT_POINT" 2>/dev/null) || return 1
+  for _sub in $_top; do
+    case "$_sub" in data | volumes | snapshots) ls -A "$MOUNT_POINT/$_sub" >/dev/null 2>&1 || return 1 ;; esac
+  done
+}
+if mountpoint -q "$MOUNT_POINT"; then
+  volume_readable || fail "OpsCrew could not read the encrypted volume at $MOUNT_POINT, or it isn't the app's, so it changed nothing. Check that its disk is still attached to the server. If it wasn't, attach it, restart the server, unlock the data, then run the command again."
+fi`;
 
 /** What both moves do: the helpers of the two scripts, for a move from `$FROM` to `$TO`. */
 const MOVE_STEPS = `# Counts regular files and sums their byte sizes deterministically across filesystems.
@@ -328,6 +387,7 @@ mark() {
     echo "opscrew-crypt-move 1 $DIRECTION $1"
     for _k in $KEYS; do echo "$_k"; done
   } > "$APP_DIR/.crypt/move" || return 1
+  to_disk
   mv -f "$APP_DIR/.crypt/move" "$MOVE_FILE" || return 1
   to_disk
 }
@@ -389,16 +449,77 @@ remove_containers() {
   _ids=$(containers -aq) || return 1
   [ -z "$_ids" ] || docker rm -f $_ids >/dev/null
 }
+# The app's own proxy finds the app by its container's name, and remembers it. A deploy leaves the
+# container with another number than the one Compose gives a new one.
+aim_proxy() {
+  _state=$(docker volume inspect --format '{{.Mountpoint}}' "\${APP}_kamal-proxy-config" 2>/dev/null) || return 0
+  _state="$_state/kamal-proxy.state"
+  [ -f "$_state" ] || return 0
+  _target=$(grep -o "\\"$APP-app-[0-9][0-9]*:" "$_state" | head -n 1 | tr -d '":') || return 0
+  _names=$(docker ps -a --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" --format '{{.Names}}') || return 1
+  if [ -z "$_target" ] || printf '%s\\n' "$_names" | grep -qxF "$_target"; then return 0; fi
+  _name=$(printf '%s\\n' "$_names" | grep -x "$APP-app-[0-9][0-9]*" | head -n 1)
+  [ -n "$_name" ] || _name="$APP-app-1"
+  # A proxy that runs would write its own over it.
+  docker compose --project-directory "$APP_DIR" stop app-proxy >/dev/null 2>&1 || true
+  cp -p "$_state" "$_state.opscrew" || return 1
+  sed "s/\\"$APP-app-[0-9][0-9]*:/\\"$_name:/g" "$_state" > "$_state.opscrew" || return 1
+  mv -f "$_state.opscrew" "$_state"
+}
 started=no
 start_app() {
   started=yes
   [ -f "$APP_DIR/compose.yaml" ] || return 0
+  _aimed=yes
+  aim_proxy || _aimed=no
   if [ "$was_stopped" = yes ]; then
     # \`opscrew start\` starts the containers that are there.
-    docker compose --project-directory "$APP_DIR" up --no-start
+    docker compose --project-directory "$APP_DIR" up --no-start || return 1
   else
-    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120
+    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 || return 1
   fi
+  [ "$_aimed" = yes ]
+}
+
+# The app's data is in the volume, but the branch may still have the workflow that knows nothing of
+# it, and its deploy would start the app empty. This holds the app until the encrypted plan's.
+write_hold() {
+  printf '%s\\n' "$2" > "$1/.held.new" && chmod 0644 "$1/.held.new" && mv -f "$1/.held.new" "$1/.held"
+}
+# \`.snapshots\` leads into the volume, so while that is locked, the hold has to be found below its
+# mount point: there, on the server's disk, it stays as long as there is a volume.
+hold_below() { # write | clear
+  _below="\${LOCK_FILE%/*}/crypt-$APP.below"
+  umount "$_below" >/dev/null 2>&1 || true
+  mkdir -p "$_below" && mount --bind "\${MOUNT_POINT%/*}" "$_below" || return 1
+  _rc=0
+  chattr -i "$_below/$APP" >/dev/null 2>&1 || true
+  if [ "$1" = write ]; then
+    mkdir -p "$_below/$APP/snapshots" && write_hold "$_below/$APP/snapshots" "${holdLine("encryption", LOCKED_HOLD_ID)}" || _rc=1
+  else
+    rm -f "$_below/$APP/snapshots/.held" || _rc=1
+    rmdir "$_below/$APP/snapshots" 2>/dev/null || true
+  fi
+  chattr +i "$_below/$APP" >/dev/null 2>&1 || _rc=1
+  umount "$_below" || return 1
+  rmdir "$_below" || true
+  return "$_rc"
+}
+hold_app() {
+  hold_below write || return 1
+  _line="encryption $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  mkdir -p "$VSNAP" && write_hold "$VSNAP" "$_line" || return 1
+  if real_folder "$SNAP"; then
+    write_hold "$SNAP" "$_line" || return 1
+  elif [ ! -L "$SNAP" ]; then
+    ln -s "$VSNAP" "$SNAP" || return 1
+  fi
+  to_disk
+}
+release_app() {
+  for _held in "$SNAP/.held" "$VSNAP/.held"; do
+    if grep -q '^encryption ' "$_held" 2>/dev/null; then rm -f "$_held" || return 1; fi
+  done
 }
 
 switched=no
@@ -429,6 +550,7 @@ undo() {
     if [ "$switched" = yes ]; then
       if [ -f "$BACKUP" ]; then mv -f "$BACKUP" "$APP_DIR/compose.yaml" || return 0; else rm -f "$APP_DIR/compose.yaml" || return 0; fi
     fi
+    if [ "$DIRECTION" = in ]; then release_app && hold_below clear || true; fi
     start_app >/dev/null 2>&1 || true
     if [ "$unit_active" = yes ]; then systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true; fi
     after="OpsCrew took back what it had copied, and the app is as it was before."
@@ -466,7 +588,9 @@ list_copy() {
 # Puts an interrupted move of the snapshots right: they are in the volume behind a link, or in a
 # folder on the disk.
 settle_snapshots() {
-  if [ -e "$SNAP.crypt-old" ]; then
+  if [ -L "$SNAP_OLD" ]; then rm -f "$SNAP_OLD" || return 1; fi
+  if old_snapshots; then
+    if holds_data "$SNAP_OLD" && ! holds_data "$VSNAP"; then cp -a "$SNAP_OLD/." "$VSNAP/" || return 1; fi
     # The volume has these already. A snapshot taken since is added to them.
     if real_folder "$SNAP"; then
       cp -a "$SNAP/." "$VSNAP/" || return 1
@@ -474,19 +598,29 @@ settle_snapshots() {
       rm -rf "$SNAP" || return 1
     fi
     [ -L "$SNAP" ] || ln -s "$VSNAP" "$SNAP" || return 1
-    rm -rf "$SNAP.crypt-old" || return 1
+    rm -rf "$SNAP_OLD" || return 1
   fi
-  if [ -e "$SNAP.crypt-new" ]; then
+  if [ -e "$SNAP_NEW" ]; then
     if [ -L "$SNAP" ]; then
-      rm -rf "$SNAP.crypt-new" || return 1
+      rm -rf "$SNAP_NEW" || return 1
     elif [ ! -e "$SNAP" ]; then
-      mv "$SNAP.crypt-new" "$SNAP" || return 1
+      mv "$SNAP_NEW" "$SNAP" || return 1
     else
-      cp -a "$SNAP.crypt-new/." "$SNAP/" || return 1
+      cp -a "$SNAP_NEW/." "$SNAP/" || return 1
       to_disk
-      rm -rf "$SNAP.crypt-new" || return 1
+      rm -rf "$SNAP_NEW" || return 1
     fi
   fi
+}
+# Puts the link to the volume in the place of the snapshots' folder in one step where the server can
+# (coreutils 9.5, else Python), so that the hold in there is never missing.
+link_snapshots() {
+  ln -s "$VSNAP" "$SNAP_OLD" || return 1
+  mv --exchange -T "$SNAP_OLD" "$SNAP" 2>/dev/null && return 0
+  python3 -c 'import ctypes, os, sys
+a, b = map(os.fsencode, sys.argv[1:])
+sys.exit(ctypes.CDLL(None).renameat2(-100, a, -100, b, 2) != 0)' "$SNAP_OLD" "$SNAP" 2>/dev/null && return 0
+  rm -f "$SNAP_OLD" && mv "$SNAP" "$SNAP_OLD" && ln -s "$VSNAP" "$SNAP"
 }`;
 
 /** Checks, locks and decisions, before anything changes; then the copy and the switch. */
@@ -506,7 +640,10 @@ exec 7>"$APP_DIR/.start.lock"
 flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
 exec 8>"$LOCK_FILE"
 flock -w 120 8 || fail "Could not acquire $LOCK_FILE within 120 seconds."
-if ${holdTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi`;
+if ${otherHoldTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
+${APP_WAITS_FNS}
+# A canary is no container that Compose starts again, and the proxy sends it a part of the traffic.
+if canary_runs "$APP"; then fail "A canary takes part of the app's traffic, so nothing was changed. Finish it with opscrew canary promote or end it with opscrew canary abort, then run the command again."; fi`;
 
 /** {@link MOVE_HEAD}'s second part, once `$opened` says whether the volume is open. */
 const MOVE_COPY = `was_stopped=no
@@ -515,7 +652,7 @@ BACKUP="$APP_DIR/compose.yaml.crypt-move.bak"
 volume_snapshots_stale=no
 if volume_snapshots_stale; then volume_snapshots_stale=yes; fi
 # Both hold snapshots, and nothing says which ones count.
-if [ "$opened" = yes ] && real_folder "$SNAP" && holds_data "$SNAP" && holds_data "$VSNAP" && [ ! -e "$SNAP.crypt-old" ] && [ "$volume_snapshots_stale" = no ]; then
+if [ "$opened" = yes ] && real_folder "$SNAP" && holds_data "$SNAP" && holds_data "$VSNAP" && ! old_snapshots && [ "$volume_snapshots_stale" = no ]; then
   fail "$VSNAP already holds data, and so does $SNAP. OpsCrew copies over neither, so it changed nothing."
 fi
 each_item decide
@@ -576,6 +713,9 @@ if any copy || [ "$need_switch" = yes ]; then
     mark switching || { undo; fail "Could not write $MOVE_FILE. $after"; }
   fi
   if [ "$need_switch" = yes ]; then
+    if [ "$DIRECTION" = in ]; then
+      hold_app || { undo; fail "Could not hold the app's deploys until the pull request that turns encryption on is merged. $after"; }
+    fi
     switch_compose || { undo; fail "Could not write the new compose.yaml. $after"; }
   fi
   start_app || { undo; fail "The app did not become healthy on its data $NEW_PLACE. $after"; }
@@ -586,6 +726,16 @@ if any copy || [ "$need_switch" = yes ]; then
 elif [ "$started" = no ] && { [ "$DIRECTION" = out ] || [ "$unfinished" = yes ]; }; then
   start_app || fail "The app did not become healthy on its data $NEW_PLACE. Nothing was removed. Run the command again once it starts."
 fi`;
+
+/**
+ * Removes the volume's mount point, `$<name>` in the script, once nothing is mounted there: a folder
+ * with nothing but the hold of {@link MOVE_STEPS}' `hold_below` in it.
+ */
+export function removeMountPoint(name: string): string {
+  return `chattr -i "$${name}" >/dev/null 2>&1 || true
+rm -f "$${name}/snapshots/.held" 2>/dev/null || true
+rmdir "$${name}/snapshots" "$${name}" >/dev/null 2>&1 || true`;
+}
 
 /** The items as calls of the shell function `$1`: key, source, destination, only removed, volume. */
 function eachItem(items: readonly CryptMoveItem[]): string {
@@ -602,6 +752,8 @@ function moveParams(plan: CryptMovePlan): Record<string, string> {
     APP: plan.app,
     APP_DIR: `${APPS_DIR}/${plan.app}`,
     MOUNT_POINT: cryptMountPoint(plan.app),
+    MARKER: cryptMarkerText(plan.app),
+    CONFIG_PATH: cryptConfigPath(plan.app),
     COMPOSE_SHA256: plan.composeSha256,
     UNIT_NAME: cryptUnitName(plan.app),
     LOCK_FILE: cryptLockPath(plan.app),
@@ -638,7 +790,7 @@ export function renderCryptMoveInScript(plan: CryptMovePlan): string {
   }
   return buildScript(
     "crypt-move-in",
-    { ...moveParams(p), DATA_DIR: `${DATA_DIR}/${p.app}`, MARKER: cryptMarkerText(p.app) },
+    { ...moveParams(p), DATA_DIR: `${DATA_DIR}/${p.app}` },
     `${MOVE_HEAD}
 ${MOVE_HELPERS}
 ${eachItem(p.items)}
@@ -657,7 +809,7 @@ remove_source() {
   fi
 }
 move_snapshots=no
-if real_folder "$SNAP" && holds_data "$SNAP" && [ ! -e "$SNAP.crypt-old" ]; then move_snapshots=yes; fi
+if real_folder "$SNAP" && holds_data "$SNAP" && ! old_snapshots; then move_snapshots=yes; fi
 
 ${MOVE_COPY}
 
@@ -686,12 +838,10 @@ if real_folder "$SNAP" && holds_data "$SNAP"; then
     fail "$snapshots_left"
   }
   to_disk
-  mv "$SNAP" "$SNAP.crypt-old" || fail "$snapshots_left"
+  link_snapshots || fail "$snapshots_left"
   settle_snapshots || fail "$snapshots_left"
 elif [ ! -L "$SNAP" ]; then
-  mkdir -p "$VSNAP"
-  rm -rf "$SNAP"
-  ln -s "$VSNAP" "$SNAP"
+  mkdir -p "$VSNAP" "$SNAP" && link_snapshots && settle_snapshots || fail "$snapshots_left"
 fi
 rm -f "$MOVE_FILE"
 fstrim -v / >/dev/null 2>&1 || true`,
@@ -723,7 +873,6 @@ export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
       FILE_PATH: cryptFilePath(p.app),
       MAPPER: cryptMapperName(p.app),
       UNIT_PATH: cryptUnitPath(p.app),
-      CONFIG_PATH: cryptConfigPath(p.app),
       SUDOERS_PATH: cryptSudoersPath(p.app),
       TMPFILES_PATH: CRYPT_TMPFILES_PATH,
       UNLOCKED_FILE: cryptUnlockedMarker(p.app),
@@ -733,6 +882,7 @@ ${MOVE_HELPERS}
 ${eachItem(p.items)}
 ${MOVE_STEPS}
 
+${VOLUME_READABLE}
 opened=yes
 if ! mountpoint -q "$MOUNT_POINT"; then
   only_teardown_left || fail "$MOUNT_POINT is not mounted; unlock the encrypted container before turning encryption off."
@@ -762,6 +912,7 @@ if [ "$m_dir $m_phase" != "out switched" ]; then
   mark switched || fail "The app runs on its data on the server's disk, but OpsCrew could not write $MOVE_FILE. Run the command again: it finishes the move."
 fi
 rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new"
+release_app || fail "The app runs on its data on the server's disk, but OpsCrew could not end the hold that waits for the encrypted deploy. Run the command again."
 
 # 4. The snapshots, while the app runs.
 snapshots_left="The app runs on its data on the server's disk, but its snapshots could not be moved out of the encrypted volume, so OpsCrew kept the volume. Run the command again."
@@ -772,12 +923,12 @@ if [ "$opened" = yes ]; then
   fi
   if [ -L "$SNAP" ]; then
     if holds_data "$VSNAP"; then
-      copy_whole "$VSNAP" "$SNAP.crypt-new" || {
-        rm -rf "$SNAP.crypt-new" || true
+      copy_whole "$VSNAP" "$SNAP_NEW" || {
+        rm -rf "$SNAP_NEW" || true
         fail "$snapshots_left"
       }
     else
-      mkdir -p "$SNAP.crypt-new"
+      mkdir -p "$SNAP_NEW"
     fi
     to_disk
     rm -f "$SNAP" && settle_snapshots || fail "$snapshots_left"
@@ -815,8 +966,7 @@ if [ "$_other_crypt" = no ]; then
   rm -f "$TMPFILES_PATH"
 fi
 
-chattr -i "$MOUNT_POINT" >/dev/null 2>&1 || true
-rmdir "$MOUNT_POINT" >/dev/null 2>&1 || true
+${removeMountPoint("MOUNT_POINT")}
 systemctl daemon-reload >/dev/null 2>&1 || true
 rm -f "$CONFIG_PATH" "$LOCK_FILE"
 rm -f "$MOVE_FILE"`,
@@ -921,6 +1071,8 @@ export interface CryptMoveInventory {
    */
   filled: string[];
   stale: StaleCopy[];
+  /** The volumes without a name that hold files, which no move takes along. */
+  anonymous: AnonymousVolume[];
   /** The unfinished move, as `.crypt-move` records it. */
   marker?: { direction: "in" | "out"; phase: "copying" | "switching" | "switched" };
   /** Only `out`: the volume is locked, and still needed. */
@@ -955,13 +1107,25 @@ note_snapshots() {
     note_newest "$1"
   fi
 }
+# Docker names a volume nobody named by 64 hex digits, and makes a new one with each container.
+note_anonymous() {
+  command -v docker >/dev/null 2>&1 || return 0
+  for _c in $(docker ps -aq --filter "label=com.docker.compose.project=$APP" 2>/dev/null || true); do
+    docker inspect --format '{{$s := index .Config.Labels "com.docker.compose.service"}}{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{$s}} {{.Source}} {{.Destination}}{{println}}{{end}}{{end}}' "$_c" 2>/dev/null | while read -r _v _s _from _at; do
+      [ "\${#_v}" = 64 ] || continue
+      case "$_v" in *[!0-9a-f]*) continue ;; esac
+      if holds_data "$_from"; then printf 'anonymous\\t%s\\t%s\\n' "$_s" "$_at"; fi
+    done || exit 1
+  done
+}
 if [ -n "$m_dir" ]; then printf 'marker\\t%s\\t%s\\n' "$m_dir" "$m_phase"; fi`;
 
 /**
  * Renders the read-only inventory script used before planning a move-in or move-out (FR-8126,
  * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines, and for
  * each that holds a file `holds\t<path>`, or `stale\t<path>\t<partial|old>` when an interrupted
- * move left it (with `finish\t<path>` where it is only to be removed).
+ * move left it (with `finish\t<path>` where it is only to be removed), and `anonymous\t<service>\t<path>`
+ * for a volume without a name that holds files.
  */
 export function renderCryptMoveInventoryScript(app: string, direction: "in" | "out"): string {
   const name = CryptAppNameSchema.parse(app);
@@ -970,6 +1134,8 @@ export function renderCryptMoveInventoryScript(app: string, direction: "in" | "o
     APP_DIR: `${APPS_DIR}/${name}`,
     DATA_DIR: `${DATA_DIR}/${name}`,
     MOUNT_POINT: cryptMountPoint(name),
+    MARKER: cryptMarkerText(name),
+    CONFIG_PATH: cryptConfigPath(name),
     HERE: direction === "in" ? "disk" : "volume",
   };
   if (direction === "in") {
@@ -1012,12 +1178,13 @@ for _key in $(moved_keys); do
   _mp="/var/lib/docker/volumes/\${APP}_\${_vk}/_data"
   if holds_data "$_mp"; then note_volume "$_vk" "$_mp" "\${APP}_\${_vk}"; fi
 done
-if [ -e "$SNAP.crypt-old" ]; then
-  printf 'stale\\t%s\\told\\n' "$SNAP.crypt-old"
+if old_snapshots; then
+  printf 'stale\\t%s\\told\\n' "$SNAP_OLD"
 elif real_folder "$SNAP"; then
   note_snapshots "$SNAP"
 fi
-[ ! -e "$SNAP.crypt-new" ] || printf 'stale\\t%s\\tpartial\\n' "$SNAP.crypt-new"`,
+[ ! -e "$SNAP_NEW" ] || printf 'stale\\t%s\\tpartial\\n' "$SNAP_NEW"
+note_anonymous`,
       { tolerant: true },
     );
   }
@@ -1027,6 +1194,7 @@ fi
     `${FAIL}
 ${MOVE_HELPERS}
 ${INVENTORY_HELPERS}
+${VOLUME_READABLE}
 disk_volume() { printf '/var/lib/docker/volumes/%s_%s/_data' "$APP" "$1"; }
 if ! mountpoint -q "$MOUNT_POINT"; then
   if ! only_teardown_left; then
@@ -1070,7 +1238,8 @@ if [ -d "$VSNAP" ]; then
     if [ "$m_dir" = in ]; then _why=partial; else _why=old; fi
     printf 'stale\\t%s\\t%s\\n' "$VSNAP" "$_why"
   fi
-fi`,
+fi
+note_anonymous`,
     { tolerant: true },
   );
 }
@@ -1090,6 +1259,7 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
   const filled: string[] = [];
   const stale: StaleCopy[] = [];
   const newest: Record<string, number> = {};
+  const anonymous = new Map<string, AnonymousVolume>();
   const finish = new Set<string>();
   let marker: CryptMoveInventory["marker"];
   let locked = false;
@@ -1136,6 +1306,10 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
       finish.add(pathOf(first));
     } else if (kind === "newest" && /^\d+$/.test(second ?? "")) {
       newest[pathOf(first)] = Number(second);
+    } else if (kind === "anonymous") {
+      const found = AnonymousVolumeSchema.safeParse({ service: first, path: second });
+      if (!found.success) throw unreadable(`${second ?? "a folder"} of ${first ?? "a service"}`);
+      anonymous.set(`${first} ${second}`, found.data);
     } else if (kind === "marker") {
       marker = InventoryMarkerSchema.parse({ direction: first, phase: second });
     } else if (kind === "locked") {
@@ -1147,6 +1321,7 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
     snapshotsBytes,
     filled,
     stale,
+    anonymous: [...anonymous.keys()].sort().flatMap((key) => anonymous.get(key) ?? []),
     ...(marker === undefined ? {} : { marker }),
     locked,
     newest,
@@ -1166,10 +1341,10 @@ export async function inspectCryptMoveInventory(
     timeoutMs: 120_000,
   });
   if (res.exitCode !== 0) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
+    throw readFailure(
+      res,
       `Could not inventory data to move (${direction}) on the server (exit code ${res.exitCode}).`,
-      { hint: "Check SSH connectivity and try again." },
+      "Nothing was changed. Check that the server is reachable over SSH and its disks are fine, then try again.",
     );
   }
   return parseCryptMoveInventory(res.stdout);
