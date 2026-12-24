@@ -77,7 +77,7 @@ describe.skipIf(!SH_AVAILABLE)("a lost server's copy", () => {
     expect(newHost(w).image).toBe(BUILT_IMAGE);
     const identity = w.key.identity;
     for (const said of [
-      w.deps.reporter.text(),
+      w.reporter.text(),
       JSON.stringify(w.events),
       JSON.stringify(w.audit.entries),
       JSON.stringify(w.handler.requests),
@@ -94,9 +94,8 @@ describe.skipIf(!SH_AVAILABLE)("a lost server's copy", () => {
 
   it("takes the copy --restore names", async () => {
     const w = await world();
-    await w.move({ ...w.lose, restore: OLDER });
+    await w.begin({ restore: OLDER });
     expect((await planOf(w)).retarget?.lost?.restore).toBe(OLDER);
-    await w.merge();
     expect(await w.go()).toMatchObject({ done: true });
     expectBack(w, `db of ${OLDER}`);
   });
@@ -271,9 +270,7 @@ describe.skipIf(!SH_AVAILABLE)("a run that breaks off, and the next one (SC-1050
     // A newer copy appears meanwhile: the approved one still comes back.
     w.put("20261013T110000Z");
     w.handler.answer = () => true;
-    await w.go();
-    await w.merge();
-    await w.go();
+    expect(await w.go()).toMatchObject({ done: true });
     expect(lostAsks(w)).toHaveLength(1);
     expectBack(w);
   });
@@ -283,22 +280,23 @@ describe.skipIf(!SH_AVAILABLE)("a run that breaks off, and the next one (SC-1050
     w.engine.failApply = () => "Error: no capacity";
     await broken(w, w.lose);
     w.engine.failApply = undefined;
-    await w.go();
-    await w.merge();
-    await w.go();
+    expect(await w.go()).toMatchObject({ done: true });
     expectBack(w);
   });
 
   it("before the pull request is merged: the app isn't there yet, and nothing is restored", async () => {
-    const w = await world();
-    await w.move(w.lose);
-    const stop = await w.go();
-    if (!stop.done) {
-      expect(w.starts).toEqual([]);
-      await w.merge();
-      await w.go();
-    }
-    expectBack(w);
+    const w = await copiesWorld({ db: "promoted", change: withFiles });
+    w.put(NEWEST);
+    await w.merge();
+    const stop = await w.move(w.lose);
+    expect(stop).toMatchObject({ step: "created", done: false });
+    expect(stop.next.join(" ")).toContain("`opscrew retarget --key-file <file>`");
+    expect(await w.go()).toMatchObject({ step: "created", done: false });
+    expect([w.starts, w.restored]).toEqual([[], []]);
+    await w.merge();
+    expect(await w.go()).toMatchObject({ done: true });
+    expect(w.restored).toEqual([`files: files of ${NEWEST}`]);
+    expect(w.starts).toHaveLength(1);
   });
 
   it("in the first deploy: the app stays off, and the next run restores", async () => {
@@ -453,10 +451,9 @@ describe.skipIf(!SH_AVAILABLE)("a run that breaks off, and the next one (SC-1050
 
   it("is undone by --abort, which leaves the bucket alone", async () => {
     const w = await world();
-    await w.move(w.lose);
-    if ((await planOf(w)).retarget?.step !== "created") throw new Error("not at the server");
+    await w.begin();
     const objects = [...w.bucket.objects.keys()];
-    await abort(w).catch(() => undefined);
+    expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
     expect([...w.bucket.objects.keys()]).toEqual(objects);
     expect(w.touched).toEqual([]);
   });
@@ -541,7 +538,7 @@ describe.skipIf(!SH_AVAILABLE)("another source, until the data is back", () => {
 
   it("is refused when every part started empty", async () => {
     const w = await world();
-    await w.move({ ...w.lose, identity: undefined, empty: ["db"] });
+    await w.begin({ identity: undefined, empty: ["db"] });
     const error = await broken(w, { identity: w.key.identity, restore: NEWEST });
     expect(error).toContain("started with every part empty");
     expect(error).toContain(`opscrew restore ${NEWEST} --from offsite`);

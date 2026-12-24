@@ -15,7 +15,8 @@ import { FakeBucket, OFFSITE_ENV, placeCopy } from "../../snapshot/__fixtures__/
 import { FakeSnapshotServer } from "../../snapshot/__fixtures__/server";
 import { APP, BUILT_IMAGE } from "../../testing/move";
 import type { RetargetOptions, RetargetResult } from "../types";
-import { type LostWorldOptions, lostWorld } from "./lost";
+import { crashAfter } from "./assert";
+import { broken, type LostWorldOptions, lostWorld } from "./lost";
 
 const APP_FOLDER = `/srv/apps/${APP}`;
 const SNAPSHOTS = `${APP_FOLDER}/.snapshots`;
@@ -139,11 +140,11 @@ export async function copiesWorld(options: CopiesWorldOptions = {}) {
     /** Runs the move with the key. */
     go: (more: RetargetOptions = {}): Promise<RetargetResult> =>
       w.move({ identity: key.identity, ...more }),
-    /** Starts the move and merges its files: the new server is there, and nothing is deployed. */
-    async begin(): Promise<void> {
-      const stop = await w.move(world.lose);
-      if (stop.step !== "created") throw new Error(`the move stopped at ${stop.step}`);
-      await w.merge();
+    /** Starts the move, and breaks it off with the new server there and nothing deployed. */
+    async begin(more: RetargetOptions = {}): Promise<void> {
+      crashAfter(w, "created");
+      const said = await broken(w, { ...world.lose, ...more });
+      if (!said.includes("interrupted")) throw new Error(said);
     },
   };
 
