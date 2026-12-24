@@ -105,7 +105,7 @@ describe.skipIf(!git)("the servers on demand of a lost server", () => {
     w.handler.answer = () => false;
     const error = await caught(w.move(w.lose));
     const hash = approvals(w)[0]?.planHash;
-    expect(error.hint).toContain(`--approve ${hash} --confirm app`);
+    expect(error.hint).toContain(`--confirm app --approve ${hash}`);
     expect(w.pool.deleted).toEqual([]);
     expect(await readPoolFile(w.paths)).toEqual(POOL_RECORD);
     await expectUntouched(w, before);
