@@ -30,6 +30,8 @@ describe("CREDENTIAL_VARIABLES", () => {
         "OPSCREW_CHECK_WEBHOOK",
         "OPSCREW_NEW_CLOUDFLARE_API_TOKEN",
         "OPSCREW_HOME",
+        // What makes an app's servers on demand (feature 100).
+        "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
       ]),
     );
     expect(CREDENTIAL_VARIABLES.filter((name) => name.startsWith("AWS_"))).toEqual([]);

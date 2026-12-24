@@ -6,55 +6,62 @@
  * nothing else. The provider's list is the only record of what exists: nothing here remembers a
  * server between two calls, and each call can be made again after a lost answer.
  *
+ * **A pool's mark is its own id** (`specs/100-worker-autoscaling/plan.md`, point 13). The user may
+ * have another project with an app of the same name and environment, so names and the app's labels
+ * never prove that OpsCrew made a server. Everything the pool makes carries the id, and only what
+ * carries it is listed, used or deleted. A provider puts the app's and the environment's names next
+ * to it where it can, for people and so that `probe` can say whose servers it found.
+ *
  * **What each provider needs from this contract.** Hetzner is built. The others are what
  * `specs/100-worker-autoscaling/research.md` and `specs/035-providers-first-wave/research.md`
  * found in their documentation, for T10012; their live tests may correct it.
  *
  * - **Hetzner Cloud**
  *   - Credential: one token, which Hetzner binds to one project. No project id.
- *   - Mark: labels, on the server and its address.
+ *   - Mark: the id in a label (`opscrew-pool-id`), on the server and its address.
  *   - Comes with a server: a primary IPv4, a resource of its own that is billed apart and can
  *     outlive the server; its disk is part of it.
  *   - Price: `GET /pricing`. A started hour is billed whole.
  *   - Gone: both are off the list.
  * - **Scaleway**
  *   - Credential: a secret key and the pool's project id, which each create names.
- *   - Mark: tags, on the server, its flexible IP and its volumes.
+ *   - Mark: the id in a tag, on the server, its flexible IP and its volumes.
  *   - Comes with a server: a flexible IP and, on Block Storage types, a volume; both outlive it.
  *     The first-boot script is a second call before the first start.
  *   - Price: the public product catalogue. At least one hour is billed.
  *   - Gone: `terminate`, then the address and the volume deleted, and all off the list.
  * - **OVHcloud Public Cloud**
  *   - Credential: a service account's id and secret, and the project id.
- *   - Mark: the instance's name, since instances have no tags.
+ *   - Mark: the id as a part of the instance's name, since instances have no tags.
  *   - Comes with a server: nothing apart; address and disk are part of it.
  *   - Price: the public catalogue. Billed by the second.
  *   - Gone: `DELETING`, then off the list.
  * - **UpCloud**
  *   - Credential: a sub-account's token, or its name and password. No project id.
- *   - Mark: labels, on the server and its storage.
+ *   - Mark: the id in a label, on the server and its storage.
  *   - Comes with a server: a storage that is kept unless the delete asks for it too; the address
  *     goes with the server. An SSH key is required, so the package makes one and forgets it.
  *   - Price: `GET /price`. A started hour is billed whole.
  *   - Gone: it must be stopped before it is deleted, then off the list.
  * - **DigitalOcean**
  *   - Credential: one token, of a team that has only the pool. No project id.
- *   - Mark: tags.
+ *   - Mark: the id in a tag.
  *   - Comes with a server: nothing apart.
  *   - Price: `GET /v2/sizes`. Billed by the second.
  *   - Gone: off the list.
  * - **IONOS Cloud**
  *   - Credential: a sub-user's token, and the id of the data centre it may edit.
- *   - Mark: the name, inside that data centre. Labels are a second call.
+ *   - Mark: the id as a part of the server's and the volume's name, inside that data centre.
+ *     Labels are a second call, so something could be left without them.
  *   - Comes with a server: a volume that outlives it; a dynamic address goes with the server. The
  *     volume needs an SSH key or a password, so the package makes one and forgets it.
  *   - Price: no API has it. Billed by the minute.
  *   - Gone: its request is `DONE`, and the server and the volume are off the list.
  *
- * So the contract holds: several credential values by name, a mark the package chooses, addresses
- * and disks as resources of their own, a create of several calls that a second one finishes, a
- * delete of several steps, and a provider without a price. How hours are billed is the
- * definition's `offering.billing`.
+ * So the contract holds: several credential values by name, an id the package puts where its
+ * provider has room for it, addresses and disks as resources of their own, a create of several calls
+ * that a second one finishes, a delete of several steps, and a provider without a price. How hours
+ * are billed is the definition's `offering.billing`.
  */
 import type { Money } from "./common";
 import type { ProviderConnectorDeps } from "./provider";
@@ -68,6 +75,12 @@ export interface ServerPoolOptions extends Omit<ProviderConnectorDeps, "env"> {
   credentials: Readonly<Record<string, string | undefined>>;
   app: string;
   environment: string;
+  /**
+   * The pool's own id: 12 random characters of `0-9a-f`, made by the first `provision` and the same
+   * for as long as the pool exists. They are few enough to be a part of a name. The app's and the
+   * environment's names never replace it: without the id, nothing is the pool's.
+   */
+  poolId: string;
   /** The provider's own name of the location, as `scaling.pool.location` has it. */
   location: string;
 }
@@ -127,26 +140,27 @@ export type PoolProbeResult =
 /** The calls a controller makes with the pool's credential. */
 export interface ServerPoolApi {
   /**
-   * Everything that has the pool's mark, from every page.
+   * Everything that carries the pool's id, from every page, and nothing else.
    * @throws OpsCrewError when any of it can't be read. A list is never partly read.
    */
   list(): Promise<PoolListing>;
   /**
    * Makes the server, or finishes and returns the one that has the name already, so it is safe to
-   * call again. After a lost answer it looks for what it made instead of making a second. It
-   * doesn't wait until the server is `ready`: the list says that.
+   * call again. After a lost answer it looks for what it made, by the pool's id, instead of making
+   * a second. It doesn't wait until the server is `ready`: the list says that.
    *
    * When the provider refuses the server, the address made for it may stay. The list shows it, the
    * next create uses it, `delete` removes it, and it costs at most what the slot was approved for.
    * @throws OpsCrewError when no server was made, or none could be found after a lost answer (the
-   * list then shows what is left), and when the server that has the name is of another type or in
-   * another location.
+   * list then shows what is left), when the pool's server of that name is of another type or in
+   * another location, and when something without the pool's id has the name at the provider.
    */
   create(request: CreateServerRequest): Promise<CreatedServer>;
   /**
    * Deletes what the pool has under this name, server, address and disks, as far as the provider
    * lets it now, and returns what the list still shows of it. It is deleted only when that is
-   * empty: until then, call again. What lacks the pool's mark is never touched, whatever its name.
+   * empty: until then, call again. What lacks the pool's id is never touched, whatever its name and
+   * its other labels.
    */
   delete(name: string): Promise<readonly PoolResource[]>;
   /**
@@ -160,6 +174,10 @@ export interface ServerPoolApi {
    * Checks, without changing anything, that the credential reaches the pool and nothing else
    * (point 13). `provisioning` holds OpsCrew's own credentials by variable name: with them it looks
    * for a server outside the pool, which the pool's credential must be refused.
+   *
+   * Outside the pool is all that lacks its id. `reason` names each such thing with its id at the
+   * provider, and says which have this app's name and environment: another project's, or those of an
+   * earlier pool of this app whose id is lost. The user may have to find and delete them there.
    * @throws OpsCrewError for any answer it doesn't expect. An install stops then too.
    */
   probe(provisioning: Readonly<Record<string, string | undefined>>): Promise<PoolProbeResult>;

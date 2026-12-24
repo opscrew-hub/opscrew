@@ -27,6 +27,7 @@ import {
   testPlan,
   withLaptop,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import {
   type Credential,
   credentialInventory,
@@ -462,6 +463,23 @@ describe("credentialInventory", () => {
     const other = await credentialInventory(staging, testPlan());
     expect(names(other)).not.toContain("check-key");
     expect(names(other)).not.toContain("recovery-key");
+  });
+
+  it("lists the token of an installed pool of servers on demand, without a date (100)", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = withFirstDeploy(testPlan({ deployed: true }));
+    const list = async (from: DeployPlan) => credentialInventory(deps, from);
+    expect(
+      byName(await list(withCreatedCopies(plan, { installed: true })), "controller-token"),
+    ).toEqual({
+      name: "controller-token",
+      kind: "add-on",
+      rotation: { mode: "replace" },
+      changes: expect.stringMatching(/OPSCREW_CONTROLLER_HCLOUD_TOKEN.*only the app's server/),
+    });
+    // Before the first install there is none, nor without a pool.
+    expect(names(await list(withCreatedCopies(plan)))).not.toContain("controller-token");
+    expect(names(await list(plan))).not.toContain("controller-token");
   });
 
   it("lists only the keys of a preview environment, whose server makes its own values", async () => {

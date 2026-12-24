@@ -4,7 +4,7 @@
  * else changes and its date. Names and dates only: no value is ever read into the result.
  */
 import { join } from "node:path";
-import { exists } from "@opscrew/core";
+import { exists, listText } from "@opscrew/core";
 import {
   addressUpdaterName,
   hasLogin,
@@ -27,6 +27,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { UPDATER_TOKEN_VAR } from "../home/token";
 import { credentialVars, providerProfile, VPS_PROVIDERS } from "../providers";
+import { poolTokenVariables } from "../provision/autoscale-pool";
 import { DATA_KEY_SECRET_NAME, UNLOCK_SSH_KEY_SECRET_NAME } from "../provision/data-encryption";
 import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { copyPath } from "../secrets/files";
@@ -552,6 +553,20 @@ export async function credentialInventory(
     });
   }
 
+  // Undated: OpsCrew didn't make it, and only root on the app's server has it.
+  const pool = plan.scaling?.pool;
+  const poolToken: Credential[] =
+    pool?.slots.some((slot) => slot.publicKey !== undefined) === true
+      ? [
+          {
+            name: "controller-token",
+            kind: "add-on",
+            rotation: { mode: "replace" },
+            changes: `You make the new token in the project of your servers on demand and set ${listText(poolTokenVariables(pool))} to it; OpsCrew checks that it reaches them alone and replaces the one that only the app's server has.`,
+          },
+        ]
+      : [];
+
   const record = (await readCredentialsRecord(deps)).environments[paths.environment] ?? {};
   const firstDeployAt = plan.deployment.firstDeployAt;
   const dated = made.map((credential): Credential => {
@@ -585,7 +600,7 @@ export async function credentialInventory(
       ...(seen === undefined ? {} : { date: { at: seen, source: "first-seen" } }),
     });
   }
-  return [...dated, ...tokens];
+  return [...dated, ...poolToken, ...tokens];
 }
 
 function entryDate(entry: CredentialEntry | undefined): CredentialDate | undefined {

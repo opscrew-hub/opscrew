@@ -15,7 +15,7 @@
  * `.controllers/active-copies`, and runs `.controllers/start.sh upstreams` so all copies return to
  * ADR 0039's manual copies with no change in cost.
  */
-import type { RemoteExec } from "@opscrew/contracts";
+import type { PoolResource, RemoteExec } from "@opscrew/contracts";
 import {
   CONTROLLER_DECISION_SCRIPT,
   CONTROLLER_DECISION_SHA256,
@@ -34,6 +34,7 @@ import {
   POOL_WEB_LOOK,
   POOL_WEB_START,
 } from "./autoscale-on-demand";
+import { planPoolCredential } from "./autoscale-pool";
 import {
   ALERT_LINE,
   WORKER_SERVERS_AWK,
@@ -64,6 +65,7 @@ import { CONTROLLER_DECISION_BUNDLE, CRASH_LOOP_SCRIPT, CRASH_LOOP_USER } from "
 import { CREATED_COPIES_SCRIPT, CREATED_ROUND_SEC } from "./created-copies";
 import { type AutoscaleFacts, AutoscaleFactsSchema, type HostFacts } from "./facts";
 import { POOL_INSPECT_SNIPPET, parsePoolFacts, poolControllerStep } from "./pool-controller";
+import { poolRehearsalStep } from "./pool-rehearsal";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -118,9 +120,19 @@ export const AUTOSCALE_TIMER_UNIT = "/etc/systemd/system/opscrew-autoscale@.time
 /** The user the controller service runs as (ADR 0042 D1). */
 export const AUTOSCALE_USER = CRASH_LOOP_USER;
 
+/** What the autoscaler reaches, whatever it holds. */
+const AUTOSCALE_REACH =
+  "On `app` it can use Docker, which reaches every container and file on that server; with copies, a key on `app` lets it run only OpsCrew's copy command for this app on each copy. It can reach this app's containers in this environment on these servers, and nothing of another app or environment. Anyone with root on these servers, or in their docker group, can use that access beyond the recipe's limits. That includes the deploy runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the deploy key in the repository's secrets.";
+
 /** Disclosure text required by Constitution I & ADR 0042 D4 in plan, design summary, and guide. */
-export const AUTOSCALE_CREDENTIAL_DISCLOSURE =
-  "The autoscaler runs on your server `app` as its deploy user. It holds no cloud, GitHub or registry credential. On `app` it can use Docker, which reaches every container and file on that server; with copies, a key on `app` lets it run only OpsCrew's copy command for this app on each copy. It can reach this app's containers in this environment on these servers, and nothing of another app or environment. Anyone with root on these servers, or in their docker group, can use that access beyond the recipe's limits. That includes the deploy runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the deploy key in the repository's secrets.";
+export const AUTOSCALE_CREDENTIAL_DISCLOSURE = `The autoscaler runs on your server \`app\` as its deploy user. It holds no cloud, GitHub or registry credential. ${AUTOSCALE_REACH}`;
+
+/** {@link AUTOSCALE_CREDENTIAL_DISCLOSURE}, or with servers on demand where their token is too (100). */
+export function autoscaleCredentialDisclosure(pool: boolean): string {
+  return pool
+    ? `The autoscaler runs on your server \`app\` as its deploy user. It holds no GitHub or registry credential. The token of the pool's own project at your provider is on \`app\` too, in a file that only root can read: OpsCrew's program for servers on demand makes and deletes them with it, and the autoscaler only tells that program which ones it needs. ${AUTOSCALE_REACH}`
+    : AUTOSCALE_CREDENTIAL_DISCLOSURE;
+}
 
 /** Plain-English cost disclosure required by ADR 0042 D3 & Consequences for version 1 kept pools. */
 export const AUTOSCALE_V1_NO_SAVINGS_NOTICE =
@@ -1745,9 +1757,16 @@ export interface PlanAutoscaleOptions {
   planCopies?: PlanCopies | undefined;
   /**
    * The pool's step alone, which makes the created servers' keys. The app's servers learn those
-   * before the controller asks for the first server.
+   * before the first server is made.
    */
   only?: "pool" | undefined;
+  /**
+   * What the provider has of the pool, when this computer could ask it: the program on `app` may not have
+   * listed it yet, and what is there before the first server is tried is deleted.
+   */
+  listed?: readonly PoolResource[] | undefined;
+  /** The pool's credential, when this plan puts it on `app` too: its step comes before the pool's. */
+  credential?: string | undefined;
 }
 
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
@@ -1755,8 +1774,15 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
   AppNameSchema.parse(options.app);
   const desired = options.remove === true ? undefined : options.desired;
   const steps = [
+    ...(desired === undefined || options.credential === undefined
+      ? []
+      : planPoolCredential({ app: options.app, credential: options.credential }).steps),
     // First, so the controller finds what the pool has from its first run on.
     desired === undefined ? undefined : poolStepOf(options.facts, options.app, desired),
+    // Then one server is made and deleted again, before the controller can ask for any.
+    options.only === "pool" || desired === undefined
+      ? undefined
+      : poolRehearsalStep(options.facts, options.app, desired, options.listed),
     options.only === "pool"
       ? undefined
       : autoscaleStep(options.facts, options.app, desired, options.planCopies),

@@ -47,6 +47,7 @@ describe("the pool program's input and output", () => {
         credentials: { OPSCREW_CONTROLLER_HCLOUD_TOKEN: TOKEN },
         app: "shop",
         environment: "prod",
+        poolId: "0a1b2c3d4e5f",
         location: "nbg1",
         redactor: undefined,
       },
@@ -98,6 +99,12 @@ describe("the pool program's input and output", () => {
     for (const more of [
       { recipe: recipeText({ ...RECIPE, location: "fsn1" }) },
       { recipeSha256: "0".repeat(64) },
+      // Another pool's id would make it this one's program for that pool's servers.
+      { recipe: recipeText({ ...RECIPE, poolId: "ffffffffffff" }) },
+      ...[undefined, "", "web"].map((poolId) => {
+        const without = recipeText({ ...RECIPE, poolId });
+        return { recipe: without, recipeSha256: sha256Hex(without) };
+      }),
       { recipe: "{}", recipeSha256: sha256Hex("{}") },
       { recipe: "", recipeSha256: sha256Hex("") },
     ]) {

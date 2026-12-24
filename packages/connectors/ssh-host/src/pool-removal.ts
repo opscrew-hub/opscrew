@@ -16,23 +16,16 @@ import { HOLD_FILE, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { RESTORE_SCALED_FN } from "./autoscale";
 import { poolSecretsDir } from "./autoscale-pool";
-import { ALERT_LINE, WORKERS_TABLE_AWK } from "./autoscale-workers";
+import { ALERT_LINE } from "./autoscale-workers";
 import { APPS_DIR } from "./constants";
 import { controllerRunFile } from "./controller-run";
 import { CRASH_LOOP_USER } from "./crash-loop";
-import {
-  CREATED_COPIES_SCRIPT,
-  CREATED_ENDING_TEXT,
-  CREATED_SLOTS_FILE,
-  FRONT_DUE_FILE,
-  TUNNEL_DIR,
-} from "./created-copies";
+import { CREATED_COPIES_SCRIPT, FRONT_DUE_FILE } from "./created-copies";
 import type { AutoscaleFacts } from "./facts";
 import {
   controllersDir,
   POOL_CONTROLLER_PROGRAM,
   POOL_CONTROLLER_SCRIPT,
-  POOL_FREE_FN,
   POOL_GONE_FILE,
   POOL_LOCK_FILE,
   POOL_NAMES_SED,
@@ -42,25 +35,23 @@ import {
   poolRecipePath,
   poolTimer,
 } from "./pool-controller";
-import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+import {
+  APP_LOCK_FNS,
+  EMPTY_POOL_FN,
+  EMPTY_POOL_SEC,
+  LOCK_WITHIN_SEC,
+  poolEmptyParams,
+  SCALING_WAITS_FN,
+  STOP_CREATED_FN,
+  STOP_CREATED_SEC,
+} from "./pool-empty";
+import { POOL_REHEARSAL_FILE, POOL_SLOTS_FILE } from "./pool-files";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep } from "./types";
 
-/** How long the step waits for the provider's list to be empty. */
-const EMPTY_WITHIN_SEC = 600;
-/** The longest it waits for a worker's copy to end its job. */
-const JOB_WITHIN_SEC = 600;
-/** What it adds to that, for a copy to stop. */
-const STOP_GRACE_SEC = 30;
-/** The longest a command to a copy takes, and how many copies a pool can have. */
-const COPY_CALL_SEC = 30;
-const MOST_COPIES = 50;
-/** What stopping every copy may take, and a later look at those that still finish a job. */
-const STOP_ALL_SEC = 2 * MOST_COPIES * COPY_CALL_SEC;
-const LOOK_AGAIN_SEC = MOST_COPIES * COPY_CALL_SEC;
-/** How long each of its waits for the app's lock lasts, and how many there are. */
-const LOCK_WITHIN_SEC = 240;
+/** The longest the traffic leaves the copies, and how often the step waits for the app's lock. */
+const DRAIN_SEC = 120;
 const LOCK_WAITS = 4;
 
 /** What the step says once the provider's list was empty, also when it couldn't finish after that. */
@@ -170,34 +161,17 @@ export function planPoolRemoval(options: {
 
 const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
 
-/**
- * The app's lock, under which its copies start, a deploy switches and a rotation runs; and whether such
- * a rotation has begun and isn't done, so that it or its undo still needs the copies' settings.
- */
-const LOCK_FNS = `# False when another command keeps it for ${LOCK_WITHIN_SEC / 60} minutes.
-take_lock() {
-  if [ ! -e "$APP_LOCK" ]; then
-    : >> "$APP_LOCK"
-    chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$APP_LOCK"
-  fi
-  exec 9< "$APP_LOCK"
-  if ! flock -w ${LOCK_WITHIN_SEC} 9; then exec 9<&-; return 1; fi
-}
-leave_lock() { exec 9<&-; }
-rotation_began() {
+/** Whether a rotation has begun and isn't done, so that it or its undo still needs the copies' settings. */
+const ROTATION_BEGAN_FN = `rotation_began() {
   [ "$WHOLE_APP" = no ] && [ -f "$APP_HOLD" ] && [ "$(sed -n '1s/ .*//p' "$APP_HOLD" 2>/dev/null)" = rotation ]
 }
 `;
 
 /**
- * Takes the created copies out of the traffic and stops them, before their servers are deleted. A
- * server that doesn't answer is said and stops nothing: it goes in any case, and so do they all while
- * a restore or a promotion holds the app, which brings no copy of a pool that is taken away.
+ * Takes the created copies out of the traffic, before they stop. All of them go, also while a restore or
+ * a promotion holds the app, which brings no copy of a pool that is taken away.
  */
-const STOP_CREATED_FN = `in_pool() { printf '%s\\n' "$POOL_NAMES" | grep -qxF "$1"; }
-as_deploy() {
-  if command -v runuser >/dev/null 2>&1 && id ${CRASH_LOOP_USER} >/dev/null 2>&1; then runuser -u ${CRASH_LOOP_USER} -- "$@"; else "$@"; fi
-}
+const LEAVE_TRAFFIC_FN = `in_pool() { printf '%s\\n' "$POOL_NAMES" | grep -qxF "$1"; }
 recipe_number() { # name
   _rn=$(sed -n "s/^  \\"$1\\": \\([0-9][0-9]*\\),\\{0,1\\}$/\\1/p" "$recipe" 2>/dev/null | head -n 1)
   echo "\${_rn:-0}"
@@ -224,34 +198,8 @@ leave_traffic() {
 }
 drain() {
   _dr_wait=$(( $(recipe_number drainSeconds) + 2 * $(recipe_number healthCheckIntervalSeconds) ))
-  if [ "$_dr_wait" -gt 120 ]; then _dr_wait=120; fi
+  if [ "$_dr_wait" -gt ${DRAIN_SEC} ]; then _dr_wait=${DRAIN_SEC}; fi
   sleep "$_dr_wait"
-}
-# As the deploy and \`opscrew stop\` do it. What it says of a server counts for this run: the servers go
-# in any case.
-stop_created() {
-  # Without its table no copy was ever started on a created server.
-  if [ ! -f "$ctrl/${CREATED_SLOTS_FILE}" ]; then return 0; fi
-  if [ ! -f "$CREATED_COPIES_SCRIPT" ]; then
-    note "The copies on servers made on demand couldn't be stopped first: $CREATED_COPIES_SCRIPT isn't there. Their servers are deleted all the same."
-    return 0
-  fi
-  # A worker ends its job within its grace period.
-  _sc_longest=${JOB_WITHIN_SEC}
-  if [ -f "$recipe" ] && [ ! -L "$recipe" ]; then _sc_longest=$(awk '${WORKERS_TABLE_AWK}' "$recipe" | awk '$9 + 0 > most { most = $9 + 0 } END { print most + 0 }'); fi
-  if [ "$_sc_longest" -gt ${JOB_WITHIN_SEC} ]; then _sc_longest=${JOB_WITHIN_SEC}; fi
-  _sc_within=${STOP_ALL_SEC} _sc_until=''
-  while :; do
-    _sc_code=0
-    _sc_said=$(as_deploy env OPSCREW_POOL_GOES=1 timeout "$_sc_within" sh "$CREATED_COPIES_SCRIPT" "$APP" stop-all < /dev/null 2>/dev/null) || _sc_code=$?
-    case "$_sc_code:$_sc_said" in 0:*"${CREATED_ENDING_TEXT}"*) ;; *) break ;; esac
-    if [ -z "$_sc_until" ]; then _sc_until=$(( $(date -u +%s) + _sc_longest + ${STOP_GRACE_SEC} )); fi
-    if [ "$(date -u +%s)" -ge "$_sc_until" ]; then break; fi
-    _sc_within=${LOOK_AGAIN_SEC}
-    sleep 5
-  done
-  printf '%s\\n' "$_sc_said" | sed -n 's/^warning: //p' | while IFS= read -r _sc_line; do note "$_sc_line"; done
-  if [ "$_sc_code" != 0 ]; then note "It isn't known whether every copy on a server made on demand has stopped first. Their servers are deleted all the same."; fi
 }
 `;
 
@@ -267,23 +215,14 @@ export function poolRemovalStepScripts(step: HostStep): StepScripts {
   const ctrl = controllersDir(app);
   const params = {
     ...sharedParams,
-    APP: app,
+    ...poolEmptyParams(app),
     APPS_DIR,
     WHOLE_APP: wholeApp === true ? "yes" : "no",
-    APP_LOCK: `${APPS_DIR}/${app}/.start.lock`,
     APP_HOLD: `${APPS_DIR}/${app}/${HOLD_FILE}`,
     SET_DIR: `${ctrl}/created`,
     TOKEN_DIR: poolSecretsDir(app),
-    DROPIN_FILE: poolDropInPath(app),
     POOL_RECIPE: poolRecipePath(app),
-    WANTED_FILE: `${ctrl}/${POOL_WANTED_FILE}`,
-    SLOTS_FILE: `${ctrl}/${POOL_SLOTS_FILE}`,
     TIMER_NAME: poolTimer(app),
-    SERVICE_NAME: `opscrew-pool@${app}.service`,
-    SCALING_TIMER: `opscrew-autoscale@${app}.timer`,
-    SCALING_SERVICE: `opscrew-autoscale@${app}.service`,
-    CREATED_COPIES_SCRIPT,
-    TUNNEL_FILE: `${TUNNEL_DIR}/${app}`,
   };
   return {
     check: buildScript(
@@ -298,26 +237,20 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
     apply: buildScript(
       "pool.remove.apply",
       params,
-      `${FAIL_FN}${RESTORE_SCALED_FN}${POOL_FREE_FN}${LOCK_FNS}${STOP_CREATED_FN}use_recipe "$APP"
+      `${FAIL_FN}${RESTORE_SCALED_FN}${APP_LOCK_FNS}${ROTATION_BEGAN_FN}${EMPTY_POOL_FN}${STOP_CREATED_FN}${LEAVE_TRAFFIC_FN}use_recipe "$APP"
 [ ! -L "$ctrl" ] || fail "$ctrl must not be a symlink."
 [ ! -L "$APP_LOCK" ] || fail "$APP_LOCK must not be a symlink."
 if { [ -e "$DROPIN_FILE" ] || [ -e "$SET_DIR" ]; } && rotation_began; then
   fail "A ${POOL_ROTATION_TEXT} of $APP is unfinished, and it still needs the settings that go with the servers on demand. Nothing was changed. Finish the rotation or undo it, then run this again"
 fi
-timer_was=stopped
-# Enabled and stopped: an earlier run of this step was cut before it started it again.
-if systemctl is-active --quiet "$SCALING_TIMER" 2>/dev/null || systemctl is-enabled --quiet "$SCALING_TIMER" 2>/dev/null; then timer_was=active; fi
-scale_again() { if [ "$timer_was" = active ]; then systemctl start "$SCALING_TIMER" 2>/dev/null || true; fi; }
-before="Nothing was removed:"
+${SCALING_WAITS_FN}before="Nothing was removed:"
 if [ ! -e "$DROPIN_FILE" ]; then
   # Without its program nothing here can look at the provider or delete anything.
   if [ -e "$SLOTS_FILE" ] && ! pool_free "$SLOTS_FILE"; then
     fail "The program for servers on demand isn't on app any more, but .controllers/${POOL_SLOTS_FILE} says that servers may exist. Nothing was removed. Put the pool back in the plan and run provision, then remove it again"
   fi
 else
-  systemctl stop "$SCALING_TIMER" 2>/dev/null || true
-  # A run in progress would still ask for servers.
-  systemctl stop "$SCALING_SERVICE" 2>/dev/null || true
+  stop_scaling
   POOL_NAMES=$({ ${POOL_NAMES_SED} "$POOL_RECIPE" 2>/dev/null; sed -n 's/^\\([a-z][a-z0-9-]*\\) [a-z]* .*$/\\1/p' "$SLOTS_FILE" 2>/dev/null; } | sort -u)
   if ! leave_traffic; then
     scale_again
@@ -339,24 +272,11 @@ else
     scale_again
     fail "A ${POOL_ROTATION_TEXT} of $APP began while the copies on the servers on demand stopped, so no server was deleted. Finish the rotation or undo it, then run this again"
   fi
-  tmp=$(mktemp "$ctrl/.wanted.XXXXXX")
-  printf 'remove 1 %s\\nend\\n' "$BOOT" > "$tmp"
-  chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"
-  chmod 0640 "$tmp"
-  mv -f "$tmp" "$WANTED_FILE"
+  write_wanted "remove 1 $BOOT"
+  # An install that still tries a server sees it, and leaves the rest to this.
+  rm -f "$ctrl/${POOL_REHEARSAL_FILE}"
   leave_lock
-  empty=no
-  until=$(( $(date -u +%s) + ${EMPTY_WITHIN_SEC} ))
-  while :; do
-    # Only what this run writes says how it is now: without the provider's list the file stays as it was.
-    if [ -f "$SLOTS_FILE" ] && [ ! -L "$SLOTS_FILE" ]; then touch -t 197001020000 "$SLOTS_FILE"; fi
-    timeout 900 systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
-    written=$(stat -c %Y "$SLOTS_FILE" 2>/dev/null) || written=0
-    if [ "$written" -gt 1000000 ] && pool_free "$SLOTS_FILE" "$BOOT"; then empty=yes; break; fi
-    if [ "$(date -u +%s)" -ge "$until" ]; then break; fi
-    sleep 10
-  done
-  if [ "$empty" = yes ]; then
+  if empty_pool; then
     # Whatever goes on, no request goes to a server that is gone.
     leave_traffic || true
     # A computer that didn't see this reads it here, once the program and the token are gone.
@@ -367,15 +287,9 @@ else
     before="${POOL_EMPTIED_TEXT}, but"
   else
     scale_again
-    left=$(awk 'NR > 1 && $0 != "end" && $2 != "none" && $2 != "waiting" { printf "%s%s", sep, $1; sep = ", " }' "$SLOTS_FILE" 2>/dev/null) || left=''
-    why=$(sed -n 's/^[0-9]* [^ ]* [^ ]* //p' "$ctrl/pool.trouble" 2>/dev/null | head -n 2 | tr '\\n' ' ') || why=''
-    why=\${why% }
-    if [ -z "$why" ]; then
-      why=$(grep '"controller":"pool"' "$ctrl/actions.log" 2>/dev/null | tail -n 1 | sed -n '/"alertOwner":true/s/^.*"reason":"\\(.*\\)","holder":.*$/\\1/p') || why=''
-    fi
-    why=\${why%.}
+    what_is_left
     # The provider's reason comes last: a long message is cut at its end.
-    fail "The servers on demand aren't all gone\${left:+: $left}. Their program and credential stay on app, and it goes on deleting them every minute\${why:+. $why}"
+    fail "The servers on demand aren't all gone\${LEFT:+: $LEFT}. Their program and credential stay on app, and it goes on deleting them every minute\${WHY:+. $WHY}"
   fi
 fi
 systemctl disable --now --quiet "$TIMER_NAME" 2>/dev/null || true
@@ -431,18 +345,8 @@ if systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then fail "$TIMER_NAME
 if [ "$SHARED" = yes ]; then for f in $SHARED_FILES; do [ ! -e "$f" ] || fail "$f still exists." 5; done; fi`,
     ),
     doing: `deleting ${app}'s servers on demand`,
-    // Each wait for the lock, the drain, stopping every copy, the longest job with a look that began
-    // right before its end, the wait for an empty list and one last run of the program.
     timeoutMs:
-      (LOCK_WAITS * LOCK_WITHIN_SEC +
-        120 +
-        STOP_ALL_SEC +
-        JOB_WITHIN_SEC +
-        STOP_GRACE_SEC +
-        LOOK_AGAIN_SEC +
-        EMPTY_WITHIN_SEC +
-        900) *
-      1000,
+      (LOCK_WAITS * LOCK_WITHIN_SEC + DRAIN_SEC + STOP_CREATED_SEC + EMPTY_POOL_SEC) * 1000,
   };
 }
 

@@ -12,6 +12,7 @@ import {
   AUTOSCALE_POOL_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  autoscaleCredentialDisclosure,
   autoscaleFileHashes,
   autoscaleRecipeText,
   autoscaleServiceDropInText,
@@ -481,6 +482,11 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
     expect(AUTOSCALE_CREDENTIAL_DISCLOSURE).toContain("copy command for this app");
     expect(AUTOSCALE_CREDENTIAL_DISCLOSURE).toContain("docker group");
     expect(AUTOSCALE_V1_NO_SAVINGS_NOTICE).toContain("saves no money");
+    // With servers on demand a cloud credential is on `app`, and the text may not say otherwise.
+    const pool = autoscaleCredentialDisclosure(true);
+    expect(pool).not.toContain("no cloud");
+    expect(pool).toMatch(/token of the pool's own project.*only root can read.*docker group/);
+    expect(autoscaleCredentialDisclosure(false)).toBe(AUTOSCALE_CREDENTIAL_DISCLOSURE);
   });
 
   it("writes top-level cooldownSeconds and zero secrets in autoscale.json", () => {

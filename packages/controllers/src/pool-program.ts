@@ -131,8 +131,8 @@ export async function poolProgram(
   }
   let api: ServerPoolApi;
   try {
-    const { app, environment, location } = recipe;
-    api = provider.serverPool({ credentials, app, environment, location, redactor });
+    const { app, environment, poolId, location } = recipe;
+    api = provider.serverPool({ credentials, app, environment, poolId, location, redactor });
   } catch (error) {
     return refused(
       "credential",

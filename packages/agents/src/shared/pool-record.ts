@@ -6,7 +6,9 @@
  *
  * It holds no credential and no address.
  */
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { PoolIdSchema } from "@opscrew/controllers";
 import {
   errorText,
   formatMoney,
@@ -30,6 +32,11 @@ import { commandFlags } from "../environments/choice";
 
 const PoolRecordSchema = z.object({
   version: z.literal(1),
+  /**
+   * The pool's own id (`./pool-id`), which every server of it carries. Missing only while this computer
+   * never knew it: the plan alone says that another one had set the pool up.
+   */
+  poolId: PoolIdSchema.optional(),
   /** The app and the environment its servers were made for: what their labels at the provider say. */
   app: z.string().min(1),
   environment: z.string().min(1),
@@ -70,7 +77,7 @@ export type PoolPlan = PoolFields & {
   readonly environment?: { readonly name?: string | undefined } | undefined;
 };
 
-/** `plan`'s pool as the record has it; undefined without one. */
+/** `plan`'s pool as the record has it, without its id; undefined without one. */
 export function poolRecordOf(plan: PoolPlan): PoolRecord | undefined {
   const pool = plan.scaling?.pool;
   const servers = poolServers(plan);
@@ -156,6 +163,15 @@ export async function writePoolRecord(
  */
 export async function clearPoolRecord(paths: Pick<ProjectPaths, "stateDir">): Promise<void> {
   await writeFileAtomic(poolRecordFile(paths), `${JSON.stringify({ version: 1, gone: true })}\n`);
+}
+
+/** Keeps this computer's record as it is now: what it returns puts it back. */
+export async function keepPoolRecord(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<() => Promise<void>> {
+  const file = poolRecordFile(paths);
+  const text = await readTextIfExists(file);
+  return () => (text === undefined ? rm(file, { force: true }) : writeFileAtomic(file, text));
 }
 
 /**

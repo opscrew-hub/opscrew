@@ -101,7 +101,7 @@ describe("cloudflareMoveStatus", () => {
     expect(harness.cloudflare.calls).toEqual([]);
   });
 
-  it("shows the move while an environment has web copies on demand, which the move itself refuses (100)", async () => {
+  it("shows the move while an environment has web copies on demand without a pool, which the move itself refuses (100)", async () => {
     harness = await moveHarness({
       plans: (cf) => ({
         prod: at(recordedMove(serverPlan(), cf), "started"),
@@ -113,7 +113,7 @@ describe("cloudflareMoveStatus", () => {
     const status = await cloudflareMoveStatus(harness.deps);
     expect(status?.environments.map((one) => one.name)).toEqual(["prod", "staging"]);
     expect(status?.lines[0]).toContain(`moving ${ZONE} to another Cloudflare account`);
-    await expect(readMoveRecords(paths)).rejects.toThrow(/can't be "on-demand" yet/);
+    await expect(readMoveRecords(paths)).rejects.toThrow(/scaling\.pool: is required/);
   });
 
   it("a refused read of B is a redacted line, and the steps still show", async () => {
