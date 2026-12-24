@@ -39,6 +39,7 @@ import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
 import { shortImage } from "../rollback/versions";
 import { recordAutoscaleAudit, recordCrashLoopAudit } from "../scaling";
 import { readValidJson } from "../shared/files";
+import { leftPoolLine } from "../shared/pool-record";
 import { appServerCommand, sections } from "./resources";
 import type { ComponentStatusOptions } from "./run";
 
@@ -1073,6 +1074,19 @@ export async function controllerStatusReport(
   optionsOrOutput: ComponentStatusOptions | string = {},
   poolOptions?: { pool?: ServerPoolApi | undefined },
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
+  const report = await readControllerStatus(deps, plan, optionsOrOutput, poolOptions);
+  // Servers on demand that no plan names any more: nothing else in the status would say so.
+  const left = await leftPoolLine(deps, plan);
+  if (left === undefined) return report;
+  return { ...report, lines: [...report.lines, deps.redactor.redact(left)] };
+}
+
+async function readControllerStatus(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  optionsOrOutput: ComponentStatusOptions | string,
+  poolOptions: { pool?: ServerPoolApi | undefined } | undefined,
+): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   if (!onOneServer(plan.target.provider)) {
     return { lines: [] };
   }
@@ -1080,18 +1094,22 @@ export async function controllerStatusReport(
   const expected =
     planHasController(plan) ||
     approvedHashes["crash-loop"] !== undefined ||
-    approvedHashes.autoscale !== undefined;
+    approvedHashes.autoscale !== undefined ||
+    approvedHashes.pool !== undefined;
 
   const poolReprobe = await reprobeAutoscalePoolToken(deps, plan, {
     pool:
       poolOptions?.pool ??
       (typeof optionsOrOutput === "string" ? undefined : optionsOrOutput.services?.serverPool),
   });
-  const poolIsolationAlert =
-    poolReprobe?.status === "failed" || poolReprobe?.status === "error"
-      ? poolReprobe.detail
-      : undefined;
-  const poolIsolationNote = poolReprobe?.status === "skipped" ? poolReprobe.reason : undefined;
+  const poolIsolationAlert = poolReprobe?.status === "failed" ? poolReprobe.detail : undefined;
+  // A provider that can't be asked says nothing about the token (T10021).
+  const poolIsolationNote =
+    poolReprobe?.status === "skipped"
+      ? poolReprobe.reason
+      : poolReprobe?.status === "error"
+        ? poolReprobe.detail
+        : undefined;
 
   let stdout: string;
   let openedConnection = false;

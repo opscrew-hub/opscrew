@@ -42,6 +42,7 @@ import type { PhaseDeps } from "../context";
 import { appFolder } from "../localhost/services";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../shared/approvals";
+import { leftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
 import { requireNoFinishingCopies } from "../snapshot/finishing-copies";
 import { rotatedLogins } from "../snapshot/generations";
@@ -541,8 +542,11 @@ export async function databaseStep(
     // Connected only after the approval, to remove an earlier one-time approval.
     return keep();
   }
-  if (hasRemoteAppCopies(plan)) {
-    const copies = listText(appCopies(plan).map((copy) => copy.server));
+  const left = await leftPool(deps, plan);
+  if (hasRemoteAppCopies(plan) || left !== undefined) {
+    const copies = listText(
+      left?.servers.map((server) => server.name) ?? appCopies(plan).map((copy) => copy.server),
+    );
     keepOnly(
       (choice) =>
         `${environment} runs app copies on ${copies}, which would keep serving and writing to the database while OpsCrew ${choice === "snapshot" ? "restores a snapshot" : "runs down migrations"}. Scale back to one server before rolling back the database, or run with \`--database keep\`.`,

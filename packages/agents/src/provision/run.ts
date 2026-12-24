@@ -212,6 +212,7 @@ import {
 } from "../shared/memory";
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
+import { readPoolRecord } from "../shared/pool-record";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
@@ -362,6 +363,7 @@ import {
   ROTATION_PLAN_SUFFIX,
 } from "./plan-apply";
 import { plannedImports } from "./plan-json";
+import { removeCreatedServers } from "./pool-removal";
 import { provisionPortainer } from "./portainer-flow";
 import { postgresExtensionsStep } from "./postgres-extensions";
 import { forgetSwitchPasswords, postgresLoginsStep, switchSnapshot } from "./postgres-logins";
@@ -2689,6 +2691,23 @@ async function provisionFlow(
     for (const approval of machineApprovals) approvals.push(approvalEntry(approval));
     plan = record(machines.some((m) => m.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
+  }
+
+  // 7c-2. Servers on demand that the plan doesn't have any more (feature 100): deleted while `app`
+  // still reaches them over the private network, and before anything is installed in their place.
+  if (hadDeployment || (await readPoolRecord(deps.paths)) !== undefined) {
+    const removed = await removeCreatedServers(deps, {
+      plan,
+      what: "left",
+      command,
+      phase,
+      services,
+    });
+    if (removed.length > 0) {
+      for (const approval of removed) approvals.push(approvalEntry(approval));
+      plan = record(true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
   }
 
   // 7d. The extra servers OpsCrew created: ready, their host keys pinned, as the app's server. Then

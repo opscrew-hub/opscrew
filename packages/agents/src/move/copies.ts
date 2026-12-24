@@ -31,6 +31,7 @@ import {
   readServerAddresses,
   requireGitRepo,
   requireNoCreatedCopies,
+  requireNoLeftPool,
   serverWords,
 } from "../shared";
 import { extraServers } from "../shared/servers";
@@ -89,7 +90,12 @@ export async function requireNoCopiesElsewhere(
   plan: DeployPlan,
   words: MoveWords,
 ): Promise<void> {
-  if (!hasRemoteAppCopies(plan)) return;
+  if (!hasRemoteAppCopies(plan)) {
+    return requireNoLeftPool(deps, plan, {
+      why: `${words.what} can't tell whether a copy there would keep writing while the data is copied`,
+      again: words.abort?.restart ?? words.again,
+    });
+  }
   const { flags, file } = await placeOf(deps);
   const { abort } = words;
   const created = createdCopies(plan).length === 0 ? "" : ", scaling.pool";
@@ -198,6 +204,10 @@ export async function runningCopies(
         `No move starts with such copies, so they are in the plan since. Take ${ON_DEMAND_FIELDS} out of ${file} again. If \`opscrew provision\` already ran with them, check in the provider's console that none of their servers is left. Then run \`${words.again}\` again.`,
     });
   }
+  await requireNoLeftPool(deps, plan, {
+    why: "it can't tell whether a copy there would keep writing while the data is copied",
+    again: words.again,
+  });
   await requireNoRemovedServers(deps, plan, { ...words, ending: NO_WINDOW });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
   const others = new Set(plan.services.flatMap((service) => [service.name, poolerName(service)]));

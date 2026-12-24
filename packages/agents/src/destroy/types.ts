@@ -68,6 +68,8 @@ export interface DestroyServices
     | "firewalls"
     | "objectStorage"
     | "dnssrv"
+    // Servers autoscaling made (feature 100), at the pool's provider.
+    | "serverPool"
   > {
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: DestroyCloudflareApi | null;

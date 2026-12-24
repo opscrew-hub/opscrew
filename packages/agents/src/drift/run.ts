@@ -23,6 +23,7 @@ import { ownEngineEnv, ownTarget } from "../provision/own";
 import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
+import { leftPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
 import { storageVolumeDrift } from "../storage-server/status";
 import { adoptionDrift } from "./adopted";
@@ -329,6 +330,8 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   const poolReprobe = await reprobeAutoscalePoolToken(deps, plan, { pool: services.serverPool });
   const pool = poolProjectDrift(poolReprobe, flag);
   notes.push(...pool.notes);
+  const left = await leftPoolLine(deps, plan);
+  if (left !== undefined) notes.push(left);
   if (pool.difference !== undefined) {
     host = { ...host, differences: [...(host?.differences ?? []), pool.difference] };
   }

@@ -1,0 +1,214 @@
+/**
+ * What this computer remembers of an app's servers on demand (feature 100, T10021; ADR 0042, amendment
+ * of 2026-12-23, points 15 and 16): the pool as it was last approved. The provider's list says what
+ * exists, but only the pool's credential reads it, and the plan alone can't say that a server is gone.
+ * So this is written before the first server can be made and goes only once the list was empty.
+ *
+ * It holds no credential and no address.
+ */
+import { join } from "node:path";
+import {
+  errorText,
+  formatMoney,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  type ProjectPaths,
+  readTextIfExists,
+  toPosixRelative,
+  writeFileAtomic,
+} from "@opscrew/core";
+import { POOL_HOURS_A_MONTH, type PoolFields, poolServers } from "@opscrew/plan-schema";
+import { z } from "zod";
+import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+
+const PoolRecordSchema = z.object({
+  version: z.literal(1),
+  provider: z.string().min(1),
+  location: z.string().min(1),
+  servers: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        serverType: z.string().min(1),
+        /** The approved price of an hour. */
+        hourlyPrice: z.object({
+          amount: z.number().nonnegative(),
+          currency: z.enum(["EUR", "USD"]),
+        }),
+      }),
+    )
+    .min(1),
+});
+export type PoolRecord = z.infer<typeof PoolRecordSchema>;
+
+/** What the file says once the provider's list was empty, until a pool is installed again. */
+const PoolGoneSchema = z.object({ version: z.literal(1), gone: z.literal(true) });
+
+/** Where the record is: in the environment's own state folder. */
+export function poolRecordFile(paths: Pick<ProjectPaths, "stateDir">): string {
+  return join(paths.stateDir, "pool.json");
+}
+
+/** `plan`'s pool as the record has it; undefined without one. */
+export function poolRecordOf(plan: PoolFields): PoolRecord | undefined {
+  const pool = plan.scaling?.pool;
+  const servers = poolServers(plan);
+  if (pool === undefined || servers.length === 0) return undefined;
+  return {
+    version: 1,
+    provider: pool.provider,
+    location: pool.location,
+    servers: servers.map(({ name, serverType, hourlyPrice: { amount, currency } }) => ({
+      name,
+      serverType,
+      hourlyPrice: { amount, currency },
+    })),
+  };
+}
+
+/**
+ * The pool this computer last approved; undefined when none was, or its servers are known to be gone.
+ * @throws OpsCrewError when the file is there and can't be read: that isn't "none".
+ */
+export async function readPoolRecord(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+): Promise<PoolRecord | undefined> {
+  const read = await readPoolFile(paths);
+  return read === undefined || read === "gone" ? undefined : read;
+}
+
+/** {@link readPoolRecord}, or `gone` once this computer saw the provider's list empty. */
+export async function readPoolFile(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+): Promise<PoolRecord | "gone" | undefined> {
+  const file = poolRecordFile(paths);
+  const text = await readTextIfExists(file);
+  if (text === undefined) return undefined;
+  try {
+    const json: unknown = JSON.parse(text);
+    return PoolGoneSchema.safeParse(json).success ? "gone" : PoolRecordSchema.parse(json);
+  } catch {
+    const shown = toPosixRelative(paths.root, file);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${shown} is damaged. It says which servers on demand OpsCrew may have made for this app, so OpsCrew doesn't go on without it. Nothing was changed.`,
+      {
+        hint: `Put ${shown} back from a copy. Without one, look in the provider's console: when the pool's project has no server, address or disk, delete ${shown}.`,
+      },
+    );
+  }
+}
+
+export async function writePoolRecord(
+  paths: Pick<ProjectPaths, "stateDir">,
+  record: PoolRecord,
+): Promise<void> {
+  await writeFileAtomic(poolRecordFile(paths), `${JSON.stringify(record, null, 2)}\n`);
+}
+
+/**
+ * Forgets the pool. Call it only once the provider's list was empty. The file then says so: a run of
+ * `destroy` that goes on later has no need of the pool's token.
+ */
+export async function clearPoolRecord(paths: Pick<ProjectPaths, "stateDir">): Promise<void> {
+  await writeFileAtomic(poolRecordFile(paths), `${JSON.stringify({ version: 1, gone: true })}\n`);
+}
+
+/** A pool's place and the names it may have, as the record or a server's recipe has them. */
+export interface PoolPlace {
+  provider: string;
+  location: string;
+  names: readonly string[];
+}
+
+/** True when `old` may have a server that `plan`'s pool doesn't: all of it goes first. */
+export function poolLeavesPlan(old: PoolPlace, plan: PoolFields): boolean {
+  const pool = plan.scaling?.pool;
+  if (pool === undefined || pool.provider !== old.provider || pool.location !== old.location) {
+    return true;
+  }
+  const kept = new Set(poolServers(plan).map((server) => server.name));
+  return old.names.some((name) => !kept.has(name));
+}
+
+export function recordPlace(record: PoolRecord): PoolPlace {
+  const { provider, location, servers } = record;
+  return { provider, location, names: servers.map((server) => server.name) };
+}
+
+/**
+ * What the servers `names` cost at most, each for every hour of a month, at the approved prices: an
+ * ending for a sentence that names them. Empty when a price isn't known.
+ */
+export function poolCostText(record: PoolRecord | undefined, names: readonly string[]): string {
+  const prices = [...new Set(names)].map(
+    (name) => record?.servers.find((server) => server.name === name)?.hourlyPrice,
+  );
+  const [first] = prices;
+  if (first === undefined || prices.some((price) => price?.currency !== first.currency)) return "";
+  const hour = prices.reduce((sum, price) => sum + (price?.amount ?? 0), 0);
+  const month = {
+    amount: Math.round(hour * POOL_HOURS_A_MONTH * 100) / 100,
+    currency: first.currency,
+  };
+  return `, at most ${formatMoney(month)} for a whole month`;
+}
+
+/**
+ * The pool on record when the plan doesn't have it (any more): its servers may still exist, run the
+ * app and cost money. Reads only local files.
+ */
+export async function leftPool(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: PoolFields,
+): Promise<PoolRecord | undefined> {
+  const record = await readPoolRecord(deps.paths);
+  return record !== undefined && poolLeavesPlan(recordPlace(record), plan) ? record : undefined;
+}
+
+/**
+ * Stops a command that changes the app or its data everywhere it runs while a pool that left the plan
+ * may still have servers ({@link leftPool}): the plan doesn't name them, so the command would miss them.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export async function requireNoLeftPool(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: PoolFields & { readonly app: { readonly name: string } },
+  words: { why: string; again: string },
+): Promise<void> {
+  const record = await leftPool(deps, plan);
+  if (record === undefined) return;
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const names = record.servers.map((server) => server.name);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} may still run on servers OpsCrew created on demand (${listText(names)}), which the plan doesn't have any more and which aren't known to be deleted. OpsCrew can't reach them from here, so ${words.why}. Nothing was changed.`,
+    {
+      hint: `Run \`opscrew provision${flags}\`: it deletes them at the provider. Then run \`${words.again}\` again.`,
+    },
+  );
+}
+
+/**
+ * One line for `status` and `drift` on a pool that left the plan, or on a damaged record; undefined
+ * without one.
+ */
+export async function leftPoolLine(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: PoolFields,
+): Promise<string | undefined> {
+  let record: PoolRecord | undefined;
+  try {
+    record = await leftPool(deps, plan);
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return errorText(error);
+  }
+  if (record === undefined) return undefined;
+  const { root, environment, app } = deps.paths;
+  const names = record.servers.map((server) => server.name);
+  return `Servers on demand that the plan doesn't have any more may still exist at ${record.provider}, and cost money: ${listText(names)}${poolCostText(record, names)}. \`opscrew provision${await commandFlags(root, environment, app)}\` deletes them.`;
+}

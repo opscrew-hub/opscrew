@@ -7,7 +7,7 @@
 import { type ContainerLogLine, sinceAfter } from "@opscrew/connector-portainer";
 import { MAILCOW_DIR } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import { createdCopies, type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { runAwsLogs } from "../aws";
 import { runAzureLogs } from "../azure";
@@ -15,6 +15,7 @@ import type { PhaseDeps } from "../context";
 import { runGcpLogs } from "../gcp";
 import { hostingLogs } from "../hosting/logs";
 import { registerAppSecrets } from "../shared/app-secrets";
+import { createdCopiesLeftOut } from "../shared/created-copies";
 import { refuseMailServer } from "../shared/mail-server";
 import { hasExtraServers } from "../shared/servers";
 import { cloudflareLogs } from "./cloudflare";
@@ -264,7 +265,10 @@ export async function readLogs(
   const past = read.flat().sort(byTime).slice(-tail);
   // With extra servers, the first line says which server the lines are from.
   const from = hasExtraServers(plan) ? [`These lines are from server ${part.server}.`] : [];
-  const note = [...from, ...(part.note === undefined ? [] : [part.note])].join(" ");
+  const elsewhere = createdCopies(plan).some((copy) => copy.services.includes(part.service))
+    ? createdCopiesLeftOut(plan, "These lines leave out")
+    : undefined;
+  const note = [...from, part.note, elsewhere].filter((text) => text !== undefined).join(" ");
   const first = deps.redactor.redact(
     firstLine(past[0]?.time, options.since, note === "" ? undefined : note),
   );

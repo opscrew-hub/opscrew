@@ -23,6 +23,7 @@ import { requirePostgisArch } from "../design/postgres-extensions";
 import { readStrict } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { leftPool } from "../shared/pool-record";
 import { hasDeployment } from "../shared/server-address";
 import {
   enableExtensionRefusals,
@@ -241,6 +242,11 @@ export async function postgresExtensionsStep(
           off = ` OpsCrew can enable trusted extensions in place on ${service.name} only on a narrow path, and ${enableReasons.join("; ")}.`;
         } else {
           const reasons = rebuildRefusals(plan, change, { ownerKept, others: 0 });
+          if ((await leftPool(deps, plan)) !== undefined) {
+            reasons.push(
+              "servers created on demand that left the plan aren't known to be deleted yet, and the rebuild covers one server",
+            );
+          }
           if (reasons.length === 0) return postgresRebuildStep(plan, change, o.rebuild);
           off = rebuildOffHint(change, reasons);
         }

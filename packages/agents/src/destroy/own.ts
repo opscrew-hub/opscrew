@@ -54,6 +54,7 @@ import { type CreatedTarget, createdTarget } from "../provision/created";
 import { destroyDataEncryptionLines } from "../provision/data-encryption";
 import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
+import { createdServersLine, removeCreatedServers } from "../provision/pool-removal";
 import {
   deleteRegistrations,
   lazyRepository,
@@ -145,6 +146,7 @@ import { removeDeploymentRecords } from "./dnssrv";
 import { deleteHomeRecords, proposeOutsideCheckRemoval, updaterTokenLeft } from "./home";
 import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring } from "./monitoring";
+import { deletePoolOfLostServer, removePoolOnly } from "./pool";
 import {
   confirmExtraServers,
   declaredExtraProtectedServers,
@@ -852,13 +854,17 @@ export async function destroyOwnServer(
   }
   // What the user runs again after a stop, in the findings and the hints of the host adapter.
   const command = undoHost ? `${COMMAND} --undo-host` : COMMAND;
+  // The servers autoscaling made (feature 100) go on their own, so its command names the environment.
+  const poolCommand = `${COMMAND}${(await planWhere(deps.paths.root, plan)).flag}`;
   const stateHere = await hasState(deps.paths);
   // A finished teardown records `destroyedAt`; an interrupted one does not, so it continues.
   const removeApp = hasDeployment(plan) || (stateHere && plan.deployment.destroyedAt === undefined);
   if (!removeApp && !undoHost) {
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
+    const pool = await removePoolOnly(deps, plan, { services, command: poolCommand });
     const removed = await removeSharedOnly(deps, plan, services);
     if (removed !== undefined) return removed;
+    if (pool !== undefined) return pool;
     throw nothingDeployed(plan);
   }
   // An extra server its provider's connector removes is cancelled through `services.servers`.
@@ -955,12 +961,14 @@ export async function destroyOwnServer(
   // 2b. With public SSH closed, it opens again first on the user's servers (each with a host plan
   // of its own, reached over the private network): their networks go with the teardown, and with
   // them the SSH rule on the network's interface.
+  const lost = (error: unknown) =>
+    deletePoolOfLostServer(deps, given, { services, command: poolCommand }, error);
   plan = await reopenPublicSsh(
     deps,
     plan,
     [...(gone ? [] : [APP_SERVER]), ...extraOwnServers(plan)],
     services,
-  );
+  ).catch(lost);
 
   // 3. Connect (pinned host key) and inspect (read-only); never another app's server. A second
   // app logs in with its own deploy key and reads the records as root through Docker: the first
@@ -974,7 +982,7 @@ export async function destroyOwnServer(
           services: own,
           phase: "provision",
           detail: "destroy",
-        })
+        }).catch(lost)
       : await connectSecondApp(deps, plan, {
           services: { ...own, host: adapter },
           phase: "provision",
@@ -1252,6 +1260,8 @@ export async function destroyOwnServer(
       deps.reporter.info(dataSnapshotOffer(plan, withData, flag));
     }
     if (servers.length > 0) deps.reporter.info(["The app's servers:", ...servers].join("\n"));
+    const onDemand = removeApp ? await createdServersLine(deps, plan) : undefined;
+    if (onDemand !== undefined) deps.reporter.info(onDemand);
     for (const line of earlierSnapshotsLines(name, snapshots, earlier)) deps.reporter.info(line);
     const confirmation = {
       name,
@@ -1294,6 +1304,20 @@ export async function destroyOwnServer(
         services,
         phase: "provision",
         command: `${COMMAND}${(await planWhere(deps.paths.root, plan)).flag}`,
+      }).catch(async (error: unknown) => {
+        if (bucket !== undefined) await discardBucketDeletion(bucket);
+        throw error;
+      })
+    : [];
+  // The servers autoscaling made, while `app` can still delete them: if any is left, nothing else
+  // is deleted.
+  const poolApprovals = removeApp
+    ? await removeCreatedServers(deps, {
+        plan,
+        what: "everything",
+        command: poolCommand,
+        phase: "provision",
+        services,
       }).catch(async (error: unknown) => {
         if (bucket !== undefined) await discardBucketDeletion(bucket);
         throw error;
@@ -1556,6 +1580,7 @@ export async function destroyOwnServer(
     await forgetExtraCloudServers(deps, plan, snapshots);
     const approvals = [
       ...machines.map((outcome) => outcome.approval),
+      ...poolApprovals,
       ...monitoringApprovals,
       mailDnsApproval,
       bucketDeleted?.approval,
