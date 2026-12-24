@@ -109,14 +109,16 @@ npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
 Before it changes a server OpsCrew created that is already deployed, `opscrew provision` logs in to
 it over SSH with the app's deploy key and reads, without changing anything, which other apps run
 there and their public ports. The server's firewall opens only the ports the plan lists, so a plan
-that misses another app's port would close it. The plan run and the `--approve <hash>` run both
-read the server, whether or not other apps share it.
+that misses another app's port would close it. When the plan's own app has no website, provision also
+checks that the plan fits the other apps' websites: `target.sharedWeb` lets only Cloudflare's
+addresses reach ports 80 and 443, for a website behind Cloudflare's proxy. The plan run and the
+`--approve <hash>` run both read the server, whether or not other apps share it.
 
 Sometimes provision can't read the server: the runner has no deploy key or server address, or can't
 reach the server over SSH. What it does then depends on the plan:
 
 - **It refuses, before any change,** when the plan lists other apps' ports (`target.sharedPorts`)
-  and `opscrew verify` has already passed for this app.
+  or has `target.sharedWeb`, and `opscrew verify` has already passed for this app.
 - **Otherwise it warns and goes on.** The ports the plan lists stay open. The firewall closes a
   port that isn't listed. When the plan closes a public port in the cloud provider's firewall, a
   second warning names that port, and the approval shows it too. If another app uses that port,
@@ -132,7 +134,7 @@ To let provision read the server from Actions, or to go on when it refuses:
   that names the flag and what it didn't check. The flag is never part of a plan or its hash, so
   the `--approve <hash>` run accepts the plan run's hash either way. Use it only when no other app
   shares the server: otherwise run `opscrew design` where the server can be read, so that the plan
-  lists the other apps' ports.
+  lists the other apps' ports and fits their websites.
 
 ## Preparing a Dockerfile in Actions (`opscrew adapt --no-ai --yes`)
 

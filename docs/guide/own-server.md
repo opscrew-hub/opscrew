@@ -243,9 +243,11 @@ Before any change, OpsCrew refuses an app when:
 - another app already serves one of its hostnames;
 - one of them is a website with no domain (each website needs its own hostnames on a shared edge; an
   app without a website, such as a game, needs none);
-- the apps would reach visitors in different ways: all apps on a server use the same one of the
-  three ways below (the tunnel, behind Cloudflare's proxy with the filter, or DNS only), and are
-  all [at home](home-hosting.md#several-apps-on-one-server-at-home) or none;
+- the apps would reach visitors in different ways: all websites on a server use the same one of the
+  three ways below (the tunnel, behind Cloudflare's proxy with the filter, or DNS only). An app with
+  [public ports](public-ports.md) needs DNS only beside it. An app with neither, such as a bot, fits
+  beside all three. All apps are [at home](home-hosting.md#several-apps-on-one-server-at-home) or
+  none;
 - the app asks for a different proxy (`target.edge`) than the server runs. A server's proxy can be
   switched while it holds only one OpsCrew app.
 
@@ -259,6 +261,11 @@ All apps on the server run as the same `deploy` user, who can become root throug
 whoever can change one app's deploy workflow or deploy key can reach the other apps' data and
 secrets. Design warns about this whenever the server already holds another OpsCrew app, naming
 each: share a server only between apps the same people may change.
+
+A bot or a worker can come before or after a website. The website's own provision opens the web
+ports, and behind Cloudflare's proxy it adds the filter. The bot's provision, removal and drift check
+leave both alone while a website needs them. When the last website goes and other apps stay, its
+removal closes the web ports in `ufw` and takes the filter away.
 
 When you remove an app, the others keep running. The edge goes with the last app, and when
 multiple apps on the server use [Grafana Cloud](grafana-cloud.md) or
