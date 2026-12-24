@@ -9,12 +9,14 @@
 import { sha256Hex } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
+  APP_SERVER,
   activeEdgeProvider,
   type DeployPlan,
   type EdgeProviderId,
   isHostingTarget,
   isServerlessTarget,
   type LoadBalancerPolicy,
+  poolServers,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
@@ -159,13 +161,32 @@ export function appProxyUpstream(app: string): string {
 export const APP_COPY_PROXY_PORT = 18090;
 
 /**
- * Private WireGuard `<ip>:<port>` upstreams for every remote web copy in `plan.app.servers` (033).
- * Empty for single-copy plans.
+ * The web copies beside `app`, with their private `<ip>:<port>` upstreams: the kept ones in
+ * `plan.app.servers` (033), then those the pool may create (feature 100), at the address their
+ * server gets. Empty for single-copy plans.
+ */
+export function remoteWebCopies(
+  plan: DeployPlan,
+): { name: string; upstream: string; created: boolean }[] {
+  const upstream = (address: string) => `${address}:${APP_COPY_PROXY_PORT}`;
+  return [
+    ...(plan.app.servers ?? []).map((name) => ({
+      name,
+      upstream: upstream(privateAddress(plan, name)),
+      created: false,
+    })),
+    ...poolServers(plan)
+      .filter((server) => server.runs === APP_SERVER)
+      .map(({ name, address }) => ({ name, upstream: upstream(address), created: true })),
+  ];
+}
+
+/**
+ * The upstreams of {@link remoteWebCopies}. The start script takes the ones without traffic out of
+ * the site it installs (`.controllers/active-copies`).
  */
 export function copyProxyUpstreams(plan: DeployPlan): string[] {
-  return (plan.app.servers ?? []).map(
-    (server) => `${privateAddress(plan, server)}:${APP_COPY_PROXY_PORT}`,
-  );
+  return remoteWebCopies(plan).map((copy) => copy.upstream);
 }
 
 /** Load-balancing policy for multi-copy plans (`round_robin` by default, 033). */

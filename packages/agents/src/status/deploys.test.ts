@@ -13,6 +13,8 @@ import { commitOf, digestOf, FakePromoteGitHub } from "../promote/__fixtures__/w
 import { ghcrDenied } from "../rollback/__fixtures__/versions";
 import { keepPendingRotation, type PendingRotation } from "../rotate/values-pending";
 import { recordOwnServer, recordServerAddress } from "../shared";
+import { withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
+import { accessTokenPauseHash } from "../shared/deploy-pause";
 import {
   createTestPhaseDeps,
   FakeGitHub,
@@ -647,6 +649,57 @@ describe("componentStatusReport with the deploys", () => {
     });
     // The server is read once its components are, after `verify` saw a deploy.
     expect(server.commands).toEqual([]);
+  });
+
+  it("never verified, with a crash-loop rollback: the version running from the server (#557)", async () => {
+    const { deps, github } = await serverWorld();
+    // The label still names the release the controller took back.
+    github.tags.set("opscrew-prod", BEFORE);
+    const server = shell(serverOutput(BOTH));
+    const report = await componentStatusReport(deps, withCrashLoop(testPlan({ deployed: true })), {
+      services: { remote: server.remote, deploys: github },
+    });
+    expect(report.deploys?.running?.digest).toBe(RUNNING);
+    expect(report.lines).toContain("Deploys (read from the server and GitHub now):");
+  });
+
+  it("never verified, and the server can't be asked: the labels' versions, and that (#557)", async () => {
+    const { deps, github } = await serverWorld();
+    github.tags.set("opscrew-prod", RUNNING);
+    github.tags.set("opscrew-prod-previous", BEFORE);
+    const services = { remote: shell("", 255).remote, deploys: github };
+    const noLogin = await createTestPhaseDeps({ runner: gitRunner(), clock: { now: () => NOW } });
+    for (const [on, given] of [
+      [deps, services],
+      [noLogin, { deploys: github }],
+    ] as const) {
+      const report = await componentStatusReport(on, withCrashLoop(testPlan({ deployed: true })), {
+        services: given,
+      });
+      expect(report.deploys?.running?.digest).toBe(RUNNING);
+      expect(report.lines).toContain("Deploys (read from GitHub now):");
+      expect(report.lines.join("\n")).toContain(
+        "These are the versions its last healthy deploys labelled: OpsCrew could not ask the server",
+      );
+    }
+  });
+
+  it("an Access token's pause names its command, with no --undo", async () => {
+    const { deps, github } = await serverWorld();
+    const plan = testPlan({ deployed: true });
+    const hash = accessTokenPauseHash(deps.paths.environment, plan.app.name);
+    github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({
+        "shop/prod": { reason: "rotation", since: "2026-10-31T09:00:00.000Z", hash },
+      }),
+    );
+    const report = await componentStatusReport(deps, plan, {
+      services: { remote: shell(serverOutput(BOTH)).remote, deploys: github },
+    });
+    expect(report.lines).toContain(
+      "  Paused since 2026-10-31 09:00 UTC for the Cloudflare Access token's rotation: `opscrew rotate access-token` ends it.",
+    );
   });
 
   it("provisioned, nothing deployed yet: no deployed version, deploys on", async () => {

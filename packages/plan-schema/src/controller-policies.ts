@@ -93,7 +93,11 @@ export const AutoscalePolicySchema = z
         message: "statelessCopies must not contain duplicate server names",
       }),
     minCopies: z.number().int().min(1).max(50),
-    maxCopies: z.number().int().min(2).max(50),
+    /**
+     * At least 2, but 1 with `poolMode: "on-demand"` and `minCopies: 1`: the pool then makes no
+     * server for a web copy, and those there go one at a time (with `allowScaleInRemoval`).
+     */
+    maxCopies: z.number().int().min(1).max(50),
     cooldownSeconds: z
       .number()
       .int()
@@ -113,7 +117,11 @@ export const AutoscalePolicySchema = z
     }),
     allowScaleInRemoval: z.boolean().default(false),
   })
-  .refine((r) => r.maxCopies > r.minCopies, {
+  .refine((r) => r.poolMode !== "on-demand" || r.maxCopies !== 1 || r.minCopies === 1, {
+    path: ["maxCopies"],
+    message: "maxCopies can be 1 only with minCopies 1, so set minCopies to 1 too",
+  })
+  .refine((r) => r.maxCopies > r.minCopies || (r.poolMode === "on-demand" && r.maxCopies === 1), {
     path: ["maxCopies"],
     message: "maxCopies must be greater than minCopies",
   })

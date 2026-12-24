@@ -77,10 +77,11 @@ mark_run() {
  * Shell function of a controller that touches the app's containers. It needs `APP_WAITS_FNS`,
  * `APP_DIR` and `APP`; paused deploys come last, as each controller treats them its own way.
  */
-export const SEE_WAITS_FN = `# see_waits: true, with why in RUN, while nothing may touch the app's containers.
+export const SEE_WAITS_FN = `# see_waits: true, with why in RUN, while nothing may touch the app's containers. The hold comes
+# first: a promotion marks the app as stopped too, while it runs.
 see_waits() {
-  if app_stopped "$APP_DIR"; then RUN=stopped
-  elif app_held "$APP_DIR"; then RUN=held
+  if app_held "$APP_DIR"; then RUN=held
+  elif app_stopped "$APP_DIR"; then RUN=stopped
   elif data_locked "$APP_DIR" "$APP"; then RUN=locked
   elif canary_runs "$APP"; then RUN=canary
   else return 1

@@ -690,3 +690,34 @@ alone could remove it during the check.
   those actions couldn't delete before.
 
 The lead decided this amendment on 2026-12-23; it loosens no approved bound.
+
+## Amendment (2026-12-24, #565): the config editor covers every catalog game
+
+**Context.** The 2026-12-16 amendment allows four file formats inside the game's data folder. Of the
+148 LinuxGSM games in the catalog, 73 keep their settings in a Source or Quake style `server.cfg`,
+and others in XML, YAML or a format of their own, or in the game user's home.
+
+**Decision (the founder, 2026-12-24).**
+- **More formats.** A typed `writableConfigs` entry may also name `cvars`, `xml`, `yaml`, `armacfg`,
+  `sii`, `toml` or `lua`. Every rule of the 2026-12-16 amendment stays: the plan grants each file
+  and field, reads return only granted fields, patches change only the granted values' bytes, and
+  content the adapter can't place exactly is refused.
+- **Source and Quake style `server.cfg`.** The game runs this file as console commands. The agent
+  may edit it as data only: one granted setting alone on its line, with a value that can't end its
+  quotes, start another command or a comment, or expand a variable. Names of console commands can't
+  be granted. LinuxGSM's own configs and every file a shell reads stay refused.
+- **One member of a packed value.** A field may name one member of a value that packs many settings
+  (Palworld's `OptionSettings`). Its secret members can't be granted, are never returned, and keep
+  their bytes.
+- **One exact file outside the game's data folder,** native only. A plan may grant one named file in
+  the game user's own home, such as Project Zomboid's `Zomboid/Server/pzserver.ini`. The folder
+  around it isn't opened. LinuxGSM's folders, logs, backups, OpsCrew's own folders and the home's
+  shell, SSH and system files can't be granted. The approval shows the file's full path.
+- **Session names.** `SessionName`, `SessionSettings` and `GameSession` no longer count as
+  secret-shaped; every other name with Session in it still does.
+
+**What this widens (D7's disclosure).** A leaked token can read and set the granted fields in more
+files, one of them outside the data folder. The helper already runs as the game user, who owns those
+files; no new user, sudo rule or folder is added.
+
+The founder confirmed this amendment on 2026-12-24.

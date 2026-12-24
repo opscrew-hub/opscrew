@@ -12,7 +12,11 @@ import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
   appDir,
+  CREATED_DIR,
+  CREATED_SET,
+  CREATED_SET_KEPT,
   copyServerEnvSecrets,
+  createdSetEnvFiles,
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   hasLogin,
@@ -37,6 +41,7 @@ import {
   hasRemoteAppCopies,
   onOneServer,
   type PlanService,
+  poolServers,
   postgresLogins,
   postgresPooler,
 } from "@opscrew/plan-schema";
@@ -50,8 +55,9 @@ import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
-import { requireNoCreatedCopies } from "../shared/created-copies";
+import { bringCreatedCopies } from "../shared/created-copies";
 import { codeOf, continued, hintOf } from "../shared/errors";
+import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
 import { READ_TIMEOUT_MS, scriptSaid } from "../snapshot/hosts";
 import { requireNoDeployOrMove } from "../snapshot/run";
@@ -373,7 +379,8 @@ async function requireCurrentStarts(
 }
 
 /**
- * The app's settings (`app.env`) on the app's server, as the deploy wrote them; never shown.
+ * The app's settings (`file` in its folder, or else the first of `others` that is there) on a server, as
+ * the deploy wrote them; never shown.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server has none (no deploy finished there).
  */
 async function readAppEnv(
@@ -382,21 +389,25 @@ async function readAppEnv(
   plan: DeployPlan,
   again: string,
   flags: string,
+  file = "app.env",
+  others: readonly string[] = [],
 ): Promise<string> {
-  const result = await host.run(`[ -f app.env ] || exit ${NO_APP_ENV}; cat app.env`, {
-    timeoutMs: READ_TIMEOUT_MS,
-  });
+  const read =
+    others.length === 0
+      ? `[ -f ${file} ] || exit ${NO_APP_ENV}; cat ${file}`
+      : `for f in ${[file, ...others].join(" ")}; do if [ -f "$f" ]; then cat "$f"; exit 0; fi; done; exit ${NO_APP_ENV}`;
+  const result = await host.run(read, { timeoutMs: READ_TIMEOUT_MS });
   if (result.exitCode === NO_APP_ENV) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The app's server has no app.env in the app's folder (each deploy writes it), so OpsCrew can't give the app its new values. Nothing was changed.`,
+      `The app's server has no ${file} in the app's folder (each deploy writes it), so OpsCrew can't give the app its new values. Nothing was changed.`,
       {
         hint: `Deploy the app (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`,
       },
     );
   }
   if (result.exitCode !== 0) {
-    throw hostFailure(deps, host, result, "read the app's settings (app.env)", UNCHANGED);
+    throw hostFailure(deps, host, result, `read the app's settings (${file})`, UNCHANGED);
   }
   return result.stdout;
 }
@@ -406,8 +417,8 @@ const DB_ENV_FILES = [RELEASE_DB_ENV, WORKER_DB_ENV];
 
 /**
  * The deploy secrets a rotation of `services` replaces, by their unprefixed names: the app's
- * settings, the release's with a PostgreSQL's own logins, the workers' beside its pooler, and each
- * running one's env file.
+ * settings, the release's with a PostgreSQL's own logins, the workers' beside its pooler, those of
+ * the copies on other servers, kept and created, and each running one's env file.
  */
 function rotatedSecrets(plan: DeployPlan, services: readonly PlanService[]): string[] {
   const running = services.filter((s) => s.enabled);
@@ -429,6 +440,11 @@ function rotatedSecrets(plan: DeployPlan, services: readonly PlanService[]): str
     ...(running.some(postgresLogins) ? [RELEASE_DB_ENV.secret] : []),
     ...(running.some(postgresPooler) ? [WORKER_DB_ENV.secret] : []),
     ...copySecrets,
+    ...createdSetEnvFiles(plan)
+      .filter(
+        ({ file }) => !file.endsWith(`/${WORKER_DB_ENV.file}`) || running.some(postgresPooler),
+      )
+      .map(({ secret }) => secret),
     ...running.map((s) => serviceEnvSecret(s.name)),
   ];
 }
@@ -461,8 +477,8 @@ interface Rotation {
   runs: readonly ServerRun[];
   hosts: ReadonlyMap<string, RotateHost>;
   /**
-   * The new env files by file name: the app's settings, the database env files beside them and
-   * every running service's.
+   * The new env files by file name: the app's settings, the database env files beside them, every
+   * running service's, and the created copies' in their folder on the app's server.
    */
   envFiles: Readonly<Record<string, string>>;
   /** Per-copy-server env files (`app.env`, optional `worker.db.env`) with WireGuard addresses (033). */
@@ -479,7 +495,7 @@ interface Rotation {
  */
 async function runScript(rotation: Rotation, run: ServerRun, action: RotateAction): Promise<void> {
   const { deps, hash, pending } = rotation;
-  const host = rotation.hosts.get(run.server) as RotateHost;
+  const host = hostOf(rotation, run.server);
   const expiry = Math.floor(deps.clock.now().getTime() / 1000) + APPROVAL_SECONDS;
   const line = rotateApprovalLine(hash, action, expiry);
   const left = await host.run(
@@ -561,10 +577,17 @@ function stopped(error: unknown, rotation: Rotation, stage: "secrets" | "servers
   );
 }
 
+/** The rotation's server `server`. */
+function hostOf(rotation: Rotation, server: string): RotateHost {
+  return rotation.hosts.get(server) as RotateHost;
+}
+
 /**
  * The rotation's changes, with the app's deploys paused: GitHub's secrets, each extra server's
  * `begin`, the app's server's whole run (then the rotation is kept as `switched`: it only goes
- * forward), each extra server's `finish`.
+ * forward), each extra server's `finish`. With copies on other servers the app's server's run has
+ * two halves, and the copies switch in between: the kept ones each by its own run, the created ones
+ * by the app's server.
  */
 async function rotateOnServers(
   rotation: Rotation,
@@ -611,6 +634,7 @@ async function rotateOnServers(
       deps.reporter.step(`Switching copy server ${name} to the new values`);
       await runScript(rotation, run, run.steps.length > 0 ? "switch" : "begin");
     }
+    const all = await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
     await keepPendingRotation(deps, { ...rotation.pending, step: "switched" });
     stage = "finish";
     deps.reporter.step("Dropping the old values on the app's server");
@@ -618,6 +642,11 @@ async function rotateOnServers(
     for (const run of extras) {
       deps.reporter.step(`Dropping the old values on ${serverWords(run.server)}`);
       await runScript(rotation, run, "finish");
+    }
+    if (!all) {
+      deps.reporter.warn(
+        "Until the app's server updates or deletes it, such a server may hold the old values, which no longer work.",
+      );
     }
   } catch (error) {
     throw stopped(error, rotation, stage);
@@ -650,6 +679,7 @@ async function undoOnServers(
       deps.reporter.step(`Putting the old values back on ${serverWords(run.server)}`);
       await runScript(rotation, run, "undo");
     }
+    await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
     deps.reporter.step("Putting the old values back in GitHub's deploy secrets");
     await replaceSecrets(deps, github, plan, secrets);
   } catch (error) {
@@ -686,6 +716,35 @@ async function envFilesWith(
   };
 }
 
+/** The created copies' settings on the app's server. */
+const CREATED_APP_ENV = `${CREATED_SET}/app.env`;
+/**
+ * Where else they are once a rotation has begun: as `rotate.sh` kept them, when it was cut off while it
+ * moved the new ones in; then as the last deploy uploaded them, when they went before it kept any. Each
+ * has the old or the new values, which is all that a rotation that goes on, or its undo, changes.
+ */
+const CREATED_APP_ENV_BEGUN = [`${CREATED_SET_KEPT}/app.env`, `${CREATED_DIR}/app.env`];
+
+/**
+ * The same for the created copies, by their names in the app's folder on the app's server: one set
+ * for all of them, since they reach the services at the same addresses.
+ */
+async function createdFilesWith(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  values: RotationValues,
+  appEnv: string,
+  side: "old" | "new",
+): Promise<Record<string, string>> {
+  const files = await envFilesWith(deps, plan, values, appEnv, side, poolServers(plan)[0]?.name);
+  return Object.fromEntries(
+    createdSetEnvFiles(plan).map(({ file }) => [
+      file,
+      files[file.slice(CREATED_SET.length + 1)] as string,
+    ]),
+  );
+}
+
 /** The deploy secrets of {@link rotatedSecrets} with the env files `files` (and per-copy files). */
 function secretValues(
   plan: DeployPlan,
@@ -709,8 +768,8 @@ function secretValues(
       const file =
         name === DEPLOY_SECRETS.appEnv
           ? "app.env"
-          : (DB_ENV_FILES.find((env) => env.secret === name)?.file ??
-            `${services.find((s) => serviceEnvSecret(s.name) === name)?.name}.env`);
+          : ([...DB_ENV_FILES, ...createdSetEnvFiles(plan)].find((env) => env.secret === name)
+              ?.file ?? `${services.find((s) => serviceEnvSecret(s.name) === name)?.name}.env`);
       return [name, files[file] as string];
     }),
   );
@@ -743,17 +802,37 @@ export async function rotateOnServer(
   options: Pick<RotateServicesOptions, "remote">,
 ): Promise<void> {
   const { server, values, hash, again, appEnv } = input;
-  const run = serverRuns(plan, input.steps, server === APP_SERVER).find(
-    (each) => each.server === server,
-  );
-  if (run === undefined) return;
-  const host = await rotateHost(deps, plan, server, options);
   const app = server === APP_SERVER;
+  const host = await rotateHost(deps, plan, server, options);
+  let createdAppEnv: string | undefined;
+  if (app && poolServers(plan).length > 0) {
+    // The one `rotate.sh` kept: an earlier run of this was cut off while it moved the new one in.
+    const read = await host.run(
+      `for d in ${CREATED_SET} ${CREATED_SET_KEPT}; do if [ -f "$d/image" ]; then cat "$d/app.env"; exit; fi; done`,
+      { timeoutMs: READ_TIMEOUT_MS },
+    );
+    if (read.exitCode !== 0) {
+      throw hostFailure(deps, host, read, `read the created copies' settings (${CREATED_APP_ENV})`);
+    }
+    if (read.stdout !== "") createdAppEnv = read.stdout;
+  }
+  // A server from before the app had created copies has no settings of theirs to change.
+  const known =
+    createdAppEnv === undefined && plan.scaling?.pool !== undefined
+      ? { ...plan, scaling: { ...plan.scaling, pool: undefined } }
+      : plan;
+  const run = serverRuns(known, input.steps, app).find((each) => each.server === server);
+  if (run === undefined) return;
   const isCopy = !app && appCopyServers(plan).includes(server);
-  const envFiles = await envFilesWith(deps, plan, values, appEnv, "new", app ? undefined : server);
+  const envFiles = {
+    ...(await envFilesWith(deps, plan, values, appEnv, "new", app ? undefined : server)),
+    ...(createdAppEnv === undefined
+      ? {}
+      : await createdFilesWith(deps, plan, values, createdAppEnv, "new")),
+  };
   const rotation: Rotation = {
     deps,
-    plan,
+    plan: known,
     hash,
     pending: { ...values, hash, step: "started" },
     from: "started",
@@ -766,6 +845,7 @@ export async function rotateOnServer(
   if (app && !hasRemoteAppCopies(plan)) return runScript(rotation, run, "rotate");
   await runScript(rotation, run, "begin");
   if (isCopy && run.steps.length > 0) await runScript(rotation, run, "switch");
+  if (createdAppEnv !== undefined) await bringCreatedCopies(deps, plan, host.run);
   await runScript(rotation, run, "finish");
 }
 
@@ -926,7 +1006,7 @@ async function runRotation(
   const begun = reused !== undefined && reused.step !== "planned";
   // No created copy has a device's own login.
   if (!begun && (services.length > 0 || app.length > 0)) {
-    await requireNoCreatedCopies(deps, plan, {
+    await requireNoLeftPool(deps, plan, {
       why: `it does not rotate ${listText(named)}: copies there would keep the old values`,
       again,
     });
@@ -983,7 +1063,25 @@ async function runRotation(
           ...(reused.grants ? { grants: reused.grants } : {}),
           ...(reused.app ? { app: reused.app } : {}),
         };
-  const envFiles = await envFilesWith(deps, plan, values, appEnv, "new");
+  const createdAppEnv =
+    runs.length === 0 || poolServers(plan).length === 0
+      ? undefined
+      : await readAppEnv(
+          deps,
+          hosts.get(APP_SERVER) as RotateHost,
+          plan,
+          again,
+          flags,
+          CREATED_APP_ENV,
+          begun ? CREATED_APP_ENV_BEGUN : [],
+        );
+  const appFilesWith = async (side: "old" | "new") => ({
+    ...(await envFilesWith(deps, plan, values, appEnv, side)),
+    ...(createdAppEnv === undefined
+      ? {}
+      : await createdFilesWith(deps, plan, values, createdAppEnv, side)),
+  });
+  const envFiles = await appFilesWith("new");
   const copyEnvFilesWith = async (side: "old" | "new") => {
     const map = new Map<string, Readonly<Record<string, string>>>();
     for (const [server, text] of copyAppEnvs) {
@@ -1028,7 +1126,7 @@ async function runRotation(
   if (options.undo === true) {
     const undo = await approveUndo(deps, input, hash, again);
     if (runs.length > 0) {
-      const old = await envFilesWith(deps, plan, values, appEnv, "old");
+      const old = await appFilesWith("old");
       const oldCopies = await copyEnvFilesWith("old");
       await withDeploysPausedUntilDone(
         deps,

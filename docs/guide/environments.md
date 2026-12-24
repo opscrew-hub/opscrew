@@ -321,6 +321,10 @@ npx opscrew values list --env staging                             # names, secre
     the same health check and rollback as any deploy. When the code changed since, or a value you
     set or removed is a build value, it builds a new image first. A workflow written by an older
     OpsCrew always builds; `opscrew provision` updates it.
+    After an [automatic rollback](rollback.md#automatic-rollback-on-a-crash-loop) the run would reuse
+    the release that crashed, so `--redeploy` stops before any change until the next healthy deploy,
+    and also when OpsCrew can't ask the server which release it runs.
+    A run you start on GitHub with `values_only` compares the two itself and stops the same way.
   - **Elsewhere** (Cloudflare, GitHub Pages, Forgejo, Gitea and GitLab), `--redeploy` always
     builds and deploys.
   - **Without `--redeploy`,** the next deploy applies them: a push that changes the app, or a later
@@ -577,6 +581,46 @@ for you.
 Deploys of one environment never run at the same time, while different environments may deploy at
 once. A promotion, like any deploy, waits for prod's running deploy; if several wait, GitHub keeps
 only the newest.
+
+### When staging went back by itself
+
+With the [crash-loop rollback](rollback.md#automatic-rollback-on-a-crash-loop) on, staging's server
+can go back from a release that keeps crashing. The label `opscrew-staging` still names the release
+that crashed, also after `opscrew rollback --resume`, until staging's next healthy deploy. So for a
+source with that rollback, `promote` first asks its server over SSH, read-only, which release runs:
+
+- **Staging went back:** `promote --to prod` stops before any change. It says which release staging
+  went back from, when and why. Deploy a fixed release to staging and promote that one, or promote
+  the release staging runs now with the command it prints
+  (`npx opscrew promote --to prod --digest sha256:…`). That release passes the same checks as any
+  other, and the approval says that staging went back to it.
+- **The automatic rollback failed or hasn't finished:** nobody can tell which release staging runs,
+  so `promote` takes neither until staging runs one that works.
+- **Staging's server was given a newer release, but its deploy didn't finish:** it still runs, or it
+  failed a check. `promote` never offers that release, and stops until a deploy of staging succeeds.
+- **The release staging runs crashed there too:** you deployed again the one the automatic rollback
+  had left, or one keeps restarting that the rollback couldn't go back from. A plain `promote` stops
+  and says so. To deploy it anyway, name it with `--digest`; the approval says that it crashed.
+- **The server has no record of a finished deploy,** as after deploys by an OpsCrew older than
+  0.2.14: when it also names another image than the label, `promote` takes the labelled one, and the
+  approval says that nobody checked whether staging still runs it.
+- **The server can't be asked** (it is off, or this computer has no login to it, as in many
+  scripts): `promote --to prod` stops, since the label alone doesn't say what staging runs. To deploy
+  the labelled image anyway, name it with `--digest`. The approval then says that nobody checked
+  whether staging still runs it, and an approval you gave while the server answered doesn't count.
+
+Rolling prod back to its previous image never asks staging's server, unless staging's label names
+that same image: then the approval says when staging went back from it. A source without the
+crash-loop rollback, in your Portainer or on your computer has no such controller, so nothing is
+asked there either.
+
+After you turn the rollback off in staging's plan, the computer that approved it still asks, until
+`npx opscrew provision --env staging` has removed the controller. From then on, and on any other
+computer, `promote` goes by the label again. If staging had gone back by itself, deploy a fixed
+release there before you turn the rollback off.
+
+After `opscrew rollback --env staging`, the label names the release staging went back to, and
+a plain `promote` takes that one.
 
 ### Without image signing, provenance is a consistency check
 

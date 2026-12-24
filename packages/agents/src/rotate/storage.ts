@@ -23,28 +23,27 @@ import {
   sha256Hex,
   writeFileAtomic,
 } from "@opscrew/core";
-import { copyServerEnvSecrets } from "@opscrew/iac-templates";
-import { appCopyServers, type DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, hasRemoteAppCopies } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RunningReads, runningInputs } from "../promote/running";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
-import { deploySecretPlace, setSecretAt } from "../provision/secrets";
+import { copyEnvSecrets, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
 import { providerBucket, requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
+import { keptServiceSecrets } from "../replica/env-switches";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import {
   approveAndApplyHostPlan,
   type HostPlanOutcome,
-  requireNoCreatedCopies,
+  requireNoLeftPool,
   serverWords,
 } from "../shared";
-import { appEnvText, copyServerAppEnv, storageLoginValue } from "../shared/app-env";
+import { appEnvText, storageLoginValue } from "../shared/app-env";
 import {
   changeGenerated,
-  GeneratedValuesSchema,
   generatedValuesFile,
   registerStorageValues,
   StorageValuesSchema,
@@ -132,8 +131,8 @@ export async function readPendingStorageRotation(
 }
 
 /**
- * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and each app copy server's
- * env secret, preserving any provider bucket key), stores the secrets in GitHub, updates the
+ * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and in the env secrets of the
+ * copies on other servers, preserving any provider bucket key), stores the secrets in GitHub, updates the
  * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2), of the
  * version it runs now for an environment that takes only promotions. Refused, with nothing stored,
  * while the deploys are paused; a run whose deploy job a pause skipped counts as no deploy.
@@ -182,33 +181,17 @@ export async function pushStorageEnvAndRedeploy(
   const text = appEnvText(merged);
 
   // Render every copy server's env before touching any GitHub secret so a missing secret fails
-  // atomically before OPSCREW_APP_ENV changes (F2, R3). Build the service secrets map the same way
-  // provision does (shared/app-env.ts:773-775), including Postgres's `dbPassword`.
-  const copies = appCopyServers(plan);
-  const copySecrets: { name: string; text: string }[] = [];
-  if (copies.length > 0) {
-    const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
-    const postgres = plan.services.find((s) => s.enabled && s.kind === "postgres");
-    const services: Record<string, Record<string, string>> = {
-      ...generated?.services,
-      ...(postgres !== undefined && generated?.dbPassword !== undefined
-        ? {
-            [postgres.name]: {
-              ...generated.services?.[postgres.name],
-              password: generated.dbPassword,
-            },
-          }
-        : {}),
-    };
-    for (const copyServer of copies) {
-      const copyText = copyServerAppEnv(
-        plan,
-        { values: { app: merged, build: recorded.build, services } },
-        copyServer,
-      );
-      copySecrets.push({ name: copyServerEnvSecrets(copyServer).appEnv, text: copyText });
-    }
-  }
+  // atomically before OPSCREW_APP_ENV changes (F2, R3).
+  // The created copies' are among them (100): the deploy's last step brings those servers to it.
+  const copySecrets = hasRemoteAppCopies(plan)
+    ? copyEnvSecrets(plan, {
+        values: {
+          app: merged,
+          build: recorded.build,
+          services: await keptServiceSecrets(deps, plan),
+        },
+      })
+    : {};
 
   // What the deploy puts live: a promoted environment's needs the version it runs named.
   const inputs = await runningInputs(deps, plan, github, options.services ?? {}, {
@@ -217,8 +200,8 @@ export async function pushStorageEnvAndRedeploy(
   });
 
   await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
-  for (const copy of copySecrets) {
-    await setSecretAt(deps, github, deploySecretPlace(plan, copy.name), copy.text);
+  for (const [name, copyText] of Object.entries(copySecrets)) {
+    await setSecretAt(deps, github, deploySecretPlace(plan, name), copyText);
   }
 
   await recordAppEnvText(deps, plan, appEnvText(nextRecordedApp));
@@ -348,7 +331,7 @@ export async function rotateStorageLinks(
   let staged = await readStagedFile(stagedFile, StagedStorageLinksSchema);
   if (staged?.step !== "deployed") await options.checkDeploys?.();
   if (staged === undefined) {
-    await requireNoCreatedCopies(deps, plan, {
+    await requireNoLeftPool(deps, plan, {
       why: "it does not rotate the storage-links key: copies there would keep the old one",
       again: options.command ?? "opscrew rotate storage-links",
     });
@@ -525,7 +508,7 @@ export async function rotateStorageSftp(
   let staged = await readStagedFile(stagedFile, StagedStorageSftpSchema);
   if (staged?.step !== "deployed") await options.checkDeploys?.();
   if (staged === undefined) {
-    await requireNoCreatedCopies(deps, plan, {
+    await requireNoLeftPool(deps, plan, {
       why: "it does not rotate the storage-sftp key: copies there would keep the old one",
       again: options.command ?? "opscrew rotate storage-sftp",
     });

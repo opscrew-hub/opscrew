@@ -65,7 +65,7 @@ export type CanaryCommandAction = "start" | CanaryAction;
 export type CanaryGitHubApi = PromoteGitHubApi & Pick<GitHubClient, "listWorkflowRuns">;
 
 /** Injectable services for `runCanary` and `canaryStatus` (real adapters in production, fakes in tests). */
-export interface CanaryServices extends Omit<PromoteServices, "github"> {
+export interface CanaryServices extends Omit<PromoteServices, "github" | "remote"> {
   github?: CanaryGitHubApi | null;
   remote?: (server: string) => Promise<RemoteExec>;
   apply?: typeof applyHostPlan;

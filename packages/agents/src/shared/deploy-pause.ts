@@ -217,17 +217,22 @@ async function writePause(
  * services of the environment's unfinished rotation on this computer (`deps.paths`; `flags` its
  * commands' flags) when it is the one that paused (`hash`, the pause's) and has begun; otherwise
  * as a rotation begun on another computer. A whole-server restore's pause (`restore`, the entry's)
- * is the restore's window, which `opscrew restore --server <server>` ends.
+ * is the restore's window, which `opscrew restore --server <server>` ends; the Cloudflare Access
+ * token's rotation (`plan`'s app) ends with its own command, on any computer, and has no `--undo`.
  * @throws OpsCrewError `ARTIFACT_INVALID` when that rotation's file is damaged.
  */
 export async function rotationWindowText(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
+  plan: Pick<DeployPlan, "app">,
   flags: string,
   hash: string,
   restore?: { server: string },
 ): Promise<string> {
   if (restore !== undefined) {
     return `a whole-server restore's window: \`opscrew restore --server ${restore.server}${flags}\` ends it`;
+  }
+  if (hash === accessTokenPauseHash(deps.paths.environment, plan.app.name)) {
+    return `the Cloudflare Access token's rotation: \`opscrew rotate access-token${flags}\` ends it`;
   }
   const pending = await readPendingRotation(deps);
   if (pending === undefined || pending.hash !== hash || pending.step === "planned") {
@@ -246,6 +251,8 @@ export async function rotationWindowText(
 export async function rotationPauseRefusal(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
   input: {
+    /** The plan of `deps`'s environment. */
+    plan: Pick<DeployPlan, "app">;
     environment: string;
     pause: Extract<DeployPause, { reason: "rotation" }>;
     flags: string;
@@ -254,9 +261,13 @@ export async function rotationPauseRefusal(
   },
 ): Promise<OpsCrewError> {
   const { environment, pause, flags, why, command } = input;
-  const window = await rotationWindowText(deps, flags, pause.hash, pause.restore);
+  const window = await rotationWindowText(deps, input.plan, flags, pause.hash, pause.restore);
   const finish =
-    pause.restore !== undefined ? "Let the restore finish" : "Finish or undo the rotation";
+    pause.restore !== undefined
+      ? "Let the restore finish"
+      : pause.hash === accessTokenPauseHash(deps.paths.environment, input.plan.app.name)
+        ? "Finish the rotation"
+        : "Finish or undo the rotation";
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `The deploys of ${environment} are paused since ${pause.since} for ${window}, ${why}`,

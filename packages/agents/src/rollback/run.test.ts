@@ -27,6 +27,7 @@ import {
 import { promotionFile, readPromotion, writePromotion } from "../promote/record";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { recordServerAddress, updateServerAddresses } from "../shared";
+import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
   createTestPhaseDeps,
@@ -1996,5 +1997,162 @@ describe.skipIf(!SH_AVAILABLE)("opscrew rollback and the database (US8)", () => 
     expect(world.handler.requests[0]?.details).toContain(KEEP_LINE);
     expect(world.deps.reporter.text()).toContain(unreachable);
     expect(world.folder.commands).toEqual([]);
+  });
+});
+
+describe("rollback after an automatic crash-loop rollback (#557)", () => {
+  /** Prod's three deploys: c is labelled, and the controller took it back to b. */
+  async function crashed() {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, a, b, c } = await prodWorld({ plan });
+    const server = new CrashLoopServer(c.digest);
+    server.goBack(c.digest, b.digest);
+    world.services.remote = server.remote;
+    return { world, server, a, b, c };
+  }
+  const marks = (result: Awaited<ReturnType<World["run"]>>) =>
+    result.kind === "list" ? result.versions.map((version) => version.marks) : undefined;
+
+  it("lists the release the server runs as running, not the label's", async () => {
+    const { world } = await crashed();
+    expect(marks(await world.run({ list: true }))).toEqual([[], ["running"], ["previous"]]);
+    expect(world.deps.reporter.text()).toContain("crash-loop rollback went back from");
+  });
+
+  it("goes to the release before the one that runs, and its approval names that one", async () => {
+    const { world, a, b } = await crashed();
+    await world.run();
+    const [request] = world.handler.requests;
+    expect(request?.details).toContain(`Now: ${short(b)}`);
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: a.digest });
+    expect((await readRollback(world.deps.paths))?.from.digest).toBe(b.digest);
+  });
+
+  it("goes by the label when the server can't be read, and says so", async () => {
+    const { world, server, b } = await crashed();
+    server.exitCode = 255;
+    expect(marks(await world.run({ list: true }))).toEqual([["running"], ["previous"], []]);
+    expect(world.deps.reporter.text()).toContain("couldn't ask prod's server");
+    await world.run();
+    expect(world.handler.requests[0]?.details).toContain("couldn't ask prod's server");
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: b.digest });
+  });
+
+  it("skips a release that crashed before, and says so", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, a: w, b: x, c: healthy } = await prodWorld({ plan });
+    const crash = world.deploy("d", 4);
+    world.label("prod", crash);
+    world.label("prod", healthy, true);
+    const server = new CrashLoopServer(x.digest);
+    world.services.remote = server.remote;
+    server.goBack(x.digest, w.digest);
+    server.goBack(crash.digest, healthy.digest);
+    await world.run();
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: w.digest });
+    expect(world.handler.requests[0]?.details).toContain(
+      `skips ${x.digest.slice(0, 19)}, which prod's crash-loop rollback took back`,
+    );
+  });
+
+  it("goes to the labelled release from a newer one that never passed its deploy", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, a, b, c } = await prodWorld({ plan });
+    world.label("prod", b);
+    world.label("prod", a, true);
+    const server = new CrashLoopServer(b.digest);
+    world.services.remote = server.remote;
+    server.start(c.digest);
+    expect(marks(await world.run({ list: true }))).toEqual([["running"], ["previous"], []]);
+    await world.run();
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: b.digest });
+    expect(world.handler.requests[0]?.details).toContain("no record that its deploy finished");
+  });
+
+  it("goes to the labelled release too when the unfinished one is no version it lists", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, b, c } = await prodWorld({ plan });
+    const server = new CrashLoopServer(c.digest);
+    world.services.remote = server.remote;
+    server.start(`sha256:${"e".repeat(64)}`);
+    expect(marks(await world.run({ list: true }))).toEqual([["previous"], [], []]);
+    await world.run();
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: c.digest });
+
+    // One that was taken back is no way back.
+    const other = await prodWorld({ plan });
+    other.world.services.remote = server.remote;
+    server.goBack(c.digest, b.digest);
+    server.start(`sha256:${"e".repeat(64)}`);
+    expect((await failure(other.world.run())).message).toContain("not among its versions");
+  });
+
+  it("warns, in its hash too, when the release it goes to kept restarting", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const hashes = new Map<string, string | undefined>();
+    for (const stuck of [true, false]) {
+      for (const named of [true, false]) {
+        const { world, a, b, c } = await prodWorld({ plan });
+        const server = new CrashLoopServer(b.digest);
+        world.services.remote = server.remote;
+        // b goes back to a, which crashes too: the controller goes back only once.
+        server.goBack(b.digest, a.digest);
+        if (stuck) server.stuck(a.digest);
+        server.resume();
+        server.finish(c.digest);
+        await world.run(named ? { to: a.digest } : {});
+        expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: a.digest });
+        const [request] = world.handler.requests;
+        const says = "That release kept restarting";
+        if (stuck) expect(request?.details).toContain(says);
+        else expect(request?.details).not.toContain(says);
+        hashes.set(`${stuck} ${named}`, request?.planHash);
+      }
+    }
+    expect(hashes.get("true true")).toBe(hashes.get("true false"));
+    expect(hashes.get("true true")).not.toBe(hashes.get("false true"));
+  });
+
+  it("says that a release named with --to was taken back, in its hash too", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const hashes: (string | undefined)[] = [];
+    for (const crashedBefore of [true, false]) {
+      const { world, a, b, c } = await prodWorld({ plan });
+      const server = new CrashLoopServer(b.digest);
+      world.services.remote = server.remote;
+      if (crashedBefore) server.goBack(b.digest, a.digest);
+      server.finish(c.digest);
+      await world.run({ to: b.digest });
+      const [request] = world.handler.requests;
+      expect(request?.details).not.toContain("skips");
+      const says = "prod's crash-loop rollback took that release back";
+      if (crashedBefore) expect(request?.details).toContain(says);
+      else expect(request?.details).not.toContain(says);
+      hashes.push(request?.planHash);
+    }
+    expect(hashes[0]).not.toBe(hashes[1]);
+  });
+
+  it("doesn't count an approval given while nobody could ask the server", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, c } = await prodWorld({ plan });
+    const server = new CrashLoopServer(c.digest);
+    world.services.remote = server.remote;
+    server.exitCode = 255;
+    await world.run();
+    const unread = world.handler.requests[0]?.planHash as string;
+    server.exitCode = 0;
+    const again = await prodWorld({ plan });
+    again.world.services.remote = server.remote;
+    const error = await failure(again.world.run({ approveHash: unread }));
+    expect(error.code).toBe("PLAN_NOT_APPROVED");
+  });
+
+  it("asks no server without the controller", async () => {
+    const { world, c } = await prodWorld({ plan: withoutSnapshots(prodPlan()) });
+    const server = new CrashLoopServer(c.digest);
+    world.services.remote = server.remote;
+    await world.run({ list: true });
+    expect(server.commands).toEqual([]);
   });
 });

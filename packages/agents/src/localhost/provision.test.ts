@@ -6,9 +6,12 @@ import { canonicalJson, readTextIfExists, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments";
 import { runProvision } from "../provision";
+import { recordServerAddress } from "../shared";
+import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { ScriptedApprovalHandler } from "../testing";
+import { ScriptedApprovalHandler, SERVER_IPV4, testPlan } from "../testing";
 import { DIGEST, FakeComputer, localPlan, localProject } from "./__fixtures__/computer";
 import { applyLocal } from "./apply";
 import { caFiles } from "./ca";
@@ -409,6 +412,31 @@ describe("provision on this computer", () => {
     expect(
       await readTextIfExists(join(root, "opscrew", "runtime", "compose.yaml")),
     ).toBeUndefined();
+  });
+
+  it("says whose image it deploys when the server that runs it can't be asked (#557)", async () => {
+    const plan = localPlan({ environment: "dev", image: "registry" });
+    const computer = new FakeComputer();
+    const { deps } = await localProject(plan, computer, {
+      environment: "dev",
+      prod: withCrashLoop(testPlan({ userSecret: false })),
+    });
+    await recordServerAddress(environmentPaths(deps.paths, "prod"), { ipv4: SERVER_IPV4 });
+    const server = new CrashLoopServer(computer.digests.get("opscrew-prod") as string);
+    const detail = async () => {
+      const result = await runProvision(deps, {
+        planOnly: true,
+        services: { localhost: computer.services(), remote: server.remote },
+      });
+      const file = localPlanFile(deps.paths, result.localPlanHash as string);
+      const { items } = JSON.parse(await readFile(file, "utf8")) as {
+        items: { kind: string; detail?: string }[];
+      };
+      return items.find((item) => item.kind === "image")?.detail;
+    };
+    expect(await detail()).toMatch(/^the image prod runs/);
+    server.exitCode = 255;
+    expect(await detail()).toMatch(/^the image labelled opscrew-prod/);
   });
 
   it("stops on every preflight problem before any change", async () => {

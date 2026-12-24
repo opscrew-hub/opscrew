@@ -24,9 +24,6 @@ export {
   ControllerPauseFileSchema,
   type ControllerStateSummary,
   type ControllersStatus,
-  controllerActionDedupKey,
-  controllerStatusLines,
-  controllerStatusReport,
   controllersCommand,
   isControllerAlertAction,
   openControllerAlert,
@@ -34,8 +31,13 @@ export {
   parseControllersOutput,
   readApprovedControllerHashes,
   recordApprovedControllerHash,
-  syncControllerActionsToAudit,
 } from "./controllers";
+export {
+  controllerActionDedupKey,
+  controllerStatusLines,
+  controllerStatusReport,
+  syncControllerActionsToAudit,
+} from "./controllers-report";
 export {
   type CryptStatus,
   cryptStatusLines,

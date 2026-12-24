@@ -87,6 +87,15 @@ const STOPPED_READ =
   "echo scheduled $a stopped $(test -f $d.stopped && dd if=$d.stopped bs=4096 count=1 2>/dev/null | awk '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042[A-Za-z0-9][A-Za-z0-9-]*\\042([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/\\042$/,z,t); print t}}');";
 
 /**
+ * The same for {@link STANDBY_CHECK_COMMAND}: a promotion's marker is no stop, as the app runs on
+ * under it. One left half way would silence the check otherwise.
+ */
+const LONG_STOPPED_READ = STOPPED_READ.replace(
+  "&& match(b, ",
+  "&& b !~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042promotion-/ && match(b, ",
+);
+
+/**
  * Double-quote-free read of an encrypted app's lock state from `/run/opscrew/unlocked/<app>`
  * (feature 081, ADR 0044 D2). Emits nothing for apps without `.crypt/`.
  */
@@ -178,7 +187,10 @@ const STANDBY_READ = [
 ].join(" ");
 
 /** {@link CHECK_COMMAND} on a server of an app with a PostgreSQL standby or a scaling controller. */
-export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length).replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)").replace(NEWEST_ALERT, LASTING_ALERT)}${RUNS_READ} ${STANDBY_READ} done`;
+export const STANDBY_CHECK_COMMAND = `${CHECK_COMMAND.slice(0, -"done".length)
+  .replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)")
+  .replace(NEWEST_ALERT, LASTING_ALERT)
+  .replace(STOPPED_READ, () => LONG_STOPPED_READ)}${RUNS_READ} ${STANDBY_READ} done`;
 
 /**
  * What is wrong with a PostgreSQL standby, as its primary tells it (`stopped`: none is connected;

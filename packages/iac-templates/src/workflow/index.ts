@@ -67,6 +67,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+import { bringCreatedCommands, createdEnvFiles, createdServices } from "./created";
 import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
@@ -137,6 +138,7 @@ import {
   promotedAbout,
   provisionCommand,
   RELEASE_DB_ENV,
+  ROLLBACK_INPUTS,
   ROLLING_BACK,
   refuse,
   run,
@@ -146,6 +148,8 @@ import {
   secret,
   selfHosted,
   serviceEnvSecret,
+  VALUES_ONLY_INPUT,
+  valuesOnlyMayGoBack,
   WORKER_DB_ENV,
   workflowStart,
 } from "./shared";
@@ -1468,12 +1472,18 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     "  env:",
     ...hostEnv,
     ...upload.env,
-    ...(upload.held ? [modeEnv(plan)] : []),
+    ...(upload.held ? [modeEnv(plan), ...valuesOnlyEnv(plan)] : []),
     "  run: |",
     "    set -euo pipefail",
     ...releaseDbEnvCheck(plan),
     sshOpts,
-    ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
+    ...(upload.held
+      ? [
+          ...heldCheck(plan, held),
+          ...pauseCheck(plan, paused),
+          ...valuesOnlyCheck(plan, OVER_SSH(readRunning(dir))),
+        ]
+      : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
@@ -1698,9 +1708,39 @@ function pauseCheck(plan: DeployPlan, paused: string): string[] {
   ];
 }
 
+/** The variables of {@link valuesOnlyCheck}; none for an app it doesn't concern. */
+function valuesOnlyEnv(plan: DeployPlan): string[] {
+  if (!valuesOnlyMayGoBack(plan)) return [];
+  return [
+    // Only such a rollout with the labelled image skips the build without naming a digest.
+    `    VALUES_ONLY: \${{ inputs.${VALUES_ONLY_INPUT} && !inputs.${ROLLBACK_INPUTS.digest} && needs.build.result == 'skipped' }}`,
+    `    IMAGE: ${imageOutput(plan, "image")}`,
+  ];
+}
+
+/**
+ * The lines that stop a values-only rollout on its first contact with the app's server when that
+ * runs another image than the one `opscrew-<env>` names (#557): its crash-loop rollback goes back
+ * from a release without moving the label, and new values must not put that release back. Only in
+ * the workflow of an app with that rollback; `running` is {@link Reach.readRunning}.
+ */
+function valuesOnlyCheck(plan: DeployPlan, running: string): string[] {
+  if (!valuesOnlyMayGoBack(plan)) return [];
+  return [
+    '    if [[ "$VALUES_ONLY" == true ]]; then',
+    `      runs="$(${running})"`,
+    '      if [[ -n "$runs" && "${runs##*@}" != "${IMAGE##*@}" ]]; then',
+    `        echo "::error::This run would roll out the values with $IMAGE, the image of the last healthy deploy, but the server runs $runs: its crash-loop rollback may have gone back from the other one. OpsCrew changed nothing. Deploy a fixed release: it gets the new values too."`,
+    "        exit 1",
+    "      fi",
+    "    fi",
+  ];
+}
+
 /**
  * Before the extra servers' steps: the job's first step on the app's server, which stops it while
- * the app is held ({@link heldCheck}) or paused ({@link pauseCheck}), then reads the image the
+ * the app is held ({@link heldCheck}) or paused ({@link pauseCheck}), or a values-only rollout
+ * would change its release ({@link valuesOnlyCheck}), then reads the image the
  * app's server runs (`.env`, through
  * `reach`), as the step's output `image`, empty when it names none by digest. When a rollback can
  * change their data (`others`), their steps snapshot their data under it, and a rollback saves
@@ -1713,11 +1753,13 @@ function outgoingStep(plan: DeployPlan, reach: Reach): string[] {
     "  env:",
     ...reach.env,
     modeEnv(plan),
+    ...valuesOnlyEnv(plan),
     "  run: |",
     "    set -euo pipefail",
     ...reach.prelude,
     ...heldCheck(plan, reach.held),
     ...pauseCheck(plan, reach.paused),
+    ...valuesOnlyCheck(plan, reach.readRunning),
     ...(canaryOnServer(plan)
       ? [
           '    if [[ "${MODE:-deploy}" = canary ]]; then',
@@ -1840,6 +1882,27 @@ function forgetHoldStep(reach: Reach): string[] {
     ...reach.prelude,
     // The rollback worked: a record left behind doesn't undo it.
     `    ${reach.sh} -s -- forget < "$RUNNER_TEMP/opscrew-hold.sh" || echo "::warning::The rollback worked, but OpsCrew could not remove the app's server's record that this run held the app (${OTHERS_HELD} in its folder). It stays, and is harmless: opscrew rollback --to reads it only beside a marker of this run on another server, which the next deploy clears."`,
+  ];
+}
+
+/**
+ * The job's last step with a pool (feature 100): `app` brings the copies on its created servers to
+ * what `app` runs now ({@link bringCreatedCommands}), after a deploy, a rollback dispatch and the
+ * rollback step alike. The job never connects to a created server. The step never fails: a copy
+ * that isn't on this release gets no traffic and no jobs, and the controller goes on with it.
+ */
+function createdStep(plan: DeployPlan, reach: Reach): string[] {
+  if (createdServices(plan).length === 0) return [];
+  return [
+    "- name: Bring the copies on created servers to this release",
+    "  if: always() && steps.start.outcome != 'skipped'",
+    ...(reach.env.length === 0 ? [] : ["  env:", ...reach.env]),
+    "  run: |",
+    "    set -uo pipefail",
+    ...reach.prelude,
+    "    cat > \"$RUNNER_TEMP/opscrew-created.sh\" <<'REMOTE'",
+    ...remote(bringCreatedCommands(plan)),
+    `    ${reach.sh} -s < "$RUNNER_TEMP/opscrew-created.sh" || echo "::warning::OpsCrew could not finish bringing the copies on created servers to this release. The autoscaling controller on ${reach.machine} goes on with it; ${opscrew(plan, "status")} shows how far it is."`,
   ];
 }
 
@@ -2293,7 +2356,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     "  name: Copy the runtime files and environment into the app's folder",
     "  env:",
     ...upload.env,
-    ...(upload.held ? [modeEnv(plan)] : []),
+    ...(upload.held ? [modeEnv(plan), ...valuesOnlyEnv(plan)] : []),
     "  run: |",
     "    set -euo pipefail",
     ...(local
@@ -2306,7 +2369,13 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       : []),
     ...releaseDbEnvCheck(plan),
     dir,
-    ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
+    ...(upload.held
+      ? [
+          ...heldCheck(plan, held),
+          ...pauseCheck(plan, paused),
+          ...valuesOnlyCheck(plan, `(${readRunning('"$dir"')})`),
+        ]
+      : []),
     '    mkdir -p "$dir"',
     ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
@@ -2605,6 +2674,7 @@ function renderVpsFiles(
     ...appEnvFiles(plan),
     ...serviceEnvFiles(servicesOn(plan, APP_SERVER)),
     ...offsiteEnvFiles(plan, APP_SERVER),
+    ...createdEnvFiles(plan),
   ];
   // A restore or a rotation can hold the app. The job's first contact with the app's server stops
   // it then: before the extra servers' steps when it has any (a standby's included, 093), else
@@ -2703,6 +2773,7 @@ function renderVpsFiles(
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
     ...(running.length > 0 ? runningStep(plan, ctx, reach, running) : []),
+    ...createdStep(plan, reach),
   ];
   const stepsFolder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
   const moved = split
