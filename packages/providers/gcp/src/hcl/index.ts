@@ -566,6 +566,9 @@ docker compose -f /opt/opscrew/compose.yml up -d
   lifecycle {
     ignore_changes = [metadata_startup_script]
   }
+
+  # A state with this server and without the role is an earlier OpsCrew's.
+  depends_on = [google_project_iam_member.deploy_reads_project]
 }
 
 locals {
