@@ -28,7 +28,7 @@ import {
   sha256Hex,
   taxLabel,
 } from "@opscrew/core";
-import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { canClose, DEPLOY_PAUSED_VARIABLE, maintenanceServers } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -38,6 +38,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { defaultTcpConnect, formatUtc } from "@opscrew/secops";
+import { closeAgain } from "../app-control/maintenance";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
 import { requireNoGameMigration } from "../game-migrate";
@@ -59,6 +60,7 @@ import {
   provisionedElsewhereHint,
   serverAddress,
 } from "../shared";
+import { askClosed, type ServerClosedReading } from "../shared/closed";
 import { codeOf } from "../shared/errors";
 import { cloudServerName } from "../shared/servers";
 import { pollUntil } from "../shared/wait";
@@ -781,6 +783,8 @@ export async function restoreServerSnapshot(
   };
   const relogin = await plannedRelogin(run, found.entry, repository);
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
+  // The snapshot may be from before the app closed for maintenance (107).
+  const closed = await closedApp(run, extra?.name ?? APP_SERVER, services);
   const lines = restoreLines(
     found,
     snapshots,
@@ -791,6 +795,15 @@ export async function restoreServerSnapshot(
         `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
         ...standby.lines,
       ]),
+      ...(closed === undefined
+        ? [
+            `OpsCrew can't tell now whether the app is closed for maintenance, since its servers don't answer. If it is, the rebuild may open it: close it again with \`opscrew maintenance on${flags}\` once the ${noun} is back.`,
+          ]
+        : closed === "open"
+          ? []
+          : [
+              `The app is closed for maintenance, and this snapshot may be from before it closed: the ${noun} may let visitors in and run the app's workers from its start until OpsCrew closes the app there again, right after the rebuild.`,
+            ]),
     ],
     // Only the app's server is ever one OpsCrew created for an own target (ADR 0029, D15).
     extra === undefined && createdTarget(run.plan)?.provider === server.provider,
@@ -870,6 +883,25 @@ export async function restoreServerSnapshot(
       server,
       ...(rebuildWarnings.length > 0 ? { warnings: rebuildWarnings } : {}),
     };
+    if (typeof closed === "object" || closed === "unreadable") {
+      deps.reporter.step(`Closing the app again on the ${noun} ${server.name}`);
+      try {
+        await closeAgain(deps, run.plan, extra?.name ?? APP_SERVER, closed, {
+          ...(services.remote === undefined ? {} : { remote: services.remote }),
+          ...(services.sleep === undefined ? {} : { sleep: services.sleep }),
+          ...(services.now === undefined ? {} : { now: services.now }),
+        });
+        await audit("app closed again", server.name);
+      } catch (error) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          deps.redactor.redact(
+            `Rebuilt the ${noun} ${server.name} from the snapshot ${id}, but could not close the app there again, so it may be open: ${errorText(error)}`,
+          ),
+          { hint: `Close it with \`opscrew maintenance on${flags}\`.` },
+        );
+      }
+    }
     // The services first: the app may not answer before they take its current values again.
     const given =
       relogin === undefined
@@ -928,6 +960,34 @@ export async function restoreServerSnapshot(
         throw keptPaused(error, again);
       }),
   );
+}
+
+/**
+ * How the app is closed for maintenance (107), as its servers say before `server` is rebuilt: `open`
+ * too for a server without a copy of the app, undefined when none of them answers.
+ */
+async function closedApp(
+  { deps, plan }: SnapshotRun,
+  server: string,
+  services: ServerSnapshotServices,
+): Promise<ServerClosedReading | "open" | undefined> {
+  const names = maintenanceServers(plan).map(({ name }) => name);
+  if (!canClose(plan) || !names.includes(server)) return "open";
+  const said = await Promise.all(
+    names.map(async (name) => {
+      const shell = await serverShell(
+        deps,
+        plan,
+        name,
+        services.remote === undefined ? {} : { remote: services.remote },
+      ).catch(() => undefined);
+      return shell === undefined ? undefined : askClosed(shell.remote, plan.app.name);
+    }),
+  );
+  const closed = said.filter(
+    (each): each is ServerClosedReading => each !== undefined && each !== "open",
+  );
+  return closed.find((each) => each !== "unreadable") ?? closed[0] ?? said.find((each) => each);
 }
 
 /**

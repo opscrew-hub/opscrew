@@ -7,10 +7,11 @@ import { dirname } from "node:path";
 import { sha256Hex } from "@opscrew/core";
 import { CLOSED_PAGE_HTML } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import {
   DATA_IPV4,
+  fakeRuns,
   snapshotWorld,
   splitStagingPlan,
   stagingPlan,
@@ -26,12 +27,6 @@ import {
   maintenanceRefusal,
 } from "./maintenance";
 import { maintenancePagePath } from "./maintenance-page";
-
-// A plan with a pool can't be saved until T10008 turns it on.
-vi.mock("@opscrew/plan-schema", async (original) => {
-  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
-  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
-});
 
 const container = (service: string, at: number) => ({
   id: String(at).repeat(24),
@@ -54,16 +49,29 @@ function twoServers(): DeployPlan {
   });
 }
 
+/** {@link twoServers} behind the provider's load balancer. */
+const balancedPlan = (): DeployPlan => ({
+  ...twoServers(),
+  scaling: { loadBalancer: { kind: "provider" } },
+});
+
 async function world(
   o: {
     plan?: DeployPlan;
     app?: Partial<FakeServerState>;
     data?: Partial<FakeServerState>;
     approve?: boolean;
+    /** What happens elsewhere while the approval waits. */
+    meanwhile?: () => void;
   } = {},
 ) {
   const { plan = twoServers(), approve = true } = o;
-  const w = await snapshotWorld(plan, { answer: () => approve });
+  const w = await snapshotWorld(plan, {
+    answer: () => {
+      o.meanwhile?.();
+      return approve;
+    },
+  });
   const app: FakeServerState = {
     containers: ["app", "mailer", "cron", "cache", "app-proxy"].map(container),
     ...o.app,
@@ -73,18 +81,15 @@ async function world(
     ...o.data,
   };
   const hosts = makeFakeHostFactory({ [SERVER_IPV4]: app, [DATA_IPV4]: data });
+  const around = {
+    remote: hosts.remote,
+    otherApps: otherAppsStub(hosts.remote),
+    github: w.services.github,
+    randomHex: () => "1234567890ab",
+    sleep: async () => {},
+  };
   const run = (verb: MaintenanceVerb, more: Partial<MaintenanceOptions> = {}) =>
-    maintainApp(w.deps, {
-      verb,
-      services: {
-        remote: hosts.remote,
-        otherApps: otherAppsStub(hosts.remote),
-        github: w.services.github,
-        randomHex: () => "1234567890ab",
-        sleep: async () => {},
-      },
-      ...more,
-    });
+    maintainApp(w.deps, { verb, services: around, ...more });
   /** What each step did, in order. */
   const steps = () =>
     hosts.executed.flatMap(({ host, kind, command }) => {
@@ -93,6 +98,7 @@ async function world(
       if (kind !== "step") return [];
       if (command.includes("mktemp .maintenance")) return [`${server}: close`];
       if (/^rm -f \.maintenance/m.test(command)) return [`${server}: open`];
+      if (/^ *rm -f \.stopped$/m.test(command)) return [`${server}: wake`];
       const [, verb, services] =
         /^docker compose (up -d --no-deps|stop) ([a-z0-9][a-z0-9 -]*)$/m.exec(command) ?? [];
       return [`${server}: ${verb === "stop" ? "stop" : "start"} ${services}`];
@@ -103,7 +109,7 @@ async function world(
         state.containers.map((c) => [`${c.service}@${at === 0 ? "app" : "data"}`, c.state]),
       ),
     );
-  return { ...w, ...hosts, app, data, run, steps, states };
+  return { ...w, ...hosts, around, app, data, run, steps, states };
 }
 
 const caught = (promise: Promise<unknown>) =>
@@ -197,6 +203,16 @@ describe("opscrew maintenance on (107)", () => {
     expect(w.app.closedPage).toBe(second.page?.sha256);
     expect(second.planHash).not.toBe(first.planHash);
     expect(second.warnings).toEqual([expect.stringContaining("loads /logo.png")]);
+    expect(w.handler.requests[1]?.details).toContain(
+      'which visitors never see (kept from before; `--reason ""` leaves it out): The move',
+    );
+    expect(w.handler.requests[0]?.details).not.toContain("kept from before");
+
+    const third = await w.run("on", { reason: "" });
+    expect(third.reason).toBeUndefined();
+    expect(third.planHash).not.toBe(second.planHash);
+    expect(w.handler.requests[2]?.details).not.toContain("Reason");
+    expect(w.data.closed).not.toHaveProperty("reason");
   });
 
   it("asks nothing and changes nothing for a page that changed since the approved plan", async () => {
@@ -278,6 +294,36 @@ describe("opscrew maintenance on (107)", () => {
     const again = await w.run("on");
     expect(again.since).toBe(since);
     expect(Object.values(w.states()).filter((state) => state === "running")).toHaveLength(3);
+  });
+
+  it("stops when another `on` or `off` came first while it waited for its approval", async () => {
+    const other = { closedAt: "2026-12-24T09:00:00Z", runId: "7-1" };
+    const servers: { data?: FakeServerState } = {};
+    const w = await world({
+      meanwhile: () => {
+        if (servers.data !== undefined) servers.data.closed = other;
+      },
+    });
+    servers.data = w.data;
+    const error = await caught(w.run("on"));
+    expect(error.message).toContain(
+      "Another `opscrew maintenance` closed or opened the app on server data meanwhile.",
+    );
+    // Nothing stops behind the back of the other one.
+    expect(w.steps()).toEqual(["app: close"]);
+    expect(w.data.closed).toBe(other);
+  });
+
+  it("says that a container shows the page behind a load balancer, and none on a single server", async () => {
+    const w = await world({ plan: balancedPlan() });
+    await w.run("on");
+    const { name } = w.plan.app;
+    expect(w.handler.requests[0]?.details).toContain(
+      `Behind the load balancer, a small container (${name}-closed-page) shows the page on app and data`,
+    );
+    const single = await world();
+    await single.run("on");
+    expect(single.handler.requests[0]?.details).not.toContain("closed-page");
   });
 
   it("stops the copies on servers created on demand before the workers", async () => {
@@ -374,7 +420,12 @@ describe("opscrew maintenance off (107)", () => {
     );
     expect(error.message).toContain("still closed");
     expect(error.hint).toContain("opscrew maintenance off");
-    expect(w.steps()).toEqual(["app: start app", "data: start app", "app: stop app"]);
+    expect(w.steps()).toEqual([
+      "app: start app",
+      "data: start app",
+      "app: stop app",
+      "data: stop app",
+    ]);
     expect(w.app.closed).toBeDefined();
     expect(w.states()["app@app"]).toBe("exited");
 
@@ -406,6 +457,134 @@ describe("opscrew maintenance off (107)", () => {
     },
   );
 
+  it("says which servers are open when the connection breaks while visitors are let in", async () => {
+    const w = await world({ plan: balancedPlan() });
+    await w.run("on");
+    // It opened the server, and the answer never came.
+    w.data.failStep = {
+      has: "rm -f .maintenance",
+      answer: { exitCode: 255, stdout: "", stderr: "" },
+      after: true,
+    };
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("The app is open on data and still closed on app.");
+    expect(error.message).not.toContain("The app is still closed");
+    // What serves visitors keeps running.
+    expect(w.states()["app@data"]).toBe("running");
+
+    w.data.failStep = undefined;
+    expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+  });
+
+  it("leaves alone what a server opened before serves, when another one fails", async () => {
+    const w = await world({ plan: balancedPlan() });
+    await w.run("on");
+    w.data.failStep = {
+      has: "rm -f .maintenance",
+      answer: { exitCode: 255, stdout: "", stderr: "" },
+      after: true,
+    };
+    await caught(w.run("off"));
+    w.data.failStep = undefined;
+    w.app.failStep = {
+      has: "docker compose up -d --no-deps mailer",
+      answer: { exitCode: 78, stdout: "failed mailer\n", stderr: "" },
+    };
+    await caught(w.run("off"));
+    expect(w.states()).toMatchObject({
+      "app@data": "running",
+      "mailer@data": "running",
+      "app@app": "exited",
+      "mailer@app": "exited",
+    });
+  });
+
+  it("opens nothing once another `off` or `on` came first", async () => {
+    const servers: { app?: FakeServerState } = {};
+    const w = await world({
+      meanwhile: () => {
+        if (typeof servers.app?.closed === "object") {
+          servers.app.closed = { ...servers.app.closed, runId: "7-1" };
+        }
+      },
+    });
+    await w.run("on");
+    servers.app = w.app;
+    w.executed.length = 0;
+    const error = await caught(w.run("off"));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Another `opscrew maintenance`"),
+    });
+    expect(w.steps()).toEqual([]);
+    expect(w.states()["app@app"]).toBe("exited");
+  });
+
+  const stoppedAt = { stoppedAt: "2026-12-24T07:00:00Z", runId: "1-1" };
+
+  it("opens an app that `opscrew stop` stopped on one of its servers too, databases first", async () => {
+    const w = await world();
+    await w.run("on");
+    w.data.marker = stoppedAt;
+    w.data.containers = w.data.containers.map((c) => ({ ...c, state: "exited" }));
+    w.executed.length = 0;
+    expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+    expect(w.steps()).toEqual(["data: wake", ...OPENING]);
+    expect(w.data.marker).toBeUndefined();
+    expect(new Set(Object.values(w.states()))).toEqual(new Set(["running"]));
+    expect(w.handler.requests.at(-1)?.details).toContain(
+      "`opscrew stop` stopped the app on data too: its databases start there first.",
+    );
+  });
+
+  it("starts the databases on a server of their own, which a cut `opscrew stop` left stopped", async () => {
+    const w = await world({
+      plan: splitStagingPlan(),
+      app: { containers: ["app", "cache"].map(container) },
+      data: { containers: ["db"].map(container) },
+    });
+    await w.run("on");
+    for (const state of [w.app, w.data]) state.marker = stoppedAt;
+    w.data.containers = w.data.containers.map((c) => ({ ...c, state: "exited" }));
+    w.executed.length = 0;
+    expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+    expect(w.steps().slice(0, 2).sort()).toEqual(["app: wake", "data: wake"]);
+    expect(w.steps().slice(2)).toEqual(["app: start app", "app: open"]);
+    expect([w.app.marker, w.data.marker]).toEqual([undefined, undefined]);
+    expect(w.states()["db@data"]).toBe("running");
+  });
+
+  it("opens the app when GitHub can't say whether a deploy runs, and says so before the approval", async () => {
+    const w = await world();
+    await w.run("on");
+    const github = {
+      ...w.services.github,
+      listWorkflowRuns: async () => {
+        throw new Error("GitHub answered 503.");
+      },
+    } as unknown as NonNullable<typeof w.services.github>;
+    const text = "OpsCrew couldn't ask GitHub whether a deploy runs (GitHub answered 503)";
+    expect((await caught(w.run("on", { services: { ...w.around, github } }))).message).toContain(
+      "GitHub answered 503",
+    );
+    const result = await w.run("off", { services: { ...w.around, github } });
+    expect(result).toMatchObject({ closed: false, changed: true });
+    expect(result.warnings).toEqual([expect.stringContaining(text)]);
+    expect(w.handler.requests.at(-1)?.details).toContain(`Warning: ${text}`);
+    expect(w.deps.reporter.text()).toContain(text);
+  });
+
+  it("still waits for a deploy that GitHub says runs", async () => {
+    const w = await world();
+    await w.run("on");
+    const github = fakeRuns([
+      { status: "in_progress", htmlUrl: "https://github.com/acme/shop/actions/runs/8" },
+    ]);
+    const error = await caught(w.run("off", { services: { ...w.around, github } }));
+    expect(error.message + error.hint).toContain("actions/runs/8");
+    expect(w.app.closed).toBeDefined();
+  });
+
   it("opens nothing on data an unfinished restore left, and says how that goes back", async () => {
     const w = await world();
     await w.run("on");
@@ -427,13 +606,40 @@ describe("opscrew maintenance off (107)", () => {
     expect(w.app.closedPage).toBeUndefined();
   });
 
-  it("leaves a copy the autoscaler had stopped to the autoscaler", async () => {
-    const plan = stagingPlan([]);
-    const w = await world({ plan, app: { containers: ["app"].map(container) } });
+  it("leaves what the autoscaler had stopped to the autoscaler, and doesn't list it as starting", async () => {
+    const w = await world({ app: { activeCopies: ["app"], activeWorkers: { mailer: ["app"] } } });
+    await w.run("on");
+    w.executed.length = 0;
+    const result = await w.run("off");
+    expect(w.steps()).toEqual([
+      "app: start app",
+      "app: start mailer cron",
+      "data: open",
+      "app: open",
+    ]);
+    expect(w.states()).toMatchObject({ "app@data": "exited", "mailer@data": "exited" });
+    const details = w.handler.requests.at(-1)?.details ?? "";
+    expect(details).toContain("1. The web copies start on app,");
+    expect(details).toContain("2. The workers and cron start: mailer and cron on app.");
+    expect(result.servers).toEqual([{ name: "app", services: ["app", "mailer", "cron"] }]);
+  });
+
+  it("opens an app with no other server", async () => {
+    const w = await world({
+      plan: stagingPlan([]),
+      app: { containers: ["app"].map(container) },
+    });
     await w.run("on");
     w.executed.length = 0;
     await w.run("off");
     expect(w.steps()).toEqual(["app: start app", "app: open"]);
+  });
+
+  it("has nothing to open on a server the plan got since, and none of its containers", async () => {
+    const w = await world({ data: { containers: [] } });
+    w.app.closed = { closedAt: "2026-12-24T08:00:00Z", runId: "1-1" };
+    await w.run("off");
+    expect(w.steps()).toEqual(["app: start app", "app: start mailer cron", "app: open"]);
   });
 });
 

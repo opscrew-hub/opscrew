@@ -76,6 +76,19 @@ function readOutput(state: FakeServerState): string {
   return lines.join("\n");
 }
 
+/** How the checks before a step of `opscrew maintenance` end it: its exit code, 0 to go on. */
+function refusesStep(state: FakeServerState, command: string): number {
+  if (state.marker !== undefined && command.includes("[ -f .stopped ]; then exit 80")) return 80;
+  if (state.closed === undefined && command.includes("[ ! -f .maintenance ]; then exit 81")) {
+    return 81;
+  }
+  const { closed } = state;
+  const run = /^if ! grep -qF '"runId":"([^"]+)"' \.maintenance /m.exec(command)?.[1];
+  if (run !== undefined && (typeof closed !== "object" || closed.runId !== run)) return 82;
+  if (closed !== undefined && command.includes("[ -f .maintenance ]; then exit 82")) return 82;
+  return 0;
+}
+
 /** What one step of `opscrew maintenance` does to the fake server. */
 function maintain(state: FakeServerState, command: string, input: string | undefined): void {
   const set = (services: string, to: string) => {
@@ -92,6 +105,10 @@ function maintain(state: FakeServerState, command: string, input: string | undef
   if (marker !== undefined) {
     state.closed = JSON.parse(marker.replaceAll("'\\''", "'")) as ClosedMarker;
     if (input !== undefined) state.closedPage = sha256Hex(input);
+  }
+  if (/^ *rm -f \.stopped$/m.test(command)) {
+    set(/for _s in ([a-z0-9 -]+); do/.exec(command)?.[1] ?? "", "running");
+    state.marker = undefined;
   }
   if (/^rm -f \.maintenance/m.test(command)) {
     state.closed = undefined;
@@ -165,6 +182,8 @@ export function makeFakeHostFactory(servers: Record<string, FakeServerState>) {
           return { exitCode: 0, stdout: `${old}${site}${page}end\n`, stderr: "" };
         }
         if (command.includes("maintenance.step")) {
+          const refused = state === undefined ? 0 : refusesStep(state, command);
+          if (refused !== 0) return { exitCode: refused, stdout: "", stderr: "" };
           executed.push({ host, kind: "step", command });
           if (state?.failStep !== undefined && command.includes(state.failStep.has)) {
             if (state.failStep.after) maintain(state, command, options?.input);

@@ -15,6 +15,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { CLOSED_FILE, OpsCrewError, otherHoldTest } from "@opscrew/core";
 import { z } from "zod";
 import {
+  AppControlRunIdSchema,
   type ClosedMarker,
   ClosedMarkerSchema,
   CONTAINER_HELPERS,
@@ -146,6 +147,13 @@ export interface MaintenanceStep {
   expected?: string;
   /** For the steps that stop something: the app must be closed there. */
   closed?: true;
+  /**
+   * The run whose marker the server must have, or `null` for none: another `opscrew maintenance` that
+   * closed or opened the app since then ends the step. Unchecked when undefined.
+   */
+  marker?: string | null | undefined;
+  /** The step starts an app that `opscrew stop` stopped there, so its marker doesn't end it. */
+  wakes?: true;
   /** The step's lines, run in the app's folder; `exit 78` after `failed <service>` names what failed. */
   lines: readonly string[];
   /** What the step reads from its standard input. */
@@ -170,8 +178,15 @@ export function renderMaintenanceStep(step: Omit<MaintenanceStep, "serverName" |
     "exec 7> .start.lock",
     `flock -w ${LOCK_WAIT_SECONDS} 7 || exit 75`,
     `if ${otherHoldTest()}; then exit 76; fi`,
-    `if [ -f ${STOPPED_MARKER} ]; then exit 80; fi`,
+    ...(step.wakes === true ? [] : [`if [ -f ${STOPPED_MARKER} ]; then exit 80; fi`]),
     ...(step.closed === true ? [`if [ ! -f ${CLOSED_FILE} ]; then exit 81; fi`] : []),
+    ...(step.marker === undefined
+      ? []
+      : step.marker === null
+        ? [`if [ -f ${CLOSED_FILE} ]; then exit 82; fi`]
+        : [
+            `if ! grep -qF ${shellQuote(`"runId":"${AppControlRunIdSchema.parse(step.marker)}"`)} ${CLOSED_FILE} 2> /dev/null; then exit 82; fi`,
+          ]),
     ...(expected === undefined
       ? []
       : [
@@ -233,6 +248,12 @@ export async function runMaintenanceStep(
         "PHASE_PRECONDITION",
         `Something opened the app ${on} while it was being closed.`,
         { hint: "Run the command again to make a new plan." },
+      );
+    case 82:
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Another \`opscrew maintenance\` closed or opened the app ${on} meanwhile.`,
+        { hint: "Wait for it to finish, then run the command again to make a new plan." },
       );
     default:
       throw new OpsCrewError(

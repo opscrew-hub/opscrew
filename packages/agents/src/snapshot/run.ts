@@ -4,7 +4,7 @@
  * refusals while a deploy or a move runs.
  */
 import { githubConnector } from "@opscrew/connector-github";
-import { OpsCrewError } from "@opscrew/core";
+import { errorText, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   isManagedCloudProvider,
@@ -95,12 +95,13 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
  * the environment's deploy workflow is queued or in progress, naming it. This computer without the
  * local runner deploys only through `opscrew provision`, whose lock the script waits for.
  * `opens`: `opscrew maintenance off`, the only way out of a closed app, so a service's move doesn't
- * stop it.
+ * stop it, nor GitHub when it can't say whether a deploy runs: `opens` is then called with the reason,
+ * and the lock on each server still keeps the two apart.
  */
 export async function requireNoDeployOrMove(
   run: SnapshotRun,
   what: string,
-  o: { opens?: true } = {},
+  o: { opens?: (why: string) => void } = {},
 ): Promise<void> {
   const { deps, plan, environment, flags, services } = run;
   const retarget = moveInProgress(plan);
@@ -111,7 +112,7 @@ export async function requireNoDeployOrMove(
       { hint: retarget.hint },
     );
   }
-  if (plan.move !== undefined && o.opens !== true) {
+  if (plan.move !== undefined && o.opens === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${plan.move.service} moves between the app's servers, so OpsCrew does not ${what} until the move is finished. ${NOTHING_CHANGED}`,
@@ -126,7 +127,11 @@ export async function requireNoDeployOrMove(
   if (!api) {
     throw missing("GitHub", githubConnector({ token: undefined, fetch: deps.fetch }).credentials);
   }
-  const running = await runningDeploy({ api, owner, repo }, plan);
+  const running = await runningDeploy({ api, owner, repo }, plan).catch((error: unknown) => {
+    if (o.opens === undefined) throw error;
+    o.opens(deps.redactor.redact(errorText(error).replace(/\.$/, "")));
+    return undefined;
+  });
   if (running === undefined) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

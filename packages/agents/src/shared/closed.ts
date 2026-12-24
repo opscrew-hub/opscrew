@@ -54,10 +54,19 @@ export async function readClosed(
   remote: RemoteExec,
   app: string,
 ): Promise<ServerClosedReading | undefined> {
+  const said = await askClosed(remote, app);
+  return said === "open" ? undefined : said;
+}
+
+/** {@link readClosed} for a caller that must know when the server doesn't answer: undefined then. */
+export async function askClosed(
+  remote: RemoteExec,
+  app: string,
+): Promise<ServerClosedReading | "open" | undefined> {
   const result = await remote
     .run(closedReadLines(app).join("\n"), { timeoutMs: READ_TIMEOUT_MS })
     .catch(() => undefined);
-  return result?.exitCode === 0 ? parseClosedReading(result.stdout) : undefined;
+  return result?.exitCode === 0 ? (parseClosedReading(result.stdout) ?? "open") : undefined;
 }
 
 /** The refusal of a command that would open the app or start it elsewhere. */
