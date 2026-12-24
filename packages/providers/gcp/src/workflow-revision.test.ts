@@ -134,13 +134,13 @@ describe("GCP workflow template revision guard (061)", () => {
 
 describe("what the image is built from (#540)", () => {
   const workflow = (extra: object = {}) =>
-    GCP_MANAGED_PROVIDER.renderWorkflow({
+    GCP_MANAGED_PROVIDER.renderWorkflow?.({
       appName: "shop",
       environment: "prod",
       branch: "main",
       target: targetFor("cloud-run"),
       ...extra,
-    }).content;
+    })?.content ?? "";
 
   it("builds the app's own Dockerfile, with the values a browser gets anyway", () => {
     const content = workflow({

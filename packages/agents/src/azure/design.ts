@@ -28,7 +28,7 @@ import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } fro
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
-import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
+import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
@@ -310,6 +310,7 @@ export async function runAzureDesign(
     updatedAt: nowIso,
     app: {
       ...planned,
+      port: appPortFor(facts),
       env: [],
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },

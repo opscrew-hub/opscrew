@@ -152,13 +152,13 @@ describe("AWS workflow template revision guard (061)", () => {
 
 describe("what the image is built from (#540)", () => {
   const workflow = (extra: object = {}) =>
-    AWS_MANAGED_PROVIDER.renderWorkflow({
+    AWS_MANAGED_PROVIDER.renderWorkflow?.({
       appName: "shop",
       environment: "prod",
       branch: "main",
       target: targetFor("ecs-fargate"),
       ...extra,
-    }).content;
+    })?.content ?? "";
 
   it("builds the app's own Dockerfile, with the values a browser gets anyway", () => {
     const content = workflow({

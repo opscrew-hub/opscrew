@@ -135,13 +135,13 @@ describe("Azure workflow template revision guard (061)", () => {
 
 describe("what the image is built from (#540)", () => {
   const workflow = (extra: object = {}) =>
-    AZURE_MANAGED_PROVIDER.renderWorkflow({
+    AZURE_MANAGED_PROVIDER.renderWorkflow?.({
       appName: "shop",
       environment: "prod",
       branch: "main",
       target: targetFor("container-apps"),
       ...extra,
-    }).content;
+    })?.content ?? "";
 
   it("builds the app's own Dockerfile, with the values a browser gets anyway", () => {
     const content = workflow({

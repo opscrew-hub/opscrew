@@ -155,7 +155,9 @@ export async function rotateCloudDatabase(
         waiting: [],
         password: { user: database.user, instance: database.instance, password },
       }),
-      record: (written) => recordManagedValues(deps, plan, written),
+      record: async (written) => {
+        await recordManagedValues(deps, plan, written);
+      },
     },
     action: `${store.provider}-rotate-database`,
     hash,

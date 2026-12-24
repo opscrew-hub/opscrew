@@ -24,7 +24,7 @@ import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } fro
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
-import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
+import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { managedDeployed } from "../shared/managed-cloud";
@@ -317,6 +317,7 @@ export async function runGcpDesign(
     updatedAt: nowIso,
     app: {
       ...planned,
+      port: appPortFor(facts),
       env: [],
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },

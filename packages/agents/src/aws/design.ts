@@ -30,7 +30,7 @@ import { designWorkers } from "../design/components";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
-import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
+import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
@@ -449,6 +449,7 @@ export async function runAwsDesign(
     updatedAt: nowIso,
     app: {
       ...planned,
+      port: appPortFor(facts),
       env: [],
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },

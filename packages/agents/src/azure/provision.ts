@@ -16,6 +16,7 @@ import path from "node:path";
 import type {
   IacApplyResult,
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
   PlanSummary,

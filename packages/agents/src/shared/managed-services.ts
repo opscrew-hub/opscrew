@@ -43,7 +43,7 @@ export function managedPlanServices(
       name,
       version: spec.defaultVersion,
       memoryMb: spec.memory.defaultMb,
-      options: {},
+      options: kind === "valkey" ? { mode: "cache" } : {},
       reason: "The cloud runs it.",
       licence: spec.licence.id,
       ...(variable === undefined ? {} : { variable }),

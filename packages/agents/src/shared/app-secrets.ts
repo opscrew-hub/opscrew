@@ -120,6 +120,7 @@ export const GeneratedValuesSchema = z.object({
  * into `network` must be WireGuard keys.
  */
 const GeneratedFileSchema = z.looseObject({
+  env: GeneratedValuesSchema.shape.env,
   services: GeneratedValuesSchema.shape.services,
   network: z.record(z.string(), WireGuardKeySchema).optional(),
   networkPresharedKeys: z.record(z.string(), WireGuardKeySchema).optional(),
