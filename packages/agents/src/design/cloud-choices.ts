@@ -152,6 +152,11 @@ export async function applyCloudChoices(
     readonly setFlags: readonly string[];
     /** The user chose this design's preset; false when OpsCrew picked it. */
     readonly presetGiven: boolean;
+    /**
+     * The caller runs {@link requireDeployedDisk} itself, once it knows whether its design makes the
+     * database anew: the size asked for then counts.
+     */
+    readonly checksDisk?: true;
     readonly applyOverrides: (
       input: Pick<Parameters<ApplyOverrides>[0], "target" | "setFlags">,
     ) => ReturnType<ApplyOverrides>;
@@ -212,7 +217,12 @@ export async function applyCloudChoices(
     return flag === undefined ? undefined : chosenIn(flag);
   };
   const [gb] = DISK_FIELDS.flatMap((field) => chosen(`database.${field}`) ?? []);
-  if (gb !== undefined && deployed !== undefined && previous !== undefined) {
+  if (
+    gb !== undefined &&
+    input.checksDisk !== true &&
+    deployed !== undefined &&
+    previous !== undefined
+  ) {
     const service = chosen("database.service") ?? deployed.components.database?.service;
     await requireDeployedDisk(deps, previous, { gb, service });
   }

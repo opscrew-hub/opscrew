@@ -34,6 +34,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { requireDeployedDisk } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import {
@@ -474,6 +475,7 @@ export async function runAzureDesign(
     target: finalTarget,
     setFlags,
     presetGiven,
+    checksDisk: true,
     applyOverrides: (input) => plugin.applyOverrides(input),
   });
   lines.push(...kept);
@@ -499,7 +501,11 @@ export async function runAzureDesign(
   const had =
     deployed === undefined || earlier?.target.provider !== "azure"
       ? undefined
-      : { parts: there ?? partsOfTarget(earlier.target, plugin), planned: earlier.target };
+      : {
+          parts: there ?? partsOfTarget(earlier.target, plugin),
+          planned: earlier.target,
+          plan: earlier,
+        };
   let chosen = choices.choices;
   if (had !== undefined) {
     const set = (now: AzureTarget, flag: string) =>
@@ -512,6 +518,16 @@ export async function runAzureDesign(
       plugin,
       set,
     });
+    const sized = partsOfTarget(sizes.target, plugin);
+    if (
+      setFlags.some((flag) => pathOf(flag) === DISK) &&
+      !deletedParts(had.parts, sized).has("database")
+    ) {
+      await requireDeployedDisk(deps, had.plan, {
+        gb: String(sized.settings[DISK]),
+        service: sized.database,
+      });
+    }
     const disk = withDeployedDisk(sizes.target, {
       there: had.parts,
       chose: chosen.some((flag) => pathOf(flag) === DISK),
