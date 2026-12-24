@@ -390,6 +390,11 @@ every other `opscrew rollback` of the environment is refused, naming it. It is o
 
 Run that command; never remove the file by hand.
 
+While a restore, or a rollback's put-back, left data partly changed, no version starts at all, not
+even the one the rollback was for, and every `opscrew rollback` is refused: put the data back first
+with the restore it names (see [When a restore fails](snapshots.md#when-a-restore-fails)). The
+rollback's own way out then holds again, unless that restore was it.
+
 When the environment's GitHub environment has a required reviewer, `--database snapshot` is
 refused there, since the app would stay stopped until someone approved the run. Roll back with
 `--database keep`, then put the snapshot back with

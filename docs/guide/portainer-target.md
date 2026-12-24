@@ -347,7 +347,9 @@ interview says the data matters, design proposes both.
 - **`npx opscrew restore <id>`** puts a snapshot back through Portainer's API. OpsCrew notes what it
   stops, for a restore or a snapshot, in the file `.stopped-by-opscrew` in the snapshots volume, so
   a later one starts it again if this one is cut short (see
-  [When a restore fails](snapshots.md#when-a-restore-fails)). Never edit that file by hand.
+  [When a restore fails](snapshots.md#when-a-restore-fails)). While a failed restore's data is partly
+  changed, the file `.restored` there also keeps every deploy from starting the app. Never edit or
+  remove either file by hand.
 - **The [scheduled check](alerts.md)** doesn't reach your Portainer: `npx opscrew status` shows the
   last snapshot and its result, and the last [restore drills](#restore-drills).
 

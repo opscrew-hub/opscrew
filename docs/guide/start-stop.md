@@ -204,8 +204,9 @@ Normal deploys wake a stopped app:
 - On standalone **Portainer**, Portainer's stack stop/start API removes and re-creates the stack's
   containers from the Compose definition already stored in Portainer (preserving every volume). It
   still does not push new files from your repository or rebuild your app's image. While a failed
-  restore's data is still partly changed, `restart` and `start` refuse and name the command that puts
-  it back (see [When a restore fails](snapshots.md#when-a-restore-fails)).
+  restore's data is still partly changed, `restart` is refused and names the command that puts it
+  back; `start` of a stopped stack starts only its databases, for that restore (see
+  [When a restore fails](snapshots.md#when-a-restore-fails)).
 
 ## Server reboots keep a stopped app stopped
 
