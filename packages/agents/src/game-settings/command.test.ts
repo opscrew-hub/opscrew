@@ -18,6 +18,7 @@ describe("commandWord", () => {
     ["~1Script~1Mode/Clamps[1]", '"~1Script~1Mode/Clamps[1]"'],
     ["My Server/Slots[1]", '"My Server/Slots[1]"'],
     ["Settings/property[@name=Slots]/@value", '"Settings/property[@name=Slots]/@value"'],
+    ["S/a[@x=1]/b[@y=2]/@v", '"S/a[@x=1]/b[@y=2]/@v"'],
     ["a=b/c", '"a=b/c"'],
   ])("writes %j as %j", (name, word) => {
     expect(commandWord(name)).toBe(word);

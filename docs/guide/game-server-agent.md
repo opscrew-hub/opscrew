@@ -903,7 +903,8 @@ Nothing changes on the server until the next plan, which lists each setting for 
   (`gameServer.agent`) first, because its `dataDir` says where the files are.
 
 **Names that aren't safe in a command.** A file or a setting can have a name that a shell would run, such
-as `$(id)`. The command never prints one in a command to copy. Write such a setting into
+as `$(id)`, or read as something else, such as `{a,b}` or `list[1]`. The command never prints one in a
+command to copy, nor a name so long that Windows can't run the line. Write such a setting into
 `writableConfigs` by hand.
 
 **What it does on the server.** It reads the file once, as the game's own user, in a small container that
