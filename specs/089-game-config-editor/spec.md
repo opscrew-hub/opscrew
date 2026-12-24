@@ -148,7 +148,8 @@ Some games write their settings file back while running or at shutdown. The plan
   - So is a granted INI key repeated in its section, or found again with other letter case.
   - Other fields in the file still work.
   - INI section names match without regard to case.
-- **A path through an array** (`/game/mods/0/name`) is refused in the plan.
+- **A path through an array** (`/game/mods/0/name`) reads as `invalid` and can't be patched. The plan can't
+  tell it from an object whose members are named `0` and `1` (Soulmask), so it accepts the name (#565).
 - **Numbers past 2^53** elsewhere in a JSON file stay exactly as written. A granted integer outside
   the safe range reads as `invalid`.
 - **The file's form:**
@@ -508,3 +509,45 @@ fields out.
 - **SC-8910:** no reply, audit entry or log line holds a secret member of a packed value.
 - **SC-8911:** `root: home` reaches only the granted file: a link, a swapped folder and every refused
   path fail on both the plan's side and the server's.
+
+## Extension: games nobody described (#565)
+
+The founder asked on 2026-12-24 that the editor works for any game, also one without a catalog
+description. A description adds labels, limits and help; it is never needed.
+
+- **FR-8979 (`opscrew game settings`, no file named)** lists the files that could hold settings: those with an
+  extension the formats know, in the game's data and, natively, its user's home, without following links and
+  without the paths the plan refuses. It gives `root`, path and size, at most 500 files, eight folders deep,
+  and says when it stopped early.
+- **FR-8980 (`opscrew game settings <file>`):** reads one settings file of the app's game from the server,
+  once, with the login the command already uses. It finds the format and lists every setting in the file.
+  It changes nothing on the server, and the agent gets no new action. `--root home` and `--format` are
+  as in a typed entry; `--json` gives the list to programs, and an MCP tool gives the same.
+- **FR-8981 (the format)** is found from the extension and by reading the content with the adapters.
+  When none reads the whole file, the command says why, with the line. When several do and list different
+  settings, it names them and asks for `--format`.
+- **FR-8982 (the list)** has, for each setting: its pointer, its type (`string`, `integer`, `number`,
+  `boolean`, and a boolean written as text), and `access`: `read-write` or `read`, the most a grant may
+  give. The plan's own checks decide this (FR-8904 to FR-8907, FR-8963, FR-8966), so what the list
+  offers, the plan accepts.
+  - Hidden settings are left out and counted: a name shaped like a secret, or a value that FR-8922 would call `sensitive` or that looks
+    like a random token.
+  - Lists, blocks and values the format can't place are counted, not listed.
+  - No value is shown, logged or kept, whatever its name. The file is held in memory only.
+- **FR-8983 (the grant):** `--allow <pointer>` (repeatable) or `--allow-all` writes the chosen settings by
+  name into the app's `game.writableConfigs`, with their types. `--allow-all` takes every listed one,
+  ports and paths as `read`. There is no grant for a whole file: the next plan lists each setting,
+  and the user approves it by its hash as before. A setting that a game's update adds needs a new grant.
+- **FR-8984 (limits without a description):** a string up to 256 bytes, a whole number and a number
+  within what JavaScript keeps exactly. Whoever has better limits writes them into the entry.
+- **FR-8985 (large files):** a typed file may grant 200 settings (was 50). `read` takes an optional
+  `pointers` list of at most 50 and answers for those, with the same revision for an unchanged file.
+  Without the list, a file with more than 50 answers `too-many-fields` and says to name them. The hello
+  announces this. A plan with at most 50 per file keeps its bytes.
+- **FR-8986 (`--json`)** has a `version` of its shape. A boolean written as text comes with its two spellings
+  (`text`), as in a typed entry. Hidden settings and those the format can't place are counted apart. A
+  refusal is JSON too, with a stable code, the message and, for several formats, their names: no such file,
+  no format reads it, several formats, no login, not a game server.
+- **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
+  and every granted setting reads and patches through both agents.
+- **SC-8913:** no output, log line or file written by the command holds a value from the settings file.

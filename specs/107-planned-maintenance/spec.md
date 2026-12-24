@@ -53,6 +53,19 @@ the proxy's plain error, and the next deploy opens the app again.
   the page is shown too. Elsewhere it is refused before any change, with what to do instead.
 - **FR-10712:** An app provisioned earlier needs one `opscrew provision` first. `on` says so before it changes
   anything. An app that never uses this keeps its containers, and its public answers don't change.
+- **FR-10713 The user's own page** (Mihailo, 2026-12-24): `opscrew maintenance page` writes the built-in page
+  to `opscrew/maintenance.html` in the repository (an app of its own folder: that app's `opscrew` folder),
+  for the user to edit and commit. It asks nothing of the server and never overwrites a file that is there.
+  - `on` uses that file when it exists, else the built-in page, and its plan says which one. No deploy or
+    `provision` is needed after an edit, and `on` for an app that is closed already replaces the page.
+  - The file's content is part of what the user approves, by its hash. It is sent as it is, as a static
+    file: the proxy runs no template in it.
+  - It is one HTML file of at most 512 KiB, UTF-8, styles and images inside it. `on` refuses, before any
+    change, a larger or empty file, one that is a link or leads outside the repository, and one in which
+    OpsCrew's scan finds a secret. It warns when the page loads something from the app's own address, since
+    that gets the same 503 while the app is closed.
+  - OpsCrew never changes or deletes the file: not at `provision`, `render` or `drift`.
+  - When a server doesn't have the page, it answers with the built-in one, never with an error of the proxy.
 
 ## Success criteria
 
@@ -63,7 +76,7 @@ the proxy's plain error, and the next deploy opens the app again.
 
 ## Not in this feature
 
-- A page with the user's own text or design; opening by itself at a set time.
+- Opening by itself at a set time; a page for each language or environment.
 - Letting chosen visitors through while closed.
 - Clouds without a server, Cloudflare hosting, GitHub Pages, shared hosting, Swarm and Portainer.
 - One service only: `opscrew stop --service` does that.

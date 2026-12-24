@@ -6,7 +6,7 @@ Starts once #545 is merged, since both change `retarget`. One pull request
 `packages/agents/src/`.
 
 - [x] T10500 (lead) `spec.md`, `plan.md` and this file
-- [ ] T10501 (shared: plan-schema) An own server or a Portainer that is lost, nothing to restore
+- [x] T10501 (shared: plan-schema) An own server or a Portainer that is lost, nothing to restore
   - **Owns:** `retarget/lost.ts` (new: the check, the sources, the first approval), `run.ts`,
     `start.ts`, `steps.ts`, `switch.ts`, `finish.ts`, `abort.ts`, `network.ts`, `session.ts`,
     `servers.ts`, `types.ts` and `texts.ts` beside it; `packages/cli/src/commands/retarget.ts`;
@@ -18,7 +18,7 @@ Starts once #545 is merged, since both change `retarget`. One pull request
     goes on with another host key. The other servers' network plans lose the old peer. Abort before
     and after the create plan.
   - **Effort:** high.
-- [ ] T10502 A server OpsCrew created, the same provider too (after T10501)
+- [x] T10502 A server OpsCrew created, the same provider too (after T10501)
   - **Owns:** the provider's part of `retarget/lost.ts`, `start.ts`, `steps.ts`, `sides/cloud.ts`,
     `provision/run.ts` (the guard), `packages/iac-templates/src/infra/layouts.test.ts`
   - **Accept:** FR-10501, FR-10508, SC-10503. Refused while the provider lists the server, also when it
@@ -27,14 +27,14 @@ Starts once #545 is merged, since both change `retarget`. One pull request
     FR-10511 and decisions 9 to 11. The command that a stopped run prints repeats `--answers` and
     `--option`.
   - **Effort:** high.
-- [ ] T10503 Data from the off-server copy (after T10502)
+- [x] T10503 Data from the off-server copy (after T10502)
   - **Owns:** `retarget/lost-restore.ts` (new), `retarget/window.ts`, `snapshot/restore.ts`,
     `snapshot/restore-offsite.ts`, `packages/cli/src/commands/retarget.ts` (`--restore`, `--key-file`)
   - **Accept:** US2; FR-10503, FR-10504. The database and the files are back before the app's first
     start. A broken-off restore leaves the app held, and the second run completes it. A wrong key, an
     incomplete copy and a missing one each stop before anything is created.
   - **Effort:** xhigh.
-- [ ] T10504 The Cloudflare move, lost extra servers, and the texts (after T10503)
+- [x] T10504 The Cloudflare move, lost extra servers, and the texts (after T10503)
   - **Owns:** `cloudflare-move/finish.ts`, `finish-point.ts`, `buckets.ts`; `provision/servers.ts`,
     `provision/own.ts`, `move/copies.ts`; `replica/promote.ts`; `retarget/finish.ts` and `abort.ts`
     (US6); the CLI's `cloudflare` and `provision` commands; the guides and texts in the plan's section 5
