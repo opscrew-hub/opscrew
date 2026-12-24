@@ -367,7 +367,9 @@ until every environment of the app is prepared. The GitHub token needs
 [Variables: Read and write](security.md#the-github-token), also for an app without a bucket: the finish checks that
 the app's deploys aren't paused. A [database's promotion](databases.md#after-a-promotion) made during
 the move pauses them: the finish then stops until `npx opscrew provision` has published the promotion
-and resumed them. It handles one environment at a time:
+and resumed them. A [rollback](rollback.md#deploys-pause-after-a-rollback) pauses them too: run
+`npx opscrew rollback --resume` before the finish. In your Portainer, where the finish starts no
+workflow, the rollback's pause can stay, and is still there afterwards. It handles one environment at a time:
 
 1. **The new origin certificate** is issued in the new account, for an app with origin protection.
 2. **The deploy secrets and settings that name the old account** take the new account's values, in

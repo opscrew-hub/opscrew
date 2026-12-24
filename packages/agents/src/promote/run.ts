@@ -19,7 +19,7 @@ import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
-import { auditFinishedRun, dispatchAndFollow, NOT_RECORDED } from "../shared/deploy-run";
+import { auditFinishedRun, followDeploy, NOT_RECORDED, notDeployed } from "../shared/deploy-run";
 import { refuseMailServer } from "../shared/mail-server";
 import {
   auditCheckGateOverride,
@@ -143,6 +143,7 @@ async function checkPending(
   deps: PhaseDeps,
   paths: ProjectPaths,
   image: AppImage,
+  plan: DeployPlan,
   run: { target: string; command: string; services: string[] },
 ): Promise<PromoteResult | undefined> {
   const pending = await readPendingPromotion(paths);
@@ -159,12 +160,19 @@ async function checkPending(
     );
     return { status: "waiting", digest, runUrl: last.htmlUrl };
   }
-  const ok = last.conclusion === "success";
+  // Read before the pending file goes: when GitHub doesn't say, the next run asks again.
+  const not =
+    last.conclusion === "success"
+      ? await notDeployed({ api: image.github, owner: image.owner, repo: image.repo }, plan, {
+          runId: last.id,
+          attempt: last.attempt,
+        })
+      : { conclusion: last.conclusion ?? "no result" };
   await auditFinishedRun(deps, last);
   await clearPendingPromotion(paths, PENDING_PROMOTION_FILE);
-  if (!ok) {
+  if (not !== undefined) {
     deps.reporter.warn(
-      `${target}'s deploy run that waited for a reviewer did not succeed (${last.conclusion ?? "no result"}): ${last.htmlUrl}. OpsCrew forgot it and goes on with a new promotion.`,
+      `${target}'s deploy run that waited for a reviewer did not succeed (${not.conclusion}): ${last.htmlUrl}. OpsCrew forgot it and goes on with a new promotion.`,
     );
     return undefined;
   }
@@ -350,7 +358,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   const github = await githubRepository(deps, services);
   const { defaultBranch } = github;
   const image = appImageOf(deps, plan, github);
-  const followed = await checkPending(deps, targetPaths, image, {
+  const followed = await checkPending(deps, targetPaths, image, plan, {
     target,
     command,
     services: serviceNames(plan),
@@ -466,7 +474,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
 
   // 5. The target's workflow with the digest, its run, and the record.
   deps.reporter.step(`Starting ${workflowFile} on ${defaultBranch} with the image's digest`);
-  const run = await dispatchAndFollow(deps, github, {
+  const run = await followDeploy({ ...deps, paths: targetPaths }, plan, github, {
     workflowFile,
     ref: defaultBranch,
     inputs: { digest, tag: build.tag },
@@ -476,6 +484,9 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     verifies: plan.supplyChain.sign
       ? "the image's provenance and signature"
       : "the image's provenance",
+    waits: "OpsCrew did not record the image as running",
+    unknown: "OpsCrew doesn't record the image as running",
+    next: `Then run \`${command}\` again.`,
   });
   if (run.status === "waiting") {
     await writePendingPromotion(targetPaths, {

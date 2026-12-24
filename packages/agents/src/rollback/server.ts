@@ -38,7 +38,12 @@ import {
   setDeployPause,
   waitForDeploys,
 } from "../shared/deploy-pause";
-import { auditFinishedRun, deployRunFailure, dispatchAndFollow } from "../shared/deploy-run";
+import {
+  auditFinishedRun,
+  deployRunFailure,
+  followDeploy,
+  notDeployed,
+} from "../shared/deploy-run";
 import { codeOf } from "../shared/errors";
 import { serverShell } from "../status/servers";
 import {
@@ -292,10 +297,15 @@ async function checkPending(
     );
     return { ...result, status: "waiting" };
   }
+  // Read first: when GitHub doesn't say, this record stays and the next rollback asks again.
+  const not =
+    last.conclusion === "success"
+      ? await notDeployed(github, plan, { runId: last.id, attempt: last.attempt })
+      : { conclusion: last.conclusion ?? "no result" };
   await auditFinishedRun(deps, last);
   const { database } = pending;
   // The pending file goes only once what it holds is put back or recorded.
-  if (last.conclusion !== "success") {
+  if (not !== undefined) {
     const changesData = database !== undefined && database.choice !== "keep";
     let data = changesData ? ` ${DATABASE_FAILED}` : "";
     if (pending.saved !== undefined) {
@@ -323,7 +333,7 @@ async function checkPending(
     await restoreDeployPause(deps, github, plan, pending.pauseBefore ?? undefined);
     await clearPendingPromotion(deps.paths, PENDING_ROLLBACK_FILE);
     deps.reporter.warn(
-      `${environment}'s ${which} did not succeed (${last.conclusion ?? "no result"}): ${last.htmlUrl}.${data} OpsCrew put ${environment}'s deploy pause back as it was, and goes on with a new rollback.`,
+      `${environment}'s ${which} did not succeed (${not.conclusion}): ${last.htmlUrl}.${data} OpsCrew put ${environment}'s deploy pause back as it was, and goes on with a new rollback.`,
     );
     return undefined;
   }
@@ -450,7 +460,7 @@ async function undoDatabase(run: RollbackRun, database: DatabaseStep): Promise<s
  * pause entry `pauseBefore`, and the first two remove the one-time approval; a run that may have
  * started keeps both, and says so.
  * @throws OpsCrewError `COMMAND_FAILED` naming the run when it did not succeed, and
- * `dispatchAndFollow`'s errors otherwise.
+ * `followDeploy`'s errors otherwise.
  */
 async function dispatchRollback(
   run: RollbackRun,
@@ -490,7 +500,7 @@ async function dispatchRollback(
     `Starting ${workflowFile} on ${branch} with the digest of ${shortText(target)}: no build, and no release command`,
   );
   try {
-    const done = await dispatchAndFollow(deps, github, {
+    const done = await followDeploy(deps, plan, github, {
       workflowFile,
       ref: branch,
       inputs: {
@@ -501,6 +511,8 @@ async function dispatchRollback(
       target: environment,
       command,
       detail: `${workflowFile} on ${branch} with ${target.digest}, a rollback (hash ${input.hash})`,
+      waits: `${environment} still runs the version it ran`,
+      unknown: "OpsCrew doesn't record the rollback",
     });
     return { ...done, ...(expires !== undefined ? { expires } : {}) };
   } catch (error) {

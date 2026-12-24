@@ -35,9 +35,10 @@ import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/s
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";
+import { followDeploy } from "../shared/deploy-run";
 import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { codeOf, continued } from "../shared/errors";
-import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
+import { type DeployReads, requireDeploysGo } from "./deploys";
 import { replaceDeployKeyObject } from "./infra";
 import {
   bareKey,

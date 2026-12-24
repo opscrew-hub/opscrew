@@ -179,8 +179,10 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
     return this.pages.get(workflowFile) ?? [];
   }
 
-  /** The runs whose deploy job was skipped (the deploys were paused), by id. */
+  /** The runs whose deploy job was skipped (the deploys were paused), by id; a re-run deploys. */
   readonly skippedRuns = new Set<number>();
+  /** True when a re-run's deploy job is skipped too. */
+  rerunSkipped = false;
   /** The runs whose jobs were read, in order. */
   readonly jobReads: number[] = [];
   /** The attempt of each read of {@link jobReads}. */
@@ -192,7 +194,8 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
     this.jobReads.push(runId);
     this.attemptReads.push(attempt);
     if (this.jobsError !== undefined) throw this.jobsError;
-    const conclusion = this.skippedRuns.has(runId) ? "skipped" : "success";
+    const skipped = this.reruns.includes(runId) ? this.rerunSkipped : this.skippedRuns.has(runId);
+    const conclusion = skipped ? "skipped" : "success";
     return [
       PAGES_PUBLISH_JOB,
       "Deploy to the server",

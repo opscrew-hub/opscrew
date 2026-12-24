@@ -54,7 +54,7 @@ import {
   writePlanIfChanged,
 } from "../shared";
 import { runningDeploy } from "../shared/deploy-pause";
-import { dispatchAndFollow } from "../shared/deploy-run";
+import { followDeploy } from "../shared/deploy-run";
 import { approveAndApplyHostPlan } from "../shared/host-plan";
 import { targetOf } from "../shared/servers";
 
@@ -414,7 +414,7 @@ export async function runCanary(
     deps.reporter.step(
       `Starting ${dispatch.workflowFile} on ${dispatch.branch} in canary mode (${percent}%) with ${validatedStart.digest}`,
     );
-    const run = await dispatchAndFollow(deps, dispatch.github, {
+    const run = await followDeploy(deps, plan, dispatch.github, {
       workflowFile: dispatch.workflowFile,
       ref: dispatch.branch,
       inputs: {
@@ -426,6 +426,9 @@ export async function runCanary(
       target: environment,
       command,
       detail: `${dispatch.workflowFile} on ${dispatch.branch} with ${validatedStart.digest} (canary start ${percent}%)`,
+      waits: "the canary did not start",
+      unknown: `OpsCrew can't tell whether the canary runs (\`opscrew canary status${flag}\` shows it)`,
+      next: `Then run \`${command}\` again.`,
       verifies: plan.supplyChain.sign
         ? "the image's provenance and signature"
         : "the image's provenance",
@@ -550,7 +553,7 @@ export async function runCanary(
     deps.reporter.step(
       `Starting ${workflowFile} on ${branch} with promoted canary digest ${promotedImage.digest}`,
     );
-    const run = await dispatchAndFollow(deps, github, {
+    const run = await followDeploy(deps, plan, github, {
       workflowFile,
       ref: branch,
       inputs: {
@@ -560,6 +563,9 @@ export async function runCanary(
       target: environment,
       command,
       detail: `${workflowFile} on ${branch} with ${promotedImage.digest} (canary promote)`,
+      waits: "the canary's version was not deployed, and the canary is stopped",
+      unknown: "OpsCrew doesn't count the canary's version as deployed",
+      next: `Then start the canary again with \`opscrew canary start${flag}\`, and promote it.`,
       verifies: plan.supplyChain.sign
         ? "the image's provenance and signature"
         : "the image's provenance",

@@ -32,7 +32,7 @@ import {
   promoteWindowText,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
-import { deployRunFailure, dispatchAndFollow } from "../shared/deploy-run";
+import { deployRunFailure, followDeploy } from "../shared/deploy-run";
 import {
   applyApprovedHostPlan,
   describeHostPlan,
@@ -235,7 +235,7 @@ function deploysOn(run: RollbackRun): string {
  * ({@link isRestOfResume}), or by a new approval of what is left.
  * @throws OpsCrewError `PLAN_NOT_APPROVED` when `approveHash` names another resume,
  * `APPROVAL_REFUSED` when the user does not approve, both before any change, and
- * `dispatchAndFollow`'s errors for the deploy.
+ * `followDeploy`'s errors for the deploy.
  */
 export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
   const { deps, options, plan, environment, command, flags, services } = run;
@@ -441,13 +441,16 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
   }
 
   deps.reporter.step(`Starting ${workflowFile} on ${branch}`);
-  const { status, runUrl, headSha } = await dispatchAndFollow(deps, github, {
+  const { status, runUrl, headSha } = await followDeploy(deps, plan, github, {
     workflowFile,
     ref: branch,
     inputs: {},
     target: environment,
     command: again,
     detail: `${workflowFile} on ${branch}, deploying its latest commit (resume of ${key})`,
+    waits: `${environment} still runs what it ran`,
+    unknown: "OpsCrew doesn't count it as deployed",
+    next: `Then run \`${again}\` again.`,
   }).catch(async (error: unknown) => {
     // Only a start GitHub refused surely deployed nothing: any other needs a new approval.
     if (deployRunFailure(error).kind !== "refused") await done();

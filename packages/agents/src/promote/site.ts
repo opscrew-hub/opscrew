@@ -42,7 +42,7 @@ import { PAGES_ENVIRONMENT } from "../serverless/pages/plan";
 import { hasDeployment, PlanRefusedError, serverlessName } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import { readableDeployPause } from "../shared/deploy-pause";
-import { auditFinishedRun } from "../shared/deploy-run";
+import { auditFinishedRun, requireDeployed } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { pagesMarks, runningVersions, versionBuild } from "../status/site";
 import {
@@ -215,7 +215,7 @@ export async function approve(
 /**
  * Follows the deploy run `id` that `what` started to its end: `waiting` while a required reviewer
  * of its GitHub environment holds it when the wait ends; a run that did not succeed stops with
- * `COMMAND_FAILED`. Audited.
+ * `COMMAND_FAILED`, one that skipped its deploy job as {@link requireDeployed} says. Audited.
  */
 async function followRun(
   run: SiteRun,
@@ -262,6 +262,20 @@ async function followRun(
       },
     );
   }
+  await requireDeployed(
+    { ...deps, paths: run.paths },
+    run.plan,
+    github,
+    { runId: done.id, runUrl: done.htmlUrl, attempt: done.attempt },
+    {
+      target,
+      workflowFile: input.workflowFile,
+      ref: input.ref,
+      waits: "the site was not deployed",
+      unknown: "OpsCrew doesn't count the site as deployed",
+      next: `Then run \`${command}\` again.`,
+    },
+  );
   return { status: "deployed", runUrl: done.htmlUrl };
 }
 

@@ -189,9 +189,7 @@ describe("promote on Cloudflare's hosting", () => {
   it("takes no run whose deploy job was skipped for a deploy", async () => {
     const world = await siteWorld();
     world.github.skippedRuns.add(777);
-    const error = await failure(
-      promote(world.deps, { target: "prod", services: world.services }),
-    );
+    const error = await failure(promote(world.deps, { target: "prod", services: world.services }));
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toBe(
       `prod's deploy run skipped its deploy job (${DEPLOY_RUN_URL}), so the site was not deployed.`,
@@ -557,7 +555,7 @@ describe("promote on GitHub Pages", () => {
       { runId: 900, attempt: 1, startedAt: "2026-10-23T10:00:00Z", headSha: "f".repeat(40) },
       { runId: 800, attempt: 1, startedAt: "2026-10-22T10:00:00Z", headSha: "e".repeat(40) },
     ]);
-    world.github.skippedRuns.add(800);
+    world.github.rerunSkipped = true;
     const error = await failure(
       promote(world.deps, { target: "prod", version: "800", services: world.services }),
     );
