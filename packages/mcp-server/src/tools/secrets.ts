@@ -3,6 +3,7 @@ import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   COPY_PATH,
+  cloudStateFile,
   type ProvisionServices,
   publishRotatedKey,
   recoveryStatus,
@@ -12,6 +13,7 @@ import {
   restoreRecoveryCopy,
   setRecoveryFolder,
   setupGitHub,
+  stateFileNote,
 } from "@opscrew/agents";
 import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -111,25 +113,25 @@ export function registerSecretsTools(
             hint: `Ask the user to check the path of their age key file (${errorText(error)}).`,
           });
         }
-        const result = await restoreRecoveryCopy(
-          await call.phaseDeps({ app: appKey, environment: name }),
-          {
-            identity,
-            ...(from !== undefined ? { from: fullPath(from, "from") } : {}),
-            ...(onConflict !== undefined ? { onConflict } : {}),
-          },
-        );
+        const phase = await call.phaseDeps({ app: appKey, environment: name });
+        const result = await restoreRecoveryCopy(phase, {
+          identity,
+          ...(from !== undefined ? { from: fullPath(from, "from") } : {}),
+          ...(onConflict !== undefined ? { onConflict } : {}),
+        });
         if (result.conflicts !== undefined) {
           return {
             text: `${restoreConflictText(result.conflicts)} Ask the user which side to keep, then call opscrew_secrets_restore again with onConflict use-copy or keep-local.`,
             data: { restored: [], conflicts: result.conflicts },
           };
         }
+        const done =
+          result.restored.length === 0
+            ? "This computer already has every file in the recovery copy; nothing was written."
+            : `Restored ${plural(result.restored.length, "file")}: ${listText(result.restored)}. The next provision reuses them, so nothing is generated again.`;
+        const stateFile = await cloudStateFile(phase);
         return {
-          text:
-            result.restored.length === 0
-              ? "This computer already has every file in the recovery copy; nothing was written."
-              : `Restored ${plural(result.restored.length, "file")}: ${listText(result.restored)}. The next provision reuses them, so nothing is generated again.`,
+          text: stateFile === undefined ? done : `${done} ${stateFileNote(stateFile)}`,
           data: { restored: result.restored },
         };
       }),

@@ -36,6 +36,7 @@ import { readStrict } from "../rotate/values-pending";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf } from "../shared/deploy-pause";
 import { requireGitRepo } from "../shared/github";
+import { refuseDatabaseOnCloud } from "../shared/managed-cloud";
 import { hasDeployment, serverRemote } from "../shared/server-address";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { setupGitHub } from "./credentials";
@@ -544,6 +545,7 @@ export async function retirePostgresSource(
   options: RetirePostgresSourceOptions = {},
 ): Promise<RetirePostgresSourceResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  refuseDatabaseOnCloud(plan, "retire a database's old copy");
   if (!hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
