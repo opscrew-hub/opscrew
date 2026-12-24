@@ -27,6 +27,7 @@ import { copyPath } from "../secrets/files";
 import { updateServerAddresses } from "../shared";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
+import { writePoolRecord } from "../shared/pool-record";
 import {
   DATA_IPV4,
   everythingShown,
@@ -42,6 +43,7 @@ import {
   testKeyMaker,
   testKeyPair,
 } from "../testing";
+import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
 import { rotateGrant } from "./network-grant";
@@ -1235,7 +1237,7 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     expect(request?.planHash).toBe(result.hash);
     expect(request?.details).toContain("OPSCREW_STAGING_POOL_APP_ENV");
     expect(request?.details).toContain(
-      "On the servers created on demand (web-9 and job-9), through the app's server: each copy there started again with the new env files, one after the other. One that can't be reached doesn't stop the rotation: it gets no requests, and the app's server deletes it once it was silent for 3 minutes.",
+      "On the servers created on demand (web-9 and job-9), through the app's server: each copy there started again with the new env files, one after the other. One that can't be reached doesn't stop the rotation: it gets no requests, and the app's server deletes it once it was silent for 3 minutes, or for 30 when no other server answers either.",
     );
     expectNoValue(w, [w.old.dbPassword as string, (await generated(w)).dbPassword as string]);
   });
@@ -1265,7 +1267,7 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     w.servers.app.brings = {
       exitCode: 1,
       stdout:
-        "warning: The server web-9 doesn't answer, and it isn't on this release. app deletes it once it was silent for 3 minutes. It gets no requests.\nThe worker mailer on job-9 runs this release now.\n",
+        "warning: The server web-9 doesn't answer, and it isn't on this release. app deletes it once it was silent for 3 minutes, or for 30 when no other server answers either. It gets no requests.\nThe worker mailer on job-9 runs this release now.\n",
       stderr: "",
     };
     await run(["db"]);
@@ -1308,6 +1310,19 @@ describe("with copies on servers created on demand (100, T10020)", () => {
       "github resume",
     ]);
     expect(secret(w, "POOL_APP_ENV")).toBe(old[appEnv]);
+  });
+
+  it("changes nothing while a pool that left the plan is half way through its removal", async () => {
+    const w = await world(splitStagingPlan());
+    await writePoolRecord(w.deps.paths, poolRecordFor(w.plan));
+    expect(await failure(rotateServices(w.deps, w.plan, ["db"], serversOf(w)))).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("copies there would keep the old values. Nothing was"),
+      hint: expect.stringMatching(/^Run `opscrew provision.*it deletes them.*rotate.* again\.$/),
+    });
+    expect(w.log).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
+    expect(await pending(w)).toBeUndefined();
   });
 
   it("changes nothing before a deploy gave them their settings", async () => {

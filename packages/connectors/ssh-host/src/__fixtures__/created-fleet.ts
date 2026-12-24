@@ -114,7 +114,9 @@ echo "front: $(tr '\\n' ' ' < '${this.app.root}${CTRL}/active-copies')" >> '${th
     this.active(...all.filter((s) => s.slot.service === "app").map((s) => s.slot.name));
     this.tunnel();
     this.app.stub("date", 'cat "$S/now"', { log: false });
-    this.app.stub("flock", '[ ! -f "$S/locked" ]', { log: false });
+    this.app.stub("flock", 'for a do fd=$a; done; [ ! -f "$S/locked" ] && [ ! -f "$S/locked-$fd" ]', {
+      log: false,
+    });
     this.app.stub(
       "docker",
       `case "$1" in tag) echo "$2 $3" > "$S/tag" ;; save) [ -f "$S/tag" ] && echo "image $2" ;; rmi) rm -f "$S/tag" ;; esac`,
@@ -199,9 +201,24 @@ PATH="$root/bin:/usr/bin:/bin" SSH_ORIGINAL_COMMAND="$cmd" exec sh "$root${CREAT
   active(...names: string[]): void {
     this.app.write(`${CTRL}/active-copies`, names.map((n) => `${n}\n`).join(""));
   }
-  /** What root's part says of the private network: peers with their last handshake's age. */
-  tunnel(peers: Record<string, number> = {}, up = true): void {
-    const lines = Object.entries(peers).map(([ip, age]) => `${ip} ${this.time - age}\n`);
+  /** The pool is being taken away: its removal said so for this start of `app`. */
+  removing(): void {
+    this.app.write(`${CTRL}/pool.wanted`, `remove 1 ${APP_BOOT}\nend\n`);
+  }
+  /** Another run is at a server's copy, and nothing waits long enough for it. */
+  busy(yes: boolean): void {
+    if (yes) this.app.write("/state/locked-7", "");
+    else rmSync(this.app.native("/state/locked-7"), { force: true });
+  }
+  /**
+   * What root's part says of the private network: peers with their last handshake's age. One that is
+   * neither a created server nor one of the user's `devices` is a kept server.
+   */
+  tunnel(peers: Record<string, number> = {}, up = true, devices: readonly string[] = []): void {
+    const others = [...devices, ...Object.values(this.servers).map((s) => s.slot.address)];
+    const lines = Object.entries(peers).map(
+      ([ip, age]) => `${ip} ${this.time - age} ${others.includes(ip) ? "-" : "kept"}\n`,
+    );
     this.app.write(
       `${TUNNEL_DIR}/shop`,
       `tunnel 1 ${this.time} ${up ? "up" : "down"}\n${lines.join("")}end\n`,

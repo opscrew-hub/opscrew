@@ -11,6 +11,7 @@ import { ShellHarness } from "./__fixtures__/shell-harness";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import {
   CREATED_COPIES_SCRIPT,
+  CREATED_ENDING_TEXT,
   CREATED_NOT_PREPARED_EXIT,
   renderCreatedCopiesScript,
   TUNNEL_DIR,
@@ -23,6 +24,8 @@ const SLOW = 300_000;
 const KEPT = "10.200.4.2";
 const WEB_8 = "10.200.4.18";
 const WEB_9 = "10.200.4.19";
+/** A computer of the user's on the app's private network. */
+const LAPTOP = "10.200.4.200";
 
 function fleetOf(slots: Record<string, string>): CreatedFleet {
   const fleet = new CreatedFleet(slots);
@@ -462,6 +465,54 @@ describe.skipIf(!SH_OK)("a server that doesn't answer", () => {
   );
 
   it(
+    "gives up two that both died with nobody else to tell, after half an hour",
+    () => {
+      const fleet = running();
+      fleet.release("2");
+      for (const name of ["web-8", "web-9"]) fleet.silent(name);
+      // The laptop is off, which says nothing about app's own network.
+      const alone = () =>
+        fleet.tunnel({ [WEB_8]: 9000, [WEB_9]: 9000, [LAPTOP]: 9000 }, true, [LAPTOP]);
+      const look = (seconds: number, network = alone) => {
+        fleet.pass(seconds);
+        network();
+        fleet.run(["round"]);
+        return [fleet.round["web-8"], fleet.round["web-9"]];
+      };
+      const silent = ["silent", "silent"];
+      expect(look(0)).toEqual(silent);
+      expect(look(1700)).toEqual(silent);
+      // Its interface was down for a moment, so what they didn't answer until then doesn't count.
+      expect(look(60, () => fleet.tunnel({}, false))).toEqual(silent);
+      expect(look(1700)).toEqual(silent);
+      expect(look(200)).toEqual(["gone", "gone"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "waits its three minutes from the moment somebody tells that app's own network works",
+    () => {
+      const fleet = running();
+      fleet.release("2");
+      for (const name of ["web-8", "web-9"]) fleet.silent(name);
+      const look = (seconds: number, peers: Record<string, number>) => {
+        fleet.pass(seconds);
+        fleet.tunnel(peers, true, [LAPTOP]);
+        fleet.run(["round"]);
+        return fleet.round["web-8"];
+      };
+      expect(look(0, { [WEB_8]: 9000 })).toBe("silent");
+      expect(look(1000, { [WEB_8]: 9000 })).toBe("silent");
+      // Until the last look it may have been app's network that didn't work.
+      expect(look(60, { [LAPTOP]: 20 })).toBe("silent");
+      expect(look(100, { [LAPTOP]: 20 })).toBe("silent");
+      expect(look(30, { [LAPTOP]: 20 })).toBe("gone");
+    },
+    SLOW,
+  );
+
+  it(
     "counts by the interface alone when the pool has no other server and no other peer",
     () => {
       const fleet = running();
@@ -603,8 +654,14 @@ describe.skipIf(!SH_OK)("while the app is stopped", () => {
       expect(fleet.file("pool.wanted")).toMatch(
         new RegExp(`^wanted 1 ${BOOT}\nweb-9 used\n(job-8 used\n)?end\n$`),
       );
-      // The worker's last job is over by now.
+      // Another run is at the copies: this one comes back a minute later.
       fleet.server("job-8").restart();
+      const before = fleet.file("pool.wanted");
+      fleet.busy(true);
+      expect(fleet.calls(() => fleet.run(["round"]))).toEqual([]);
+      expect(fleet.file("pool.wanted")).toBe(before);
+      fleet.busy(false);
+      // The worker's last job is over by now.
       fleet.pass(181);
       fleet.tunnel({ [WEB_8]: 20 });
       fleet.run(["round"]);
@@ -683,10 +740,120 @@ describe.skipIf(!SH_OK)("while the app goes on without them", () => {
   );
 });
 
+describe.skipIf(!SH_OK)("stop-all", () => {
+  it(
+    "doesn't take a copy that another run is at for a stopped one",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      const wanted = fleet.file("pool.wanted");
+      fleet.busy(true);
+      const { said } = fleet.run(["stop-all"]);
+      expect(said).toEqual([expect.stringContaining(`app on web-8 ${CREATED_ENDING_TEXT}`)]);
+      expect(fleet.server("web-8").runs).not.toEqual([]);
+      expect(fleet.file("pool.wanted")).toBe(wanted);
+      fleet.busy(false);
+      expect(fleet.run(["stop-all"])).toEqual({ status: 0, said: [] });
+      expect(fleet.server("web-8").runs).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it.each(["missing", "damaged", "from before a restart"])(
+    "asks every server that may exist while the record of them is %s",
+    (how) => {
+      const fleet = running({ "web-8": "app", "web-9": "app", "job-9": "mailer" });
+      const file = "/srv/apps/shop/.controllers/pool.slots";
+      const seen = "/srv/apps/shop/.controllers/created.seen/job-9";
+      const slots = fleet.file("pool.slots") ?? "";
+      const before = fleet.app.read(seen);
+      if (how === "missing") rmSync(fleet.app.native(file));
+      else if (how === "damaged") fleet.app.write(file, slots.replace("end\n", ""));
+      else fleet.app.write(file, slots.replace(BOOT, BOOT.replaceAll(/[0-9]/g, "a")));
+      fleet.silent("job-9");
+      const { status, said } = fleet.run(["stop-all"]);
+      expect(status).toBe(0);
+      expect(said).toEqual([
+        expect.stringMatching(/pool\.slots\) is missing or damaged.* didn't answer: job-9\./),
+      ]);
+      expect([fleet.server("web-8").runs, fleet.server("web-9").runs]).toEqual([[], []]);
+      expect(fleet.file("active-copies")).toBe("");
+      // Nothing is concluded from it about the server that is silent.
+      expect(fleet.file("pool.wanted")).toBe(`wanted 1 ${BOOT}\njob-9 used\nend\n`);
+      expect(fleet.app.read(seen)).toBe(before);
+    },
+    SLOW,
+  );
+});
+
+describe.skipIf(!SH_OK)("while the pool is taken away", () => {
+  const REMOVE = `remove 1 ${BOOT}\nend\n`;
+
+  it(
+    "starts nothing after a deploy when a removal stopped half way, and still stops what runs",
+    () => {
+      const fleet = running();
+      fleet.removing();
+      fleet.active("web-2");
+      fleet.release("2");
+      // A promotion, whose hold has the stopped marker too, gets the same answer as a deploy.
+      const runs = [
+        [["bring-all", "900"]],
+        [["bring-all", "900", "out-first"], { OPSCREW_CREATED_HELD: "runs" }],
+        [["round"]],
+      ] as const;
+      for (const [verb, env] of runs) {
+        const result = () => fleet.run([...verb], env);
+        const calls = fleet.calls(() => expect(result()).toEqual({ status: 0, said: [] }));
+        expect(calls).toEqual([]);
+      }
+      // Never the answer of a copy that runs.
+      expect(fleet.run(["start", "web-8"]).status).toBe(COPY_CONTROL_BUSY_EXIT);
+      expect(digit(fleet, "web-8")).toBe("1");
+      fleet.silent("web-9");
+      const { said } = fleet.run(["stop-all"], { OPSCREW_POOL_GOES: "1" });
+      expect(said).toEqual([
+        "warning: The server web-9 doesn't answer, so it isn't known to have stopped. It is deleted all the same.",
+      ]);
+      expect(fleet.server("web-8").runs).toEqual([]);
+      expect([fleet.file("pool.wanted"), fleet.file("active-copies")]).toEqual([REMOVE, "web-2\n"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "starts no copy again and gives it no requests when the removal comes in the middle of a rotation",
+    () => {
+      const wanted = "/srv/apps/shop/.controllers/pool.wanted";
+      const during = (verb: "put" | "use", text: string) => {
+        const fleet = running({ "web-8": "app" });
+        fleet.active("web-2", "web-8");
+        fleet.app.write("/srv/apps/shop/.snapshots/.held", "rotation 1\n");
+        fleet.release("1", "KEY=new");
+        fleet.app.write("/state/then.txt", text);
+        const [from, to] = [fleet.app.posix("/state/then.txt"), fleet.app.posix(wanted)];
+        fleet.app.write(`/state/then-${verb}.sh`, `cp '${from}' '${to}'\n`);
+        const calls = fleet.calls(() =>
+          fleet.run(["bring-all", "900", "out-first"], { OPSCREW_CREATED_HELD: "1" }),
+        );
+        expect(fleet.file("active-copies")).toBe("web-2\n");
+        expect(fleet.file("pool.wanted")).toBe(text);
+        return calls.filter((call) => !call.endsWith("about"));
+      };
+      expect(during("put", REMOVE)).toEqual(["front: web-2", "web-8 put"]);
+      expect(during("use", REMOVE)).toEqual(["front: web-2", "web-8 put", "web-8 use keep"]);
+      // The same once `stop-all` let its server go.
+      expect(during("use", `wanted 1 ${BOOT}\nend\n`)).toEqual([
+        ...["front: web-2", "web-8 put", "web-8 use keep"],
+      ]);
+    },
+    SLOW,
+  );
+});
+
 describe.skipIf(!SH_OK)("root's part", () => {
   const PEER = (letter: string) => `${letter.repeat(43)}=`;
 
-  it("writes each peer's address and last handshake, and no key", () => {
+  it("writes each peer's address and last handshake, whether it is a kept server, and no key", () => {
     const h = new ShellHarness();
     onTestFinished(() => h.dispose());
     h.stub(
@@ -695,6 +862,7 @@ describe.skipIf(!SH_OK)("root's part", () => {
 case "$3" in
   allowed-ips) printf '%s\\t%s\\n' '${PEER("A")}' '10.200.4.1/32' '${PEER("B")}' '10.200.4.18/32' '${PEER("C")}' '(none)' ;;
   latest-handshakes) printf '%s\\t%s\\n' '${PEER("A")}' 1760000000 '${PEER("B")}' 0 ;;
+  persistent-keepalive) printf '%s\\t%s\\n' '${PEER("A")}' 25 '${PEER("B")}' off '${PEER("C")}' off ;;
 esac`,
     );
     h.stub("date", "echo 1760000060");
@@ -714,7 +882,7 @@ esac`,
       );
     expect(run("wg-shop")).toMatchObject({ status: 0, stderr: "" });
     expect(h.read(`${TUNNEL_DIR}/shop`)).toBe(
-      "tunnel 1 1760000060 up\n10.200.4.1 1760000000\n10.200.4.18 0\nend\n",
+      "tunnel 1 1760000060 up\n10.200.4.1 1760000000 kept\n10.200.4.18 0 -\nend\n",
     );
     h.write("/net/wg-shop/operstate", "down\n");
     run("wg-shop");

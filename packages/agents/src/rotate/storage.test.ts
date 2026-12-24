@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { HostPlan, StorageFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import type { OpsCrewError } from "@opscrew/core";
+import { exists, type OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { CREATED_ENV_SECRETS, copyServerEnvSecrets } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -13,9 +13,11 @@ import type { ExtraOwnServerRun } from "../provision/own";
 import { runProvision } from "../provision/run";
 import { updateServerAddresses } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { writePoolRecord } from "../shared/pool-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fixtures__/plans";
 import { ensureStorageValues } from "../storage-server/values";
+import { poolRecordFor } from "../testing/created-servers";
 import { createTestPhaseDeps } from "../testing/deps";
 import { withCreatedCopies } from "../testing/on-demand";
 import { DEPLOY_PAUSES, PromotedWorkflow } from "../testing/registry";
@@ -774,6 +776,26 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     // Theirs, not app's own: they reach the database at app's private address.
     expect(settings).not.toBe(github.secrets.get("OPSCREW_APP_ENV"));
     expect(github.dispatches).toHaveLength(1);
+  });
+
+  it("stages neither while a pool that left the plan is half way through its removal", async () => {
+    const deps = await createTestPhaseDeps();
+    await ensureStorageValues(deps, deterministicRandom(0x11));
+    const plan = linksPlan();
+    await writePoolRecord(deps.paths, poolRecordFor(plan));
+    const deploy = async () => {
+      throw new Error("deployed");
+    };
+    for (const rotation of [
+      rotateStorageLinks(deps, plan, { deploy, planOnly: true }),
+      rotateStorageSftp(deps, plan, { services: {}, deploy, planOnly: true }),
+    ]) {
+      await expect(rotation).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("copies there would keep the old one. Nothing was"),
+      });
+    }
+    expect(await exists(nextStorageLinksFile(deps))).toBe(false);
   });
 
   it("stages either key as for any other app", async () => {

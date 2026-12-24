@@ -506,6 +506,24 @@ describe("a create that fails", () => {
     expect(world.troubles).toEqual(["create:web-2"]);
   });
 
+  it("deletes two servers the controller gave up together, and forgets neither before", async () => {
+    const world = await ready(new World(), "web-2", "web-3");
+    const failed = world.servers().map(({ name, id }) => ({ name, word: "failed" as const, id }));
+    expect(failed).toHaveLength(2);
+    world.want(...failed);
+    world.failing = { delete: refusal("503") };
+    await world.minutes(3);
+    expect(world.servers()).toHaveLength(2);
+    expect(["web-2", "web-3"].map((name) => world.state(name))).toEqual(["deleting", "deleting"]);
+    world.failing = {};
+    await world.minutes(20);
+    expect(world.resources).toEqual([]);
+    // The pool stays: the load gets new servers under the same names.
+    world.want(NEW("web-2"), NEW("web-3"));
+    await world.minutes(60);
+    expect(world.servers()).toHaveLength(2);
+  });
+
   it.each([
     ["a price that rose", { amount: 0.0137, currency: "EUR" } as const, "0.0137 EUR"],
     ["a price in another currency", { amount: 0.0136, currency: "USD" } as const, "USD"],

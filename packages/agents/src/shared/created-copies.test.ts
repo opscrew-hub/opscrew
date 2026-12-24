@@ -141,7 +141,7 @@ describe("a move", () => {
     const w = await moveWorld({ step: "started" });
     const words = { what: "a move", again: "opscrew retarget" };
     const lost =
-      "If the app's own server is gone for good, leave out `opscrew provision` and the deploy, which need it: commit the changed plan and merge it yourself, and delete web-9 and job-9 in your provider's console";
+      "If the app's own server is gone for good, leave out `opscrew provision` and the deploy, which need it: commit the changed plan and merge it yourself, and delete web-9 and job-9 in your provider's console where they still exist. They hold no data. Then delete .opscrew/pool.json, this computer's record of them, if it is there.";
     expect(
       await caught(requireNoCopiesElsewhere(w.deps, withCreatedCopies(w.plan), words)),
     ).toMatchObject({ hint: expect.stringContaining(lost) });

@@ -37,6 +37,7 @@ import {
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
 import { readValidJson } from "../shared/files";
+import { writePoolRecord } from "../shared/pool-record";
 import { serverAddressesFile, updateServerAddresses } from "../shared/server-record";
 import {
   createTestPhaseDeps,
@@ -47,6 +48,7 @@ import {
   testKeyPair,
   testPlan,
 } from "../testing";
+import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { deviceConfigFile } from "../vpn/devices";
 import type { VpnServices } from "../vpn/servers";
@@ -876,6 +878,16 @@ describe("the network's keys with servers created on demand (100, T10020)", () =
     await w.rotate();
     expect(w.trail).toEqual(["stop-all", "app: pool", "app: network", "data: network"]);
     expect(w.held()).toEqual(keysOf("-1"));
+  });
+
+  it("stay as they are while a pool that left the plan is half way through its removal", async () => {
+    const { plan, privateKeys } = networked(splitPlan());
+    const w = await world({ plan, privateKeys });
+    await writePoolRecord(w.deps.paths, poolRecordFor(plan));
+    const error = await failure(rotateNetwork(w.deps, plan, { services: w.services }));
+    expect(error.message).toContain("it does not change the network's keys: copies there would");
+    expect(error.hint).toMatch(/^Run `opscrew provision.*it deletes them/);
+    expect([w.applies, w.handler.requests, w.keys.made]).toEqual([[], [], []]);
   });
 
   it("need nothing before the pool is installed", async () => {

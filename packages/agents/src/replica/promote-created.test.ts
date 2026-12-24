@@ -18,6 +18,8 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { appEnvText, copyServerAppEnv, parseDotenv } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { writePoolRecord } from "../shared/pool-record";
+import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   appEnvOf,
@@ -236,6 +238,22 @@ describe("opscrew db promote with copies on created servers", () => {
     const plan = await promote(w);
     expect(w.log).not.toContain("app: bring created copies");
     expect(w.state.app.files.get(SET)).toBe(createdEnv(plan, w.secrets));
+  });
+
+  it("changes nothing while a pool that left the plan is half way through its removal", async () => {
+    const w = await switchWorld();
+    await writePoolRecord(w.deps.paths, poolRecordFor(w.plan));
+    await expect(promote(w)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /may still run on servers OpsCrew created on demand \(web-9 and job-9\).*it does not promote db: copies there would keep using the old primary\. Nothing was changed\.$/,
+      ),
+      hint: expect.stringMatching(
+        /^Run `opscrew provision.*it deletes them.*db promote.* again\.$/,
+      ),
+    });
+    expect(w.log).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
   });
 
   it("binds what happens to them to the approval, and leaves other apps' as it was", async () => {

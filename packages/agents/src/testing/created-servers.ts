@@ -10,6 +10,7 @@ import type {
   ServerPoolApi,
 } from "@opscrew/contracts";
 import type { ProjectPaths } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { recordServerAddress } from "../shared";
 import type { PoolRecord } from "../shared/pool-record";
 
@@ -25,6 +26,11 @@ export const POOL_RECORD: PoolRecord = {
     { name: "job-9", serverType: "cx33", hourlyPrice: { amount: 0.02, currency: "EUR" } },
   ],
 };
+
+/** {@link POOL_RECORD} for the servers of `plan`'s app. */
+export function poolRecordFor(plan: Pick<DeployPlan, "app" | "environment">): PoolRecord {
+  return { ...POOL_RECORD, app: plan.app.name, environment: plan.environment?.name ?? "prod" };
+}
 
 /** A created server with its address, as a provider lists them. */
 export function createdServer(name: string, id: number): PoolResource[] {

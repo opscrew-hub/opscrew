@@ -9,6 +9,11 @@ import { describe, expect, it } from "vitest";
 import { posix, WEB, workersOf } from "./__fixtures__/fleet";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import { autoscaleRecipeText, parseAutoscaleFacts } from "./autoscale";
+import {
+  CREATED_COPIES_SCRIPT,
+  createdSlotsText,
+  renderCreatedCopiesScript,
+} from "./created-copies";
 import { hostPlanHash } from "./hash";
 import {
   POOL_CONTROLLER_PROGRAM,
@@ -44,6 +49,7 @@ const SHARED = [
   POOL_CONTROLLER_PROGRAM,
   POOL_SERVICE_UNIT,
   POOL_TIMER_UNIT,
+  CREATED_COPIES_SCRIPT,
 ];
 
 const pool = (names: string[], place: Partial<DesiredPool> = {}): DesiredPool =>
@@ -88,9 +94,18 @@ const SCALING = autoscaleRecipeText(
 );
 const ALERT = `{"time":"2026-12-23T10:00:00Z","controller":"pool","recipeHash":"${HASH}","action":"refused-state","reason":"The server of web-2 couldn't be deleted.","holder":"run-1","alertOwner":true}\n`;
 
-const WANTED = `wanted 1 ${BOOT}\nweb-2 used\nend\n`;
+const WANTED = `wanted 1 ${BOOT}\nweb-2 used\njob-9 used\nend\n`;
+const [WEB_2, JOB_9] = ["10.99.0.12", "10.99.0.13"];
+/** What `app` has of the servers its pool may create. */
+const TABLE = createdSlotsText([
+  { name: "web-2", address: WEB_2, service: "app", boot: HASH },
+  { name: "job-9", address: JOB_9, service: "mailer", boot: HASH },
+]);
 
-/** `app` with the program, whose runs write one \`pool.slots\` of \`runs\` after the other. */
+/**
+ * `app` with the program, whose runs write one `pool.slots` of `runs` after the other, and with the
+ * real script that stops the created copies, over a fake ssh.
+ */
 class Host {
   private constructor(readonly root: string) {}
 
@@ -101,6 +116,8 @@ class Host {
     }
     host.write("runs", `${runs.length}`);
     for (const path of [...SHARED, poolDropInPath("shop")]) host.write(`fs${path}`, "x\n");
+    host.write(`fs${CREATED_COPIES_SCRIPT}`, renderCreatedCopiesScript());
+    host.put("created.slots", TABLE);
     host.write("fs/etc/opscrew/controllers/shop/controller-token", "{}\n");
     host.put("pool.json", poolRecipeText("shop", "prod", pool(["web-2", "job-9"])));
     host.put("pool.run", "1 ok 1\n");
@@ -113,10 +130,10 @@ class Host {
     host.put("autoscale.json", SCALING);
     host.put("active-copies", "web-2\n");
     host.put("copy-control.key", "KEY\n");
-    host.put("copy-control.known_hosts", "x\n");
     host.put(
       "start.sh",
-      `echo "start.sh $1 $(tr '\\n' ' ' < "$R/fs/srv/apps/shop/.controllers/active-copies")" >> "$R/log"\n`,
+      `[ ! -f "$R/front-down" ] || exit 1
+echo "start.sh $1 $(tr '\\n' ' ' < "$R/fs/srv/apps/shop/.controllers/active-copies")" >> "$R/log"\n`,
     );
     host.shim("runuser", 'shift 3; exec "$@"');
     host.shim("chown", ":");
@@ -129,7 +146,7 @@ class Host {
       "date",
       `case "$*" in *%s) n=$(($(cat "$R/clock" 2>/dev/null || echo 1760000000) + 60)); echo "$n" > "$R/clock"; echo "$n" ;; *) echo 2026-12-24T10:00:00Z ;; esac`,
     );
-    host.shim("timeout", 'shift; exec "$@"');
+    host.shim("timeout", 'if [ "$1" = -k ]; then shift 2; fi; shift; exec "$@"');
     host.shim(
       "systemctl",
       `case "$*" in
@@ -147,10 +164,15 @@ esac`,
     );
     host.shim(
       "ssh",
-      `for a in "$@"; do last=$a; case "$a" in deploy@*) at=$a ;; esac; done
+      `for a in "$@"; do last=$a; case "$a" in deploy@*) at=\${a#deploy@} ;; esac; done
 echo "ssh $at $last" >> "$R/log"
 [ ! -f "$R/silent" ] || exit 255
-case "$last" in worker-status*) echo '{"running":0,"x":1}' ;; esac`,
+is=$(cat "$R/copy-$at" 2>/dev/null || echo running)
+case "$last" in
+  stop) echo stopped > "$R/copy-$at" ;;
+  worker-stop*) if [ -f "$R/long" ]; then echo ending; else echo stopped; fi > "$R/copy-$at" ;;
+  about) echo "created 1 ${HASH} ${HASH} $is no" ;;
+esac`,
     );
     return host;
   }
@@ -186,14 +208,39 @@ case "$last" in worker-status*) echo '{"running":0,"x":1}' ;; esac`,
         /^PATH=/m,
         `R='${posix(this.root)}'; export R; PATH='${posix(join(this.root, "bin"))}':`,
       )
-      .replaceAll(/(['" ])\/(srv|etc|usr\/local\/lib)\//g, `$1${fs}/$2/`)
+      .replaceAll(/(['" ])\/(srv|etc|run|usr\/local\/lib)\//g, `$1${fs}/$2/`)
       .replaceAll("'/srv/apps'", `'${fs}/srv/apps'`);
     const res = spawnSync("sh", ["-c", script], {
       encoding: "utf8",
       timeout: 60_000,
-      env: { ...process.env, OPSCREW_BOOT_ID_FILE: posix(join(this.root, "boot_id")) },
+      env: this.env,
     });
     return { status: res.status, stdout: res.stdout, stderr: res.stderr };
+  }
+  private get env() {
+    const fs = posix(join(this.root, "fs"));
+    return {
+      ...process.env,
+      OPSCREW_BOOT_ID_FILE: posix(join(this.root, "boot_id")),
+      OPSCREW_APPS_DIR: `${fs}/srv/apps`,
+      OPSCREW_TUNNEL_DIR: `${fs}/run/opscrew/tunnel`,
+    };
+  }
+  /** What a deploy, or whoever holds the app, has `app` do for its created copies. */
+  bringAll(env: Record<string, string> = {}): { status: number | null; calls: string[] } {
+    const before = this.log.length;
+    const res = spawnSync(
+      "sh",
+      [
+        "-c",
+        'R=$1; export R; PATH="$R/bin:$PATH"; export PATH; exec sh "$2" shop bring-all 900 out-first',
+        "_",
+        posix(this.root),
+        posix(join(this.root, "fs", CREATED_COPIES_SCRIPT)),
+      ],
+      { encoding: "utf8", timeout: 60_000, env: { ...this.env, ...env } },
+    );
+    return { status: res.status, calls: this.log.slice(before) };
   }
 }
 
@@ -223,6 +270,11 @@ const LEFT = `slots 1 1 ${BOOT} 2\nweb-2 deleting 101 used 1 2 - 0\njob-9 none -
 /** Another start of `app`. */
 const OTHER_BOOT = BOOT.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
 const REMOVE = `remove 1 ${BOOT}\nend\n`;
+/** The copies looked at and stopped, one after the other. */
+const STOPS = [
+  ...["about", "stop", "about"].map((command) => `ssh ${WEB_2} ${command}`),
+  ...["about", "worker-stop mailer", "about"].map((command) => `ssh ${JOB_9} ${command}`),
+];
 
 describe("planPoolRemoval", () => {
   it("is a plan of its own, with the shared files only for the last app", () => {
@@ -291,9 +343,11 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it("stops the copies, has everything deleted, and removes the credential once the list is empty", async () => {
     const host = await Host.create([LEFT, GONE]);
     host.put("actions.log", ALERT);
-    // What T10020 keeps for the created copies: their settings, and each server's key.
-    const created = ["created/app.env", "created.slots", "created.round", "created.hosts/web-2"];
-    for (const name of created) host.put(name, "x\n");
+    // What is kept for the created copies: their settings, and each server's key.
+    const files = ["created/app.env", "created.round", "created.hosts/101", ".created-web-2.lock"];
+    for (const name of files) host.put(name, "x\n");
+    const created = [...files, "created.slots", "created.seen", "front.due"];
+    host.write("fs/run/opscrew/tunnel/shop", "x\n");
     const secrets = ["slot-web-2.key", "slot-old-9.key", "first-boot-web-2", "first-boot.template"];
     for (const name of secrets) host.write(`fs/etc/opscrew/controllers/shop/${name}`, "x\n");
     expect(host.run(removal(), "check").stdout).toContain("state=change");
@@ -302,9 +356,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
       "systemctl stop opscrew-autoscale@shop.timer",
       "systemctl stop opscrew-autoscale@shop.service",
       "start.sh upstreams ",
-      "ssh deploy@10.99.0.12 stop",
-      "ssh deploy@10.99.0.20 worker-stop mailer",
-      "ssh deploy@10.99.0.20 worker-status mailer",
+      ...STOPS,
       `pool run, wanted remove 1 ${BOOT} end `,
       `pool run, wanted remove 1 ${BOOT} end `,
       "systemctl disable --now --quiet opscrew-pool@shop.timer",
@@ -317,6 +369,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
       poolDropInPath("shop"),
       poolRecipePath("shop"),
       "/etc/opscrew/controllers/shop",
+      "/run/opscrew/tunnel/shop",
     ]) {
       expect([path, host.has(path)]).toEqual([path, false]);
     }
@@ -337,7 +390,6 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it("keeps the credential and the program while anything is left, and says what and why", async () => {
     const host = await Host.create([LEFT]);
     host.put("pool.trouble", "1 delete:web-2 refused-state The token can only read.\n");
-    host.put("created.slots", "x\n");
     const res = host.run(removal());
     expect(res.status).toBe(1);
     // The provider's reason is last: OpsCrew cuts a long message at its end.
@@ -348,13 +400,81 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
       expect([path, host.has(path)]).toEqual([path, true]);
     }
     expect(host.has("/etc/opscrew/controllers/shop/controller-token")).toBe(true);
-    expect(host.get("created.slots")).toBe("x\n");
+    expect(host.get("created.slots")).toBe(TABLE);
     expect(host.get("pool.wanted")).toBe(REMOVE);
     expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
+    // A deploy comes in between: it brings no copy along, and the removal still goes on.
+    host.put("created/image", `ghcr.io/acme/shop@sha256:${HASH}\n`);
+    expect(host.bringAll()).toEqual({ status: 0, calls: [] });
+    expect(host.get("pool.wanted")).toBe(REMOVE);
     // The next try goes on and finishes.
     host.write("run-1", GONE);
     expect(host.run(removal()).status).toBe(0);
     expect(host.has("/etc/opscrew/controllers/shop")).toBe(false);
+  });
+
+  it("goes on while a hold lasts, whose holder then starts and serves none of the copies", async () => {
+    const host = await Host.create([LEFT]);
+    host.write("fs/srv/apps/shop/.snapshots/.held", "rotation 1\n");
+    host.put("active-copies", "app\nweb-2\n");
+    expect(host.run(removal()).status).toBe(1);
+    expect(host.log.filter((line) => line.startsWith("ssh"))).toEqual(STOPS);
+    const files = () => [host.get("active-copies"), host.get("pool.wanted")];
+    expect(files()).toEqual(["app\n", REMOVE]);
+    // The rotation brings its new settings to every created copy, and finds the pool half gone.
+    const holder = { OPSCREW_CREATED_HELD: "1" };
+    host.put("created/image", `ghcr.io/acme/shop@sha256:${HASH}\n`);
+    expect(host.bringAll(holder)).toEqual({ status: 0, calls: [] });
+    expect(files()).toEqual(["app\n", REMOVE]);
+    host.write("run-1", GONE);
+    expect(host.run(removal()).status).toBe(0);
+    // The script stays where another app has a pool.
+    host.write(`fs${CREATED_COPIES_SCRIPT}`, renderCreatedCopiesScript());
+    expect(host.bringAll(holder)).toEqual({ status: 0, calls: [] });
+    expect(files()).toEqual(["app\n", REMOVE]);
+    expect(host.has("/srv/apps/shop/.snapshots/.held")).toBe(true);
+  });
+
+  it("waits for a worker's last job, but not longer than its grace period", async () => {
+    const host = await Host.create([GONE]);
+    host.write("long", "");
+    host.put("autoscale.json", SCALING.replace('"graceSeconds": 30', '"graceSeconds": 300'));
+    const res = host.run(removal());
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(
+      "opscrew.note=mailer on job-9 still finishes what it was doing. Its server is deleted all the same.",
+    );
+    const looks = host.log.filter((line) => line === `ssh ${JOB_9} about`).length;
+    expect(looks).toBeGreaterThan(2);
+    expect(looks).toBeLessThan(30);
+    // The web copy had stopped, so it let that server go, and isn't asked again.
+    expect(host.log.filter((line) => line === `ssh ${WEB_2} stop`)).toHaveLength(1);
+  });
+
+  it("tells the front proxy again when the run that changed its list couldn't", async () => {
+    const host = await Host.create([LEFT]);
+    host.write("front-down", "");
+    const res = host.run(removal());
+    expect(res.stdout).toContain("couldn't be taken out of the traffic first");
+    expect(host.has("/srv/apps/shop/.controllers/front.due")).toBe(true);
+    rmSync(join(host.root, "front-down"));
+    host.write("run-1", GONE);
+    expect(host.run(removal()).status).toBe(0);
+    expect(host.log.filter((line) => line.startsWith("start.sh"))).toEqual(["start.sh upstreams "]);
+    expect(host.has("/srv/apps/shop/.controllers/front.due")).toBe(false);
+  });
+
+  it("deletes the servers all the same where the script that stops their copies isn't there", async () => {
+    const host = await Host.create([GONE]);
+    rmSync(join(host.root, "fs", CREATED_COPIES_SCRIPT));
+    const res = host.run(removal());
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("opscrew.note=The copies on servers made on demand couldn't be");
+    // Nor its table: then no copy was ever started there, and there is nothing to say.
+    const older = await Host.create([GONE]);
+    rmSync(join(older.root, "fs", CREATED_COPIES_SCRIPT));
+    rmSync(join(older.root, "fs/srv/apps/shop/.controllers/created.slots"));
+    expect(older.run(removal())).toEqual({ status: 0, stdout: "", stderr: "" });
   });
 
   it("goes on after app restarted in the middle: the rerun says for this start that the pool goes", async () => {
@@ -393,8 +513,13 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     host.write("silent", "");
     const res = host.run(removal());
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain("opscrew.note=The web copy on web-2 couldn't be stopped first");
-    expect(res.stdout).toContain("opscrew.note=The copy of worker mailer on job-9 couldn't");
+    for (const name of ["web-2", "job-9"]) {
+      expect(res.stdout).toContain(
+        `opscrew.note=The server ${name} doesn't answer, so it isn't known to have stopped. It is deleted all the same.`,
+      );
+    }
+    // Nothing is waited for there.
+    expect(host.log.filter((line) => line === `ssh ${WEB_2} about`)).toHaveLength(1);
   });
 
   it.each([
@@ -406,12 +531,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     if (slots === undefined) rmSync(join(host.root, "fs/srv/apps/shop/.controllers/pool.slots"));
     else host.put("pool.slots", slots);
     expect(host.run(removal()).status).toBe(0);
-    const stops = host.log.filter((line) => line.startsWith("ssh"));
-    expect(stops).toEqual([
-      "ssh deploy@10.99.0.12 stop",
-      "ssh deploy@10.99.0.20 worker-stop mailer",
-      "ssh deploy@10.99.0.20 worker-status mailer",
-    ]);
+    expect(host.log.filter((line) => line.startsWith("ssh"))).toEqual(STOPS);
   });
 
   it("asks no copy whose slot has no server, and starts none", async () => {
@@ -430,7 +550,11 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
 
   it("has time for every copy's calls, the longest job and its margin, and the empty list", () => {
     const calls = 50 * 2 * 30;
-    expect(scriptsOf(removal()).timeoutMs).toBeGreaterThanOrEqual((calls + 600 + 30 + 600) * 1000);
+    // The last look for a job may begin right before the end of the wait for it.
+    const again = calls / 2;
+    expect(scriptsOf(removal()).timeoutMs).toBeGreaterThanOrEqual(
+      (calls + 600 + 30 + again + 600) * 1000,
+    );
   });
 
   it("changes nothing while a deploy is at work", async () => {
