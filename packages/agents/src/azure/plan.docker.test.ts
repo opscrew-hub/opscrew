@@ -372,6 +372,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     const app = { compute: "container-apps", engine: "postgres", sets: [], at } as const;
     const { deps, again, apply, parts } = await designed(app);
     await apply((await again()).planSummary);
+    subnets = { default: "10.42.200.0/24" };
     const { is } = await parts();
     if (is === undefined) throw new Error("the state says nothing");
     for (const [optionId, setFlags, deleted] of [
@@ -393,6 +394,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
         ],
         [],
       ],
+      ["azure-balanced", [`pins.existingVnetId=${NETWORK}`], ["compute", "database"]],
       ["azure-production-ha", [], ["compute", "database"]],
     ] as const) {
       const { plan, target } = await runAzureDesign(deps, {

@@ -546,18 +546,19 @@ export function plannedChanges(plan: Pick<PlanSummary, "changes" | "planJson">):
     const { before, after } = change;
     return [{ address: address || `${type}.${name}`, type, name, before, after }];
   });
-  const at = (side: "before" | "after", actions: readonly string[]) => [
-    ...resources
-      .filter((one) => one[side] !== undefined && one[side] !== null)
-      .map((one) => ({ type: one.type, name: one.name, values: one[side] })),
-    // Also one whose values the plan's JSON doesn't have.
-    ...plan.changes
-      .filter(
-        ({ address, action }) =>
-          actions.includes(action) && !resources.some((one) => one.address === address),
-      )
-      .map(({ type, name }) => ({ type, name, values: {} })),
-  ];
+  const at = (side: "before" | "after", actions: readonly string[]) => {
+    const known = resources.filter((one) => one[side] !== undefined && one[side] !== null);
+    return [
+      ...known.map((one) => ({ type: one.type, name: one.name, values: one[side] })),
+      // Also one whose values the plan's JSON doesn't have.
+      ...plan.changes
+        .filter(
+          ({ address, action }) =>
+            actions.includes(action) && !known.some((one) => one.address === address),
+        )
+        .map(({ type, name }) => ({ type, name, values: {} })),
+    ];
+  };
   const gets = partsOf(at("after", ["create", "replace", "update"]));
   const had = partsOf(at("before", ["delete", "replace", "update"]), gets.compute);
   const deleted = new Set(

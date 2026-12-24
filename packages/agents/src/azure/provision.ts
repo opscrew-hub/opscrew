@@ -525,7 +525,10 @@ export async function runAzureProvision(
     if (!binding && makesDatabase(planSummary)) values.newDatabase?.();
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
+    const lost = plannedChanges(planSummary).text.join(" ");
     if (options.planOnly === true || nothing) {
+      // The approval of a later run may only have this plan's hash.
+      if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
@@ -534,10 +537,7 @@ export async function runAzureProvision(
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const lost = plannedChanges(planSummary)
-      .text.map((one) => ` ${one}`)
-      .join("");
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost === "" ? "" : ` ${lost}`}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

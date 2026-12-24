@@ -935,7 +935,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       after?: object,
     ];
     const ANEW = ["delete", "create"];
-    const approvalOf = async (...changes: Change[]) => {
+    const provision = async (changes: readonly Change[], planOnly = false) => {
       const engine = fakeEngine({
         planJson: {
           resource_changes: changes.map(([type, name, actions, before = null, after = null]) => ({
@@ -954,11 +954,12 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
           type,
           name,
           provider: "azurerm",
-          action: actions.length === 2 ? "replace" : (actions[0] as "update" | "delete"),
+          action: actions.length === 2 ? ("replace" as const) : (actions[0] as "update" | "delete"),
         })),
       }));
       const request = vi.spyOn(deps.approvals, "request").mockClear();
       await runAzureProvision(deps, {
+        planOnly,
         plan,
         engine,
         githubRepo: "acme/shop",
@@ -969,6 +970,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       const asked = request.mock.calls.map(([one]) => one);
       return asked.find(({ kind }) => kind === "iac-apply")?.details ?? "";
     };
+    const approvalOf = (...changes: Change[]) => provision(changes);
     const server = (geo: boolean, sku = "B_Standard_B2s", days = 35) => ({
       name: "opscrew-shop-api-prod-0a1b2c3d-db",
       sku_name: sku,
@@ -981,6 +983,12 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     const geo = await approvalOf([DATABASE, "app", ANEW, server(false), server(true)]);
     expect(geo).toMatch(
       /database is deleted and made anew without its data.*opscrew design --set database\.geoRedundantBackup=false.*OpsCrew can't copy the data out on Azure yet.*pg_dump/,
+    );
+    // A script approves the hash of a plan that only this output shows.
+    vi.mocked(deps.reporter.warn).mockClear();
+    await provision([[DATABASE, "app", ANEW, server(false), server(true)]], true);
+    expect(vi.mocked(deps.reporter.warn).mock.calls.flat().join("\n")).toMatch(
+      /This plan .*made anew without its data/,
     );
     // Another cause has no setting that avoids it, and is said all the same.
     const other = await approvalOf([DATABASE, "app", ANEW, server(false), server(false)]);
