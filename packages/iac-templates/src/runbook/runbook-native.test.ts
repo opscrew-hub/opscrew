@@ -358,3 +358,44 @@ describe("the runbook of a native LinuxGSM game", () => {
     });
   });
 });
+
+describe("Tear it down of a native game with services on the user's own server (093)", () => {
+  /** `plan` with `data` a server the user owns. */
+  const onOwnData = (plan: DeployPlan): DeployPlan =>
+    edited(plan, (p) => ({
+      servers: (p.servers ?? []).map((server) => ({
+        ...server,
+        target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+      })),
+    }));
+
+  it.each(["own", "hetzner"] as const)(
+    "says what destroy does with the database there, as destroy does it (game host: %s)",
+    (host) => {
+      const text = part(
+        runbook(onOwnData(nativeServersPlan({ host, game: "armarserver" }))),
+        "## Tear it down",
+      );
+      const line = text.split("\n").filter((l) => l.startsWith("- **The server `data`:**"));
+      expect(line).toHaveLength(1);
+      expect(line[0]).toContain("your own server, so it stays");
+      expect(line[0]).toContain("The data of `db` there stays unless you add `--delete-data`");
+      expect(line[0]).toContain("OpsCrew takes no snapshot of it first");
+    },
+  );
+
+  it("doesn't speak of data where only a cache runs", () => {
+    const text = part(runbook(onOwnData(cacheOnlyOnData())), "## Tear it down");
+    expect(text).toContain("- **The server `data`:** your own server, so it stays.");
+    expect(text).not.toContain("The data of");
+  });
+
+  it("keeps a server OpsCrew created as it was", () => {
+    const text = part(
+      runbook(nativeServersPlan({ host: "own", game: "armarserver" })),
+      "## Tear it down",
+    );
+    expect(text).toContain("deletes it after you type its name");
+    expect(text).not.toContain("your own server, so it stays");
+  });
+});

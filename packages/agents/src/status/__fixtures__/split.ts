@@ -10,7 +10,7 @@ import type { CommandResult, CommandRunner, RemoteExec } from "@opscrew/contract
 import { type DeployPlan, DeployPlanSchema, type Network } from "@opscrew/plan-schema";
 import { allocateNetwork, type ReadNetworkServices } from "../../network";
 import { splitPlan } from "../../network/__fixtures__/plans";
-import { updateServerAddresses } from "../../shared/server-record";
+import { recordOwnServer, updateServerAddresses } from "../../shared/server-record";
 import { createTestPhaseDeps, testKeyMaker } from "../../testing";
 
 export const NOW = new Date("2026-10-30T12:00:00.000Z");
@@ -79,6 +79,8 @@ export interface SplitWorld {
   network: ReadNetworkServices;
   /** Each server's peers' last handshake in seconds, by server and peer name. */
   handshakes: Record<string, Record<string, number | undefined>>;
+  /** Each server's WireGuard private key, which no output may hold. */
+  privateKeys: Record<string, string>;
 }
 
 /** What `ping -c 3 -q` prints with three replies. */
@@ -101,15 +103,17 @@ export async function splitWorld(
     runner?: CommandRunner;
     /** Server data is the user's own, logged in to as `admin` (default a Hetzner server). */
     data?: "cloud" | "own";
+    /** The app's plan (default {@link splitPlan} with `data`), with its server `data`. */
+    base?: Omit<DeployPlan, "network">;
   } = {},
 ): Promise<SplitWorld> {
   const keys = testKeyMaker();
-  const base = splitPlan({ data: options.data ?? "cloud" });
+  const base = options.base ?? splitPlan({ data: options.data ?? "cloud" });
   const facts = {
     app: { udpPortsInUse: [], wireguardInterfaces: [] },
     data: { udpPortsInUse: [], wireguardInterfaces: [] },
   };
-  const allocated = allocateNetwork(base, facts, keys).network;
+  const { network: allocated, privateKeys } = allocateNetwork(base, facts, keys);
   const prefix = allocated.range.split(".").slice(0, 3).join(".");
   const withLaptop: Network = {
     ...allocated,
@@ -144,6 +148,15 @@ export async function splitWorld(
       ? { ownServers: { data: { host: DATA_HOST, port: 22, user: "admin", agent: true } } }
       : {}),
   }));
+  if (base.target.provider === "own") {
+    await recordOwnServer(deps.paths, {
+      host: APP_HOST,
+      port: 22,
+      user: "admin",
+      agent: true,
+      reachable: true,
+    });
+  }
   await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
   await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key file\n");
   const servers: Record<string, FakeServer> = {
@@ -200,6 +213,7 @@ export async function splitWorld(
     remote,
     commands,
     handshakes,
+    privateKeys,
     network: {
       async readWireGuard(shell) {
         const peers = handshakes[serverOf(shell.host)] ?? {};

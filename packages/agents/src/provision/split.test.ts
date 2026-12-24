@@ -71,6 +71,7 @@ import {
   writeFakeState,
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
+import { nativeServersPlan } from "./__fixtures__/native-servers";
 import { runProvision } from "./run";
 import { isRemovalLiftRequest } from "./servers";
 import type { ProvisionOptions, ProvisionServices } from "./types";
@@ -985,8 +986,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
    * The deployed split plan without server `data`, whose state, address, deploy secrets and
    * protection the last run left (`RemovalEngine`).
    */
-  async function removalSetup(engine = new RemovalEngine()) {
-    const { plan: split, privateKeys } = networkedPlan();
+  async function removalSetup(engine = new RemovalEngine(), networked = networkedPlan()) {
+    const { plan: split, privateKeys } = networked;
     const { servers: _servers, network: _network, ...rest } = split;
     const plan = DeployPlanSchema.parse({
       ...rest,
@@ -1059,6 +1060,23 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
       "Deleted, since the deploy no longer reads them (names only):\n  OPSCREW_SERVER_DATA_HOST\n  OPSCREW_SERVER_DATA_KNOWN_HOSTS",
     );
     expect(s.github.secrets.has("OPSCREW_SERVER_DATA_HOST")).toBe(false);
+  });
+
+  it("deletes server data of a native game once nothing runs there, with its name typed (093)", async () => {
+    // The game's database is gone from the plan, and `data` with it.
+    const { plan, privateKeys } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    const s = await removalSetup(new RemovalEngine(), {
+      plan: { ...plan, services: [] },
+      privateKeys,
+    });
+    await runProvision(s.deps, { services: s.services });
+    const iac = s.handler.requests.filter((r) => r.kind === "iac-apply");
+    expect(iac.map((r) => r.title)).toEqual([
+      "Lift delete protection on shop-data",
+      expect.stringContaining("Apply the infrastructure plan"),
+    ]);
+    expect(iac[1]).toMatchObject({ allowDestroy: true, confirmPhrase: "shop-data" });
+    expect((await readServerAddresses(s.deps.paths)).servers).toBeUndefined();
   });
 
   it("in a script, lifts the protection its --confirm names cover, then only plans the deletion that --approve applies", async () => {
@@ -1143,38 +1161,60 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     expect(s.handler.requests).toEqual([]);
   });
 
-  it("takes the app off an extra server the user owns that the plan no longer lists, with its name typed", async () => {
-    const own = new FakeHostServer();
-    const s = await setup({
-      plan: testPlan({ deployed: true }),
-      privateKeys: {},
-      engine: new FakeEngine(),
-      services: { own: { host: own } },
-    });
-    own.facts = preparedServerFacts(s.deps.paths.projectId);
-    await updateServerAddresses(s.deps.paths, (current) => ({
-      ...current,
-      servers: { old: { ipv4: OWN_IPV4 } },
-      ownServers: {
-        old: { host: OWN_IPV4, port: 22, user: "root", agent: true, hostKey: ED25519_FINGERPRINT },
+  it.each([
+    ["an app", () => testPlan({ deployed: true })],
+    [
+      "a native game (093)",
+      () => {
+        const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+        const { servers: _servers, network: _network, ...rest } = plan;
+        const deployment = testPlan({ deployed: true }).deployment;
+        return DeployPlanSchema.parse({ ...rest, services: [], deployment });
       },
-    }));
+    ],
+  ])(
+    "takes %s off an extra server the user owns that the plan no longer lists, with its name typed",
+    async (_what, planOf) => {
+      const own = new FakeHostServer();
+      const s = await setup({
+        plan: planOf(),
+        privateKeys: {},
+        engine: new FakeEngine(),
+        services: { own: { host: own } },
+      });
+      own.facts = preparedServerFacts(s.deps.paths.projectId);
+      await updateServerAddresses(s.deps.paths, (current) => ({
+        ...current,
+        servers: { old: { ipv4: OWN_IPV4 } },
+        ownServers: {
+          old: {
+            host: OWN_IPV4,
+            port: 22,
+            user: "root",
+            agent: true,
+            hostKey: ED25519_FINGERPRINT,
+          },
+        },
+      }));
 
-    await runProvision(s.deps, { services: s.services });
+      await runProvision(s.deps, { services: s.services });
 
-    const removal = s.handler.requests.filter((r) => r.kind === "host-apply");
-    expect(removal.map((r) => r.title)).toEqual([
-      "Remove shop from server old (its data stays)",
-      "Undo OpsCrew's settings on server old",
-    ]);
-    for (const request of removal) {
-      expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "old" });
-    }
-    expect(own.applies.map((a) => a.plan.purpose)).toEqual(["teardown", "undo"]);
-    const record = await readServerAddresses(s.deps.paths);
-    expect(record.ownServers).toBeUndefined();
-    expect(record.servers).toBeUndefined();
-  });
+      const removal = s.handler.requests.filter(
+        (r) => r.kind === "host-apply" && r.title.includes("server old"),
+      );
+      expect(removal.map((r) => r.title)).toEqual([
+        "Remove shop from server old (its data stays)",
+        "Undo OpsCrew's settings on server old",
+      ]);
+      for (const request of removal) {
+        expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "old" });
+      }
+      expect(own.applies.map((a) => a.plan.purpose)).toEqual(["teardown", "undo"]);
+      const record = await readServerAddresses(s.deps.paths);
+      expect(record.ownServers).toBeUndefined();
+      expect(record.servers).toBeUndefined();
+    },
+  );
 
   describe("with public SSH closed", () => {
     /**
