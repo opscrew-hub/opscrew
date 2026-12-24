@@ -273,9 +273,7 @@ describe.skipIf(!SH_AVAILABLE)(
         expect(error.message).toContain(
           "may be partly changed, and deploys stay held and the game stays stopped until that data is back",
         );
-        expect(error.hint).toContain(
-          `opscrew restore ${SAVED} --env staging --allow-other-version`,
-        );
+        expect(error.hint).toContain(`opscrew restore ${SAVED} --allow-other-version`);
         expect(error.hint).toContain("starts the game");
         expect(game.log).toEqual(["stop", `restore on ${server} (game inactive)`]);
         expect(await world.servers.app?.read(HELD)).toBe("restore\n");

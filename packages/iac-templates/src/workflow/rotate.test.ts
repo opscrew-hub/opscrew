@@ -2065,17 +2065,26 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
 
   describe("of a native LinuxGSM game (093)", () => {
     const [DB, CACHE] = STEPS as [RotateStep, RotateStep];
-    /** PostgreSQL `db` on the game host itself. */
-    const ONE_HOST = nativePlan("own", { postgres: true });
-    /** `db` behind a pooler on the server `data`, and Valkey `cache` on the game host. */
-    const TWO_HOSTS = nativeServersPlan({
-      host: "own",
-      game: "armarserver",
-      pooler: true,
-      serviceOnGameHost: true,
+    /** `plan` under the name of the folder these tests rotate in. */
+    const asShop = (plan: DeployPlan): DeployPlan => ({
+      ...plan,
+      app: { ...plan.app, name: "shop" },
     });
+    /** PostgreSQL `db` on the game host itself. */
+    const ONE_HOST = asShop(nativePlan("own", { postgres: true }));
+    /** `db` behind a pooler on the server `data`, and Valkey `cache` on the game host. */
+    const TWO_HOSTS = asShop(
+      nativeServersPlan({
+        host: "own",
+        game: "armarserver",
+        pooler: true,
+        serviceOnGameHost: true,
+      }),
+    );
     /** The same with nothing in Compose on the game host, which has only `app.env`. */
-    const LOGIN_ONLY = nativeServersPlan({ host: "own", game: "armarserver", pooler: true });
+    const LOGIN_ONLY = asShop(
+      nativeServersPlan({ host: "own", game: "armarserver", pooler: true }),
+    );
     const HOSTS: [string, DeployPlan, RotateStep[], string[]][] = [
       ["its database on the game host", ONE_HOST, [DB], ["app.env", "db.env"]],
       [
