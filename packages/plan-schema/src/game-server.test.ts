@@ -2064,6 +2064,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         "/startupOptions",
         "/serverLaunchOptions",
       ],
+      ...["/JAVA_OPTS", "/JVM_OPTS", "/javaOpts", "/launchopts", "/STARTUP_OPT", "/JAVA_OPTS/0"],
       ...["/filterscripts", "/filterscript", "/gamescript", "/startscripts", "/filterscripts/0"],
       ...["/moderator", "/moderators", "/moderatorIds", "/moderators/bob", "/moderator_list"],
       ...["/globalModerators", "/moderatorSteamIDs", "/moderators_file"],

@@ -882,8 +882,8 @@ const EDITABLE_NAME_ENDINGS = ["PROFILE", "GHOST", "SUPPORT", "TELEPORT", "TRANS
  */
 const ADMINS =
   /(ADMIN|MODERATOR)S?(?: ?(?:STEAM|USER|PLAYER))?(?:$| ?(?:LIST|IDS?|UIDS?|GUIDS?|NAMES|USERS|PLAYERS|GROUPS|ACCOUNTS|FILES?)(?: |$))/;
-/** What a server is started with, in one word or several: `launchOptions`, `JVM_OPTIONS`. */
-const START_OPTIONS = /(LAUNCH|JAVA|JVM|STARTUP) ?OPTIONS?(?: |$)/;
+/** What a server is started with, in one word or several: `launchOptions`, `JAVA_OPTS`. */
+const START_OPTIONS = /(LAUNCH|JAVA|JVM|STARTUP) ?(?:OPTIONS?|OPTS?)(?: |$)/;
 const wordsOf = (name: string): string =>
   readOnlyNameParts(name)
     .filter((part) => !DIGITS.test(part))

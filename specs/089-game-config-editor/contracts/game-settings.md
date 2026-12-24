@@ -68,7 +68,8 @@ format or a new error code doesn't. A reader ignores fields it doesn't know.
   lists them only when the format is certain: something in the file is in a block, or `--format` was
   given. Otherwise it changes nothing. A name shaped like a secret or a token is never listed, only
   counted in `hidden`. `--allow` takes a name the person knows, with or without the flag, and it counts
-  as text. The MCP tool has no such flag and gives only the number.
+  as text. The MCP tool has no such flag and gives only the number. A name followed only by `=`
+  signs counts here too, and so does `name=` in a file where nothing has a value.
 - `unplaced`: lists, blocks and values that no grant can name or the format can't place.
 - `file.path`, `file.root` and `format` are the typed entry's `path`, `root` and `format`.
 
