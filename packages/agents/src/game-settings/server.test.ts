@@ -249,6 +249,8 @@ exec sh -c "$script" "$@"`,
         encoding: "utf8",
         env: { PATH: `${bin}:${process.env.PATH}` },
         maxBuffer: 4 * 1024 * 1024,
+        // A script that opens a pipe waits for ever.
+        timeout: 10_000,
       });
       return { exitCode: status ?? 1, stdout, stderr };
     });

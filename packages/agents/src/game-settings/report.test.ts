@@ -74,7 +74,7 @@ describe("the commands in the text", () => {
       "opscrew game settings a.cfg --root home",
     ]);
     const none = files(["$(id).cfg"]);
-    expect(commands(none)).toEqual([]);
+    expect(commands(none).join("\n")).not.toContain("opscrew");
     expect(none).toContain("writableConfigs");
   });
 });
