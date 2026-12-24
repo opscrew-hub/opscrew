@@ -267,7 +267,7 @@ export function describeHold(hold: AppHold, flags = ""): { who: string; end: str
     case "restore":
       return {
         who: "A restore",
-        end: `Finish it with \`opscrew restore <id>${flags}\`, or run \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user, then try again.`,
+        end: `Finish it with \`opscrew restore <id>${flags}\`, or run \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead), then try again.`,
       };
     case "rotation":
       return {

@@ -1413,7 +1413,13 @@ export function endEncryptionHold(plan: DeployPlan): string[] {
  * app with data on one of its servers can have ({@link holdsData}).
  */
 export function heldSaid(plan: DeployPlan, variable: string, prefix: string): string {
-  const restore = `${prefix}a restore holds the app (${RESTORE_HELD} in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app's folder as the deploy user, then try again.`;
+  // A native game's host with its data on other servers has no snapshot.sh, and its copies record
+  // no version (093).
+  const native = linuxGsmOf(plan) !== undefined && snapshotParts(plan, APP_SERVER).length === 0;
+  const end = native
+    ? `finish the restore with opscrew restore <copy> --allow-other-version, or, once you know the data is whole, remove ${RESTORE_HELD} in the app's folder as the deploy user and start the game`
+    : "finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app's folder as the deploy user";
+  const restore = `${prefix}a restore holds the app (${RESTORE_HELD} in its folder), so its data may be partly restored: ${end}, then try again.`;
   const byRotation = rotationSaid(plan, variable, prefix);
   const byMove = moveSaid(plan, prefix, "");
   if (!holdsData(plan)) {
