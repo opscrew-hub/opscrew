@@ -500,7 +500,12 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
   it("removes itself when nobody comes back after the connection was cut", async () => {
     // The connection drops while the results are read, and nobody asks again for a while.
     const { run } = await start([...CPU, ...postgres("pgbench -i -q -U app app")]);
-    void readBenchmark(server, run, 1).catch(() => {});
+    // That it began is told at once, not only once its tools are there.
+    const began = Date.now();
+    const first = await readBenchmark(server, run, 1);
+    expect(first).toMatchObject({ state: "working", events: [{ event: "start" }] });
+    expect(Date.now() - began).toBeLessThan(10_000);
+    void readBenchmark(server, run, first.next).catch(() => {});
     await pause(2000);
     server.current?.kill("SIGKILL");
     await until("the run's end", () => !working(), 400);

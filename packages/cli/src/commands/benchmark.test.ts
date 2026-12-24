@@ -90,6 +90,56 @@ describe("opscrew benchmark", () => {
     expect(again.output).toContain(`--env staging --previous report.json --approve ${plan.hash}\n`);
   });
 
+  it("starts the approved run and ends with --no-wait, as JSON and in words", async () => {
+    const { server, benchmark } = await setup();
+    const plan = BenchmarkPlanFileSchema.parse((await benchmark(["--plan-only", "--json"])).json());
+    const approve = ["--approve", plan.hash, "--no-wait"];
+    const { code, json } = await benchmark([...approve, "--run-id", RUN, "--json"]);
+    expect(code).toBe(0);
+    const at = (seconds: number) => new Date((BENCHMARK_START + seconds) * 1000).toISOString();
+    expect(json()).toEqual({
+      kind: "opscrew-benchmark-started",
+      schemaVersion: 1,
+      cliVersion: plan.cliVersion,
+      runId: RUN,
+      planHash: plan.hash,
+      startedAt: at(0),
+      endsAt: at(plan.totalSeconds),
+      latestEnd: at(plan.maxSeconds),
+    });
+    expect(server.working?.run).toBe(RUN);
+    // A second one doesn't wait for the first.
+    server.look = { runs: `running ${RUN} ${BENCHMARK_START + 600}`, unit: "active" };
+    const second = await benchmark([...approve, "--json"]);
+    expect(second.code).toBe(1);
+    expect(second.json().error.running).toMatchObject({ what: "benchmark", runId: RUN });
+    // The next command without the flag follows it, as after a cut.
+    const followed = await benchmark(["--json", "--approve", plan.hash]);
+    expect(BenchmarkReportSchema.parse(followed.json())).toMatchObject({
+      runId: RUN,
+      outcome: "completed",
+    });
+
+    server.look = {};
+    const { output } = await benchmark([...approve, "--run-id", OTHER]);
+    expect(output).toContain(`The benchmark ${OTHER} is at work on the server.`);
+    expect(output).toMatch(
+      /It should end at about \d\d:\d\d UTC, and at \d\d:\d\d UTC at the latest\./,
+    );
+    expect(output).toContain(`\`opscrew benchmark --env staging --fetch ${OTHER}\``);
+    expect(output).toContain(`\`opscrew benchmark --env staging --stop ${OTHER}\``);
+  });
+
+  it("prints the report instead when a --no-wait run is over at once", async () => {
+    const { server, benchmark } = await setup();
+    const { hash } = (await benchmark(["--plan-only", "--json"])).json();
+    server.change = () =>
+      ["start", "stopped memory", "cleaned", "done"].map((line) => `${BENCHMARK_START} ${line}`);
+    const { code, json } = await benchmark(["--json", "--approve", hash, "--no-wait"]);
+    expect(code).toBe(1);
+    expect(BenchmarkReportSchema.parse(json()).reason?.code).toBe("memory");
+  });
+
   it("writes the plan to the report.json of a workflow too, with or without --json", async () => {
     const { benchmark } = await setup();
     const file = join(projects.project().root, "opscrew-report.json");
@@ -228,6 +278,13 @@ describe("opscrew benchmark", () => {
     [["--check", "--json"], "--check has no JSON"],
     [["--check", "--stop"], "--check and --stop don't go together"],
     [["--fetch", RUN, "--internet"], "--internet doesn't go with --fetch"],
+    [["--no-wait"], "--no-wait needs the hash of the plan"],
+    [["--plan-only", "--no-wait"], "--no-wait doesn't go with --plan-only"],
+    [["--fetch", RUN, "--no-wait"], "--no-wait doesn't go with --fetch"],
+    [
+      ["--approve", "0".repeat(64), "--no-wait", "--previous", "x.json"],
+      "--previous doesn't go with --no-wait",
+    ],
     [["--for", "minecraft"], 'no benchmark for "minecraft"'],
     [["--run-id", "x"], '"x" is no id of a benchmark'],
     [["--previous", "none.json"], "OpsCrew can't read none.json"],
