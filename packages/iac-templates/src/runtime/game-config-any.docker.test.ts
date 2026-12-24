@@ -256,7 +256,7 @@ describe.skipIf(reason !== undefined).each(RUNTIMES)("any game through %s (089)"
     if (shapes === SECOND) {
       it("adds the section to an empty file, and takes it away again", async () => {
         const { container, folder } = game.rt;
-        const [{ pointer }] = SANDSTORM.fields as [{ pointer: string }];
+        const pointer = SANDSTORM.fields[0]?.pointer ?? "";
         const read = await game.ask("read", SANDSTORM.path);
         expect(read).toMatchObject({ ok: true, fields: [{ pointer, state: "missing" }] });
         expect(read).not.toHaveProperty("fileMissing");
