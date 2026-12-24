@@ -221,9 +221,10 @@ const REFUSALS: readonly Refusal[] = [
     what: "another way of serving than the website beside a bot (108)",
     first: { bot: true },
     change: async (h) => {
-      h.server.facts = firstAppServer({ apps: [secondAppRecord({ app: "wiki" })] });
+      const wiki = secondAppRecord({ app: "wiki" });
+      h.server.facts = firstAppServer({ apps: [{ ...wiki, access: "public" }] });
     },
-    says: `"wiki" is served behind Cloudflare's proxy, so the server's firewall lets web traffic in only from Cloudflare, and shop is served with DNS only`,
+    says: `"wiki" is served with DNS only, so the server answers everyone on ports 80 and 443, and shop is served behind Cloudflare's proxy`,
   },
   {
     what: "Beszel, which watches the whole server",
