@@ -55,9 +55,9 @@ function facts(engine: "postgres" | "mysql" | undefined, cache: boolean): Facts 
     services: [
       ...(engine === undefined
         ? []
-        : [{ kind: engine, evidence: ["dependency:prisma"], variable: "DATABASE_URL" } as const]),
+        : [{ kind: engine, evidence: ["dependency:prisma"], variable: "DATABASE_URL" }]),
       ...(cache
-        ? [{ kind: "redis", evidence: ["dependency:ioredis"], variable: "REDIS_URL" } as const]
+        ? [{ kind: "redis" as const, evidence: ["dependency:ioredis"], variable: "REDIS_URL" }]
         : []),
     ],
   };
