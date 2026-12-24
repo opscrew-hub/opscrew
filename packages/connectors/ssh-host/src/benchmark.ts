@@ -176,6 +176,8 @@ export async function startBenchmark(
     run: string;
     approvedHash: string;
     rootImage?: string;
+    /** What `readBenchmark` gives back as its `note` event, on any computer. It is no secret. */
+    note?: string;
   },
 ): Promise<BenchmarkStart> {
   const plan = BenchmarkPlanSchema.parse(input.plan);
@@ -187,7 +189,7 @@ export async function startBenchmark(
     );
   }
   const result = await runAsRoot(remote, startBenchmarkScript(plan, input.run), {
-    input: renderBenchmarkScript(plan, input.run),
+    input: renderBenchmarkScript(plan, input.run, input.note),
     timeoutMs: (REMOVAL_SECONDS + 60) * 1000,
     privilegeError: ROOT_ERROR,
     ...(input.rootImage === undefined ? {} : { rootImage: input.rootImage }),
@@ -232,6 +234,8 @@ export type BenchmarkEvent = {
   at: number;
 } /** `measured`: every test is through; `done`: the run is over and its log is whole. */ & (
   | { event: "start" | "measured" | "cleaned" | "left" | "done" }
+  /** What the start was given to keep. */
+  | { event: "note"; text: string }
   | { event: "tools"; names: string[] }
   /** The first line of `/proc/stat` at the start and at the end. */
   | { event: "steal"; line: string }
@@ -266,6 +270,8 @@ export function parseBenchmarkEvent(line: string): BenchmarkEvent | undefined {
     case "left":
     case "done":
       return { at, event };
+    case "note":
+      return { at, event, text: decoded(a) };
     case "tools":
       return { at, event, names: rest.filter((name) => name !== "") };
     case "steal":
@@ -461,6 +467,8 @@ export interface BenchmarkRemoval {
   found: boolean;
   /** The server has nothing of a benchmark left, but for a report that waits to be fetched. */
   clean: boolean;
+  /** What is still there when it isn't clean. */
+  left: ("files" | "containers" | "the run itself")[];
   /** Another run than the one asked for is at work, so nothing was done. */
   other?: RunningBenchmark;
 }
@@ -489,10 +497,18 @@ export async function stopBenchmark(
   }
   if (lines.at(-1) === "other") {
     const other = lines.flatMap((line) => runningIn(line) ?? [])[0];
-    return { found: false, clean: true, ...(other === undefined ? {} : { other }) };
+    return { found: false, clean: true, left: [], ...(other === undefined ? {} : { other }) };
   }
+  const left = lines.flatMap((line) => /^left (.+)$/.exec(line)?.[1] ?? []);
   return {
     found: lines.at(-1) === "removed",
-    clean: !lines.some((line) => line.startsWith("left ")),
+    clean: left.length === 0,
+    left: [
+      ...(left.includes("unit") ? (["the run itself"] as const) : []),
+      ...(left.some((what) => what !== "unit" && what !== "containers")
+        ? (["files"] as const)
+        : []),
+      ...(left.includes("containers") ? (["containers"] as const) : []),
+    ],
   };
 }

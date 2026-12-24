@@ -36,10 +36,13 @@ export interface Reading {
   value: number;
 }
 
+/** The units a figure can have in the report: the hosted dashboard knows each of them. */
+export const BENCHMARK_UNITS = ["per second", "MB/s", "Mbit/s", "ms", "µs", "%"] as const;
+
 /** What a figure is called in the report. */
 export interface FigureWords {
   label: string;
-  unit: string;
+  unit: (typeof BENCHMARK_UNITS)[number];
   better: "higher" | "lower";
 }
 
@@ -132,7 +135,7 @@ export function jsonIn<T>(output: string, schema: z.ZodType<T>, what: string): T
   return parsed.data;
 }
 
-const rate = (label: string, unit = "per second"): FigureWords => ({
+const rate = (label: string, unit: FigureWords["unit"] = "per second"): FigureWords => ({
   label,
   unit,
   better: "higher",
@@ -553,9 +556,28 @@ const NEO4J: ServiceBenchmark = {
 };
 
 const GARAGE_BUCKET = "opscrew-benchmark";
-const garageUrl = `http://127.0.0.1:3900/${GARAGE_BUCKET}`;
-const garageCall = (args: string, clients: number): string =>
-  ohaRun(`-a "$S_KEY_ID:$S_SECRET_KEY" --aws-sigv4 aws:amz:garage:s3 ${args}`, clients);
+/**
+ * Prints the signed addresses of the first `n` files under a prefix, valid for an hour. `oha` can
+ * sign its own calls, but leaves out a header Garage asks for.
+ */
+const GARAGE_URLS = `import datetime, hashlib, hmac, os, sys
+from urllib.parse import quote
+prefix, files = sys.argv[1], int(sys.argv[2])
+host = "127.0.0.1:3900"
+sign = lambda key, text: hmac.new(key, text.encode(), hashlib.sha256).digest()
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+scope = now[:8] + "/garage/s3/aws4_request"
+key = sign(sign(sign(sign(("AWS4" + os.environ["S_SECRET_KEY"]).encode(), now[:8]), "garage"), "s3"), "aws4_request")
+query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + quote(os.environ["S_KEY_ID"] + "/" + scope, safe="") + "&X-Amz-Date=" + now + "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host"
+for n in range(files):
+    path = "/${GARAGE_BUCKET}/%s%d" % (prefix, n)
+    canonical = "\\n".join(["GET", path, query, "host:" + host, "", "host", "UNSIGNED-PAYLOAD"])
+    text = "\\n".join(["AWS4-HMAC-SHA256", now, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    print("http://" + host + path + "?" + query + "&X-Amz-Signature=" + hmac.new(key, text.encode(), hashlib.sha256).hexdigest())`;
+const garageRead = (prefix: string, files: number, clients: number): string =>
+  `S=$(cat <<'PY'\n${GARAGE_URLS}\nPY\n)
+python3 -c "$S" ${prefix} ${files} > "$W/urls" || exit 1
+${ohaRun('--urls-from-file "$W/urls"', clients)}`;
 /**
  * Stores files that are all different, as Garage keeps a block it has already only once: for ten
  * seconds, and never more than the given number, so a fast server doesn't write without end.
@@ -602,15 +624,11 @@ const GARAGE: ServiceBenchmark = {
   readySeconds: 60,
   steps: () => [
     measure("put-small", "tools", python(GARAGE_SCRIPT, `s ${SMALL} 100 8 4000`)),
-    measure(
-      "get-small",
-      "tools",
-      garageCall(`--rand-regex-url '${garageUrl}/s([1-9][0-9]|[0-9])'`, 8),
-    ),
+    measure("get-small", "tools", garageRead("s", 100, 8)),
     measure("put-large", "tools", python(GARAGE_SCRIPT, `l ${LARGE} 10 2 40`), {
       limitSeconds: RUN_SECONDS + 60,
     }),
-    measure("get-large", "tools", garageCall(`--rand-regex-url '${garageUrl}/l[0-9]'`, 2)),
+    measure("get-large", "tools", garageRead("l", 10, 2)),
   ],
   seconds: 135,
   writesMb: 1200,
@@ -700,7 +718,7 @@ ${clickhouse("clickhouse-client", `--time -q "INSERT INTO bench SELECT number, t
     },
   },
   figures: {
-    "add.rate": rate("Rows added", "rows per second"),
+    "add.rate": rate("Rows added"),
     "query.rate": rate("Queries over two million rows"),
     "query.p50": delay("Middle delay of such a query"),
     "query.p99": delay("Slowest 1 in 100 of them"),
@@ -768,6 +786,8 @@ const RABBITMQ: ServiceBenchmark = {
 const nats = (args: string): string =>
   `nats --server "nats://$S_TOKEN@127.0.0.1:4222" bench ${args} --no-progress`;
 const natsRate = (output: string): number => numberIn(output, /stats: ([\d,]+) msgs\/sec/, "rate");
+/** The reader's place in the stream outlives it, so each run starts with a new one. */
+const NATS_AFRESH = `nats --server "nats://$S_TOKEN@127.0.0.1:4222" consumer rm bench nats-bench --force > /dev/null 2>&1 || true`;
 const NATS: ServiceBenchmark = {
   readySeconds: 60,
   steps: () => [
@@ -779,7 +799,9 @@ const NATS: ServiceBenchmark = {
     measure(
       "out",
       { image: IMAGES.natsBox.ref },
-      `export HOME=/tmp; cd /tmp; exec ${nats("js consume --stream bench --msgs 100000")}`,
+      `export HOME=/tmp; cd /tmp
+${NATS_AFRESH}
+exec ${nats("js consume --stream bench --msgs 100000")}`,
     ),
     measure(
       "delay",
@@ -901,11 +923,15 @@ export const SERVICE_BENCHMARKS: Readonly<Record<SelfHostedServiceKind, ServiceB
   garage: GARAGE,
 };
 
-/** Loopback needs none of a real server's rights but those of an image that sets its folders up. */
+/**
+ * Loopback needs none of a real server's rights but those of an image that sets its folders up, and
+ * that ends the server of its own setup (ClickHouse's), which runs as another user than its start.
+ */
 const CAPABILITIES: BenchmarkServiceTest["server"]["capabilities"] = [
   "CHOWN",
   "DAC_OVERRIDE",
   "FOWNER",
+  "KILL",
   "SETGID",
   "SETUID",
 ];

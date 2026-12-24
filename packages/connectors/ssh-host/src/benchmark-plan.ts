@@ -57,8 +57,8 @@ const LoopbackUrlSchema = z
   .string()
   .regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/[A-Za-z0-9._~,=:@%/?+-]*$/);
 
-/** The capabilities a service's own start may need: to own its files and to leave root. */
-const CapabilitySchema = z.enum(["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]);
+/** The capabilities a service's own start may need: to own its files, to leave root, to end its setup. */
+const CapabilitySchema = z.enum(["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]);
 
 /** A throwaway server of a service: the app's own image, version, settings and memory limit. */
 const ServiceContainerSchema = z.strictObject({

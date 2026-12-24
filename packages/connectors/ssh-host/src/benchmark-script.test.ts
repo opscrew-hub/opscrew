@@ -383,6 +383,12 @@ describe("starting, reading and stopping", () => {
       why: "memory",
     });
     expect(read("tools sysbench fio ")).toMatchObject({ names: ["sysbench", "fio"] });
+    expect(read(`note ${Buffer.from('{"é": 1}').toString("base64")}`)).toMatchObject({
+      text: '{"é": 1}',
+    });
+    expect(renderBenchmarkScript(fullPlan(), RUN, "it's")).toContain(
+      `log 'note ${Buffer.from("it's").toString("base64")}'`,
+    );
     expect(read("udp 12")).toMatchObject({ errors: 12 });
     expect(read(`failed disk fill 1 1 ${Buffer.from("no").toString("base64")}`)).toMatchObject({
       code: 1,
@@ -392,17 +398,27 @@ describe("starting, reading and stopping", () => {
   });
 
   it("says whether everything is gone", async () => {
-    await expect(stopBenchmark(root("removed\n"))).resolves.toEqual({ found: true, clean: true });
-    await expect(stopBenchmark(root("nothing\n"))).resolves.toEqual({ found: false, clean: true });
+    await expect(stopBenchmark(root("removed\n"))).resolves.toEqual({
+      found: true,
+      clean: true,
+      left: [],
+    });
+    await expect(stopBenchmark(root("nothing\n"))).resolves.toEqual({
+      found: false,
+      clean: true,
+      left: [],
+    });
     await expect(stopBenchmark(root("left 0123456789ab\nremoved\n"))).resolves.toEqual({
       found: true,
       clean: false,
+      left: ["files"],
     });
     await expect(
       stopBenchmark(root("running ba9876543210 1766570300\nother\n"), { run: RUN }),
     ).resolves.toEqual({
       found: false,
       clean: true,
+      left: [],
       other: { run: "ba9876543210", ends: 1766570300 },
     });
     await expect(stopBenchmark(root("", 1))).rejects.toThrow(/could not check/);

@@ -78,7 +78,7 @@ export const LEFT_OUT_CODES = [
   "no-docker",
   /** The app or the game doesn't run. */
   "not-running",
-  /** OpsCrew knows no address or query port it could ctests. */
+  /** OpsCrew knows no address or query port it could call. */
   "no-address",
   /** Its tool or its image could not be brought. */
   "not-brought",
@@ -105,6 +105,14 @@ export interface TestChoice {
   leftOut: LeftOut[];
   /** The plan's tests that what is free just now would not hold: the run looks again. */
   now: LeftOut[];
+}
+
+/** What the plan's file says beside the plan, as it is at the moment. */
+export interface BenchmarkFactsNow {
+  /** An earlier run was cut off on the server and left something. */
+  leftovers: boolean;
+  /** How long a finished report waits there. */
+  reportWaitsSeconds: number;
 }
 
 /** Whose test of the internet speed it is, and what the user agrees to before it (FR-10619). */
@@ -157,7 +165,7 @@ interface Jobs {
   services: { id: string; service: BenchmarkedService }[];
   /** The web addresses to call: each app's own health address, in its own container. */
   webs: { id: string; project: string; service: string; url: string }[];
-  /** A web app whose health address OpsCrew can't ctests. */
+  /** A web app whose health address OpsCrew can't call. */
   unaddressed: { id: string; title: string }[];
   game?: { app: string; container: boolean; port: number } | undefined;
 }
@@ -402,7 +410,7 @@ export function chooseTests(options: ChooseOptions): TestChoice {
       leftOut.push({
         ...out,
         code: "memory",
-        why: `It needs ${test.memoryMb} MB of memory beside what the server itself needs, and the server has ${memoryMb} MB in tests.`,
+        why: `It needs ${test.memoryMb} MB of memory beside what the server itself needs, and the server has ${memoryMb} MB in all.`,
       });
       return;
     }
@@ -507,7 +515,7 @@ export function chooseTests(options: ChooseOptions): TestChoice {
       leftOut.push({
         ...web,
         code: "no-address",
-        why: "OpsCrew knows no health address of an app there that it could ctests.",
+        why: "OpsCrew knows no health address of an app there that it could call.",
       });
     }
     for (const { id, project, service, url } of jobs.webs) {

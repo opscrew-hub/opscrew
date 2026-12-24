@@ -256,7 +256,10 @@ function changedSince(marker: string): string[] {
   const own = [
     "^/var/lib$",
     "^/tmp$",
-    "^/srv$",
+    // A run may make its folder beside the apps' data, and removes it again.
+    "^/srv(/data)?$",
+    // The log of GitHub's own agent on the machine.
+    "^/opt/hca/",
     "^/var/lib/(docker|containerd|containers|waagent|systemd|private|dhcp|logrotate|NetworkManager|chrony|apt/daily|update-notifier|ubuntu-advantage|snapd|cloud|walinuxagent|command-not-found|plocate|php|dpkg/lock|sudo)(/|$)",
     "^/tmp/(opscrew-|runc-process|vitest|node-|tsx-|clr-|runner|\\.)",
     marker,
@@ -428,7 +431,7 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     expect(sh("sudo -n flock -n /srv/apps/shop/.start.lock true").code).toBe(0);
     expect(existsSync("/var/lib/opscrew-benchmark")).toBe(false);
     expect(must("systemctl list-units --all --plain --no-legend 'opscrew-*'")).toMatch(
-      new RegExp(`^opscrew-benchmark-report-${run}\\.timer\\s`),
+      new RegExp(`^opscrew-benchmark-report-${run}\\.timer\\s`, "m"),
     );
     expect(must(`stat -c %a /run/opscrew-benchmark/${run}`)).toBe("711");
     // Another command can fetch it again, by the run's id, and the id works for one run.
@@ -440,10 +443,13 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
         approvedHash: benchmarkPlanHash(planOf(CPU)),
       }),
     ).toEqual({ started: false, refusal: { why: "used" } });
-    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({
+      found: false,
+      clean: true,
+    });
     expectAsBefore();
     expect((await readBenchmark(server, run, 1)).state).toBe("gone");
-    expect(await stopBenchmark(server)).toEqual({ found: false, clean: true });
+    expect(await stopBenchmark(server)).toMatchObject({ found: false, clean: true });
   }, 900_000);
 
   it("goes on after a test that fails, and removes that too", async () => {
@@ -460,7 +466,10 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       error: "no\n",
     });
     expect(events.some((event) => event.event === "result" && event.test === "cpu-one")).toBe(true);
-    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({
+      found: false,
+      clean: true,
+    });
     expectAsBefore();
   }, 600_000);
 
@@ -496,7 +505,7 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     await pause(4000);
     // Asked for another run's id, it leaves this one alone.
     expect(await stopBenchmark(server, { run: id() })).toMatchObject({ other: { run } });
-    expect(await stopBenchmark(server, { run })).toEqual({ found: true, clean: true });
+    expect(await stopBenchmark(server, { run })).toMatchObject({ found: true, clean: true });
     const events = await follow(run);
     expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "asked" });
     expect(events.at(-2)).toMatchObject({ event: "cleaned" });
@@ -522,7 +531,10 @@ time.sleep(40)"`;
     expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "memory" });
     // Nothing starts after it.
     expect(events.some((event) => event.event === "begin" && event.test === "cpu-one")).toBe(false);
-    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({
+      found: false,
+      clean: true,
+    });
     expectAsBefore();
   }, 600_000);
 
@@ -588,7 +600,7 @@ time.sleep(40)"`;
     expect(next.result).toEqual({ started: true });
     expect(sh("docker ps -aq --filter label=opscrew.benchmark --filter name=server").out).toBe("");
     await follow(next.run);
-    expect(await stopBenchmark(server, { forget: next.run })).toEqual({
+    expect(await stopBenchmark(server, { forget: next.run })).toMatchObject({
       found: false,
       clean: true,
     });
@@ -622,7 +634,7 @@ time.sleep(40)"`;
     expect(result).toEqual({ started: true });
     const events = await follow(run, deploy);
     expect(events.some((event) => event.event === "result")).toBe(true);
-    expect(await stopBenchmark(deploy, { rootImage: BUSYBOX, forget: run })).toEqual({
+    expect(await stopBenchmark(deploy, { rootImage: BUSYBOX, forget: run })).toMatchObject({
       found: false,
       clean: true,
     });
@@ -641,7 +653,10 @@ time.sleep(40)"`;
     expect(
       events.filter((event) => ["failed", "skipped", "stopped", "left"].includes(event.event)),
     ).toEqual([]);
-    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({
+      found: false,
+      clean: true,
+    });
     expectAsBefore();
   }, 600_000);
 });

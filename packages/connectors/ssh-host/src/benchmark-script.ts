@@ -123,15 +123,16 @@ const LOG_FUNCTION = `log() { printf '%s %s\\n' "$(date +%s)" "$*" >> "$REPORT/l
  * wrote no last line, so this says it for it. The log of a run that never began goes at once.
  */
 const CLEAN_MODE = `if [ "\${1:-}" = clean ]; then
-  left=cleaned
-  clean_folder "$RUN" || left=left
+  # Not \`left\`, which the removal's own functions use.
+  removal=cleaned
+  clean_folder "$RUN" || removal=left
   if [ ! -s "$REPORT/log" ] || grep -Eq '^[0-9]+ busy ' "$REPORT/log"; then
     rm -rf -- "$REPORT"; rmdir -- "$REPORTS" 2>/dev/null
     exit 0
   fi
   if [ "\${SERVICE_RESULT:-}" = timeout ]; then log "stopped time"
   elif ! grep -Eq '^[0-9]+ (measured|stopped)( |$)' "$REPORT/log"; then log "stopped interrupted"; fi
-  log "$left"
+  log "$removal"
   systemd-run --quiet --collect --unit="${REPORT_UNIT_PREFIX}$RUN" --description="Removes the report of OpsCrew's benchmark" \\
     --on-active=${REPORT_WAIT_SECONDS} /bin/sh -c 'rm -rf -- "$1"; rmdir -- "$2" 2>/dev/null; exit 0' sh "$REPORT" "$REPORTS" ||
     { rm -rf -- "$REPORT"; rmdir -- "$REPORTS" 2>/dev/null; exit 0; }
@@ -438,8 +439,11 @@ tar --no-same-owner -xzf "$T/ndt7/client.tgz" -C "$T/ndt7"`)}; then :; else log 
   ];
 }
 
-/** The runner of `plan` and its removal: one script with the modes `run` and `clean`. */
-export function renderBenchmarkScript(plan: BenchmarkPlan, run: string): string {
+/**
+ * The runner of `plan` and its removal: one script with the modes `run` and `clean`. `note` is what
+ * the caller wants to find in the log again, so that another computer can make the report of it.
+ */
+export function renderBenchmarkScript(plan: BenchmarkPlan, run: string, note = ""): string {
   const { limits: stop, tests } = plan;
   const images = tests.map(imagesOf);
   const bodies = tests.map((test, n) =>
@@ -554,7 +558,7 @@ printf '%s\\n' "$RUN" > "$WORK/run"
 mkdir "$DIR/tools"
 if [ "$MODE" = host ]; then chown 65534:65534 "$WORK" "$DIR/tools"; chmod 0700 "$WORK"; fi
 log "start"
-steal
+${note === "" ? "" : `log 'note ${Buffer.from(note, "utf8").toString("base64")}'\n`}steal
 counters
 prepared=''
 if [ "$MODE" != docker ] || image "$TOOLS_IMAGE"; then

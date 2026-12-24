@@ -108,10 +108,7 @@ export function measuresServices(services: readonly BenchmarkedService[]): void 
         from = reading.next;
         going = reading.state === "working";
       }
-      expect(await stopBenchmark(thisMachine, { forget: run })).toEqual({
-        found: false,
-        clean: true,
-      });
+      expect(await stopBenchmark(thisMachine, { forget: run })).toMatchObject({ found: false, clean: true });
       const at = (event: string) => events.find((e) => e.event === event)?.at ?? 0;
       console.log(
         `${service.kind}: ${at("end") - at("begin")} s; ready after ${JSON.stringify(events.find((e) => e.event === "ready"))}`,
