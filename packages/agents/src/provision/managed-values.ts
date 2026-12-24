@@ -339,9 +339,12 @@ export async function gatherManagedValues(
     });
   }
   if (ownRedis.length > 0) deps.reporter.warn(ownRedisText(ownRedis));
-  if (held.length > 0) {
+  // The user's own Redis has a sentence of its own.
+  const staying = held.filter((name) => !ownRedis.includes(name));
+  if (staying.length > 0) {
+    const it = staying.length === 1 ? "it" : "them";
     deps.reporter.info(
-      `${listText(held)} ${held.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${held.length === 1 ? "it" : "them"}: this computer has no value for ${held.length === 1 ? "it" : "them"}.`,
+      `${listText(staying)} ${staying.length === 1 ? "stays" : "stay"} as ${plugin.displayName} has ${it}: this computer has no value for ${it}.`,
     );
   }
   if (defaulted.length > 0) {
