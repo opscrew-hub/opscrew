@@ -82,6 +82,7 @@ export function lostPlanCheck(
 export function requireServerCreated(session: MoveSession, changes: SavedPlan["changes"]): void {
   const provider = moveProvider(session.plan.target);
   if (
+    isCloudProvider(provider) &&
     changes.some(
       (c) => c.action === "create" && c.address.startsWith(APP_MODULE) && isServerOf(provider, c),
     )

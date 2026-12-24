@@ -1,5 +1,6 @@
 /** What of each provider's server module a plan without the lost server may delete (feature 105). */
-import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
+import { type CloudProvider, isCloudProvider } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { isLeftoverResource, isServerOf, isServerResource } from "./lost-provider";
 
@@ -19,7 +20,8 @@ describe("what a lost server leaves at its provider", () => {
       const resources = resourcesOf(provider);
       const servers = resources.filter(isServerResource);
       expect(servers).toHaveLength(1);
-      expect(servers.every((each) => isServerOf(cloudProvider(id).id, each))).toBe(true);
+      expect(isCloudProvider(id)).toBe(true);
+      expect(servers.every((each) => isServerOf(id as CloudProvider, each))).toBe(true);
       const rest = resources.filter((each) => !isServerResource(each) && !isLeftoverResource(each));
       expect(rest.map(({ type }) => type).filter((type) => !HOLDS_DATA.includes(type))).toEqual([]);
     },
