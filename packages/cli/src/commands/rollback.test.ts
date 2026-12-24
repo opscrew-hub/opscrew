@@ -85,8 +85,9 @@ describe("opscrew rollback: the flags, checked before any work", () => {
     [["--list", "--to", "1a2b3c4"], "--list stands alone"],
     [["--list", "--resume"], "--list stands alone"],
     [["--list", "--approve", HASH], "--list stands alone"],
-    [["--resume", "--to", "1a2b3c4"], "--resume takes no --to, --approve, --allow-old-secrets"],
-    [["--resume", "--approve", HASH], "--resume takes no --to, --approve, --allow-old-secrets"],
+    [["--resume", "--to", "1a2b3c4"], "--resume takes no --to, --allow-old-secrets"],
+    [["--resume", "--approve", "abc"], "--approve expects the 64-character SHA-256 resume hash"],
+    [["--resume", "--plan-only", "--approve", HASH], "Use either --plan-only or --approve"],
     [
       ["--resume", "--database", "keep"],
       "--database, --confirm or --keep-queues: it ends the pause",
@@ -553,6 +554,48 @@ describe("opscrew rollback --resume", () => {
       return { kind: "resumed", wasPaused: true };
     };
     expect(await run(ctx, "rollback", "--resume", "--yes"), ctx.errors).toBe(0);
+  });
+
+  it("shows the resume and its hash with --plan-only, and grants exactly it with --approve", async () => {
+    const asked = (kind: ApprovalRequest["kind"], details = `Resume.\nResume hash: ${HASH}`) => ({
+      kind,
+      title: "Resume the deploys of shop/prod",
+      details,
+      planHash: HASH,
+    });
+    const requests = [
+      asked("github-settings"),
+      asked("host-apply"),
+      // Another change of a setting isn't granted by a hash.
+      asked("github-settings", "Add a key."),
+    ];
+    const decisions = async (...flags: string[]) => {
+      const ctx = await setup();
+      fake.calls.length = 0;
+      let approved: (boolean | undefined)[] = [];
+      fake.answer = async () => {
+        const [call] = fake.calls;
+        approved = [];
+        for (const request of requests) {
+          approved.push((await call?.deps.approvals.request(request))?.approved);
+        }
+        if (flags.includes("--plan-only")) throw new OpsCrewError("APPROVAL_REFUSED", "Stopped.");
+        return { kind: "resumed", wasPaused: true };
+      };
+      const code = await run(ctx, "rollback", "--resume", "--deploy", ...flags);
+      expect(code, ctx.errors).toBe(0);
+      return { approved, output: ctx.output, options: fake.calls[0]?.options };
+    };
+    const shown = await decisions("--plan-only");
+    expect(shown.approved).toEqual([false, false, false]);
+    expect(shown.output).toContain(`Resume hash: ${HASH}`);
+    expect(shown.output).toContain("nothing was changed");
+
+    const granted = await decisions("--approve", HASH);
+    expect(granted.approved).toEqual([true, true, false]);
+    expect(granted.options).toEqual({ resume: true, deploy: true, approveHash: HASH });
+    expect((await decisions("--approve", "b".repeat(64))).approved).toEqual([false, false, false]);
+    expect((await decisions("--yes")).approved).toEqual([true, false, true]);
   });
 
   it("gives no verify step while the deploy run waits for a reviewer", async () => {

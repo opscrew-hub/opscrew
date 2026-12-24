@@ -438,7 +438,7 @@ export interface DeployRunTexts {
  * @throws OpsCrewError when it could not run or did not succeed.
  */
 export async function runDeployWorkflow(
-  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "paths" | "reporter" | "redactor">,
   github: {
     api: Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun" | "getRepoVariable">;
     owner: string;
@@ -459,7 +459,7 @@ export async function runDeployWorkflow(
     ...(texts.unchanged === undefined ? {} : { unchanged: texts.unchanged }),
     next: texts.failedHint,
   };
-  await requireDeploysRun(github, plan, paused);
+  await requireDeploysRun(deps, github, plan, paused);
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${ref}) ${texts.purpose}`);
   let run: Awaited<ReturnType<RetargetGitHubApi["waitForWorkflowRun"]>>;
   try {
@@ -511,7 +511,7 @@ export async function runDeployWorkflow(
       { hint: texts.unsuccessfulHint },
     );
   }
-  await requireDeploysRun(github, plan, { ...paused, ran: true });
+  await requireDeploysRun(deps, github, plan, { ...paused, ran: true });
   deps.reporter.success(`The deploy workflow succeeded (${run.htmlUrl}).`);
   return run.id;
 }

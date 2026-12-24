@@ -85,6 +85,7 @@ import type { ProvisionServices, SavedPlan } from "../provision/types";
 import { discardSaved, isDnsRecordCountMove } from "../retarget/plans";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { PlanRefusedError, requestApproval } from "../shared/approvals";
+import { accessTokenPauseHash } from "../shared/deploy-pause";
 import {
   type EngineFactory,
   hasState,
@@ -535,20 +536,6 @@ export interface AccessTokenServices extends RotationEngineOptions {
 }
 
 /**
- * The key the Access token's rotation pauses the deploys under: the same for every run of it in
- * the environment, so a run after a failure goes on under its own pause.
- */
-function pauseKey(deps: PhaseDeps, plan: DeployPlan): string {
-  return sha256Hex(
-    canonicalJson({
-      rotation: "access-token",
-      environment: deps.paths.environment,
-      app: plan.app.name,
-    }),
-  );
-}
-
-/**
  * The new Access service token from the apply's outputs as the deploy secrets that hold it (an own
  * server's tunnel SSH, or a Portainer's webhook), registered with the redactor.
  * @throws OpsCrewError `ENGINE_FAILED` when the outputs lack it.
@@ -613,7 +600,7 @@ export async function rotateAccessToken(
     );
   }
   await assertValuesCurrent(deps);
-  const key = pauseKey(deps, plan);
+  const key = accessTokenPauseHash(environment, plan.app.name);
   await requireNoOtherPause(deps, services.github, plan, { own: key, again, flags });
   const setup = await rotationEngine(deps, plan, services, again);
   const saved = await planRotation(deps, plan, {
