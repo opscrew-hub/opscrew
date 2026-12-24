@@ -60,6 +60,16 @@ export function networkRange(plan: Pick<DeployPlan, "app" | "environment">): str
   return `${ipv4Text(RANGES_START + index * 256)}/24`;
 }
 
+/** Whether `address` is of the app's own servers' in their {@link networkRange}, never a device's. */
+export function isServersAddress(
+  plan: Pick<DeployPlan, "app" | "environment">,
+  address: string,
+): boolean {
+  const range = networkRange(plan);
+  const servers = Array.from({ length: SERVER_ADDRESS_RANGE.last }, (_, at) => at + 1);
+  return servers.some((host) => hostAddress(range, host) === address);
+}
+
 /** What {@link allocateNetwork} reads of a server the user owns (ssh-host's inspection facts). */
 export interface NetworkHostFacts {
   /** The UDP ports something listens on. */

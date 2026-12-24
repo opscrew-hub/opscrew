@@ -633,6 +633,31 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(everythingPrinted(deps)).not.toContain(secretKey);
   });
 
+  it("changes no value when it runs again, nor one the user gave before OpsCrew generates it", async () => {
+    const base = testPlan();
+    const env = (source: "user" | "generated") => [
+      ...base.app.env.filter(({ name }) => name !== "AUTH_SECRET"),
+      { name: "AUTH_SECRET", secret: true, source },
+    ];
+    const plan = { ...base, app: { ...base.app, env: env("user") } };
+    const { deps, github, services, root } = await setup({ plan });
+    const file = join(root, "production.env");
+    await writeFile(file, `STRIPE_SECRET_KEY=${STRIPE}\nAUTH_SECRET=of-the-user\n`);
+    await runProvision(deps, { services });
+    github.openPulls.set(DEPLOY_SETUP_BRANCH, OPEN_PULL);
+    const first = new Map(github.secrets);
+    expect(first.get("OPSCREW_APP_ENV")).toContain("AUTH_SECRET=of-the-user\n");
+    // A later OpsCrew generates it, and the values file is gone.
+    const now = await readArtifact("plan", deps.paths.files.plan);
+    const later = { ...now, app: { ...now.app, env: env("generated") } };
+    await writeArtifact("plan", deps.paths.files.plan, later);
+    await writeFile(file, "");
+    for (const _run of ["second", "third"]) {
+      await runProvision(deps, { services });
+      expect([...github.secrets]).toEqual([...first]);
+    }
+  });
+
   it("sets Laravel's production settings and stores its generated key privately, never printed", async () => {
     const base = testPlan();
     const plan = {

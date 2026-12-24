@@ -1,0 +1,660 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { FetchLike } from "@opscrew/contracts";
+import type { GcpTarget, ProjectFacts, Requirements } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { DEPLOY_PROGRAM } from "./compute-engine";
+import {
+  applyGcpOverrides,
+  createGcpConnector,
+  designGcpTarget,
+  GCP_MANAGED_PROVIDER,
+  renderGcpHcl,
+} from "./index";
+
+const PASSWORD = "Synthetic0Password0For0Tests0Only";
+
+function design(
+  services: string[],
+  preset: "lean" | "balanced" | "production-ha" = "balanced",
+  domain?: string,
+) {
+  return designGcpTarget({
+    facts: {
+      appKind: "fullstack",
+      services: services.map((kind) => ({ kind, evidence: [kind] })),
+    } as unknown as ProjectFacts,
+    requirements: {
+      region: "us-east",
+      expectedMonthlyUsers: "1k-10k",
+      uptime: "standard",
+      budgetMonthly: { amount: 100, currency: "USD" },
+      ...(domain === undefined ? {} : { domain }),
+    } as unknown as Requirements,
+    preset,
+  });
+}
+
+function render(
+  target: GcpTarget,
+  extra: Partial<Parameters<typeof renderGcpHcl>[0]> = {},
+): (name: string) => string | undefined {
+  const files = renderGcpHcl({
+    appName: "shop",
+    environment: "prod",
+    target,
+    github: { owner: "acme", repo: "shop", environmentName: "prod" },
+    ...extra,
+  });
+  return (name) => files.find((file) => file.path === name)?.content;
+}
+
+const workflow = (
+  target: GcpTarget,
+  extra: { secretNames?: string[]; appEnv?: Record<string, string>; healthPath?: string } = {},
+) =>
+  GCP_MANAGED_PROVIDER.renderWorkflow?.({
+    appName: "shop",
+    environment: "prod",
+    target,
+    branch: "main",
+    ...extra,
+  }).content ?? "";
+
+const onServer = (target: GcpTarget) =>
+  applyGcpOverrides(target, ["compute=compute-engine"]).target;
+
+describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
+  it("makes the database with the disk asked for, at its price, and leaves the disk alone since", () => {
+    const { target } = design(["postgres"]);
+    const sized = (gb: number | string, from = target) =>
+      applyGcpOverrides(from, [`database.diskGb=${gb}`]).target;
+    const usd = (one: GcpTarget) => one.components.database?.monthlyCostUsd ?? 0;
+    expect(usd(sized(10))).toBe(usd(target));
+    expect(usd(sized(110)) - usd(target)).toBeCloseTo(17, 1);
+    const ha = design(["postgres"], "production-ha").target;
+    expect(usd(sized(110, ha)) - usd(ha)).toBeCloseTo(34, 1);
+    const file = render(sized(64))("database.tf") ?? "";
+    expect(file).toMatch(/disk_size\s+= 64\n/);
+    expect(file).toMatch(/ignore_changes = \[settings\[0\]\.disk_size\]/);
+    expect(render(target)("database.tf")).toMatch(/disk_size\s+= 10\n/);
+    for (const gb of ["9", "20.5", "70000", "big"]) {
+      expect(() => sized(gb)).toThrow(/diskGb is .*whole number from 10 to 65536/);
+    }
+    // Google's smallest size takes no more.
+    const lean = design(["postgres"], "lean").target;
+    expect(() => sized(4000, lean)).toThrow(/whole number from 10 to 3054/);
+  });
+
+  it.each([
+    ["postgres", 5432],
+    ["mysql", 3306],
+  ] as const)("makes Cloud SQL for %s, and no password is in its files", (engine, port) => {
+    const { target } = design([engine]);
+    expect(GCP_MANAGED_PROVIDER.appServices?.({ target })).toEqual({ database: { engine } });
+    const file = render(target, { secretNames: ["DATABASE_URL"] });
+    const outputs = file("outputs.tf") ?? "";
+    for (const name of ["host", "port", "name", "user", "instance"]) {
+      expect(outputs).toContain(`output "database_${name}"`);
+    }
+    expect(outputs).toMatch(new RegExp(`output "database_port" \\{\\n {2}value = ${port}`));
+    // In the plan, so the approved hash covers it.
+    expect(outputs).toMatch(/output "opscrew_after_apply"[\s\S]*sets a password of its own/);
+    const names = ["database.tf", "outputs.tf", "secrets.tf", "compute.tf", "variables.tf"];
+    expect(names.map(file).join("\n")).not.toMatch(
+      /^\s*\w*(?:password|secret_data)\w*\s*=|google_secret_manager_secret_version/m,
+    );
+    // The app's own user is made by the API; a connected app must not block a destroy.
+    expect(file("database.tf")).toContain('deletion_policy = "ABANDON"');
+    expect(file("database.tf")?.match(/resource "google_sql_user"/g)).toHaveLength(1);
+  });
+
+  it("asks for TLS as the plan says, and always from the internet", () => {
+    const { target } = design(["mysql"]);
+    const mode = (sets: string[], open = {}) =>
+      /ssl_mode\s+= "(\w+)"/.exec(
+        render({ ...applyGcpOverrides(target, sets).target, ...open })("database.tf") ?? "",
+      )?.[1];
+    expect(mode([])).toBe("ENCRYPTED_ONLY");
+    expect(mode(["database.requireTls=true"])).toBe("ENCRYPTED_ONLY");
+    const off = ["database.requireTls=false"];
+    expect(mode(off)).toBe("ALLOW_UNENCRYPTED_AND_ENCRYPTED");
+    const open = {
+      guardrails: { ...target.guardrails, privateDatabase: false },
+      exceptions: [{ guardrail: "privateDatabase" as const, reason: "a BI tool reads it" }],
+    };
+    expect(mode(off, open)).toBe("ENCRYPTED_ONLY");
+    expect(() => applyGcpOverrides(target, ["database.requireTls=1"])).toThrow(/true or false/);
+  });
+
+  it("leaves the address of a database the user opened to the internet to the user", () => {
+    const { target } = design(["postgres"]);
+    const open = {
+      ...target,
+      guardrails: { ...target.guardrails, privateDatabase: false },
+      exceptions: [{ guardrail: "privateDatabase" as const, reason: "a BI tool reads it" }],
+    };
+    expect(GCP_MANAGED_PROVIDER.appServices?.({ target: open })).toEqual({});
+    expect(render(open)("outputs.tf")).not.toContain("database_");
+  });
+
+  it("makes one Valkey node that any Redis client reaches, and it drops no queued job", () => {
+    const { target } = design(["queue"]);
+    expect(GCP_MANAGED_PROVIDER.appServices?.({ target })).toEqual({ cache: { tls: false } });
+    const file = render(target);
+    const cache = file("cache.tf") ?? "";
+    expect(cache).toContain('resource "google_memorystore_instance" "cache"');
+    expect(cache).toContain('"cache-opscrew-shop-prod"');
+    expect(cache).toContain('"CLUSTER_DISABLED"');
+    expect(cache).toContain('"AUTH_DISABLED"');
+    expect(cache).toContain('"maxmemory-policy" = "noeviction"');
+    expect(file("outputs.tf")).toContain('output "cache_host"');
+    expect(render(design(["redis"]).target)("cache.tf")).not.toContain("noeviction");
+  });
+
+  it("leaves an app without them as it was", () => {
+    const file = render(design([]).target);
+    for (const name of ["cache.tf", "database.tf", "secrets.tf", "earlier.tf", "storage.tf"]) {
+      expect(file(name)).toBeUndefined();
+    }
+    expect(file("outputs.tf")).not.toMatch(/database_|cache_|opscrew_after_apply/);
+  });
+
+  it("designs nothing it doesn't make, and says what the user gives instead", () => {
+    const { target, warnings } = design(["s3", "amqp"]);
+    expect(Object.keys(target.components)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/storage|queues/)]),
+    );
+    expect(warnings.join("\n")).toMatch(/creates no bucket[\s\S]*message broker/);
+    // A load balancer serves a domain; without one there would be none to pay for.
+    expect(design([], "production-ha").target.components.edge?.monthlyCostUsd).toBe(0);
+    const withDomain = design([], "production-ha", "shop.example.com").target;
+    expect(withDomain.components.edge?.service).toBe("global-alb-cloud-cdn");
+  });
+
+  it.each([
+    ["database", "alloydb"],
+    ["cache", "memorystore-memcached"],
+    ["queues", "pub-sub"],
+  ])("refuses a %s sold as %s before anything is planned", (component, service) => {
+    const { target } = design(["postgres", "redis"]);
+    const part = target.components[component] ?? {
+      service,
+      why: "x",
+      alternatives: [],
+      monthlyCostUsd: 4,
+      config: {},
+    };
+    const components = { ...target.components, [component]: { ...part, service } };
+    expect(() => render({ ...target, components })).toThrow(/doesn't set up on Google Cloud/);
+  });
+
+  it("prices each size it takes as it is made, and refuses the others", () => {
+    const { target } = design(["postgres", "redis"], "lean");
+    const price = (...sets: string[]) =>
+      applyGcpOverrides(target, sets).target.components as Record<
+        string,
+        { monthlyCostUsd: number } | undefined
+      >;
+    expect(price("database.regionalHa=true").database?.monthlyCostUsd).toBe(104);
+    expect(price("cache.replicaCount=1").cache?.monthlyCostUsd).toBe(46);
+    expect(price("cache.nodeType=STANDARD_SMALL").cache?.monthlyCostUsd).toBe(104);
+    expect(price("compute.minInstances=4").compute?.monthlyCostUsd).toBe(92);
+    // The machine, its disk and its address.
+    const server = (type: string) =>
+      price("compute=compute-engine", `compute.machineType=${type}`).compute?.monthlyCostUsd;
+    expect([server("e2-micro"), server("e2-medium")]).toEqual([10.96, 29.31]);
+    for (const set of [
+      ["database.tier=db-custom-8-32768"],
+      ["cache.nodeType=HIGHMEM_XLARGE"],
+      ["compute=compute-engine", "compute.machineType=n2-standard-8"],
+    ]) {
+      expect(() => applyGcpOverrides(target, set)).toThrow(/has no price for/);
+    }
+    expect(() => applyGcpOverrides(target, ["observability.logsRetentionDays=90"])).toThrow(
+      /30 days in Cloud Logging/,
+    );
+  });
+});
+
+describe("the app's variables on Google Cloud (#540)", () => {
+  const { target } = design([]);
+
+  it("names each secret with its app and environment, and Cloud Run gets them from the deploy", () => {
+    const file = render(target, { secretNames: ["APP_SECRET"], appEnv: { APP_ENV: "prod" } });
+    expect(file("secrets.tf")).toContain('secret_id = "opscrew_shop_prod_${each.value}"');
+    expect(file("compute.tf")).not.toContain("secret_key_ref");
+    expect(file("compute.tf")).toMatch(/ignore_changes = \[\s+.*\.image,\s+.*\.env,/);
+    const deploy = workflow(target, { secretNames: ["B", "A"], appEnv: { X: "1,2", Y: "a=b" } });
+    expect(deploy).toContain(
+      'APP_SECRETS: "A=opscrew_shop_prod_A:latest,B=opscrew_shop_prod_B:latest"',
+    );
+    expect(deploy).toContain('--set-secrets "$APP_SECRETS"');
+    expect(deploy).toContain('APP_SETTINGS: "^@@^X=1,2@@Y=a=b"');
+    expect(deploy).toContain('--set-env-vars "$APP_SETTINGS"');
+    expect(workflow(target)).toMatch(/--clear-env-vars[\s\S]*--clear-secrets/);
+  });
+
+  it("splits the plain settings at a text none of them has", () => {
+    expect(workflow(target, { appEnv: { X: "a@@b", Y: "c@" } })).toContain(
+      'APP_SETTINGS: "^[@@]^X=a@@b[@@]Y=c@"',
+    );
+    expect(workflow(target, { appEnv: { X: "c@", Y: "d" } })).toContain('"^[@@]^X=c@[@@]Y=d"');
+  });
+
+  it("lets go of what an earlier OpsCrew made, without deleting it", () => {
+    const stateResources = [
+      'google_secret_manager_secret.app["DATABASE_URL"]',
+      'google_secret_manager_secret_iam_member.runtime_accessor["DATABASE_URL"]',
+      "google_memorystore_instance.app",
+      "google_cloud_run_v2_service.app",
+    ];
+    const earlier = render(target, { stateResources })("earlier.tf") ?? "";
+    expect(earlier.match(/from = .*/g)).toEqual([
+      "from = google_secret_manager_secret.app",
+      "from = google_secret_manager_secret_iam_member.runtime_accessor",
+      "from = google_memorystore_instance.app",
+    ]);
+    expect(earlier.match(/destroy = false/g)).toHaveLength(3);
+    const now = ['google_secret_manager_secret.env["DATABASE_URL"]'];
+    expect(render(target, { stateResources: now })("earlier.tf")).toBeUndefined();
+  });
+});
+
+const python = (() => {
+  for (const name of ["python3", "python"]) {
+    try {
+      execFileSync(name, ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]);
+      return name;
+    } catch {}
+  }
+  return undefined;
+})();
+
+describe("the app on a Compute Engine server (#540)", () => {
+  const target = onServer(design(["postgres"]).target);
+
+  it("keeps an existing server, whose files its metadata brings", () => {
+    const hcl = render(target, { domain: "shop.example.com", containerPort: 8080 })("compute.tf");
+    expect(hcl).toContain("ignore_changes = [metadata_startup_script]");
+    expect(hcl).toMatch(/opscrew-caddyfile = "shop\.example\.com \{/);
+    expect(hcl).toMatch(/opscrew-compose = .*PORT: \\"8080\\"/);
+    expect(target.components.edge?.service).toBe("caddy-tls");
+  });
+
+  it("lets the deploy sign in to it, and gives it only the secrets' names", () => {
+    const iam = render(target)("iam.tf") ?? "";
+    expect(iam).toContain('role    = "roles/compute.viewer"');
+    expect(iam).toContain('resource "google_service_account_iam_member" "deploy_act_as_runtime"');
+    const deploy = workflow(target, { secretNames: ["DATABASE_URL"] });
+    expect(deploy).toContain(`APP_SECRETS: '{"DATABASE_URL":"opscrew_shop_prod_DATABASE_URL"}'`);
+    expect(deploy).toContain("--tunnel-through-iap");
+    expect(() => workflow(target, { secretNames: ["A'; reboot; '"] })).toThrow(/can't name/);
+  });
+
+  it("asks the app's own health route there, which can't leave its quotes", () => {
+    const deploy = workflow(target, { healthPath: "/up?full=1" });
+    expect(deploy).toContain('HEALTH_PATH: "/up?full=1"');
+    expect(deploy).toContain(`'$APP_SECRETS' '$HEALTH_PATH'"`);
+    expect(workflow(target)).toContain('HEALTH_PATH: "/health"');
+    for (const healthPath of ["/a'; reboot; '", "/${{ github.token }}", "no-slash", "/a b"]) {
+      expect(() => workflow(target, { healthPath }), healthPath).toThrow(/health route/);
+    }
+  });
+
+  /** What the new version does each time the deploy asks it: an HTTP status, or no answer. */
+  type Answers = readonly (number | "none")[];
+
+  /**
+   * Runs the deploy's program on a stand-in server. The new version answers as `answers` says, the
+   * last one from then on; with `restarts`, it stops and starts again each time it is looked at.
+   */
+  function deployOnServer(
+    answers: Answers,
+    server: { previous?: string; running?: string; restarts?: boolean } = {},
+  ) {
+    const { previous, running, restarts = false } = server;
+    const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
+    try {
+      const home = path.join(dir, "home").replaceAll("\\", "/");
+      const log = path.join(dir, "commands.json").replaceAll("\\", "/");
+      const value = "a$b\"c'd";
+      if (previous !== undefined) {
+        mkdirSync(home);
+        writeFileSync(path.join(home, "app.json"), previous);
+      }
+      if (running !== undefined) {
+        mkdirSync(home);
+        writeFileSync(path.join(home, "compose.yml"), "of an earlier OpsCrew");
+      }
+      const harness = `
+import base64, http.server, io, json, os, socket, subprocess, sys, threading, time, urllib.request
+calls = []
+asked = []
+replies = ${JSON.stringify(answers)}
+looks = [0]
+clock = [0.0]
+class App(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        status = replies[min(len(asked), len(replies) - 1)]
+        asked.append(self.path)
+        if status == "none": return
+        self.send_response(status)
+        if status == 302: self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+        self.end_headers()
+    def log_message(self, *_): pass
+app = http.server.HTTPServer(("127.0.0.1", 0), App)
+threading.Thread(target=app.serve_forever, daemon=True).start()
+def urlopen(request, timeout):
+    url = request.full_url
+    if url.endswith("/token"): body = json.dumps({"access_token": "synthetic"})
+    elif "/attributes/" in url: body = 'PORT: "8080" ' + url.rsplit("/", 1)[1]
+    else:
+        assert request.get_header("Authorization") == "Bearer synthetic"
+        assert url.endswith("/projects/acme-1/secrets/opscrew_shop_prod_KEY/versions/latest:access")
+        body = json.dumps({"payload": {"data": base64.b64encode(${JSON.stringify(value)}.encode()).decode()}})
+    return io.BytesIO(body.encode())
+def run(command, **options):
+    calls.append(list(command))
+    text = b""
+    if options.get("text"):
+        text = "active"
+        if "inspect" in command and "Config.Image" in " ".join(command): text = ${JSON.stringify(running ?? "")}
+        elif "inspect" in command:
+            looks[0] += 1
+            text = f"{looks[0] if ${restarts ? "True" : "False"} else 0} 172.18.0.2 "
+        elif "ps" in command and not os.path.exists(${JSON.stringify(`${home}/next.json`)}): text = ${JSON.stringify(running === undefined ? "" : "old1")}
+    return subprocess.CompletedProcess(command, 0, text, "")
+urllib.request.urlopen = urlopen
+connect = socket.create_connection
+def to_app(address, *rest, **options):
+    assert address[0] == "172.18.0.2" and address[1] == 8080, address
+    return connect(app.server_address)
+subprocess.run = run
+socket.create_connection = to_app
+def sleep(seconds): clock[0] += seconds
+time.sleep = sleep
+time.monotonic = lambda: clock[0]
+program = ${JSON.stringify(DEPLOY_PROGRAM)}.replace("/opt/opscrew", ${JSON.stringify(home)})
+sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"}), "/up"]
+said = ""
+try: exec(program)
+except SystemExit as stop: said = str(stop)
+json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
+`;
+      const file = path.join(dir, "harness.py");
+      writeFileSync(file, harness);
+      const printed = execFileSync(python ?? "", [file], { encoding: "utf8" });
+      expect(printed).toBe("");
+      const [said, calls, asked, seconds] = JSON.parse(readFileSync(log, "utf8")) as [
+        string,
+        string[][],
+        string[],
+        number,
+      ];
+      const commands = calls.map((command) => command.join(" ").replaceAll(home, "~"));
+      expect(`${said}\n${commands.join("\n")}`).not.toContain(value);
+      const text = (name: string) =>
+        existsSync(path.join(home, name)) ? readFileSync(path.join(home, name), "utf8") : undefined;
+      return {
+        said,
+        commands,
+        asked,
+        seconds,
+        app: text("app.json"),
+        compose: text("compose.yml"),
+        value,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const up = (file: string) =>
+    `docker compose -f ~/compose.yml -f ~/${file} up -d --remove-orphans`;
+
+  it.skipIf(python === undefined)("runs the image with the values Secret Manager has", () => {
+    const { said, commands, app, compose, value, asked } = deployOnServer([503, 200]);
+    expect(said).toBe("");
+    // Three good answers of its health route in a row, before anything of the old one goes.
+    expect(asked).toEqual(["/up", "/up", "/up", "/up"]);
+    expect(JSON.parse(app ?? "")).toEqual({
+      services: {
+        app: {
+          image: "europe-docker.pkg.dev/acme-1/shop/shop:abc",
+          environment: { KEY: value.replace("$", "$$$$") },
+        },
+      },
+    });
+    expect(compose).toBe('PORT: "8080" opscrew-compose');
+    expect(commands).toContain("systemctl disable google-startup-scripts.service");
+    expect(commands).toContain(up("next.json"));
+    expect(commands.at(-1)).toBe("docker image prune -af");
+  });
+
+  it.skipIf(python === undefined).each([
+    ["never answers", ["none"], false],
+    ["answers with an error of its own", [500], false],
+    ["answers once and then no more", [200, "none"], false],
+    ["stops right after it opened its port, again and again", [200], true],
+  ] as const)("puts the earlier version back when the new one %s", (_what, answers, restarts) => {
+    const previous = "the earlier version";
+    const { said, commands, app, seconds } = deployOnServer(answers, { previous, restarts });
+    expect(said).toMatch(
+      /didn't answer \/up on port 8080.*The version before it runs again\. If the new version changed the database, that stays\./,
+    );
+    expect(app).toBe(previous);
+    expect(commands.at(-1)).toBe(up("app.json"));
+    expect(commands.join("\n")).not.toContain("prune");
+    expect(seconds).toBeGreaterThanOrEqual(240);
+    expect(seconds).toBeLessThan(260);
+  });
+
+  it.skipIf(python === undefined)("says when there is no version to go back to", () => {
+    const first = deployOnServer(["none"]);
+    expect(first.said).toContain("No version ran before it.");
+    expect(first.app).toBeUndefined();
+    // The sample app of a new server is none.
+    const sample = "us-docker.pkg.dev/cloudrun/container/hello";
+    expect(deployOnServer(["none"], { running: sample }).said).toContain("No version ran before");
+  });
+
+  it.skipIf(python === undefined)("counts a redirect or a refusal, and follows neither", () => {
+    expect(deployOnServer([302, 401, 404]).said).toBe("");
+  });
+
+  it.skipIf(python === undefined)("goes back to the version OpsCrew 0.2.17 ran there", () => {
+    const running = "europe-docker.pkg.dev/acme-1/shop/shop:old";
+    const { said, commands, app } = deployOnServer(["none"], { running });
+    expect(said).toContain("The version before it runs again.");
+    expect(JSON.parse(app ?? "")).toEqual({ services: { app: { image: running } } });
+    expect(commands.at(-1)).toBe(up("app.json"));
+  });
+});
+
+describe("Google Cloud's connector for the app's values (#540)", () => {
+  type Answer = { status?: number; body?: unknown };
+  function connect(answer: (method: string, url: string, body: string) => Answer) {
+    const literals: string[] = [];
+    const asked: { method: string; url: string; body: string }[] = [];
+    const fetch: FetchLike = async (input, init) => {
+      const [method, url, body] = [init?.method ?? "GET", String(input), String(init?.body ?? "")];
+      asked.push({ method, url, body });
+      const { status = 200, body: json = {} } = answer(method, url, body);
+      return new Response(JSON.stringify(json), { status });
+    };
+    const connector = createGcpConnector({
+      fetch,
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.test" },
+      redactor: {
+        addLiteral: (value) => void literals.push(value),
+        redact: (text) => literals.reduce((all, one) => all.replaceAll(one, "[REDACTED]"), text),
+        redactDeep: (value) => value,
+      },
+      sleep: async () => undefined,
+      maxPollAttempts: 3,
+    });
+    return { connector, asked, literals };
+  }
+  const app = { region: "us-central1", appName: "shop", environment: "prod" };
+
+  it("says which of the app's variables have a value", async () => {
+    const { connector } = connect((_method, url) =>
+      url.includes("_A/versions/latest")
+        ? { body: { state: "ENABLED" } }
+        : url.includes("_B/")
+          ? { body: { state: "DISABLED" } }
+          : { status: 404 },
+    );
+    expect(await connector.storedSecrets?.({ ...app, names: ["A", "B", "C"] })).toEqual(["A"]);
+    const denied = connect(() => ({ status: 403 })).connector;
+    await expect(denied.storedSecrets?.({ ...app, names: ["A"] })).rejects.toThrow(/HTTP 403/);
+  });
+
+  it("says which permission is missing, and where to add it", async () => {
+    const refusal = (message: string) =>
+      connect(() => ({ status: 403, body: { error: { status: "PERMISSION_DENIED", message } } }));
+    const where = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
+    const denied = refusal("Permission 'run.services.get' denied on resource");
+    await expect(denied.connector.runningVariables?.(where)).rejects.toMatchObject({
+      message: expect.stringMatching(/HTTP 403/),
+      hint: expect.stringMatching(/run\.services\.get.*IAM.*acme-123/),
+    });
+    const off = refusal(
+      "Cloud Run Admin API has not been used in project 1 before or it is disabled",
+    );
+    await expect(off.connector.runningVariables?.(where)).rejects.not.toMatchObject({
+      hint: expect.stringContaining("run.services.get"),
+    });
+  });
+
+  it("reads what the user set on the service, and says the names of the rest", async () => {
+    // As `gcloud run services update --update-env-vars` and the console leave it.
+    const env = [
+      { name: "DATABASE_URL", value: PASSWORD },
+      { name: "MAIL_KEY", value: "not-asked-for" },
+      { name: "EMPTY", value: "" },
+      { name: "MINE", valueSource: { secretKeyRef: { secret: "mine", version: "latest" } } },
+      {
+        name: "KEY",
+        valueSource: { secretKeyRef: { secret: "opscrew_shop_prod_KEY", version: "latest" } },
+      },
+    ];
+    const stored: Record<string, string> = {
+      opscrew_shop_prod_MAIL_KEY: "another-one",
+      opscrew_shop_prod_MINE: "of-mine",
+      mine: "of-mine",
+    };
+    const { connector, literals } = connect((_method, url) => {
+      if (url.includes("run.googleapis.com"))
+        return { body: { template: { containers: [{ env }] } } };
+      const value = stored[/secrets\/([^/]+)\//.exec(url)?.[1] ?? ""];
+      if (value === undefined) return { status: 404 };
+      return url.endsWith(":access")
+        ? { body: { payload: { data: Buffer.from(value).toString("base64") } } }
+        : { body: { state: "ENABLED" } };
+    });
+    expect(await connector.earlierSecrets?.({ ...app, names: ["EMPTY", "DATABASE_URL"] })).toEqual([
+      { name: "DATABASE_URL", value: PASSWORD },
+    ]);
+    expect(literals).toContain(PASSWORD);
+    const running = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
+    // Neither an empty one, nor one that reads where OpsCrew keeps it now.
+    expect(await connector.runningVariables?.(running)).toEqual([
+      { name: "DATABASE_URL", state: "only-there" },
+      { name: "MAIL_KEY", state: "differs" },
+      { name: "MINE", state: "stored" },
+    ]);
+    expect(literals).toEqual(expect.arrayContaining(["another-one", "not-asked-for"]));
+    const settings = { MAIL_KEY: "not-asked-for", MINE: "x" };
+    const former = { DATABASE_URL: ["a", PASSWORD] };
+    expect(await connector.runningVariables?.({ ...running, settings, former })).toEqual([
+      { name: "DATABASE_URL", state: "former" },
+      { name: "MINE", state: "differs" },
+    ]);
+    // The state says that it runs: the wrong region or project, say.
+    const none = connect(() => ({ status: 404 })).connector;
+    expect(await none.runningVariables?.(running)).toBeUndefined();
+  });
+
+  it("makes a server only after what tells it from an earlier OpsCrew's", () => {
+    const { target } = design(["postgres"]);
+    expect(render(onServer(target))("compute.tf")).toContain(
+      "depends_on = [google_project_iam_member.deploy_reads_project]",
+    );
+  });
+
+  it("reads what the running app still has under an earlier name, and hides it", async () => {
+    const ref = (name: string, secret: string) => ({
+      name,
+      valueSource: { secretKeyRef: { secret, version: "latest" } },
+    });
+    const env = [
+      { name: "PLAIN", value: "x" },
+      ref("DATABASE_URL", "projects/1/secrets/DATABASE_URL"),
+      ref("KEY", "opscrew_shop_prod_KEY"),
+      ref("EMPTY", "EMPTY"),
+      ref("OTHER", "OTHER"),
+    ];
+    const { connector, asked, literals } = connect((_method, url) =>
+      url.includes("run.googleapis.com")
+        ? { body: { template: { containers: [{ env }] } } }
+        : url.endsWith("/secrets/DATABASE_URL/versions/latest:access")
+          ? { body: { payload: { data: Buffer.from(PASSWORD).toString("base64") } } }
+          : { status: 404 },
+    );
+    const names = ["PLAIN", "DATABASE_URL", "KEY", "EMPTY"];
+    expect(await connector.earlierSecrets?.({ ...app, names })).toEqual([
+      { name: "PLAIN", value: "x" },
+      { name: "DATABASE_URL", value: PASSWORD },
+    ]);
+    expect(literals).toContain(PASSWORD);
+    expect(asked.some(({ url }) => url.includes("OTHER"))).toBe(false);
+    const none = connect(() => ({ status: 404 })).connector;
+    expect(await none.earlierSecrets?.({ ...app, names })).toEqual([]);
+  });
+
+  const change = {
+    region: "us-central1",
+    instance: "shop-db",
+    user: "opscrew",
+    password: PASSWORD,
+  };
+
+  it("makes the database's user once, then changes its password, and waits for each", async () => {
+    let items: unknown[] = [{ name: "run-shop@acme.iam", type: "CLOUD_IAM_SERVICE_ACCOUNT" }];
+    let busy = 1;
+    const { connector, asked } = connect((method, url) => {
+      if (url.includes("/operations/")) return { body: { status: "DONE" } };
+      if (method === "GET") return { body: { items } };
+      if (busy-- > 0) return { status: 409 };
+      return { body: { name: "op-1" } };
+    });
+    await connector.setDatabasePassword?.(change);
+    expect(asked.map(({ method }) => method)).toEqual(["GET", "POST", "POST", "GET"]);
+    items = [{ name: "opscrew", host: "%" }];
+    asked.length = 0;
+    await connector.setDatabasePassword?.(change);
+    expect(asked[1]).toMatchObject({
+      method: "PUT",
+      url: expect.stringMatching(/\/instances\/shop-db\/users\?name=opscrew&host=%25$/),
+      body: JSON.stringify({ name: "opscrew", password: PASSWORD }),
+    });
+  });
+
+  it("stops without the password in its error", async () => {
+    const failing = connect((method, url) =>
+      url.includes("/operations/")
+        ? { body: { status: "DONE", error: { message: `bad ${PASSWORD}` } } }
+        : method === "GET"
+          ? {}
+          : { body: { name: "op-1" } },
+    ).connector;
+    const error = await failing.setDatabasePassword?.(change).catch((e: Error) => e.message);
+    expect(error).toMatch(/didn't set the password of opscrew/);
+    expect(error).not.toContain(PASSWORD);
+    const endless = connect((method) => (method === "GET" ? {} : { body: { name: "op" } }));
+    await expect(endless.connector.setDatabasePassword?.(change)).rejects.toThrow(/in time/);
+  });
+});

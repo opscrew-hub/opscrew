@@ -12,6 +12,7 @@ import {
   gameServerAgentOf,
   hasRemoteAppCopies,
   isHostingTarget,
+  isManagedCloudTarget,
   isServerlessTarget,
   linuxGsmOf,
   type PlanService,
@@ -1270,6 +1271,12 @@ function renderRollbackStep(
       ];
   const healthOutcome =
     webProcessOf(plan) === undefined ? "" : " || steps.health.outcome == 'failure'";
+  // A cloud's own database keeps what the failed release did to it (#540).
+  const databaseStays = !isManagedCloudTarget(plan.target)
+    ? ""
+    : plan.app.releaseCommand === undefined
+      ? " If the new version changed the database, that stays."
+      : " The release command already ran: what it changed in the database stays.";
   return [
     "- name: Roll back to the previous version",
     // A skipped start: a step before it failed, or a cancel came between the change on the other
@@ -1318,7 +1325,7 @@ function renderRollbackStep(
     "      rollback:*)",
     `        echo "::error::The rollback failed and OpsCrew could not put back the version that ran before it. ${reach.stuck}" ;;`,
     "      *:restored)",
-    '        echo "::error::The deploy failed; OpsCrew restored the previous version." ;;',
+    `        echo "::error::The deploy failed; OpsCrew restored the previous version.${databaseStays}" ;;`,
     "      *:unchanged)",
     '        echo "::error::The deploy failed before the new version took traffic; the server still runs the version it had." ;;',
     "      *:no-previous)",

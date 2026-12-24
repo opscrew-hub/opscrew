@@ -11,7 +11,9 @@ import { buildQuestions, defaultProvider, type InterviewAnswers } from "./questi
 import { runInterview } from "./run";
 
 /** The cloud server providers' options, first in the question. */
-const CLOUD = CLOUD_PROVIDERS.map(({ id }) => id);
+const SERVERS = CLOUD_PROVIDERS.map(({ id }) => id);
+/** Those and the clouds whose own services run the app (#540). */
+const CLOUD = [...SERVERS, "aws", "azure", "gcp"];
 
 const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 

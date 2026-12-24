@@ -149,3 +149,33 @@ describe("AWS workflow template revision guard (061)", () => {
     expect(digest(amd64.content)).not.toBe(digest(arm64.content));
   });
 });
+
+describe("what the image is built from (#540)", () => {
+  const workflow = (extra: object = {}) =>
+    AWS_MANAGED_PROVIDER.renderWorkflow?.({
+      appName: "shop",
+      environment: "prod",
+      branch: "main",
+      target: targetFor("ecs-fargate"),
+      ...extra,
+    })?.content ?? "";
+
+  it("builds the app's own Dockerfile, with the values a browser gets anyway", () => {
+    const content = workflow({
+      dockerfile: "apps/web/Dockerfile",
+      buildArgs: { VITE_API: "https://a.example/$(id)", VITE_TEXT: "${{ secrets.X }}" },
+    });
+    expect(content).toMatch(
+      /docker .*build.* -f "\$DOCKERFILE" --build-arg VITE_API --build-arg VITE_TEXT -t/,
+    );
+    expect(content).toContain('DOCKERFILE: "apps/web/Dockerfile"');
+    // A value is in the step's environment only, never in its script, and is no expression.
+    expect(content).toContain('VITE_API: "https://a.example/$(id)"');
+    expect(content.split("https://a.example/")).toHaveLength(2);
+    expect(content).toContain("VITE_TEXT: \"${{ '${{' }} secrets.X }}\"");
+  });
+
+  it("stays as it was without them", () => {
+    expect(workflow()).not.toMatch(/DOCKERFILE|--build-arg/);
+  });
+});

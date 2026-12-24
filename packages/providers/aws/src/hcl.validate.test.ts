@@ -17,6 +17,14 @@ const execFileAsync = promisify(execFile);
 const IT_ENABLED = process.env.OPSCREW_IT === "1";
 const TOFU_BIN = process.env.OPSCREW_TOFU_BIN || "tofu";
 
+const BUCKET = {
+  service: "s3-cloudfront-oac",
+  why: "fixture",
+  monthlyCostUsd: 0.5,
+  config: {},
+  alternatives: [],
+};
+
 const requirements = {
   region: "us-east" as const,
   expectedMonthlyUsers: "1k-10k" as const,
@@ -51,6 +59,11 @@ const VARIANTS: ReadonlyArray<{
   { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
   { name: "ecs-fargate, no NAT", preset: "lean", sets: ["compute.service=ecs-fargate"] },
   { name: "ecs-fargate production-ha", preset: "production-ha", sets: [] },
+  {
+    name: "ecs-fargate, a database that also takes connections without TLS",
+    preset: "balanced",
+    sets: ["database.requireTls=false"],
+  },
   { name: "ecs-fargate worker", preset: "balanced", sets: [], appKind: "worker" },
   { name: "ecs-ec2", preset: "balanced", sets: ["compute.service=ecs-ec2"] },
   {
@@ -232,10 +245,13 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         facts: {
           appKind: variant.appKind ?? "fullstack",
           languages: ["python"],
-          services: [
-            { kind: "postgres", evidence: ["pg"] },
-            { kind: "s3", evidence: ["S3_BUCKET"] },
-          ],
+          // Lambda and Lightsail can't reach a database or cache in the app's network.
+          services: variant.sets.some((set) => /=(lambda|lightsail)-/.test(set))
+            ? []
+            : [
+                { kind: "postgres", evidence: ["pg"] },
+                { kind: "redis", evidence: ["ioredis"] },
+              ],
           cronJobs: [],
         },
         requirements,
@@ -245,7 +261,11 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         appName: "shop",
         environment: "prod",
         infraDir: ".",
-        target: applyAwsOverrides(target, variant.sets).target,
+        // With the bucket of an app that OpsCrew 0.2.17 or before designed.
+        target: applyAwsOverrides(
+          { ...target, components: { ...target.components, storage: BUCKET } },
+          variant.sets,
+        ).target,
         domain: "shop.example.com",
         ...(variant.www === true ? { wwwAlias: true } : {}),
         github: { owner: "acme", repo: "shop", environmentName: "prod" },

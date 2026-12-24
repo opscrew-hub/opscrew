@@ -7,6 +7,7 @@ import {
   BENCHMARK_QUESTIONS,
   componentAnswerLines,
   type InterviewAnswers,
+  managedCloudName,
   type PhaseDeps,
   providerProfile,
   repositoryPrivate,
@@ -79,7 +80,9 @@ export async function readAnswersFile(file: string): Promise<InterviewAnswers> {
 
 function describe(requirements: Requirements): string[] {
   const budget = requirements.budgetMonthly;
+  const cloud = managedCloudName(requirements.provider);
   return [
+    ...(cloud === undefined ? [] : [`Runs on: ${cloud}`]),
     ...(requirements.provider === "own"
       ? ["Server: a server you already have (how to reach it is saved on this computer only)"]
       : []),
@@ -128,6 +131,10 @@ function nextStep(requirements: Requirements, flag: string): string {
       return `run ${design} to see GitHub Pages with its limits. It needs no deploy token (the workflow publishes with GitHub's own), but your GitHub token needs Pages and Administration, both Read and write, on the repository.`;
     case "hosting":
       return `run ${design} to check that your hosting account fits the app (its PHP, database and disk; there is no price: you already pay for the account).`;
+    case "aws":
+    case "azure":
+    case "gcp":
+      return `run ${design} to compare the options on ${managedCloudName(requirements.provider)} and their monthly cost.`;
     default:
       return `run ${design} to compare server options and their monthly cost.`;
   }
@@ -172,7 +179,7 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--target <provider>",
-        "Where the app runs, answering that question up front: a cloud provider, your own server or Portainer, a site with no server (cloudflare-workers, github-pages), or your hosting account (hosting, with OPSCREW_HOSTING_* or OPSCREW_SFTP_* set)",
+        "Where the app runs, answering that question up front: a cloud provider, AWS, Azure or Google Cloud (aws, azure, gcp), your own server or Portainer, a site with no server (cloudflare-workers, github-pages), or your hosting account (hosting, with OPSCREW_HOSTING_* or OPSCREW_SFTP_* set)",
       ).choices(DeployProviderSchema.options),
     )
     .addHelpText("after", SHARES_HELP);
