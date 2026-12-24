@@ -13,6 +13,7 @@ import { readEdgeOriginToken, writeEdgeOriginToken } from "../provision/edge-ori
 import { buildAppEnvironment, deploySecrets, setDeploySecrets } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey } from "../shared";
+import type { AppEnvironment } from "../shared/app-env";
 import { isDeployLoginTimeout, readyNewServer } from "../shared/wait";
 import { loadAwsPlugin, resolveAwsConnector } from "./loader";
 
@@ -122,6 +123,8 @@ export async function storeEc2ComposeDeploySecrets(
     host: string;
     knownHosts: string;
     services: ProvisionServices;
+    /** The app's settings as provision gathered them (`AwsProvisionResult.appEnvironment`). */
+    environment?: AppEnvironment;
     /** Optional 64-char hex origin-verification token (e.g. synced to CloudFront KVS for ec2-compose). */
     edgeOriginToken?: string;
     /** CloudFront KeyValueStore ARN (from apply output `cloudfront_origin_kvs_arn`) to sync `origin_verify` out-of-band. */
@@ -134,7 +137,8 @@ export async function storeEc2ComposeDeploySecrets(
 ): Promise<{ edgeOriginToken?: string }> {
   const { plan } = input;
   const key = await ensureDeployKey(deps.paths, deps.redactor);
-  const environment = await buildAppEnvironment(deps, plan, input.services, input.host);
+  const environment =
+    input.environment ?? (await buildAppEnvironment(deps, plan, input.services, input.host));
 
   let kvsConnector:
     | { getCloudFrontKvsKey?: GetCloudFrontKvsKeyFn; putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn }

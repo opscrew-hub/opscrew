@@ -26,7 +26,12 @@ import {
 } from "../shared/managed-cloud";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
-import { CLOUD_DATABASE, ownKeyVault, rotateCloudDatabase } from "./cloud-database";
+import {
+  CLOUD_DATABASE,
+  ownKeyVault,
+  rotateCloudDatabase,
+  rotateHostDatabase,
+} from "./cloud-database";
 
 export interface CloudRotationOptions {
   /** `--undo` and `--drop-previous`, refused: no old value is kept. */
@@ -36,9 +41,12 @@ export interface CloudRotationOptions {
   engine?: IacEngine;
 }
 
-/** A finished rotation: the hash it was approved by, the variables and what to do next. */
+/**
+ * A finished rotation: the hash it was approved by, the variables and what to do next. Without
+ * variables nothing changed at the cloud yet: `next` does.
+ */
 export interface CloudRotation {
-  hash: string;
+  hash?: string;
   names: string[];
   next: string;
 }
@@ -98,6 +106,9 @@ export async function rotateCloudAppSecrets(
   const { root, environment, app } = deps.paths;
   const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
   const flags = await commandFlags(root, environment, app);
+  const database = names.length === 1 && names[0] === CLOUD_DATABASE;
+  const keepsOld = options.undo !== true && options.dropPrevious !== true;
+  if (isCloudHost(plan) && database && keepsOld) return rotateHostDatabase(deps, plan);
   if (isCloudHost(plan)) {
     throw notOnManagedCloud(
       plan,
@@ -105,14 +116,13 @@ export async function rotateCloudAppSecrets(
       `Set the new value where you ran provision (your terminal or .env), then run \`opscrew provision${flags}\`: it gives it to the deploy workflow, and the next deploy writes it on the server.`,
     );
   }
-  if (options.undo === true || options.dropPrevious === true) {
+  if (!keepsOld) {
     throw notOnManagedCloud(
       plan,
       `${options.undo === true ? "undo a rotation" : "drop previous values"}, as it keeps no old value of a secret,`,
       `To go back, set the variable to its old value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
     );
   }
-  const database = names.length === 1 && names[0] === CLOUD_DATABASE;
   const variables = database ? [] : chosen(plan, names, cloud, flags);
   if (!(await managedDeployed(deps.paths, plan))) {
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");

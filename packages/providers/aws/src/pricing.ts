@@ -101,12 +101,8 @@ export const AWS_UNIT_RATES_USD = {
   /** RDS db.t4g.micro Single-AZ ($11.68 + $2.30 gp3 20 GB). */
   rdsMicroSingleAzMonthly: 14.0,
   rdsSmallSingleAzMonthly: 28.0,
-  /** Aurora Serverless v2 0 ACU auto-pause (storage floor ~$2) vs 0.5 ACU continuous (~$44). */
-  auroraServerlessPauseMonthly: 2.0,
-  auroraServerlessHalfAcuMonthly: 44.0,
-  /** ElastiCache Valkey cache.t4g.micro ($9.34) vs Serverless Valkey floor ($6.13). */
+  /** ElastiCache for Valkey, one cache.t4g.micro node. */
   valkeyNodeMicroMonthly: 9.34,
-  valkeyServerlessFloorMonthly: 6.13,
   /** Secrets Manager single bundled JSON secret ($0.40/mo) vs SSM Parameter Store Standard ($0). */
   secretsManagerSingleMonthly: 0.4,
   ssmStandardMonthly: 0,

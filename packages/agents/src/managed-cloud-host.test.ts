@@ -1,0 +1,208 @@
+/**
+ * An app on a server of its cloud's with Docker Compose, with the database and cache the cloud runs
+ * (issue #540): its settings go with its deploy, as a server's do, so provision sets the database's
+ * password and gives the deploy workflow their addresses. The cloud and GitHub are fakes.
+ */
+import type { ManagedCloudConnector } from "@opscrew/contracts";
+import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import type { AwsProvisionResult } from "./aws/provision";
+import { storeEc2ComposeDeploySecrets } from "./aws/server";
+import { rotateCloudAppSecrets } from "./rotate/cloud";
+import { FakeGitHub, HOST_KEY } from "./testing";
+import type { ScriptedApprovalHandler } from "./testing/deps";
+import {
+  type ManagedCloudProjectOptions,
+  managedCloudProject,
+  provisionWithValues,
+  writeManagedState,
+} from "./testing/managed-cloud";
+
+const HOST = "203.0.113.10";
+const APP_SECRET = "the-users-own-value";
+
+/** The servers, with how the design is asked for one. */
+const HOSTS = [{ id: "aws", set: "compute.service=ec2-compose" }] as const;
+
+const variable = (name: string) => ({
+  name,
+  files: ["src/app.ts"],
+  clientExposed: false,
+  secretLikely: true,
+});
+
+const OUTPUTS = {
+  instance_public_ip: HOST,
+  database_host: "db.internal",
+  database_port: 5432,
+  database_name: "app",
+  database_user: "opscrew",
+  database_instance: "shop-api-prod-db",
+  cache_host: "cache.internal",
+  cache_port: 6379,
+};
+
+async function project(
+  { id, set }: (typeof HOSTS)[number],
+  options: ManagedCloudProjectOptions = {},
+) {
+  const passwords: string[] = [];
+  let fails = false;
+  const cloud: Partial<ManagedCloudConnector> = {
+    storedSecrets: async () => {
+      throw new Error("a server's app has nothing in the cloud's secret store");
+    },
+    setDatabasePassword: async ({ password }) => {
+      if (fails) throw new Error("the database is not ready");
+      passwords.push(password);
+    },
+  };
+  const made = await managedCloudProject(id, {
+    deployed: false,
+    setFlags: [set],
+    facts: {
+      envVars: ["APP_SECRET", "AUTH_SECRET", "DATABASE_URL", "REDIS_URL"].map(variable),
+      services: [
+        { kind: "postgres", evidence: ["dependency:prisma"], variable: "DATABASE_URL" },
+        { kind: "redis", evidence: ["dependency:ioredis"], variable: "REDIS_URL" },
+      ],
+    },
+    appServices: { database: { engine: "postgres" }, cache: { tls: true } },
+    outputs: OUTPUTS,
+    env: { APP_SECRET },
+    cloud,
+    ...options,
+  });
+  const { deps, engine } = made;
+  engine.pending = [
+    { address: "example.app", type: "example", name: "app", action: "create", destroys: false },
+  ] as unknown as typeof engine.pending;
+  const github = new FakeGitHub();
+  const readPlan = (): Promise<DeployPlan> => readArtifact("plan", deps.paths.files.plan);
+  /** `opscrew provision`: the cloud's part, then the deploy's secrets unless the terminal closes. */
+  const provision = async (input: { planOnly?: boolean; closes?: true } = {}) => {
+    const { closes, ...rest } = input;
+    const plan = await readPlan();
+    const result = await provisionWithValues(id, deps, { plan, engine, ...rest });
+    if (result.applied) {
+      engine.pending = [];
+      await writeManagedState(deps, plan);
+    }
+    const { appEnvironment: environment } = result as Pick<AwsProvisionResult, "appEnvironment">;
+    if (rest.planOnly !== true && closes !== true) {
+      await storeEc2ComposeDeploySecrets(deps, {
+        plan,
+        github: { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        host: HOST,
+        knownHosts: `${HOST} ${HOST_KEY}\n`,
+        services: {},
+        ...(environment === undefined ? {} : { environment }),
+      });
+    }
+    return result;
+  };
+  /** The settings GitHub holds for the deploy. */
+  const settings = () => github.secrets.get(DEPLOY_SECRETS.appEnv) ?? "";
+  return {
+    ...made,
+    passwords,
+    settings,
+    provision,
+    readPlan,
+    fail: (now: boolean) => {
+      fails = now;
+    },
+  };
+}
+
+describe.each(HOSTS)("an app on a server of $id's with its database there (#540)", (host) => {
+  it("sets the password in the approved apply, and deploys with the real addresses", async () => {
+    const { deps, passwords, settings, provision, cloud } = await project(host);
+    expect((await provision()).applied).toBe(true);
+    const [password = "?"] = passwords;
+    expect(password).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(settings()).toContain(
+      `postgresql://opscrew:${password}@db.internal:5432/app?sslmode=require`,
+    );
+    expect(settings()).toContain("rediss://cache.internal:6379");
+    expect(settings()).toContain(APP_SECRET);
+    expect(settings()).toMatch(/^AUTH_SECRET=\S{32,}/m);
+    expect(cloud.calls.map(({ method }) => method)).not.toContain("writeSecrets");
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    const apply = JSON.stringify(requests.filter(({ kind }) => kind === "iac-apply"));
+    expect(apply).toContain("OpsCrew sets a password of its own for the database's user");
+    const texts = JSON.stringify([requests, deps.audit.entries, deps.reporter.text()]);
+    for (const value of [password, APP_SECRET]) expect(texts).not.toContain(value);
+  });
+
+  it("sets nothing again when nothing changed", async () => {
+    const { engine, passwords, settings, provision } = await project(host);
+    await provision();
+    const before = settings();
+    expect((await provision()).applied).toBe(false);
+    expect(engine.applied).toBe(1);
+    expect(passwords).toHaveLength(1);
+    expect(settings()).toBe(before);
+  });
+
+  it("stops before the plan when a value is missing, naming it", async () => {
+    const { engine, provision } = await project(host, { env: {} });
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringContaining("APP_SECRET has no value"),
+    });
+    expect(engine.planned).toEqual([]);
+  });
+
+  it("finishes a first run that stopped at the password, with no change of the infrastructure", async () => {
+    const { deps, engine, passwords, settings, provision, readPlan, fail } = await project(host);
+    fail(true);
+    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    expect(settings()).toBe("");
+    // The apply went through, so its state is there and the next plan finds nothing to change.
+    engine.pending = [];
+    await writeManagedState(deps, await readPlan());
+    fail(false);
+    await provision();
+    expect(passwords).toHaveLength(1);
+    expect(settings()).toContain(`:${passwords[0]}@db.internal`);
+  });
+
+  it("finishes a run whose terminal closed before the deploy had its settings", async () => {
+    const { passwords, settings, provision } = await project(host);
+    await provision({ closes: true });
+    expect(settings()).toBe("");
+    await provision();
+    expect(new Set(passwords).size).toBe(1);
+    expect(settings()).toContain(`:${passwords[0]}@db.internal`);
+  });
+
+  it("refuses a computer without the database's password, before anything", async () => {
+    const { deps, engine, passwords, provision, readPlan } = await project(host);
+    await writeManagedState(deps, await readPlan());
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringMatching(/doesn't have the password.*Nothing was changed\./),
+      hint: expect.stringContaining("opscrew rotate database"),
+    });
+    expect(engine.planned).toEqual([]);
+    expect(passwords).toEqual([]);
+  });
+
+  it("rotates the password: the next provision sets it, and gives it to the deploy", async () => {
+    const { deps, engine, passwords, settings, provision, readPlan } = await project(host);
+    await provision();
+    const { names, hash, next } = await rotateCloudAppSecrets(
+      deps,
+      await readPlan(),
+      ["database"],
+      { engine },
+    );
+    expect({ names, hash }).toEqual({ names: [] });
+    expect(next).toContain("opscrew provision");
+    expect(passwords).toHaveLength(1);
+    await provision();
+    expect(passwords).toHaveLength(2);
+    expect(passwords[1]).not.toBe(passwords[0]);
+    expect(settings()).toContain(`:${passwords[1]}@db.internal`);
+  });
+});

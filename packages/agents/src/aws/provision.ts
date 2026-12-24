@@ -54,14 +54,17 @@ import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provisi
 import {
   gatherManagedValues,
   hasManagedValues,
+  hostValues,
   type ManagedStore,
   managedBuildInputs,
   managedValuesText,
+  requireDatabasePassword,
   storeManagedValues,
 } from "../provision/managed-values";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
+import type { AppEnvironment } from "../shared/app-env";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import { previousOutputs, provisionCommand } from "../shared/managed-cloud";
@@ -74,6 +77,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { awsHostFiles } from "./host";
 import {
@@ -102,7 +106,8 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly secrets?: readonly AwsAppSecretValue[];
   /**
    * How provision asks for the app's values (issue #540). Without it, `secrets` are written as they
-   * are and nothing is gathered. An ec2-compose host's values go with its deploy secrets instead.
+   * are and nothing is gathered. An ec2-compose host's values go with its deploy secrets instead,
+   * gathered here only when AWS runs its database or cache.
    */
   readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
@@ -241,6 +246,8 @@ export interface AwsProvisionResult {
   readonly serverHost?: string;
   /** True when this apply created or replaced `aws_instance.app` (new host, not a legacy one). */
   readonly serverCreated?: boolean;
+  /** An ec2-compose host's app settings with the addresses of its database and cache at AWS. */
+  readonly appEnvironment?: AppEnvironment;
 }
 
 /**
@@ -568,7 +575,7 @@ function awsAppUrl(
   target: AwsTarget,
   outputs: Readonly<Record<string, unknown>>,
 ): string | undefined {
-  const { app_endpoint: address } = outputs;
+  const address = outputs.app_endpoint ?? serverHostOf(outputs);
   if (typeof address !== "string" || address === "") return undefined;
   if (address.includes("://")) return address;
   const plain =
@@ -970,16 +977,36 @@ export async function runAwsProvision(
   }
 
   const again = await provisionCommand(deps);
-  const values = await gatherManagedValues(deps, {
+  const previous = await previousOutputs(
+    options.engine,
+    safeRepoPath(deps.paths.root, plan.infra.dir),
+    deps.env,
+  );
+  /** An ec2-compose host whose database or cache AWS runs. */
+  const hosts =
+    ec2Compose &&
+    options.valueServices !== undefined &&
+    Object.keys(managedAppServices(plugin, target)).length > 0;
+  if (hosts) await requireDatabasePassword(deps, previous);
+  const gathered = await gatherManagedValues(deps, {
     plan,
     plugin,
-    connector: awsStoreReader(deps, plan, target, connector),
+    // What the host's deploy secrets hold can't be read, so a value missing here is missing.
+    connector: hosts
+      ? { storedSecrets: async () => [] }
+      : awsStoreReader(deps, plan, target, connector),
     region: target.region,
     appUrl: (outputs) => awsAppUrl(target, outputs),
     planOnly: options.planOnly === true,
-    ...(gathers ? { services: options.valueServices } : { secrets: secretValues }),
+    ...(gathers || hosts ? { services: options.valueServices } : { secrets: secretValues }),
     again,
   });
+  const values = hosts ? hostValues(gathered) : gathered;
+  /** The host's settings, once the outputs have the addresses. */
+  const hostSettings = async (outputs: Readonly<Record<string, unknown>>) =>
+    hosts && gathered.environment !== undefined
+      ? { appEnvironment: await gathered.environment(outputs) }
+      : {};
   /** The names both renders attach: an ec2-compose host's go with its deploy. */
   const secretNames = ec2Compose ? awsSecretNames(plan) : values.names;
 
@@ -1002,11 +1029,6 @@ export async function runAwsProvision(
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
     : "";
   const web = requireWebProcess(plan, "the AWS render");
-  const previous = await previousOutputs(
-    options.engine,
-    safeRepoPath(deps.paths.root, plan.infra.dir),
-    deps.env,
-  );
   // The target as rendered: with the names CloudFront may serve now.
   const lookup = options.resolveCname ?? resolveCname;
   const staged = await withValidatedNames(plan, target, previous, lookup);
@@ -1269,6 +1291,7 @@ export async function runAwsProvision(
       writtenSecretNames: [],
       dnsRecords: dns.records,
       ...(serverHost === undefined ? {} : { serverHost }),
+      ...(await hostSettings(outputs)),
     };
   }
 
@@ -1335,7 +1358,7 @@ export async function runAwsProvision(
   }
 
   const writtenSecretNames = await storeManagedValues(deps, {
-    ...(gathers
+    ...(gathers || hosts
       ? awsValueStore(deps, { plan, target, connector })
       : {
           provider: "aws",
@@ -1380,5 +1403,6 @@ export async function runAwsProvision(
     dnsRecords: dns.records,
     ...(serverHost === undefined ? {} : { serverHost }),
     ...(serverCreated ? { serverCreated: true } : {}),
+    ...(await hostSettings(applyResult.outputs)),
   };
 }

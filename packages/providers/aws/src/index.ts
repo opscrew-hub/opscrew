@@ -7,6 +7,7 @@ import {
   type ManagedCloudProviderDefinition,
 } from "@opscrew/contracts";
 import { AwsTargetSchema, type ProjectFacts, type Requirements } from "@opscrew/plan-schema";
+import { awsAppServices } from "./app-services";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
 import { ecsAutoscaleConfig, ecsAutoscaleSummary } from "./ecs-autoscale";
@@ -145,6 +146,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       warnings: result.warnings,
     };
   },
+  appServices: ({ target }) => awsAppServices(AwsTargetSchema.parse(target)),
   renderHcl: (input) => {
     const [owner = "owner", repo = input.appName] = input.githubRepo.split("/");
     return renderAwsHcl({

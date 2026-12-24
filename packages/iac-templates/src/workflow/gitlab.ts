@@ -269,7 +269,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       ...builderCheck,
       ...registrySetup(plan),
       registryLogin,
-      ...dockerBuildLines(plan, commitTag),
+      ...dockerBuildLines(plan, commitTag, undefined, "$CI_COMMIT_SHA"),
       `docker push "${commitTag}"`,
       `DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'echo "APP_IMAGE=$DIGEST" > build.env',
@@ -290,14 +290,16 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     },
     rules: deployRules,
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
-    script: server.toServer({
-      before: sshDirLines,
-      guards,
-      checks: server.deployChecks("deploy.env"),
-      pulled: [],
-      args: '"$APP_IMAGE"',
-      report: "deploy.env",
-    }),
+    script: server
+      .toServer({
+        before: sshDirLines,
+        guards,
+        checks: server.deployChecks("deploy.env"),
+        pulled: [],
+        args: '"$APP_IMAGE"',
+        report: "deploy.env",
+      })
+      .concat(server.deployed('"$APP_IMAGE"')),
     artifacts: { reports: { dotenv: "deploy.env" } },
   };
 
@@ -337,14 +339,16 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     },
     rules: [CLOUD_JOB_SKIP, { if: rollbackIf }],
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
-    script: server.toServer({
-      before: sshDirLines,
-      guards,
-      checks: server.rollbackChecks("input"),
-      pulled: server.rollbackPulled("rollback.env"),
-      args: '"$TARGET_IMAGE" rollback',
-      report: "rollback.env",
-    }),
+    script: server
+      .toServer({
+        before: sshDirLines,
+        guards,
+        checks: server.rollbackChecks("input"),
+        pulled: server.rollbackPulled("rollback.env"),
+        args: '"$TARGET_IMAGE" rollback',
+        report: "rollback.env",
+      })
+      .concat(server.deployed('"$TARGET_IMAGE"')),
     artifacts: { reports: { dotenv: "rollback.env" } },
   };
 

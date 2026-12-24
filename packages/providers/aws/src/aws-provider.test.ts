@@ -21,7 +21,7 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
     expect(AWS_MANAGED_PROVIDER.presets).toEqual(["lean", "balanced", "production-ha"]);
   });
 
-  it("picks Lambda Web Functions (Oct 2026) for lean low-traffic Node.js HTTP apps with no NAT trap", () => {
+  it("picks one EC2 server for a lean app with a database, which only a server in its network reaches", () => {
     const out = designAwsTarget({
       facts: {
         appKind: "api",
@@ -39,15 +39,33 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
       preset: "lean",
     });
 
-    expect(out.target.compute).toBe("lambda-web");
+    expect(out.target.compute).toBe("ec2-compose");
     expect(out.target.components.network?.config.natGateway).toBe(false);
     expect(out.target.components.database?.service).toBe("rds-postgres");
     expect(out.target.components.secrets?.service).toBe("ssm-parameter-store-standard");
     expect(out.target.components.edge?.service).toBe("cloudflare-dns-acm");
-    expect(out.totalMonthlyUsd).toBeLessThan(20);
+    expect(out.totalMonthlyUsd).toBeLessThan(30);
   });
 
-  it("picks ECS Fargate + Aurora Serverless v2 + Valkey noeviction + NAT for production-ha with workers", () => {
+  it("picks Lambda Web Functions (Oct 2026) for a lean low-traffic Node.js app only when it reads no variable", () => {
+    const design = (envVars: { name: string }[]) =>
+      designAwsTarget({
+        facts: { appKind: "api", languages: ["typescript"], services: [], cronJobs: [], envVars },
+        requirements: {
+          region: "us-east",
+          expectedMonthlyUsers: "<1k",
+          uptime: "best-effort",
+          dataCriticality: "none",
+          budgetMonthly: { amount: 20, currency: "USD" },
+        },
+        preset: "lean",
+      }).target.compute;
+    expect(design([])).toBe("lambda-web");
+    // Lambda hands the app none of its values: its code would have to read the store itself.
+    expect(design([{ name: "API_KEY" }])).toBe("lightsail-containers");
+  });
+
+  it("picks ECS Fargate + RDS in two zones + Valkey noeviction + NAT for production-ha with workers", () => {
     const out = designAwsTarget({
       facts: {
         appKind: "fullstack",
@@ -78,11 +96,16 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
 
     expect(out.target.region).toBe("eu-central-1");
     expect(out.target.compute).toBe("ecs-fargate");
-    expect(out.target.components.database?.service).toBe("aurora-postgres-serverless-v2");
+    expect(out.target.components.database).toMatchObject({
+      service: "rds-postgres",
+      config: { instanceClass: "db.t4g.small", multiAz: true },
+    });
     expect(out.target.components.cache?.service).toBe("elasticache-valkey-node");
     expect(out.target.components.cache?.config.maxmemoryPolicy).toBe("noeviction");
-    expect(out.target.components.storage?.service).toBe("s3-cloudfront-oac");
-    expect(out.target.components.cron?.service).toBe("eventbridge-scheduler");
+    // Neither is made on AWS, so neither has a price, and the design says so.
+    expect(out.target.components).not.toHaveProperty("storage");
+    expect(out.target.components).not.toHaveProperty("cron");
+    expect(out.warnings.join("\n")).toMatch(/creates no bucket[\s\S]*scheduled jobs/);
     expect(out.target.components.network?.config.natGateway).toBe(true);
     expect(out.warnings.some((w) => w.includes("NAT Gateway"))).toBe(true);
   });
@@ -128,6 +151,14 @@ describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () 
   });
 });
 
+const BUCKET = {
+  service: "s3-cloudfront-oac",
+  why: "fixture",
+  monthlyCostUsd: 0.5,
+  config: {},
+  alternatives: [],
+};
+
 describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
   it("renders readable HCL with strict immutable-ID OIDC, private DB, S3 Block Public Access, explicit log retention, and zero secrets in state", () => {
     const designed = designAwsTarget({
@@ -154,7 +185,11 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
       appName: "shop",
       environment: "prod",
       infraDir: "infra",
-      target: designed.target,
+      // The bucket of an app that OpsCrew 0.2.17 or before designed.
+      target: {
+        ...designed.target,
+        components: { ...designed.target.components, storage: BUCKET },
+      },
       github: {
         owner: "acme",
         repo: "shop",
@@ -306,7 +341,13 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     expect(ec2Compute).toContain('resource "aws_instance" "app"');
     expect(ec2Compute).not.toContain("aws_ecs_service");
 
-    const lambda = applyAwsOverrides(designed.target, ["compute.service=lambda-web"]).target;
+    expect(() => applyAwsOverrides(designed.target, ["compute.service=lambda-web"])).toThrow(
+      /can't reach the database/,
+    );
+    const { database: _made, ...others } = designed.target.components;
+    const lambda = applyAwsOverrides({ ...designed.target, components: others }, [
+      "compute.service=lambda-web",
+    ]).target;
     const lambdaCompute =
       renderAwsHcl({
         appName: "shop",
@@ -326,7 +367,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
       facts: {
         appKind: "api",
         languages: ["typescript"],
-        services: [{ kind: "postgres", evidence: ["pg"] }],
+        services: [],
         cronJobs: [],
       },
       requirements: {

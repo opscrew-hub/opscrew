@@ -68,7 +68,7 @@ export async function withManagedApp(
   const releaseCommand = releaseCommandInImage(facts, plan.app.build);
   if (releaseCommand !== undefined) {
     warnings.push(
-      `OpsCrew doesn't run the app's database migrations on ${cloud} yet. Run \`${releaseCommand}\` in the app's start command, before the app itself.`,
+      `OpsCrew doesn't run the app's database migrations on ${cloud}. Run \`${releaseCommand}\` in the app's start command, before the app itself.`,
     );
   }
 

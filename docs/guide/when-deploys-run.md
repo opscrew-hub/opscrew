@@ -179,6 +179,59 @@ Actions. These always deploy in full on each push that starts their workflow: a 
 Pipelines and Bitbucket Pipelines. A promoted environment has no push trigger, and a preview
 environment builds each pull request.
 
+## Which version a run put live
+
+On a server, or the computer you work on, every deploy says in one fixed line of its log which
+image it put live. GitHub, Forgejo and Gitea write it into the run's summary too:
+
+```text
+opscrew-deployed: prod 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d sha256:12ab34cd56ef12ab34cd56ef12ab34cd56ef12ab34cd56ef12ab34cd56ef12ab
+opscrew-deployed: prod none held
+```
+
+- **The first form** names the environment, the commit the image was built from, and the image's
+  digest. It comes once the new version passed its health check. After a rollback or a promotion it
+  names the older commit. The commit is `-` when the image doesn't say it: GitLab, Azure DevOps and
+  Bitbucket read it from the image, and one built before OpsCrew 0.2.18 doesn't have it.
+- **The second form** means the run put nothing live, and why: `waiting` (a move holds the app),
+  `paused` (deploys are paused) or `held` (a restore, a credential rotation or a database promotion
+  holds the app). A deploy that a hold refuses fails, and still prints this form.
+- **During a move** to another server (`opscrew retarget`), the runs that deploy to the new server
+  say `waiting`, also one that starts the app there: the move checks the app itself and can still go
+  back. The first deploy after the switch is the first run that names the version. Hold your pushes
+  between the maintenance window and the switch: a run then fails its check through your domain,
+  which still leads to the stopped old side.
+- **When a Docker game server moves** with `opscrew game migrate`, its run on the copied data starts
+  and checks the game itself, so it names the version. If the migration is then rolled back or
+  aborted, the native game runs again and no run says so: the last line no longer holds.
+- **An app that runs on several servers** gets the line once for each of them. A copy that the
+  autoscaler keeps stopped counts too: it has the new version for when it starts.
+- **No line** comes from a run that skipped its deploy, from a canary's start, or from a deploy that
+  failed before the new version passed its check. A later step can still fail after the line.
+
+On GitLab and Azure DevOps the deploy job prints the line after the health check on the server. The
+check of your public address is a later job, so look at that one too. A native game server, Portainer,
+a hosting account, a site without a server and the managed clouds don't print the line.
+
+A program that reads the line should follow these rules, since your app's build and its own commands
+can print text that looks the same:
+
+- **Read only the deploy job's log.** On GitHub, Forgejo and Gitea, take the first form only from the
+  step **Say what was deployed**. When deploys are paused there, the deploy job doesn't run, and the
+  job **Report the deploy pause** prints the second form.
+- **Trust the first form only when the job succeeded.**
+- **Match the whole line,** after you remove the time the Git host puts before it. `prod` is the
+  environment's name:
+
+  ```text
+  ^opscrew-deployed: prod ([0-9a-f]{40}|-) (sha256:[0-9a-f]{64}|-)$
+  ^opscrew-deployed: prod none (waiting|paused|held)$
+  ```
+
+- **Take the last line that matches.**
+- **Don't rely on the run's summary alone.** The line is missing there when the summary couldn't be
+  written.
+
 ## Pushes with many files
 
 [GitHub](https://github.com/) looks at only the first 3,000 changed files of a push when it checks a workflow's paths. A

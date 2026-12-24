@@ -212,6 +212,8 @@ function xmlBlocks(xml: string, tag: string): string[] {
 const LOG_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 /** The most pages one read of the log lines, or of the backups, asks for. */
 const MAX_PAGES = 20;
+/** How often RDS is asked whether it has a new password: for ten minutes at most. */
+const PASSWORD_POLL_MS = 5_000;
 /** The most services one `DescribeServices` takes. */
 const SERVICES_AT_ONCE = 10;
 
@@ -251,6 +253,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxPollAttempts = deps.maxPollAttempts ?? 12;
+  const passwordPolls = deps.maxPollAttempts ?? 120;
   const defaultRegion = deps.env.AWS_REGION?.trim() || "us-east-1";
 
   /**
@@ -671,6 +674,80 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
       // Sort newest snapshot first.
       return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+
+    async storedSecrets(input): Promise<readonly string[]> {
+      // Names only: SSM's values stay encrypted. OpsCrew reads the bundle's keys itself.
+      const stored = new Set<string>();
+      const path = `/opscrew/${input.appName}/${input.environment}`;
+      let token: string | undefined;
+      do {
+        const data = await callJsonApi({
+          service: "ssm",
+          region: input.region,
+          target: "AmazonSSM.GetParametersByPath",
+          payload: {
+            Path: path,
+            WithDecryption: false,
+            ...(token === undefined ? {} : { NextToken: token }),
+          },
+        });
+        for (const one of Array.isArray(data.Parameters) ? data.Parameters : []) {
+          if (isPlainObject(one) && typeof one.Name === "string") {
+            stored.add(one.Name.slice(path.length + 1));
+          }
+        }
+        token =
+          typeof data.NextToken === "string" && data.NextToken !== "" ? data.NextToken : undefined;
+      } while (token !== undefined);
+      return input.names.filter((name) => stored.has(name));
+    },
+
+    async setDatabasePassword(input): Promise<void> {
+      deps.redactor.addLiteral(input.password, "database-password");
+      const read = async () => {
+        const xml = await callQueryApi({
+          service: "rds",
+          region: input.region,
+          params: {
+            Action: "DescribeDBInstances",
+            Version: "2014-10-31",
+            DBInstanceIdentifier: input.instance,
+          },
+        });
+        const pending = xmlBlocks(xml, "PendingModifiedValues").join("");
+        return {
+          status: xmlTag(xml, "DBInstanceStatus") ?? "unknown",
+          managed: xml.includes("<MasterUserSecret>"),
+          pending: pending.includes("MasterUserPassword"),
+        };
+      };
+      /** Waits until RDS can take a change, or has made this one. */
+      const settled = async (done: (state: Awaited<ReturnType<typeof read>>) => boolean) => {
+        for (let attempt = 0; attempt < passwordPolls; attempt++) {
+          const state = await read();
+          if (state.status === "available" && done(state)) return state;
+          await sleep(PASSWORD_POLL_MS);
+        }
+        throw new AwsProviderError(
+          "PROVIDER_ERROR",
+          `RDS didn't finish the change of ${input.instance} in time.`,
+        );
+      };
+      const { managed } = await settled(() => true);
+      await callQueryApi({
+        service: "rds",
+        region: input.region,
+        params: {
+          Action: "ModifyDBInstance",
+          Version: "2014-10-31",
+          DBInstanceIdentifier: input.instance,
+          ...(managed ? { ManageMasterUserPassword: "false" } : {}),
+          MasterUserPassword: input.password,
+          ApplyImmediately: "true",
+        },
+      });
+      await settled((state) => !state.managed && !state.pending);
     },
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {

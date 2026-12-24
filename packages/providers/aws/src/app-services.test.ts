@@ -1,0 +1,240 @@
+import type { FetchLike } from "@opscrew/contracts";
+import type { AwsTarget } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { createAwsConnector } from "./connector";
+import { AWS_MANAGED_PROVIDER, applyAwsOverrides, designAwsTarget, renderAwsHcl } from "./index";
+
+const PASSWORD = "Synthetic0Password0For0Tests0Only";
+
+function design(services: string[], preset: "lean" | "balanced" | "production-ha" = "balanced") {
+  return designAwsTarget({
+    facts: {
+      appKind: "fullstack",
+      languages: ["typescript"],
+      services: services.map((kind) => ({ kind, evidence: [kind] })) as never,
+      cronJobs: [],
+    },
+    requirements: {
+      region: "eu-central",
+      expectedMonthlyUsers: "1k-10k",
+      uptime: "standard",
+      dataCriticality: "important",
+      budgetMonthly: { amount: 100, currency: "USD" },
+    },
+    preset,
+  });
+}
+
+function render(target: AwsTarget, appName = "shop") {
+  const files = renderAwsHcl({
+    appName,
+    environment: "prod",
+    infraDir: "infra",
+    target,
+    github: { owner: "acme", repo: "shop", environmentName: "prod" },
+    sshAllowedCidrs: ["0.0.0.0/0"],
+  });
+  return (name: string) => files.find(({ path }) => path === `infra/${name}`)?.content;
+}
+
+describe("the database and cache OpsCrew makes on AWS (#540)", () => {
+  it.each([
+    ["postgres", 5432],
+    ["mysql", 3306],
+  ] as const)("makes RDS for %s, and no password is in its files", (engine, port) => {
+    const { target } = design([engine]);
+    expect(AWS_MANAGED_PROVIDER.appServices?.({ target })).toEqual({ database: { engine } });
+    const file = render(target);
+    const database = file("database.tf") ?? "";
+    expect(database).toMatch(/username\s+= "opscrew"/);
+    expect(database).toMatch(/db_name\s+= "app"/);
+    expect(database).toContain(`from_port       = ${port}`);
+    // The first password is AWS's own, and turning that off is OpsCrew's doing, not a drift.
+    expect(database).toMatch(/ignore_changes = \[[^\]]*manage_master_user_password/);
+    const all = ["database.tf", "outputs.tf", "variables.tf", "compute.tf"].map(file).join("\n");
+    const named = all.match(/^\s*\w*(?:password|secret_string|auth_token)\w*\s*=.*$/gm) ?? [];
+    expect(named.map((line) => line.trim())).toEqual(["manage_master_user_password = true"]);
+    const outputs = file("outputs.tf") ?? "";
+    for (const name of ["host", "port", "name", "user", "instance"]) {
+      expect(outputs).toContain(`output "database_${name}"`);
+    }
+    // In the plan, so the approved hash covers it.
+    expect(outputs).toMatch(/output "opscrew_after_apply"[\s\S]*sets a password of its own/);
+  });
+
+  it("makes one Valkey node with TLS that only the app reaches, and it drops no queued job", () => {
+    const { target } = design(["redis", "queue"]);
+    expect(AWS_MANAGED_PROVIDER.appServices?.({ target })).toEqual({ cache: { tls: true } });
+    const file = render(target);
+    const cache = file("cache.tf") ?? "";
+    expect(cache).toContain("transit_encryption_enabled = true");
+    expect(cache).toContain("num_cache_clusters         = 1");
+    expect(cache).toContain('value = "noeviction"');
+    expect(cache).toContain("security_groups = [aws_security_group.app.id]");
+    expect(file("outputs.tf")).toContain('output "cache_host"');
+    expect(file("database.tf")).toBeUndefined();
+    expect(render(design(["redis"]).target)("cache.tf")).toContain('value = "volatile-lru"');
+  });
+
+  it("keeps the cache's id within AWS's 40 characters, one per app", () => {
+    const { target } = design(["redis"]);
+    const id = (app: string) =>
+      /replication_group_id\s+= "([^"]+)"/.exec(render(target, app)("cache.tf") ?? "")?.[1] ?? "";
+    expect(id("shop")).toBe("opscrew-shop-prod");
+    const long = "a-shop-with-a-rather-long-name-of-forty";
+    expect(id(`${long}1`)).toMatch(/^[a-z][a-z0-9-]{0,39}$/);
+    expect(id(`${long}1`)).not.toBe(id(`${long}2`));
+  });
+
+  it("leaves an app without them as it was", () => {
+    const file = render(design([]).target);
+    expect(file("cache.tf")).toBeUndefined();
+    expect(file("database.tf")).toBeUndefined();
+    expect(file("outputs.tf")).not.toMatch(/database_|cache_|opscrew_after_apply/);
+  });
+
+  it("designs nothing it doesn't make, and says what the user gives instead", () => {
+    const { target, warnings } = design(["clickhouse", "s3"]);
+    expect(target.components).not.toHaveProperty("database");
+    expect(target.components).not.toHaveProperty("storage");
+    expect(warnings.join("\n")).toMatch(/uses clickhouse[\s\S]*creates no bucket/);
+  });
+
+  it.each([
+    ["database", "aurora-postgres-serverless-v2"],
+    ["database", "documentdb"],
+    ["cache", "elasticache-valkey-serverless"],
+  ])("refuses a %s sold as %s before anything is planned", (component, service) => {
+    const { target } = design(["postgres", "redis"]);
+    expect(() => applyAwsOverrides(target, [`${component}.service=${service}`])).toThrow(
+      /doesn't set up on AWS/,
+    );
+    const part = target.components[component];
+    if (part === undefined) throw new Error("no such component");
+    const components = { ...target.components, [component]: { ...part, service } };
+    expect(() => render({ ...target, components })).toThrow(/doesn't set up on AWS/);
+  });
+
+  it("moves a lean app from one server to ECS on EC2 on an instance its tasks fit", () => {
+    const { target } = design(["postgres"], "lean");
+    expect(target.compute).toBe("ec2-compose");
+    const moved = applyAwsOverrides(target, ["compute.service=ecs-ec2"]).target;
+    expect(moved.components.compute?.config.instanceType ?? "t4g.medium").toBe("t4g.medium");
+    const picked = ["compute.instanceType=t4g.large", "compute.service=ecs-ec2"];
+    expect(applyAwsOverrides(target, picked).target.components.compute?.config).toMatchObject({
+      instanceType: "t4g.large",
+    });
+  });
+
+  it("refuses a size it has no price for", () => {
+    const { target } = design(["postgres", "redis"]);
+    for (const set of ["database.instanceClass=db.r8g.large", "cache.nodeType=cache.r7g.large"]) {
+      expect(() => applyAwsOverrides(target, [set])).toThrow(/has no price for/);
+    }
+    const small = applyAwsOverrides(target, ["database.instanceClass=db.t4g.small"]);
+    expect(small.deltaMonthlyUsd).toBeGreaterThan(0);
+  });
+});
+
+const redactor = (literals: string[] = []) => ({
+  addLiteral: (value: string) => void literals.push(value),
+  redact: (text: string) => text,
+  redactDeep: <T>(value: T) => value,
+});
+
+const env = { AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "synthetic" };
+
+const answer = (text: string) =>
+  ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => text,
+    json: async () => JSON.parse(text),
+  }) as never;
+
+describe("the RDS user's password (#540)", () => {
+  /** An RDS whose answers follow the change OpsCrew asks for. */
+  function rds(managed: boolean) {
+    const bodies: string[] = [];
+    const literals: string[] = [];
+    const state = { managed, changing: 0 };
+    const fetch: FetchLike = async (_url, init) => {
+      const body = String(init?.body ?? "");
+      bodies.push(body);
+      if (body.includes("Action=ModifyDBInstance")) {
+        Object.assign(state, { managed: false, changing: 2 });
+        return answer("<R></R>");
+      }
+      const { changing } = state;
+      if (changing > 0) state.changing -= 1;
+      const status = changing === 1 ? "modifying" : "available";
+      const secret = state.managed
+        ? "<MasterUserSecret><SecretArn>a</SecretArn></MasterUserSecret>"
+        : "";
+      const pending = changing > 0 ? "<MasterUserPassword>****</MasterUserPassword>" : "";
+      return answer(
+        `<R><DBInstance><DBInstanceStatus>${status}</DBInstanceStatus>${secret}<PendingModifiedValues>${pending}</PendingModifiedValues></DBInstance></R>`,
+      );
+    };
+    const connector = createAwsConnector({
+      fetch,
+      env,
+      redactor: redactor(literals),
+      sleep: async () => undefined,
+    });
+    const set = () =>
+      connector.setDatabasePassword?.({
+        region: "eu-central-1",
+        instance: "opscrew-shop-prod",
+        user: "opscrew",
+        password: PASSWORD,
+      });
+    const change = () =>
+      new URLSearchParams(bodies.find((body) => body.includes("ModifyDBInstance")));
+    return { bodies, literals, set, change };
+  }
+
+  it("replaces the one AWS keeps, and waits until RDS has it", async () => {
+    const { bodies, literals, set, change } = rds(true);
+    await set();
+    expect(change().get("ManageMasterUserPassword")).toBe("false");
+    expect(change().get("MasterUserPassword")).toBe(PASSWORD);
+    expect(change().get("ApplyImmediately")).toBe("true");
+    expect(literals).toContain(PASSWORD);
+    // One look before the change, then until neither the change nor its status is pending.
+    expect(bodies.filter((body) => body.includes("DescribeDBInstances"))).toHaveLength(4);
+  });
+
+  it("sets its own again without a word about who keeps it", async () => {
+    const { set, change } = rds(false);
+    await set();
+    expect(change().has("ManageMasterUserPassword")).toBe(false);
+  });
+});
+
+describe("which values SSM holds (#540)", () => {
+  it("reads the names of every page, and asks for no value", async () => {
+    const asked: Record<string, unknown>[] = [];
+    const named = (names: string[]) =>
+      names.map((name) => ({ Name: `/opscrew/shop/prod/${name}`, Value: "encrypted" }));
+    const fetch: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      asked.push(body);
+      return answer(
+        JSON.stringify(
+          body.NextToken === undefined
+            ? { Parameters: named(["A"]), NextToken: "more" }
+            : { Parameters: named(["B", "OTHER"]) },
+        ),
+      );
+    };
+    const connector = createAwsConnector({ fetch, env, redactor: redactor() });
+    const input = { region: "eu-central-1", appName: "shop", environment: "prod" };
+    expect(await connector.storedSecrets?.({ ...input, names: ["A", "B", "C"] })).toEqual([
+      "A",
+      "B",
+    ]);
+    expect(asked.map((body) => body.WithDecryption)).toEqual([false, false]);
+  });
+});

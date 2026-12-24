@@ -147,6 +147,14 @@ function sampleArchitecture(): Architecture {
   };
 }
 
+/** Writes the analysis of an app without a database or cache, which Lambda and Lightsail can run. */
+async function withoutServices(deps: PhaseDeps): Promise<void> {
+  await writeArtifact("architecture", deps.paths.files.architecture, {
+    ...sampleArchitecture(),
+    facts: { ...sampleFacts(), services: [] },
+  });
+}
+
 /** Writes the app's analysis with the frameworks `frameworks`. */
 async function analyzedAs(deps: PhaseDeps, frameworks: ProjectFacts["frameworks"]): Promise<void> {
   await writeArtifact("architecture", deps.paths.files.architecture, {
@@ -415,14 +423,36 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       optionId: "aws-balanced",
       allowWorkspaceFallback: true,
     });
-    // Nothing on AWS fills a value for the app (not even DATABASE_URL from RDS), and the port is
-    // the plan's own.
+    // OpsCrew fills the addresses of the database and cache it makes (#540), and the port is the
+    // plan's own.
     expect(plan.app.env).toEqual([
       { name: "APP_SECRET", secret: true, source: "user" },
-      { name: "DATABASE_URL", secret: true, source: "user" },
+      { name: "DATABASE_URL", secret: true, source: "derived" },
       { name: "LOG_LEVEL", secret: false, source: "user", optional: true },
+      { name: "REDIS_URL", secret: true, source: "derived" },
     ]);
-    expect(awsSecretNames(plan)).toEqual(["APP_SECRET", "DATABASE_URL"]);
+    expect(awsSecretNames(plan)).toEqual(["APP_SECRET", "DATABASE_URL", "REDIS_URL"]);
+  });
+
+  it("keeps the bucket an earlier OpsCrew planned on a re-design, so no provision deletes it (#540)", async () => {
+    const { deps } = await createTestDeps();
+    const design = () =>
+      runAwsDesign(deps, { optionId: "aws-balanced", allowWorkspaceFallback: true });
+    const { plan } = await design();
+    expect(plan.target).not.toHaveProperty("components.storage");
+    const storage = {
+      service: "s3-cloudfront-oac",
+      why: "fixture",
+      monthlyCostUsd: 0.5,
+      config: {},
+      alternatives: [],
+    };
+    const target = plan.target as Extract<DeployPlan["target"], { provider: "aws" }>;
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      target: { ...target, components: { ...target.components, storage } },
+    });
+    expect((await design()).target.components.storage).toEqual(storage);
   });
 
   it("keeps the user's app.env on a re-design, and adds only what a later analysis found (#87)", async () => {
@@ -477,6 +507,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       "SMTP_PASSWORD",
       "DATABASE_URL",
       "STRIPE_KEY",
+      "REDIS_URL",
     ]);
   });
 
@@ -773,6 +804,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
 
   it("hands a Lightsail deploy the names of the secrets it reads at run time (#87)", async () => {
     const { deps, root } = await createTestDeps();
+    await withoutServices(deps);
     const designed = await runAwsDesign(deps, {
       optionId: "aws-lean",
       setFlags: ["compute.service=lightsail-containers"],
@@ -1427,6 +1459,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       ["aws-lean", ["compute.service=lightsail-containers"]],
     ] as const) {
       const { deps, root } = await createTestDeps();
+      if (optionId === "aws-lean") await withoutServices(deps);
       const designed = await runAwsDesign(deps, {
         optionId,
         setFlags: [...setFlags],
@@ -1843,14 +1876,12 @@ describe("opscrew provision on AWS passes the app's secret values from the envir
       { services: { engine: async () => engine } },
     );
 
-    // DATABASE_URL has no value in the environment, so nothing is written for it, and it says so.
+    // The fake apply gives no address, so nothing is written for the database, and it says so.
     expect(vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets).toEqual([
       { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET", value },
     ]);
     expect(deps.reporter.warn).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /^DATABASE_URL has no value here, and OpsCrew can't tell whether .+ has it\. The app needs it to start\.$/,
-      ),
+      expect.stringContaining("doesn't know the address for DATABASE_URL and REDIS_URL yet"),
     );
     // The value is hidden from anything OpsCrew prints.
     expect(deps.redactor.redact(`token ${value}`)).not.toContain(value);
@@ -2093,12 +2124,9 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
 
   it("a worker the user added steers lean away from Lambda and Lightsail, and adds no cache", async () => {
     const { deps } = await createTestDeps();
-    // An app without Redis: only a job library the analysis finds may add a queue cache.
+    // Only a job library the analysis finds may add a queue cache.
     const facts = sampleFacts();
-    await writeArtifact("architecture", deps.paths.files.architecture, {
-      ...sampleArchitecture(),
-      facts: { ...facts, services: facts.services.filter((s) => s.kind !== "redis") },
-    });
+    await withoutServices(deps);
     const first = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
     expect(first.target.components.cache).toBeUndefined();
     expect(["lambda-web", "lightsail-containers"]).toContain(first.target.compute);
@@ -2145,6 +2173,11 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     await withWorkers(deps);
     const lean = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
     expect(lean.target.compute).toBe("ec2-compose");
+    const analyzed = await readArtifact("architecture", deps.paths.files.architecture);
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...analyzed,
+      facts: { ...analyzed.facts, services: [] },
+    });
 
     for (const service of ["lambda-web", "lightsail-containers"]) {
       await expect(
@@ -2155,7 +2188,8 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
         }),
       ).rejects.toThrow(
         new RegExp(
-          `workers \\(worker\\) would never run[\\s\\S]*only the web process on ${service}`,
+          // Or, for a worker whose jobs need a queue, that it can't reach the cache.
+          `workers \\(worker\\) would never run[\\s\\S]*only the web process on ${service}|An app on ${service} can't reach`,
         ),
       );
     }
@@ -2474,6 +2508,7 @@ describe("AWS lambda-web plans its function once the app's first image exists (#
 
   async function lambda() {
     const { deps, root } = await createTestDeps();
+    await withoutServices(deps);
     const designed = await runAwsDesign(deps, {
       optionId: "aws-lean",
       setFlags: ["compute.service=lambda-web"],
@@ -2565,7 +2600,7 @@ describe("opscrew provision readies an ec2-compose host for its deploy (#87)", (
     let clock = 0;
 
     await runProvision(
-      { ...deps, runner: host.runner() },
+      { ...deps, runner: host.runner(), env: { ...deps.env, APP_SECRET: "synthetic" } },
       {
         services: {
           engine: async () => engine,
