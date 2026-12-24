@@ -81,6 +81,8 @@ export interface VersionList {
   skipped?: string;
   /** The digests its crash-loop rollback took back; absent when none is known. */
   tookBack?: readonly string[];
+  /** The digests that kept restarting there without being taken back; absent when none is known. */
+  keptRestarting?: readonly string[];
   /** The digest `opscrew-<env>-previous` names, even when that image is not listed. */
   previous?: string;
 }

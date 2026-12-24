@@ -218,7 +218,7 @@ export async function listVersions(
 
   const labelled = described.get(label)?.digest;
   const release = (await ctx.runs?.(labelled)) ?? { state: "labelled" as const };
-  const { tookBack = [] } = release;
+  const { tookBack = [], keptRestarting } = release;
   const runningDigest = "digest" in release ? release.digest : labelled;
   const previousDigest = described.get(`${label}-previous`)?.digest;
   const running = versions.find((version) => version.digest === runningDigest);
@@ -258,6 +258,7 @@ export async function listVersions(
           skipped: `The version to go back to skips ${shortDigest(skipped.digest)}, which ${environment}'s crash-loop rollback took back.`,
         }),
     ...(tookBack.length === 0 ? {} : { tookBack }),
+    ...(keptRestarting === undefined ? {} : { keptRestarting }),
     ...(previousDigest !== undefined ? { previous: previousDigest } : {}),
   };
 }

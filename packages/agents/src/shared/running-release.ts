@@ -128,11 +128,16 @@ export type RunningRelease = (
    * as after an older OpsCrew's deploys; its controller never went back from the labelled one.
    */
   | { state: "unrecorded"; digest: string }
-  /** The server couldn't be asked. */
-  | { state: "unread"; why: string }
+  /** The server couldn't be asked. `names`: its `.env`'s digest, when that isn't the label's. */
+  | { state: "unread"; why: string; names?: string }
 ) & {
   /** Every digest the controller ever went back from, when there is one. */
   tookBack?: readonly string[];
+  /**
+   * Every digest that kept restarting there without the controller going back from it, when there
+   * is one: no deploy of it that finished later is on record.
+   */
+  keptRestarting?: readonly string[];
 };
 
 /** What isn't simply the labelled image: the states {@link releaseText} words. */
@@ -190,6 +195,17 @@ function wentBackFrom(
   };
 }
 
+/**
+ * The controller's last action on `digest` while that crash-looped and it couldn't go back, unless
+ * the last finished deploy is a later one of `digest`: that passed its checks after the crash loop.
+ */
+function stuckOn(read: ServerRelease, digest: string): ControllerActionEntry | undefined {
+  const { finished } = read;
+  const since = finished === "unreadable" || finished?.digest !== digest ? undefined : finished.at;
+  const stuck = actionOn(read, digest, COULD_NOT_GO_BACK);
+  return stuck !== undefined && (since === undefined || since <= stuck.time) ? stuck : undefined;
+}
+
 /** The crash loop the controller recorded of `digest`, the one the server names, if any. */
 function crashOf(
   deps: Pick<PhaseDeps, "redactor">,
@@ -197,11 +213,8 @@ function crashOf(
   digest: string,
   tookBack: readonly string[],
 ): Crash | undefined {
-  const { finished } = read;
-  const since = finished === "unreadable" || finished?.digest !== digest ? undefined : finished.at;
-  const stuck = actionOn(read, digest, COULD_NOT_GO_BACK);
-  // A deploy of it that finished later passed its checks after that crash loop.
-  if (stuck !== undefined && (since === undefined || since <= stuck.time)) {
+  const stuck = stuckOn(read, digest);
+  if (stuck !== undefined) {
     return {
       tookBack: false,
       at: stuck.time,
@@ -255,9 +268,19 @@ export async function runningRelease(
   }
   const { crashLoop } = read;
   const from = [crashLoop?.pause?.fromDigest, ...(crashLoop?.rolledBackReleases ?? [])];
-  const tookBack = [...new Set(from.map(digestIn).filter((d) => d !== undefined))];
-  const release = judge(deps, read, { digest, label, tookBack });
-  return tookBack.length === 0 ? release : { ...release, tookBack };
+  const digests = (refs: (string | undefined)[]) => [
+    ...new Set(refs.map(digestIn).filter((d) => d !== undefined)),
+  ];
+  const tookBack = digests(from);
+  const { actions } = read;
+  const keptRestarting = digests(actions.map((entry) => entry.from)).filter(
+    (each) => stuckOn(read, each) !== undefined,
+  );
+  return {
+    ...judge(deps, read, { digest, label, tookBack }),
+    ...(tookBack.length === 0 ? {} : { tookBack }),
+    ...(keptRestarting.length === 0 ? {} : { keptRestarting }),
+  };
 }
 
 /** {@link runningRelease}'s answer from what the server said, whose `.env` names `digest`. */
@@ -288,7 +311,11 @@ function judge(
       : undefined;
   if (finished === "unreadable") {
     if (label === undefined || !labelTookBack) {
-      return { state: "unread", why: "this login can't read .release in the app's folder" };
+      const why = "this login can't read .release in the app's folder";
+      // Without the label's digest there, the label's image isn't the one to name.
+      return digest === label
+        ? { state: "unread", why }
+        : { state: "unread", why: `${why}, whose .env names ${digest}`, names: digest };
     }
     // The controller's own record is enough: its rollback passed its checks before it paused.
     const wentBack = wentBackFrom(deps, read, label);

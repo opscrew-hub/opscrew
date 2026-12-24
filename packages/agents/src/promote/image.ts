@@ -135,7 +135,7 @@ function cannotTell(
     case "unread":
       return refusal(
         `${why}. Its crash-loop rollback may have gone back from ${label}, which the label opscrew-${source} names, so OpsCrew doesn't promote that image as the one ${source} runs.`,
-        `Check the server with \`opscrew status --env ${source}\`, then run \`${command}\` again. To deploy that image without knowing whether ${source} still runs it, name it: \`${command} --digest ${label}\`.`,
+        `Check the server with \`opscrew status --env ${source}\`, then run \`${command}\` again.${release.names === undefined ? ` To deploy that image without knowing whether ${source} still runs it, name it: \`${command} --digest ${label}\`.` : ` Or deploy a fixed release to ${source} first.`}`,
       );
   }
 }

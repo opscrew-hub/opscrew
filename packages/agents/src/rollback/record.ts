@@ -48,17 +48,29 @@ export interface ImageRollbackParts {
   release?: string;
   /** True when the crash-loop rollback once took the target back. */
   tookBack?: true;
+  /** True when the target kept restarting there and the crash-loop rollback could not go back. */
+  keptRestarting?: true;
 }
 
 /**
  * The rollback's approval hash: SHA-256 of the canonical `{ environment, current, target,
- * targetPlanHash }`, with `database`, `release` and `tookBack` when there is one (`canonicalJson` leaves out an
- * undefined member), so a change of any of them needs a new approval.
+ * targetPlanHash }`, with each other part when there is one (`canonicalJson` leaves out an undefined
+ * member), so a change of any of them needs a new approval.
  */
 export function imageRollbackHash(parts: ImageRollbackParts): string {
-  const { environment, current, target, targetPlanHash, database, release, tookBack } = parts;
+  const { environment, current, target, targetPlanHash, database } = parts;
+  const { release, tookBack, keptRestarting } = parts;
   return sha256Hex(
-    canonicalJson({ environment, current, target, targetPlanHash, database, release, tookBack }),
+    canonicalJson({
+      environment,
+      current,
+      target,
+      targetPlanHash,
+      database,
+      release,
+      tookBack,
+      keptRestarting,
+    }),
   );
 }
 

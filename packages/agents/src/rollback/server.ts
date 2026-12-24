@@ -822,6 +822,8 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
   const targetPlanHash = sha256Hex(canonicalJson(plan));
   // Only `--to` names such a version: the default passes over it.
   const tookBack = list.tookBack?.includes(target.digest) === true;
+  // Passing over this one too could leave no way back.
+  const keptRestarting = list.keptRestarting?.includes(target.digest) === true;
   const hash = imageRollbackHash({
     environment: checkEnvironmentKey(plan),
     current: runningDigest,
@@ -830,6 +832,7 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
     ...(database.binding !== undefined ? { database: database.binding } : {}),
     ...(list.checked !== undefined ? { release: list.checked } : {}),
     ...(tookBack ? { tookBack } : {}),
+    ...(keptRestarting ? { keptRestarting } : {}),
   });
   const nowText = current !== undefined ? versionText(current) : shortDigest(runningDigest);
   const url = plan.deployment.url;
@@ -844,6 +847,11 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
         `Back to: ${versionText(target)}`,
         ...(tookBack
           ? [`  ${environment}'s crash-loop rollback took that release back before`]
+          : []),
+        ...(keptRestarting
+          ? [
+              `  That release kept restarting there before, and ${environment}'s crash-loop rollback could not go back from it`,
+            ]
           : []),
         `Image: ${target.image}, built by ${target.runUrl}`,
         ...database.lines,
