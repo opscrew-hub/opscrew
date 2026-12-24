@@ -351,10 +351,8 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
 describe("OpsCrew's own files that change with the data (#536)", () => {
   /** The lines the move reads on standard input, decoded. */
   const files = (text: string | undefined) =>
-    (text ?? "")
-      .trimEnd()
-      .split("\n")
-      .slice(-2)
+    (/([\w+/=]{40,})\n([\w+/=]{40,})\n/.exec(text ?? "") ?? [])
+      .slice(1)
       .map((line) => Buffer.from(line, "base64").toString("utf8"));
 
   it("installs the plan's own snapshot.sh, in either direction", async () => {

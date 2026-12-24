@@ -24,7 +24,7 @@ import { withServices } from "../catalog/__fixtures__/plans";
 import { DRILL_APPROVAL_FILE, drillApprovalLine } from "../drill/record";
 import { drillCommand } from "../drill/script";
 import { HEADER_SCRIPT } from "../runtime/crypt-paths";
-import { snapshotScript } from "./snapshot-script";
+import { RESTORE_APPROVAL_FILE, restoreApprovalLine, snapshotScript } from "./snapshot-script";
 import { CRYPT_HEADER_FILE, CRYPT_HEADER_PART, snapshotParts } from "./snapshots";
 
 const runner = new NodeCommandRunner();
@@ -253,6 +253,9 @@ describe("encrypted snapshots and drills (081, T8111)", () => {
       ] as const) {
         writeFileSync(held, line);
         for (const command of commands) {
+          const until = Math.floor(Date.now() / 1000) + 1800;
+          const approval = restoreApprovalLine("20261213T000000Z", undefined, until);
+          writeFileSync(join(appDir, RESTORE_APPROVAL_FILE), `${approval}\n`);
           const ran = await run(...command);
           expect(ran.exitCode, `${command.join(" ")}: ${ran.stdout}${ran.stderr}`).not.toBe(0);
           expect(ran.stderr, command.join(" ")).toContain(said);
