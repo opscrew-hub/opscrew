@@ -648,6 +648,8 @@ This part is built, and applies once on-demand servers can be turned on.
   holds the server's own private network key and none of your app's settings. With that key someone
   could reach your services' ports on the private network, which still ask for their passwords.
   `npx opscrew rotate network` replaces it.
+- **Until the first deploy with servers on demand in the plan** none is created: `app` has no release
+  for them yet.
 - **A deploy, a rollback or `values set`** ends by asking `app` to bring each created copy to the new
   release, one at a time and in at most 15 minutes for all of them. It never fails for a copy that
   can't be brought along: the workflow run shows a warning, that copy gets no requests or new jobs,
@@ -665,9 +667,9 @@ This part is built, and applies once on-demand servers can be turned on.
   job is done. The load brings new ones when the app runs again.
 - **A canary can't start while a created web copy gets requests**, since its visitors would get the
   current release only. Wait until the load is lower and `npx opscrew status` shows none, or end them:
-  set `scaling.autoscale.maxCopies` to 1 with `allowScaleInRemoval: true`, run
-  `npx opscrew provision`, start the canary once they are gone, and set `maxCopies` back after it.
-  While a canary runs, no web copy is created.
+  set `scaling.autoscale.minCopies` and `maxCopies` to 1 with `allowScaleInRemoval: true`, run
+  `npx opscrew provision`, start the canary once they are gone, and set both back after it. While a
+  canary runs, no web copy is created.
 - **Restoring a snapshot, moving the app or a service, and upgrading PostgreSQL to a new major version**
   need every copy stopped, so they refuse while the plan has servers on demand and say what to take
   out of it first.

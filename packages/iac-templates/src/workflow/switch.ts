@@ -1540,7 +1540,7 @@ function createdCopiesRefusal(plan: DeployPlan): string[] {
   const created = createdWebServers(plan).map((server) => server.name);
   if (created.length === 0) return [];
   const file = planFilePath(plan);
-  const why = `::error::A server the autoscaling controller created ($_created) gets visitors, and a canary can't run there, so OpsCrew changed nothing. Wait until the load is lower and the created servers are gone (${opscrew(plan, "status")} shows them), or let OpsCrew end them: set scaling.autoscale.maxCopies to 1, with allowScaleInRemoval: true, in ${file}, run ${opscrew(plan, "provision")}, start the canary once they are gone, and set maxCopies back after it.`;
+  const why = `::error::A server the autoscaling controller created ($_created) gets visitors, and a canary can't run there, so OpsCrew changed nothing. Wait until the load is lower and the created servers are gone (${opscrew(plan, "status")} shows them), or let OpsCrew end them: set scaling.autoscale.minCopies and maxCopies to 1, with allowScaleInRemoval: true, in ${file}, run ${opscrew(plan, "provision")}, start the canary once they are gone, and set both back after it.`;
   const [before = "", after = ""] = why.split("$_created");
   return [
     `if [ "$MODE" = canary ] && [ -f ${ACTIVE_COPIES_FILE} ]; then`,

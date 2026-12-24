@@ -5,6 +5,7 @@
  * registry login and no setting of the app.
  */
 import { parse, stringify } from "yaml";
+import { IMAGES } from "../pins";
 import { renderCloudInit } from "./cloud-init";
 
 /** The most the file may have: Hetzner Cloud takes 32 KiB of it, and what `app` fills in is short. */
@@ -14,6 +15,8 @@ export const CREATED_BOOT_MAX_BYTES = 32 * 1024 - 512;
 export interface CreatedServerSetup {
   /** The only line in the deploy user's `authorized_keys`. */
   keyLine: string;
+  /** What the server runs, `app` or a worker, as `app` fills it in. */
+  service: string;
   packages: readonly string[];
   files: readonly { path: string; mode: string; text: string }[];
   /** Before Docker is installed. */
@@ -74,6 +77,17 @@ export function renderCreatedServerBoot(setup: CreatedServerSetup): string {
       1,
     0,
     ...copy(setup.last),
+  );
+  // Before the mark that the server is ready: the first start of a web copy happens under the app's
+  // lock on `app`, which a pull from a registry would keep. One that fails is made up for there.
+  runcmd.splice(
+    at(runcmd, (command) => command.includes("/var/lib/opscrew-ready"), "that marks it as ready"),
+    0,
+    [
+      "sh",
+      "-c",
+      `test ${setup.service} != app || timeout 120 docker pull -q ${IMAGES.kamalProxy.ref} || true`,
+    ],
   );
   runcmd.unshift(...copy(setup.first));
   const text = `#cloud-config\n${stringify(config, { indent: 1, indentSeq: false, lineWidth: 0 })}`;

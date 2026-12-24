@@ -10,7 +10,8 @@
  * - The scaling controller runs `round` in every run, before it takes the app's lock: what was cut
  *   off goes on there, a copy about to start gets its image and files, and `.controllers/created.round`
  *   says what became of each server. `start` then starts one, under the app's lock.
- * - `opscrew stop` runs `stop-all`, and `round` does the same while the app is stopped.
+ * - `opscrew stop` runs `stop-all`, and `round` does the same while the app is stopped. While
+ *   anything holds the app it does nothing: a promotion marks an app as stopped that runs.
  * - Root runs `tunnel` before each controller run: a server only counts as silent while the private
  *   network of `app` itself works.
  *
@@ -191,8 +192,17 @@ left() { # the seconds left for all of them, at most what one copy may take
 
 ${APP_WAITS_FNS}
 # A rotation and a promotion hold the app and bring the copies themselves. A promotion's hold has the
-# stopped marker too, for the controllers, while the app runs: "runs" says so.
-stopped() { [ "\${OPSCREW_CREATED_HELD:-}" != runs ] && app_stopped "$APP_DIR"; }
+# stopped marker too, for the controllers, while the app runs: "runs" says so. For everyone else the
+# marker beside a hold says nothing, so an app is stopped on purpose only without one. A hold comes
+# before its marker and goes after it, so the marker that is still there after the look at the hold
+# isn't a promotion's.
+stopped() {
+  case "\${OPSCREW_CREATED_HELD:-}" in
+    runs) return 1 ;;
+    1) app_stopped "$APP_DIR" ;;
+    *) app_stopped "$APP_DIR" && ! app_held "$APP_DIR" && app_stopped "$APP_DIR" ;;
+  esac
+}
 waits() {
   if stopped || data_locked "$APP_DIR" "$APP"; then return 0; fi
   case "\${OPSCREW_CREATED_HELD:-}" in 1 | runs) return 1 ;; esac
@@ -452,6 +462,11 @@ $ROWS
 EOL
 }
 
+# Too little time is left to start a copy again: what cuts it off leaves nobody knowing what runs there.
+time_over() {
+  [ $((START + LIMIT - $(clock))) -lt 20 ] || return 1
+  WHY="there was no time left for it."
+}
 lock_copy() { # one at a time for each server; the controller doesn't wait
   exec 7>"$CTRL_DIR/.created-$NAME.lock"
   if [ "$VERB" = bring-all ]; then flock -w "$(left)" 7; else flock -n 7; fi
@@ -459,7 +474,7 @@ lock_copy() { # one at a time for each server; the controller doesn't wait
 # The row's copy runs something else: brings it up to date in place, or says why not.
 bring_one() {
   V=out WHY=""
-  if [ $((START + LIMIT - $(clock))) -lt 20 ]; then WHY="there was no time left for it."; return 0; fi
+  if time_over; then return 0; fi
   if ! lock_copy; then V=busy; return 0; fi
   # Another run may have been at it until now.
   want
@@ -470,6 +485,8 @@ bring_one() {
   if waits; then V=busy; return 0; fi
   if [ "$HERE" != yes ] && ! send_image; then WHY="the image didn't get there."; return 0; fi
   if ! send_files; then WHY="its files didn't get there."; return 0; fi
+  # A large image can take all of it. It is there for the next run then.
+  if time_over; then return 0; fi
   _bo=0
   claim || _bo=$?
   case "$_bo" in
@@ -552,8 +569,8 @@ stop_all() {
 $ROWS
 EOL
   lock_app || return 0
-  # Started again meanwhile: the controller goes on with them.
-  if [ "$VERB" = stop-all ] || app_stopped "$APP_DIR"; then
+  # Started again meanwhile, or held: the controller goes on with them afterwards.
+  if [ "$VERB" = stop-all ] || stopped; then
     if [ -f "$ACTIVE_FILE" ]; then
       awk -v only="$ONLY" 'NR == FNR { if (NF == 4 && (only == "" || $3 == only)) slot[$1] = 1; next } !($1 in slot)' "$TABLE" "$ACTIVE_FILE" | write_active
     fi
@@ -692,7 +709,7 @@ case "$VERB" in
   stop-all)
     ONLY=\${3:-}
     # The app goes on without them: first no request goes there any more.
-    if ! app_stopped "$APP_DIR"; then
+    if ! stopped; then
       take_out "$(awk -v only="$ONLY" 'NF == 4 && (only == "" || $3 == only) { printf "%s ", $1 }' "$TABLE")" || echo "warning: The front proxy couldn't be told to leave the created copies out, so a request may still have gone to one while it stopped."
     fi
     stop_all

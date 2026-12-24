@@ -143,6 +143,10 @@ write_wanted() {
   fi
 }
 
+# Whether app has a release for the created servers: none before the first deploy with a pool, nor after
+# a rollback to one without. Until then no copy can start there, so no server is asked for.
+has_release() { [ -f "$CTRL_DIR/created/image" ]; }
+
 # LOOK, for server $1: ask (its copy command may answer), none (no server, and one can be made), wait
 # (no server, or only what a failed create left, and none can be made yet) or busy. While a server is
 # made or deleted, POOL_BUSY: what scales there gets no other change. LEFT_SERVERS: those that no copy
@@ -160,7 +164,7 @@ pool_look() {
     none)
       LOOK=none
       # Asked for by an earlier run, and the program hasn't taken it up yet.
-      if [ "$WORD" = new ]; then want "$1" new; fi ;;
+      if [ "$WORD" = new ] && has_release; then want "$1" new; fi ;;
     waiting | unsure)
       LOOK=wait
       # Its copy ran, and a provider's list can miss a server: if it comes back, it stays.
@@ -230,9 +234,11 @@ pool_seen() {
   esac
 }
 # Asks for server $1, then reads the record again: true when a copy may start there now. Otherwise
-# the program makes the server first, or it was about to go: a later run starts the copy.
+# the program makes the server first, it was about to go, or app has no release for it: a later run
+# starts the copy.
 pool_claim() {
   [ "$POOL" = yes ] || return 0
+  has_release || return 1
   slot_of "$1"
   case "$SLOT" in ready | spare) _pc_word=used ;; *) _pc_word=new ;; esac
   want "$1" "$_pc_word"

@@ -64,6 +64,8 @@ export interface CreatedServerOptions {
 export interface CreatedServerSetup {
   /** The only line in the deploy user's `authorized_keys`. */
   keyLine: string;
+  /** What the server runs, `app` or a worker: one of {@link CREATED_BOOT_FIELDS}. */
+  service: string;
   packages: string[];
   files: { path: string; mode: string; text: string }[];
   /** Before Docker is installed: it starts only once the private network's filter is there. */
@@ -99,6 +101,7 @@ export function createdServerSetup(o: CreatedServerOptions): CreatedServerSetup 
   const text = (path: string, content: string, mode = "0644") => ({ path, mode, text: content });
   return {
     keyLine: createdCopyKeyLine(o.copyPublicKey, app, service),
+    service,
     packages: ["wireguard-tools"],
     files: [
       text(COPY_CONTROL_SCRIPT, renderCopyControlScript({ workers: true }), "0755"),
