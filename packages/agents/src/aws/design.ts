@@ -26,7 +26,7 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
-import { applyCloudChoices } from "../design/cloud-choices";
+import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
 import { withDatabaseTls } from "../design/database-tls";
 import { withManagedApp } from "../design/managed-app";
@@ -353,7 +353,7 @@ export async function runAwsDesign(
   if (baseDesign === undefined) {
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
-  let finalTarget = baseDesign.target;
+  let finalTarget = withKeptGuardrails(baseDesign.target, previous);
   const warnings: string[] = [...baseDesign.costTrapWarnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];

@@ -106,6 +106,20 @@ const DELETES =
 /** The computes that are a server, with a disk the app writes to. */
 const SERVERS: readonly string[] = ["ec2-compose", "compute-engine"];
 
+/**
+ * `target` with the guardrails the user took off in the earlier plan on its cloud, and the reasons:
+ * otherwise a database opened to the internet, say, closes at a later design. A `--set` still puts
+ * one back.
+ */
+export function withKeptGuardrails<T extends CloudTarget>(
+  target: T,
+  previous: Pick<DeployPlan, "target"> | undefined,
+): T {
+  if (previous?.target.provider !== target.provider) return target;
+  const { guardrails, exceptions } = previous.target as T;
+  return { ...target, guardrails, exceptions };
+}
+
 export interface CloudChoices {
   /** What `plugin.applyOverrides` made of the target; absent when nothing was chosen. */
   readonly overridden?: ReturnType<ApplyOverrides>;

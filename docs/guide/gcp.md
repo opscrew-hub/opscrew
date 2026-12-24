@@ -214,7 +214,7 @@ Every GCP plan is checked deterministically by `@opscrew/secops` before you are 
 - **No secrets in Terraform state:** Blocks `google_secret_manager_secret_version` in HCL; secret values are written out-of-band via OpsCrew's GCP connector after plan-hash approval.
 - **Firewall rules:** Refuses ingress firewall rules exposing ports `22`, `3306`, `5432`, `6379`, or `27017` to `0.0.0.0/0` or `::/0`.
 
-Guardrails cannot be disabled silently — relaxing one requires an explicit reason under `target.exceptions` in `opscrew/plan.yaml`.
+Guardrails cannot be disabled silently — relaxing one requires an explicit reason under `target.exceptions` in `opscrew/plan.yaml`. A later `design` keeps both.
 
 ## 5. Custom domains with Cloudflare
 
