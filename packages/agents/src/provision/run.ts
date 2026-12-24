@@ -2215,7 +2215,7 @@ async function provisionFlow(
     });
     const poolApproval =
       hadDeployment || (await readPoolRecord(deps.paths)) !== undefined
-        ? await previewCreatedServers(deps, leftPoolRemoval(plan), notChecked)
+        ? await previewCreatedServers(deps, { ...leftPoolRemoval(plan), notChecked })
         : undefined;
     // The app's servers' own host plans (feature 018), then the storage server's (feature 076),
     // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
