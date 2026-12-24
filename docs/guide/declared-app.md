@@ -338,9 +338,11 @@ Key rules:
 - **Removing a field later:** design records nothing extra in `plan.yaml`. On servers, Portainer,
   localhost, server-less targets and hosting accounts, removing a field from `declared.yaml` keeps
   its last value in `opscrew/plan.yaml` as your own edit; to hand it back to detection, remove it
-  from `plan.yaml` too and run `npx opscrew design` again. On AWS, Azure and Google Cloud, a
-  removed field goes back to detection on the next design run, because those targets rebuild
-  `app.port` and `app.healthPath` every time.
+  from `plan.yaml` too and run `npx opscrew design` again. On AWS, Azure and Google Cloud,
+  `app.port` and `app.healthPath` go back to detection on the next design run, because those targets
+  rebuild both every time. A worker you remove from `declared.yaml` **keeps running on AWS**, as on a
+  server: it stays in `processes.workers` of `plan.yaml`, and `design` names the workers it kept so.
+  To stop one, remove it there too and run `npx opscrew design` again.
 
 ## How different targets handle unused parts
 
@@ -358,7 +360,9 @@ targets that cannot run every part:
   `services`, `companions`, `game` and image-only `app` fields (`capAdd` among them) are
   reported as not used; `storage` and `releaseCommand` still apply.
 - **Managed clouds** ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)): `app.port`,
-  `app.healthPath` and `app.env` apply; all other fields are reported as not used there.
+  `app.healthPath`, `app.env` and the PHP fields of `app.build` apply. So do `processes.workers` on
+  AWS and the PostgreSQL extensions of `services` on Azure. All other fields are reported as not used
+  there.
 
 ## What cannot be declared
 

@@ -6,7 +6,7 @@
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
@@ -567,7 +567,20 @@ export async function runAwsDesign(
     previous?.target.provider === "aws"
       ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
       : [];
-  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
+  // As on a server: one that was taken out of the declared file still runs.
+  const ownWorkers = designed.workers.filter(
+    ({ name, source, enabled }) =>
+      enabled &&
+      source === "user" &&
+      !declared?.processes?.workers?.some((worker) => worker.name === name),
+  );
+  const keptWorkers =
+    ownWorkers.length === 0
+      ? []
+      : [
+          `Kept from opscrew/plan.yaml, as only that file names ${ownWorkers.length === 1 ? "it" : "them"}: the ${ownWorkers.length === 1 ? "worker" : "workers"} ${listText(ownWorkers.map(({ name }) => name))}. To stop one, take it out of processes.workers there and run opscrew design again.`,
+        ];
+  for (const line of [...applied.lines, ...keptWorkers, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

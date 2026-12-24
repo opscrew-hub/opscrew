@@ -2050,6 +2050,21 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
     expect(compute).toMatch(/mailer = \{\n\s+count\s+= 2/);
     expect(compute).not.toMatch(/\bworker = \{/);
+
+    // One that leaves the declared file still runs, as on a server, and design names it.
+    const keeps = /Kept from opscrew\/plan\.yaml.*the worker mailer\. To stop one, take it out of/;
+    expect(lines.join("\n")).not.toContain("Kept from opscrew/plan.yaml");
+    const later = await design([bullmq, off]);
+    expect(later.plan.processes.workers.map(({ name }) => name)).toContain("mailer");
+    expect(later.lines.join("\n")).toMatch(keeps);
+    const workers = later.plan.processes.workers.filter(({ name }) => name !== "mailer");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...later.plan,
+      processes: { ...later.plan.processes, workers },
+    });
+    const stopped = await design([bullmq, off]);
+    expect(stopped.plan.processes.workers.map(({ name }) => name)).not.toContain("mailer");
+    expect(stopped.lines.join("\n")).not.toContain("Kept from opscrew/plan.yaml");
   });
 
   it("a declared worker steers lean away from Lambda and Lightsail (#540)", async () => {
