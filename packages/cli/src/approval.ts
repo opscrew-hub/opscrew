@@ -8,11 +8,8 @@ import {
   isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
   isPublishRequest,
-<<<<<<< HEAD
-  isServerLostRequest,
-=======
   isResumeRequest,
->>>>>>> origin/main
+  isServerLostRequest,
   isServerRebootRequest,
 } from "@opscrew/agents";
 import type {
