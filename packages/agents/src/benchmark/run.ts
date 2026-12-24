@@ -47,6 +47,7 @@ import {
   reportOf,
 } from "./report";
 import {
+  hostKey,
   internetTests,
   keepRootImage,
   readBenchmarkStore,
@@ -320,11 +321,20 @@ async function asRootOn<T>(
     const stop = (options: { run?: string; forget?: string }) => stopBenchmark(remote, options);
     return work({ brought: false, before: async () => {}, stop });
   }
-  let brought = (await readBenchmarkStore(deps.paths)).rootImages.includes(name);
+  const note = { server: name, host: hostKey(remote.host), image: rootImage };
+  let brought = false;
+  for (const kept of (await readBenchmarkStore(deps.paths)).rootImages) {
+    if (kept.server !== name) continue;
+    if (kept.host === note.host && kept.image === rootImage) brought = true;
+    // The app has another server now, or this is the image of an earlier OpsCrew version.
+    else if (kept.host !== note.host || (await dropRootImage(remote, kept.image))) {
+      await keepRootImage(deps.paths, kept, false);
+    }
+  }
   const before = async () => {
     if (brought || !(await rootImageMissing(remote, rootImage))) return;
     // Kept first: a computer that goes away finds it again.
-    await keepRootImage(deps.paths, name, true);
+    await keepRootImage(deps.paths, note, true);
     brought = true;
   };
   try {
@@ -342,7 +352,7 @@ async function asRootOn<T>(
     });
   } finally {
     if (brought) {
-      await keepRootImage(deps.paths, name, !(await dropRootImage(remote, rootImage)));
+      await keepRootImage(deps.paths, note, !(await dropRootImage(remote, rootImage)));
     }
   }
 }

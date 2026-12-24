@@ -28,9 +28,10 @@ import {
   resumeBenchmark,
   runBenchmark,
 } from "./run";
-import { readBenchmarkStore, writeBenchmarkStore } from "./store";
+import { hostKey, readBenchmarkStore, writeBenchmarkStore } from "./store";
 
 const RUN = "0123456789ab";
+const ROOT_IMAGE = { server: "app", host: hostKey(SERVER_IPV4), image: SECOND_APP_ROOT_IMAGE };
 const clock = { now: () => new Date(BENCHMARK_START * 1000) };
 
 async function world(answer?: () => boolean) {
@@ -314,7 +315,7 @@ describe("a benchmark", () => {
       expect([...server.images]).toEqual([SECOND_APP_ROOT_IMAGE]);
     };
     await cut();
-    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual(["app"]);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([ROOT_IMAGE]);
     expect((await resumeBenchmark(deps, options))?.report.outcome).toBe("completed");
     expect(server.images.size).toBe(0);
     expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
@@ -336,16 +337,35 @@ describe("a benchmark", () => {
     const lost = {
       pending: [{ runId: RUN, server: "app" }],
       reports: [],
-      rootImages: ["app"],
+      rootImages: [ROOT_IMAGE],
     };
     await writeBenchmarkStore(deps.paths, lost);
     server.keepsImages = true;
     expect(await resumeBenchmark(deps, options)).toBeUndefined();
     expect(server.images.size).toBe(1);
-    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual(["app"]);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([ROOT_IMAGE]);
     server.keepsImages = false;
     await endBenchmark(deps, undefined, options);
     expect(server.images.size).toBe(0);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
+  });
+
+  it("leaves an image it was told of for another server or another version", async () => {
+    const { deps, server, options } = await world();
+    const older = `docker.io/library/caddy@sha256:${"1".repeat(64)}`;
+    const elsewhere = { ...ROOT_IMAGE, host: hostKey("another server") };
+    const keep = (...rootImages: (typeof ROOT_IMAGE)[]) =>
+      writeBenchmarkStore(deps.paths, { pending: [], reports: [], rootImages });
+    // Both were on this server before: the notes are of another server.
+    server.images.add(SECOND_APP_ROOT_IMAGE).add(older);
+    await keep(elsewhere, { ...elsewhere, image: older });
+    await endBenchmark(deps, undefined, options);
+    expect([...server.images]).toEqual([SECOND_APP_ROOT_IMAGE, older]);
+    expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
+    // An earlier OpsCrew version brought its own image to this one.
+    await keep({ ...ROOT_IMAGE, image: older });
+    await endBenchmark(deps, undefined, options);
+    expect([...server.images]).toEqual([SECOND_APP_ROOT_IMAGE]);
     expect((await readBenchmarkStore(deps.paths)).rootImages).toEqual([]);
   });
 

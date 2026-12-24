@@ -5,6 +5,7 @@
  * test was asked for. Neither file holds a secret or an address, and one that can't be read counts
  * as none.
  */
+import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { BenchmarkRunIdSchema } from "@opscrew/connector-ssh-host";
@@ -17,22 +18,32 @@ import { type BenchmarkReport, BenchmarkReportSchema } from "./report";
 const KEPT_REPORTS = 10;
 const DAY_MS = 86_400_000;
 
+const RootImageSchema = z.object({
+  /** The server's name in the app's plan. */
+  server: z.string(),
+  /** Which machine that was ({@link hostKey}): the name stays when the app moves to another. */
+  host: z.string(),
+  image: z.string(),
+});
+/** An image a benchmark brought to a server, to be removed there. */
+export type RootImageNote = z.infer<typeof RootImageSchema>;
+
 const StoreSchema = z.object({
   schemaVersion: z.literal(1),
   /** The runs this computer started and has no report of yet, one for each server. */
   pending: z.array(z.object({ runId: BenchmarkRunIdSchema, server: z.string() })).default([]),
   /**
-   * The servers on which a benchmark of this computer's brought the image a login becomes root in,
-   * until it is removed again.
+   * The images a login becomes root in that a benchmark of this computer's brought to a server, until
+   * they are removed again.
    */
-  rootImages: z.array(z.string()).default([]),
+  rootImages: z.array(RootImageSchema).default([]),
   /** The newest last. One of a later version is left out. */
   reports: z.array(z.unknown()).default([]),
 });
 
 export interface BenchmarkStore {
   pending: { runId: string; server: string }[];
-  rootImages: string[];
+  rootImages: RootImageNote[];
   reports: BenchmarkReport[];
 }
 
@@ -81,19 +92,22 @@ export function withoutPending(store: BenchmarkStore, runId: string): BenchmarkS
   return { ...store, pending: store.pending.filter((run) => run.runId !== runId) };
 }
 
-/** Keeps whether a benchmark's root image is to be removed from `server`. */
+/** Tells one server from another without keeping its address. */
+export const hostKey = (host: string): string =>
+  createHash("sha256").update(host).digest("hex").slice(0, 16);
+
+/** Keeps whether the root image of `note` is to be removed. */
 export async function keepRootImage(
   paths: ProjectPaths,
-  server: string,
+  note: RootImageNote,
   there: boolean,
 ): Promise<void> {
   const store = await readBenchmarkStore(paths);
-  if (store.rootImages.includes(server) === there) return;
-  const others = store.rootImages.filter((name) => name !== server);
-  await writeBenchmarkStore(paths, {
-    ...store,
-    rootImages: there ? [...others, server] : others,
-  });
+  const same = (one: RootImageNote) =>
+    one.server === note.server && one.host === note.host && one.image === note.image;
+  if (store.rootImages.some(same) === there) return;
+  const others = store.rootImages.filter((one) => !same(one));
+  await writeBenchmarkStore(paths, { ...store, rootImages: there ? [...others, note] : others });
 }
 
 /** When an internet test was started, by the server's id. */
