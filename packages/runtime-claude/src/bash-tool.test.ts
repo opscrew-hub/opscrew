@@ -1,4 +1,9 @@
-import type { HookJSONOutput, Options, SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  HookCallback,
+  HookJSONOutput,
+  Options,
+  SdkMcpToolDefinition,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { ToolDecision } from "@opscrew/contracts";
 import { MemoryAuditLog } from "@opscrew/core";
 import { describe, expect, it, vi } from "vitest";
@@ -65,7 +70,7 @@ async function phase(script: (calls: Calls) => Promise<void>) {
         session_id: "s",
         transcript_path: "",
         cwd: "/project",
-      } as Parameters<NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[0]["hooks"][0]>[0],
+      } as Parameters<HookCallback>[0],
       id,
       { signal: new AbortController().signal },
     );

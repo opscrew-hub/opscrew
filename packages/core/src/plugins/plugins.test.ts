@@ -341,7 +341,6 @@ describe("034 official provider plugin manager (T3402)", () => {
   it("masks what npm said before it takes the first line of it", async () => {
     const line = fakeSecret("private-key-pem", "npm").split("\n")[3] as string;
     const spec = officialPluginSpec("aws");
-    if (spec === undefined) throw new Error("no spec");
     for (const failing of ["audit", "view"]) {
       const { verified, detail } = await defaultPluginSignatureVerifier({
         installDir: "/stage",

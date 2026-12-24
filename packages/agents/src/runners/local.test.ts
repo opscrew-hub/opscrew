@@ -355,7 +355,8 @@ describe("startLocalRunner", () => {
     const lines = fakeSecret("private-key-pem", "runner").split("\n").slice(2, 5);
     const s = await setup();
     s.computer.config = { exitCode: 1, stdout: "", stderr: lines.join("\n") };
-    const error = await expectError(s.start(), "COMMAND_FAILED");
+    const { finished } = await s.start();
+    const error = await expectError(finished, "COMMAND_FAILED");
     expect(error.message).toContain("([REDACTED:private-key-line])");
   });
 

@@ -984,7 +984,7 @@ describe("gateAndRunBuiltinTool", () => {
     const mark = "[REDACTED:github-token]";
     const before = `one\ntoken here\nexample ${mark}\n`;
     await writeFile(file, before);
-    const run = (tool: string, input: Record<string, unknown>) =>
+    const run = (tool: "Edit" | "Write", input: Record<string, unknown>) =>
       executeBuiltinTool(
         tool,
         { file_path: "app.txt", ...input },
