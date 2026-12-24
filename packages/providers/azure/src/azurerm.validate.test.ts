@@ -123,7 +123,10 @@ describe.skipIf(!IT_ENABLED)(
         },
       }).target;
 
-      const appService = applyAzureOverrides(base, ["compute=app-service"]).target;
+      const appService = applyAzureOverrides(base, [
+        "compute=app-service",
+        "database.extensions=vector",
+      ]).target;
       const appServiceResult = await runTofuValidate(
         renderAzureHcl({
           appName: "acme-az",

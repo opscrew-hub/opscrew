@@ -30,6 +30,7 @@ import {
   writeManagedState,
 } from "../testing/managed-cloud";
 import { azureEngineEnv } from "./loader";
+import { runAzureSnapshotList } from "./operations";
 
 const run = promisify(execFile);
 
@@ -42,6 +43,11 @@ const ARM = "https://management.azure.com";
 const TENANT = "00000000-0000-4000-8000-00000000000b";
 const RUNTIME_IDENTITY = `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-opscrew-shop-api-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-opscrew-runtime-shop-api-prod`;
 const REGISTRY_TOKEN = fakeSecret("gitea-token", "registry");
+/** The part of the app's names that this subscription gives them. */
+const UNIQUE = createHash("sha256")
+  .update(`${SUBSCRIPTION.toLowerCase()}/shop-api/prod`)
+  .digest("hex")
+  .slice(0, 8);
 /** The name Azure gives the server's public address. */
 const SERVER_NAME = "shop-1.westeurope.cloudapp.azure.com";
 
@@ -131,7 +137,8 @@ class FakeAzure {
     const path = url.pathname.replace(`/subscriptions/${SUBSCRIPTION}`, "");
     if (path === "") return json({ subscriptionId: SUBSCRIPTION, displayName: "Shop" });
     if (path.includes("/Microsoft.KeyVault/vaults/")) {
-      return this.vault === undefined ? json({ error: { code: "NotFound" } }, 404) : json({});
+      const [host] = new URL(this.vault ?? "https://none").hostname.split(".");
+      return !path.endsWith(`/${host}`) ? json({ error: { code: "NotFound" } }, 404) : json({});
     }
     if (path.endsWith("/listKeys") && method === "POST") {
       return json({ primaryKey: CACHE_KEY, secondaryKey: "unused" });
@@ -139,6 +146,7 @@ class FakeAzure {
     if (path.includes("/operations/")) {
       return json({ status: ++this.polls % 2 === 1 ? "InProgress" : "Succeeded" });
     }
+    if (path.endsWith("/backups")) return json({ value: [] });
     const server = /flexibleServers\/([^/]+)$/.exec(path)?.[1];
     if (server !== undefined && method === "GET") {
       return json({ properties: { administratorLogin: "opscrew", state: "Ready" } });
@@ -178,7 +186,11 @@ class FakeAzure {
 
 /** What an apply of the rendered files puts out: every output they declare, and no other. */
 async function outputsOf(dir: string): Promise<Record<string, unknown>> {
-  const read = (file: string) => readFile(join(dir, file), "utf8");
+  // As the engine fills in what the files work out.
+  const read = async (file: string) =>
+    (await readFile(join(dir, file), "utf8"))
+      .replaceAll(["$", "{local.unique}"].join(""), UNIQUE)
+      .replaceAll(["$", "{azurerm_resource_group.app.name}"].join(""), "rg-opscrew-shop-api-prod");
   const declared = await read("outputs.tf");
   const vault = /resource "azurerm_key_vault" "app" \{\s+name\s+= "([^"]+)"/.exec(
     await read("secrets.tf"),
@@ -202,7 +214,9 @@ async function outputsOf(dir: string): Promise<Record<string, unknown>> {
     log_analytics_workspace_id: "00000000-0000-4000-8000-00000000000e",
     opscrew_after_apply: "OpsCrew sets a password of its own.",
     resource_group_name: "rg-opscrew-shop-api-prod",
+    runtime_client_id: "00000000-0000-4000-8000-00000000000f",
     static_ip: "192.0.2.10",
+    storage_url: "https://stshopapiprod.blob.core.windows.net/",
   };
   const names = [...declared.matchAll(/^output "(\w+)"/gm)].map((match) => match[1] ?? "");
   for (const name of names) expect(known, name).toHaveProperty(name);
@@ -537,12 +551,14 @@ describe.each(CASES)("an app on Azure's $compute with $title (#540)", (services)
     expect(deployed.failed, deployed.log).toBe(false);
     const { image, env } = running(compute, deployed, azure);
 
-    const suffix = createHash("sha256")
-      .update(`${SUBSCRIPTION.toLowerCase()}/shop-api/prod`)
-      .digest("hex")
-      .slice(0, 8);
-    expect(deployed.calls[0]).toEqual(["acr", "login", "--name", `crshopapiprod${suffix}`]);
-    expect(image).toBe(`crshopapiprod${suffix}.azurecr.io/shop-api:c0ffee`);
+    expect(deployed.calls[0]).toEqual(["acr", "login", "--name", `crshopapiprod${UNIQUE}`]);
+    expect(image).toBe(`crshopapiprod${UNIQUE}.azurecr.io/shop-api:c0ffee`);
+
+    if (compute === "app-service") {
+      const name = `opscrew-shop-api-prod-${UNIQUE}`;
+      const named = deployed.calls.filter(([first]) => first === "webapp");
+      expect(new Set(named.map((call) => after(call, "--name")[0]))).toEqual(new Set([name]));
+    }
 
     const [set] = azure.passwords;
     expect(azure.passwords).toHaveLength(database === undefined ? 0 : 1);
@@ -615,6 +631,31 @@ describe("an app on Azure (#540)", () => {
     expect(azure.secrets.get("DATABASE-URL")).toContain(`:${now?.password}@`);
     const changes = azure.asked.filter((one) => /^(PUT|PATCH) /.test(one));
     expect(changes.map((one) => one.split(" ")[0])).toEqual(["PATCH", "PUT"]);
+  });
+
+  it("lists the backups of the server that the infrastructure made", async () => {
+    const { deps, azure, engine, plan, provision } = await project({ engine: "mysql" });
+    await provision();
+    azure.asked.length = 0;
+    expect(await runAzureSnapshotList(deps, { plan })).toEqual([]);
+    const [group, , server] = String(engine.outputs.database_instance).split("/");
+    expect(server).toContain(UNIQUE);
+    expect(azure.asked.at(-1)).toContain(
+      `/resourceGroups/${group}/providers/Microsoft.DBforMySQL/flexibleServers/${server}/backups`,
+    );
+  });
+
+  it("finds its Key Vault without the infrastructure's state", async () => {
+    const { deps, azure, plan, engine, provision } = await project();
+    await provision();
+    azure.asked.length = 0;
+    engine.outputs = {};
+    // The vault has the generated value already, so nothing new is generated.
+    const before = azure.secrets.get("AUTH-SECRET");
+    await provisionWithValues("azure", deps, { plan, engine, planOnly: true });
+    expect(azure.asked.some((one) => one.includes(`/vaults/kv-shop-api-pro`))).toBe(true);
+    expect(azure.asked.some((one) => one.startsWith(`GET ${azure.vault}/secrets`))).toBe(true);
+    expect(azure.secrets.get("AUTH-SECRET")).toBe(before);
   });
 
   it("gives the engine the credentials the user set for OpsCrew", async () => {

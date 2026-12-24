@@ -25,8 +25,15 @@ const run = promisify(execFile);
 const RUN = process.env.OPSCREW_DOCKER_TESTS === "1" && process.platform === "linux";
 const TMP = process.env.OPSCREW_TEST_TMP ?? os.tmpdir();
 const ID = "00000000-0000-4000-8000-000000000001";
+const OTHER_SUBSCRIPTION = "00000000-0000-4000-8000-000000000002";
+
+/** A network that is there before the app, and the subnets in it. */
+const NETWORK = `/subscriptions/${ID}/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/core`;
+let subnets: Record<string, string> = {};
 
 const base64 = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+const APP_SECRET = fakeSecret("gitea-token", "app");
 
 /** The answers Azure's providers need before they plan: which cloud, who they are, what is on. */
 function answerOf(url: URL, origin: string): object | undefined {
@@ -53,19 +60,39 @@ function answerOf(url: URL, origin: string): object | undefined {
       access_token: `${base64({ alg: "none", typ: "JWT" })}.${base64(claims)}.${base64({})}`,
     };
   }
-  if (url.pathname === `/subscriptions/${ID}/providers`) {
+  const [, subscription] =
+    /^\/subscriptions\/([0-9a-f-]+)(?:\/providers)?$/.exec(url.pathname) ?? [];
+  if (url.pathname.endsWith("/providers") && subscription !== undefined) {
     const names = "App Cache Cdn Compute ContainerRegistry DBforMySQL DBforPostgreSQL KeyVault";
     return {
       value: `${names} ManagedIdentity Network OperationalInsights Storage Web`
         .split(" ")
         .map((name) => ({
-          id: `/subscriptions/${ID}/providers/Microsoft.${name}`,
+          id: `/subscriptions/${subscription}/providers/Microsoft.${name}`,
           namespace: `Microsoft.${name}`,
           registrationState: "Registered",
         })),
     };
   }
-  if (url.pathname === `/subscriptions/${ID}`) return { subscriptionId: ID, state: "Enabled" };
+  if (subscription !== undefined) return { subscriptionId: subscription, state: "Enabled" };
+  const subnet = (name: string, addressPrefix = subnets[name]) => ({
+    id: `${NETWORK}/subnets/${name}`,
+    name,
+    properties: { addressPrefix, addressPrefixes: [addressPrefix] },
+  });
+  if (url.pathname === NETWORK) {
+    return {
+      id: NETWORK,
+      name: "core",
+      location: "westeurope",
+      properties: {
+        addressSpace: { addressPrefixes: ["10.42.0.0/16", "fd00:42::/48"] },
+        subnets: Object.keys(subnets).map((name) => subnet(name)),
+      },
+    };
+  }
+  const name = url.pathname.replace(`${NETWORK}/subnets/`, "");
+  if (subnets[name] !== undefined) return subnet(name);
   return undefined;
 }
 
@@ -78,7 +105,11 @@ const secret = (name: string) => ({
 
 const VARIANTS = [
   { compute: "container-apps", engine: "postgres", sets: [] },
-  { compute: "container-apps", engine: "postgres", sets: ["database.zoneRedundant=true"] },
+  {
+    compute: "container-apps",
+    engine: "postgres",
+    sets: ["database.zoneRedundant=true", "database.extensions=vector,earthdistance"],
+  },
   { compute: "container-apps", engine: "mysql", sets: ["database.zoneRedundant=true"] },
   { compute: "app-service", engine: "postgres", sets: [] },
   { compute: "app-service", engine: undefined, sets: [] },
@@ -138,38 +169,62 @@ describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#
     if (dir !== "") await rm(dir, { recursive: true, force: true });
   });
 
+  /** What `opscrew provision --plan-only` makes of an app on `compute`. */
+  const planned = async (input: {
+    compute: string;
+    engine: "postgres" | "mysql" | undefined;
+    sets: readonly string[];
+    name?: string;
+    subscription?: string;
+  }) => {
+    const { compute, engine: database, sets, name, subscription = ID } = input;
+    const { deps } = await managedCloudProject("azure", {
+      deployed: false,
+      setFlags: [`compute=${compute}`, ...sets],
+      env: { ...env, AZURE_SUBSCRIPTION_ID: subscription, APP_SECRET },
+      facts: {
+        envVars: [secret("APP_SECRET"), secret("DATABASE_URL"), secret("REDIS_URL")],
+        services: [
+          { kind: "redis", evidence: ["dependency:ioredis"], variable: "REDIS_URL" },
+          { kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] },
+          ...(database === undefined
+            ? []
+            : [{ kind: database, evidence: ["dependency:prisma"], variable: "DATABASE_URL" }]),
+        ],
+      },
+      ...(name === undefined ? {} : { edit: (plan) => ({ ...plan, app: { ...plan.app, name } }) }),
+      cloud: { storedSecrets: async () => [] },
+    });
+    const engine = await selectEngine("tofu", {
+      runner: new NodeCommandRunner(),
+      env: deps.env,
+      redactor: deps.redactor,
+    });
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    return provisionWithValues("azure", deps, {
+      plan,
+      engine,
+      planOnly: true,
+    });
+  };
+  /** The names that the plan gives what Azure lets no two customers share. */
+  const uniqueNames = ({ planSummary }: Awaited<ReturnType<typeof planned>>) => {
+    const { planned_values: values } = planSummary.planJson as {
+      planned_values: { root_module: { resources: { type: string; values: { name?: string } }[] } };
+    };
+    const types = /key_vault$|flexible_server$|web_app$|storage_account$|container_registry$/;
+    return Object.fromEntries(
+      values.root_module.resources
+        .filter(({ type }) => types.test(type))
+        .map((one) => [one.type, one.values.name]),
+    );
+  };
+
   it.each(VARIANTS)(
     "passes $compute with $engine $sets",
     async (variant) => {
-      const { compute, engine: database, sets } = variant;
-      const APP_SECRET = fakeSecret("gitea-token", "app");
-      const { deps } = await managedCloudProject("azure", {
-        deployed: false,
-        setFlags: [`compute=${compute}`, ...sets],
-        env: { ...env, APP_SECRET },
-        facts: {
-          envVars: [secret("APP_SECRET"), secret("DATABASE_URL"), secret("REDIS_URL")],
-          services: [
-            { kind: "redis", evidence: ["dependency:ioredis"], variable: "REDIS_URL" },
-            { kind: "s3", evidence: ["dependency:@aws-sdk/client-s3"] },
-            ...(database === undefined
-              ? []
-              : [{ kind: database, evidence: ["dependency:prisma"], variable: "DATABASE_URL" }]),
-          ],
-        },
-        cloud: { storedSecrets: async () => [] },
-      });
-      const engine = await selectEngine("tofu", {
-        runner: new NodeCommandRunner(),
-        env: deps.env,
-        redactor: deps.redactor,
-      });
-      const plan = await readArtifact("plan", deps.paths.files.plan);
-      const { planSummary, policyResults } = await provisionWithValues("azure", deps, {
-        plan,
-        engine,
-        planOnly: true,
-      });
+      subnets = {};
+      const { planSummary, policyResults } = await planned(variant);
       expect(blockingPolicyFailures([...policyResults])).toEqual([]);
       expect(planSummary.changes.length).toBeGreaterThan(10);
       expect(new Set(planSummary.changes.map(({ action }) => action))).toEqual(new Set(["create"]));
@@ -181,4 +236,49 @@ describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#
     },
     600_000,
   );
+
+  it("gives the same app other names in another subscription (#540)", async () => {
+    const app = { compute: "app-service", engine: "postgres", sets: [] } as const;
+    const mine = uniqueNames(await planned(app));
+    const theirs = uniqueNames(await planned({ ...app, subscription: OTHER_SUBSCRIPTION }));
+    expect(Object.keys(mine)).toHaveLength(5);
+    for (const [type, name] of Object.entries(mine)) {
+      expect(name, type).toMatch(/shop-?api/);
+      expect(theirs[type], type).not.toBe(name);
+    }
+    expect(uniqueNames(await planned(app))).toEqual(mine);
+  }, 600_000);
+
+  it("puts two apps in one network, or says before the approval what is in the way (#540)", async () => {
+    const existing = { compute: "container-apps", engine: "postgres" } as const;
+    const pin = `pins.existingVnetId=${NETWORK}`;
+    subnets = { default: "10.42.200.0/24" };
+    const first = await planned({ ...existing, sets: [pin] });
+    expect(blockingPolicyFailures([...first.policyResults])).toEqual([]);
+    const { changes } = first.planSummary;
+    expect(changes.filter(({ type }) => type === "azurerm_virtual_network")).toEqual([]);
+
+    // The first app is there now; its own next plan isn't in its own way.
+    const taken = { app: "10.42.0.0/23", db: "10.42.10.0/24", pe: "10.42.12.0/24" };
+    for (const [kind, range] of Object.entries(taken)) {
+      subnets[`snet-${kind}-shop-api-prod`] = range;
+    }
+    await planned({ ...existing, sets: [pin] });
+
+    const second = { ...existing, name: "blog" };
+    await expect(planned({ ...second, sets: [pin] })).rejects.toThrow(
+      /network\.appSubnetCidr[\s\S]*snet-app-shop-api-prod/,
+    );
+    const free = [
+      "network.appSubnetCidr=10.42.20.0/23",
+      "network.dbSubnetCidr=10.42.22.0/24",
+      "network.privateEndpointSubnetCidr=10.42.23.0/24",
+    ];
+    const passed = await planned({ ...second, sets: [pin, ...free] });
+    expect(blockingPolicyFailures([...passed.policyResults])).toEqual([]);
+    await expect(
+      planned({ ...second, sets: [pin, ...free, "network.dbSubnetCidr=10.9.0.0/24"] }),
+    ).rejects.toThrow(/network\.dbSubnetCidr/);
+    expect(unanswered).toEqual([]);
+  }, 1_200_000);
 });

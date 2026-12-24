@@ -127,6 +127,7 @@ describe("038 Azure SecOps plan policies (T3804)", () => {
         type: "azurerm_storage_account",
         values: {
           allow_nested_items_to_be_public: false,
+          public_network_access: "Disabled",
           min_tls_version: "TLS1_2",
           https_traffic_only_enabled: true,
         },
@@ -303,5 +304,88 @@ describe("038 Azure SecOps plan policies (T3804)", () => {
     expect(passed({ values: { public_network_access: "Enabled" } })).toBe(false);
     expect(passed({ values: {} })).toBe(false);
     expect(passed({ afterUnknown: { public_network_access: true } })).toBe(false);
+  });
+
+  const outcome = (
+    policyId: string,
+    resource: { type: string; values: object; afterUnknown?: Record<string, unknown> },
+    guardrails: Record<string, boolean> = {},
+  ) =>
+    evaluatePlanPolicies(
+      makePlanJson([
+        { address: "example.app", ...resource, values: resource.values as Record<string, unknown> },
+      ]),
+      azurePlan(guardrails),
+    ).find((r) => r.policyId === policyId)?.passed;
+
+  it("takes only a cache that is closed to the internet, however it is made (#540)", () => {
+    const azapi = (properties: unknown, afterUnknown?: Record<string, unknown>) =>
+      outcome("azure-cache-private", {
+        type: "azapi_resource",
+        values: { type: "Microsoft.Cache/redisEnterprise@2025-07-01", body: { properties } },
+        ...(afterUnknown === undefined ? {} : { afterUnknown }),
+      });
+    expect(azapi({ publicNetworkAccess: "Disabled" })).toBe(true);
+    expect(azapi({ publicNetworkAccess: "Enabled" })).toBe(false);
+    // Azure takes a cache without the setting as open.
+    expect(azapi({})).toBe(false);
+    expect(azapi(undefined)).toBe(false);
+    expect(azapi({}, { body: true })).toBe(false);
+    expect(azapi({}, { body: { properties: { publicNetworkAccess: true } } })).toBe(false);
+
+    const managed = (values: object, afterUnknown?: Record<string, unknown>) =>
+      outcome("azure-cache-private", {
+        type: "azurerm_managed_redis",
+        values,
+        ...(afterUnknown === undefined ? {} : { afterUnknown }),
+      });
+    expect(managed({ public_network_access: "Disabled" })).toBe(true);
+    expect(managed({ public_network_access: "Enabled" })).toBe(false);
+    expect(managed({})).toBe(false);
+    expect(managed({}, { public_network_access: true })).toBe(false);
+  });
+
+  it("looks at no other resource that azapi makes, but finds the retiring cache there (#540)", () => {
+    const made = (type: string) => ({ type: "azapi_resource", values: { type, body: {} } });
+    const database = made("Microsoft.Cache/redisEnterprise/databases@2025-07-01");
+    expect(outcome("azure-cache-private", database)).toBeUndefined();
+    expect(outcome("azure-no-retiring-redis", made("Microsoft.Cache/redis@2024-11-01"))).toBe(
+      false,
+    );
+  });
+
+  it("takes only storage that says it is closed to the internet (#540)", () => {
+    const storage = (
+      change: object,
+      afterUnknown?: Record<string, unknown>,
+      guardrails: Record<string, boolean> = {},
+    ) =>
+      outcome(
+        "azure-storage-private-tls",
+        {
+          type: "azurerm_storage_account",
+          values: {
+            allow_nested_items_to_be_public: false,
+            min_tls_version: "TLS1_2",
+            https_traffic_only_enabled: true,
+            ...change,
+          },
+          ...(afterUnknown === undefined ? {} : { afterUnknown }),
+        },
+        guardrails,
+      );
+    // A real plan doesn't know the older setting yet.
+    const closed = { public_network_access: "Disabled" };
+    expect(storage(closed, { public_network_access_enabled: true })).toBe(true);
+    expect(storage({ public_network_access_enabled: false })).toBe(true);
+    expect(storage({ public_network_access: "Enabled" })).toBe(false);
+    expect(storage({ public_network_access: "SecuredByPerimeter" })).toBe(false);
+    // Azure opens an account that doesn't say.
+    expect(storage({})).toBe(false);
+    expect(storage({}, { public_network_access: true })).toBe(false);
+    expect(storage(closed, { https_traffic_only_enabled: true })).toBe(false);
+    expect(
+      storage({ public_network_access: "Enabled" }, undefined, { privateStorage: false }),
+    ).toBe(true);
   });
 });

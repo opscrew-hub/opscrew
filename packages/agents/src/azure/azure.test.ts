@@ -22,6 +22,8 @@ import {
 } from "@opscrew/core";
 import {
   type Architecture,
+  type AzureTarget,
+  DeclaredAppSchema,
   type DeployPlan,
   type ProjectFacts,
   type Requirements,
@@ -335,6 +337,73 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(saved).toContain("app-service");
   });
 
+  it("takes PostgreSQL's extensions from the declared file, and says that is all it takes (#540)", async () => {
+    const { deps } = await createTestDeps();
+    const declared = (extensions: string[], enabled = true) =>
+      DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        services: [{ kind: "postgres", enabled, options: { extensions } }],
+      });
+    const design = (given: ReturnType<typeof declared>, setFlags: string[] = []) =>
+      runAzureDesign(deps, {
+        optionId: "azure-lean",
+        declared: given,
+        setFlags,
+        allowWorkspaceFallback: true,
+      });
+    const extensions = ({ target }: { target: AzureTarget }) =>
+      target.components.database?.config.extensions;
+
+    const made = await design(declared(["vector", "pg_trgm"]));
+    expect(extensions(made)).toBe("vector,pg_trgm");
+    expect(await readFile(deps.paths.files.plan, "utf8")).toContain("extensions: vector,pg_trgm");
+    const said = made.lines.join("\n");
+    expect(said).toMatch(/CREATE EXTENSION/);
+    expect(said).toMatch(/services from .*declared\.yaml.*only.*extensions/);
+    expect(said).not.toMatch(/services from \S+ is not used on Azure/);
+
+    // The command's own choice goes first.
+    const chosen = await design(declared(["vector"]), ["database.extensions=citext"]);
+    expect(extensions(chosen)).toBe("citext");
+    const off = await design(declared(["vector"], false));
+    expect(extensions(off)).toBeUndefined();
+    expect(off.lines.join("\n")).toMatch(/services from \S+ is not used on Azure/);
+  });
+
+  it("says what to do when a name at Azure is taken (#540)", async () => {
+    const provision = async (log: string) => {
+      const { deps } = await createTestDeps();
+      const { plan } = await runAzureDesign(deps, {
+        optionId: "azure-lean",
+        allowWorkspaceFallback: true,
+      });
+      return runAzureProvision(deps, {
+        plan,
+        engine: fakeEngine({ applyResult: { ok: false, outputs: {}, log } }),
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+      });
+    };
+    for (const log of [
+      'Error: creating Key Vault: unexpected status 409: VaultAlreadyExists: The vault name "kv-1" is already in use.',
+      "Error: creating Storage Account: StorageAccountAlreadyTaken: The name is already taken.",
+      "Error: creating Flexible Server: ServerNameAlreadyExists: Specified server name is already used.",
+      "Error: creating Site: Conflict: Website with given name shop already exists.",
+      "Error: creating Registry: AlreadyInUse: The registry DNS name is already in use.",
+      "Error: creating Public IP: DnsRecordInUse: DNS record is already used by another public IP.",
+    ]) {
+      await expect(provision(log), log).rejects.toMatchObject({
+        code: "ENGINE_FAILED",
+        hint: expect.stringMatching(/rg-opscrew-shop-api-prod.*app\.name.*opscrew provision/),
+      });
+    }
+    await expect(provision("Error: SkuNotAvailable")).rejects.toMatchObject({
+      hint: expect.not.stringContaining("app.name"),
+    });
+  });
+
   it("blocks Azure provision when SecOps detects retiring Redis or public DB", async () => {
     const { deps, audit } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
@@ -552,7 +621,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(taken.id).toContain("opscrew-shop-api-prod-db");
+    expect(taken.id).toMatch(/^opscrew-shop-api-prod-[0-9a-f]{8}-db-/);
 
     const drill = await runAzureRestoreDrill(deps, {
       plan: designed.plan,

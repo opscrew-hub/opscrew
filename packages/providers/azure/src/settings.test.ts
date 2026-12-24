@@ -1,10 +1,17 @@
 /** What gives an app on Azure its settings, its registry and its connections (issue #540). */
-import type { AzureTarget, ProjectFacts, Requirements } from "@opscrew/plan-schema";
+import {
+  type AzureTarget,
+  POSTGRES_EXTENSIONS,
+  type ProjectFacts,
+  type Requirements,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   AZURE_MANAGED_PROVIDER,
   AZURE_UNIT_RATES_USD,
   applyAzureOverrides,
+  azureUniqueNames,
+  azureUniquePart,
   createAzureConnector,
   designAzureTarget,
 } from "./index";
@@ -17,6 +24,15 @@ function design(services: string[], sets: string[] = []) {
   const requirements = { region: "us-east", dnsProvider: "none" } as unknown as Requirements;
   const { target } = designAzureTarget({ facts, requirements, preset: "lean" });
   return applyAzureOverrides(target, sets).target;
+}
+
+function designed(services: string[]) {
+  const facts = { services: services.map((kind) => ({ kind, evidence: ["dependency"] })) };
+  return designAzureTarget({
+    facts: facts as unknown as ProjectFacts,
+    requirements: { region: "us-east", dnsProvider: "none" } as unknown as Requirements,
+    preset: "lean",
+  });
 }
 
 function files(target: AzureTarget, extra: object = {}): Record<string, string> {
@@ -40,6 +56,9 @@ const workflow = (target: AzureTarget, extra: object = {}) =>
     containerPort: 8080,
     ...extra,
   }).content ?? "";
+
+/** What the infrastructure works out from the subscription, in a name. */
+const UNIQUE = ["$", "{local.unique}"].join("");
 
 /** `target` as OpsCrew designed it before an app had a registry of its own. */
 function asBefore(target: AzureTarget): AzureTarget {
@@ -109,7 +128,16 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     // Write-only values need it.
     expect(versions).toContain('required_version = ">= 1.11.0"');
     expect(outputs).toMatch(new RegExp(`"database_port" \\{\\s+value = ${port}`));
-    expect(outputs).toContain(`value = "rg-opscrew-shop-prod/${engine}/opscrew-shop-prod-db"`);
+    expect(outputs).toContain(
+      [
+        "$",
+        "{azurerm_resource_group.app.name}/",
+        engine,
+        "/opscrew-shop-prod-",
+        UNIQUE,
+        "-db",
+      ].join(""),
+    );
     expect(outputs).toContain('output "opscrew_after_apply"');
     expect(outputs).not.toContain("password_wo");
   });
@@ -138,11 +166,8 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(cache).toMatch(/publicNetworkAccess = "Disabled"/);
     expect(cache).toMatch(/clientProtocol\s+= "Encrypted"/);
     expect(cache).toMatch(/clusteringPolicy\s+= "NoCluster"/);
-    expect(cache).toContain("private_dns_zone_ids = [azurerm_private_dns_zone.cache.id]");
     // Its keys are read after the apply, never by the engine.
     expect(cache).not.toMatch(/listKeys|primaryKey/);
-    const service = files(design(["redis"], ["compute=app-service"]))["compute.tf"];
-    expect(service).toMatch(/vnet_route_all_enabled\s+= true/);
   });
 
   it("leaves to the deploys what they set, and nothing else", () => {
@@ -157,7 +182,9 @@ describe("the infrastructure of an app on Azure (#540)", () => {
 
   it("gives a server a name of its own at Azure and only its web ports, with nothing on it", () => {
     const vm = files(design([], ["compute=vm-compose"]));
-    expect(vm["compute.tf"]).toMatch(/domain_name_label\s+= "opscrew-shop-prod-\$\{substr\(/);
+    expect(vm["compute.tf"]).toMatch(
+      /domain_name_label\s+= "opscrew-shop-prod-\$\{local\.unique\}"/,
+    );
     expect(vm["compute.tf"]).toContain("app_fqdn = azurerm_public_ip.app.fqdn");
     // Azure makes the server again when this changes.
     expect(vm["compute.tf"]).not.toContain("custom_data");
@@ -176,6 +203,160 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(image(8080)).toContain("dotnet/samples:aspnetapp");
     // That sample may not open port 80; this one opens no other.
     expect(image(80)).toContain("containerapps-helloworld");
+  });
+});
+
+describe("the names no two Azure customers can share (#540)", () => {
+  const names = (subscription: string, app = "shop", environment = "prod") =>
+    azureUniqueNames(app, environment, azureUniquePart(subscription, app, environment));
+
+  it("differ between two subscriptions, two apps and two environments, and stay the same", () => {
+    const mine = names("AAAAAAAA-0000-4000-8000-000000000001");
+    expect(names("aaaaaaaa-0000-4000-8000-000000000001")).toEqual(mine);
+    for (const other of [
+      names("bbbbbbbb-0000-4000-8000-000000000001"),
+      names("aaaaaaaa-0000-4000-8000-000000000001", "shop", "staging"),
+      // The same letters without the dash.
+      names("aaaaaaaa-0000-4000-8000-000000000001", "sho", "pprod"),
+    ]) {
+      for (const [kind, name] of Object.entries(mine)) {
+        expect(other[kind as keyof typeof mine], kind).not.toBe(name);
+      }
+    }
+  });
+
+  it("keep Azure's rules, for the longest app and environment too", () => {
+    for (const [app, environment] of [
+      ["shop", "prod"],
+      ["7", "x"],
+      ["a-very-long-name-of-an-app-with-41-letters", "staging-europe-1"],
+      ["ends-in-dashes-", "p-"],
+    ] as const) {
+      const { vault, database, webApp, storage, registry } = names("sub-1", app, environment);
+      expect(vault).toMatch(/^(?!.*--)[a-z][a-z0-9-]{1,22}[a-z0-9]$/);
+      // With "-drill" after it, for the server a restore drill makes.
+      expect(`${database}-drill`).toMatch(/^(?!.*--)[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+      expect(webApp).toMatch(/^(?!.*--)[a-z0-9][a-z0-9-]{0,58}[a-z0-9]$/);
+      expect(storage).toMatch(/^[a-z0-9]{3,24}$/);
+      expect(registry).toMatch(/^[a-z0-9]{5,50}$/);
+    }
+  });
+
+  it("are the same in the infrastructure and in the deploy", () => {
+    const target = design(["postgres", "s3"], ["compute=app-service"]);
+    const all = files(target);
+    const { vault, database, webApp, storage, registry } = azureUniqueNames("shop", "prod", UNIQUE);
+    expect(all["main.tf"]).toMatch(
+      /unique = substr\(sha256\("\$\{lower\(.+\)\}\/shop\/prod"\), 0, 8\)/,
+    );
+    expect(all["secrets.tf"]).toContain(`= "${vault}"`);
+    expect(all["database.tf"]).toContain(`= "${database}"`);
+    expect(all["compute.tf"]).toContain(`= "${webApp}"`);
+    expect(all["storage.tf"]).toContain(`= "${storage}"`);
+    expect(all["main.tf"]).toContain(`= "${registry}"`);
+  });
+});
+
+describe("the storage of an app on Azure (#540)", () => {
+  it.each(["container-apps", "app-service", "vm-compose"])(
+    "is reached inside the network by its own name, on %s",
+    (compute) => {
+      const all = files(design(["s3", "redis"], [`compute=${compute}`]));
+      const { "storage.tf": storage = "", "cache.tf": cache = "" } = all;
+      const account = "$" + "{azurerm_storage_account.app.name}";
+      expect(storage).toContain(`= "${account}.blob.core.windows.net"`);
+      expect(cache).toMatch(/= "\$\{azapi_resource\.cache\.name\}\..+\.redis\.azure\.net"/);
+      for (const [text, of] of [
+        [storage, "storage_blob"],
+        [cache, "cache"],
+      ] as const) {
+        expect(text).toContain(`resource "azurerm_private_dns_zone_virtual_network_link" "${of}"`);
+        expect(text).toContain(
+          `[azurerm_private_endpoint.${of}.private_service_connection[0].private_ip_address]`,
+        );
+        // A zone for every account or cache would hide those of others in the user's own network.
+        expect(text).not.toContain("privatelink");
+      }
+      expect(all["outputs.tf"]).toContain('output "storage_url"');
+    },
+  );
+
+  it("is reached from App Service only over the network", () => {
+    const service = (kinds: string[]) =>
+      files(design(kinds, ["compute=app-service"]))["compute.tf"];
+    expect(service(["s3"])).toMatch(/vnet_route_all_enabled\s+= true/);
+    expect(service(["redis"])).toMatch(/vnet_route_all_enabled\s+= true/);
+    expect(service([])).not.toContain("vnet_route_all_enabled");
+  });
+
+  it("is said not to speak S3", () => {
+    expect(designed(["s3"]).warnings.join("\n")).toMatch(/doesn't speak S3/);
+    expect(designed([]).warnings).toEqual([]);
+  });
+});
+
+describe("a message queue on Azure (#540)", () => {
+  it("is neither planned nor priced, and the design says what to do", () => {
+    const { target, warnings } = designed(["amqp"]);
+    expect(target.components).not.toHaveProperty("queues");
+    expect(designed(["amqp"]).totalMonthlyUsd).toBe(designed([]).totalMonthlyUsd);
+    expect(warnings.join("\n")).toMatch(/message queue.*doesn't set one up/);
+  });
+});
+
+describe("PostgreSQL's extensions on Azure (#540)", () => {
+  const database = (sets: string[]) => files(design(["postgres"], sets))["database.tf"] ?? "";
+
+  it("are allowed on the server when the plan names them", () => {
+    expect(database(["database.extensions=vector, uuid-ossp"])).toMatch(
+      /name\s+= "azure\.extensions"\s+server_id\s+= \S+\s+value\s+= "UUID-OSSP,VECTOR"/,
+    );
+    expect(database([])).not.toContain("azure.extensions");
+  });
+
+  it("bring the one they are built on", () => {
+    expect(database(["database.extensions=earthdistance"])).toContain('"CUBE,EARTHDISTANCE"');
+    expect(database(["database.extensions=postgis_raster"])).toContain('"POSTGIS,POSTGIS_RASTER"');
+  });
+
+  it("are all those OpsCrew knows, and another is named before anything is made", () => {
+    expect(database([`database.extensions=${POSTGRES_EXTENSIONS.join(",")}`])).toContain("VECTOR");
+    expect(() => design(["postgres"], ["database.extensions=vector,timescaledb"])).toThrow(
+      /timescaledb.*database\.extensions/,
+    );
+    const edited = design(["postgres"]);
+    if (edited.components.database) edited.components.database.config.extensions = "pg_nonsense";
+    expect(() => files(edited)).toThrow(/pg_nonsense/);
+    expect(() => design(["mysql"], ["database.extensions=vector"])).toThrow(/PostgreSQL/);
+  });
+});
+
+describe("an app in a network that is there already (#540)", () => {
+  const VNET =
+    "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/core";
+  const pinned = (sets: string[] = []) =>
+    design(["postgres", "redis"], [`pins.existingVnetId=${VNET}`, ...sets]);
+
+  it("has subnets of its own there, checked before the approval", () => {
+    const { "network.tf": network = "", "variables.tf": variables = "" } = files(
+      pinned(["network.appSubnetCidr=10.1.4.0/23"]),
+    );
+    for (const name of ["app", "db", "pe"]) {
+      expect(network).toContain(`"snet-${name}-shop-prod"`);
+    }
+    expect(network).toContain('data "azurerm_subnet" "others"');
+    expect(network.match(/precondition \{/g)).toHaveLength(2);
+    expect(variables).toContain('default     = "10.1.4.0/23"');
+    // A network of the app's own needs none of it.
+    const own = files(design(["postgres", "redis"]))["network.tf"] ?? "";
+    expect(own).not.toMatch(/precondition|data "/);
+    expect(own).toContain('"snet-app"');
+  });
+
+  it("refuses a range that is none", () => {
+    expect(() => files(pinned(["network.dbSubnetCidr=10.1.4.0"]))).toThrow(
+      /network\.dbSubnetCidr.*10\.1\.4\.0/,
+    );
   });
 });
 
@@ -220,8 +401,8 @@ describe("the deploy of an app on Azure (#540)", () => {
 });
 
 const SERVER =
-  "/subscriptions/sub-1/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.DBforMySQL/flexibleServers/opscrew-shop-prod-db?api-version=2024-12-30";
-const INSTANCE = "rg-opscrew-shop-prod/mysql/opscrew-shop-prod-db";
+  "/subscriptions/sub-1/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.DBforMySQL/flexibleServers/opscrew-shop-prod-0a1b2c3d-db?api-version=2024-12-30";
+const INSTANCE = "rg-opscrew-shop-prod/mysql/opscrew-shop-prod-0a1b2c3d-db";
 const VAULT = "https://kv-shop.vault.azure.net";
 
 interface Asked {
@@ -380,7 +561,8 @@ describe("the values an app's Key Vault has (#540)", () => {
     const { connector, asked } = connect(() => answer({}, 404), {});
     expect(await connector.storedSecrets?.(input)).toEqual([]);
     expect(asked).toHaveLength(1);
-    expect(asked[0]?.url).toContain("/providers/Microsoft.KeyVault/vaults/kv-shop-prod-");
+    const { vault } = azureUniqueNames("shop", "prod", azureUniquePart("SUB-1", "shop", "prod"));
+    expect(asked[0]?.url).toContain(`/providers/Microsoft.KeyVault/vaults/${vault}?`);
   });
 
   it("are an error, not none, when the vault doesn't answer or leads elsewhere", async () => {

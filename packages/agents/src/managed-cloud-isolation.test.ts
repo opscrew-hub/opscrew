@@ -63,7 +63,9 @@ const RESOURCES: Record<
   }),
   azure: (name, environment, own) => ({
     secret: "APP_SECRET",
-    db: `opscrew-${name}-${environment}-db`,
+    db: expect.stringMatching(
+      new RegExp(`^opscrew-${name}-${environment}-[0-9a-f]{8}-db$`),
+    ) as unknown as string,
     logs: `workspace-${own}`,
   }),
   gcp: (name, environment) => ({
