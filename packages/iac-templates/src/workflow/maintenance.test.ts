@@ -34,6 +34,7 @@ import {
   stopLines,
 } from "./maintenance";
 import { unlessClosedPage } from "./pipeline-shell";
+import { wakeStoppedLines } from "./switch";
 
 const PAGE = "<!doctype html><title>Back soon</title><p>It's $5 \\ 100% `ok`</p>\n";
 const MARKER = closedMarkerLines({
@@ -167,7 +168,13 @@ class Server {
 
   /** Runs the steps in turn, up to the first that fails; `cut` kills one at that call of Docker's. */
   run(
-    steps: readonly { lines: readonly string[]; input?: string; closed?: true }[],
+    steps: readonly {
+      lines: readonly string[];
+      input?: string;
+      closed?: true;
+      marker?: string | null;
+      wakes?: true;
+    }[],
     cut?: { call: number; at: "before" | "after" },
   ): { status: number | null; stdout: string } {
     this.set("calls", "0");
@@ -388,6 +395,46 @@ describe.skipIf(process.platform === "win32")("one step of opscrew maintenance (
     rmSync(join(server.app, ".maintenance"));
     expect(server.run(closing(plan).slice(1)).status).toBe(81);
     expect(server.get("c.app")).toBe("running");
+  });
+
+  it("does nothing once another run closed or opened the app", () => {
+    const server = new Server();
+    const own = opening(plan).map((step) => ({ ...step, marker: "local-0123456789ab" }));
+    const closes = closing(plan).slice(0, 1);
+    // Nothing closed it: its marker is not there.
+    expect(server.run(own).status).toBe(82);
+    server.expectOpen();
+    server.run(closing(plan));
+    expect(server.run(closes.map((step) => ({ ...step, marker: null }))).status).toBe(82);
+    expect(server.run(own.map((step) => ({ ...step, marker: "local-0123456789" }))).status).toBe(
+      82,
+    );
+    server.expectClosed();
+    expect(server.run(own).status).toBe(0);
+    server.expectOpen();
+  });
+
+  it("opens nothing when the web copy stopped again, unless the autoscaler keeps it so", () => {
+    const server = new Server();
+    server.run(closing(plan));
+    const [app] = maintenanceServers(plan);
+    if (app === undefined) throw new Error("no server");
+    const failed = server.run([{ lines: openLines(plan, app) }]);
+    expect([failed.status, failed.stdout]).toEqual([78, expect.stringMatching(/^failed app$/m)]);
+    server.expectClosed();
+    expect(server.run([{ lines: openLines(plan, app, { idle: true }) }]).status).toBe(0);
+    expect([server.page, server.marker]).toEqual([undefined, false]);
+  });
+
+  it("starts what `opscrew stop` left stopped on a closed app's server", () => {
+    const server = new Server();
+    server.run(closing(plan));
+    writeFileSync(join(server.app, ".stopped"), "{}\n");
+    expect(server.run(opening(plan)).status).toBe(80);
+    const wake = { lines: wakeStoppedLines(plan), wakes: true as const };
+    expect(server.run([wake, ...opening(plan)]).status).toBe(0);
+    server.expectOpen();
+    expect(existsSync(join(server.app, ".stopped"))).toBe(false);
   });
 
   it("changes nothing while the app is held or stopped", () => {

@@ -80,6 +80,16 @@ describe("runMaintenanceStep (107)", () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
+  it("goes on only with the marker of the run it knows, and past `.stopped` only to start the app", () => {
+    const script = (more: object) => renderMaintenanceStep({ ...step, ...more });
+    expect(script({})).not.toContain("exit 82");
+    expect(script({ marker: null })).toContain("if [ -f .maintenance ]; then exit 82; fi");
+    expect(script({ marker: "99-1" })).toContain(`grep -qF '"runId":"99-1"' .maintenance`);
+    expect(() => script({ marker: "'; reboot" })).toThrow();
+    expect(script({})).toContain("exit 80");
+    expect(script({ wakes: true })).not.toContain("exit 80");
+  });
+
   it("returns what the step printed, and gives it its input", async () => {
     const fake = server({ stdout: "plain-page\n\n" });
     expect(await runMaintenanceStep(fake.remote, { ...step, input: "<p>Closed</p>" })).toEqual([
@@ -100,6 +110,7 @@ describe("runMaintenanceStep (107)", () => {
     ],
     [{ exitCode: 80 }, "PHASE_PRECONDITION", "The app is stopped on server web-2"],
     [{ exitCode: 81 }, "PHASE_PRECONDITION", "opened the app on server web-2"],
+    [{ exitCode: 82 }, "PHASE_PRECONDITION", "Another `opscrew maintenance` closed or opened"],
     [{ exitCode: 1 }, "COMMAND_FAILED", "on server web-2 (exit 1)"],
     [{ exitCode: 0, timedOut: true }, "COMMAND_FAILED", "waited too long to stop the web copy"],
   ])("says what stopped it for %j", async (answer, code, text) => {

@@ -111,6 +111,40 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
     expect(runs(host)).toEqual([]);
   });
 
+  describe("a load balancer that goes or comes while the app is closed", () => {
+    const PAGE = "<h1>Back soon</h1>";
+
+    it("the edge gets the page, and the load balancer's page server goes", () => {
+      const host = new Host({ app: exited() });
+      close(host, ["app"]);
+      host.write(".closed-page/page.html", PAGE);
+      const res = host.run(switchCommands(plan(), []), [NEW, "deploy"]);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(host.read("../../edge/sites/shop.closed")).toBe(PAGE);
+      expect(host.calls()).toContain("rm -f shop-closed-page");
+      expect(() => host.read(".closed-page/page.html")).toThrow();
+      expect(runs(host)).toEqual([]);
+    });
+
+    it("the page server comes with the load balancer", () => {
+      const host = new Host({ app: exited() });
+      close(host, ["app"]);
+      host.write("../../edge/sites/shop.closed", PAGE);
+      const res = host.run(switchCommands(balanced(), []), [NEW, "deploy"]);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(host.read(".closed-page/page.html")).toBe(PAGE);
+      expect(host.calls().some((call) => call.includes("run -d --name shop-closed-page"))).toBe(
+        true,
+      );
+    });
+
+    it("an open app's deploy leaves no page server either", () => {
+      const host = new Host({ app: exited() });
+      expect(host.run(switchCommands(balanced(), []), [NEW, "deploy"]).status).toBe(0);
+      expect(host.calls().some((call) => call.includes("closed-page"))).toBe(false);
+    });
+  });
+
   describe("a server the app gets while it is closed", () => {
     it("is closed before anything starts there: its worker is only created", () => {
       const host = new Host({});
