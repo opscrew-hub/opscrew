@@ -203,9 +203,9 @@ describe("what the provider still has of the pool, from before app was made anew
     expect(planned(PROVIDERS)).toMatch(both);
     // In whatever order the two have it, it is the same plan with the same hash.
     expect(planned(PROVIDERS.toReversed(), LISTED)).toBe(planned(PROVIDERS));
-    expect(planned([server("web-9", "41")], "pool-listed shop web-9/41 web-8/61")).toMatch(
-      /: web-8 \(id 61\), web-9 \(id 41\)\. It costs/,
-    );
+    expect(
+      planned([server("web-9", "41")], "pool-timer shop\npool-listed shop web-9/41 web-8/61"),
+    ).toMatch(/: web-8 \(id 61\), web-9 \(id 41\)\. It costs/);
     expect(planned([])).not.toContain("First it deletes");
   });
 
