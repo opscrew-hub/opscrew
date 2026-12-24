@@ -297,7 +297,7 @@ export async function runAzureProvision(
   /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
     byAddress ? outputs.static_ip : outputs.app_fqdn;
-  const bound =
+  let bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
       (zone !== undefined && (await verifiedEarlier(zone, domain))));
