@@ -50,6 +50,7 @@ import {
   DefaultToolPolicy,
   hasAnthropicOidcConfig,
   hasOpenAIOidcConfig,
+  lineRedactor,
   NodeCommandRunner,
   nodeRealpath,
   orText,
@@ -385,6 +386,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
     audit: deps.audit,
     redact: ctx.redactor.redact,
+    redactLines: lineRedactor(ctx.redactor),
     approvals: deps.approvals,
     env: ctx.env,
     ...(options.model === undefined ? {} : { defaultModel: options.model }),
@@ -399,6 +401,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
   const confirmInstall = sdkInstallConsent(ctx, options.assumeYes === true);
   const runtime = new ClaudeAgentRuntime({
     ...shared,
+    runner: deps.runner,
     fetch: deps.fetch,
     onSecret,
     sdk: {

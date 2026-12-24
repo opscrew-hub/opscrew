@@ -96,6 +96,7 @@ describe.skipIf(reason !== undefined)("PostgreSQL's two logins in a move against
       service: "db",
       password: secrets[i]?.app ?? "",
       ownerPassword: secrets[i]?.owner ?? "",
+      redact: (text) => text,
     }),
   ) as [MovePostgres, MovePostgres];
   const container = (db: MovePostgres) => `${db.project}-db-1`;

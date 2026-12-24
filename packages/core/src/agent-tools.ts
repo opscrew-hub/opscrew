@@ -21,6 +21,8 @@ import type {
 } from "@opscrew/contracts";
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
+import { redactOutput } from "./key-lines";
+import { placeholderProblem } from "./placeholders";
 import { isSecretPath, nodeRealpath } from "./policy";
 import { isRecord } from "./values";
 
@@ -189,6 +191,14 @@ export interface ToolExecutionContext {
   readonly fileExists?: (filePath: string) => boolean;
   /** Executable lookup on `PATH`; defaults to `findExecutable` (injectable for tests). */
   readonly findBin?: (name: string, env: Record<string, string | undefined>) => string | undefined;
+  /** Applied to an output before it is cut to its limit, so a cut can never split a secret. */
+  readonly redact?: (text: string) => string;
+  /**
+   * `redact` that keeps a text's lines (normally `lineRedactor(redactor)`), applied to a whole file
+   * before a part of it is shown. Without it `redact` is, and the lines after a secret of several
+   * lines get other numbers.
+   */
+  readonly redactLines?: (text: string) => string;
 }
 
 export interface ToolExecResult {
@@ -225,25 +235,44 @@ export async function executeBuiltinTool(
   ctx: ToolExecutionContext,
 ): Promise<ToolExecResult> {
   const deniedPaths = deniedPathsFromEnv(ctx.env);
+  const redact = maskOrThrow(ctx.redact ?? ((text: string) => text));
+  const redactFile = ctx.redactLines === undefined ? redact : maskOrThrow(ctx.redactLines);
   try {
     switch (tool) {
       case "Read":
-        return await runRead(input, ctx.projectRoot, deniedPaths);
+        return await runRead(input, ctx.projectRoot, deniedPaths, redactFile);
       case "Write":
         return await runWrite(input, ctx.projectRoot, deniedPaths);
       case "Edit":
         return await runEdit(input, ctx.projectRoot, deniedPaths);
       case "Glob":
-        return await runGlob(input, ctx.projectRoot, deniedPaths);
+        return await runGlob(input, ctx.projectRoot, deniedPaths, redact);
       case "Grep":
-        return await runGrep(input, ctx.projectRoot, deniedPaths);
+        return await runGrep(input, ctx.projectRoot, deniedPaths, redactFile);
       case "Bash":
-        return await runBash(input, ctx);
+        return await runBash(input, ctx, redact);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, output: `${tool} failed: ${message}` };
   }
+}
+
+/** What an agent gets in place of a tool's result that could not be masked. */
+export const UNMASKED_RESULT = "OpsCrew could not mask this result, so it is not shown.";
+
+/** `redact`, its failure said without the text it failed on. */
+function maskOrThrow(redact: (text: string) => string): (text: string) => string {
+  return (text) => {
+    let masked: unknown;
+    try {
+      masked = redact(text);
+    } catch {
+      // Whatever was thrown can hold the text.
+    }
+    if (typeof masked !== "string") throw new Error(UNMASKED_RESULT);
+    return masked;
+  };
 }
 
 /** How much of a GitHub Actions file's new content an approval request shows. */
@@ -352,7 +381,7 @@ export async function gateAndRunBuiltinTool(
       actor: "agent",
       ...toolAuditFields(gate, tool, target),
       decision: auditDecision,
-      ...(exec.ok ? {} : { detail: gate.redact(`failed: ${shorten(exec.output)}`) }),
+      ...(exec.ok ? {} : { detail: `failed: ${shorten(gate.redact(exec.output))}` }),
     });
   } catch {
     // A failed audit write must not break the agent loop after the tool already ran.
@@ -363,7 +392,11 @@ export async function gateAndRunBuiltinTool(
     message: exec.ok ? `${tool} finished` : `${tool} failed`,
   });
   // Constitution IV: redact every tool output before it is sent back to the model.
-  return { ok: exec.ok, output: gate.redact(exec.output) };
+  try {
+    return { ok: exec.ok, output: maskOrThrow(gate.redact)(exec.output) };
+  } catch {
+    return { ok: false, output: UNMASKED_RESULT };
+  }
 }
 
 /** Audits and reports a denied call; returns the text the model gets back. */
@@ -561,7 +594,8 @@ function resolveInsideRoot(
   return { ok: true, absolute: resolvedReal, rootReal, rel: relReal.split(path.sep).join("/") };
 }
 
-function capOutput(text: string): string {
+function capOutput(raw: string, redact: (text: string) => string): string {
+  const text = redact(raw);
   if (text.length <= MAX_OUTPUT_CHARS) return text;
   const omitted = text.length - MAX_OUTPUT_CHARS;
   return `${text.slice(0, MAX_OUTPUT_CHARS)}\n… (${omitted} more characters truncated)`;
@@ -571,6 +605,7 @@ async function runRead(
   input: Record<string, unknown>,
   projectRoot: string,
   deniedPaths: ReadonlySet<string>,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   const checked = resolveInsideRoot(projectRoot, input.file_path, "read", deniedPaths);
   if (!checked.ok) return { ok: false, output: checked.error };
@@ -586,7 +621,9 @@ async function runRead(
   if (raw.includes(0)) {
     return { ok: false, output: `${checked.rel} appears to be a binary file.` };
   }
-  const lines = raw.toString("utf8").split(/\r?\n/);
+  // The whole file first (it is at most MAX_GREP_FILE_BYTES), so a part that starts inside a key is
+  // masked too; the file keeps its lines, so their numbers stay right.
+  const lines = redact(raw.toString("utf8")).split(/\r?\n/);
   const offset =
     typeof input.offset === "number" && Number.isInteger(input.offset) && input.offset > 0
       ? input.offset
@@ -601,7 +638,7 @@ async function runRead(
     offset - 1 + slice.length < lines.length
       ? `\n… (${lines.length - (offset - 1 + slice.length)} more lines)`
       : "";
-  return { ok: true, output: capOutput(formatted + suffix) };
+  return { ok: true, output: capOutput(formatted + suffix, redact) };
 }
 
 async function runWrite(
@@ -614,6 +651,10 @@ async function runWrite(
   if (typeof input.content !== "string") {
     return { ok: false, output: "The `content` argument must be a string." };
   }
+  const problem = await placeholderProblem("Write", input, () =>
+    readFile(checked.absolute, "utf8").catch(() => undefined),
+  );
+  if (problem !== undefined) return { ok: false, output: problem };
   await mkdir(path.dirname(checked.absolute), { recursive: true });
   await writeFile(checked.absolute, input.content, "utf8");
   return { ok: true, output: `Wrote ${checked.rel} (${input.content.length} characters).` };
@@ -635,6 +676,8 @@ async function runEdit(
     return { ok: false, output: "The `new_string` argument must be a string." };
   }
   const current = await readFile(checked.absolute, "utf8");
+  const problem = await placeholderProblem("Edit", input, async () => current);
+  if (problem !== undefined) return { ok: false, output: problem };
   const count = current.split(oldStr).length - 1;
   if (count === 0) {
     return { ok: false, output: `\`old_string\` was not found in ${checked.rel}.` };
@@ -728,6 +771,7 @@ async function runGlob(
   input: Record<string, unknown>,
   projectRoot: string,
   deniedPaths: ReadonlySet<string>,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   if (typeof input.pattern !== "string" || input.pattern === "") {
     return { ok: false, output: "The `pattern` argument is missing or not a string." };
@@ -757,13 +801,14 @@ async function runGlob(
   if (matches.length === 0) return { ok: true, output: "(no matching files)" };
   const suffix =
     matches.length >= MAX_GLOB_RESULTS ? `\n… (stopped at ${MAX_GLOB_RESULTS} files)` : "";
-  return { ok: true, output: capOutput(matches.join("\n") + suffix) };
+  return { ok: true, output: capOutput(matches.join("\n") + suffix, redact) };
 }
 
 async function runGrep(
   input: Record<string, unknown>,
   projectRoot: string,
   deniedPaths: ReadonlySet<string>,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   if (typeof input.pattern !== "string" || input.pattern === "") {
     return { ok: false, output: "The `pattern` argument is missing or not a string." };
@@ -812,11 +857,15 @@ async function runGrep(
     if (!fileInfo.isFile() || fileInfo.size > MAX_GREP_FILE_BYTES) continue;
     const raw = await readFile(full);
     if (raw.includes(0)) continue;
-    const lines = raw.toString("utf8").split(/\r?\n/);
+    const text = raw.toString("utf8");
+    const lines = text.split(/\r?\n/);
+    // Masked as a whole, so a line from inside a key is masked too; only for a file with a match.
+    let shown: string[] | undefined;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i] as string;
       if (regex.test(line)) {
-        hits.push(`${rel}:${i + 1}:${line}`);
+        shown ??= redact(text).split(/\r?\n/);
+        hits.push(`${rel}:${i + 1}:${shown[i] ?? ""}`);
         if (hits.length >= MAX_GREP_MATCHES) break;
       }
     }
@@ -824,7 +873,7 @@ async function runGrep(
   if (hits.length === 0) return { ok: true, output: "(no matches)" };
   const suffix =
     hits.length >= MAX_GREP_MATCHES ? `\n… (stopped at ${MAX_GREP_MATCHES} matches)` : "";
-  return { ok: true, output: capOutput(hits.join("\n") + suffix) };
+  return { ok: true, output: capOutput(hits.join("\n") + suffix, redact) };
 }
 
 /** True when a Windows path points into System32, SysWOW64 or WindowsApps (WSL/store shims). */
@@ -905,6 +954,7 @@ export function resolveBashCommand(
 async function runBash(
   input: Record<string, unknown>,
   ctx: ToolExecutionContext,
+  redact: (text: string) => string,
 ): Promise<ToolExecResult> {
   if (typeof input.command !== "string" || input.command.trim() === "") {
     return { ok: false, output: "The `command` argument is missing or empty." };
@@ -937,7 +987,8 @@ async function runBash(
   if (result.stderr.trim() !== "") parts.push(`stderr:\n${result.stderr.trimEnd()}`);
   if (result.timedOut) parts.push(`(command timed out after ${requestedTimeout}ms)`);
   if (parts.length === 0) parts.push(`(exited with code ${result.exitCode})`);
-  const body = capOutput(parts.join("\n"));
+  // A diff, a search or the end of a file can start inside a key.
+  const body = capOutput(parts.join("\n"), (text) => redactOutput(text, redact));
   if (result.exitCode !== 0 || result.timedOut) {
     return { ok: false, output: `Exit code ${result.exitCode}\n${body}` };
   }

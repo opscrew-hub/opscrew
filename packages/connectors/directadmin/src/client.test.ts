@@ -232,3 +232,16 @@ describe("DirectAdminClient", () => {
     expect(await da.download("read b", "b")).toBeUndefined();
   });
 });
+
+describe("DirectAdminClient: a secret at the cut of the panel's text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(287)} ${secret} end`;
+    const { client: da } = client({ "/api/": { status: 500, body: { message: text } } });
+    const error = await failure(
+      da.json({ what: "read a", method: "GET", path: "/api/a", schema: z.unknown() }),
+    );
+    expect(error.message).toContain("[REDACTED");
+    expect(error.message).not.toContain("ghp_");
+  });
+});

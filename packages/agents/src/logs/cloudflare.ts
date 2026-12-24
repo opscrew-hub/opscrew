@@ -10,7 +10,7 @@ import type { CloudflareWorkersDeployTarget, DeployPlan } from "@opscrew/plan-sc
 import type { PhaseDeps } from "../context";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
-import { type LogLine, type LogRead, logRead } from "./lines";
+import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
 
 /** The Cloudflare clients `logs` and `status` take (fakes in tests). */
 export type CloudflareReadServices = Pick<ProvisionServices, "cloudflare" | "sharedCloudflare">;
@@ -83,13 +83,9 @@ export async function cloudflareWorkerAccount(
 
 /**
  * An entry as a line: a request's own (on stderr unless its outcome is `ok`), or one of its console
- * lines or exceptions (on stderr when an error or a warning).
+ * lines or exceptions (on stderr when an error or a warning). Its text is not redacted yet.
  */
-function entryLine(
-  worker: string,
-  entry: WorkerLogEntry,
-  redact: (text: string) => string,
-): LogLine {
+function entryLine(worker: string, entry: WorkerLogEntry): LogLine {
   const request = entry.status !== undefined || entry.outcome !== undefined;
   const text = request
     ? [entry.message, entry.status, entry.outcome].filter((part) => part !== undefined).join(" ")
@@ -103,7 +99,7 @@ function entryLine(
     time: entry.time,
     service: worker,
     stream: failed ? "stderr" : "stdout",
-    text: redact(text),
+    text,
   };
 }
 
@@ -178,9 +174,10 @@ export async function cloudflareLogs(
     to,
     limit: Math.min(options.tail, QUERY_LIMIT),
   });
-  const line = (entry: WorkerLogEntry) =>
-    entryLine(worker, entry, (text) => deps.redactor.redact(text));
-  const past = entries.map(line);
+  const past = maskedLines(
+    entries.map((entry) => entryLine(worker, entry)),
+    deps.redactor.redact,
+  );
   const first = deps.redactor.redact(firstLine(now));
   if (!following) return logRead(first, past);
   return logRead(
@@ -190,10 +187,11 @@ export async function cloudflareLogs(
       deps.reporter.step(
         `Following the Worker's requests live. Cloudflare keeps one live log per Worker, so stopping this also stops \`wrangler tail\` or the dashboard's live logs of ${worker}.`,
       );
+      const mask = lineMasker(deps.redactor.redact);
       await client.workersTail(accountId, worker, {
         signal,
         onEvent: (event) => {
-          for (const entry of tailEntries(event)) push(line(entry));
+          for (const entry of tailEntries(event)) push(mask(entryLine(worker, entry)));
         },
       });
     },

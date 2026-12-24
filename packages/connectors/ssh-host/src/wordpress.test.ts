@@ -1,6 +1,6 @@
 // Feature 083 (T8312): WordPress's installer through PHP CLI in the app's running container.
 import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -314,5 +314,36 @@ describe("installWordPress", () => {
     await expect(installWordPress(docker, params(fakeSecret("hcloud-token")))).rejects.toThrow(
       /did not finish within 3 minutes/,
     );
+  });
+});
+
+describe("installWordPress: a secret at the cut of the installer's words", () => {
+  it("is masked before they are shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(287)} ${secret} end`;
+    const { docker } = fakeDocker({ exitCode: 84, stderr: text });
+    const error = await installWordPress(docker, params(fakeSecret("hcloud-token"))).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+
+  it("masks a value only the given redactor knows", async () => {
+    const secret = fakeSecret("generic-password", "known");
+    const redactor = new Redactor();
+    redactor.addLiteral(secret, "DB_PASSWORD");
+    const { docker } = fakeDocker({
+      exitCode: 84,
+      stderr: `${"-".repeat(290)} ${secret} end`,
+    });
+    const error = await installWordPress(
+      docker,
+      params(fakeSecret("hcloud-token")),
+      redactor,
+    ).catch((e: unknown) => e);
+    expect((error as OpsCrewError).message).toContain("[REDACT");
+    expect((error as OpsCrewError).message).not.toContain(secret.slice(0, 4));
   });
 });

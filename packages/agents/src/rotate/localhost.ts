@@ -12,7 +12,7 @@
  */
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, redactOutput, writeFileAtomic } from "@opscrew/core";
 import {
   companionEnvFile,
   filterCompanionEnv,
@@ -117,7 +117,10 @@ export async function rotateLocalServices(
       { cwd: folder, env: deps.env, timeoutMs: COMPOSE_TIMEOUT_MS },
     );
     if (result.exitCode === 0) return;
-    const said = deps.redactor.redact(`${result.stderr}\n${result.stdout}`.trim()).slice(-1200);
+    const said = redactOutput(
+      `${result.stderr}\n${result.stdout}`.trim(),
+      deps.redactor.redact,
+    ).slice(-1200);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Docker Compose could not start ${services.join(", ")} with the values in place on this computer:\n${said}`,

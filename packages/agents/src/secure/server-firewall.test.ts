@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES, type ServerFirewallRules, serverFirewallTable } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { runHostChecks } from "@opscrew/secops";
@@ -116,6 +117,14 @@ describe("the server firewall's check", () => {
       `docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN --cap-add SYS_CHROOT --volume /:/host:ro ${IMAGES.caddy.ref} chroot /host nft list table inet opscrew-firewall`,
     );
     expect(check?.severity).toBe("critical");
+  });
+
+  it("masks what the server said before it takes the first line of it", () => {
+    const stderr = fakeSecret("private-key-pem", "firewall").split("\n").slice(2, 5).join("\n");
+    const check = serverFirewallCheck(plan(), APP_SERVER, WORLD);
+    expect(check?.evaluate({ exitCode: 1, stdout: "", stderr }).message).toBe(
+      "OpsCrew could not read the server's firewall: [REDACTED:private-key-line]",
+    );
   });
 
   it("passes a server whose rules are the plan's, over a fake SSH runner", async () => {

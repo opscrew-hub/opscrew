@@ -328,7 +328,7 @@ export async function installWordPress(
     path: place.path,
   };
   const kept = await keptAdmin(deps);
-  if ((await readWordPressInstall(docker, target)) === "installed") {
+  if ((await readWordPressInstall(docker, target, deps.redactor)) === "installed") {
     const summary = `WordPress is already installed in ${environment}. ${NOTHING_CHANGED}${keptNote(deps, kept)}`;
     deps.reporter.info(summary);
     return { installed: false, summary };
@@ -388,7 +388,7 @@ export async function installWordPress(
   const params: WordPressInstallParams = { ...target, title, user, email, password };
   let state: "done" | "installed";
   try {
-    state = await installOnServer(docker, params);
+    state = await installOnServer(docker, params, deps.redactor);
   } catch (error) {
     await audit("install wordpress", "approved", "; failed");
     // A timeout or a dropped connection stops ssh, not PHP: the install may still finish. The

@@ -1,5 +1,5 @@
 import { OpsCrewError, Redactor } from "@opscrew/core";
-import { fakeToken } from "@opscrew/core/testing";
+import { fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ProxmoxClient, parseProxmoxApiToken, readProxmoxCredentials } from "./client";
@@ -345,5 +345,25 @@ describe("074 T7403: ProxmoxClient requests, errors, retries, and UPID task poll
       /did not finish/i,
     );
     expect(clockMs).toBe(5_005_000);
+  });
+});
+
+describe("ProxmoxClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(227)} ${secret} end`;
+    const redactor = new Redactor();
+    const client = new ProxmoxClient({
+      endpoint: "https://pve.example.com:8006",
+      token: parseProxmoxApiToken(makeFakeToken("cut").raw, redactor),
+      redactor,
+      transport: async () => ({ status: 400, headers: {}, text }),
+    });
+    const error = await client
+      .get("/version", z.unknown(), "read version")
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });

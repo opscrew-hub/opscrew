@@ -683,3 +683,40 @@ describe("container reads", () => {
     expect(limited.fake.execs).toEqual([]);
   });
 });
+
+describe("portainerClient: a secret at the cut of an error text", () => {
+  it("is masked before the message is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(387)} ${secret} end`;
+    const client = portainerClient(endpoint, fakeSecret("generic-password", "portainer"), {
+      request: async () => ({ status: 500, body: JSON.stringify({ message: text }) }),
+      redactor: new Redactor(),
+    });
+    const error = await client.currentUser().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+
+  it("is masked before Docker's error frame is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(387)} ${secret} end`;
+    const { client } = setup({
+      containers: [
+        {
+          EndpointId: 3,
+          id: "a1b2c3",
+          project: "opscrew-shop",
+          service: "app",
+          running: true,
+          ports: [],
+          logs: dockerFrames([3, text]),
+        },
+      ],
+    });
+    const error = await client.containerLogs(3, "a1b2c3", { tail: 10 }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+});

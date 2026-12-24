@@ -5,6 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { portainerAddressNames } from "@opscrew/agents";
 import { forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
 import { CONNECTION_HINT, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { runTool, withoutPortainer } from "./shared";
@@ -47,6 +48,19 @@ const UNREACHABLE = new OpsCrewError("PROVIDER_ERROR", "Could not reach the Hetz
   hint: CONNECTION_HINT,
 });
 const UNREACHABLE_TEXT = `Could not reach the Hetzner Cloud API.\n\nNext step: ${CONNECTION_HINT}`;
+
+describe("runTool, with a part of a key in a tool's text", () => {
+  it("masks the key's lines when its first line is not in the text", async () => {
+    const lines = fakeSecret("private-key-pem", "mcp").split("\n").slice(5);
+    const text = await failedText(
+      {},
+      new OpsCrewError("PROVIDER_ERROR", ["The last lines were:", ...lines, "after"].join("\n")),
+    );
+    expect(lines.slice(0, -1).filter((line) => text.includes(line))).toEqual([]);
+    expect(text).toContain("The last lines were:");
+    expect(text).toContain("after");
+  });
+});
 
 describe("runTool, when the network can't be reached", () => {
   it("under Codex, adds a sentence on Codex's sandbox settings", async () => {

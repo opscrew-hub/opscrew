@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
@@ -236,6 +236,53 @@ describe("createPhaseDeps", () => {
     const named = createPhaseDeps(compatible, { model: "qwen-coder" }).runtime;
     expect(await named?.isConfigured()).toEqual({ ok: true });
     expect(named?.defaultModelFor?.("adapt")).toBe("qwen-coder");
+  });
+
+  it("gives the runtime the redaction that keeps a file's lines", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opscrew-deps-"));
+    try {
+      const key = fakeSecret("private-key-pem", "deps").split("\n");
+      await writeFile(path.join(dir, "app.txt"), ["one", ...key, "after"].join("\n"));
+      const bodies: string[] = [];
+      const call = {
+        id: "c1",
+        type: "function",
+        function: {
+          name: "Read",
+          arguments: JSON.stringify({ file_path: "app.txt", offset: 4, limit: 1 }),
+        },
+      };
+      const fetch = async (_url: unknown, init?: { body?: unknown }) => {
+        bodies.push(String(init?.body));
+        const message =
+          bodies.length === 1
+            ? { role: "assistant", content: null, tool_calls: [call] }
+            : { role: "assistant", content: "Done." };
+        const finish_reason = bodies.length === 1 ? "tool_calls" : "stop";
+        return Response.json({
+          id: "x",
+          object: "chat.completion",
+          created: 1,
+          model: "local",
+          choices: [{ index: 0, finish_reason, message }],
+        });
+      };
+      const ctx = createTestContext({
+        cwd: dir,
+        env: { OPSCREW_HOME: home, OPSCREW_COMPATIBLE_BASE_URL: "http://localhost:11434/v1" },
+      });
+      const { runtime } = createPhaseDeps(withServices(ctx, { fetch }), { model: "local" });
+      await runtime?.runPhase({
+        phase: "analyze",
+        systemPrompt: "Read.",
+        prompt: "Read.",
+        projectRoot: dir,
+        profile: "read-only",
+      });
+      expect(bodies.at(-1)).toContain("4\\t[REDACTED:pem-private-key]");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("registers the Gemini and compatible keys with the redactor", () => {

@@ -16,7 +16,7 @@ import {
   sweepCarriers,
   tarStream,
 } from "@opscrew/connector-docker";
-import { errorMessage, OpsCrewError } from "@opscrew/core";
+import { errorMessage, OpsCrewError, redactOutput } from "@opscrew/core";
 import {
   extensionsAvailable,
   extensionsInstall,
@@ -56,6 +56,8 @@ export interface MovePostgres {
    * image offers them before anything is dropped, and installs any the dump lacks (T4508).
    */
   extensions?: readonly PostgresExtension[];
+  /** Applied to what a failed one-off container said, before it is cut. */
+  redact: (text: string) => string;
 }
 
 /** The label on every one-off container of a dump, with its move volume as the value. */
@@ -95,15 +97,15 @@ function pgpassField(value: string): string {
 
 /**
  * The last Postgres tool message of a one-off container's output: {@link withoutData} drops the
- * lines that can quote row data or SQL.
+ * lines that can quote row data or SQL. Redacted before the cut, so a cut can never split a secret.
  */
-function lastMessage(stderr: string): string {
-  return (withoutData(stderr).split("\n").at(-1) ?? "").slice(0, 300);
+function lastMessage(db: MovePostgres, stderr: string): string {
+  return (redactOutput(withoutData(stderr), db.redact).split("\n").at(-1) ?? "").slice(0, 300);
 }
 
 /** The plain error when a one-off container could not `what` on the side. */
-function failed(what: string, result: OneOffResult, hint: string): OpsCrewError {
-  const said = lastMessage(result.stderr);
+function failed(db: MovePostgres, what: string, result: OneOffResult, hint: string): OpsCrewError {
+  const said = lastMessage(db, result.stderr);
   return new OpsCrewError(
     "COMMAND_FAILED",
     `Could not ${what} (exit code ${result.exitCode}${said ? `: ${said}` : ""}).`,
@@ -176,7 +178,7 @@ async function dumpDigest(client: DockerClient, db: MovePostgres): Promise<strin
   );
   const hint =
     "The dump is incomplete or damaged; OpsCrew makes a new one when you run the command again. If it fails again, check the free disk space on both sides.";
-  if (result.exitCode !== 0) throw failed("read the database dump", result, hint);
+  if (result.exitCode !== 0) throw failed(db, "read the database dump", result, hint);
   const digest = /^([0-9a-f]{64})\s/.exec(result.stdout.trim())?.[1];
   if (digest === undefined) {
     throw new OpsCrewError("COMMAND_FAILED", "sha256sum did not report the dump's checksum.", {
@@ -210,7 +212,7 @@ export async function dumpPostgres(docker: SideDocker, db: MovePostgres): Promis
     ["sh", "-c", `umask 077 && exec pg_dump -h "$1" -U app -Fc -f ${DUMP} app`, "sh", db.service],
     true,
   );
-  if (result.exitCode !== 0) throw failed("dump the database", result, DATABASE_HINT);
+  if (result.exitCode !== 0) throw failed(db, "dump the database", result, DATABASE_HINT);
   return dumpDigest(client, db);
 }
 
@@ -235,7 +237,7 @@ async function waitReady(client: DockerClient, db: MovePostgres, waits: Waits): 
     },
     { timeoutMs: READY_MS, intervalMs: 2000, ...waits },
   );
-  if (!ready) throw failed("reach the database within 2 minutes", last, DATABASE_HINT);
+  if (!ready) throw failed(db, "reach the database within 2 minutes", last, DATABASE_HINT);
 }
 
 /** The clock and sleep of a wait (fakes in tests). */
@@ -271,7 +273,7 @@ export async function emptyPostgres(docker: SideDocker, db: MovePostgres): Promi
     ],
     true,
   );
-  if (recreated.exitCode !== 0) throw failed("empty the database", recreated, DATABASE_HINT);
+  if (recreated.exitCode !== 0) throw failed(db, "empty the database", recreated, DATABASE_HINT);
 }
 
 /**
@@ -317,7 +319,7 @@ export async function restoreCheckedDump(
     });
     const script = `. ${OWNER_ENV} && ${load}`;
     const loaded = await postgresOneOff(client, db, ["sh", "-c", script], true, db.ownerPassword);
-    if (loaded.exitCode !== 0) throw failed("restore the database", loaded, DATABASE_HINT);
+    if (loaded.exitCode !== 0) throw failed(db, "restore the database", loaded, DATABASE_HINT);
     return;
   }
   if (extensions.length > 0) {
@@ -325,7 +327,12 @@ export async function restoreCheckedDump(
     const script = extensionsAvailable(db.service, extensions, db.service);
     const available = await postgresOneOff(client, db, ["sh", "-c", script], true);
     if (available.exitCode !== 0) {
-      throw failed("find the database's extensions on the new side", available, EXTENSIONS_HINT);
+      throw failed(
+        db,
+        "find the database's extensions on the new side",
+        available,
+        EXTENSIONS_HINT,
+      );
     }
   }
   await emptyPostgres(docker, db);
@@ -346,12 +353,12 @@ export async function restoreCheckedDump(
     ],
     true,
   );
-  if (restored.exitCode !== 0) throw failed("restore the database", restored, DATABASE_HINT);
+  if (restored.exitCode !== 0) throw failed(db, "restore the database", restored, DATABASE_HINT);
   if (extensions.length > 0) {
     const script = extensionsInstall(db.service, extensions, db.service);
     const installed = await postgresOneOff(client, db, ["sh", "-c", script], true);
     if (installed.exitCode !== 0) {
-      throw failed("install the database's extensions", installed, DATABASE_HINT);
+      throw failed(db, "install the database's extensions", installed, DATABASE_HINT);
     }
   }
 }
