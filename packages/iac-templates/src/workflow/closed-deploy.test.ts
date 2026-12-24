@@ -300,6 +300,7 @@ exec sh -c "$(printf '%s ' "$@" | sed "s|/srv/apps|$root/apps|g")"
       expect(res.stdout).toMatch(
         /::error::OpsCrew could not ask the app's server whether the app is closed for maintenance.*server w-2/,
       );
+      expect(res.stdout).not.toContain("did not say how");
       expect(copy.container("mailer")).toBe("none");
       expect(copy.calls()).toEqual([]);
     });

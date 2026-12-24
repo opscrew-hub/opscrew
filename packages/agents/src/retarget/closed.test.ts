@@ -2,7 +2,7 @@
 // either side of it without `opscrew maintenance off`.
 import { findExecutable } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FakeDnssrv } from "../dnssrv/testing";
 import { type MoveHarness, moveHarness, OLD_IPV4 } from "../testing";
@@ -169,6 +169,21 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
       expect((await moveOnDisk(h))?.step).toBe("deployed");
     });
 
+    it("whose records already point at the new server isn't recorded either", async () => {
+      const h = await moveHarness({ postgres: false });
+      await run(h);
+      const plan = await readArtifact("plan", h.paths.files.plan);
+      const move = plan.retarget ?? expect.fail("the plan has no move");
+      await writeArtifact("plan", h.paths.files.plan, {
+        ...plan,
+        retarget: { ...move, step: "migrated" },
+      });
+      h.hosts.host(OLD_IPV4).closed = true;
+      const error = await caught(run(h));
+      expect(error.message).toContain("closed for maintenance");
+      expect((await moveOnDisk(h))?.step).toBe("deployed");
+    });
+
     it("made by hand records nothing and starts no web server there", async () => {
       const h = await moveHarness({ dns: "none", postgres: false });
       closeDuring(h, "Switch ");
@@ -211,6 +226,19 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
       const error = await caught(switchStep(h.session, {}));
       expect(error.message).toContain("closed for maintenance");
       expect(dns.stored).toEqual(before);
+      expect(moveOf(h.session).step).toBe("deployed");
+
+      // Nor does one whose records an earlier run wrote already.
+      h.hosts.host(OLD_IPV4).closed = false;
+      h.handler.answer = () => true;
+      await switchStep(h.session, {});
+      expect(moveOf(h.session).step).toBe("switched");
+      h.session.plan = {
+        ...h.session.plan,
+        retarget: { ...moveOf(h.session), step: "migrated" },
+      };
+      h.hosts.host(OLD_IPV4).closed = true;
+      expect((await caught(switchStep(h.session, {}))).message).toContain("closed for maintenance");
       expect(moveOf(h.session).step).toBe("deployed");
     });
   });

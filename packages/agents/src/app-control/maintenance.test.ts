@@ -696,6 +696,19 @@ describe("opscrew maintenance off (107)", () => {
     });
   });
 
+  it("leaves alone what it just opened there, also when the marker there couldn't be read", async () => {
+    const w = await world({ plan: balancedPlan() });
+    await w.run("on");
+    w.data.closed = "unreadable";
+    w.app.failStep = {
+      has: "rm -f .maintenance",
+      answer: { exitCode: 78, stdout: "failed app-proxy\n", stderr: "" },
+    };
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("The app is open on data and still closed on app.");
+    expect(w.states()).toMatchObject({ "app@data": "running", "app@app": "exited" });
+  });
+
   it("opens nothing once another `off` or `on` came first", async () => {
     const servers: { app?: FakeServerState } = {};
     const w = await world({
