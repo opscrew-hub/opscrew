@@ -49,9 +49,9 @@ Everything on the server gets these, other apps too.
 | Setting | Proposed when | Value | What it risks |
 |---|---|---|---|
 | `vm.overcommit_memory` | Redis or Valkey runs there, and no PostgreSQL without a memory limit | `1`, as [Redis asks](https://redis.io/docs/latest/operate/oss_and_stack/management/admin/). [PostgreSQL](https://www.postgresql.org/docs/current/kernel-resources.html) wants `2` when it has the server's whole memory | A program that asks for far too much memory isn't refused at once; when memory runs out, the kernel stops a program |
-| `transparent-hugepages` | Redis or Valkey runs there, no MongoDB does, and the setting is `always` | `never`, as [Redis asks](https://redis.io/docs/latest/operate/oss_and_stack/management/admin/), when nothing else runs there; otherwise `madvise`, OpsCrew's own choice. [MongoDB](https://www.mongodb.com/docs/manual/tutorial/transparent-huge-pages/) wants them on | A program that gains from large pieces of memory without asking for them gets slower. Restart Redis or Valkey once afterwards |
+| `transparent-hugepages` | A Redis or Valkey runs there that has them on, no MongoDB from 8.0 does, and the setting is `always`. A current Redis or Valkey turns them off for itself, so it needs nothing | `never`, as [Redis asks](https://redis.io/docs/latest/operate/oss_and_stack/management/admin/), when nothing else runs there; otherwise `madvise`, OpsCrew's own choice. [MongoDB](https://www.mongodb.com/docs/manual/tutorial/transparent-huge-pages/) wants them on from version 8.0, and off before | A program that gains from large pieces of memory without asking for them gets slower. Restart Redis or Valkey once afterwards |
 | `net.core.rmem_max` | UDP packets were dropped because a program's [receive buffer](https://docs.kernel.org/admin-guide/sysctl/net.html) was full | Twice the value, at most 8 MB (own) | Each larger buffer takes its memory. It helps only a program that asks for a larger one |
-| `net.core.wmem_max` | UDP packets couldn't be sent because a program's [send buffer](https://docs.kernel.org/admin-guide/sysctl/net.html) was full | Twice the value, at most 8 MB (own) | The same |
+| `net.core.wmem_max` | UDP packets couldn't be sent because a program's [send buffer](https://docs.kernel.org/admin-guide/sysctl/net.html) or the network card's queue was full; the kernel counts both as one | Twice the value, at most 8 MB (own) | The same, and it doesn't help when it was the card's queue |
 | `net.core.netdev_max_backlog` | The kernel dropped packets because [too many waited for the CPU](https://docs.kernel.org/admin-guide/sysctl/net.html) | Twice the value, at most 8000 (own) | A longer queue hides a CPU that is too slow |
 | `net.core.somaxconn` and `net.ipv4.tcp_max_syn_backlog` | Connections to a program outside the containers were refused because [its queue was full](https://docs.kernel.org/networking/ip-sysctl.html) | Twice the value (own) | A program that is too slow only answers later |
 | `net.netfilter.nf_conntrack_max` | The [table of connections](https://docs.kernel.org/networking/nf_conntrack-sysctl.html) the firewall follows is more than 75% full | Twice the value (own) | Each connection takes a little memory |
@@ -82,7 +82,7 @@ them.
 
 Under **Would help, and isn't proposed**, advise names what a program needs and can't get:
 
-- **Two programs want opposite values,** such as Redis and MongoDB with huge pages. The server has
+- **Two programs want opposite values,** such as an older Redis and MongoDB 8 with huge pages. The server has
   one value for both.
 - **Another app on the server asks for another value** in its plan. Agree on one.
 - **You set the value yourself.** For a setting with one right value, OpsCrew replaces only Linux's
@@ -117,6 +117,23 @@ The settings survive a restart. OpsCrew keeps them in these files, and changes n
 | `opscrew-tuning.service` | sets `transparent-hugepages` and `cpu-governor` at every start, which no `sysctl` file can |
 | `/etc/opscrew/tuning` | what each app asks for, and each value from before OpsCrew |
 
+**Your own `sysctl` files** stay as they are. Linux reads the files of `/etc/sysctl.d` and its other
+folders in the order of their names, and the last one wins:
+
+- **A size or limit that your file sets as high or higher:** OpsCrew leaves it to your file, so a
+  restart never lowers it.
+- **A file of yours that comes before OpsCrew's** and sets something else: the plan names it
+  before you approve, and `verify` names it afterwards.
+- **A file of yours that comes after OpsCrew's,** such as `99-mine.conf`: it wins at the next
+  restart. The plan, `drift` and `verify` name the file. Take the line out of it, or change
+  `tuning`.
+
+**Settings of a newer OpsCrew.** When a newer version set something there that yours doesn't know,
+or a line in OpsCrew's files isn't one it writes, provision and `destroy --undo-host` change
+nothing and name it. Update OpsCrew, then run the command again. `status`, `drift` and `verify` name
+it too. `npx opscrew destroy` still removes your app; it leaves the server's settings and says how
+to finish.
+
 ## Undoing it
 
 Take the entry out of `tuning` in `opscrew/plan.yaml` (or remove `tuning` altogether) and run
@@ -128,8 +145,8 @@ approve. A container's setting goes with the next deploy.
 - **`npx opscrew destroy`** takes back what only that app asked for, on
   [a server you already had](own-server.md#removing-the-app-and-undoing-opscrews-changes).
   `destroy --undo-host` takes back everything that is left.
-- **After BBR:** new connections use the old setting at once. The network card keeps `fq` until the
-  server restarts.
+- **After BBR:** new connections of the server itself use the old setting at once. A container that
+  is running keeps BBR until it restarts, and the network card keeps `fq` until the server does.
 
 ## Where there is no tuning
 

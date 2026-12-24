@@ -17,6 +17,8 @@ import {
   type TuningFacts,
   type TuningLook,
   tuningDifferences,
+  tuningNewer,
+  tuningNotes,
 } from "@opscrew/connector-ssh-host";
 import type { CheckResult, PhaseName, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
@@ -107,22 +109,80 @@ export function tuningAfterMove(
 const serverWords = (plan: DeployPlan, name: string): string =>
   hasExtraServers(plan) ? `server ${name}` : "the server";
 
-/** What `status` says of the plan's tuning; it reads no server for it, as `drift` does. */
-export function tuningStatusLines(plan: Pick<DeployPlan, "tuning">): string[] {
-  const { tuning } = plan;
-  if (tuning === undefined) return [];
-  const settings = tuning.map((entry) => `${tuningPlace(entry)}: ${tuningValue(entry)}`);
-  return [`Tuning: ${settings.join("; ")}. \`opscrew drift\` compares it with the server.`];
+/**
+ * What `status` says of the plan's tuning, and of settings on a tuned server that only a newer
+ * version knows (`services` `null`: no server answers, so none is read). `drift` compares the rest,
+ * and says why a server can't be read.
+ */
+export async function tuningStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: Pick<ProvisionServices, "remote"> | null,
+): Promise<string[]> {
+  const settings = (plan.tuning ?? []).map(
+    (entry) => `${tuningPlace(entry)}: ${tuningValue(entry)}`,
+  );
+  const lines =
+    settings.length === 0
+      ? []
+      : [`Tuning: ${settings.join("; ")}. \`opscrew drift\` compares it with the server.`];
+  for (const name of services === null ? [] : serversWithTuning(plan)) {
+    try {
+      const newer = tuningNewer(await tuningFactsOf(deps, plan, name, services ?? {}));
+      if (newer !== undefined) {
+        const where = hasExtraServers(plan) ? `Server ${name}: ` : "";
+        lines.push(`${where}${newer.message} ${newer.hint}`);
+      }
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+    }
+  }
+  return lines;
 }
+
+/**
+ * Runs `read` with a shell on server `name`. An image that `read` brought there, for a login that
+ * becomes root through Docker, is removed again.
+ */
+async function onServer<T>(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  name: string,
+  services: Pick<ProvisionServices, "remote">,
+  read: (remote: RemoteExec) => Promise<T>,
+): Promise<T> {
+  const image = IMAGES.caddy.ref;
+  const { remote } = await serverShell(deps, plan, name, services);
+  const brought = await rootImageMissing(remote, image);
+  try {
+    return await read(remote);
+  } finally {
+    if (brought) await dropRootImage(remote, image);
+  }
+}
+
+/** The settings of the app's server `name`, read as {@link readTuning} does, leaving nothing there. */
+const tuningFactsOf = (
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  name: string,
+  services: Pick<ProvisionServices, "remote">,
+): Promise<TuningFacts> =>
+  onServer(
+    deps,
+    plan,
+    name,
+    services,
+    async (remote) => (await readTuning(deps, plan, name, remote)).facts,
+  );
 
 /** Reads the settings of the app's server `name`, changing nothing; audited. */
 async function readTuning(
   deps: PhaseDeps,
   plan: DeployPlan,
   name: string,
-  services: Pick<ProvisionServices, "remote">,
-): Promise<{ remote: RemoteExec; privilege: HostPrivilege; facts: TuningFacts }> {
-  const { remote } = await serverShell(deps, plan, name, services);
+  remote: RemoteExec,
+): Promise<{ privilege: HostPrivilege; facts: TuningFacts }> {
   const privilege = await probePrivilege(remote);
   if (privilege === "none" || privilege === "sudo-password") {
     throw new OpsCrewError(
@@ -139,7 +199,7 @@ async function readTuning(
     target: `server ${name}`,
     decision: "allow",
   });
-  return { remote, privilege, facts };
+  return { privilege, facts };
 }
 
 /** True when OpsCrew can set kernel settings on `plan`'s servers (`tuning` is refused elsewhere). */
@@ -149,8 +209,7 @@ export function tunable(plan: DeployPlan): boolean {
 
 /**
  * The settings of server `name`, and what its kernel's counters do meanwhile, for `advise`
- * (FR-10612). It changes nothing there: an image the login becomes root in, when that brought it,
- * is removed again.
+ * (FR-10612). It changes nothing there.
  */
 export async function readTuningNeeds(
   deps: PhaseDeps,
@@ -158,18 +217,13 @@ export async function readTuningNeeds(
   name: string,
   services: Pick<ProvisionServices, "remote">,
 ): Promise<{ facts: TuningFacts; look: TuningLook }> {
-  const image = IMAGES.caddy.ref;
-  const { remote } = await serverShell(deps, plan, name, services);
-  const brought = await rootImageMissing(remote, image);
-  try {
+  return onServer(deps, plan, name, services, async (remote) => {
     deps.reporter.step(
       `Watching the kernel's counters of ${serverWords(plan, name)} for ${TUNING_LOOK_SECONDS} seconds (read-only)`,
     );
-    const { facts, privilege } = await readTuning(deps, plan, name, services);
-    return { facts, look: await lookForTuning(remote, privilege, image) };
-  } finally {
-    if (brought) await dropRootImage(remote, image);
-  }
+    const { facts, privilege } = await readTuning(deps, plan, name, remote);
+    return { facts, look: await lookForTuning(remote, privilege, IMAGES.caddy.ref) };
+  });
 }
 
 /**
@@ -210,12 +264,12 @@ export async function tuneCreatedServers(
       }
       continue;
     }
-    const { remote, facts } = await readTuning(deps, plan, name, services);
-    const hostPlan = planTuning(facts, plan.app.name, desiredTuning(plan, name));
-    if (hostPlan === undefined) continue;
     const apply = services.serverHost?.apply ?? services.own?.host?.apply ?? applyHostPlan;
-    outcomes.push(
-      await approveAndApplyHostPlan(deps, {
+    const outcome = await onServer(deps, plan, name, services, async (remote) => {
+      const { facts } = await readTuning(deps, plan, name, remote);
+      const hostPlan = planTuning(facts, plan.app.name, desiredTuning(plan, name));
+      if (hostPlan === undefined) return undefined;
+      return approveAndApplyHostPlan(deps, {
         plan: hostPlan,
         remote,
         apply: (shell, approved, options) =>
@@ -230,8 +284,9 @@ export async function tuneCreatedServers(
         ...(input.planOnly === true ? { planOnly: true } : {}),
         secrets: async () => ({}),
         applying: `Tuning ${where}`,
-      }),
-    );
+      });
+    });
+    if (outcome !== undefined) outcomes.push(outcome);
   }
   return outcomes;
 }
@@ -250,7 +305,7 @@ export async function tuningDrift(
   for (const name of serversWithTuning(plan)) {
     if (name === APP_SERVER && plan.target.provider === "own") continue;
     try {
-      const { facts } = await readTuning(deps, plan, name, services ?? {});
+      const facts = await tuningFactsOf(deps, plan, name, services ?? {});
       const title = hasExtraServers(plan) ? `Server ${name}: ${TUNING_TITLE}` : TUNING_TITLE;
       for (const item of tuningDifferences(facts, plan.app.name, desiredTuning(plan, name))) {
         found.push({
@@ -291,18 +346,28 @@ export async function tuningChecks(
         ),
       );
     try {
-      const { facts } = await readTuning(deps, plan, name, services);
-      const differences = tuningDifferences(facts, plan.app.name, desiredTuning(plan, name));
+      const facts = await tuningFactsOf(deps, plan, name, services);
+      const desired = desiredTuning(plan, name);
+      const differences = tuningDifferences(facts, plan.app.name, desired);
       if (differences.length === 0) {
-        check("pass", "The kernel settings are as the plan says, and stay after a restart.");
+        const notes = tuningNotes(facts, plan.app.name, desired);
+        check(
+          "pass",
+          ["The kernel settings are as the plan says, and stay after a restart.", ...notes].join(
+            " ",
+          ),
+        );
         continue;
       }
+      const fixes = new Set(differences.flatMap((item) => item.fix ?? []));
       check(
         "warn",
         differences.map((item) => item.detail).join(" "),
         differences.some((item) => item.restored)
           ? `Run \`opscrew provision${flag}\` to put it back, or change \`tuning\` in opscrew/plan.yaml.`
-          : "Change `tuning` in opscrew/plan.yaml to the value you want, or leave it: OpsCrew doesn't change a value of yours.",
+          : fixes.size > 0
+            ? [...fixes].join(" ")
+            : "Change `tuning` in opscrew/plan.yaml to the value you want, or leave it: OpsCrew doesn't change a value of yours.",
       );
     } catch (error) {
       if (!isUserFacingError(error)) throw error;

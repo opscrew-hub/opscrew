@@ -48,6 +48,8 @@ export interface TuningLookContainer {
   limits?: NetworkLimits;
   /** The process nearest to its limit of open files. */
   files?: { used: number; limit: number };
+  /** Of a Redis or Valkey: its process takes transparent huge pages; absent when it can't be read. */
+  hugePages?: boolean;
 }
 
 /** What the look found ({@link lookForTuning}). */
@@ -123,10 +125,14 @@ limits() {
   queue=$(nsenter -t "$2" -n ss -Hltn 2>/dev/null | awk '$3 + 0 > most { most = $3 + 0 } END { print most + 0 }')
   echo "limits $1 $3 $4 $5 $6 \${used:-0} \${queue:-0}"
 }
-# The process of a container that is nearest to its limit of open files.
+# The process of a container that is nearest to its limit of open files, and whether a Redis or
+# Valkey among them takes huge pages: current versions turn them off for themselves.
 files() {
   nearest=''; most=-1
   for pid in $(docker top "$1" -eo pid 2>/dev/null | sed 1d | head -n 300); do
+    case "$(cat "/proc/$pid/comm" 2>/dev/null)" in redis-server | valkey-server)
+      awk -v id="$1" '$1 == "THP_enabled:" { print "thp", id, $2 }' "/proc/$pid/status" 2>/dev/null ;;
+    esac
     limit=$(awk '/^Max open files/ { print $4 }' "/proc/$pid/limits" 2>/dev/null)
     case "$limit" in '' | 0 | *[!0-9]*) continue ;; esac
     open=$(ls "/proc/$pid/fd" 2>/dev/null | wc -l)
@@ -302,12 +308,14 @@ export function parseTuningLook(text: string): TuningLook | undefined {
     containers: after("container").flatMap((json) =>
       containerOf(json).map(({ id, fact }): TuningLookContainer => {
         const [open, limit] = figures(`files ${id}`) ?? [];
+        const huge = after(`thp ${id}`);
         return {
           ...fact,
           ...own(id),
           ...(open === undefined || limit === undefined || limit === 0
             ? {}
             : { files: { used: open, limit } }),
+          ...(huge.length === 0 ? {} : { hugePages: huge.includes("1") }),
         };
       }),
     ),

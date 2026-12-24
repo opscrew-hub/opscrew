@@ -532,6 +532,22 @@ export const TuningFactsSchema = z.object({
   }),
   /** The unit runs at every start. */
   enabled: z.boolean(),
+  /** Settings in OpsCrew's own files there that this version doesn't know: a newer one's. */
+  unknown: z.array(z.string()).optional(),
+  /**
+   * What the server's other sysctl files set at every start, before or after OpsCrew's file: the
+   * last one of each kind that names the setting, which is the one that counts.
+   */
+  others: z
+    .array(
+      z.object({
+        key: z.string(),
+        value: z.string(),
+        file: z.string(),
+        when: z.enum(["earlier", "later"]),
+      }),
+    )
+    .optional(),
 });
 export type TuningFacts = z.infer<typeof TuningFactsSchema>;
 

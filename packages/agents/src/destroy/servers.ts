@@ -12,6 +12,7 @@ import {
   otherActiveApps,
   planTeardown,
   planUndo,
+  tuningNewer,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { listText, plural, readTextIfExists } from "@opscrew/core";
@@ -835,6 +836,13 @@ export async function removeExtraOwnServers(
     if (others.length > 0) {
       deps.reporter.info(
         `OpsCrew's setup stays on server ${name}: the OpsCrew ${others.length === 1 ? "app" : "apps"} ${listText(others.map((other) => `"${other}"`))} still ${others.length === 1 ? "uses" : "use"} it.`,
+      );
+      continue;
+    }
+    const newer = tuningNewer(after.tuning);
+    if (newer !== undefined) {
+      deps.reporter.warn(
+        `OpsCrew's setup stays on server ${name}. ${newer.message} ${app} is removed from it. /etc/opscrew/tuning/state there lists each setting with its value from before, to put back by hand.`,
       );
       continue;
     }

@@ -12,6 +12,7 @@ import {
   type TuningFacts,
   type TuningLook,
   type TuningLookContainer,
+  tuningNewer,
   tuningOutcome,
 } from "@opscrew/connector-ssh-host";
 import { listText } from "@opscrew/core";
@@ -79,6 +80,20 @@ const isPostgres = runs(/postgres|postgis|pgvector|timescaledb/);
 
 const redisOf = ({ plan, server }: Place) =>
   servicesOn(plan, server).find(({ kind }) => kind === "redis" || kind === "valkey");
+
+/** The app's Redis or Valkey whose process takes huge pages; current versions turn them off themselves. */
+const redisWithHugePages = ({ plan, server, look }: Place) =>
+  servicesOn(plan, server).find(({ name }) =>
+    look.containers.some(
+      (one) => one.project === plan.app.name && one.service === name && one.hugePages === true,
+    ),
+  );
+
+/** False for a MongoDB before 8.0, which wants huge pages off as Redis does. */
+const wantsHugePages = (container: TuningLookContainer): boolean => {
+  const tag = /:v?(\d+)[^:/]*$/.exec(container.image.replace(/@.*$/, ""))?.[1];
+  return isMongo(container) && (tag === undefined || Number(tag) >= 8);
+};
 
 const live = ({ facts }: Place, key: HostKey): number => Number(facts.live[key]);
 
@@ -154,19 +169,19 @@ const SERVER_ROWS: readonly Row[] = [
   },
   {
     id: "huge-pages",
-    does: "The kernel then gives large pieces of memory only to programs that ask for them (madvise), or to none (never); with them, Redis and Valkey answer late after each save and use more memory",
+    does: "The kernel then gives large pieces of memory only to programs that ask for them (madvise), or to none (never); with them, Redis answers late after each save and uses more memory",
     risk: "It is for every program on the server; one that gains from large pieces without asking for them gets slower. Restart Redis or Valkey once afterwards: what it holds already stays as it is",
     source: REDIS,
     ours: "Redis's instructions say never. OpsCrew uses madvise where other programs run beside it",
     find(place) {
-      const redis = redisOf(place);
+      const redis = redisWithHugePages(place);
       if (redis === undefined || place.facts.live["transparent-hugepages"] !== "always") {
         return undefined;
       }
       const { containers, outside } = place.look;
-      if (containers.some(isMongo) || outside.includes("mongodb")) {
+      if (containers.some(wantsHugePages) || outside.includes("mongodb")) {
         return {
-          not: `transparent-hugepages on ${serverWords(place.server)}: ${redis.name} wants them off (${REDIS}), and the MongoDB that runs there wants them on (${MONGODB}); the server has one value for both. Put one of the two on another server if it answers late.`,
+          not: `transparent-hugepages on ${serverWords(place.server)}: ${redis.name} wants them off (${REDIS}), and the MongoDB that runs there wants them on, as every version from 8.0 does (${MONGODB}); the server has one value for both. Put one of the two on another server if it answers late.`,
         };
       }
       const alone =
@@ -176,7 +191,7 @@ const SERVER_ROWS: readonly Row[] = [
         place.plan.gameServer === undefined;
       return {
         why: {
-          text: `${redis.name} runs there, and its own instructions ask to turn them off`,
+          text: `${redis.name} runs there and uses them, and its own instructions ask to turn them off; current versions do so for themselves, and this one doesn't`,
         },
         values: { "transparent-hugepages": alone ? "never" : "madvise" },
       };
@@ -204,7 +219,7 @@ const SERVER_ROWS: readonly Row[] = [
   },
   {
     id: "udp-send",
-    does: "A program may then ask for a larger buffer for the packets it is sending. It helps only a program that asks for one",
+    does: "A program may then ask for a larger buffer for the packets it is sending. It helps only a program that asks for one, and not when the network card's queue is what was full",
     risk: "Each such buffer takes its memory",
     source: SYSCTL_NET,
     ours: "The counter is the kernel's; twice the value, at most 8 MB, is OpsCrew's own choice",
@@ -215,12 +230,12 @@ const SERVER_ROWS: readonly Row[] = [
         place,
         "net.core.wmem_max",
         8_388_608,
-        "the kernel still can't take UDP packets fast enough, so the network is too slow for them",
+        "the kernel still can't take UDP packets fast enough, so the network or its card is too slow for them",
       );
       if (typeof value !== "string") return value;
       return {
         why: {
-          text: "In the seconds OpsCrew watched, the kernel could not take UDP packets because a program's send buffer was full",
+          text: "In the seconds OpsCrew watched, the kernel could not take UDP packets because a program's send buffer or the network card's queue was full; its counter doesn't say which",
           figure: `${lost} not sent`,
         },
         values: { "net.core.wmem_max": value },
@@ -640,8 +655,10 @@ export function tuningAdvice(readings: Readings): Advice {
           .flatMap(({ counts }) => counts ?? []),
       ],
     };
+    const newer = tuningNewer(facts);
+    if (newer !== undefined) advice.notProposed.push(`${newer.message} ${newer.hint}`);
     for (const found of [
-      ...SERVER_ROWS.map((row) => serverRow(place, row)),
+      ...(newer === undefined ? SERVER_ROWS.map((row) => serverRow(place, row)) : []),
       containerRows(place),
     ]) {
       advice.proposals.push(...found.proposals);

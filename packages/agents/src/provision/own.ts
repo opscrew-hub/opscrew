@@ -12,6 +12,7 @@ import {
   planHost,
   planTeardown,
   planUndo,
+  tuningNewer,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine, PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, type ProjectPaths, plural, sha256Hex, toPosixRelative } from "@opscrew/core";
@@ -1995,6 +1996,15 @@ export async function removeExtraOwnServer(
 ): Promise<HostPlanOutcome[]> {
   const { plan, name, command } = input;
   const run = await connectExtraOwnServer(deps, input);
+  // The server leaves the plan for good, so nothing there may be left that a newer version set.
+  const newer = tuningNewer(run.facts.tuning);
+  if (newer !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew can't take server ${name} out yet, so it changed nothing on it. ${newer.message}`,
+      { hint: newer.hint },
+    );
+  }
   const repository = repositoryUrl(await runnerPlace(deps));
   const apply = (hostPlan: HostPlan, title: string) =>
     approveAndApplyHostPlan(deps, {

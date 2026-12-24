@@ -273,6 +273,9 @@ async function remove(
     });
   }
   const changes = teardown.steps.filter((step) => step.state === "change");
+  for (const { id, params, reason } of teardown.steps) {
+    if (id === "sysctl" && params.keep === true && reason) deps.reporter.warn(reason);
+  }
   if (changes.length === 0) {
     deps.reporter.info(`Nothing of ${app} is left on ${words}.`);
     return undefined;

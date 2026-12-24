@@ -953,6 +953,8 @@ export {
   TUNING_UNIT,
   type TuningChange,
   tuningDifferences,
+  tuningNewer,
+  tuningNotes,
   tuningOutcome,
   tuningWishes,
 } from "./tuning";

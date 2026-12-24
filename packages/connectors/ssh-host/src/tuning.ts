@@ -11,6 +11,10 @@
  * The value from before OpsCrew is written down before the first change. When no app asks for a
  * setting any more it goes back, unless someone changed it since: then it stays and is named.
  *
+ * The server's other sysctl files are the owner's: a value there that is enough keeps OpsCrew's own
+ * line out of its file, and one that contradicts it is named. What a newer version of OpsCrew left
+ * in OpsCrew's files there stops every change ({@link tuningNewer}), as an older one would lose it.
+ *
  * The rules are here twice, tested against each other: {@link tuningOutcome} says in the plan what
  * will happen, and the step's own script works it out again on the server under a lock.
  */
@@ -49,6 +53,17 @@ export const TUNING_MODULES_FILE = "/etc/modules-load.d/opscrew-tuning.conf";
 /** Sets the values under `/sys` at every start. */
 export const TUNING_UNIT = "opscrew-tuning.service";
 export const TUNING_UNIT_PATH = `/etc/systemd/system/${TUNING_UNIT}`;
+
+/** The folders of sysctl files, the first one's first (sysctl.d(5)). */
+const SYSCTL_DIRS = [
+  "/etc/sysctl.d",
+  "/run/sysctl.d",
+  "/usr/local/lib/sysctl.d",
+  "/usr/lib/sysctl.d",
+  "/lib/sysctl.d",
+] as const;
+const NEWER_WORDS =
+  "The server's tuning holds something this version of OpsCrew doesn't know, probably from a newer one: ";
 
 const THP_FILE = "/sys/kernel/mm/transparent_hugepage/enabled";
 const CPUS_DIR = "/sys/devices/system/cpu";
@@ -119,6 +134,20 @@ WantedBy=multi-user.target
 `;
 }
 
+/** The other sysctl file whose value counts for `key` at a start, had OpsCrew no file. */
+function filed(facts: TuningFacts, key: string) {
+  const files = (facts.others ?? []).filter((other) => other.key === key);
+  return files.find(({ when }) => when === "later") ?? files[0];
+}
+
+/** True when `value`, from a file, is what `key` needs for `want`. */
+function does(key: HostTuningKey, value: string | undefined, want: string): boolean {
+  if (value === undefined) return false;
+  return HOST_TUNING[key].rule === "exactly"
+    ? value === want
+    : /^\d+$/.test(value) && Number(value) >= Number(want);
+}
+
 /**
  * What the server's settings become when `app` asks for `desired` (`undefined`: it asks for nothing
  * any more; `app` `null`: no app does), with the other apps' wishes as they are.
@@ -187,7 +216,8 @@ export function tuningOutcome(
     }
     const values = [want, ...(past?.set ?? []).filter((value) => value !== want)];
     state.push(`${key} ${before} ${values.join(",")}`);
-    set.push([key, want]);
+    // With the owner's own file enough, a line of OpsCrew's could only lower it at a start.
+    if (!does(key, filed(facts, key)?.value, want)) set.push([key, want]);
     add(live === want ? "kept" : "set", { before });
   }
   return {
@@ -229,21 +259,98 @@ const SET_FUNCTION = `set_live() {
   esac
 }`;
 
+const RULES = HOST_TUNING_KEYS.map((key) => {
+  const spec: HostSetting = HOST_TUNING[key];
+  return `R ${key} ${spec.rule === "exactly" ? "exactly" : "least"} ${spec.from?.join(",") ?? "-"}`;
+});
+const RULE_LINES = `printf '%s\\n' ${RULES.map((rule) => `'${rule}'`).join(" ")}`;
+
+/** Prints the name of each line's setting that isn't one of ours, or whose value can't be. */
+const UNKNOWN_AWK = `
+function ok(key, value) {
+  if (length(value) > 32) return 0
+  return rule[key] == "least" ? value ~ /^[0-9]+$/ : value ~ /^[a-z0-9_]+$/
+}
+function say(name) { gsub(/[^A-Za-z0-9._-]/, "?", name); print (name == "" ? "?" : substr(name, 1, 64)) }
+$1 == "R" { rule[$2] = $3; next }
+$1 == "N" { say($2); next }
+$1 == "A" && NF > 1 { if (NF != 3 || !($2 in rule) || !ok($2, $3)) say($2); next }
+$1 == "S" && NF > 1 {
+  good = NF == 4 && ($2 in rule) && ok($2, $3); n = split($4, parts, ",")
+  for (i = 1; i <= n; i++) if (!ok($2, parts[i])) good = 0
+  if (!good) say($2)
+  next
+}
+$1 == "F" && NF > 1 && $2 !~ /^#/ { sub(/^F */, ""); sub(/[ =].*/, ""); if (!($0 in rule)) say($0) }`;
+
+/** `unknown` names what this version doesn't know in OpsCrew's files; `safe` says which are read. */
+const UNKNOWN_FUNCTION = `safe() {
+  case "\${1##*/}" in *[!a-z0-9-]*) return 1 ;; esac
+  [ -f "$1" ] && [ ! -L "$1" ]
+}
+unknown() {
+  {
+    ${RULE_LINES}
+    for wishes in '${TUNING_DIR}/apps'/*; do
+      if safe "$wishes"; then sed 's/^/A /' "$wishes"
+      elif [ -e "$wishes" ] || [ -L "$wishes" ]; then echo "N \${wishes##*/}"; fi
+    done
+    if [ -f '${TUNING_DIR}/state' ]; then sed 's/^/S /' '${TUNING_DIR}/state'; fi
+    if [ -f '${TUNING_SYSCTL_FILE}' ]; then sed 's/^/F /' '${TUNING_SYSCTL_FILE}'; fi
+  } | awk '${UNKNOWN_AWK}' | sort -u
+}`;
+
+/**
+ * `others` prints what every other sysctl file sets, `<earlier|later> <key> <value> <file>`, in the
+ * order systemd-sysctl reads them (sysctl.d(5)): by name whatever the folder, the first folder's file
+ * for a name in several. /etc/sysctl.conf counts where a link in one of the folders leads to it.
+ */
+const OTHERS_FUNCTION = `others() {
+  {
+    echo '${TUNING_SYSCTL_FILE.replace(/^(.*)\/([^/]*)$/, "$2/$1")}'
+    for folder in ${SYSCTL_DIRS.join(" ")}; do
+      for file in "$folder"/*.conf; do
+        if [ -e "$file" ] || [ -L "$file" ]; then echo "\${file##*/}/$folder"; fi
+      done
+    done
+  } | awk -F/ '!seen[$1]++' | LC_ALL=C sort -t/ -k1,1 | {
+    when=earlier
+    while IFS= read -r entry; do
+      file="\${entry#*/}/\${entry%%/*}"
+      if [ "$file" = '${TUNING_SYSCTL_FILE}' ]; then when=later; continue; fi
+      [ -f "$file" ] || continue
+      awk -v when="$when" -v file="$(printf %s "$file" | tr -c 'A-Za-z0-9@%+=:,./_-' '?')" '
+        { sub(/^[ \\t]*-?[ \\t]*/, ""); at = index($0, "=") }
+        /^[#;]/ || !at { next }
+        {
+          key = substr($0, 1, at - 1); value = substr($0, at + 1)
+          sub(/[ \\t]+$/, "", key); gsub("/", ".", key); gsub(/^[ \\t]+|[ \\t\\r]+$/, "", value)
+          if (!index(" ${HOST_TUNING_KEYS.join(" ")} ", " " key " ")) next
+          if (value !~ /^[A-Za-z0-9_.-]+$/ || length(value) > 64) value = "?"
+          print when, key, value, file
+        }' "$file"
+    done
+  } | awk '{ last[$1 " " $2] = $0 } END { for (place in last) print last[place] }' | sort
+}`;
+
 /** The read-only part of the server's inspection. It names no value but the settings' own. */
 export const TUNING_SNIPPET = `${LIVE_FUNCTION}
+${UNKNOWN_FUNCTION}
+${OTHERS_FUNCTION}
 for key in ${HOST_TUNING_KEYS.join(" ")}; do
   value=$(live_of "$key")
   if [ -n "$value" ]; then echo "live $key $value"; fi
 done
 for file in '${TUNING_DIR}/apps'/*; do
-  [ -f "$file" ] && [ ! -L "$file" ] || continue
-  sed "s|^|app \${file##*/} |" "$file"
+  if safe "$file"; then sed "s|^|app \${file##*/} |" "$file"; fi
 done
 if [ -f '${TUNING_DIR}/state' ]; then sed 's/^/state /' '${TUNING_DIR}/state'; fi
 for file in 'sysctl ${TUNING_SYSCTL_FILE}' 'modules ${TUNING_MODULES_FILE}' 'unit ${TUNING_UNIT_PATH}'; do
   if [ -e "\${file#* }" ]; then echo "file \${file%% *} $(sha256sum "\${file#* }" | cut -c 1-64)"; fi
 done
 if systemctl is-enabled '${TUNING_UNIT}' >/dev/null 2>&1; then echo enabled; fi
+unknown | sed 's/^/unknown /'
+others | sed 's/^/other /'
 echo done`;
 
 /** Reads {@link TUNING_SNIPPET}'s output; none when it was not run. */
@@ -257,21 +364,32 @@ export function parseTuning(text: string): TuningFacts | undefined {
     files: { sysctl: null, modules: null, unit: null },
     enabled: false,
   };
+  const unknown: string[] = [];
+  const others: NonNullable<TuningFacts["others"]> = [];
   for (const [kind, ...rest] of lines) {
-    const [a = "", b = "", c = ""] = rest;
+    const [a = "", b = "", c = "", d = ""] = rest;
     if (kind === "live" && isKey(a) && VALUE.test(b)) facts.live[a] = b;
-    else if (kind === "app" && AppNameSchema.safeParse(a).success && isKey(b) && VALUE.test(c)) {
+    else if (kind === "app" && AppNameSchema.safeParse(a).success) {
       const known = facts.apps.find((entry) => entry.app === a);
-      if (known === undefined) facts.apps.push({ app: a, settings: { [b]: c } });
-      else known.settings[b] = c;
+      const wishes = known ?? { app: a, settings: {} };
+      if (known === undefined) facts.apps.push(wishes);
+      if (isKey(b) && VALUE.test(c)) wishes.settings[b] = c;
     } else if (kind === "state" && isKey(a) && VALUE.test(b)) {
       const set = c.split(",").filter((value) => VALUE.test(value));
       if (set.length > 0) facts.state.push({ key: a, before: b, set });
     } else if (kind === "file" && /^[0-9a-f]{64}$/.test(b)) {
       if (a === "sysctl" || a === "modules" || a === "unit") facts.files[a] = b;
     } else if (kind === "enabled") facts.enabled = true;
+    else if (kind === "unknown") unknown.push(a);
+    else if (kind === "other" && (a === "earlier" || a === "later") && isKey(b)) {
+      others.push({ when: a, key: b, value: c, file: d });
+    }
   }
-  return facts;
+  return {
+    ...facts,
+    ...(unknown.length === 0 ? {} : { unknown }),
+    ...(others.length === 0 ? {} : { others }),
+  };
 }
 
 /** Reads the server's settings as root, and changes nothing. */
@@ -298,8 +416,8 @@ export async function inspectTuning(
 
 /**
  * {@link tuningOutcome} in awk. Its input: `R <key> <rule> <from>`, `A <app> <key> <value>`,
- * `S <key> <before> <set>` and `L <key> <value>`; its output: `state`, `set`, `write` and the
- * refusals and notes, one a line.
+ * `S <key> <before> <set>`, `L <key> <value>` and `O <when> <key> <value> <file>`; its output:
+ * `state`, `set`, `write` and the refusals and notes, one a line.
  */
 const OUTCOME_AWK = `
 function has(list, value,   parts, n, i) {
@@ -319,6 +437,10 @@ $1 == "A" {
 }
 $1 == "S" { before[$2] = $3; past[$2] = $4; next }
 $1 == "L" { live[$2] = $3; next }
+$1 == "O" { filed[$3] = $4; next }
+function does(value) {
+  return rule[k] == "exactly" ? (value "") == (w "") : value ~ /^[0-9]+$/ && value + 0 >= w + 0
+}
 END {
   for (i = 1; i <= count; i++) {
     k = keys[i]; known = k in before
@@ -340,23 +462,20 @@ END {
     n = known ? split(past[k], parts, ",") : 0
     for (j = 1; j <= n; j++) if ((parts[j] "") != (w "")) list = list "," parts[j]
     print "state", k, b, list
-    print "set", k, w
+    if (!(k in filed) || !does(filed[k])) print "set", k, w
     if (now != (w "")) print "write", k, w
   }
 }`;
 
-const RULES = HOST_TUNING_KEYS.map((key) => {
-  const spec: HostSetting = HOST_TUNING[key];
-  return `R ${key} ${spec.rule === "exactly" ? "exactly" : "least"} ${spec.from?.join(",") ?? "-"}`;
-});
-
 /** Works out in `$OUT` what the settings become, and in `*_TEXT` the files as they should be. */
 const COMPUTE_FUNCTIONS = `${LIVE_FUNCTION}
+${UNKNOWN_FUNCTION}
+${OTHERS_FUNCTION}
 own_wishes() { for wish in $TUNING; do echo "\${wish%%=*} \${wish#*=}"; done; }
 wishes() {
   if [ -n "$APP" ]; then
     for file in "$DIR/apps"/*; do
-      [ -f "$file" ] && [ ! -L "$file" ] && [ "\${file##*/}" != "$APP" ] || continue
+      safe "$file" && [ "\${file##*/}" != "$APP" ] || continue
       sed "s|^|A \${file##*/} |" "$file"
     done
     own_wishes | sed "s|^|A $APP |"
@@ -367,12 +486,13 @@ compute() {
   past=''
   if [ -f "$DIR/state" ]; then past=$(cat "$DIR/state"); fi
   OUT=$({
-    printf '%s\\n' ${RULES.map((rule) => `'${rule}'`).join(" ")}
+    ${RULE_LINES}
     printf '%s\\n' "$asked"
     printf '%s\\n' "$past" | sed -n 's/^\\(.\\)/S \\1/p'
     for key in $({ printf '%s\\n' "$asked" | awk '{ print $3 }'; printf '%s\\n' "$past" | awk '{ print $1 }'; } | sort -u); do
       echo "L $key $(live_of "$key")"
     done
+    others | sed 's/^/O /'
   } | awk "$OUTCOME")
   STATE_TEXT=$(printf '%s\\n' "$OUT" | sed -n 's/^state //p')
   values=$(printf '%s\\n' "$OUT" | sed -n 's/^set //p')
@@ -444,6 +564,7 @@ export function tuningStepScripts(step: HostStep): StepScripts {
     UNIT_FILE: TUNING_UNIT_PATH,
     UNIT: TUNING_UNIT,
     HEAD: HEADER.trimEnd(),
+    NEWER: NEWER_WORDS,
   };
   const functions = `OUTCOME='${OUTCOME_AWK}'\n${COMPUTE_FUNCTIONS}
 holds() {
@@ -462,7 +583,7 @@ holds() {
       params,
       `${functions}
 compute
-if holds; then echo state=in-place; else echo state=change; fi`,
+if [ -z "$(unknown)" ] && holds; then echo state=in-place; else echo state=change; fi`,
       { tolerant: true },
     ),
     apply: buildScript(
@@ -475,6 +596,8 @@ ${functions}
 # Two apps' plans at the same time take turns.
 exec 9>'${TUNING_LOCK}'
 flock -w 60 9 || fail 'Another OpsCrew command is tuning this server. Try again in a minute.'
+newer=$(unknown | tr '\\n' ' ')
+[ -z "$newer" ] || fail "$NEWER\${newer% }. OpsCrew changed nothing of it. Update OpsCrew, then run the command again."
 compute
 printf '%s\\n' "$OUT" | while read -r kind key one two; do
   case "$kind" in
@@ -531,6 +654,17 @@ holds || fail 'The kernel settings are not in effect after the change.' 5`,
 // ---------------------------------------------------------------------------------------------
 // The plan
 
+/** What stops every change of the server's tuning: something a newer OpsCrew left there. */
+export function tuningNewer(
+  facts: TuningFacts | undefined,
+): { message: string; hint: string } | undefined {
+  if (facts?.unknown === undefined) return undefined;
+  return {
+    message: `${NEWER_WORDS}${listText(facts.unknown)}. This version could lose the values from before it, so it changes nothing of the server's tuning.`,
+    hint: "Update OpsCrew, then run the command again.",
+  };
+}
+
 const changed = (change: TuningChange): boolean =>
   change.outcome === "set" ||
   (change.outcome === "back" && change.live !== "" && change.live !== change.before);
@@ -571,6 +705,52 @@ function findingOf(change: TuningChange, app: string): HostFinding | undefined {
     };
   }
   return undefined;
+}
+
+/** The settings OpsCrew's file holds, or would. */
+const heldNow = ({ outcome }: Pick<TuningChange, "outcome">): boolean =>
+  outcome === "set" || outcome === "kept";
+
+/** What another sysctl file sets after OpsCrew's, so that the plan's value ends with a restart. */
+function overruled(facts: TuningFacts, outcome: TuningOutcome): string[] {
+  return outcome.changes.filter(heldNow).flatMap(({ key, want = "" }) => {
+    const file = facts.others?.find((other) => other.key === key && other.when === "later");
+    return file === undefined || does(key, file.value, want)
+      ? []
+      : [
+          `${file.file} sets ${key} to ${file.value} at every start, after OpsCrew's file, so ${want} holds only until the next restart. Take that line out of it to keep ${want}.`,
+        ];
+  });
+}
+
+/** Folders whose files come with the system's packages; the others hold the owner's. */
+const PACKAGED = /^\/(usr\/)?lib\//;
+
+/** The owner's sysctl files that OpsCrew's own one overrules, or leaves the setting to. */
+function besides(facts: TuningFacts, outcome: TuningOutcome): string[] {
+  return outcome.changes.filter(heldNow).flatMap(({ key, want = "" }) => {
+    const file = filed(facts, key);
+    if (file === undefined) return [];
+    if (does(key, file.value, want)) {
+      return [
+        `${file.file} sets ${key} to ${file.value} at every start, so OpsCrew leaves it out of its own file.`,
+      ];
+    }
+    return file.when === "later" || PACKAGED.test(file.file)
+      ? []
+      : [
+          `${file.file} sets ${key} to ${file.value}, and OpsCrew's file is read after it, so ${want} holds.`,
+        ];
+  });
+}
+
+/** What `verify` says of the server's other sysctl files while everything is as the plan says. */
+export function tuningNotes(
+  facts: TuningFacts,
+  app: string,
+  desired: DesiredTuning | undefined,
+): string[] {
+  return besides(facts, tuningOutcome(facts, app, desired));
 }
 
 const hashOf = (text: string | null): string | null => (text === null ? null : sha256Hex(text));
@@ -618,7 +798,9 @@ export function tuningStep(
   if (!asks) {
     const has = facts?.apps.some((entry) => entry.app === app) === true;
     if (facts === undefined || !(has || orphans(facts))) return undefined;
-    return { step: removalStep(facts, app, "app"), findings: [] };
+    const step = removalStep(facts, app, "app");
+    const newer = newerFinding(facts);
+    return newer === undefined ? { step, findings: [] } : blockedStep(step, [newer]);
   }
   const params = { app, tuning: settingsText(DesiredTuningSchema.parse(desired)) };
   const base = { id: "sysctl" as const, scope: "shared" as const, params };
@@ -635,7 +817,11 @@ export function tuningStep(
     };
   }
   const outcome = tuningOutcome(facts, app, desired);
-  const findings = outcome.changes.flatMap((change) => findingOf(change, app) ?? []);
+  const newer = newerFinding(facts);
+  const findings =
+    newer === undefined
+      ? outcome.changes.flatMap((change) => findingOf(change, app) ?? [])
+      : [newer];
   const doing = outcome.changes.filter(changed);
   const title =
     doing.length === 0
@@ -644,15 +830,19 @@ export function tuningStep(
   if (findings.length > 0) {
     return { step: { ...base, title, state: "blocked", reason: "See the findings." }, findings };
   }
-  const notes = outcome.changes.flatMap((change) =>
-    change.outcome === "owner"
-      ? [ownerText(change)]
-      : change.outcome === "enough" && change.live !== change.want
-        ? [
-            `${change.key} is already ${change.live}, which is more than the plan's ${change.want}, and stays.`,
-          ]
-        : [],
-  );
+  const notes = [
+    ...outcome.changes.flatMap((change) =>
+      change.outcome === "owner"
+        ? [ownerText(change)]
+        : change.outcome === "enough" && change.live !== change.want
+          ? [
+              `${change.key} is already ${change.live}, which is more than the plan's ${change.want}, and stays.`,
+            ]
+          : [],
+    ),
+    ...overruled(facts, outcome),
+    ...besides(facts, outcome),
+  ];
   if (inPlace(facts, outcome, app, desired)) {
     const reason = ["Already as the plan says.", ...notes].join(" ");
     return { step: { ...base, title, state: "in-place", reason }, findings };
@@ -665,12 +855,44 @@ export function tuningStep(
   return { step: { ...base, title, state: "change", reason }, findings };
 }
 
+function newerFinding(facts: TuningFacts): HostFinding | undefined {
+  const newer = tuningNewer(facts);
+  return newer === undefined ? undefined : { code: "tuning-newer", ...newer };
+}
+
+const blockedStep = (step: HostStep, findings: HostFinding[]) => ({
+  step: { ...step, state: "blocked" as const, reason: "See the findings." },
+  findings,
+});
+
+/**
+ * The step of the app's removal from the server. What a newer OpsCrew left there doesn't stop the
+ * removal: the tuning then stays, wishes and all, and the step says how to finish.
+ */
+export function tuningTeardownStep(
+  facts: TuningFacts | undefined,
+  app: string,
+): HostStep | undefined {
+  const planned = tuningStep(facts, app, undefined);
+  const newer = tuningNewer(facts);
+  if (planned === undefined || newer === undefined) return planned?.step;
+  return {
+    ...planned.step,
+    title: "Leave the server's tuning as it is",
+    state: "in-place",
+    reason: `${newer.message} The app itself is removed. To put the settings back too, update OpsCrew and run \`opscrew destroy --undo-host\` once no other OpsCrew app is on the server.`,
+    params: { ...planned.step.params, keep: true },
+  };
+}
+
 /** Takes away `app`'s wishes (`null`: every app's) and puts back what none asks for any more. */
 function removalStep(facts: TuningFacts, app: string | null, scope: HostStep["scope"]): HostStep {
   const { changes } = tuningOutcome(facts, app, undefined);
   const back = changes.filter(changed);
   const left = changes.filter((change) => change.outcome === "left");
   const stays = changes.filter((change) => change.want !== undefined && !changed(change));
+  const tcp = back.some(({ key }) => key === "net.ipv4.tcp_congestion_control");
+  const queue = back.some(({ key }) => key === "net.core.default_qdisc");
   return {
     id: "sysctl",
     title:
@@ -689,18 +911,25 @@ function removalStep(facts: TuningFacts, app: string | null, scope: HostStep["sc
       ...(left.length + stays.length === 0
         ? ["The settings are again what they were before OpsCrew."]
         : []),
+      ...(tcp ? ["A container that runs keeps the old TCP setting until it restarts."] : []),
+      ...(queue ? ["The network card keeps its packet scheduler until the server restarts."] : []),
     ].join(" "),
     params: { app: app ?? "", tuning: "" },
   };
 }
 
 /** The step that undoes all of OpsCrew's tuning; undefined when there is none. */
-export function tuningUndoStep(facts: TuningFacts | undefined): HostStep | undefined {
+export function tuningUndoStep(
+  facts: TuningFacts | undefined,
+): { step: HostStep; findings: HostFinding[] } | undefined {
   if (facts === undefined) return undefined;
   const { sysctl, modules, unit } = facts.files;
   const any =
     facts.apps.length + facts.state.length > 0 || [sysctl, modules, unit].some((file) => file);
-  return any ? removalStep(facts, null, "shared") : undefined;
+  if (!any) return undefined;
+  const step = removalStep(facts, null, "shared");
+  const newer = newerFinding(facts);
+  return newer === undefined ? { step, findings: [] } : blockedStep(step, [newer]);
 }
 
 /**
@@ -729,9 +958,11 @@ export function tuningDifferences(
   facts: TuningFacts,
   app: string,
   desired: DesiredTuning | undefined,
-): { detail: string; restored: boolean }[] {
+): { detail: string; restored: boolean; fix?: string }[] {
+  const newer = tuningNewer(facts);
+  if (newer !== undefined) return [{ detail: newer.message, restored: false, fix: newer.hint }];
   const outcome = tuningOutcome(facts, app, desired);
-  const found = outcome.changes.flatMap((change) => {
+  const found = outcome.changes.flatMap((change): ReturnType<typeof tuningDifferences> => {
     const { key, live, want } = change;
     switch (change.outcome) {
       case "set":
@@ -756,7 +987,34 @@ export function tuningDifferences(
         return [];
     }
   });
+  for (const detail of overruled(facts, outcome)) {
+    found.push({
+      detail,
+      restored: false,
+      fix: "Take the line out of that file, or change `tuning` in opscrew/plan.yaml.",
+    });
+  }
   if (found.length > 0 || inPlace(facts, outcome, app, desired)) return found;
+  // OpsCrew's own line for a setting the owner has raised since, in a file or by hand.
+  const own = outcome.changes.filter(
+    ({ key, live, before, want = "", outcome: kind }) =>
+      facts.state.some((entry) => entry.key === key) &&
+      ((kind === "enough" && live !== before) ||
+        (heldNow({ outcome: kind }) && does(key, filed(facts, key)?.value, want))),
+  );
+  if (own.length > 0 && facts.files.sysctl !== null) {
+    return own.map(({ key, live, want = "" }) => {
+      const file = filed(facts, key);
+      const theirs =
+        file !== undefined && does(key, file.value, want)
+          ? `${file.file} sets ${key} to ${file.value}`
+          : `${key} is ${live}, which someone set since`;
+      return {
+        detail: `${theirs}, and OpsCrew's own file (${TUNING_SYSCTL_FILE}) can lower it to ${want} at the next start.`,
+        restored: true,
+      };
+    });
+  }
   return [
     {
       detail: `OpsCrew's files that keep the settings after a restart are missing or changed (${TUNING_SYSCTL_FILE}, ${TUNING_UNIT_PATH} or ${TUNING_DIR}).`,

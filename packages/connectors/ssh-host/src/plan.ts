@@ -225,7 +225,7 @@ import {
   TailscaleMeshParamsSchema,
   tailscaleMeshFields,
 } from "./tailscale";
-import { tuningStep, tuningUndoStep } from "./tuning";
+import { tuningStep, tuningTeardownStep, tuningUndoStep } from "./tuning";
 import {
   type AccessMode,
   type AnyRunner,
@@ -3229,8 +3229,8 @@ export function planTeardown(
   const crashLoop = crashLoopTeardownStep(f, app);
   if (crashLoop !== undefined) steps.push(crashLoop);
   // What the app asked of the whole server, as far as no other app asks for it.
-  const tuning = tuningStep(f.tuning, app, undefined);
-  if (tuning !== undefined) steps.push(tuning.step);
+  const tuning = tuningTeardownStep(f.tuning, app);
+  if (tuning !== undefined) steps.push(tuning);
   // The app's bounded autoscaling controller, keeping actions.log.
   const autoscale = autoscaleTeardownStep(f, app);
   if (autoscale !== undefined) steps.push(autoscale);
@@ -3547,7 +3547,10 @@ export function planUndo(
   }
   // Each app's teardown takes its tuning back; what is left goes here.
   const tuning = tuningUndoStep(f.tuning);
-  if (tuning !== undefined) steps.push(tuning);
+  if (tuning !== undefined) {
+    steps.push(tuning.step);
+    found.push(...tuning.findings);
+  }
   const fail2ban = entry("fail2ban");
   if (fail2ban) {
     const removePackage = fail2ban.previous.installed === false && f.packages.fail2ban;

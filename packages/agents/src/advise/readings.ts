@@ -836,7 +836,11 @@ async function readTuningOf(
         deps,
         `the kernel settings and counters of ${serverWords(name)}`,
         () => readTuningNeeds(deps, plan, name, services ?? {}),
-        unreachable(`opscrew status${flags}`),
+        // Past the login, what fails says so itself, in fixed words without the server's address.
+        (error) =>
+          error.code === "COMMAND_FAILED"
+            ? deps.redactor.redact(error.message)
+            : unreachable(`opscrew status${flags}`)(error),
       ),
     ),
   );
