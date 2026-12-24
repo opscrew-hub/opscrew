@@ -323,6 +323,28 @@ describe("iniAdapter patching", () => {
       },
     );
 
+    it.each([
+      "[ Other ]\nC=1\n",
+      "[Other ]\n",
+      "\t[\tOTHER ]\n",
+      "[Other] ; note=1\nC=1\n",
+      "[S]\na=1\n[Other]# note=1\n",
+      "[ other ] // note=1\n",
+    ])("is not added beside a header that names it another way: %j", (before) => {
+      const field = int("/Other/D");
+      expect(iniAdapter.read(parsed(before), [field])).toMatchObject([{ state: "missing" }]);
+      expect(patch(before, { "/Other/D": 1 }, [field])).toEqual({ code: "unsupported-content" });
+      // Another section still has its place, and so has a header's own exact one.
+      expect(patched(before, { "/New/D": 1 }, [int("/New/D")])).toBe(`${before}\n[New]\nD=1\n`);
+      expect(patched(`[Other]\n${before}`, { "/Other/D": 1 }, [field])).toContain("[Other]\nD=1\n");
+    });
+
+    it("leaves a file alone whose header has a note and no =", () => {
+      for (const header of ["[Other] ; note", "[Other] # note", "[Other];note"]) {
+        expect(iniAdapter.parse(utf8(`${header}\nC=1\n`)), header).toMatchObject({ line: 1 });
+      }
+    });
+
     it.each(["a[b", "a{b", 'a"b', " a", "a ", "a|[b", "a\\", "x".repeat(257)])(
       "is refused for the name %j, or reads back as granted",
       (name) => {

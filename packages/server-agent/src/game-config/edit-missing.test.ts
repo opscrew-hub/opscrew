@@ -441,6 +441,74 @@ describe("undoing a created file", () => {
     expect(one.get()).toContain("MaxPlayers=99");
   });
 
+  /** An editor whose game writes with `write` just before, or just after, its file is moved. */
+  async function racing(before: (at: string) => void, after: (at: string) => void = () => {}) {
+    let armed = false;
+    const one = await game({
+      files: (files) => ({
+        ...files,
+        async rename(root, from, to) {
+          const now = armed && root === "data";
+          if (now) before(one.at);
+          await files.rename(root, from, to);
+          if (now) after(one.at);
+        },
+      }),
+    });
+    const { revision } = ok(await one.ask("patch", { revision: await revisionOf(one), set }));
+    armed = true;
+    return { one, result: await one.ask("rollback", { revision }) };
+  }
+  const THEIRS = "[BaseServerConfig]\nMaxPlayers=99\n";
+
+  it("puts back what the game wrote between the last check and the move", async () => {
+    const { one, result } = await racing((at) => writeFileSync(at, THEIRS));
+    expect(code(result)).toBe("changed-during-write");
+    expect(one.get()).toBe(THEIRS);
+    expect(one.names()).toEqual(["ServerConfig.ini"]);
+    expect(statSync(one.at).nlink).toBe(1);
+    // It is the game's file now: there is nothing of the agent's to undo.
+    expect(code(await one.ask("rollback", { revision: await revisionOf(one) }))).toBe(
+      "no-recovery",
+    );
+  });
+
+  it("never replaces a file the game makes while it puts one back", async () => {
+    const NEWER = "[BaseServerConfig]\nMaxPlayers=50\n";
+    const { one, result } = await racing(
+      (at) => writeFileSync(at, THEIRS),
+      (at) => writeFileSync(at, NEWER),
+    );
+    expect(code(result)).toBe("changed-during-write");
+    expect(one.get()).toBe(NEWER);
+    expect(one.names()).toEqual(["ServerConfig.ini"]);
+  });
+
+  it("keeps the game's file under its other name when it can't put it back", async () => {
+    let armed = false;
+    const one = await game({
+      files: (files) => ({
+        ...files,
+        async rename(root, from, to) {
+          if (armed && root === "data") writeFileSync(one.at, THEIRS);
+          await files.rename(root, from, to);
+        },
+        async link(root, from, to) {
+          if (armed) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+          await files.link(root, from, to);
+        },
+      }),
+    });
+    const { revision } = ok(await one.ask("patch", { revision: await revisionOf(one), set }));
+    armed = true;
+    const { reply } = await one.ask("rollback", { revision });
+    expect(reply).toMatchObject({ ok: false, code: "write-failed" });
+    const [left = "", ...others] = one.names();
+    expect(others).toEqual([]);
+    expect(readFileSync(join(dirname(one.at), left), "utf8")).toBe(THEIRS);
+    expect(JSON.stringify(reply)).toContain(left);
+  });
+
   it("goes back to the first patch, not to no file, after a second one", async () => {
     const one = await game();
     const first = ok(await one.ask("patch", { revision: await revisionOf(one), set }));

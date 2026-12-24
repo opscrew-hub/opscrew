@@ -2012,6 +2012,37 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     );
   });
 
+  describe("a name that says what owners may not change, in any form (FR-8906)", () => {
+    it.each([
+      // Plurals, whole words and compounds.
+      ...["/startupCommands", "/paths", "/urls", "/serverIPs", "/hosts", "/Files", "/addresses"],
+      ...["/bindAddresses", "/directories", "/proxies", "/libraries", "/serverports", "/scripts"],
+      // Code, launch options and what is loaded.
+      ...["/gamedll", "/clientDll", "/fs_game", "/fs_basepath", "/javaArgs", "/jvm_args", "/argv"],
+      ...["/addon", "/addons", "/module", "/modules", "/serverExe", "/executable", "/library"],
+      ...["/logFilename", "/world_filename", "/FileNames"],
+      // Whom the server trusts, and what it connects to.
+      ...["/admin", "/adminIds", "/superadmins", "/admins/bob", "/server/Admins/bob/level"],
+      ...["/proxy", "/database", "/databases", "/connectionString", "/ConnectionStrings"],
+      ...["/db_connection_string", "/connectionstring"],
+    ])("keeps %j read-only", (pointer) => {
+      expect(gameConfigPointerIssue(pointer, "json", "read-write")).toContain("access: read");
+      expect(gameConfigPointerIssue(pointer, "json", "read")).toBeUndefined();
+    });
+
+    it.each([
+      ...["/maxPlayers", "/slots", "/hostname", "/server_name", "/motd", "/difficulty", "/levels"],
+      ...["/supports", "/reports", "/ghosts", "/profiles", "/teleports", "/viewports", "/sports"],
+      ...["/gameModes", "/modifiers", "/enableModeration", "/bosses", "/classes", "/lives"],
+      ...["/connectionTimeout", "/connections", "/strings", "/cargoSize", "/targets", "/largest"],
+      ...["/chips", "/ships", "/clips", "/administration", "/approximate", "/baseDamage"],
+      ...["/exempt", "/execution", "/models", "/fsaa", "/skills", "/difficultyOffset"],
+      ...["/commands/home", "/plugins/0/slots", "/admin/level", "/AdminSettings/slots"],
+    ])("keeps the ordinary setting %j editable", (pointer) => {
+      expect(gameConfigPointerIssue(pointer, "json", "read-write")).toBeUndefined();
+    });
+  });
+
   describe("review #407", () => {
     const props = (pointer: string, extra: Record<string, unknown> = {}) =>
       pointerIssues("properties", "a.properties", intField(pointer, extra));
@@ -2107,7 +2138,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(pointerIssues("json", "a.json", intField(pointer, { access: "read" }))).toEqual([]);
     });
 
-    it.each(["/1/ExpRatio", "/plugins/0/slots", "/supports/1", "/levels/1", "/adminIds", "/7/8"])(
+    it.each(["/1/ExpRatio", "/plugins/0/slots", "/supports/1", "/levels/1", "/7/8"])(
       "keeps %j editable",
       (pointer) => {
         expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([]);

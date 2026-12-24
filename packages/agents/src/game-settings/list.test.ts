@@ -180,6 +180,15 @@ describe("listGameSettings", () => {
     }
   });
 
+  it("counts a properties line with no separator, and lists one with an empty value", () => {
+    const { settings: shown, withoutValue } = settings(
+      "a.properties",
+      "motd=\nslots 8\nKilimanjaro\nZanzibar \n",
+    );
+    expect(shown.map(({ pointer }) => pointer)).toEqual(["/motd", "/slots"]);
+    expect([...withoutValue.keys()]).toEqual(["/Kilimanjaro", "/Zanzibar"]);
+  });
+
   it("counts the names without a value, which a grant can still name", () => {
     const text = "Server\n{\n\tPvP true\n\tMotd\n\tQuery_Port\n\tLogin_Token\n}\n";
     const { withoutValue, hidden } = settings("Config.txt", text);

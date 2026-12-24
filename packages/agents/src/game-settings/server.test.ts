@@ -1,5 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { CommandResult } from "@opscrew/contracts";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -211,6 +214,139 @@ describe("readGameSettings", () => {
     const { deps, services } = await game(gamePlan(NATIVE), () => done(""), "ids :\n");
     expect(await readGameSettings(deps, { path: "a.json", services })).toMatchObject({
       code: "no-such-file",
+    });
+  });
+});
+
+/**
+ * The scripts themselves, run by this computer's shell on a folder of its own in place of `/game`.
+ * `server.docker.test.ts` runs them in the container, as another user and with a real root's file.
+ */
+describe.skipIf(process.platform !== "linux")("the scripts the container runs", () => {
+  /** A native game's home folder, and a `docker` that runs the container's command here. */
+  async function server(options: { ids?: string; before?: readonly [string, string] } = {}) {
+    const top = realpathSync(await tempDir("game-settings-"));
+    const [home, bin] = [join(top, "game"), join(top, "bin")];
+    mkdirSync(join(home, "serverfiles", "cfg"), { recursive: true });
+    mkdirSync(bin);
+    const tool = (name: string, script: string) => {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    // Another program's step, put right before the line of the script that starts with a text.
+    const [line, step] = options.before ?? ["no such line", ":"];
+    writeFileSync(join(top, "step"), step);
+    tool(
+      "docker",
+      `while [ "$1" != -c ]; do shift; done
+script=$(printf '%s' "$4" | sed -e 's|^at=/game$|at=${home}|' -e 's|^\\( *\\)\\(${line} .*\\)$|\\1. ${top}/step; \\2|')
+shift 4
+exec sh -c "$script" "$@"`,
+    );
+    if (options.ids !== undefined) tool("id", `echo ${options.ids}`);
+    const { deps, services } = await game(gamePlan(NATIVE), (command) => {
+      const { status, stdout, stderr } = spawnSync("sh", ["-c", command], {
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}` },
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      return { exitCode: status ?? 1, stdout, stderr };
+    });
+    const data = join(home, "serverfiles");
+    const write = (path: string, text = "slots=1\n") => {
+      writeFileSync(join(data, path), text);
+      return join(data, path);
+    };
+    const read = (path: string) => readGameSettings(deps, { path, services });
+    return { top, home, data, write, read, list: () => listGameSettingsFiles(deps, { services }) };
+  }
+
+  it("read a plain file of the game's user, up to 1 MiB", async () => {
+    const { write, read } = await server();
+    write("cfg/a.properties");
+    expect(await read("cfg/a.properties")).toMatchObject({ settings: [{ pointer: "/slots" }] });
+    write("cfg/full.properties", `#${"x".repeat(1024 * 1024 - 1)}`);
+    expect(await read("cfg/full.properties")).toMatchObject({ settings: [] });
+    write("cfg/big.properties", `#${"x".repeat(1024 * 1024)}`);
+    expect(await read("cfg/big.properties")).toMatchObject({ code: "too-large" });
+    expect(await read("cfg/none.properties")).toMatchObject({ code: "no-such-file" });
+    expect(await read("none/a.properties")).toMatchObject({ code: "no-such-file" });
+  });
+
+  it("follow no link, to the file or in a folder on the way", async () => {
+    const { top, data, write, read } = await server();
+    writeFileSync(join(top, "out.properties"), "theirs=1\n");
+    symlinkSync(join(top, "out.properties"), join(data, "out.properties"));
+    symlinkSync(write("cfg/a.properties"), join(data, "in.properties"));
+    symlinkSync(top, join(data, "up"));
+    symlinkSync("cfg", join(data, "same"));
+    for (const path of [
+      "out.properties",
+      "in.properties",
+      "up/out.properties",
+      "same/a.properties",
+    ]) {
+      expect(await read(path), path).toMatchObject({
+        code: "not-readable",
+        message: expect.stringContaining("a link"),
+      });
+    }
+  });
+
+  it("notice a file or a folder swapped for a link once its name was checked", async () => {
+    for (const [line, other, code] of [
+      ["exec 3<", "../../../out.properties", "server-error"],
+      ["cd -P", "../..", "not-readable"],
+    ] as const) {
+      const one = await server({ before: [line, `mv "./$1" ./kept && ln -s ${other} "./$1"`] });
+      writeFileSync(join(one.top, "out.properties"), "theirs=1\n");
+      writeFileSync(join(one.top, "a.properties"), "theirs=1\n");
+      one.write("cfg/a.properties");
+      const result = await one.read("cfg/a.properties");
+      expect(result, line).toMatchObject({ code });
+      expect(JSON.stringify(result)).not.toContain("theirs");
+    }
+  });
+
+  it("read no file with a second hard link, no folder and no pipe", async () => {
+    const { data, write, read } = await server();
+    linkSync(write("cfg/a.properties"), join(data, "twice.properties"));
+    mkdirSync(join(data, "folder.properties"));
+    spawnSync("mkfifo", [join(data, "pipe.properties")]);
+    for (const path of ["twice.properties", "folder.properties", "pipe.properties"]) {
+      expect(await read(path), path).toMatchObject({
+        code: "not-readable",
+        message: expect.stringContaining("isn't a plain file with one link"),
+      });
+    }
+  });
+
+  it("read no file of another user, even one everybody may read", async () => {
+    const { write, read } = await server({ ids: "4242" });
+    write("a.properties");
+    expect(await read("a.properties")).toMatchObject({
+      code: "not-readable",
+      message: expect.stringContaining("doesn't belong to the user"),
+    });
+  });
+
+  it("list plain files up to eight folders deep, through no link", async () => {
+    const { top, home, data, write, list } = await server();
+    write("cfg/a.properties");
+    writeFileSync(join(home, "b.ini"), "");
+    symlinkSync(join(data, "cfg", "a.properties"), join(data, "link.properties"));
+    symlinkSync(top, join(data, "up"));
+    const deep = "1/2/3/4/5/6/7/8";
+    mkdirSync(join(data, deep, "9"), { recursive: true });
+    write(`${deep}/deep.json`);
+    write(`${deep}/9/deeper.json`);
+    expect(await list()).toMatchObject({
+      files: [
+        { root: "home", path: "b.ini" },
+        { root: "data", path: "cfg/a.properties" },
+        { root: "data", path: `${deep}/deep.json` },
+      ],
+      more: false,
     });
   });
 });
