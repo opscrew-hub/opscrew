@@ -42,15 +42,17 @@ opscrew design --option azure-lean --set compute=app-service
 opscrew design --option azure-balanced --set pins.noNat=true --set observability.logsRetentionDays=60
 ```
 
-A later `design` keeps what you gave with `--set` and lists it. The settings are under
-`target.overrides` in `opscrew/plan.yaml`:
+A later `design` keeps what you gave with `--set` and lists it. The settings are under `target.pins`
+and `target.choices` in `opscrew/plan.yaml`:
 
 - To change one, give it again with its new value.
-- To go back to OpsCrew's own choice, take its line out of `target.overrides` and run `design` again.
-- `--option` and `--set preset=...` choose a preset and aren't kept.
-- When a kept setting doesn't fit a new one, `design` stops and names what it kept. When it doesn't fit
-  the preset you choose, `design` leaves it out and says so. Read the next plan with care before you
-  approve it.
+- To go back to OpsCrew's own choice, take its line out there and run `design` again. When it was the last
+  one, leave `choices: []`.
+- Another preset (`--option`) or another `compute` comes with a compute of its own, so the settings of the
+  old one don't count any more. The rest stay.
+- When a kept setting doesn't fit any more, `design` stops and names it.
+- A deployed app also stays in its region until you give `--set region=...`. That makes everything anew in
+  the new region, and doesn't copy the data.
 - A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
   there.
 

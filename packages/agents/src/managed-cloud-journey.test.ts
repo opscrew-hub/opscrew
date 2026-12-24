@@ -12,7 +12,10 @@ import type {
 } from "@opscrew/contracts";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runAwsDestroy } from "./aws/operations";
+import { runAzureDestroy } from "./azure/operations";
 import { previewDesignOptions, runDesign } from "./design";
+import { runGcpDestroy } from "./gcp/operations";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
 import type { ScriptedApprovalHandler } from "./testing/deps";
 import {
@@ -245,6 +248,88 @@ describe("an app an earlier OpsCrew deployed on Google Cloud (#540)", () => {
   });
 });
 
+/** What a design's `--set` gives each cloud, and where the plan has it. */
+const CHOICES = {
+  aws: {
+    flags: ["pins.existingVpcId=vpc-0123456789abcdef0", "database.instanceClass=db.t4g.small"],
+    other: "database.instanceClass=db.t4g.micro",
+    kept: {
+      pins: { existingVpcId: "vpc-0123456789abcdef0" },
+      components: { database: { config: { instanceClass: "db.t4g.small" } } },
+    },
+    changed: { components: { database: { config: { instanceClass: "db.t4g.micro" } } } },
+  },
+  gcp: {
+    flags: [
+      "pins.existingVpcId=projects/shop-project/global/networks/shared",
+      "compute.service=compute-engine",
+      "compute.config.machineType=e2-medium",
+    ],
+    other: "compute=cloud-run",
+    kept: {
+      compute: "compute-engine",
+      pins: { existingVpcId: "projects/shop-project/global/networks/shared" },
+      components: { compute: { config: { machineType: "e2-medium" } } },
+    },
+    changed: { compute: "cloud-run" },
+  },
+} as const;
+
+describe.each(["aws", "gcp"] as const)("a new design of an app on %s (#540)", (id) => {
+  const optionId = `${id}-balanced`;
+  const { flags, other, kept, changed } = CHOICES[id];
+
+  it("keeps what --set chose, until another is given", async () => {
+    const { deps } = await project(id, { setFlags: flags });
+    const again = await runDesign(deps, { optionId });
+    expect(again.plan.target).toMatchObject(kept);
+    expect(deps.reporter.text()).toMatch(/Kept from the earlier design: .*existingVpcId=/);
+    // And once more, from the plan that was itself kept.
+    expect((await runDesign(deps, { optionId })).plan.target).toMatchObject(kept);
+    const third = await runDesign(deps, { optionId, setFlags: [other] });
+    expect(third.plan.target).toMatchObject({ ...changed, pins: kept.pins });
+    expect((await runDesign(deps, { optionId })).plan.target).toMatchObject(changed);
+  });
+
+  it("takes the compute of another option, and keeps the rest", async () => {
+    const compute = id === "aws" ? "ec2-compose" : "compute-engine";
+    const { deps } = await project(id, { setFlags: [...flags, `compute=${compute}`] });
+    const { target } = (await runDesign(deps, { optionId: `${id}-production-ha` })).plan;
+    expect(target).toMatchObject({ pins: kept.pins });
+    expect(target).not.toMatchObject({ compute });
+  });
+
+  it("keeps the network of a plan that doesn't list its choices", async () => {
+    const { deps, plan } = await project(id, { setFlags: flags });
+    if (plan.target.provider !== id) throw new Error(`not a plan on ${id}`);
+    const { choices: _choices, ...target } = plan.target;
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, target } as typeof plan);
+    expect((await runDesign(deps, { optionId })).plan.target).toMatchObject({ pins: kept.pins });
+  });
+
+  it("leaves a deployed app in its region, and says so", async () => {
+    const { deps, plan } = await project(id);
+    const { region } = CLOUD_FACTS[id];
+    await writeManagedState(deps, plan);
+    const { requirements: file } = deps.paths.files;
+    const requirements = await readArtifact("requirements", file);
+    await writeArtifact("requirements", file, { ...requirements, region: "us-east" });
+    expect((await runDesign(deps, { optionId })).plan.target).toMatchObject({ region });
+    expect(deps.reporter.text()).toContain(`The app stays in ${region}`);
+  });
+
+  it("names a kept choice that no longer fits", async () => {
+    const { deps, plan } = await project(id);
+    if (plan.target.provider !== id) throw new Error(`not a plan on ${id}`);
+    const target = { ...plan.target, choices: ["database.service=oracle"] };
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, target } as typeof plan);
+    await expect(runDesign(deps, { optionId })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      hint: expect.stringMatching(/database\.service=oracle.*target\.choices/),
+    });
+  });
+});
+
 describe("an app on a Compute Engine server (#540)", () => {
   it("gets the same values, and its deploy only their names", async () => {
     const { deps, plan, store, provision } = await project("gcp", {
@@ -365,6 +450,27 @@ describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (i
     expect(store.passwords).toHaveLength(2);
     expect(store.values.get("DATABASE_URL")).toContain(`:${store.passwords[1]}@db.internal`);
     expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
+  });
+
+  it("gives a database made after a destroy its password, also when that run stops halfway", async () => {
+    const { deps, engine, store, provision, plan } = await project(id);
+    await provision();
+    engine.pending = [
+      { address: "example.app", type: "example", name: "app", action: "delete", destroys: true },
+    ] as unknown as typeof engine.pending;
+    const input = { plan: await readArtifact("plan", deps.paths.files.plan), engine };
+    if (id === "aws") await runAwsDestroy(deps, input);
+    else if (id === "azure") await runAzureDestroy(deps, input);
+    else await runGcpDestroy(deps, input);
+    // The cloud's store came back with its old values, as Azure's vault does.
+    store.fail("password");
+    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    engine.pending = [];
+    await writeManagedState(deps, plan);
+    store.fail(undefined);
+    await provision();
+    expect(store.passwords).toHaveLength(2);
+    expect(store.values.get("DATABASE_URL")).toContain(`:${store.passwords[1]}@db.internal`);
   });
 
   it("stops before anything when a value is missing, naming it", async () => {

@@ -1359,6 +1359,13 @@
                 "additionalProperties": false
               }
             },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^=\\s]+=.+$"
+              }
+            },
             "createOidcProvider": {
               "type": "boolean"
             },
@@ -1602,11 +1609,11 @@
                 "additionalProperties": false
               }
             },
-            "overrides": {
+            "choices": {
               "type": "array",
               "items": {
                 "type": "string",
-                "minLength": 1
+                "pattern": "^[^=\\s]+=.+$"
               }
             },
             "observability": {
@@ -1841,6 +1848,13 @@
                 },
                 "required": ["guardrail", "reason"],
                 "additionalProperties": false
+              }
+            },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[^=\\s]+=.+$"
               }
             },
             "observability": {

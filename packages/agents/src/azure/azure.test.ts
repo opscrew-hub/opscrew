@@ -386,9 +386,8 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       "compute.service=app-service",
       "compute.sku=P0v3",
       "observability.logsRetentionDays=60",
-      // The second needs the first.
-      "pins.region=northeurope",
       "region=northeurope",
+      "pins.region=northeurope",
     ];
     const setUp = async () => {
       const { deps } = await createTestDeps();
@@ -403,7 +402,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     };
     /** Everything the design decides, without who decided it. */
     const decided = ({ target }: { target: AzureTarget }) => {
-      const { overrides: _overrides, ...rest } = target;
+      const { choices: _choices, ...rest } = target;
       return rest;
     };
 
@@ -419,14 +418,14 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       const second = await design();
       expect(decided(second)).toEqual(decided(first));
       expect(second.lines.join("\n")).toMatch(
-        /Kept from the earlier design: .*network\.dbSubnetCidr=10\.42\.22\.0\/24.*target\.overrides/,
+        /Kept from the earlier design: .*network\.dbSubnetCidr=10\.42\.22\.0\/24.*target\.choices/,
       );
       expect(decided(await design())).toEqual(decided(first));
 
       // A plan from before OpsCrew wrote the settings down.
       const plan = await readArtifact("plan", deps.paths.files.plan);
       if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
-      delete plan.target.overrides;
+      delete plan.target.choices;
       await writeArtifact("plan", deps.paths.files.plan, plan);
       expect(decided(await design())).toEqual(decided(first));
     });
@@ -443,12 +442,12 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         appSubnetCidr: "10.42.40.0/23",
         dbSubnetCidr: "10.42.22.0/24",
       });
-      const overrides = changed.target.overrides ?? [];
-      expect(overrides.filter((one) => one.includes("appSubnetCidr"))).toEqual([
+      const choices = changed.target.choices ?? [];
+      expect(choices.filter((one) => one.includes("appSubnetCidr"))).toEqual([
         "network.appSubnetCidr=10.42.40.0/23",
       ]);
-      expect(overrides.filter((one) => one.startsWith("compute"))).toEqual([
-        "compute.sku=P0v3",
+      // The size was the other service's.
+      expect(choices.filter((one) => one.startsWith("compute"))).toEqual([
         "compute=container-apps",
       ]);
     });
@@ -462,15 +461,17 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       });
       const { target } = await design([], declared);
       expect(target.components.database?.config.extensions).toBe("pg_trgm");
-      expect(target.overrides).toEqual([]);
+      expect(target.choices).toEqual([]);
     });
 
-    it("leaves out what no longer fits, and names what is in a new setting's way", async () => {
+    it("leaves out what the app no longer has, and names what is in a new setting's way", async () => {
       const { deps, design } = await setUp();
       await design(["database.extensions=vector", "pins.noNat=true"]);
-      await expect(design(["network.natGateway=true"])).rejects.toThrow(
-        /noNat.*also keeps .*pins\.noNat=true/,
-      );
+      await expect(design(["network.natGateway=true"])).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        message: expect.stringContaining("noNat"),
+        hint: expect.stringMatching(/choices still count: .*pins\.noNat=true/),
+      });
       const architecture = await readArtifact("architecture", deps.paths.files.architecture);
       const services = architecture.facts.services.filter(({ kind }) => kind !== "postgres");
       await writeArtifact("architecture", deps.paths.files.architecture, {
@@ -479,8 +480,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       });
       const without = await design();
       expect(without.target.components).not.toHaveProperty("database");
-      expect(without.target.overrides).toEqual(["pins.noNat=true"]);
-      expect(without.warnings.join("\n")).toMatch(/database\.extensions=vector.*left it out/);
+      expect(without.target).toMatchObject({ choices: [], pins: { noNat: true } });
     });
   });
 

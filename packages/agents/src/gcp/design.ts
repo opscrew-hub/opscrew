@@ -21,6 +21,7 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import { applyCloudChoices } from "../design/cloud-choices";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
@@ -237,11 +238,19 @@ export async function runGcpDesign(
 
   // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
   const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
-  if (cloudFlags.length > 0) {
-    const overridden = plugin.applyOverrides({
-      target: finalTarget,
-      setFlags: cloudFlags,
-    });
+  const {
+    overridden,
+    choices,
+    lines: kept,
+  } = await applyCloudChoices(deps, {
+    previous,
+    target: finalTarget,
+    setFlags: cloudFlags,
+    applyOverrides: (input) => plugin.applyOverrides(input),
+  });
+  lines.push(...kept);
+  for (const line of kept) deps.reporter.info(line);
+  if (overridden !== undefined) {
     finalTarget = GcpTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
     warnings.push(...overridden.warnings);
@@ -250,11 +259,7 @@ export async function runGcpDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
-  // The project its resources are in stays, as another one would replace them all.
-  const own = previous?.target.provider === "gcp" ? previous.target.pins.projectId : undefined;
-  if (own !== undefined && finalTarget.pins.projectId === undefined) {
-    finalTarget = { ...finalTarget, pins: { ...finalTarget.pins, projectId: own } };
-  }
+  finalTarget = { ...finalTarget, ...choices };
   // Before its first provision, the app goes to the project this terminal names.
   const named = (deps.env.GOOGLE_CLOUD_PROJECT ?? deps.env.GCP_PROJECT_ID)?.trim();
   if (

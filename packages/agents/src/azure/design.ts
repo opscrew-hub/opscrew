@@ -25,6 +25,7 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import { applyCloudChoices } from "../design/cloud-choices";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
@@ -129,40 +130,37 @@ function declaredExtensions(declared: DeclaredApp | undefined): string[] {
   );
 }
 
-/** The one name of the setting that `flag` gives: `a.config.b` is `a.b`. */
-function settingOf(flag: string): string {
-  const name = flag.split("=", 1)[0]?.trim().replace(".config.", ".") ?? "";
-  return name === "compute.service" ? "compute" : name;
-}
-
 /**
- * What `--set` gave the app's earlier design. A plan from before OpsCrew wrote that down has it in
- * its values: what differs from `plain`, OpsCrew's own design of that preset, as far as that doesn't
- * depend on the user's answers.
+ * The earlier plan with what its design was given by `--set`. A plan from before OpsCrew listed that
+ * has it in its values: what differs from `plain`, OpsCrew's own design of that preset, as far as that
+ * doesn't depend on the user's answers. The `extensions` that the declared file names now count more
+ * than earlier ones.
  */
-function earlierSettings(
+function withChoices(
   previous: DeployPlan | undefined,
   plain: (preset: AzurePreset) => AzureTarget | undefined,
-): string[] {
-  if (previous?.target.provider !== "azure") return [];
+  extensions: readonly string[],
+): DeployPlan | undefined {
+  if (previous?.target.provider !== "azure") return previous;
   const { target } = previous;
-  if (target.overrides !== undefined) return target.overrides;
   const own = plain(target.preset);
-  const differing = (prefix: string, now: object, before: object | undefined) =>
+  const differing = (name: string, now: object, before: object) =>
     Object.entries(now)
-      .filter(([name, value]) => (before as Record<string, unknown> | undefined)?.[name] !== value)
-      .map(([name, value]) => `${prefix}.${name}=${String(value)}`);
-  return [
+      .filter(([field, value]) => (before as Record<string, unknown>)[field] !== value)
+      .map(([field, value]) => `${name}.${field}=${String(value)}`);
+  const fromValues = () => [
     ...(target.compute === own?.compute ? [] : [`compute=${target.compute}`]),
     ...(target.pins.region === undefined ? [] : [`region=${target.region}`]),
-    ...differing("pins", target.pins, own?.pins),
-    ...differing("observability", target.observability, own?.observability),
-    ...Object.entries(target.components).flatMap(([name, { config }]) =>
-      own?.components[name] === undefined
-        ? []
-        : differing(name, config, own.components[name].config),
-    ),
+    ...differing("observability", target.observability, own?.observability ?? {}),
+    ...Object.entries(target.components).flatMap(([name, { config }]) => {
+      const before = own?.components[name]?.config;
+      return before === undefined ? [] : differing(name, config, before);
+    }),
   ];
+  const choices = (target.choices ?? fromValues()).filter(
+    (flag) => extensions.length === 0 || !/^database\.(config\.)?extensions=/.test(flag),
+  );
+  return { ...previous, target: { ...target, choices } };
 }
 
 export async function runAzureDesign(
@@ -282,78 +280,50 @@ export async function runAzureDesign(
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
   // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
-  const { settings: phpSet, rest } = phpSetFlags(options.setFlags);
+  const { settings: phpSet, rest: setFlags } = phpSetFlags(options.setFlags);
   // The declared extensions first, so the command's own choice counts.
   const extensions =
     finalTarget.components.database?.service === "flexible-postgres"
       ? declaredExtensions(rawDeclared)
       : [];
-  const cloudFlags =
-    extensions.length === 0 ? rest : [`database.extensions=${extensions.join(",")}`, ...rest];
-  // Before both, what the earlier design was given: without it a server, a network or a range would
-  // go back to OpsCrew's own, and the next plan would take the app's infrastructure apart.
-  const again = new Set(cloudFlags.map(settingOf));
-  const kept: string[] = [];
-  const left = earlierSettings(previous, (preset) => designedByPreset.get(preset)?.target).filter(
-    (flag) => !again.has(settingOf(flag)),
-  );
-  // One can need another (a region and its pin), so what doesn't fit yet is tried after the rest.
-  for (let before = -1; left.length > 0 && before !== left.length; ) {
-    before = left.length;
-    for (const flag of left.splice(0)) {
-      try {
-        const { target } = plugin.applyOverrides({ target: finalTarget, setFlags: [flag] });
-        finalTarget = AzureTargetSchema.parse(target);
-        kept.push(flag);
-      } catch {
-        left.push(flag);
-      }
-    }
-  }
-  const planFile = toPosixRelative(deps.paths.root, deps.paths.files.plan);
-  const keptHint = `To change one, give it with --set. To go back to OpsCrew's own choice, take it out of target.overrides in ${planFile} and run opscrew design again.`;
-  if (kept.length > 0) {
-    lines.push(`Kept from the earlier design: ${kept.join(", ")}. ${keptHint}`);
-  }
-  if (left.length > 0) {
-    warnings.push(
-      `The earlier design had ${left.join(", ")}, which doesn't fit this one any more, so OpsCrew left it out. Look at the next plan with care before you approve it.`,
-    );
-  }
-  // A preset is chosen by its option, not kept.
-  const given = new Map(
-    rest
-      .filter((flag) => settingOf(flag) !== "preset")
-      .map((flag) => [settingOf(flag), flag.trim()]),
-  );
-  if (cloudFlags.length > 0) {
-    let overridden: ReturnType<typeof plugin.applyOverrides>;
-    try {
-      overridden = plugin.applyOverrides({ target: finalTarget, setFlags: cloudFlags });
-    } catch (error) {
-      if (kept.length === 0) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `${message} This design also keeps ${kept.join(", ")} from the earlier one.`,
-        { hint: keptHint, cause: error },
-      );
-    }
+  const named =
+    extensions.length === 0
+      ? undefined
+      : plugin.applyOverrides({
+          target: finalTarget,
+          setFlags: [`database.extensions=${extensions.join(",")}`],
+        });
+  if (named !== undefined) finalTarget = AzureTargetSchema.parse(named.target);
+  const {
+    overridden = named,
+    choices,
+    lines: kept,
+  } = await applyCloudChoices(deps, {
+    previous: withChoices(previous, (preset) => designedByPreset.get(preset)?.target, extensions),
+    target: finalTarget,
+    setFlags,
+    applyOverrides: (input) => plugin.applyOverrides(input),
+  });
+  lines.push(...kept);
+  for (const line of kept) deps.reporter.info(line);
+  if (overridden !== undefined) {
     finalTarget = AzureTargetSchema.parse(overridden.target);
-    appliedOverrides = overridden.applied;
+    const both = named === undefined || overridden === named ? [] : named.applied;
+    appliedOverrides = [...both, ...overridden.applied];
     warnings.push(...overridden.warnings);
-    const sign = overridden.deltaMonthlyUsd >= 0 ? "+" : "";
     const allowed = finalTarget.components.database?.config.extensions;
     if (typeof allowed === "string") {
       lines.push(
         `The database allows the PostgreSQL extensions ${allowed}. OpsCrew can't reach it inside its private network, so your migrations turn them on: CREATE EXTENSION IF NOT EXISTS "<name>".`,
       );
     }
+    const sign = overridden.deltaMonthlyUsd >= 0 ? "+" : "";
     lines.push(
-      `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
+      `Applied ${appliedOverrides.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
-  finalTarget = { ...finalTarget, overrides: [...kept, ...given.values()] };
+  // Always there, so that a plan without it is known as one from before.
+  finalTarget = { ...finalTarget, choices: choices.choices ?? [] };
   const php = managedPhpNotes({
     cloud: "azure",
     compute: finalTarget.compute,

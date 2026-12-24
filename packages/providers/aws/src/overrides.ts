@@ -23,7 +23,9 @@ import {
   AWS_CLOUDFRONT_TRAFFIC,
   AWS_UNIT_RATES_USD,
   awsComputeMonthlyPrice,
+  awsRegionMultiplier,
   estimateAwsMonthlyCost,
+  natMonthlyUsd,
   regionalUsd,
   roundUsd,
 } from "./pricing";
@@ -99,11 +101,6 @@ function repriceComponent(
   currentUsd: number,
   region: string,
 ): number {
-  if (name === "network") {
-    if (config.natGateway === false) return 0;
-    const azs = typeof config.natAzs === "number" && config.natAzs > 0 ? config.natAzs : 1;
-    return regionalUsd(AWS_UNIT_RATES_USD.natGatewayPerAzMonthly * azs, region);
-  }
   if (name === "database" && (service === "rds-postgres" || service === "rds-mysql")) {
     const base =
       config.instanceClass === "db.t4g.small"
@@ -164,6 +161,16 @@ export function applyAwsOverrides(
       } else {
         (draft as unknown as Record<string, unknown>)[head] = entry.value;
       }
+      if (head === "region") {
+        // The compute is priced below, and a domain's edge and one secret cost the same everywhere.
+        computeChanged = true;
+        const factor = awsRegionMultiplier(String(entry.value)) / awsRegionMultiplier(String(prev));
+        for (const name of ["database", "cache"]) {
+          const component = draft.components[name];
+          if (component === undefined) continue;
+          component.monthlyCostUsd = roundUsd(component.monthlyCostUsd * factor);
+        }
+      }
       changes.push(`${head}: ${String(prev)} → ${String(entry.value)}`);
       continue;
     }
@@ -173,6 +180,17 @@ export function applyAwsOverrides(
       (draft.pins as Record<string, unknown>)[field] = entry.value;
       changes.push(`pins.${field}: ${String(prev ?? "unset")} → ${String(entry.value)}`);
       continue;
+    }
+
+    if (
+      head === "observability" &&
+      field !== "logsRetentionDays" &&
+      ![false, "none"].includes(entry.value as false)
+    ) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `OpsCrew sets up CloudWatch's logs and nothing more to watch the app, so it doesn't take --set ${expr}. Turn it on in the AWS console, or set observability.logsRetentionDays.`,
+      );
     }
 
     if (head === "observability" && field !== undefined && parts.length === 2) {
@@ -288,6 +306,8 @@ export function applyAwsOverrides(
   requireAwsAppServices(parsed.data);
   // And an ECS on EC2 task size two copies of which don't fit one instance.
   checkEcsEc2Fit(parsed.data);
+  const { network } = parsed.data.components;
+  if (network !== undefined) network.monthlyCostUsd = natMonthlyUsd(parsed.data);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
   const compute = parsed.data.components.compute;
   const repriced = computeChanged ? awsComputeMonthlyPrice(parsed.data) : undefined;

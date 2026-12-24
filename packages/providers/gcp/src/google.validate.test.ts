@@ -88,38 +88,97 @@ async function runTofuValidate(files: readonly { path: string; content: string }
   }
 }
 
+type Attributes = Record<string, unknown>;
+interface Change {
+  address: string;
+  type: string;
+  name: string;
+  index?: string | number;
+  change: {
+    actions: string[];
+    before: Attributes | null;
+    after: Attributes | null;
+    after_unknown: Attributes;
+    replace_paths?: unknown[];
+  };
+}
 interface PlanJson {
-  resource_changes: { address: string; change: { actions: string[]; after: unknown } }[];
+  resource_changes: Change[];
   output_changes: Record<string, { after?: unknown }>;
 }
+interface Held {
+  type: string;
+  name: string;
+  key?: string | number;
+  attributes: Attributes;
+}
+
+/** The provider's versions of the resources that aren't on their first. */
+const SCHEMA_VERSIONS: Readonly<Record<string, number>> = {
+  google_compute_instance: 6,
+  google_project_service: 0,
+};
+
+/** Where Google keeps the resources whose references the provider checks. */
+const COLLECTIONS: Readonly<Record<string, string>> = {
+  google_service_account: "serviceAccounts",
+  google_compute_subnetwork: "regions/us-central1/subnetworks",
+};
+
+/** What an apply of `plan` leaves in the state: what it plans, with a value for what Google sets. */
+function applied(plan: PlanJson): Held[] {
+  return plan.resource_changes
+    .filter(({ change }) => change.after !== null)
+    .map(({ type, name, index, address, change }) => {
+      const made: Attributes = {};
+      const own = address.replace(/[^a-z]+/g, "-").slice(-40);
+      const collection = COLLECTIONS[type] ?? "global/networks";
+      for (const [field, unknown] of Object.entries(change.after_unknown)) {
+        if (unknown === true && /^(id|name|email|self_link|private_ip_address)$/.test(field)) {
+          made[field] = `projects/acme-dev-1234/${collection}/${own}`;
+          if (field === "email") made[field] = `${own}@acme-dev-1234.iam.gserviceaccount.com`;
+        }
+      }
+      return {
+        type,
+        name,
+        ...(index === undefined ? {} : { key: index }),
+        attributes: { ...change.after, ...made },
+      };
+    });
+}
+
+const block = (value: unknown) => (value as Attributes[] | undefined)?.[0] ?? {};
 
 /** The plan of `files` as JSON, on a state that holds `held`; nothing reaches Google Cloud. */
 async function tofuPlan(
   files: readonly { path: string; content: string }[],
-  held: readonly { type: string; name: string; key?: string; id: string }[],
+  held: readonly Held[],
 ): Promise<PlanJson> {
   const dir = await mkdtemp(path.join(process.env.OPSCREW_TEST_TMP || os.tmpdir(), "opscrew-gp-"));
   tempDirs.push(dir);
   for (const file of files) await writeFile(path.join(dir, file.path), file.content, "utf8");
-  const instances = (one: { key?: string; id: string }) => [
-    {
-      ...(one.key === undefined ? {} : { index_key: one.key }),
-      schema_version: 0,
-      attributes: { id: one.id },
-    },
-  ];
+  const named = new Map<string, Held[]>();
+  for (const one of held) {
+    const address = `${one.type}.${one.name}`;
+    named.set(address, [...(named.get(address) ?? []), one]);
+  }
   const state = {
     version: 4,
     terraform_version: "1.11.0",
     serial: 1,
     lineage: "00000000-0000-0000-0000-000000000000",
     outputs: {},
-    resources: held.map((one) => ({
+    resources: [...named.values()].map((all) => ({
       mode: "managed",
-      type: one.type,
-      name: one.name,
+      type: all[0]?.type,
+      name: all[0]?.name,
       provider: 'provider["registry.opentofu.org/hashicorp/google"]',
-      instances: instances(one),
+      instances: all.map(({ key, attributes }) => ({
+        ...(key === undefined ? {} : { index_key: key }),
+        schema_version: SCHEMA_VERSIONS[all[0]?.type ?? ""] ?? 0,
+        attributes,
+      })),
     })),
   };
   await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state), "utf8");
@@ -144,17 +203,22 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
     });
     const secret = "projects/acme-dev-1234/secrets/DATABASE_URL";
     const held = [
-      { type: "google_secret_manager_secret", name: "app", key: "DATABASE_URL", id: secret },
+      {
+        type: "google_secret_manager_secret",
+        name: "app",
+        key: "DATABASE_URL",
+        attributes: { id: secret },
+      },
       {
         type: "google_secret_manager_secret_iam_member",
         name: "runtime_accessor",
         key: "DATABASE_URL",
-        id: `${secret}/roles/secretmanager.secretAccessor/x`,
+        attributes: { id: `${secret}/roles/secretmanager.secretAccessor/x` },
       },
       {
         type: "google_memorystore_instance",
         name: "app",
-        id: "projects/acme-dev-1234/locations/us-central1/instances/valkey-shop",
+        attributes: { id: "projects/acme-dev-1234/locations/us-central1/instances/valkey-shop" },
       },
     ];
     const files = renderGcpHcl({
@@ -184,6 +248,69 @@ describe.skipIf(!IT_ENABLED)("what a plan on Google Cloud does (#540)", () => {
     });
     expect(passwords).toEqual([]);
   }, 600_000);
+
+  it.each(["cloud-run", "compute-engine"])(
+    "changes nothing again of what it made, whatever Google and the deploys set (%s)",
+    async (compute) => {
+      const { target } = designGcpTarget({
+        facts: sampleFacts("postgres"),
+        requirements: sampleRequirements(),
+        preset: "balanced",
+      });
+      const files = renderGcpHcl({
+        appName: "shop",
+        environment: "prod",
+        target: applyGcpOverrides(target, [`compute=${compute}`]).target,
+        domain: "app.example.com",
+        dnsProvider: "cloudflare",
+        secretNames: ["DATABASE_URL"],
+        ...(compute === "cloud-run" ? { appEnv: { APP_ENV: "prod" } } : {}),
+        github: { owner: "acme", repo: "web", environmentName: "prod" },
+      });
+      // Each plan fills in what the one before couldn't know of the other resources.
+      let state: Held[] = [];
+      for (let round = 0; round < 4; round += 1) {
+        state = applied(await tofuPlan(files, state));
+        const server = state.find(({ type }) => type === "google_compute_instance");
+        const network = block(server?.attributes.network_interface);
+        Object.assign(network, { subnetwork_project: "acme-dev-1234" });
+      }
+      for (const { type, attributes } of state) {
+        if (type === "google_cloud_run_v2_service") {
+          Object.assign(attributes, { client: "gcloud", client_version: "545.0.0" });
+          const template = block(attributes.template);
+          template.labels = { "client.knative.dev/nonce": "abcdefghij" };
+          Object.assign(block(template.containers), { name: "shop-1", image: "deployed:1" });
+        }
+        if (type === "google_sql_database_instance") {
+          Object.assign(block(attributes.settings), { disk_size: 37 });
+        }
+        if (type === "google_compute_global_forwarding_rule") {
+          Object.assign(attributes, { ip_address: "203.0.113.10", ip_addresses: [] });
+        }
+        if (type === "google_memorystore_instance") {
+          attributes.maintenance_version = "20261101_01_00";
+        }
+        if (type === "google_compute_instance") {
+          const image = "projects/ubuntu-os-cloud/global/images/ubuntu-2404-noble-amd64-v20261201";
+          const disk = block(block(attributes.boot_disk).initialize_params);
+          disk.image = `https://www.googleapis.com/compute/v1/${image}`;
+        }
+      }
+      const again = await tofuPlan(files, state);
+      // What only Google knows isn't in this state, so a plan may still name such an attribute.
+      const differences = again.resource_changes.flatMap(({ address, change }) => {
+        const differs = Object.entries(change.after ?? {}).filter(
+          ([field, value]) => JSON.stringify(value) !== JSON.stringify(change.before?.[field]),
+        );
+        const replaced = change.replace_paths ?? [];
+        return differs.length + replaced.length === 0 ? [] : [[address, differs, replaced]];
+      });
+      expect(again.resource_changes.length).toBeGreaterThan(20);
+      expect(differences).toEqual([]);
+    },
+    600_000,
+  );
 });
 
 describe.skipIf(!IT_ENABLED)("GCP HCL OpenTofu validation against hashicorp/google (T3908)", () => {

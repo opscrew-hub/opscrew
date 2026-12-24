@@ -626,12 +626,22 @@ locals {
           cpu    = ${hclString(String(cpu))}
           memory = ${hclString(`${memoryMb}Mi`)}
         }
+        # Without it Google bills the CPU of a warm instance for the whole month, not per request.
+        cpu_idle = true
       }
 ${envBlocks.length > 0 ? `\n${envBlocks}\n` : ""}    }
   }
 
+  # Each deploy sets these with gcloud, which also signs what it deploys.
   lifecycle {
-    ignore_changes = [template[0].containers[0].image, template[0].containers[0].env]
+    ignore_changes = [
+      template[0].containers[0].image,
+      template[0].containers[0].env,
+      template[0].containers[0].name,
+      template[0].labels,
+      client,
+      client_version,
+    ]
   }
 }
 
@@ -781,6 +791,11 @@ ${queued ? '\n  # A full cache refuses new jobs instead of dropping queued ones.
   desired_auto_created_endpoints {
     network    = local.active_vpc_id
     project_id = var.project_id
+  }
+
+  # Google fills these in itself; read back, the second one would make the cache anew.
+  lifecycle {
+    ignore_changes = [maintenance_version, desired_psc_auto_connections]
   }
 
   depends_on = [google_network_connectivity_service_connection_policy.memorystore]

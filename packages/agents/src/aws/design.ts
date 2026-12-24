@@ -26,6 +26,7 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import { applyCloudChoices } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
@@ -357,12 +358,19 @@ export async function runAwsDesign(
 
   // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
   const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
-  if (cloudFlags.length > 0) {
-    const overridden = plugin.applyOverrides({
-      target: finalTarget,
-      setFlags: cloudFlags,
-      ...probeRuleOff,
-    });
+  const {
+    overridden,
+    choices,
+    lines: kept,
+  } = await applyCloudChoices(deps, {
+    previous,
+    target: finalTarget,
+    setFlags: cloudFlags,
+    applyOverrides: (input) => plugin.applyOverrides({ ...input, ...probeRuleOff }),
+  });
+  lines.push(...kept);
+  for (const line of kept) deps.reporter.info(line);
+  if (overridden !== undefined) {
     finalTarget = AwsTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
     warnings.push(...overridden.warnings);
@@ -373,6 +381,7 @@ export async function runAwsDesign(
     // A --set may have moved the app to ECS, or set compute.workerTasks: the plan's workers decide.
     finalTarget = withWorkerTasks(plugin, finalTarget, load).target;
   }
+  finalTarget = { ...finalTarget, ...choices };
   const names = running.map((worker) => worker.name);
   if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
     throw new OpsCrewError(

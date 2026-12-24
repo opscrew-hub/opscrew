@@ -442,6 +442,20 @@ export async function recordManagedValues(
   return record;
 }
 
+/**
+ * Before the approved destroy: OpsCrew's record no longer says that the database has its password,
+ * so the next provision sets it on the one it makes, whatever the store or the address say. The
+ * password itself, and the user's own values, stay on this computer.
+ */
+export async function forgetDatabaseLogin(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
+  const [record, password] = await Promise.all([readAppValues(deps), databasePassword(deps)]);
+  if (record === undefined || password === undefined) return;
+  const app = Object.fromEntries(
+    Object.entries(record.app).filter(([, value]) => !value.includes(password)),
+  );
+  await writeAppValues(deps, plan, { ...record, app });
+}
+
 /** The app's variables that say where its cloud's database is, with `password` for its user. */
 export async function managedDatabaseValues(
   plan: DeployPlan,

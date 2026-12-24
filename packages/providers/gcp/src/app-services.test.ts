@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
@@ -160,8 +160,13 @@ describe("the database and cache OpsCrew makes on Google Cloud (#540)", () => {
         { monthlyCostUsd: number } | undefined
       >;
     expect(price("database.regionalHa=true").database?.monthlyCostUsd).toBe(104);
-    expect(price("cache.replicaCount=1").cache?.monthlyCostUsd).toBe(36);
-    expect(price("cache.nodeType=STANDARD_SMALL").cache?.monthlyCostUsd).toBe(24);
+    expect(price("cache.replicaCount=1").cache?.monthlyCostUsd).toBe(46);
+    expect(price("cache.nodeType=STANDARD_SMALL").cache?.monthlyCostUsd).toBe(104);
+    expect(price("compute.minInstances=4").compute?.monthlyCostUsd).toBe(92);
+    // The machine, its disk and its address.
+    const server = (type: string) =>
+      price("compute=compute-engine", `compute.machineType=${type}`).compute?.monthlyCostUsd;
+    expect([server("e2-micro"), server("e2-medium")]).toEqual([10.96, 29.31]);
     for (const set of [
       ["database.tier=db-custom-8-32768"],
       ["cache.nodeType=HIGHMEM_XLARGE"],
@@ -182,7 +187,7 @@ describe("the app's variables on Google Cloud (#540)", () => {
     const file = render(target, { secretNames: ["APP_SECRET"], appEnv: { APP_ENV: "prod" } });
     expect(file("secrets.tf")).toContain('secret_id = "opscrew_shop_prod_${each.value}"');
     expect(file("compute.tf")).not.toContain("secret_key_ref");
-    expect(file("compute.tf")).toMatch(/ignore_changes = \[.*\.image, .*\.env\]/);
+    expect(file("compute.tf")).toMatch(/ignore_changes = \[\s+.*\.image,\s+.*\.env,/);
     const deploy = workflow(target, { secretNames: ["B", "A"], appEnv: { X: "1,2", Y: "a=b" } });
     expect(deploy).toContain(
       'APP_SECRETS: "A=opscrew_shop_prod_A:latest,B=opscrew_shop_prod_B:latest"',
@@ -250,19 +255,24 @@ describe("the app on a Compute Engine server (#540)", () => {
     expect(() => workflow(target, { secretNames: ["A'; reboot; '"] })).toThrow(/can't name/);
   });
 
-  it.skipIf(python === undefined)("runs the image with the values Secret Manager has", () => {
+  /** Runs the deploy's program on a stand-in server, whose new version answers or doesn't. */
+  function deployOnServer(starts: boolean, previous?: string) {
     const dir = mkdtempSync(path.join(process.env.OPSCREW_TEST_TMP ?? os.tmpdir(), "gce-"));
     try {
       const home = path.join(dir, "home").replaceAll("\\", "/");
       const log = path.join(dir, "commands.json").replaceAll("\\", "/");
       const value = "a$b\"c'd";
+      if (previous !== undefined) {
+        mkdirSync(home);
+        writeFileSync(path.join(home, "app.json"), previous);
+      }
       const harness = `
-import base64, io, json, subprocess, sys, urllib.request
+import base64, io, json, os, socket, subprocess, sys, time, urllib.request
 calls = []
 def urlopen(request, timeout):
     url = request.full_url
     if url.endswith("/token"): body = json.dumps({"access_token": "synthetic"})
-    elif "/attributes/" in url: body = "file " + url.rsplit("/", 1)[1]
+    elif "/attributes/" in url: body = 'PORT: "8080" ' + url.rsplit("/", 1)[1]
     else:
         assert request.get_header("Authorization") == "Bearer synthetic"
         assert url.endswith("/projects/acme-1/secrets/opscrew_shop_prod_KEY/versions/latest:access")
@@ -270,37 +280,70 @@ def urlopen(request, timeout):
     return io.BytesIO(body.encode())
 def run(command, **options):
     calls.append(list(command))
-    text = "active" if options.get("text") else b""
+    text = ("172.18.0.2 " if "inspect" in command else "active") if options.get("text") else b""
     return subprocess.CompletedProcess(command, 0, text, "")
 urllib.request.urlopen = urlopen
+def connect(address, timeout):
+    assert address == ("172.18.0.2", 8080)
+    if not ${starts ? "True" : "False"}: raise ConnectionRefusedError()
+    return io.BytesIO()
 subprocess.run = run
+socket.create_connection = connect
+time.sleep = lambda seconds: None
 program = ${JSON.stringify(DEPLOY_PROGRAM)}.replace("/opt/opscrew", ${JSON.stringify(home)})
 sys.argv = ["-", "europe-docker.pkg.dev/acme-1/shop/shop:abc", "acme-1", json.dumps({"KEY": "opscrew_shop_prod_KEY"})]
-exec(program)
-json.dump(calls, open(${JSON.stringify(log)}, "w"))
+said = ""
+try: exec(program)
+except SystemExit as stop: said = str(stop)
+json.dump([said, calls], open(${JSON.stringify(log)}, "w"))
 `;
       const file = path.join(dir, "harness.py");
       writeFileSync(file, harness);
       const printed = execFileSync(python ?? "", [file], { encoding: "utf8" });
       expect(printed).toBe("");
-      const calls = JSON.parse(readFileSync(log, "utf8")) as string[][];
-      expect(JSON.parse(readFileSync(path.join(home, "app.json"), "utf8"))).toEqual({
-        services: {
-          app: {
-            image: "europe-docker.pkg.dev/acme-1/shop/shop:abc",
-            environment: { KEY: value.replace("$", "$$$$") },
-          },
-        },
-      });
-      expect(readFileSync(path.join(home, "compose.yml"), "utf8")).toBe("file opscrew-compose");
-      const commands = calls.map((command) => command.join(" "));
-      expect(commands).toContain("systemctl disable google-startup-scripts.service");
-      expect(commands.some((text) => text.endsWith("up -d --remove-orphans"))).toBe(true);
-      expect(commands.join("\n")).not.toContain(value);
+      const [said, calls] = JSON.parse(readFileSync(log, "utf8")) as [string, string[][]];
+      const commands = calls.map((command) => command.join(" ").replaceAll(home, "~"));
+      expect(`${said}\n${commands.join("\n")}`).not.toContain(value);
+      const text = (name: string) =>
+        existsSync(path.join(home, name)) ? readFileSync(path.join(home, name), "utf8") : undefined;
+      return { said, commands, app: text("app.json"), compose: text("compose.yml"), value };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+  const up = (file: string) =>
+    `docker compose -f ~/compose.yml -f ~/${file} up -d --remove-orphans`;
+
+  it.skipIf(python === undefined)("runs the image with the values Secret Manager has", () => {
+    const { said, commands, app, compose, value } = deployOnServer(true);
+    expect(said).toBe("");
+    expect(JSON.parse(app ?? "")).toEqual({
+      services: {
+        app: {
+          image: "europe-docker.pkg.dev/acme-1/shop/shop:abc",
+          environment: { KEY: value.replace("$", "$$$$") },
+        },
+      },
+    });
+    expect(compose).toBe('PORT: "8080" opscrew-compose');
+    expect(commands).toContain("systemctl disable google-startup-scripts.service");
+    expect(commands).toContain(up("next.json"));
+    expect(commands.at(-1)).toBe("docker image prune -af");
   });
+
+  it.skipIf(python === undefined)(
+    "puts the earlier version back when the new one never starts",
+    () => {
+      const { said, commands, app } = deployOnServer(false, "the earlier version");
+      expect(said).toMatch(/didn't answer on port 8080 .* The version before it runs again\./);
+      expect(app).toBe("the earlier version");
+      expect(commands.at(-1)).toBe(up("app.json"));
+      // A first deploy has none to go back to, and is red as well.
+      const first = deployOnServer(false);
+      expect(first.said).toContain("No version ran before it.");
+      expect(first.app).toBeUndefined();
+    },
+  );
 });
 
 describe("Google Cloud's connector for the app's values (#540)", () => {

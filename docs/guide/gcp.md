@@ -41,7 +41,24 @@ opscrew design --option gcp-lean --set compute=compute-engine
 opscrew design --option gcp-balanced --set compute.minInstances=2 --set database.regionalHa=true
 ```
 
-Supported compute kinds: `cloud-run` (default) and `compute-engine` (one `e2-small` server with Docker Compose).
+A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
+one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
+brings its own compute. An app that is deployed also stays in its region, where its network and data
+are, until you give `--set region=<region>`: that makes everything anew there and copies no data.
+
+Supported compute kinds: `cloud-run` (default) and `compute-engine` (one server with Docker Compose:
+`e2-small`, or `e2-micro`, `e2-medium` or `e2-standard-2` with `--set compute.machineType=<type>`; its
+price has its disk and public address in it).
+
+**On Cloud Run**, Google bills an instance's processor while it starts and answers requests, and a
+warm one waiting for visitors at the lower idle price. Work the app goes on with after its answer runs
+slowly or stops. OpsCrew 0.2.17 and older had the processor on, and billed, all the time; the next
+`provision` changes that.
+
+**A deploy whose new version never starts fails**, and the version before it keeps serving. On Cloud
+Run Google sees to that. On Compute Engine the deploy waits up to 4 minutes for the app to answer on
+its port, then puts the earlier version back; what the new one logged is on the server, in
+`/opt/opscrew/failed.log`.
 
 **On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
 (Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values

@@ -18,7 +18,13 @@ import type {
   Requirements,
 } from "@opscrew/plan-schema";
 import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
-import { estimateGcpMonthlyCost, GCP_UNIT_RATES_USD, gcpRegionFor, regionalUsd } from "./pricing";
+import {
+  estimateGcpMonthlyCost,
+  GCP_UNIT_RATES_USD,
+  gcpComputeMonthlyUsd,
+  gcpRegionFor,
+  regionalUsd,
+} from "./pricing";
 import { StandaloneGcpTargetSchema } from "./schema";
 
 export interface DesignGcpInput {
@@ -69,7 +75,7 @@ function selectCompute(
         alternatives: [
           {
             service: "compute-engine",
-            monthlyCostUsd: regionalUsd(GCP_UNIT_RATES_USD.computeEngineSmallMonthly, region),
+            monthlyCostUsd: gcpComputeMonthlyUsd("compute-engine", {}, region),
             whyNot: "Fixed VM + external IPv4 billing and manual OS/Docker patching.",
           },
         ],
@@ -87,7 +93,7 @@ function selectCompute(
         alternatives: [
           {
             service: "compute-engine",
-            monthlyCostUsd: regionalUsd(GCP_UNIT_RATES_USD.computeEngineSmallMonthly, region),
+            monthlyCostUsd: gcpComputeMonthlyUsd("compute-engine", {}, region),
             whyNot: "Requires manual zero-downtime rollout and OS maintenance.",
           },
         ],

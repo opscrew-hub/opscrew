@@ -1340,7 +1340,7 @@ export const ACTIONS = {
   downloadArtifact: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
   configurePages: "actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0",
   uploadPagesArtifact:
-    "actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0",
+    "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1",
   deployPages: "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1",
 } as const satisfies Record<string, string>;
 
