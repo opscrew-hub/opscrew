@@ -25,6 +25,7 @@ const MOVED = [
   "/etc/modules-load.d",
   "/sys/kernel/mm",
   "/sys/devices/system/cpu",
+  "/sys/module/zswap",
   "/etc/default/ufw",
   "/etc/os-release",
   "/etc/nsswitch.conf",

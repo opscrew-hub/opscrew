@@ -32,7 +32,7 @@ describe("a container's tuning", () => {
     );
     expect(doc.app?.sysctls).toEqual({ "net.core.somaxconn": "8192" });
     expect(doc.app?.ulimits).toBeUndefined();
-    expect(doc[service.name]?.ulimits).toEqual({ nofile: { soft: 65_536, hard: 65_536 } });
+    expect(doc[service.name]?.ulimits).toEqual({ nofile: { soft: 65_536, hard: 1_048_576 } });
     expect(doc[service.name]?.sysctls).toBeUndefined();
   });
 

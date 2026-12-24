@@ -956,6 +956,13 @@ export {
   tuningOutcome,
   tuningWishes,
 } from "./tuning";
+export {
+  lookForTuning,
+  type NetworkCounts,
+  TUNING_LOOK_SECONDS,
+  type TuningLook,
+  type TuningLookContainer,
+} from "./tuning-look";
 export { type DesiredTuning, HOST_TUNING, HOST_TUNING_KEYS } from "./tuning-settings";
 export {
   type AnyRunner,

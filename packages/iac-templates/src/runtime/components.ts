@@ -695,18 +695,24 @@ export function appCapAdd(plan: DeployPlan): { cap_add?: string[] } {
   return plan.app.capAdd === undefined ? {} : { cap_add: [...plan.app.capAdd] };
 }
 
+/** The most open files the kernel lets one process have (`fs.nr_open`'s usual value). */
+const MOST_OPEN_FILES = 1_048_576;
+
 /**
  * The settings of the one container `name` from `plan.tuning` (106): the kernel's in its own
  * network namespace, and its open files. The ports the app listens on inside its container are
  * kept out of a widened range of outgoing ports. Nothing without them; `openFiles` is the
  * service's own limit.
+ *
+ * Only the soft limit of open files is the plan's: many programs raise theirs to the hard one by
+ * themselves, which a lower hard limit would take away from them.
  */
 export function containerTuning(
   plan: DeployPlan,
   name: string,
   openFiles?: number,
 ): { sysctls?: Record<string, string>; ulimits?: object } {
-  const { "open-files": files = openFiles, ...tuned } = serviceTuning(plan, name);
+  const { "open-files": files, ...tuned } = serviceTuning(plan, name);
   const range = tuned["net.ipv4.ip_local_port_range"];
   const [low = 0, high = 0] = range?.split(" ").map(Number) ?? [];
   const listens =
@@ -725,10 +731,11 @@ export function containerTuning(
         }),
   };
   // Never fewer than the service needs by itself.
-  const nofile = files === undefined ? undefined : Math.max(Number(files), openFiles ?? 0);
+  const nofile = files === undefined ? openFiles : Math.max(Number(files), openFiles ?? 0);
+  const hard = files === undefined ? openFiles : MOST_OPEN_FILES;
   return {
     ...(Object.keys(sysctls).length === 0 ? {} : { sysctls }),
-    ...(nofile === undefined ? {} : { ulimits: { nofile: { soft: nofile, hard: nofile } } }),
+    ...(nofile === undefined ? {} : { ulimits: { nofile: { soft: nofile, hard } } }),
   };
 }
 
