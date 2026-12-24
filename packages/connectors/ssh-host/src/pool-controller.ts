@@ -302,11 +302,11 @@ file_line() { # key, file; "-" says that there is none, which isn't an empty one
   if [ -f "$2" ] && [ ! -L "$2" ] && [ -r "$2" ]; then printf '%s %s\\n' "$1" "$(b64 "$2")"; else printf '%s -\\n' "$1"; fi
 }
 ${APP_WAITS_FNS}
-# While the app is stopped or its deploys are paused, no copy starts. A server that only waits for its
+# While the app is stopped, closed or its deploys are paused, no copy starts. A server that only waits for its
 # first one isn't kept for that: it goes at the end of its paid hour, and is asked for again later. A
 # promotion's hold marks the app as stopped too, for its few minutes only.
 wanted_line() {
-  if [ -f "$WANTED_FILE" ] && { { app_stopped "$APP_DIR" && ! app_held "$APP_DIR"; } || deploys_paused "$APP_DIR"; }; then
+  if [ -f "$WANTED_FILE" ] && { { app_stopped "$APP_DIR" && ! app_held "$APP_DIR"; } || app_closed "$APP_DIR" || deploys_paused "$APP_DIR"; }; then
     printf 'wanted %s\\n' "$(sed -e '/^[^ ]* new$/d' -e '/^[^ ]* new /d' "$WANTED_FILE" | base64 | tr -d '\\n')"
   else
     file_line wanted "$WANTED_FILE"
