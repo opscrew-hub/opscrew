@@ -56,6 +56,7 @@ async function project(
     storedSecrets: async () => {
       throw new Error("a server's app has nothing in the cloud's secret store");
     },
+    storedValues: async () => [],
     setDatabasePassword: async ({ password }) => {
       if (fails) throw new Error("the database is not ready");
       passwords.push(password);
@@ -239,6 +240,7 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
 
     it("keeps the one that computer's terminal names", async () => {
       const { settings, provision } = await earlier(undefined, {
+        AUTH_SECRET: "signed-with-before",
         DATABASE_URL: OWN,
         REDIS_URL: "redis://queue.example.com",
       });
@@ -249,6 +251,7 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
 
     it("keeps what that terminal named in a run that only planned", async () => {
       const { deps, settings, provision } = await earlier(undefined, {
+        AUTH_SECRET: "signed-with-before",
         DATABASE_URL: OWN,
         REDIS_URL: "redis://queue.example.com",
       });

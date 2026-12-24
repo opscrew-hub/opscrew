@@ -24,7 +24,7 @@ import type {
   PlanSummary,
   PolicyResult,
 } from "@opscrew/contracts";
-import { normalizeHostName, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, normalizeHostName, OpsCrewError } from "@opscrew/core";
 import {
   contentDigest,
   parseMarker,
@@ -57,13 +57,14 @@ import {
   hasGatheredValues,
   hasManagedValues,
   hostValues,
+  type LeftPlace,
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
   managedValuesText,
-  movingToHost,
   type StoreRefusal,
   storeManagedValues,
+  storeVariables,
   tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
@@ -80,6 +81,7 @@ import {
   previousOutputs,
   provisionCommand,
   stateAddresses,
+  writeManagedSecrets,
 } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
@@ -90,6 +92,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { awsHostFiles } from "./host";
@@ -188,6 +191,17 @@ export function awsSecretBundleName(plan: DeployPlan, environment: string): stri
   return `opscrew/${plan.app.name}/${environment}/app-env`;
 }
 
+/** The write of one value as SSM's parameter of its own. */
+const ssmWrite = (
+  plan: DeployPlan,
+  environment: string,
+  { name, value }: AwsAppSecretValue,
+): ManagedCloudSecretWrite => ({
+  store: "ssm-parameter",
+  name: `/opscrew/${plan.app.name}/${environment}/${name}`,
+  value,
+});
+
 /**
  * The store writes of the app's secret values, where the AWS plugin's compute reads them: an SSM
  * `SecureString` parameter `/opscrew/<app>/<env>/<NAME>` each, or with the Secrets Manager bundle
@@ -213,13 +227,7 @@ export function awsSecretWrites(
       `${undeclared.join(", ")} ${one ? "is" : "are"} not among the app's secrets, so the app would never get ${one ? "it" : "them"}. Mark ${one ? "it" : "them"} secret in app.env in opscrew/plan.yaml, or leave ${one ? "it" : "them"} out, and try again.`,
     );
   }
-  if (!awsSecretsBundled(target)) {
-    return values.map((v) => ({
-      store: "ssm-parameter",
-      name: `/opscrew/${plan.app.name}/${environment}/${v.name}`,
-      value: v.value,
-    }));
-  }
+  if (!awsSecretsBundled(target)) return values.map((v) => ssmWrite(plan, environment, v));
   const missing =
     current === undefined ? names.filter((name) => !values.some((v) => v.name === name)) : [];
   if (missing.length > 0) {
@@ -675,29 +683,152 @@ function awsRuns(
   };
 }
 
-/** Whether a store other than the design's own has one of the app's `names`; a host has none. */
-async function storedElsewhere(
+/** What holds the app's values: SSM, the Secrets Manager secret with all of them, or an EC2 server. */
+type AwsPlace = "ssm" | "bundle" | "host";
+
+const SSM = "SSM Parameter Store";
+
+/** Where the design puts the app's values. */
+function awsDesignedPlace(target: AwsTarget): AwsPlace {
+  if (target.compute === "ec2-compose") return "host";
+  return awsSecretsBundled(target) ? "bundle" : "ssm";
+}
+
+/**
+ * Where the running app has its values, by the state's addresses and outputs: an earlier design's
+ * place, until an apply. `undefined` before the first one.
+ */
+function awsPlace(
+  held: readonly string[],
+  outputs: Readonly<Record<string, unknown>> = {},
+): AwsPlace | undefined {
+  const service = [
+    "aws_ecs_service.app",
+    "aws_lightsail_container_service.app",
+    "aws_lambda_function.app",
+  ].some((address) => held.includes(address));
+  const host = held.includes("aws_instance.app") || serverHostOf(outputs) !== undefined;
+  if (host && !service) return "host";
+  if (held.length === 0 && Object.keys(outputs).length === 0) return undefined;
+  return held.includes("aws_secretsmanager_secret.app_env") ? "bundle" : "ssm";
+}
+
+/** What the app's values leave with this run. */
+interface AwsLeftPlace {
+  at: AwsPlace;
+  values: readonly ManagedValue[];
+  /** An apply made the bundle, and stopped before it had its values. */
+  unfinished?: true;
+}
+
+/**
+ * What has the app's values, when the design puts them elsewhere: the store an earlier design chose,
+ * which this run may delete, or an EC2 server, whose values only this computer's record can say.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when AWS doesn't show them; nothing changed.
+ */
+async function awsLeftPlace(
   deps: Pick<PhaseDeps, "redactor" | "paths">,
-  input: { plan: DeployPlan; target: AwsTarget; connector: ManagedCloudConnector; hosts: boolean },
-  names: readonly string[],
-): Promise<boolean> {
-  const { plan, target, connector, hosts } = input;
+  input: {
+    plan: DeployPlan;
+    target: AwsTarget;
+    connector: ManagedCloudConnector;
+    at: AwsPlace | undefined;
+    again: string;
+  },
+): Promise<AwsLeftPlace | undefined> {
+  const { plan, target, connector, at, again } = input;
+  const to = awsDesignedPlace(target);
+  if (at === undefined || (at === to && to !== "bundle")) return undefined;
+  if (at === "host") return { at, values: [] };
   const { environment } = deps.paths;
   const { region } = target;
-  const bundled = awsSecretsBundled(target);
-  if (hosts || !bundled) {
+  const names = storeVariables(plan).map(({ name }) => name);
+  const read = async <T>(where: string, needs: string, get: () => Promise<T>): Promise<T> => {
+    try {
+      return await get();
+    } catch (error) {
+      const it = names.length === 1 ? "it" : "them";
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        deps.redactor.redact(
+          `The app has ${listText(names)} in ${where}, and OpsCrew can't read ${it} there: ${errorText(error).replace(/\.$/, "")}. Nothing was changed.`,
+        ),
+        {
+          hint: `The credentials in this terminal need ${needs}. With them, run \`${again}\` again: it takes the values along.`,
+          cause: error,
+        },
+      );
+    }
+  };
+  if (at === "bundle") {
     const bundle = awsSecretBundleName(plan, environment);
-    const values = (await awsBundleValues(deps, connector, region, bundle)) ?? {};
-    if (names.some((name) => Object.hasOwn(values, name))) return true;
+    const found = await read(
+      `${bundle} in Secrets Manager`,
+      "`secretsmanager:GetSecretValue`",
+      async () => {
+        if (connector.readSecret === undefined) throw outdatedPlugin();
+        return awsBundleValues(deps, connector, region, bundle);
+      },
+    );
+    const values = Object.entries(found ?? {}).map(([name, value]) => ({ name, value }));
+    if (values.length > 0) return to === "bundle" ? undefined : { at, values };
+    // It never had one: what the app has is still in SSM.
+    if (to === "ssm") return undefined;
   }
-  if (!hosts && !bundled) return false;
-  const stored = await connector.storedSecrets?.({
-    region,
-    appName: plan.app.name,
-    environment,
-    names: [...names],
+  const values = await read(SSM, "`ssm:GetParametersByPath` and `kms:Decrypt`", async () => {
+    if (connector.storedValues === undefined) throw outdatedPlugin();
+    return connector.storedValues({ region, appName: plan.app.name, environment });
   });
-  return (stored ?? []).length > 0;
+  return { at: "ssm", values, ...(at === "bundle" ? { unfinished: true as const } : {}) };
+}
+
+const outdatedPlugin = () =>
+  new Error("this version of the AWS plugin can't (update it with `opscrew plugin add aws`)");
+
+/** What the approval says of `left`, for {@link gatherManagedValues}. */
+function awsLeftText(
+  plan: DeployPlan,
+  { at, values }: AwsLeftPlace,
+  input: { to: AwsPlace; environment: string },
+): LeftPlace {
+  const { to, environment } = input;
+  const bundle = `${awsSecretBundleName(plan, environment)} in Secrets Manager`;
+  const first = to === "ssm" ? "OpsCrew writes them there before the apply" : undefined;
+  const after = {
+    ssm: `The old ones stay in ${SSM}.`,
+    bundle: `${first === undefined ? "The" : `${first}, and the`} apply deletes ${bundle}, which AWS can restore for 30 days.`,
+    host: `${first ?? `OpsCrew writes over those ${SSM} has from before, too`}.`,
+  }[at];
+  const names = { ssm: SSM, bundle, host: "the app's EC2 server" };
+  return {
+    values,
+    from: names[at],
+    ...(at === "host" ? { server: true as const } : {}),
+    to: to === "host" ? "the settings of its deploy in GitHub" : names[to],
+    after,
+  };
+}
+
+/**
+ * Stops a command that writes to the design's store while the app's values are still where an earlier
+ * design put them: the next provision takes those along, over what the command wrote.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; nothing changed.
+ */
+export async function requireAwsStoreInUse(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<void> {
+  if (plan.target.provider !== "aws") return;
+  const target = requireAwsTarget(plan);
+  const resources = await deployedResources(deps.paths, plan);
+  const at = awsPlace(resources.map(({ type, name }) => `${type}.${name}`));
+  if (at === undefined || at === awsDesignedPlace(target)) return;
+  const names = { ssm: SSM, bundle: "Secrets Manager", host: "its EC2 server's settings" };
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The app has its values in ${names[at]} until the next provision, which moves them as opscrew/plan.yaml says. Nothing was rotated.`,
+    { hint: `Run \`${await provisionCommand(deps)}\` first, then this command again.` },
+  );
 }
 
 const KB = 1024;
@@ -725,11 +856,16 @@ async function awsStoreRefusal(
       hint: "Shorten it, or keep each secret by itself in SSM Parameter Store (up to 4 KB each) with `opscrew design --set secrets.service=ssm-parameter-store-standard`.",
     };
   }
+  return ssmRefusal(values);
+}
+
+/** Why SSM wouldn't take one of `values`: a standard parameter's 4 KB, and double braces. */
+function ssmRefusal(values: readonly ManagedValue[]): StoreRefusal | undefined {
   const hint =
     "Change it, or keep the app's secrets in Secrets Manager (up to 64 KB together, any text) with `opscrew design --set secrets.service=secrets-manager-bundle`.";
   const braces = values.find(({ value }) => value.includes("{{"));
   return (
-    tooLong(values, 4 * KB, "SSM Parameter Store", hint) ??
+    tooLong(values, 4 * KB, SSM, hint) ??
     (braces === undefined
       ? undefined
       : {
@@ -1095,14 +1231,21 @@ export async function runAwsProvision(
   }
 
   const again = await provisionCommand(deps);
-  /** An ec2-compose host whose database or cache AWS runs. */
-  const hosts =
-    ec2Compose &&
-    options.valueServices !== undefined &&
-    Object.keys(managedAppServices(plugin, target)).length > 0;
-  const reader = awsStoreReader(deps, plan, target, connector);
-  const held = await stateAddresses(options.engine, stateDir, deps.env);
-  const runs = awsRuns(held ?? [], { plan, target, environment: deps.paths.environment });
+  const hosts = ec2Compose && options.valueServices !== undefined;
+  const held = (await stateAddresses(options.engine, stateDir, deps.env)) ?? [];
+  const at = awsPlace(held, previous);
+  const left =
+    gathers || hosts ? await awsLeftPlace(deps, { plan, target, connector, at, again }) : undefined;
+  // What the app's store tells: the one it leaves has what the running app has.
+  const reader =
+    left === undefined
+      ? awsStoreReader(deps, plan, target, connector)
+      : {
+          earlierSecrets: connector.earlierSecrets,
+          storedSecrets: async ({ names }: { names: readonly string[] }) =>
+            names.filter((name) => left.values.some((one) => one.name === name)),
+        };
+  const runs = awsRuns(held, { plan, target, environment: deps.paths.environment });
   const workers = awsWorkers(plan).map(({ name }) => name);
   const running = await beforeChanges(deps, () =>
     runningVariables(deps, {
@@ -1113,7 +1256,7 @@ export async function runAwsProvision(
       runs,
       stored: reader,
       workers,
-      ...(awsSecretsBundled(target)
+      ...((left?.at ?? awsDesignedPlace(target)) === "bundle"
         ? { bundle: awsSecretBundleName(plan, deps.paths.environment) }
         : {}),
       again,
@@ -1132,19 +1275,33 @@ export async function runAwsProvision(
         : reader,
       region,
       outputs: previous,
+      ...(left === undefined
+        ? {}
+        : {
+            leaves: awsLeftText(plan, left, {
+              to: awsDesignedPlace(target),
+              environment: deps.paths.environment,
+            }),
+          }),
+      ...(at === "host"
+        ? {
+            unreadable: (names) =>
+              `The app has ${listText(names)} on its EC2 server, where OpsCrew can't read ${names.length === 1 ? "it" : "them"}`,
+          }
+        : left?.unfinished === true
+          ? {
+              unreadable: (names) =>
+                `The last apply stopped before ${listText(names)} ${names.length === 1 ? "was" : "were"} in Secrets Manager`,
+            }
+          : {}),
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
       running,
       gone:
         runs === undefined &&
         Object.keys(previous).length > 0 &&
         serverHostOf(previous) === undefined,
-      unread: async (names) => {
-        if (Object.keys(previous).length === 0) return false;
-        // This computer's record is the only one that can be read of a host's settings.
-        if (serverHostOf(previous) !== undefined) return !(await hasGatheredValues(deps));
-        // An app that moves to a host, or to another store: where it runs now, its store tells.
-        return storedElsewhere(deps, { plan, target, connector, hosts }, names);
-      },
+      // This computer's record is the only one that can be read of a host's settings.
+      unread: async () => at === "host" && !(await hasGatheredValues(deps)),
       appUrl: (outputs) => awsAppUrl(target, outputs),
       planOnly: options.planOnly === true,
       ...(hosts
@@ -1154,19 +1311,7 @@ export async function runAwsProvision(
       again,
     }),
   );
-  const values = hosts
-    ? hostValues(gathered)
-    : ec2Compose && runs !== undefined && running !== undefined
-      ? await beforeChanges(deps, () =>
-          movingToHost(deps, gathered, {
-            connector,
-            region,
-            plan,
-            runs: { computeKind: runs.computeKind, workers },
-            running,
-          }),
-        )
-      : gathered;
+  const values = hosts ? hostValues(gathered) : gathered;
   /** The host's settings, once the outputs have the addresses. */
   const hostSettings = async (outputs: Readonly<Record<string, unknown>>) =>
     hosts && gathered.environment !== undefined
@@ -1496,6 +1641,36 @@ export async function runAwsProvision(
   });
 
   await values.keep();
+  if (left !== undefined && left.at !== "ssm" && !ec2Compose) {
+    // Any computer can then finish an apply that stops once it deleted the old place.
+    const current = (await values.current?.(previous)) ?? [];
+    const names = current.map(({ name }) => name);
+    const before = awsSecretsBundled(target)
+      ? ((await connector.storedSecrets?.({
+          region,
+          appName: plan.app.name,
+          environment: deps.paths.environment,
+          names,
+        })) ?? [])
+      : names;
+    const first = current.filter(
+      ({ name, value }) => before.includes(name) && ssmRefusal([{ name, value }]) === undefined,
+    );
+    if (first.length > 0) {
+      await writeManagedSecrets(deps, {
+        provider: "aws",
+        connector,
+        region,
+        store: SSM,
+        writes: first.map((one) => ssmWrite(plan, deps.paths.environment, one)),
+        names: first.map(({ name }) => name),
+        action: "aws-secrets-write",
+        hash: planSummary.planHash,
+        detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+        again,
+      });
+    }
+  }
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,

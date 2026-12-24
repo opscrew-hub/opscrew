@@ -82,6 +82,7 @@ function fakeStore() {
     (name.split("/").at(-1) ?? name).replace(/^opscrew_shop-api_prod_/, "");
   const cloud: Partial<ManagedCloudConnector> = {
     storedSecrets: async ({ names }) => names.filter((name) => values.has(name)),
+    storedValues: async () => [...values].map(([name, value]) => ({ name, value })),
     setDatabasePassword: async ({ password }) => {
       if (failing === "password") throw new Error("the database is not ready");
       passwords.push(password);
@@ -1538,7 +1539,7 @@ describe("a database of the user's own (#540)", () => {
     },
   );
 
-  it("isn't replaced by a move to a server, which can't read the store", async () => {
+  it("moves to a server with the app, whose record never had it", async () => {
     const { deps, engine, store, provision, plan } = await project("aws", {
       setFlags: ["compute=ec2-compose"],
     });
@@ -1547,9 +1548,9 @@ describe("a database of the user's own (#540)", () => {
     // A run before the move wrote nothing down of a value only the store has.
     await writeAppValues(deps, plan, { app: { APP_SECRET }, build: {} });
     store.values.set("DATABASE_URL", OWN);
-    await expect(provision()).rejects.toMatchObject({
-      message: expect.stringMatching(/can't tell.*DATABASE_URL\./s),
-    });
+    const { appEnvironment } = (await provision()) as { appEnvironment?: AppEnvironment };
+    expect(appEnvironment?.values.app.DATABASE_URL).toBe(OWN);
+    expect(approvalOf(deps)).toContain("DATABASE_URL stays as it is");
   });
 
   it("isn't replaced by a change of the store", async () => {
@@ -1559,9 +1560,9 @@ describe("a database of the user's own (#540)", () => {
     await writeManagedState(deps, plan);
     engine.outputs = { app_endpoint };
     store.values.set("DATABASE_URL", OWN);
-    await expect(provision()).rejects.toMatchObject({
-      message: expect.stringMatching(/can't tell.*DATABASE_URL\./s),
-    });
+    await provision();
+    expect(JSON.parse(store.values.get("app-env") ?? "{}")).toMatchObject({ DATABASE_URL: OWN });
+    expect(approvalOf(deps)).toContain("DATABASE_URL stays as it is");
   });
 
   it("stays on a Compute Engine server when the terminal names it", async () => {
@@ -2078,8 +2079,8 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     };
     const cloud: ManagedCloudProjectOptions["cloud"] = {
       storedSecrets: async ({ names }) => names.filter((name) => ssm.has(name)),
-      storedValues: async ({ bundle: name }) =>
-        Object.entries(kept(name)).map(([one, value]) => ({ name: one, value })),
+      storedValues: async () =>
+        Object.entries(kept(undefined)).map(([name, value]) => ({ name, value })),
       readSecret: async ({ name }) => {
         kept(name);
         return bundle;
@@ -2133,14 +2134,21 @@ describe("a value the running app has, wherever its values move (#540)", () => {
         app_endpoint,
         ...(to === "host" ? { instance_public_ip: HOST } : {}),
       };
-      engine.resources =
+      const types =
         to === "host"
-          ? ["aws_instance.app"]
-          : [
-              "aws_ecs_service.app",
-              ...(to === "bundle" ? ["aws_secretsmanager_secret.app_env"] : []),
-            ];
-      await writeManagedState(deps, await readPlan());
+          ? ["aws_instance"]
+          : ["aws_ecs_service", ...(to === "bundle" ? ["aws_secretsmanager_secret"] : [])];
+      const nameOf = (type: string) => (type === "aws_secretsmanager_secret" ? "app_env" : "app");
+      engine.resources = types.map((type) => `${type}.${nameOf(type)}`);
+      await writeManagedState(deps, await readPlan(), {
+        resources: types.map((type) => ({
+          mode: "managed",
+          type,
+          name: nameOf(type),
+          provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
+          instances: [{ attributes: {} }],
+        })),
+      });
       applied = true;
       return cut === "the apply stops halfway"
         ? { ok: false, outputs: {}, log: "the line dropped" }

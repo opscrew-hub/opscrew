@@ -159,7 +159,8 @@ OpenTofu plan and blocks unsafe configurations:
 - **No wildcard IAM or OIDC trust (`aws-iam-least-privilege`, `aws-oidc-strict-sub`):** refuses `*`
   actions/resources and wildcard `sub` claims.
 - **Private encrypted databases (`aws-rds-private`):** refuses `publicly_accessible = true` unless
-  you record an explicit guardrail exception in `opscrew/plan.yaml`.
+  you record an explicit guardrail exception in `opscrew/plan.yaml`. A later `design` keeps the
+  guardrails you took off, with your reasons.
 - **Encrypted private storage (`aws-storage-encrypted-private`):** requires S3 Block Public Access
   and server-side encryption on every bucket.
 - **Zero secrets in Terraform state (`aws-no-secret-in-state`):** OpenTofu creates only empty
@@ -580,7 +581,9 @@ removed if your code still reads it.
 before it changes anything and names it; set `optional: true` on a variable the app can do without.
 The approval lists the names it will write, and the next run writes only what changed. A run that
 stopped between the apply and the values is finished by the next one. On a computer that has none of
-the values, those AWS already has stay as they are.
+the values, those AWS already has stay as they are. EC2 + Compose is the exception: OpsCrew can't read
+the values on the server, so without this computer's record of them `provision` stops, names those it would
+have to make up, and tells you to bring the record with `npx opscrew secrets restore`.
 
 OpsCrew writes the values after you approve the infrastructure plan, straight to AWS, never into the
 HCL, the OpenTofu state or the workflow:
@@ -590,6 +593,15 @@ HCL, the OpenTofu state or the workflow:
 - **Secrets Manager** (`secrets-manager-bundle`, on `production-ha`): one JSON secret
   `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew changes
   only the keys of this run's values and keeps the others.
+
+**The values move with the app.** After `design` chose the other store, or moved the app to EC2 + Compose,
+`provision` takes along what the store has now, also a value that you rotated on another computer. Only a
+value that you give in your terminal or your values file goes before it. The approval names what moves, the
+Secrets Manager secret when the apply deletes it, and each value in the old store that `app.env` doesn't
+list, which stays behind. When AWS doesn't show OpsCrew the old store's values, or the new store doesn't take
+one, `provision` stops before it plans anything. `rotate` waits until that `provision` is through. AWS keeps a
+deleted secret for 30 days and takes no new one of the same name until then, so an app that left Secrets
+Manager can't go back sooner.
 
 Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
 compute receives them in its own way:
@@ -625,9 +637,9 @@ On Lambda, `provision` stops for each variable you set, because the apply would 
 function and OpsCrew can't give it back as a variable: put its value in the store and have the app
 read it there.
 
-When the app moves to EC2 + Compose, `provision` keeps what you set on the old service: on this computer
-before the apply, then in `OPSCREW_APP_ENV`. Only a value that you give in your terminal or in the
-file named by `OPSCREW_APP_ENV_FILE` goes before it.
+When the app moves to EC2 + Compose, `provision` keeps what you set on the old service, as it does with the
+store's values: on this computer before the apply, then in `OPSCREW_APP_ENV`. When the app moves from there
+to a store, `provision` takes the values from this computer's record.
 
 For this, the credentials in your terminal need `ecs:DescribeServices` and
 `ecs:DescribeTaskDefinition`, `lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`,

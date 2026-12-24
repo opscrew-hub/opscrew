@@ -224,7 +224,7 @@ export async function requireDeployedDisk(
     const cloud = managedCloudName(previous.target.provider) ?? previous.target.provider;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The app's database at ${cloud} has a disk of ${has} GB, and \`--set database.${disk.field}\` counts only when OpsCrew makes a database.`,
+      `The app's database at ${cloud} had ${has} GB at the last apply; if you enlarged it since, leave out the \`--set\`. \`--set database.${disk.field}\` counts only when OpsCrew makes a database.`,
       {
         hint: `Enlarge it ${disk.where}, while the app runs: later plans leave the new size alone.${disk.smaller} Then run opscrew design again without that \`--set\`.`,
       },

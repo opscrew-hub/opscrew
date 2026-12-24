@@ -415,23 +415,16 @@ describe("the variables of the running app on AWS (#540)", () => {
     expect(asked.at(-1)).toBe(store === "ssm" ? "GetParametersByPath" : "GetSecretValue");
   });
 
-  it.each(["ssm", "secretsmanager"])("are read whole from the store in %s", async (store) => {
-    const bundle = store === "ssm" ? {} : { bundle: "opscrew/shop/prod/app-env" };
-    const { connector, literals } = running((operation) =>
-      operation === "GetSecretValue"
-        ? { SecretString: JSON.stringify({ A: "of-the-bundle" }) }
-        : { Parameters: [{ Name: "/opscrew/shop/prod/A", Value: "of-the-parameter" }] },
-    );
-    const value = store === "ssm" ? "of-the-parameter" : "of-the-bundle";
-    expect(await connector.storedValues?.({ ...app, ...bundle })).toEqual([{ name: "A", value }]);
-    expect(literals).toContain(value);
-    // One that has no value yet has none; one that AWS doesn't show is never "none".
-    const empty = running(() =>
-      store === "ssm" ? { Parameters: [] } : "ResourceNotFoundException",
-    );
-    expect(await empty.connector.storedValues?.({ ...app, ...bundle })).toEqual([]);
+  it("are read whole from SSM for an app whose values leave it", async () => {
+    const { connector, literals } = running(() => ({
+      Parameters: [{ Name: "/opscrew/shop/prod/A", Value: "of-the-parameter" }],
+    }));
+    expect(await connector.storedValues?.(app)).toEqual([{ name: "A", value: "of-the-parameter" }]);
+    expect(literals).toContain("of-the-parameter");
+    expect(await running(() => ({ Parameters: [] })).connector.storedValues?.(app)).toEqual([]);
+    // What AWS doesn't show is never "none".
     const refused = running(() => "AccessDeniedException").connector;
-    await expect(refused.storedValues?.({ ...app, ...bundle })).rejects.toThrow(/HTTP 400/);
+    await expect(refused.storedValues?.(app)).rejects.toThrow(/HTTP 400/);
   });
 
   it("can't be named when a task definition reads them from a file", async () => {

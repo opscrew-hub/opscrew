@@ -17,12 +17,12 @@ import { loadGcpPlugin, resolveGcpConnector } from "../gcp/loader";
 import { withOwnProject } from "../gcp/project";
 import { gcpValueStore } from "../gcp/provision";
 import {
+  keepDatabasePassword,
   managedDatabaseValues,
   recordManagedValues,
   requireManagedDatabase,
   storeManagedValues,
 } from "../provision/managed-values";
-import { changeGenerated } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
 import { chooseEngine } from "../shared/engine";
 import { readOwnId } from "../shared/managed-address";
@@ -34,7 +34,7 @@ import {
   requireManagedAccount,
   requireSameAccount,
 } from "../shared/managed-cloud";
-import { MANAGED_DATABASE, managedAddresses, managedAppServices } from "../shared/managed-services";
+import { managedAddresses, managedAppServices } from "../shared/managed-services";
 import type { CloudRotation } from "./cloud";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 
@@ -216,24 +216,5 @@ function noDatabase(plan: DeployPlan): OpsCrewError {
     plan,
     "rotate a database's password",
     "OpsCrew didn't connect the app to a database there. Change the password where the database is, then give the app its new address with `opscrew rotate app:<NAME>`.",
-  );
-}
-
-/** Keeps `password` as the database's, where provision reads it. */
-function keepDatabasePassword(
-  deps: PhaseDeps,
-  engine: "postgres" | "mysql",
-  password: string,
-): Promise<void> {
-  return changeGenerated(deps, (values) =>
-    engine === "postgres"
-      ? { ...values, dbPassword: password }
-      : {
-          ...values,
-          services: {
-            ...values.services,
-            [MANAGED_DATABASE]: { ...values.services?.[MANAGED_DATABASE], password },
-          },
-        },
   );
 }

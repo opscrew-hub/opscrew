@@ -942,6 +942,11 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       );
     },
 
+    async storedValues({ region, appName, environment }) {
+      const values = await storedValues({ region, appName, environment });
+      return [...values].map(([name, value]) => ({ name, value }));
+    },
+
     async storedSecrets(input): Promise<readonly string[]> {
       // Names only: SSM's values stay encrypted. OpsCrew reads the bundle's keys itself.
       const stored = new Set<string>();

@@ -272,6 +272,13 @@ export interface ManagedCloudConnector {
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
   /**
+   * The app's values in the store that keeps each by itself, whoever wrote them, each registered with
+   * the redactor: for an app whose values move from there. Read-only. Optional.
+   */
+  storedValues?(
+    input: ManagedRunningApp,
+  ): Promise<readonly { readonly name: string; readonly value: string }[]>;
+  /**
    * The values of `names` that the running app has on its compute itself, or still reads from where
    * an earlier OpsCrew kept them, each registered with the redactor: the store has none of them.
    * Read-only. Optional.
