@@ -17,7 +17,7 @@ import {
   sha256Hex,
 } from "@opscrew/core";
 import { appDir, shellQuote } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { benchmarkRunning, ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { failureDetail } from "../move/app-env";
@@ -66,7 +66,7 @@ async function underLock(
   deps: Pick<PhaseDeps, "redactor">,
   shell: MoveShell,
   script: readonly string[],
-  what: { failed: string; again: string; maySilent?: boolean },
+  what: { failed: string; again: string; flags?: string; maySilent?: boolean },
 ) {
   const result = await shell.remote.run("sh -s", {
     input: `${script.join("\n")}\n`,
@@ -79,7 +79,7 @@ async function underLock(
       throw new ServerBusyError(
         `${what.failed} on ${where}: a benchmark is at work there`,
         benchmarkRunning(benchmark),
-        `Wait until it ends, or stop it with \`opscrew benchmark --stop\`, then run \`${what.again}\` again.`,
+        `Wait until it ends, or stop it with \`opscrew benchmark --stop ${benchmark.run}${shell.name === APP_SERVER ? "" : ` --server-name ${shell.name}`}${what.flags ?? ""}\`, then run \`${what.again}\` again.`,
       );
     }
     throw new HeldByOtherError(
@@ -151,6 +151,7 @@ export async function takeHold(
     {
       failed: "Could not hold the app",
       again: holder.again,
+      flags: o.flags,
       ...(o.maySilent === undefined ? {} : { maySilent: o.maySilent }),
     },
   );
