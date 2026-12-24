@@ -786,11 +786,11 @@ describe("with copies on servers created on demand (100, T10020)", () => {
     const deploy = async () => {
       throw new Error("deployed");
     };
-    for (const rotation of [
-      rotateStorageLinks(deps, plan, { deploy, planOnly: true }),
-      rotateStorageSftp(deps, plan, { services: {}, deploy, planOnly: true }),
+    for (const rotate of [
+      () => rotateStorageLinks(deps, plan, { deploy, planOnly: true }),
+      () => rotateStorageSftp(deps, plan, { services: {}, deploy, planOnly: true }),
     ]) {
-      await expect(rotation).rejects.toMatchObject({
+      await expect(rotate()).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringContaining("copies there would keep the old one. Nothing was"),
       });
