@@ -447,6 +447,19 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the plan's recor
     ]);
   });
 
+  it("opens one for deployment.sharedWeb, which a second computer reads there (108)", async () => {
+    const p = await provisioned();
+    await p.firstSetup();
+    await p.merge();
+    await writeArtifact("plan", p.deps.paths.files.plan, {
+      ...p.plan,
+      deployment: { ...p.plan.deployment, sharedWeb: "cloudflare" },
+    });
+    await p.publish();
+    expect(await p.committed()).toEqual(["opscrew/plan.yaml"]);
+    expect(p.github.pulls).toHaveLength(1);
+  });
+
   it("opens one when the plan changed beyond its records", async () => {
     const p = await provisioned();
     await p.firstSetup();

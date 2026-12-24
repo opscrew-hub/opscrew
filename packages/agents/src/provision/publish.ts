@@ -1050,15 +1050,15 @@ async function changesOf(
 
 /**
  * A plan file without what OpsCrew records as it deploys and verifies (`updatedAt`,
- * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `sharedWeb`,
- * `provisionedPlanSha256`, `provisionedBy`, `generatedBy`), which alone is no change to propose.
+ * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `provisionedPlanSha256`,
+ * `provisionedBy`, `generatedBy`), which alone is no change to propose. `deployment.sharedWeb` is
+ * one: another computer reads there what the server's firewall lets in (spec 108).
  */
 function withoutRecords(text: string): Record<string, unknown> {
   const { updatedAt: _updated, deployment, ...rest } = parse(text) ?? {};
   const {
     firstDeployAt: _first,
     lastApplyAt: _apply,
-    sharedWeb: _sharedWeb,
     lastPlanHash: _hash,
     provisionedPlanSha256: _provisioned,
     provisionedBy: _provisionedBy,
@@ -1071,8 +1071,8 @@ function withoutRecords(text: string): Record<string, unknown> {
 /**
  * What `deployment.provisionedPlanSha256` records for `plan` as OpsCrew `version` provisions it:
  * the SHA-256 of the plan with that version, without the plan's records ({@link withoutRecords}),
- * `deployment.url`, `approvals` and `cost` (no workflow reads them, and other commands change
- * them: `opscrew verify` writes and removes the address), and `cicd.skipPaths` and
+ * `deployment.url`, `deployment.sharedWeb`, `approvals` and `cost` (no workflow reads them, and
+ * other commands change them: `opscrew verify` writes and removes the address), and `cicd.skipPaths` and
  * `app.sharedPaths`, the two settings `opscrew workflows update` writes into the pipeline files
  * without a provision. With the version in it, another OpsCrew's update doesn't match: its files
  * can expect server changes only its provision makes.
@@ -1088,7 +1088,7 @@ export function provisionedPlanSha256(plan: DeployPlan, version: string): string
   } = withoutRecords(serializeArtifact("plan", plan));
   const { sharedPaths: _shared, ...ownApp } = app as Record<string, unknown>;
   const { skipPaths: _skip, ...pipeline } = cicd as Record<string, unknown>;
-  const { url: _url, ...recorded } = deployment as Record<string, unknown>;
+  const { url: _url, sharedWeb: _sharedWeb, ...recorded } = deployment as Record<string, unknown>;
   return sha256Hex(
     JSON.stringify({ ...rest, app: ownApp, cicd: pipeline, deployment: recorded, version }),
   );
