@@ -156,6 +156,13 @@ describe.skipIf(!RUN_DOCKER_TESTS)(
         });
         expect(apply.stdout).toContain("Apply complete!");
 
+        // A second plan changes nothing of what the first apply made (#540).
+        const again = await runCmd(tofuBin, ["plan", "-input=false", "-no-color"], {
+          cwd: tmpDir,
+          env,
+        });
+        expect(again.stdout).toContain("No changes.");
+
         const destroy = await runCmd(
           tofuBin,
           ["destroy", "-auto-approve", "-input=false", "-no-color"],

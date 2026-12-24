@@ -188,13 +188,21 @@ describe("034 AWS ec2-compose behind Cloudflare's proxy admits only Cloudflare (
       'user_data                   = file("${path.module}/cloud-init.yaml")',
     );
     // A new AMI release or a changed first-boot file must never replace the host and lose the deploy.
-    expect(instance).toContain("ignore_changes = [ami, user_data]");
+    expect(instance).toContain("[ami, user_data, subnet_id, associate_public_ip_address]");
     // The host pulls from GHCR with its deploy login and is reached over SSH: no AWS role at all.
     expect(instance).not.toContain("iam_instance_profile");
     expect(compute).not.toContain('resource "aws_iam_role" "instance"');
     expect(compute).not.toContain("AmazonSSMManagedInstanceCore");
     expect(compute).not.toContain("instance_ecr_pull");
     expect(compute).not.toContain('resource "aws_iam_instance_profile"');
+  });
+
+  it("keeps its subnets, and the database in them, when AWS lists other zones (#540)", () => {
+    const vpc = render().get("infra/vpc.tf") ?? "";
+    expect(vpc.match(/resource "aws_subnet"/g)).toHaveLength(4);
+    expect(vpc.match(/ignore_changes = \[availability_zone\]/g)).toHaveLength(4);
+    // Never a Local Zone the account opted in to, which sorts before the region's own.
+    expect(vpc).toMatch(/"available" \{[^}]+values = \["availability-zone"\]/);
   });
 
   it("has no ECR repository, GitHub OIDC deploy role or Run Command permission", () => {

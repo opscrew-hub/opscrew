@@ -525,15 +525,28 @@ resource "aws_route_table" "private" {
 }
 `
     : `
-# No NAT Gateway (saves ~$36.50/AZ/mo): databases stay in isolated private subnets with zero public route.
+# No NAT Gateway (saves ~$36.50/mo): databases stay in isolated private subnets with zero public route.
 resource "aws_route_table" "private" {
   vpc_id = aws_vpc.main.id
 }
 `;
 
+  // The list changes when AWS adds a zone or takes one out for a while.
+  const keepZone = `
+
+  # Its zone stays the one it was made in: another would replace it with all it holds.
+  lifecycle {
+    ignore_changes = [availability_zone]
+  }`;
+
   return `# VPC with public subnets (ALB / strict-SG compute) and isolated private subnets (databases & caches).
 data "aws_availability_zones" "available" {
   state = "available"
+
+  filter {
+    name   = "zone-type"
+    values = ["availability-zone"]
+  }
 }
 
 resource "aws_vpc" "main" {
@@ -550,28 +563,28 @@ resource "aws_subnet" "public_a" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = "10.0.1.0/24"
   availability_zone       = data.aws_availability_zones.available.names[0]
-  map_public_ip_on_launch = false
+  map_public_ip_on_launch = false${keepZone}
 }
 
 resource "aws_subnet" "public_b" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = "10.0.2.0/24"
   availability_zone       = data.aws_availability_zones.available.names[1]
-  map_public_ip_on_launch = false
+  map_public_ip_on_launch = false${keepZone}
 }
 
 resource "aws_subnet" "private_a" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = "10.0.10.0/24"
   availability_zone       = data.aws_availability_zones.available.names[0]
-  map_public_ip_on_launch = false
+  map_public_ip_on_launch = false${keepZone}
 }
 
 resource "aws_subnet" "private_b" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = "10.0.11.0/24"
   availability_zone       = data.aws_availability_zones.available.names[1]
-  map_public_ip_on_launch = false
+  map_public_ip_on_launch = false${keepZone}
 }
 
 resource "aws_route_table" "public" {
@@ -655,7 +668,8 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
         Action = [
           "lambda:UpdateFunctionCode",
           "lambda:GetFunction",
-          "lambda:GetFunctionConfiguration"
+          "lambda:GetFunctionConfiguration",
+          "lambda:GetFunctionUrlConfig"
         ]
         Resource = "arn:\${local.partition}:lambda:\${var.aws_region}:\${local.account_id}:function:\${local.resource_name}"
       }`;
@@ -1625,8 +1639,10 @@ resource "aws_instance" "app" {
   }
 
   lifecycle {
-    # A newer Ubuntu image or first-boot file never replaces the host (and its deployed app).
-    ignore_changes = [ami, user_data]
+    # A newer Ubuntu image or first-boot file never replaces the host (and its deployed app), nor
+    # does a subnet added to its VPC or a public address someone took off it. Another VPC does.
+    ignore_changes       = [ami, user_data, subnet_id, associate_public_ip_address]
+    replace_triggered_by = [aws_security_group.app.vpc_id]
   }
 }
 
