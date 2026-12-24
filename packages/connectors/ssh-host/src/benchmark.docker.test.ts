@@ -570,6 +570,11 @@ time.sleep(40)"`;
   it.each<[string, string, "service" | "tools"]>([
     ["a program in the load", `python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"; sleep 5`, "tools"],
     ["the load itself", `exec python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"`, "tools"],
+    [
+      "one program after the other",
+      `for n in 1 2 3 4 5 6 7 8; do python3 -c "b'x' * (4 * 1024 * 1024 * 1024)"; done; sleep 5`,
+      "tools",
+    ],
     ["a program beside the database", "head -c 2000m /dev/zero | tail; sleep 5", "service"],
   ])(
     "loses only the test whose own container reached its memory limit: %s",
