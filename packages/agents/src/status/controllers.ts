@@ -246,6 +246,8 @@ export interface ControllerStateSummary {
   workers?: ScaledWorkerSummary[];
   /** The servers on demand that exist or that wait; only for `pool`. */
   pool?: PoolServerSummary[] | "unreadable";
+  /** Only for `pool`: no scaling controller asks for its servers yet, so none was tried either. */
+  scalingWaits?: true;
   openAlert?: ControllerActionEntry;
   /** Up to the last 5 actions recorded for this controller in `actions.log`, newest first. */
   recentActions: ControllerActionEntry[];
@@ -523,6 +525,10 @@ export function parseControllersOutput(
   const poolHash = parseHashSection(parts.get("pool-hash"));
   const poolRecipe = parseJsonSection(parts.get("pool-recipe"), PoolRecipeSchema);
   const pool = poolSummary(parts.get("pool-slots"), parts.get("pool-boot"));
+  /** The installed scaling controller asks for servers on demand. */
+  const usesPool = [autoscaleRecipe?.policy, autoscaleRecipe?.workers?.policy].some(
+    (each) => each?.poolMode === "on-demand",
+  );
 
   const controllers: ControllerStateSummary[] = [];
   const runs = lastRuns(parts.get("runs"));
@@ -636,10 +642,9 @@ export function parseControllersOutput(
     });
     const openAlert = openControllerAlert(autoscaleEntries, "autoscale");
     const lastScaleAtMs = autoscaleState?.lastScaleAtMs;
-    const pools = [autoscaleRecipe?.policy, autoscaleRecipe?.workers?.policy];
     const onDemand =
       autoscaleRecipe === undefined ||
-      !pools.some((each) => each?.poolMode === "on-demand") ||
+      !usesPool ||
       (poolRecipe !== undefined && pool === "unreadable")
         ? undefined
         : poolRecipe !== undefined && pool !== "unreadable"
@@ -688,6 +693,7 @@ export function parseControllersOutput(
       armed: true,
       paused: false,
       ...(poolHash !== undefined ? { installedRecipeHash: poolHash, pool } : {}),
+      ...(poolHash !== undefined && !usesPool ? { scalingWaits: true as const } : {}),
       ...(approvedPoolHash !== undefined ? { approvedRecipeHash: approvedPoolHash } : {}),
       ...(poolHash !== undefined && approvedPoolHash !== undefined
         ? { recipeHashMatches: poolHash === approvedPoolHash }

@@ -1,8 +1,7 @@
 /**
  * Advise's proposal of web servers on demand (feature 100, T10010; ADR 0042): only to save money,
  * so only where OpsCrew can create servers billed by the hour, and only when the hours the history
- * was under load make that cheaper than keeping the servers. Off until OpsCrew accepts such a pool
- * (`ON_DEMAND_BUILT`). Read-only.
+ * was under load make that cheaper than keeping the servers. Read-only.
  */
 import type { Money } from "@opscrew/contracts";
 import { formatMoney, listText, plural } from "@opscrew/core";
@@ -88,7 +87,7 @@ function poolOf(
  */
 export function onDemandRules(readings: Readings, others: readonly Proposal[]): Proposal[] {
   const { plan, facts, flags } = readings;
-  if (readings.onDemand !== true || !canHaveCopies(readings)) return [];
+  if (!canHaveCopies(readings)) return [];
   if (createsServers(plan)) return [];
   if (webCopyBlockers(plan, facts).length > 0) return [];
   // One change for a load: not beside the advice to take one of these servers away.
@@ -181,7 +180,7 @@ export function onDemandRules(readings: Readings, others: readonly Proposal[]): 
       price: priceChange(copies.length === 0 ? first : kept, expected),
       apply: {
         kind: "manual",
-        text: `Set \`scaling.autoscale\` in opscrew/plan.yaml to \`poolMode: "on-demand"\`, with a \`monthlyBudgetCap\` of at least the most it can cost${copies.length === 0 ? "" : `, take ${listText(copies.map((name) => `\`${name}\``))} out of \`app.servers\` and \`servers\``}, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``,
+        text: `Set \`scaling.autoscale\` in opscrew/plan.yaml to \`poolMode: "on-demand"\` and \`scaling.pool\` to \`provider: ${pool.provider}\` and \`location: ${pool.offer.location}\`, with a \`monthlyBudgetCap\` of at least the most it can cost${copies.length === 0 ? "" : `, take ${listText(copies.map((name) => `\`${name}\``))} out of \`app.servers\` and \`servers\``}, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\``,
       },
     },
   ];

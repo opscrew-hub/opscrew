@@ -546,7 +546,7 @@ describe("installing the pool", () => {
         "OpsCrew stopped while trying a server on demand for shop: The try of a server on demand failed, so scaling isn't on. Nothing of it is left at your provider. Hetzner refused it (HTTP 403, forbidden).";
       const cut = await w.install(poolPlan(), { cut: { step: "pool-rehearsal", message } });
       expect(cut.error?.message).toBe(message);
-      expect(cut.error?.hint).toMatch(/only read.*rotate controller-token/s);
+      expect(cut.error?.hint).toMatch(/only read.*OPSCREW_CONTROLLER_HCLOUD_TOKEN/s);
     });
   });
 

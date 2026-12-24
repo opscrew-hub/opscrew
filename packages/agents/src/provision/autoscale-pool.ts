@@ -136,7 +136,7 @@ const LISTED: readonly PoolSlotState[] = [
  * project's, and with it the program would take them for gone while they exist and cost money.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
-async function requireListsServers(
+export async function requireListsServers(
   plan: DeployPlan,
   { provider, envVars }: PoolAccess,
   pool: ServerPoolApi,

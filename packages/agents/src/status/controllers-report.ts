@@ -298,6 +298,11 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
 
     if (ctrl.onDemand !== undefined) lines.push(`    ${serversOnDemandText(ctrl.onDemand)}.`);
     if (ctrl.pool !== undefined) lines.push(poolLine(ctrl.pool));
+    if (ctrl.scalingWaits === true) {
+      lines.push(
+        `    Scaling isn't on yet: once a deploy has run with these servers in the plan, \`npx opscrew provision${flags}\` tries one of them and turns it on.`,
+      );
+    }
 
     if (ctrl.openAlert !== undefined) {
       lines.push(

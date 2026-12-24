@@ -238,7 +238,8 @@ export interface PoolDeletion {
   confirmPhrase: string;
 }
 
-function resourceText(resource: PoolResource): string {
+/** One resource of a pool as a message names it. */
+export function resourceText(resource: PoolResource): string {
   const { kind, name, id } = resource;
   return resource.kind === "server"
     ? `server ${name} (${resource.serverType}, ${resource.location}, id ${id})`

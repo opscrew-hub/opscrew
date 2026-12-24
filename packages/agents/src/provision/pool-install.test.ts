@@ -66,7 +66,7 @@ async function prepare(
   const result = await preparePool(deps, {
     plan: PLAN,
     command: COMMAND,
-    remote,
+    remote: async () => remote,
     pool,
   }).then(
     (prepared) => ({ prepared, error: undefined }),
@@ -89,7 +89,11 @@ describe("preparing an app's pool", () => {
   it("is nothing for an app without a pool", async () => {
     const deps = await createTestPhaseDeps({ env: {} });
     expect(
-      await preparePool(deps, { plan: testPlan(), command: COMMAND, remote: undefined }),
+      await preparePool(deps, {
+        plan: testPlan(),
+        command: COMMAND,
+        remote: async () => undefined,
+      }),
     ).toBeUndefined();
   });
 
@@ -187,7 +191,6 @@ describe("a failed try of a server on demand", () => {
       plan: PLAN,
       names: ["web-9"],
       command: COMMAND,
-      flags: " --env staging",
     });
 
   it("names the server, its cost and how to delete it by hand, whatever broke off", () => {
@@ -214,6 +217,6 @@ describe("a failed try of a server on demand", () => {
     const { hint } = failed(
       "The try of a server on demand failed, so scaling isn't on. Nothing of it is left at your provider. Hetzner refused it (HTTP 403, forbidden)",
     );
-    expect(hint).toMatch(/only read.*`opscrew rotate --env staging controller-token`/s);
+    expect(hint).toMatch(/only read.*OPSCREW_CONTROLLER_HCLOUD_TOKEN.*`opscrew provision`/s);
   });
 });

@@ -402,8 +402,6 @@ export interface Readings {
   autoscaler?: AutoscalerReading;
   /** The canary that runs on the app's server; absent without one (or not read). */
   canary?: CanaryReading;
-  /** True when OpsCrew can create servers on demand (`ON_DEMAND_BUILT`). */
-  onDemand?: boolean;
   /** What couldn't be read, each with why. */
   notRead: string[];
   /**
