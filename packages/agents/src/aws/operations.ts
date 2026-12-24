@@ -30,7 +30,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
-import { managedStoreNames } from "../provision/managed-values";
+import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -894,6 +894,7 @@ export async function runAwsDestroy(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+  await forgetDatabaseLogin(deps, plan);
 
   const applyResult = await options.engine.apply(
     infraDir,
