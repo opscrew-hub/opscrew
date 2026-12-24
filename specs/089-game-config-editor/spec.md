@@ -584,7 +584,10 @@ description. A description adds labels, limits and help; it is never needed.
 - **FR-8990 (`miniyaml`, extension `.yaml`):** OpenRA's own format: `Name: Value` lines nested by tabs or by
   four spaces, with `#` comments anywhere on a line unless written `\#`; `\ ` guards a space at either end of a value. A
   pointer is 1 to 8 names. A name repeated in its block is `ambiguous`. A blank or comment line that cuts a block off
-  from its next lines, as the game reads it, is refused with its number. A setting whose block is missing is refused.
+  from its next lines, as the game reads it, is refused with its number. When the top-level
+  block a `read-write` setting stands directly in is missing, or the file is missing or empty, the agent adds
+  that block with the setting, under the bounds of a missing INI section (ADR 0043, the founder, 2026-12-24).
+  A missing deeper block is refused.
 - The agent's hello announces all four, so older agents are never asked for them.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
