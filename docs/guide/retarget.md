@@ -110,6 +110,10 @@ expected length. Nothing changes until you continue.
      with the exact version the old side runs (the deploy branch is written with it, after your
      approval).
 
+   - These runs of the deploy workflow say `opscrew-deployed: <environment> none waiting`, since
+     nothing is live there before the switch (see
+     [Which version a run put live](when-deploys-run.md#which-version-a-run-put-live)).
+
    Until you finish or abort the move, a push to your branch deploys to the new side only, so hold
    changes until the switch.
 4. **The copy and the maintenance window.** The data is copied while the old side still serves
