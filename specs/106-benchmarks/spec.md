@@ -78,6 +78,14 @@ database, and end in figures without a meaning.
   source gives a limit. The CPU time the host took during the run is always shown.
 - **FR-10610:** The report is kept on the user's computer beside the app's other private records, in
   `--json` too. It holds no address, container name, path or secret.
+- **FR-10620:** The plan and the report are JSON files with a schema version, meant for the hosted dashboard
+  too; `contracts/commands.md` is their contract. The approval's hash holds in a later run on another
+  machine, so it covers no reading that changes by the minute. A test that no longer fits at run time is
+  left out and named in the report. A run that stops early or fails also ends in a report, with the
+  outcome, the reason's code and whether everything was removed.
+- **FR-10621:** The run goes on when the connection drops. Its finished report then waits in `/run` on the
+  server until it is fetched by its run id, for at most a day; the plan says so. A running benchmark can
+  be stopped by its run id.
 - **FR-10611:** `advise` uses it for one year or until the server changes: a slow synced write with a
   database there, a steal above the run's own spread, one core too slow for a game that asks for more.
   `design` names the figures when it proposes a size on that server.
