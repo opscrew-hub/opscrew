@@ -4,7 +4,7 @@
  * (#536). The moves run as root, as in `opscrew provision`. The deploys run as the `deploy` user:
  * the workflow's own upload step, then its start script, before the first move, after a move that
  * was taken back, after each direction, and once more after the first encrypted deploy. Once over
- * SSH and once on the server's own runner.
+ * SSH and once on the server's own runner. Neither the app nor its worker has a health check.
  *
  * The container is a server's Ubuntu 24.04 with its own Docker. `ssh` and `scp` run their commands
  * there, and a memory folder stands for the opened volume (`crypt-move.docker.test.ts` in the SSH
@@ -48,6 +48,7 @@ function plansOf(way: (typeof WAYS)[number]): { plain: DeployPlan; crypt: Deploy
     ...base,
     app: { ...base.app, name: "shop" },
     storage: { sqlite: { dir: "data" } },
+    processes: { workers: [{ name: "worker", command: "/loop", source: "user" }] },
     ...(way === "server" ? { environment: { runner: "server" } } : {}),
   });
   return {
@@ -174,7 +175,11 @@ until docker info >/dev/null 2>&1; do
   tries=$((tries + 1)); [ "$tries" -lt 60 ] || { echo "dockerd did not start" >&2; exit 1; }
   sleep 1
 done
-printf 'FROM busybox:1.37\\nCMD ["sh", "-c", "trap exit TERM; while :; do sleep 1; done"]\\n' | docker build -q -t shop-test:v1 - >/dev/null
+mkdir /tmp/image
+printf '#!/bin/sh\\ntrap exit TERM\\nwhile :; do sleep 1; done\\n' > /tmp/image/loop
+chmod 0755 /tmp/image/loop
+printf 'FROM busybox:1.37\\nCOPY loop /loop\\nCMD ["/loop"]\\n' > /tmp/image/Dockerfile
+docker build -q -t shop-test:v1 /tmp/image >/dev/null
 
 useradd --create-home --groups docker deploy
 install -d -o deploy -g deploy /srv/apps /srv/edge
