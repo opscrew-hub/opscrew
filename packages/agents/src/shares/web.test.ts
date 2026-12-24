@@ -1,0 +1,82 @@
+import type { AppRecord } from "@opscrew/connector-ssh-host";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { createTestPhaseDeps, secondAppRecord, testPlan } from "../testing";
+import { botPlan, gamePlan } from "./__fixtures__/first-apps";
+import type { OtherApps } from "./guard";
+import { firstAppSharedWeb, sharedWebOf, sharedWebProblem, webSourcesFit } from "./web";
+
+/** A website there, behind Cloudflare's proxy or with DNS only; a bot; and one with its data kept. */
+const proxied = secondAppRecord({ app: "blog" });
+const direct: AppRecord = { ...secondAppRecord({ app: "wiki" }), access: "public" };
+const bot: AppRecord = {
+  ...secondAppRecord({ app: "helper" }),
+  access: "public",
+  hostnames: [],
+  web: false,
+};
+const kept = secondAppRecord({ app: "archive", state: "data-kept" });
+
+/** `plan` with `target.sharedWeb: cloudflare`. */
+function limited(plan: DeployPlan): DeployPlan {
+  return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, sharedWeb: "cloudflare" } });
+}
+
+describe("target.sharedWeb from the other apps' records (108, FR-10804)", () => {
+  it("is cloudflare only while every website there is behind Cloudflare's proxy", () => {
+    expect(sharedWebOf([proxied, bot, kept])).toBe("cloudflare");
+    expect(sharedWebOf([direct])).toBeUndefined();
+    expect(sharedWebOf([proxied, direct])).toBeUndefined();
+    expect(sharedWebOf([bot, kept])).toBeUndefined();
+    expect(sharedWebOf([])).toBeUndefined();
+  });
+
+  it("names how a plan disagrees with the websites there (FR-10806)", () => {
+    for (const plan of [botPlan(), gamePlan()]) {
+      expect(sharedWebProblem(plan, [proxied, bot])).toEqual({ kind: "missing", apps: ["blog"] });
+      expect(sharedWebProblem(plan, [direct, bot])).toBeUndefined();
+      expect(sharedWebProblem(limited(plan), [proxied])).toBeUndefined();
+      expect(sharedWebProblem(limited(plan), [direct])).toEqual({ kind: "stale", apps: ["wiki"] });
+      // The last such site left: its plan still limits the web ports, and nothing breaks.
+      expect(sharedWebProblem(limited(plan), [bot, kept])).toBeUndefined();
+    }
+    expect(sharedWebProblem(testPlan(), [proxied])).toBeUndefined();
+  });
+
+  it("tells whether the web ports' sources of a plan fit every website there", () => {
+    const site = testPlan({ domain: "shop.example.com" });
+    expect(webSourcesFit(site, [proxied, bot])).toBe(true);
+    expect(webSourcesFit(site, [direct])).toBe(false);
+    expect(webSourcesFit(testPlan(), [direct, bot])).toBe(true);
+    expect(webSourcesFit(testPlan(), [proxied])).toBe(false);
+    expect(webSourcesFit(limited(botPlan()), [proxied])).toBe(true);
+  });
+
+  it("keeps the last value while the server can't be looked at or a record can't be read, and says so", async () => {
+    const say = async (plan: DeployPlan, found: OtherApps) => {
+      const deps = await createTestPhaseDeps();
+      return { value: firstAppSharedWeb(deps, plan, found), said: deps.reporter.text() };
+    };
+    const away: OtherApps = { reached: false, reason: "it could not be reached over SSH" };
+    const unread = (apps: AppRecord[]): OtherApps => ({
+      reached: true,
+      apps,
+      unreadable: ["damaged"],
+    });
+
+    const unseen = await say(limited(botPlan()), away);
+    expect(unseen.value).toBe("cloudflare");
+    expect(unseen.said).toContain(
+      "(it could not be reached over SSH), so the plan keeps target.sharedWeb: cloudflare, as before",
+    );
+    expect(await say(botPlan(), away)).toEqual({ value: undefined, said: "" });
+
+    const damaged = await say(limited(botPlan()), unread([bot]));
+    expect(damaged.value).toBe("cloudflare");
+    expect(damaged.said).toContain('can\'t read the record of "damaged"');
+    // A website whose record can be read decides.
+    expect((await say(limited(botPlan()), unread([direct]))).value).toBeUndefined();
+    expect((await say(botPlan(), unread([proxied]))).value).toBe("cloudflare");
+    expect((await say(botPlan(), unread([]))).value).toBeUndefined();
+  });
+});

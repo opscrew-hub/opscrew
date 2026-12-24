@@ -98,7 +98,7 @@ describe("isUnpriced and ordered VPS pricing", () => {
     const shared = ownServerOption(
       {
         ...input(5),
-        shares: { app: "blog", provider: "Hetzner Cloud", proxied: false, others: [] },
+        shares: { app: "blog", provider: "Hetzner Cloud", site: { proxied: false }, others: [] },
       },
       server,
     ).option;

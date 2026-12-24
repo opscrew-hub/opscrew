@@ -480,6 +480,17 @@ describe("target.sharedWeb (feature 108, FR-10804)", () => {
     ]);
   });
 
+  it("takes it for a native game, which has no website whatever its port says", async () => {
+    const plan = await noWeb({ sharedWeb: "cloudflare" });
+    const { healthCheck: _none, ...app } = plan.app;
+    const game = {
+      ...plan,
+      app: { ...app, port: 3000, healthPath: "/health" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver" } },
+    };
+    expect(issuesOf(DeployPlanSchema.safeParse(game))).toEqual([]);
+  });
+
   it("refuses it on the user's own server and on an extra server", async () => {
     const plan = await noWeb({});
     const own = { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" };
