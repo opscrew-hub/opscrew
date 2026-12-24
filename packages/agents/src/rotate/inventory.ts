@@ -33,6 +33,7 @@ import { mailcowSecretsFile } from "../provision/mailcow-secrets";
 import { copyPath } from "../secrets/files";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
+import { poolPlace } from "../shared/pool-place";
 import { linksServer } from "../storage-server/values";
 import { declared } from "../vpn/grants";
 import { SWITCH_SECONDS } from "./plan";
@@ -562,7 +563,7 @@ export async function credentialInventory(
             name: "controller-token",
             kind: "add-on",
             rotation: { mode: "replace" },
-            changes: `You make the new token in the project of your servers on demand and set ${listText(poolTokenVariables(pool))} to it; OpsCrew checks that it reaches them alone and replaces the one that only the app's server has.`,
+            changes: `You make the new token in the ${poolPlace(pool.provider)} of your servers on demand and set ${listText(poolTokenVariables(pool))} to it; OpsCrew checks that it reaches them alone and replaces the one that only the app's server has.`,
           },
         ]
       : [];

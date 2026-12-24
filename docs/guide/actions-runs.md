@@ -22,7 +22,8 @@ change runs as two short dispatches:
 
 Supported `--plan-only` commands include `provision`, `destroy`, `promote`, `rollback`, `restore`,
 `rotate`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, `addon enable|disable`,
-`portainer enable|disable`, `start`, `stop`, `restart`, `values set|unset`, and `shares join`.
+`portainer enable|disable`, `start`, `stop`, `restart`, `values set|unset`,
+`shares join`, and [`benchmark`](benchmark.md#in-scripts-and-for-the-dashboard).
 
 To put a second app on the server OpsCrew created for a first app, from Actions runs in both
 repositories, see

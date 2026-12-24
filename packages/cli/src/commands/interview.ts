@@ -2,9 +2,13 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   type AdvancedConfirmQuestion,
+  BENCHMARK_ID,
+  BENCHMARK_INTERNET_ID,
+  BENCHMARK_QUESTIONS,
   componentAnswerLines,
   type InterviewAnswers,
   managedCloudName,
+  type PhaseDeps,
   providerProfile,
   repositoryPrivate,
   runInterview,
@@ -14,6 +18,7 @@ import {
   DeployProviderSchema,
   isServerlessProvider,
   type Requirements,
+  readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import { type Command, Option } from "commander";
 import { parse } from "yaml";
@@ -27,6 +32,7 @@ import {
   portainerInterviewOptions,
 } from "../ui/portainer";
 import { askQuestions } from "../ui/questions";
+import { measureAfterInterview } from "./benchmark";
 
 interface InterviewFlags {
   /** `--app <key>`: the repository's app. */
@@ -104,12 +110,19 @@ function describe(requirements: Requirements): string[] {
   ];
 }
 
+/** Whether `opscrew benchmark` would measure the server the user just gave, not an older plan's. */
+async function isOwnServer(deps: PhaseDeps, requirements: Requirements): Promise<boolean> {
+  if (requirements.provider !== "own") return false;
+  const plan = await readOptionalArtifact("plan", deps.paths.files.plan);
+  return plan === undefined || plan.target.provider === "own";
+}
+
 /** The next step after the interview, by where the app runs; `flag` is the app's `--app`. */
 function nextStep(requirements: Requirements, flag: string): string {
   const design = `\`opscrew design${flag}\``;
   switch (requirements.provider) {
     case "own":
-      return `run ${design} to check that your server fits the app (it connects to the server and asks you to confirm its host key the first time).`;
+      return `run ${design} to check that your server fits the app (it connects to the server and asks you to confirm its host key the first time). \`opscrew benchmark${flag}\` measures what the server can do, before or after that.`;
     case "portainer":
       return `run ${design} to plan the app's stacks in your Portainer (there is no server price: you already run it).`;
     case "cloudflare-workers":
@@ -235,6 +248,15 @@ export function register(program: Command, ctx: CliContext): void {
         .map((line) => `  ${line}`)
         .join("\n")}\n`,
     );
+    if (askFollowUps !== undefined && (await isOwnServer(deps, requirements))) {
+      const { [BENCHMARK_ID]: measure } = await askFollowUps([BENCHMARK_QUESTIONS.measure]);
+      if (measure === true) {
+        const { [BENCHMARK_INTERNET_ID]: internet } = await askFollowUps([
+          BENCHMARK_QUESTIONS.internet,
+        ]);
+        await measureAfterInterview(ctx, deps, { internet: internet === true, flag: app.flag });
+      }
+    }
     printNextSteps(ctx, [nextStep(requirements, app.flag)]);
   });
 }

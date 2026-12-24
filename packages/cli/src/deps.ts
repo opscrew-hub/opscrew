@@ -8,6 +8,7 @@ import {
   type CanaryServices,
   type DestroyServices,
   type DomainServices,
+  type GameSettingsServices,
   type InitServices,
   type LocalhostServices,
   type LocalRunnerServices,
@@ -24,6 +25,7 @@ import {
   type RestoreServices,
   type RetargetServices,
   type RollbackServices,
+  type RunBenchmarkServices,
   type RunnerGitHubApi,
   type RunnerHostServices,
   type RunSecureOptions,
@@ -135,6 +137,8 @@ export interface CliServices {
   localhost?: LocalhostServices;
   /** GitHub's runner API, this computer, the signals and the runner's process for `runner start`. */
   localRunner?: LocalRunnerServices;
+  /** The servers' shell, the waits and the run id for `benchmark`. */
+  benchmark?: RunBenchmarkServices;
   /** GitHub and the target's read-only check for `promote`. */
   promote?: PromoteServices;
   /** Server shell and host adapter fakes for `canary`. */
@@ -182,6 +186,8 @@ export interface CliServices {
   wordpress?: WordPressServices;
   /** GitHub, SSH, host, A2S and runner overrides for `opscrew game migrate`. */
   gameMigrate?: GameMigrateCliServices;
+  /** The login's shell on the game's server for `opscrew game settings`. */
+  gameSettings?: GameSettingsServices;
   /** Ends the process after `logs --follow` (default: once stdout and stderr have flushed). */
   endProcess?: () => void;
   /** Standard input for `values set` (default: the process's). */

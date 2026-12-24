@@ -12,10 +12,13 @@ import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
 import { quietReporter } from "../reporter";
 import { addEnvOption, chooseEnvironment } from "../ui/environment";
+import { readReportFile } from "./benchmark";
 
 interface AdviseFlags {
   /** `--apply <id>`: the proposal to apply. */
   apply?: string;
+  /** `--benchmark <file>`: a report of `opscrew benchmark`. */
+  benchmark?: string;
   json?: boolean;
   /** `--app <key>`: the repository's app. */
   app?: string;
@@ -42,6 +45,10 @@ export function register(program: Command, ctx: CliContext): void {
       "--apply <id>",
       "Apply one proposal: write its change into the plan for `opscrew provision`, or print the command that applies it",
     )
+    .option(
+      "--benchmark <file>",
+      "Use this report of `opscrew benchmark` (JSON) too, beside those kept on this computer",
+    )
     .option("--json", "Print the proposals as JSON");
   addEnvOption(command).action(async (flags: AdviseFlags) => {
     const json = flags.json === true;
@@ -62,7 +69,12 @@ export function register(program: Command, ctx: CliContext): void {
       ...(json ? { reporter: quietReporter(ctx.reporter) } : {}),
     });
     const services = servicesOf(ctx).provision;
-    const options: RunAdviseOptions = services === undefined ? {} : { services };
+    const options: RunAdviseOptions = {
+      ...(services === undefined ? {} : { services }),
+      ...(flags.benchmark === undefined
+        ? {}
+        : { benchmark: await readReportFile(ctx, flags.benchmark, "--benchmark") }),
+    };
     const plan = await readArtifact("plan", deps.paths.files.plan);
     if (id !== undefined) {
       const applied = await applyProposal(deps, plan, id, options);

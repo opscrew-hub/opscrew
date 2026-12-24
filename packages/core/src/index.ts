@@ -46,6 +46,7 @@ export * from "./paths";
 export * from "./placeholders";
 export * from "./plugins";
 export * from "./policy";
+export * from "./pool-provider";
 export * from "./ppk";
 export * from "./process";
 export * from "./redact";

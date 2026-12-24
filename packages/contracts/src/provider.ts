@@ -671,6 +671,16 @@ export interface ProviderVolumeDeclaration {
 export interface ProviderControllerTokenDeclaration {
   /** The variables that hold the credential, all of them needed. None is OpsCrew's own. */
   envVars: readonly string[];
+  /**
+   * What holds the pool alone, as the provider's console names it: one short lower-case noun phrase
+   * that `a` fits before, such as `data centre`. Texts say `project` without it.
+   */
+  place?: string;
+  /**
+   * How the user makes the place and its credential, as one or two plain sentences; without it, a new
+   * one of the place with a token in it that can create and delete servers.
+   */
+  setup?: string;
 }
 
 /**

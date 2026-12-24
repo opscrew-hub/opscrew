@@ -365,11 +365,12 @@ async function main() {
       { action: "config-edit", op: "read", file: group.file },
       { running: false },
     );
-    if (!readRes.reply.ok) {
+    if (!readRes.reply.ok || readRes.reply.fileMissing) {
       const firstPointer = group.targets[0].pointer;
+      const code = readRes.reply.code ?? "missing-file";
       throw new HelperError(
-        readRes.reply.code,
-        "Could not read " + group.file + " (" + firstPointer + "): " + staticReason(readRes.reply.code),
+        code,
+        "Could not read " + group.file + " (" + firstPointer + "): " + staticReason(code),
         group.file,
         firstPointer,
       );

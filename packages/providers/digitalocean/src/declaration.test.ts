@@ -35,6 +35,11 @@ describe("DigitalOcean's declaration", () => {
         ],
       },
       agentPolicy: { commands: ["doctl"], configDirs: ["doctl"] },
+      controllerToken: {
+        envVars: ["OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN"],
+        place: "team",
+        setup: expect.stringContaining("a token with custom scopes"),
+      },
       loadBalancer: {
         defaultSize: "1",
         sizes: ["1", "2", "3", "4", "5", "6"],

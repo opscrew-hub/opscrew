@@ -58,6 +58,7 @@ import {
   hasManagedValues,
   hostValues,
   type LeftPlace,
+  lackingVariables,
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
@@ -95,6 +96,7 @@ import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { deployedResources } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
+import { readAppValues } from "../values/record";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -694,22 +696,36 @@ function awsDesignedPlace(target: AwsTarget): AwsPlace {
   return awsSecretsBundled(target) ? "bundle" : "ssm";
 }
 
+/** What runs the app, but for an EC2 server. */
+const AWS_SERVICES = [
+  "aws_ecs_service.app",
+  "aws_lightsail_container_service.app",
+  "aws_lambda_function.app",
+];
+
+/**
+ * What only an app that reads a store has beside its service. Lambda's function comes with the
+ * app's first image, after a whole apply, and a service that someone deleted leaves its definition.
+ * On the way to an EC2 server they say nothing: a move that stopped halfway leaves them too.
+ */
+const AWS_SERVICE_PARTS = ["aws_ecs_task_definition.app", "aws_iam_role.lambda_exec"];
+
 /**
  * Where the running app has its values, by the state's addresses and outputs: an earlier design's
- * place, until an apply. `undefined` before the first one.
+ * place, until an apply. `undefined` before the first one. `nowhere` after one that stopped between
+ * the old service or server and the new: a store may then have values from before the app left it.
  */
 function awsPlace(
   held: readonly string[],
+  to: AwsPlace,
   outputs: Readonly<Record<string, unknown>> = {},
-): AwsPlace | undefined {
-  const service = [
-    "aws_ecs_service.app",
-    "aws_lightsail_container_service.app",
-    "aws_lambda_function.app",
-  ].some((address) => held.includes(address));
+): AwsPlace | "nowhere" | undefined {
+  const service = held.some((address) => AWS_SERVICES.includes(address));
   const host = held.includes("aws_instance.app") || serverHostOf(outputs) !== undefined;
   if (host && !service) return "host";
   if (held.length === 0 && Object.keys(outputs).length === 0) return undefined;
+  const part = to !== "host" && AWS_SERVICE_PARTS.some((one) => held.includes(one));
+  if (held.length > 0 && !service && !part) return "nowhere";
   return held.includes("aws_secretsmanager_secret.app_env") ? "bundle" : "ssm";
 }
 
@@ -717,7 +733,9 @@ function awsPlace(
 interface AwsLeftPlace {
   at: AwsPlace;
   values: readonly ManagedValue[];
-  /** An apply made the bundle, and stopped before it had its values. */
+  /** The app runs nowhere: what a store has, for what this computer's record lacks. */
+  fills?: true;
+  /** An apply stopped before the bundle had its values, which SSM may have older ones of. */
   unfinished?: true;
 }
 
@@ -727,21 +745,41 @@ interface AwsLeftPlace {
  * @throws OpsCrewError `PHASE_PRECONDITION` when AWS doesn't show them; nothing changed.
  */
 async function awsLeftPlace(
-  deps: Pick<PhaseDeps, "redactor" | "paths">,
+  deps: PhaseDeps,
   input: {
     plan: DeployPlan;
     target: AwsTarget;
     connector: ManagedCloudConnector;
-    at: AwsPlace | undefined;
+    at: ReturnType<typeof awsPlace>;
+    /** The state's addresses. */
+    held: readonly string[];
     again: string;
   },
 ): Promise<AwsLeftPlace | undefined> {
-  const { plan, target, connector, at, again } = input;
+  const { plan, target, connector, at, held, again } = input;
   const to = awsDesignedPlace(target);
   if (at === undefined || (at === to && to !== "bundle")) return undefined;
   if (at === "host") return { at, values: [] };
   const { environment } = deps.paths;
   const { region } = target;
+  const fromBundle = async () => {
+    if (connector.readSecret === undefined) throw outdatedPlugin();
+    const found = await awsBundleValues(
+      deps,
+      connector,
+      region,
+      awsSecretBundleName(plan, environment),
+    );
+    return Object.entries(found ?? {}).map(([name, value]) => ({ name, value }));
+  };
+  const fromSsm = async () => {
+    if (connector.storedValues === undefined) throw outdatedPlugin();
+    return connector.storedValues({ region, appName: plan.app.name, environment });
+  };
+  if (at === "nowhere") {
+    const bundled = held.includes("aws_secretsmanager_secret.app_env");
+    return awsFills(deps, { plan, again, bundled, fromBundle, fromSsm });
+  }
   const names = storeVariables(plan).map(({ name }) => name);
   const read = async <T>(where: string, needs: string, get: () => Promise<T>): Promise<T> => {
     try {
@@ -761,25 +799,75 @@ async function awsLeftPlace(
     }
   };
   if (at === "bundle") {
-    const bundle = awsSecretBundleName(plan, environment);
-    const found = await read(
-      `${bundle} in Secrets Manager`,
+    const values = await read(
+      `${awsSecretBundleName(plan, environment)} in Secrets Manager`,
       "`secretsmanager:GetSecretValue`",
-      async () => {
-        if (connector.readSecret === undefined) throw outdatedPlugin();
-        return awsBundleValues(deps, connector, region, bundle);
-      },
+      fromBundle,
     );
-    const values = Object.entries(found ?? {}).map(([name, value]) => ({ name, value }));
     if (values.length > 0) return to === "bundle" ? undefined : { at, values };
     // It never had one: what the app has is still in SSM.
-    if (to === "ssm") return undefined;
   }
-  const values = await read(SSM, "`ssm:GetParametersByPath` and `kms:Decrypt`", async () => {
-    if (connector.storedValues === undefined) throw outdatedPlugin();
-    return connector.storedValues({ region, appName: plan.app.name, environment });
-  });
-  return { at: "ssm", values, ...(at === "bundle" ? { unfinished: true as const } : {}) };
+  const values = await read(SSM, "`ssm:GetParametersByPath` and `kms:Decrypt`", fromSsm);
+  if (at === "ssm" && held.some((address) => AWS_SERVICES.includes(address))) return { at, values };
+  // Before that apply the values went to SSM too, except one SSM doesn't take: what it has for that
+  // one is older than this computer's.
+  const { app: mine = {} } = (await readAppValues(deps)) ?? {};
+  const older = ({ name }: ManagedValue) => {
+    const value = mine[name];
+    return value !== undefined && ssmRefusal([{ name, value }]) !== undefined;
+  };
+  return {
+    at: "ssm",
+    values: values.filter((one) => !older(one)),
+    unfinished: true,
+  };
+}
+
+/**
+ * What a store has while the app runs nowhere: for the values this computer's record lacks, and to
+ * tell which others differ. The record wins, since a store may have older ones; without a record
+ * nothing here is sure to be the app's, so no store is read at all.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when OpsCrew would make up a value that a store it can't
+ * read may have; nothing changed.
+ */
+async function awsFills(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    again: string;
+    /** The state still has the bundle. */
+    bundled: boolean;
+    fromBundle: () => Promise<ManagedValue[]>;
+    fromSsm: () => Promise<readonly ManagedValue[]>;
+  },
+): Promise<AwsLeftPlace> {
+  const { plan, again, bundled, fromBundle, fromSsm } = input;
+  const nothing: AwsLeftPlace = { at: "ssm", values: [], fills: true };
+  if (!(await hasGatheredValues(deps))) return nothing;
+  const lacking = await lackingVariables(deps, plan);
+  try {
+    const kept = bundled ? await fromBundle() : [];
+    if (kept.length > 0) return { at: "bundle", values: kept, fills: true };
+    return { ...nothing, values: await fromSsm() };
+  } catch (error) {
+    const why = deps.redactor.redact(errorText(error)).replace(/\.$/, "");
+    const made = lacking.filter(({ source }) => source === "generated").map(({ name }) => name);
+    const text = (list: readonly string[]) =>
+      `This computer's record doesn't have ${listText(list)}, and OpsCrew can't tell whether AWS does: ${why}.`;
+    if (made.length === 0) {
+      deps.reporter.warn(
+        lacking.length > 0
+          ? text(lacking.map(({ name }) => name))
+          : `OpsCrew can't tell whether AWS has other values of the app's than this computer: ${why}.`,
+      );
+      return nothing;
+    }
+    const it = made.length === 1 ? "it" : "them";
+    throw new OpsCrewError("PHASE_PRECONDITION", `${text(made)} Nothing was changed.`, {
+      hint: `The credentials in this terminal need \`ssm:GetParametersByPath\`, \`kms:Decrypt\` and \`secretsmanager:GetSecretValue\`. Or set ${it} in this terminal to the app's own. Then run \`${again}\` again.`,
+      cause: error,
+    });
+  }
 }
 
 const outdatedPlugin = () =>
@@ -788,7 +876,7 @@ const outdatedPlugin = () =>
 /** What the approval says of `left`, for {@link gatherManagedValues}. */
 function awsLeftText(
   plan: DeployPlan,
-  { at, values }: AwsLeftPlace,
+  { at, values, fills, unfinished }: AwsLeftPlace,
   input: { to: AwsPlace; environment: string },
 ): LeftPlace {
   const { to, environment } = input;
@@ -800,12 +888,18 @@ function awsLeftText(
     host: `${first ?? `OpsCrew writes over those ${SSM} has from before, too`}.`,
   }[at];
   const names = { ssm: SSM, bundle, host: "the app's EC2 server" };
+  const deploy =
+    at === "host" || to === "host"
+      ? ""
+      : " Deploy right after: until that deploy, a copy of the app that AWS starts anew can't read its values.";
   return {
     values,
     from: names[at],
     ...(at === "host" ? { server: true as const } : {}),
+    ...(fills === true ? { fills } : {}),
+    ...(unfinished === true ? { unsure: true as const } : {}),
     to: to === "host" ? "the settings of its deploy in GitHub" : names[to],
-    after,
+    after: `${after}${deploy}`,
   };
 }
 
@@ -814,21 +908,31 @@ function awsLeftText(
  * design put them: the next provision takes those along, over what the command wrote.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing changed.
  */
-export async function requireAwsStoreInUse(
-  deps: Pick<PhaseDeps, "paths">,
-  plan: DeployPlan,
-): Promise<void> {
+export async function requireAwsStoreInUse(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
   if (plan.target.provider !== "aws") return;
   const target = requireAwsTarget(plan);
   const resources = await deployedResources(deps.paths, plan);
-  const at = awsPlace(resources.map(({ type, name }) => `${type}.${name}`));
-  if (at === undefined || at === awsDesignedPlace(target)) return;
+  const held = resources.map(({ type, name }) => `${type}.${name}`);
+  const at = awsPlace(held, awsDesignedPlace(target));
   const names = { ssm: SSM, bundle: "Secrets Manager", host: "its EC2 server's settings" };
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `The app has its values in ${names[at]} until the next provision, which moves them as opscrew/plan.yaml says. Nothing was rotated.`,
-    { hint: `Run \`${await provisionCommand(deps)}\` first, then this command again.` },
-  );
+  let text: string;
+  if (at === "nowhere") {
+    text =
+      "The last provision stopped before the app had its new service or server, so nothing reads its values yet";
+  } else if (at !== undefined && at !== awsDesignedPlace(target)) {
+    text = `The app has its values in ${names[at]} until the next provision, which moves them as opscrew/plan.yaml says`;
+  } else {
+    if (at !== "bundle") return;
+    const connector = resolveAwsConnector(await loadAwsPlugin(deps, {}), deps, {});
+    if (connector.readSecret === undefined) return;
+    const bundle = awsSecretBundleName(plan, deps.paths.environment);
+    const values = await awsBundleValues(deps, connector, target.region, bundle);
+    if (Object.keys(values ?? {}).length > 0) return;
+    text = `${bundle} in Secrets Manager has no value yet: the last provision stopped before it wrote the app's there`;
+  }
+  throw new OpsCrewError("PHASE_PRECONDITION", `${text}. Nothing was rotated.`, {
+    hint: `Run \`${await provisionCommand(deps)}\` first, then this command again.`,
+  });
 }
 
 const KB = 1024;
@@ -1233,9 +1337,11 @@ export async function runAwsProvision(
   const again = await provisionCommand(deps);
   const hosts = ec2Compose && options.valueServices !== undefined;
   const held = (await stateAddresses(options.engine, stateDir, deps.env)) ?? [];
-  const at = awsPlace(held, previous);
+  const at = awsPlace(held, awsDesignedPlace(target), previous);
   const left =
-    gathers || hosts ? await awsLeftPlace(deps, { plan, target, connector, at, again }) : undefined;
+    gathers || hosts
+      ? await awsLeftPlace(deps, { plan, target, connector, at, held, again })
+      : undefined;
   // What the app's store tells: the one it leaves has what the running app has.
   const reader =
     left === undefined
@@ -1288,20 +1394,25 @@ export async function runAwsProvision(
             unreadable: (names) =>
               `The app has ${listText(names)} on its EC2 server, where OpsCrew can't read ${names.length === 1 ? "it" : "them"}`,
           }
-        : left?.unfinished === true
+        : left?.fills === true
           ? {
               unreadable: (names) =>
-                `The last apply stopped before ${listText(names)} ${names.length === 1 ? "was" : "were"} in Secrets Manager`,
+                `The app has neither a service nor a server now, so OpsCrew can't tell what has its ${listText(names)}`,
             }
-          : {}),
+          : left?.unfinished === true
+            ? {
+                unreadable: (names) =>
+                  `The last apply stopped before ${listText(names)} ${names.length === 1 ? "was" : "were"} in Secrets Manager`,
+              }
+            : {}),
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
       running,
-      gone:
-        runs === undefined &&
-        Object.keys(previous).length > 0 &&
-        serverHostOf(previous) === undefined,
+      held,
+      server: at === "host",
       // This computer's record is the only one that can be read of a host's settings.
-      unread: async () => at === "host" && !(await hasGatheredValues(deps)),
+      unread: async () =>
+        (at === "host" || at === "nowhere" || left?.unfinished === true) &&
+        !(await hasGatheredValues(deps)),
       appUrl: (outputs) => awsAppUrl(target, outputs),
       planOnly: options.planOnly === true,
       ...(hosts
@@ -1565,6 +1676,7 @@ export async function runAwsProvision(
   await saveManagedPlan(deps, planned, policyResults);
   const deleted = deletedDataTexts(plan, planSummary.changes);
 
+  values.newDatabase?.(planSummary.changes);
   const dnsInput = { plan, target: rendered, zone: options.cloudflare };
   if (options.planOnly === true) {
     for (const text of deleted) deps.reporter.warn(text);
@@ -1586,7 +1698,6 @@ export async function runAwsProvision(
     };
   }
 
-  values.newDatabase?.(planSummary.changes);
   // The app's values are written only after an approved apply, so with one to write the plan is
   // asked and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && !(await hasManagedValues(values, previous))) {
@@ -1641,9 +1752,9 @@ export async function runAwsProvision(
   });
 
   await values.keep();
-  if (left !== undefined && left.at !== "ssm" && !ec2Compose) {
+  if (left !== undefined && (left.at !== "ssm" || left.fills === true) && !ec2Compose) {
     // Any computer can then finish an apply that stops once it deleted the old place.
-    const current = (await values.current?.(previous)) ?? [];
+    const current = (await values.current?.()) ?? [];
     const names = current.map(({ name }) => name);
     const before = awsSecretsBundled(target)
       ? ((await connector.storedSecrets?.({

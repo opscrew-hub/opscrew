@@ -1617,6 +1617,8 @@ export async function setDeploySecrets(
     checkServer?: string;
     /** What the approval says of the values instead of the app environment's names. */
     about?: string;
+    /** What else the approval says of the app's values. */
+    notes?: readonly string[];
     /** Deploy secrets (unprefixed names) that stay although this set does not hold them. */
     keep?: readonly string[];
   } = {},
@@ -1667,6 +1669,7 @@ export async function setDeploySecrets(
           ]),
       options.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
+      ...(options.notes ?? []),
       ...(stale.length > 0
         ? ["Deleted, since the deploy no longer reads them (names only):", ...list(stale)]
         : []),

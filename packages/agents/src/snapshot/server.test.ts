@@ -224,7 +224,7 @@ describe("opscrew snapshot --server", () => {
     expect(text).toContain("volumes attached to it at Hetzner Cloud are not included");
     expect(text).toContain("(2.5 GB, €0.03 a month excl. VAT)");
     // An instant snapshot (Contabo's) holds only what reached the disk (026 research R8).
-    expect(world.servers.app?.commands).toEqual(["sync"]);
+    expect(world.servers.app?.commands).toEqual([expect.stringContaining("benchmark-"), "sync"]);
     expect(world.deps.audit.entries.map((entry) => entry.action)).toEqual([
       "write data to disk",
       "create snapshot",

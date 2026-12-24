@@ -16,7 +16,14 @@ import type {
   ManagedCloudSecretWrite,
   PlanSummary,
 } from "@opscrew/contracts";
-import { canonicalJson, errorText, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import {
+  canonicalJson,
+  errorText,
+  listText,
+  OpsCrewError,
+  readTextIfExists,
+  upperFirst,
+} from "@opscrew/core";
 import { isBuildValue, serviceUrlKind } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -115,7 +122,7 @@ export interface ManagedValues {
    * The values the running app has already, for an app that leaves where they are: after
    * {@link keep}, they can go to the new store before the apply takes the old one.
    */
-  current?(outputs: Readonly<Record<string, unknown>>): Promise<ManagedValue[]>;
+  current?(): Promise<ManagedValue[]>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
   /** The services of the plan whose place one of the user's own keeps. */
@@ -126,6 +133,7 @@ export interface ManagedValues {
    * Before the approval, with the plan's changes: where they make the app's database, for the first
    * time or anew, OpsCrew sets its password on it, whatever the record says of the one before. The
    * record on this computer changes with `keep`, so the next run finishes one that stops halfway.
+   * A run that only plans says instead why the apply would stop.
    * @throws OpsCrewError `PHASE_PRECONDITION` when only the cloud's store has the password.
    */
   newDatabase?(changes: PlanSummary["changes"]): void;
@@ -166,6 +174,10 @@ export interface LeftPlace {
   after: string;
   /** Only this computer's record can say what it has. */
   server?: true;
+  /** `values` win, but the app may have newer ones. */
+  unsure?: true;
+  /** The app runs nowhere: the record wins, and `values`, which may be older, fill what it lacks. */
+  fills?: true;
 }
 
 export interface GatherManagedValues {
@@ -190,6 +202,12 @@ export interface GatherManagedValues {
    */
   leaves?: LeftPlace;
   /**
+   * The state's addresses. With one, or an output, an apply came before, so the app may have values
+   * that nothing here knows: the approval then says where each one it gets came from, unless that is
+   * sure to be what the app uses.
+   */
+  held?: readonly string[];
+  /**
    * What says that the running app has `names` where nothing here can read them. Without a record on
    * this computer, provision then stops instead of making up another value for one.
    */
@@ -199,10 +217,10 @@ export interface GatherManagedValues {
   /** What it has there: none of the plan's variables may get lost, or replaced without a word. */
   running?: RunningVariables | undefined;
   /**
-   * The state has no service that runs the app, though an apply came before: someone deleted it, or
-   * that apply stopped halfway.
+   * The app runs on a server of the state's. With neither this nor `runs` after an apply, someone
+   * deleted the service, or that apply stopped halfway: what was set there by hand is gone.
    */
-  gone?: boolean;
+  server?: boolean;
   /** What the next deploy replaces where the app runs, when OpsCrew can't see what that has. */
   replaced?: string;
   /** The app's own address among the infrastructure's outputs, with its scheme. */
@@ -383,6 +401,26 @@ async function valuesFileNames(deps: PhaseDeps): Promise<ReadonlySet<string>> {
 }
 
 /**
+ * The plan's variables of the store that this computer has no value for: neither its record, nor
+ * the terminal, nor a script's values file.
+ */
+export async function lackingVariables(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+): Promise<ReturnType<typeof storeVariables>> {
+  const { app = {} } = (await readAppValues(deps)) ?? {};
+  const { env = {} } = (await generatedValues(deps)) ?? {};
+  const file = await valuesFileNames(deps);
+  return storeVariables(plan).filter(
+    ({ name, secret }) =>
+      app[name] === undefined &&
+      env[name] === undefined &&
+      !file.has(name) &&
+      !(secret && deps.env[name]),
+  );
+}
+
+/**
  * Stops a computer without a record that would make up a value the running app has another of.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming each; nothing changed.
  */
@@ -456,7 +494,10 @@ export async function gatherManagedValues(
     (leaves?.values ?? [])
       .filter(
         ({ name, value }) =>
-          value !== "" && name !== FORMER_DOMAIN && variables.some((one) => one.name === name),
+          value !== "" &&
+          name !== FORMER_DOMAIN &&
+          variables.some((one) => one.name === name) &&
+          (leaves?.fills !== true || record?.app[name] === undefined),
       )
       .map(({ name, value }) => [name, value]),
   );
@@ -504,7 +545,7 @@ export async function gatherManagedValues(
       names.some((name) => running.includes(name)) || (await input.unread?.(names)) === true,
     outputs: input.outputs ?? {},
     again: input.again,
-    restorable: input.host === true,
+    restorable: input.host === true || input.unreadable !== undefined,
   });
   const own = owned.map((one) =>
     one.names.some((name) => input.running?.replaced.includes(name) && !deps.env[name])
@@ -625,6 +666,38 @@ export async function gatherManagedValues(
       : plan.app.env.some((variable) => variable.name === name && variable.source !== "user");
   };
   const others = new Set([...(input.running?.replaced ?? []), ...running.filter(gives)]);
+  const file = await valuesFileNames(deps);
+  const before = (input.held ?? []).length > 0 || Object.keys(input.outputs ?? {}).length > 0;
+  const gone = before && input.runs === undefined && input.server !== true;
+  const sources = valueSources(
+    variables.filter(
+      ({ name, secret }) => !said.has(name) && !file.has(name) && !(secret && deps.env[name]),
+    ),
+    {
+      before,
+      host: input.host === true,
+      leaves,
+      stored,
+      moving,
+      record: record?.app ?? {},
+      app: assembled.values.app,
+      password: assembled.values.services[MANAGED_DATABASE]?.password,
+      cloud: plugin.displayName,
+    },
+  );
+  const made = sources.filter(({ from }) => from === "made").map(({ name }) => name);
+  // On a server only the record says what the app has: here it says nothing of these either. The
+  // deploys of a server that stays give it no more than this one does.
+  const without =
+    input.unreadable !== undefined &&
+    (made.length > 0 || record === undefined || input.host !== true)
+      ? defaulted
+      : [];
+  const sourceNotes = [
+    ...madeText(made, input.again),
+    ...withoutText(without, input.again),
+    ...sourcesText(sources, input.again),
+  ];
   const notes = [
     ...(leaves === undefined
       ? []
@@ -647,15 +720,19 @@ export async function gatherManagedValues(
           ),
           ...removedVariablesText(input.running),
         ]),
-    ...(input.gone === true
+    ...(gone
       ? goneText(
           plan.app.env
             .filter(({ name, source }) => {
               const known = has.includes(name) || record?.app[name] !== undefined;
-              const fresh = assembled.values.app[name] !== undefined && source !== "user";
+              const fresh =
+                assembled.values.app[name] !== undefined &&
+                source !== "user" &&
+                !(source === "generated" && made.includes(name));
               return (
                 !known &&
                 !said.has(name) &&
+                !without.includes(name) &&
                 !deps.env[name] &&
                 variables.some((one) => one.name === name) &&
                 (fresh || defaulted.includes(name))
@@ -665,6 +742,7 @@ export async function gatherManagedValues(
           input.again,
         )
       : []),
+    ...sourceNotes,
     ...(left === undefined ? [] : [left]),
     ...(input.replaced === undefined ? [] : [replacedText(input.replaced, defaulted)]),
   ];
@@ -718,7 +796,7 @@ export async function gatherManagedValues(
     ...moved.map(([name, value]) => ({ name, value })),
   ];
   // What is left out whatever the addresses are: a password the cloud's cache doesn't have.
-  const without = new Set(
+  const unset = new Set(
     connector.readCachePassword !== undefined
       ? []
       : (await complete({ cache_host: "cache", cache_port: "6379" }))
@@ -727,7 +805,7 @@ export async function gatherManagedValues(
   );
   const order = new Map(plan.app.env.map(({ name }, index) => [name, index]));
   const names = [
-    ...[...values, ...moved].map(([name]) => name).filter((name) => !without.has(name)),
+    ...[...values, ...moved].map(([name]) => name).filter((name) => !unset.has(name)),
     ...held,
     ...missing,
   ].sort((a, b) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size));
@@ -812,13 +890,16 @@ export async function gatherManagedValues(
       const there = unsure?.names ?? held.filter((name) => variablesOf.database.includes(name));
       if (there.length > 0) {
         const names = listText(there);
-        throw new OpsCrewError(
+        const stop = new OpsCrewError(
           "PHASE_PRECONDITION",
           `This plan makes the app's database anew, and this computer doesn't know the password in ${names} at ${plugin.displayName}, so the app couldn't sign in to the new one. Nothing was changed.`,
           {
             hint: `Bring OpsCrew's values here with \`opscrew secrets restore\`, or use the computer that set the app up. If the app uses a database of your own, set ${names} to its address in this terminal. Then run \`${input.again}\` again.`,
           },
         );
+        if (!planOnly) throw stop;
+        deps.reporter.warn(`${stop.message} ${stop.hint}`);
+        return;
       }
       if (password === undefined) return;
       renewed = true;
@@ -832,12 +913,11 @@ export async function gatherManagedValues(
       const values = moved.map(([name, value]) => ({ name, value }));
       recorded = await takeOver(deps, plan, values);
     },
-    current: async (outputs) =>
-      (await complete(outputs)).filter(
-        (one): one is ManagedValue =>
-          typeof one.value === "string" &&
-          one.value === (moving.get(one.name) ?? recorded?.app[one.name]),
-      ),
+    current: async () =>
+      names.flatMap((name) => {
+        const value = moving.get(name) ?? recorded?.app[name];
+        return value === undefined ? [] : [{ name, value }];
+      }),
     record: async (written) => {
       recorded = await recordManagedValues(deps, plan, written, assembled.values.build);
     },
@@ -850,6 +930,7 @@ export async function gatherManagedValues(
       ]);
       return {
         ...assembled,
+        ...(sourceNotes.length === 0 ? {} : { notes: sourceNotes }),
         appEnv: appEnvText(app),
         names: [...new Set([...assembled.names, ...moved.map(([name]) => name)])]
           .filter((name) => Object.hasOwn(app, name) || !planned.has(name))
@@ -910,14 +991,137 @@ function withPassword(
   return { ...environment, values: { ...values, app: Object.fromEntries(app), services } };
 }
 
+/** Where a value that the app gets came from, when that isn't sure to be the one it uses now. */
+interface ValueSource {
+  name: string;
+  /** What the approval calls it; `made` by OpsCrew now. */
+  from: string;
+  /** What has another one. */
+  other?: string;
+  /** The app reads it there now. */
+  sure: boolean;
+}
+
+const RECORD = "this computer's record";
+
+/**
+ * The one place that says, for each of `variables`, whether the app gets the value it uses now.
+ * Only the store that the app reads is sure of that: this computer's record may be older, and so
+ * may a store that nothing reads now. A value that only OpsCrew's own run has is a new one. Left
+ * out are the values that are sure, or that the record and the store agree on.
+ */
+function valueSources(
+  variables: DeployPlan["app"]["env"],
+  input: {
+    before: boolean;
+    host: boolean;
+    leaves: LeftPlace | undefined;
+    stored: readonly string[] | undefined;
+    /** What the app gets from where it is now. */
+    moving: ReadonlyMap<string, string>;
+    record: Readonly<Record<string, string>>;
+    /** What the app gets from this computer. */
+    app: Readonly<Record<string, string>>;
+    /** The database's password, as this computer has it. */
+    password: string | undefined;
+    cloud: string;
+  },
+): ValueSource[] {
+  const { leaves, stored, moving, record, app, password } = input;
+  if (!input.before) return [];
+  const store = leaves?.from ?? input.cloud;
+  const there = new Map(leaves?.values.map(({ name, value }) => [name, value]));
+  return variables.flatMap(({ name, source }): ValueSource[] => {
+    const mine = record[name];
+    const theirs = moving.get(name) ?? (there.get(name) || undefined);
+    // The database's password, as another computer rotated it, is this one's before the record says.
+    const login = password !== undefined && app[name]?.includes(password) === true;
+    const same = mine === theirs || (login && theirs?.includes(password) === true);
+    const differ = mine !== undefined && theirs !== undefined && !same;
+    if (theirs !== undefined && (leaves?.fills !== true || mine === undefined)) {
+      const sure = leaves?.unsure !== true && leaves?.fills !== true;
+      if (differ) return [{ name, from: store, other: RECORD, sure }];
+      return sure || mine !== undefined ? [] : [{ name, from: store, sure }];
+    }
+    const value = app[name];
+    // Without a value here it stays as the store has it, or the app goes without.
+    if (value === undefined || stored?.includes(name) === true) return [];
+    if (mine === undefined) {
+      return source === "generated" || login ? [{ name, from: "made", sure: false }] : [];
+    }
+    // One of the user's own that differs is what they just gave.
+    // Any other that differs is one OpsCrew works out, such as the app's address, as it is now.
+    if (value !== mine && (source === "user" || !login)) return [];
+    if (differ) return [{ name, from: RECORD, other: store, sure: false }];
+    // A server that stays: each of its deploys gives it the record's.
+    const alone =
+      theirs === undefined && (leaves !== undefined || (!input.host && stored !== undefined));
+    return alone ? [{ name, from: RECORD, sure: false }] : [];
+  });
+}
+
+const bringRecord = (again: string) =>
+  `If the app already has one, bring the record first: run \`opscrew secrets restore\` here, or \`${again}\` on the computer that has it.`;
+
+/** What the approval says of the values that OpsCrew makes for an app that was there before. */
+function madeText(names: readonly string[], again: string): string[] {
+  if (names.length === 0) return [];
+  const one = names.length === 1;
+  return [
+    `OpsCrew makes ${listText(names)}: ${one ? "a new value" : "new values"}, since neither this computer's record nor a store it can read has ${one ? "one" : "them"}. ${bringRecord(again)}`,
+  ];
+}
+
+/** The same of the values that the app then goes without. */
+function withoutText(names: readonly string[], again: string): string[] {
+  if (names.length === 0) return [];
+  const one = names.length === 1;
+  return [
+    `${listText(names)} ${one ? "has" : "have"} no value here, so the app uses the default in its code. ${bringRecord(again)}`,
+  ];
+}
+
+/** The same of the other values, by where they came from. */
+function sourcesText(sources: readonly ValueSource[], again: string): string[] {
+  const groups = new Map<string, ValueSource[]>();
+  for (const one of sources) {
+    if (one.from === "made") continue;
+    const key = JSON.stringify([one.from, one.other, one.sure]);
+    groups.set(key, [...(groups.get(key) ?? []), one]);
+  }
+  return [...groups.values()].flatMap((group) => {
+    const [first] = group;
+    if (first === undefined) return [];
+    const { from, other, sure } = first;
+    const one = group.length === 1;
+    const it = one ? "it" : "them";
+    const older = `which may have ${one ? "an older one" : "older ones"}`;
+    const has =
+      other === undefined ? "" : ` ${upperFirst(other)} has ${one ? "another" : "others"}`;
+    const why = sure
+      ? `, where the app reads ${it} now.${has}.`
+      : from !== RECORD
+        ? `, ${older}${other === undefined ? `: ${RECORD} doesn't have ${it}` : ""}.${has}${has === "" ? "" : "."}`
+        : other === undefined
+          ? `, ${older} if another computer changed ${it} since.`
+          : `.${has}, which may be newer.`;
+    const change = sure
+      ? ""
+      : ` To give the app another, set ${it} in this terminal and run \`${again}\` again.`;
+    return [`The app gets ${listText(group.map(({ name }) => name))} from ${from}${why}${change}`];
+  });
+}
+
 /** What the approval says of a store, or a server, that the app's values leave. */
 function leftPlaceText(
   plan: Pick<DeployPlan, "app">,
-  { values, from, to, after, server }: LeftPlace,
+  { values, from, to, after, server, unsure, fills }: LeftPlace,
   { moved, again }: { moved: readonly string[]; again: string },
 ): string[] {
   // A first provision that stopped halfway, say.
   if (values.length === 0 && server === undefined) return [];
+  // Nothing moves where the app runs nowhere, nor back to the store that still has the values.
+  if (fills === true || from === to) return [];
   const listed = new Set(["PORT", ...plan.app.env.map(({ name }) => name)]);
   const others = values.map(({ name }) => name).filter((name) => !listed.has(name));
   const it = others.length === 1 ? "it" : "them";
@@ -926,7 +1130,7 @@ function leftPlaceText(
     ...(moved.length === 0
       ? [`The app's values leave ${from} for ${to}. ${after}`]
       : [
-          `${listText(moved)} ${moved.length === 1 ? "moves" : "move"} from ${from} to ${to}, with the ${moved.length === 1 ? "value" : "values"} the app has now. ${after}`,
+          `${listText(moved)} ${moved.length === 1 ? "moves" : "move"} from ${from} to ${to}${unsure === true ? "" : `, with the ${moved.length === 1 ? "value" : "values"} the app has now`}. ${after}`,
         ]),
     ...(first === undefined
       ? []

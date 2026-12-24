@@ -3,7 +3,6 @@ import {
   CONNECTION_HINT,
   changedApiHint,
   durationText,
-  type JsonClient,
   jsonClient,
   OpsCrewError,
   orText,
@@ -37,6 +36,8 @@ const PRICE_UNITS_PER_EUR = 100_000_000;
 /** The catalogue's whole-server snapshot rows: per GB an hour, and per GB a month. */
 const SNAPSHOT_HOUR = "snapshot.consumption";
 const SNAPSHOT_MONTH = "snapshot.monthly.postpaid";
+/** The row of a flavor that is paid for as long as it stands. */
+const consumptionPlan = (flavor: string) => `${flavor}.consumption`;
 
 // --- Answer schemas (unknown fields are kept) -------------------------------------------------
 
@@ -70,7 +71,8 @@ const flavorAddonSchema = z.looseObject({
   }),
 });
 
-const snapshotAddonSchema = z.looseObject({ pricings: consumptionPrice });
+/** A row of which only the price is read. */
+const priceAddonSchema = z.looseObject({ pricings: consumptionPrice });
 
 /**
  * `GET /v2/publicCloud/project/{projectId}/reference/productAvailability` (v2 `publicCloud.json`,
@@ -136,16 +138,8 @@ export class OvhcloudCatalog implements ComputeCatalog {
 
   constructor(client: OvhcloudClient, options: OvhcloudCatalogOptions = {}) {
     this.#now = options.now ?? (() => new Date());
-    const http = jsonClient(options.fetch === undefined ? {} : { fetch: options.fetch }, {
-      timeoutMs: CATALOG_TIMEOUT_MS,
-      retry: {
-        serverErrors: 0,
-        serverErrorDelayMs: () => 0,
-        rateLimits: 0,
-        rateLimitDelayMs: () => 0,
-      },
-    });
-    this.#prices = once(() => readPrices(http));
+    const { fetch } = options;
+    this.#prices = once(() => readPrices(fetch));
     this.#availability = once(() => readAvailability(client));
   }
 
@@ -245,8 +239,20 @@ function checkLocation(location: string): void {
   }
 }
 
-/** The public catalogue's prices and sizes of the offered plans, and its snapshot rate. */
-async function readPrices(http: JsonClient): Promise<LivePrices> {
+/** Finds a row of the public catalogue by its plan code. */
+type FindRow = (planCode: string) => unknown;
+
+/** The public catalogue, for `fetch` alone: it needs no sign-in. */
+async function readCatalogue(fetch: FetchLike | undefined): Promise<FindRow> {
+  const http = jsonClient(fetch === undefined ? {} : { fetch }, {
+    timeoutMs: CATALOG_TIMEOUT_MS,
+    retry: {
+      serverErrors: 0,
+      serverErrorDelayMs: () => 0,
+      rateLimits: 0,
+      rateLimitDelayMs: () => 0,
+    },
+  });
   const catalogue = await requestJson(http, {
     url: OVHCLOUD_CATALOG_URL,
     query: { ovhSubsidiary: SUBSIDIARY },
@@ -259,14 +265,43 @@ async function readPrices(http: JsonClient): Promise<LivePrices> {
     "OVHcloud",
     "read its public price catalogue",
   );
-  const find = (planCode: string) => addons.find((a) => a.planCode === planCode);
-  const parseRow = <S extends z.ZodType>(planCode: string, found: unknown, schema: S) =>
-    parseAnswer(schema, found, "OVHcloud", `read the price of ${planCode}`);
+  return (planCode) => addons.find((addon) => addon.planCode === planCode);
+}
+
+function parseRow<S extends z.ZodType>(planCode: string, found: unknown, schema: S): z.output<S> {
+  return parseAnswer(schema, found, "OVHcloud", `read the price of ${planCode}`);
+}
+
+/**
+ * What an hour of a server of the type `flavor` costs in `location`, EUR before VAT, from the public
+ * catalogue. Its public IPv4 is free.
+ * @throws OpsCrewError `PROVIDER_ERROR` when the catalogue can't be read or has no such price.
+ */
+export async function hourlyPriceEur(
+  flavor: string,
+  location: string,
+  fetch: FetchLike | undefined,
+): Promise<number> {
+  // The one price stands for the regions that OpsCrew maps, and for no other kind of region.
+  checkLocation(location);
+  const planCode = consumptionPlan(flavor);
+  const found = (await readCatalogue(fetch))(planCode);
+  if (found === undefined) {
+    throw new OpsCrewError("PROVIDER_ERROR", `OVHcloud has no hourly price for ${flavor}.`, {
+      hint: "It may not be offered any more: choose another server type.",
+    });
+  }
+  return parseRow(planCode, found, priceAddonSchema).pricings / PRICE_UNITS_PER_EUR;
+}
+
+/** The public catalogue's prices and sizes of the offered plans, and its snapshot rate. */
+async function readPrices(fetch: FetchLike | undefined): Promise<LivePrices> {
+  const find = await readCatalogue(fetch);
   const row = <S extends z.ZodType>(planCode: string, schema: S) =>
     parseRow(planCode, find(planCode), schema);
   const flavors: StaticFlavor[] = [];
   for (const flavor of STATIC_FLAVORS) {
-    const planCode = `${flavor.name}.consumption`;
+    const planCode = consumptionPlan(flavor.name);
     const found = find(planCode);
     // A plan the catalogue no longer sells isn't offered.
     if (found === undefined) continue;
@@ -282,8 +317,8 @@ async function readPrices(http: JsonClient): Promise<LivePrices> {
   }
   return {
     flavors,
-    snapshotPerGbMonth: row(SNAPSHOT_MONTH, snapshotAddonSchema).pricings / PRICE_UNITS_PER_EUR,
-    snapshotPerGbHour: row(SNAPSHOT_HOUR, snapshotAddonSchema).pricings / PRICE_UNITS_PER_EUR,
+    snapshotPerGbMonth: row(SNAPSHOT_MONTH, priceAddonSchema).pricings / PRICE_UNITS_PER_EUR,
+    snapshotPerGbHour: row(SNAPSHOT_HOUR, priceAddonSchema).pricings / PRICE_UNITS_PER_EUR,
   };
 }
 

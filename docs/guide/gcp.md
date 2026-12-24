@@ -170,6 +170,12 @@ when a deploy starts it, so **the app has its settings only after the first depl
 request after `provision`. When you remove a variable from the plan, merge right after `provision`
 too: the running version still names the deleted secret, and a new instance of it can't start.
 
+**The approval says where a value came from when that isn't sure to be what the app uses.** For an app
+that was provisioned before, it names each value that OpsCrew makes up, and each one that only this
+computer's record has and Secret Manager lost, with what else has another. `provision --plan-only` prints the
+same lines. If the app already has the value, bring the record first: `npx opscrew secrets restore`, or
+run `provision` on the computer that has it.
+
 **An app deployed with OpsCrew 0.2.17 or older** has its secrets under their bare names. The next
 `provision` copies the values the running app reads to the new secrets. The old ones stay in Secret
 Manager: the running app needs them until the next deploy, and another app may read them. Delete them

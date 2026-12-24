@@ -1,3 +1,4 @@
+import { RUNNING_KINDS } from "@opscrew/agents";
 import { z } from "zod";
 
 /**
@@ -93,6 +94,14 @@ export const EventLineSchema = z.union([
       .min(1)
       .optional(),
     approve: z.string().optional(),
+    running: z
+      .strictObject({
+        what: z.enum(RUNNING_KINDS),
+        app: z.string().optional(),
+        runId: z.string().optional(),
+        endsAt: z.iso.datetime().optional(),
+      })
+      .optional(),
   }),
 ]);
 

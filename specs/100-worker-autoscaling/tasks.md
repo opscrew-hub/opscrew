@@ -261,7 +261,7 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
     servers there reach the app's private network; what is billed and until when; and how a
     deletion is confirmed. A provider without such a boundary is named with what it offers instead.
   - **Effort:** medium.
-- [ ] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
+- [x] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
   - **Owns:** those packages under `packages/providers/`, their tests, `docs/guide/scaling.md` and
     `docs/e2e-coverage.md`
   - **Accept:** `controllerToken`, with T10018's calls, its probe and the
@@ -273,10 +273,11 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
     aren't unique and the list can lag, the package itself rules out a second server for a name.
     A provider whose first boot is a script, or that has no firewall outside the server, needs its
     own way to the same closed ports, or stays out (from T10020).
-  - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
-    account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
-    its own. Linode, Vultr and Kamatera get no pool of their own: an app there uses a pool at a
-    provider that has one (ADR 0042, 2026-12-23, point 8).
+  - **Which (lead, 2026-12-24, from the documentation read while building):** Scaleway and OVHcloud,
+    which have a boundary inside the user's account, and DigitalOcean with a team of its own for the
+    pool. UpCloud and IONOS don't meet ADR 0042's point 13 and stay out (research.md, "T10012"). They,
+    Linode, Vultr and Kamatera get no pool of their own: an app there uses a pool at a provider that has
+    one (ADR 0042, 2026-12-23, point 8).
   - **The probe** also takes a real server outside the pool, found with the provisioning
     credential, and requires the controller's credential to be refused on it. An empty list proves
     nothing. It refuses an owner's or administrator's credential.

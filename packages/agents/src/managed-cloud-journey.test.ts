@@ -1077,14 +1077,21 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
       await runDesign(deps, {});
       Object.assign(env, { APP_SECRET });
       const held = [...engine.resources];
-      engine.resources = held.filter(
-        (address) => !/(?:service|container_app|web_app)\.app$/.test(address),
-      );
+      const network = { aws: "aws_vpc.main", gcp: "google_compute_network.main" };
+      engine.resources = [
+        ...held.filter((address) => !/(?:service|container_app|web_app)\.app$/.test(address)),
+        { ...network, azure: "azurerm_virtual_network.app" }[CLOUD_OF_0217[runs]],
+      ];
+      const gone = /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s;
+      // Also when an apply that stopped left a state without outputs.
+      const { outputs } = engine;
+      engine.outputs = {};
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toMatch(gone);
+      engine.outputs = outputs;
       await provision();
       engine.resources = held;
-      expect(approvalOf(deps)).toMatch(
-        /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s,
-      );
+      expect(approvalOf(deps)).toMatch(gone);
       const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
       requests.length = 0;
       Object.assign(env, { APP_SECRET: "a-new-one" });
@@ -1531,6 +1538,40 @@ describe("a provision that runs again changes no value (#540)", () => {
     expect(store.values.get("AUTH_SECRET")).toBe("of-another-computer");
   });
 
+  it.each(["ecs-fargate", "ec2-compose", "cloud-run"] as const)(
+    "names the value it makes for a variable that is new to the app: %s",
+    async (compute) => {
+      const id = compute === "cloud-run" ? "gcp" : "aws";
+      const { deps, engine, provision } = await project(id, {
+        setFlags: [`compute=${compute}`],
+        facts: appFacts(["APP_SECRET", "AUTH_SECRET"], []),
+        appServices: {},
+        env: { APP_SECRET },
+      });
+      const made = /OpsCrew makes AUTH_SECRET.*If the app already has one.*opscrew secrets restore/;
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      const { env } = plan.app;
+      const listed = env.filter(({ name }) => name !== "AUTH_SECRET");
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        app: { ...plan.app, env: listed },
+      });
+      await provision();
+      if (compute === "ec2-compose") engine.resources = ["aws_instance.app"];
+      const handler = deps.approvalHandler as ScriptedApprovalHandler;
+      expect(approvalOf(deps)).not.toContain("OpsCrew makes");
+      handler.requests.length = 0;
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      engine.pending = [
+        { address: "example.app", type: "example", name: "app", action: "update", destroys: false },
+      ] as unknown as typeof engine.pending;
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toMatch(made);
+      await provision();
+      expect(approvalOf(deps)).toMatch(made);
+    },
+  );
+
   it("says after a cut what OpsCrew has kept of a service that is gone", async () => {
     const { cloud, engine, provision } = await app("ecs-fargate", "node", "the service");
     engine.apply = async () => ({ ok: false, outputs: {}, log: "the line dropped" });
@@ -1743,6 +1784,7 @@ describe("a database of the user's own (#540)", () => {
     });
     await writeManagedState(deps, plan);
     engine.outputs = { app_endpoint };
+    engine.resources = ["aws_ecs_service.app"];
     store.values.set("DATABASE_URL", OWN);
     await provision();
     expect(JSON.parse(store.values.get("app-env") ?? "{}")).toMatchObject({ DATABASE_URL: OWN });
@@ -2098,13 +2140,19 @@ describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (i
   );
 
   it("writes what the store lost, a new database's password with it", async () => {
-    const { store, provision } = await project(id);
+    const { deps, engine, store, provision } = await project(id);
     await provision();
     store.values.clear();
     await provision();
     expect(store.passwords).toHaveLength(2);
     expect(store.values.get("DATABASE_URL")).toContain(`:${store.passwords[1]}@db.internal`);
     expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
+    if (id === "azure") return;
+    // The state still has the app: only this computer's record says what the value was.
+    engine.resources = [id === "aws" ? "aws_ecs_service.app" : "google_cloud_run_v2_service.app"];
+    store.values.delete("AUTH_SECRET");
+    await provision();
+    expect(approvalOf(deps)).toMatch(/gets AUTH_SECRET from this computer's record/);
   });
 
   it("gives a database made after a destroy its password, also when that run stops halfway", async () => {
@@ -2251,9 +2299,30 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     EC2: { to: "host", design: { setFlags: FLAGS.host } },
   } as const;
   type Step = keyof typeof STEPS;
+  /** What an apply does, by what the state has of it after a cut. */
+  type Done =
+    | "service gone"
+    | "old gone"
+    | "bundle gone"
+    | "database made"
+    | "bundle made"
+    | "definition made"
+    | "new made";
+  /** An apply that stops with only `done`; `outputs: false` when the state has lost them. */
+  interface Halfway {
+    done: readonly Done[];
+    outputs: boolean;
+  }
+  const OLDER = { APP_SECRET: "leaked-before", AUTH_SECRET: "leaked-before" };
 
-  /** The app on AWS at `at`, provisioned once: its stores, its server and what it runs with. */
-  async function appAt(at: Place, { database = false }: { database?: boolean } = {}) {
+  /**
+   * The app on AWS at `at`, provisioned once (not yet with `first: false`): its stores, its server
+   * and what it runs with.
+   */
+  async function appAt(
+    at: Place,
+    { database = false, first = true }: { database?: boolean; first?: boolean } = {},
+  ) {
     const ssm = new Map<string, string>();
     let bundle: string | undefined;
     /** Whether the bundle exists: a deleted one answers with an error for 30 days. */
@@ -2261,7 +2330,15 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     let host: Record<string, string> = {};
     let place: Place = at;
     let password = "";
-    let cut: "the apply stops halfway" | "the terminal closes after the apply" | undefined;
+    let computer = "the first";
+    let cut:
+      | "the apply stops halfway"
+      | "the terminal closes after the apply"
+      | Halfway
+      | undefined;
+    /** The state's addresses, and whether the next apply makes the database or the server anew. */
+    const state = new Set<string>();
+    const anew = { database, server: false };
     let applied = false;
     let refused = false;
     const kept = (name: string | undefined) => {
@@ -2316,36 +2393,71 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     const change = [
       { address: "example.app", type: "example", name: "app", action: "update", destroys: false },
     ] as unknown as typeof engine.pending;
+    const DATABASE = "aws_db_instance.app";
+    const DEFINITION = "aws_ecs_task_definition.app";
+    const BUNDLE_ADDRESS = "aws_secretsmanager_secret.app_env";
     engine.apply = async () => {
       const to = await placeOf();
-      if (to === "bundle") made = "there";
-      else if (made === "there") made = "deleted";
-      if (made === "deleted") bundle = undefined;
-      const { app_endpoint, ...others } = outputs;
-      engine.outputs = {
-        ...(database ? others : {}),
-        app_endpoint,
-        ...(to === "host" ? { instance_public_ip: HOST } : {}),
-      };
-      const types =
-        to === "host"
-          ? ["aws_instance"]
-          : ["aws_ecs_service", ...(to === "bundle" ? ["aws_secretsmanager_secret"] : [])];
-      const nameOf = (type: string) => (type === "aws_secretsmanager_secret" ? "app_env" : "app");
-      engine.resources = types.map((type) => `${type}.${nameOf(type)}`);
+      const halfway = typeof cut === "object" ? cut : undefined;
+      const does = (step: Done) => halfway === undefined || halfway.done.includes(step);
+      const compute = to === "host" ? "aws_instance.app" : "aws_ecs_service.app";
+      state.add("aws_vpc.main");
+      if (does("old gone")) {
+        if (to !== "host" || anew.server) state.delete("aws_instance.app");
+        if (to === "host") state.delete(DEFINITION);
+        anew.server = false;
+      }
+      if (to === "host" && does("service gone")) state.delete("aws_ecs_service.app");
+      if (to !== "bundle" && made === "there" && does("bundle gone")) {
+        made = "deleted";
+        bundle = undefined;
+        state.delete(BUNDLE_ADDRESS);
+      }
+      if (anew.database && does("database made")) {
+        anew.database = false;
+        password = "the-cloud's-own";
+        state.add(DATABASE);
+      }
+      if (to === "bundle" && does("bundle made")) {
+        made = "there";
+        state.add(BUNDLE_ADDRESS);
+      }
+      if (to !== "host" && does("definition made")) state.add(DEFINITION);
+      if (does("new made")) state.add(compute);
+      if (halfway?.outputs === false) engine.outputs = {};
+      if (halfway === undefined) {
+        const { app_endpoint, ...others } = outputs;
+        engine.outputs = {
+          ...(database ? others : {}),
+          app_endpoint,
+          ...(to === "host" ? { instance_public_ip: HOST } : {}),
+        };
+      }
+      engine.resources = [...state];
       await writeManagedState(deps, await readPlan(), {
-        resources: types.map((type) => ({
-          mode: "managed",
-          type,
-          name: nameOf(type),
-          provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
-          instances: [{ attributes: {} }],
-        })),
+        resources: [...state].map((address) => {
+          const [type, name] = address.split(".");
+          return {
+            mode: "managed",
+            type,
+            name,
+            provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
+            instances: [{ attributes: {} }],
+          };
+        }),
       });
       applied = true;
-      return cut === "the apply stops halfway"
+      return cut === "the apply stops halfway" || halfway !== undefined
         ? { ok: false, outputs: {}, log: "the line dropped" }
         : { ok: true, outputs: engine.outputs, log: "" };
+    };
+    /** What the engine plans: the database too while the cloud has none. */
+    const plans = () => {
+      const one = { address: DATABASE, type: "aws_db_instance", name: "app", destroys: false };
+      engine.pending = [
+        ...change,
+        ...(anew.database ? [{ ...one, action: "create" }] : []),
+      ] as unknown as typeof engine.pending;
     };
     const provision = async (input: { planOnly?: boolean } = {}) => {
       applied = false;
@@ -2367,9 +2479,11 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       const { APP_SECRET: _app, AUTH_SECRET: _auth, DATABASE_URL: _url, ...rest } = deps.env;
       Object.assign(deps, { env: { ...rest, ...env } });
     };
-    engine.pending = change;
-    await provision();
-    terminal({});
+    plans();
+    if (first) {
+      await provision();
+      terminal({});
+    }
     const running = (): Record<string, string> =>
       place === "host" ? host : place === "bundle" ? kept(BUNDLE) : Object.fromEntries(ssm);
     const app = {
@@ -2392,7 +2506,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       /** `opscrew design` for `step`; the next `provision` takes it. */
       design: async (step: Step) => {
         await runDesign(deps, { ...STEPS[step].design });
-        engine.pending = change;
+        plans();
         engine.planned.length = 0;
         (deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
       },
@@ -2401,6 +2515,20 @@ describe("a value the running app has, wherever its values move (#540)", () => {
         for (const name of ["app_values.json", "generated_values.json"]) {
           await rm(join(deps.paths.projectHomeDir, name), { force: true });
         }
+      },
+      /** From here on it is computer `name`: each has its own values, and none to begin with. */
+      computer: async (name: string) => {
+        const home = deps.paths.projectHomeDir;
+        await mkdir(join(home, "computers"), { recursive: true });
+        for (const file of ["app_values.json", "generated_values.json"]) {
+          const aside = (who: string) => join(home, "computers", `${who}-${file}`);
+          const text = await readFile(join(home, file), "utf8").catch(() => undefined);
+          if (text !== undefined) await writeFile(aside(computer), text);
+          await rm(join(home, file), { force: true });
+          const its = await readFile(aside(name), "utf8").catch(() => undefined);
+          if (its !== undefined) await writeFile(join(home, file), its);
+        }
+        computer = name;
       },
       /** `opscrew rotate` of everything on another computer, the database's password with it. */
       rotatedElsewhere: () => {
@@ -2413,6 +2541,17 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       },
       cutAt: (now: typeof cut) => {
         cut = now;
+        plans();
+      },
+      /** The next apply makes the server, or the database, anew. */
+      replaces: (what: keyof typeof anew) => {
+        anew[what] = true;
+        if (what === "database") state.delete(DATABASE);
+        plans();
+      },
+      /** What SSM has from before the app was where it is. */
+      older: (values: Record<string, string>) => {
+        for (const one of Object.entries(values)) ssm.set(...one);
       },
       refuse: () => {
         refused = true;
@@ -2519,6 +2658,462 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
       app.terminal({ APP_SECRET });
       expect((await stops(app)).message).toContain("AUTH_SECRET");
+    },
+  );
+
+  /** Every state that a cut leaves of an apply that does `steps`, each after what it needs. */
+  const statesOf = (steps: readonly (readonly [Done, ...Done[]])[]): Done[][] =>
+    steps.reduce<Done[][]>(
+      (states, [step, ...needs]) => [
+        ...states,
+        ...states
+          .filter((done) => needs.every((one) => done.includes(one)))
+          .map((s) => [...s, step]),
+      ],
+      [[]],
+    );
+  /**
+   * The steps from one place to another, with what OpenTofu does before each: the ECS service is
+   * the same with SSM and the bundle, and an EC2 server another one after a change of its size.
+   */
+  const MOVES = [
+    ["ssm", "EC2", [["service gone"], ["old gone", "service gone"], ["new made"]]],
+    [
+      "bundle",
+      "EC2",
+      [["service gone"], ["old gone", "service gone"], ["bundle gone", "old gone"], ["new made"]],
+    ],
+    ["host", "SSM", [["old gone"], ["definition made"], ["new made", "definition made"]]],
+    [
+      "host",
+      "the bundle",
+      [
+        ["old gone"],
+        ["bundle made"],
+        ["definition made", "bundle made"],
+        ["new made", "definition made"],
+      ],
+    ],
+    ["host", "EC2", [["old gone"], ["new made", "old gone"]]],
+    ["ssm", "the bundle", [["bundle made"]]],
+    ["bundle", "SSM", [["bundle gone"]]],
+  ] as const satisfies readonly (readonly [Place, Step, readonly (readonly [Done, ...Done[]])[]])[];
+  const PARTIAL = MOVES.flatMap(([at, step, steps]) =>
+    statesOf([...steps, ["database made"]]).flatMap((done) =>
+      [true, false].map((outputs) => ({
+        at,
+        step,
+        done,
+        outputs,
+        left: `${done.join(", ") || "nothing done"}${outputs ? "" : ", no outputs"}`,
+      })),
+    ),
+  );
+  /**
+   * What the app reads after a cut: the store whose values are its own, SSM where an apply stopped
+   * before the bundle had them, its server, or nothing. `undefined` for a move that went through.
+   */
+  const readsAfter = (at: Place, step: Step, cut: Halfway | undefined) => {
+    const { to } = STEPS[step];
+    if (cut === undefined) return to === "host" ? "host" : "store";
+    const did = (one: Done) => cut.done.includes(one);
+    if (at !== "host") {
+      if (to !== "host") return to === "bundle" && did("bundle made") ? "unfinished" : "store";
+      return !did("service gone") ? "store" : did("new made") ? "host" : "nowhere";
+    }
+    if (to === "host")
+      return did("old gone") && !did("new made") && !cut.outputs ? "nowhere" : "host";
+    if (did("new made")) return to === "bundle" ? "unfinished" : "store";
+    if (!did("old gone") || cut.outputs) return "host";
+    if (did("definition made")) return to === "bundle" ? "unfinished" : "store";
+    return "nowhere";
+  };
+  /** The app `at` one place, whose apply towards `step` stopped with `halfway`. */
+  const stoppedAt = async (
+    at: Place,
+    step: Step,
+    { done, outputs }: Halfway,
+    { database = true }: { database?: boolean } = {},
+  ) => {
+    const app = await appAt(at, { database });
+    if (at !== "host") app.rotatedElsewhere();
+    if (at !== "ssm") app.older(OLDER);
+    const before = app.running();
+    await app.design(step);
+    // A size of the server that AWS changes only with a new one, and a database made anew.
+    if (at === "host" && step === "EC2") app.replaces("server");
+    if (done.includes("database made")) app.replaces("database");
+    app.cutAt({ done, outputs });
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    return { app, before };
+  };
+
+  it.each(PARTIAL)(
+    "stays from $at to $step after a cut: $left",
+    async ({ at, step, ...halfway }) => {
+      const { app, before } = await stoppedAt(at, step, halfway);
+      await app.provision();
+      const { DATABASE_URL: url, ...values } = app.running();
+      const { DATABASE_URL: _url, ...others } = before;
+      expect(values).toEqual(others);
+      expect(url).toContain(`:${app.password()}@`);
+      await stays(app, app.running(), app.password());
+    },
+  );
+
+  it.each(
+    PARTIAL.filter(({ done }) => !done.includes("database made")).flatMap((one) =>
+      [true, false].map((database) => ({ ...one, database })),
+    ),
+  )(
+    "is never another one on a second computer, from $at to $step after a cut: $left (with a database: $database)",
+    async ({ at, step, database, ...halfway }) => {
+      const { app, before } = await stoppedAt(at, step, halfway, { database });
+      await app.otherComputer();
+      app.engine.planned.length = 0;
+      (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
+      app.terminal({ APP_SECRET: before.APP_SECRET ?? "" });
+      const reads = readsAfter(at, step, halfway);
+      // SSM never had the address of a server's database.
+      const unknown = reads === "unfinished" && at === "host" && database;
+      if (reads === "host" || reads === "nowhere" || unknown) {
+        const { message, hint } = await stops(app);
+        expect(message).toMatch(
+          database
+            ? halfway.outputs
+              ? /doesn't have the password OpsCrew gave the app's database/
+              : /can't tell from here what the running app has in DATABASE_URL/
+            : reads === "host"
+              ? /The app has AUTH_SECRET on its EC2 server/
+              : /neither a service nor a server.*AUTH_SECRET/,
+        );
+        expect(hint).toContain("opscrew secrets restore");
+        return;
+      }
+      await app.provision();
+      expect(app.running()).toEqual(before);
+      const said = approvalOf(app.deps);
+      expect(said).not.toContain("OpsCrew makes");
+      if (reads === "unfinished") {
+        expect(said).toMatch(FROM_SSM);
+        expect(said).not.toContain("the app has now");
+      }
+    },
+  );
+
+  const FROM_SSM = /The app gets [^.]*AUTH_SECRET[^.]* from SSM Parameter Store, .*older one/;
+  const MADE =
+    /OpsCrew makes [^.]*AUTH_SECRET[^.]*\. If the app already has one.*opscrew secrets restore/;
+  /** Without the database: a computer that lacks its password stops on a server anyway. */
+  const SECOND = [
+    ...PARTIAL.filter(({ done }) => !done.includes("database made")),
+    ...MOVES.map(([at, step]) => ({ at, step, done: undefined, outputs: true, left: "no cut" })),
+  ];
+
+  it.each(SECOND)(
+    "is never replaced without a word on a second computer that provisioned the app before, from $at to $step: $left",
+    async ({ at, step, done, outputs }) => {
+      const app = await appAt(at);
+      if (at !== "ssm") app.older(OLDER);
+      await app.computer("the second");
+      if (at === "host") {
+        // It gave the app only a value of the user's own, before the plan listed the other.
+        const plan = await readArtifact("plan", app.deps.paths.files.plan);
+        await writeAppValues(app.deps, plan, { app: { APP_SECRET }, build: {} });
+      } else await app.provision();
+      await app.computer("the first");
+      const before = app.running();
+      await app.design(step);
+      if (at === "host" && step === "EC2") app.replaces("server");
+      const cut = done === undefined ? undefined : { done, outputs };
+      app.cutAt(cut);
+      const { message } = await stopOf(app.provision());
+      expect(message === "it didn't stop").toBe(cut === undefined);
+      app.cutAt(undefined);
+
+      await app.computer("the second");
+      (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
+      app.terminal({ APP_SECRET });
+      await app.provision({ planOnly: true });
+      const planned = app.deps.reporter.text();
+      await app.provision();
+      const said = approvalOf(app.deps);
+      const reads = readsAfter(at, step, cut);
+      const same = app.running().AUTH_SECRET === before.AUTH_SECRET;
+      if (reads === "store") {
+        expect(app.running()).toEqual(before);
+        expect(said).not.toMatch(/OpsCrew makes|older one/);
+        return;
+      }
+      const line = reads === "host" ? MADE : /The app gets [^.]*AUTH_SECRET[^.]* from .*older one/;
+      expect([same, planned]).toEqual([reads !== "host" && same, expect.stringMatching(line)]);
+      expect(said).toMatch(line);
+      expect(said).not.toContain("the app has now");
+      for (const value of [...Object.values(before), ...Object.values(app.running())]) {
+        expect([planned, said].join()).not.toContain(value);
+      }
+    },
+  );
+
+  it("isn't what the app has now when SSM refused a newer one and another computer goes on", async () => {
+    const app = await appAt("host", { first: false });
+    app.terminal({ APP_SECRET: "a{{b}}c" });
+    await app.provision();
+    app.terminal({});
+    app.older(OLDER);
+    await app.design("the bundle");
+    app.cutAt({ done: ["old gone", "bundle made", "definition made", "new made"], outputs: true });
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    await app.otherComputer();
+    // Back to SSM, too, whose values are as old.
+    for (const step of ["SSM", "the bundle"] as const) {
+      await app.design(step);
+      await app.provision({ planOnly: true });
+      const said = app.deps.reporter.text();
+      expect(said).toMatch(FROM_SSM);
+      expect(said).not.toContain("the app has now");
+    }
+    await app.provision();
+    expect(approvalOf(app.deps)).toMatch(FROM_SSM);
+  });
+
+  it("stays this computer's on the way to EC2 while a part of the old service stands", async () => {
+    const done = ["service gone", "old gone", "bundle gone"] as const;
+    const { app, before } = await stoppedAt("bundle", "EC2", { done, outputs: true });
+    app.engine.resources = [...(app.engine.resources ?? []), "aws_iam_role.lambda_exec"];
+    await app.provision();
+    expect(app.running()).toEqual(before);
+    const said = approvalOf(app.deps);
+    expect(said).toMatch(/gets APP_SECRET and AUTH_SECRET from this computer's record/);
+    expect(said).toMatch(/SSM Parameter Store has (another|others)/);
+  });
+
+  it("is named where a store has another one than this computer's while the app runs nowhere", async () => {
+    const done = ["service gone", "old gone"] as const;
+    for (const step of ["EC2", "SSM"] as const) {
+      const { app, before } = await stoppedAt("ssm", "EC2", { done, outputs: true });
+      app.older({ AUTH_SECRET: "rotated-since" });
+      await app.design(step);
+      await app.provision();
+      expect(app.running()).toEqual(before);
+      const said = approvalOf(app.deps);
+      expect(said).toMatch(/gets AUTH_SECRET from this computer's record.*Store has another/);
+      expect(said).not.toMatch(/gets [^.]*APP_SECRET/);
+    }
+  });
+
+  it("is named where this computer's record has another one than the store the app leaves", async () => {
+    for (const [at, step] of FROM_STORES) {
+      const app = await appAt(at);
+      app.put("AUTH_SECRET", "rotated-elsewhere");
+      await app.design(step);
+      await app.provision();
+      expect(app.running()).toMatchObject({ APP_SECRET, AUTH_SECRET: "rotated-elsewhere" });
+      expect(approvalOf(app.deps)).toMatch(
+        /gets AUTH_SECRET from [^.]*, where the app reads it now\. This computer's record has another/,
+      );
+    }
+  });
+
+  it("is named where only this computer's record can say what the app's server has", async () => {
+    for (const step of ["SSM", "the bundle"] as const) {
+      const app = await appAt("host");
+      await app.design(step);
+      await app.provision();
+      expect(approvalOf(app.deps)).toMatch(
+        /gets APP_SECRET and AUTH_SECRET from this computer's record, .*older one/,
+      );
+    }
+  });
+
+  it("is named where the app's server may have it and this computer doesn't", async () => {
+    for (const step of ["SSM", "the bundle"] as const) {
+      const app = await appAt("host");
+      await app.design(step);
+      const plan = await readArtifact("plan", app.deps.paths.files.plan);
+      const optional = {
+        name: "SENTRY_DSN",
+        source: "user",
+        secret: true,
+        optional: true,
+      } as const;
+      plan.app.env.push(optional);
+      await writeArtifact("plan", app.deps.paths.files.plan, plan);
+      await app.provision();
+      expect(approvalOf(app.deps)).toMatch(
+        /SENTRY_DSN has no value here, so the app uses the default.*bring the record first/,
+      );
+    }
+  });
+
+  it("isn't said to come from the record where OpsCrew works it out anew", async () => {
+    const app = await appAt("host");
+    await app.design("SSM");
+    const plan = await readArtifact("plan", app.deps.paths.files.plan);
+    plan.app.env.push({ name: "APP_URL", source: "derived", secret: true });
+    await writeArtifact("plan", app.deps.paths.files.plan, plan);
+    const file = join(app.deps.paths.projectHomeDir, "app_values.json");
+    const record = JSON.parse(await readFile(file, "utf8"));
+    record.app.APP_URL = "https://before.example.com";
+    await writeFile(file, JSON.stringify(record));
+    await app.provision();
+    expect(app.running().APP_URL).not.toBe("https://before.example.com");
+    expect(approvalOf(app.deps)).toMatch(
+      /gets APP_SECRET and AUTH_SECRET from this computer's record/,
+    );
+  });
+
+  it.each(
+    (["ssm", "bundle", "host"] as const).flatMap((at) =>
+      statesOf([
+        ["database made"],
+        ...(at === "bundle"
+          ? ([
+              ["bundle made"],
+              ["definition made", "bundle made"],
+              ["new made", "definition made"],
+            ] as const)
+          : at === "ssm"
+            ? ([["definition made"], ["new made", "definition made"]] as const)
+            : ([["new made"]] as const)),
+      ]).map((done) => ({ at, done, left: done.join(", ") || "only the network" })),
+    ),
+  )("is in place at $at when the first apply stopped with: $left", async ({ at, done }) => {
+    const app = await appAt(at, { database: true, first: false });
+    app.cutAt({ done, outputs: false });
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    await app.provision();
+    app.terminal({});
+    const values = app.running();
+    expect(values).toMatchObject({ APP_SECRET, AUTH_SECRET: expect.stringMatching(/.{20}/) });
+    expect(values.DATABASE_URL).toContain(`:${app.password()}@`);
+    await stays(app, values, app.password());
+  });
+
+  it.each(MOVES.filter(([at]) => at !== "ssm"))(
+    "is never an older one from %s to %s after a cut of a run that gave another",
+    async (at, step, steps) => {
+      for (const done of statesOf(steps)) {
+        const app = await appAt(at, { database: true });
+        app.older(OLDER);
+        const before = app.running();
+        await app.design(step);
+        if (at === "host" && step === "EC2") app.replaces("server");
+        app.terminal({ APP_SECRET: "of-the-terminal" });
+        app.cutAt({ done, outputs: true });
+        await expect(app.provision()).rejects.toThrow();
+        app.cutAt(undefined);
+        app.terminal({});
+        await app.provision();
+        expect([done, app.running()]).toEqual([done, before]);
+        await stays(app, before, app.password());
+      }
+    },
+  );
+
+  it("is the store's while Lambda waits for the app's first image", async () => {
+    const { deps, engine, store, provision } = await project("aws", {
+      setFlags: ["compute=lambda-web"],
+      facts: appFacts(["APP_SECRET", "AUTH_SECRET"], []),
+      appServices: {},
+      env: { APP_SECRET },
+    });
+    await provision();
+    engine.resources = ["aws_ecr_repository.app", "aws_iam_role.lambda_exec"];
+    store.values.set("AUTH_SECRET", "rotated-elsewhere");
+    await provision();
+    expect(store.values.get("AUTH_SECRET")).toBe("rotated-elsewhere");
+    for (const name of ["app_values.json", "generated_values.json"]) {
+      await rm(join(deps.paths.projectHomeDir, name), { force: true });
+    }
+    await provision();
+    expect(store.values.get("AUTH_SECRET")).toBe("rotated-elsewhere");
+  });
+
+  it("isn't looked for in SSM when an app's first EC2 server wasn't made", async () => {
+    const app = await appAt("host", { first: false });
+    app.cutAt({ done: [], outputs: false });
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    app.refuse();
+    await app.provision();
+    expect(app.running()).toMatchObject({ APP_SECRET });
+  });
+
+  it("comes from the store where the record lacks it, and the approval says so", async () => {
+    const { app } = await stoppedAt("host", "EC2", { done: ["old gone"], outputs: false });
+    const record = await readAppValues(app.deps);
+    const { APP_SECRET: _lost, ...rest } = record?.app ?? {};
+    const plan = await readArtifact("plan", app.deps.paths.files.plan);
+    await rm(join(app.deps.paths.projectHomeDir, "app_values.json"), { force: true });
+    await writeAppValues(app.deps, plan, { app: rest, build: {} });
+    app.older({ APP_SECRET: "only-in-ssm" });
+    await app.provision();
+    expect(app.running()).toEqual({ ...rest, APP_SECRET: "only-in-ssm" });
+    expect(approvalOf(app.deps)).toMatch(
+      /gets APP_SECRET from SSM Parameter Store, .*older one: this computer's record doesn't have it/,
+    );
+  });
+
+  it("stops where the record lacks it and the store can't be read", async () => {
+    const { app } = await stoppedAt("host", "EC2", { done: ["old gone"], outputs: false });
+    const plan = await readArtifact("plan", app.deps.paths.files.plan);
+    const { APP_SECRET: _lost, ...rest } = (await readAppValues(app.deps))?.app ?? {};
+    await rm(join(app.deps.paths.projectHomeDir, "app_values.json"), { force: true });
+    await writeAppValues(app.deps, plan, { app: rest, build: {} });
+    app.refuse();
+    app.engine.planned.length = 0;
+    (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
+    const { message } = await stops(app);
+    expect(message).toContain("APP_SECRET");
+    expect(message).not.toMatch(/the app has/i);
+  });
+
+  it("stays in the bundle after a cut when SSM can't take it and has an older one", async () => {
+    const app = await appAt("host", { first: false });
+    app.terminal({ APP_SECRET: "a{{b}}c" });
+    await app.provision();
+    app.terminal({});
+    app.older(OLDER);
+    const before = app.running();
+    await app.design("the bundle");
+    app.cutAt({ done: ["old gone", "bundle made", "definition made", "new made"], outputs: true });
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    await app.provision();
+    await stays(app, before, app.password());
+  });
+
+  it("isn't rotated while the bundle has no value yet", async () => {
+    const app = await appAt("ssm", { database: true });
+    const before = app.running();
+    await app.design("the bundle");
+    app.cutAt("the terminal closes after the apply");
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    const plan = await readArtifact("plan", app.deps.paths.files.plan);
+    for (const name of ["database", "app:AUTH_SECRET"]) {
+      const { engine } = app;
+      const { message } = await stopOf(rotateCloudAppSecrets(app.deps, plan, [name], { engine }));
+      expect(message).toMatch(/no value yet.*Nothing was rotated/s);
+    }
+    await app.provision();
+    await stays(app, before, app.password());
+  });
+
+  it.each([
+    ["ssm", "the bundle"],
+    ["bundle", "SSM"],
+  ] as const)(
+    "needs a deploy right after from %s to %s, and the approval says so",
+    async (at, step) => {
+      const app = await appAt(at);
+      await app.design(step);
+      await app.provision();
+      expect(approvalOf(app.deps)).toMatch(/deploy right after/i);
     },
   );
 

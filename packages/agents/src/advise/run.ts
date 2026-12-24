@@ -20,6 +20,7 @@ import { targetOf } from "../shared/servers";
 import { cloudAdvice } from "./cloud";
 import { type ReadingsOptions, readAdvice } from "./readings";
 import { autoscalingRules } from "./rules/autoscaling";
+import { benchmarkRules } from "./rules/benchmark";
 import { capacityRules } from "./rules/capacity";
 import { componentRules } from "./rules/components";
 import { costRules } from "./rules/cost";
@@ -49,6 +50,7 @@ const RULES = [
   databaseRules,
   upkeepRules,
   componentRules,
+  benchmarkRules,
 ];
 
 /** The proposals that change the servers: none while a move is in progress. */

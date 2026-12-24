@@ -197,7 +197,9 @@ export async function storeEc2ComposeDeploySecrets(
     ...(edgeOriginToken !== undefined ? { edgeOriginToken } : {}),
     ...(cloudflareDnsToken !== undefined ? { cloudflareDnsToken } : {}),
   });
-  await setDeploySecrets(deps, input.github, plan, secrets, environment.names, "provision");
+  await setDeploySecrets(deps, input.github, plan, secrets, environment.names, "provision", {
+    ...(environment.notes === undefined ? {} : { notes: environment.notes }),
+  });
 
   if (
     edgeOriginToken !== undefined &&

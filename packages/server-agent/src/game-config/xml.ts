@@ -75,7 +75,7 @@ interface XmlValue extends Mark {
   readonly element: string;
 }
 
-interface XmlElement {
+export interface XmlElement {
   readonly name: string;
   readonly attributes: Map<string, XmlValue>;
   readonly children: XmlElement[];
@@ -83,7 +83,7 @@ interface XmlElement {
   text?: XmlValue;
 }
 
-interface XmlScan extends Scan {
+export interface XmlScan extends Scan {
   readonly root: XmlElement;
 }
 
@@ -258,7 +258,7 @@ function scan(text: string): XmlScan | ConfigRefusal {
 // One value.
 // ---------------------------------------------------------------------------------------------
 
-function plainText(text: string, value: XmlValue | undefined): string | undefined {
+export function plainText(text: string, value: XmlValue | undefined): string | undefined {
   if (value === undefined) return undefined;
   if (value.inner === undefined) return "";
   const plain = unescapeXml(text.slice(value.inner.start, value.inner.end));

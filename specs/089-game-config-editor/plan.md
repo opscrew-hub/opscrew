@@ -464,7 +464,8 @@ Two edits to Principle I's game-server bullet:
   is `lua`'s shape with `//` comments, so `lua` takes both marks and `.cfg`. Project CARS writes
   `name : "My Server"` at the top level, which is `sii`'s line without its blocks, so `sii` takes
   `.cfg` and pointers of one name.
-- **OpenRA stays refused** until its file is confirmed: the survey found no default file to read.
+- **OpenRA** has a format of its own, `miniyaml` (FR-8990), read from the game's source: the survey found no
+  default file.
 
 ### D16. What the survey says about each file (#565)
 

@@ -50,6 +50,11 @@
  * `shares` never counts it as the last app. `inspectHost` with `rootImage` reads the records there.
  * `planJoin` (feature 095) lets the first app authorize a second app's deploy key from its join
  * request: a `join` plan of that one step, so the second app needs none of the first app's files.
+ * The benchmark of a server (feature 106): `inspectBenchmark` reads its hardware and load, and
+ * `startBenchmark` runs an approved `BenchmarkPlan` in a transient unit that brings its tools and
+ * throwaway databases and removes every one of them however it ends, but for its report, which waits
+ * in memory to be fetched for a day at most; `readBenchmark` follows it and
+ * `stopBenchmark` ends it. It is no host plan: it leaves nothing on the server.
  * See `specs/009-own-server/contracts/host-adapter.md`,
  * `specs/013-component-model/contracts/components.md`,
  * `specs/015-environments-runners/contracts/runners.md`,
@@ -127,13 +132,58 @@ export {
   scalesWeb,
 } from "./autoscale";
 export {
-  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   autoscalePoolStepScripts,
   autoscalePoolTokenFile,
   planPoolCredential,
+  poolCredentialDisclosure,
   poolCredentialText,
 } from "./autoscale-pool";
 export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";
+export {
+  BENCHMARK_STOPS,
+  type BenchmarkEvent,
+  type BenchmarkReading,
+  type BenchmarkRefusal,
+  type BenchmarkRemoval,
+  type BenchmarkStart,
+  dropRootImage,
+  parseBenchmarkEvent,
+  type RunningBenchmark,
+  readBenchmark,
+  rootImageMissing,
+  runningBenchmark,
+  startBenchmark,
+  stopBenchmark,
+} from "./benchmark";
+export {
+  BENCHMARK_DIR,
+  BENCHMARK_LABEL,
+  BENCHMARK_UNIT,
+  type BenchmarkContainerFact,
+  type BenchmarkFacts,
+  BenchmarkFactsSchema,
+  BenchmarkRunIdSchema,
+  busyStealPercent,
+  inspectBenchmark,
+  parseBenchmarkLook,
+} from "./benchmark-look";
+export {
+  type BenchmarkPlan,
+  BenchmarkPlanSchema,
+  type BenchmarkServiceStep,
+  type BenchmarkServiceTest,
+  type BenchmarkTest,
+  type BenchmarkTestKind,
+  BenchmarkTestSchema,
+  benchmarkPlanHash,
+} from "./benchmark-plan";
+export {
+  imagesOf,
+  packagesFor,
+  REPORT_WAIT_SECONDS,
+  renderBenchmarkScript,
+  secretVariable,
+} from "./benchmark-script";
 export {
   CANARY_ACTIONS,
   type CanaryAction,

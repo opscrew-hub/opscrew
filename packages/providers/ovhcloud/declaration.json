@@ -11,6 +11,14 @@
     "commands": ["ovhcloud", "openstack"],
     "configDirs": []
   },
+  "controllerToken": {
+    "envVars": [
+      "OPSCREW_CONTROLLER_OVH_CLIENT_ID",
+      "OPSCREW_CONTROLLER_OVH_CLIENT_SECRET",
+      "OPSCREW_CONTROLLER_OVH_PROJECT_ID"
+    ],
+    "setup": "Make a Public Cloud project for them alone, and a service account whose IAM policy has that project as its only resource and only the actions that OpsCrew's guide on OVHcloud lists. Activate the region in the project, and keep the account's ID, its secret and the ID of the project."
+  },
   "volume": {
     "minGb": 10,
     "maxGb": 12000,

@@ -1,6 +1,8 @@
 import type { PlannedResourceJson } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
+import declaration from "../declaration.json";
 import { definition } from "./definition";
+import { scalewayServerPool } from "./pool";
 
 describe("scaleway provider definition", () => {
   it("exposes contract v1 metadata, keyless vendored module files, and SecOps rules/attachment checks", () => {
@@ -58,6 +60,16 @@ describe("scaleway provider definition", () => {
     ]);
     expect(definition.texts.secops.attached(server, [securityGroup], {})).toBe(true);
     expect(definition.texts.secops.sshKeyAttribute).toBe("cloud_init");
+  });
+
+  it("has servers on demand, with a key of their own and the project it is for", () => {
+    expect(definition.serverPool).toBe(scalewayServerPool);
+    expect(definition.offering.billing).toMatchObject({ counts: "started-hour" });
+    expect(declaration.controllerToken.envVars).toEqual([
+      "OPSCREW_CONTROLLER_SCW_SECRET_KEY",
+      "OPSCREW_CONTROLLER_SCW_PROJECT_ID",
+    ]);
+    expect(declaration.controllerToken.setup).toContain("InstancesFullAccess on that project");
   });
 
   it("declares volume pricing, builds volume module arguments, and passes volume_ids to the server module", () => {

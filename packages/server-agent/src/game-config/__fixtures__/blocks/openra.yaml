@@ -1,0 +1,21 @@
+# Made for OpsCrew's tests, in the shape of OpenRA's settings.yaml.
+Server:
+	Name: OpsCrew fixture server
+	ListenPort: 1234
+	AdvertiseOnline: False
+	Password: {{FAKE:generic-password:openra}}
+	Map: 0123456789abcdef # the first map
+	TeamRules: Room \#1
+	QuitMessage:
+	JoinChatDelay: 5000
+
+Player:
+	Name: Commander
+	Hotkeys:
+		Pause: P
+		Produce: Q
+	Color: \ blue \
+
+Game:
+    UIScale: 1.25
+    ShowShellmap: True

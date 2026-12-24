@@ -13,6 +13,7 @@ import {
   type GameConfigAdapter,
   isConfigRefusal,
   MAX_CONFIG_SETTINGS,
+  patchOfEmpty,
   TooManyItems,
 } from "./adapter";
 import {
@@ -38,12 +39,17 @@ export interface IniDoc extends LineDoc {
   /**
    * Per lower-case section (`""` for the globals): the line index a missing key goes before, right
    * after the last header or key line of the section's last block; `undefined` when that line
-   * is one the agent leaves as it is.
+   * is one the agent leaves as it is, and for a section that only a header the agent doesn't read
+   * as its own may name.
    */
   ends: Map<string, number | undefined>;
+  /** Whether a new section can go after the last line: not after one that the next may continue. */
+  open: boolean;
 }
 
-const SECTION = /^\[([^\]]+)\]$/;
+export const SECTION = /^\[([^\]]+)\]$/;
+/** A section's name that a new header can hold: no space at its ends, and nothing that ends it. */
+const NEW_SECTION = /^(?! )[ !#-Z^-z~]{1,256}(?<! )$/;
 /** The longest section name: every setting in the section carries it, in a small heap. */
 const MAX_SECTION = 1024;
 // A value stays on its line and keeps its meaning: no control characters or line separators, no
@@ -69,7 +75,10 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
   const ends = new Map<string, number | undefined>([["", 0]]);
   const joined = joinedLines(file.lines);
   let scope = "";
-  /** The section behind a `|` since the last header: the keys after it may be in either. */
+  /**
+   * The section behind a `|`, or in a header with a note, since the last header: the keys after it
+   * may be in either.
+   */
   let other: string | undefined;
   const add = (entry: Omit<LineEntry, "scope" | "joined">, sure: boolean) => {
     const { key, line, valueStart, valueEnd, quoted } = entry;
@@ -79,6 +88,10 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
     put(scope, !sure || other !== undefined);
     if (other !== undefined) put(other, true);
     if (entries.length > MAX_CONFIG_SETTINGS) throw new TooManyItems();
+  };
+  /** The section is neither there for sure nor missing, unless a header of its own says more. */
+  const unsure = (name: string) => {
+    if (!ends.has(name)) ends.set(name, undefined);
   };
   for (const [index, { text }] of file.lines.entries()) {
     const trimmed = text.trim();
@@ -94,6 +107,8 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
         scope = header[1].toLowerCase();
         other = undefined;
         ends.set(scope, index + 1);
+        // A game may trim `[ Server ]` or cut a note after it, and then a new `[Server]` is a second.
+        unsure(scope.trim());
       } else {
         const span = splitKeyValue(text);
         if (!span) return { code: "unsupported-content", line: index + 1 };
@@ -101,6 +116,16 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
         const quoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"');
         add({ ...span, line: index, quoted }, sure);
         ends.set(scope, sure && other === undefined ? index + 1 : undefined);
+        // `[Server] ; a=b`: a game that cuts the note has a header here, and the next keys in it.
+        const [, near, note] = /^\[([^\]]*)\]\s*(;|#|\/\/)?/.exec(trimmed) ?? [];
+        if (near !== undefined) {
+          if (near.length > MAX_SECTION) return { code: "unsupported-content", line: index + 1 };
+          unsure(near.trim().toLowerCase());
+          if (note !== undefined) {
+            other = near.trim().toLowerCase();
+            ends.set(scope, undefined);
+          }
+        }
       }
     }
     for (const part of parts) {
@@ -109,12 +134,14 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
         return { code: "unsupported-content", line: index + 1 };
       }
       const key = part.slice(0, part.indexOf("=")).trim();
-      if (section !== undefined) other = section.toLowerCase();
-      else add({ key, line: index, valueStart: 0, valueEnd: 0, quoted: false }, false);
+      if (section !== undefined) {
+        other = section.toLowerCase();
+        unsure(other);
+      } else add({ key, line: index, valueStart: 0, valueEnd: 0, quoted: false }, false);
       ends.set(scope, undefined);
     }
   }
-  return { format: "ini", file, entries, ends };
+  return { format: "ini", file, entries, ends, open: joined[joined.length - 1] === true };
 }
 
 /** The line a one-member pointer is on, its value's members, and the raw text they are in. */
@@ -188,7 +215,10 @@ function locate(doc: IniDoc, pointer: string): LineSpot {
   }
   const spot = second === undefined ? locateKey(doc, "", first) : locateKey(doc, first, second);
   if (member === undefined || typeof spot === "string") return spot;
-  return "line" in spot ? locateMember(doc, spot, member) : { ...spot, at: undefined };
+  // The packed value itself is missing, and a member alone can't stand for it.
+  return "line" in spot
+    ? locateMember(doc, spot, member)
+    : { scope: spot.scope, key: member, at: undefined };
 }
 
 function locateKey(doc: IniDoc, section: string, key: string): LineSpot {
@@ -198,7 +228,12 @@ function locateKey(doc: IniDoc, section: string, key: string): LineSpot {
     (entry) => entry.scope === scope && entry.key.toLowerCase() === wanted,
   );
   const [only] = matches;
-  if (!only) return { scope, key, at: doc.ends.get(scope) };
+  if (!only) {
+    // A section that isn't there goes at the end of the file.
+    return doc.ends.has(scope) || doc.open || !NEW_SECTION.test(section)
+      ? { scope, key, at: doc.ends.get(scope) }
+      : { scope, key, at: doc.file.lines.length, section };
+  }
   if (matches.length > 1 || only.key !== key) return "ambiguous";
   return only.joined ? "opaque" : only;
 }
@@ -220,12 +255,13 @@ const lineRules: LineFormat<IniDoc> = {
 /**
  * Reads and patches INI files. A patch keeps the key, the spacing around `=`, the line ending and
  * double quotes around an old value; a missing key goes at the end of its section's last block,
- * and a missing section is refused.
+ * and a missing section goes, with its new keys, at the end of the file (spec FR-8987).
  */
 export const iniAdapter: GameConfigAdapter<IniDoc> = {
   id: "ini",
-  version: 1,
+  version: 2,
   parse,
+  create: (set, fields) => patchOfEmpty(iniAdapter, set, fields),
   read: (doc, fields) => readLines(lineRules, doc, fields),
   patch(doc, set, fields) {
     const bytes = patchLines(lineRules, doc, set, fields);

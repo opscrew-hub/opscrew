@@ -311,11 +311,12 @@ export async function runAzureProvision(
   /** A deploy only adds to the settings of a web app that stays, so none of the others get lost. */
   const adds =
     runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
-  const gone = runs === undefined && Object.keys(before).length > 0 && !held.includes(SERVER);
+  const server = held.includes(SERVER);
+  const applied = held.length > 0 || Object.keys(before).length > 0;
   const there = await deployedParts(deps, plan, target.compute);
   /** The apply makes the app anew, so its domain still points at the old one, or at none. */
   const moves =
-    gone ||
+    (applied && runs === undefined && !server) ||
     earlierWebApp ||
     (runs !== undefined && runs.computeKind !== target.compute) ||
     (there !== undefined && deletedParts(there, partsOfTarget(target, plugin)).has("compute"));
@@ -347,9 +348,10 @@ export async function runAzureProvision(
       plugin,
       connector: vault,
       outputs: withCache(before),
+      held,
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
       running,
-      gone,
+      server,
       unread: async () => earlierServer,
       ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
       region: target.region,
