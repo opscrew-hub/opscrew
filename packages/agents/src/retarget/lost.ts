@@ -47,6 +47,7 @@ import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { appImageOf, imageReference } from "../promote/image";
 import { readPromotion } from "../promote/record";
+import type { LargerApproval } from "../provision/pool-from-here";
 import {
   assembleAppEnv,
   type GeneratedValues,
@@ -597,7 +598,7 @@ async function versionLine(session: MoveSession): Promise<string> {
  * The one approval that gives the lost server up, before anything is created or recorded: a
  * `remote-exec` request bound to the SHA-256 of all it says, with `app` typed. The plans after it
  * are approved by their own hashes as in any move.
- * @returns the approval's hash, under which the servers on demand it lists (`pool`) are deleted.
+ * @returns the approval, under which the servers on demand it lists (`pool`) are deleted.
  * @throws OpsCrewError `APPROVAL_REFUSED`, naming how to give it, with nothing changed.
  */
 export async function approveLost(
@@ -615,7 +616,7 @@ export async function approveLost(
     /** The servers on demand that go first. */
     pool?: LostPool | undefined;
   },
-): Promise<string> {
+): Promise<LargerApproval> {
   const { deps, plan } = session;
   const { proof, data, flags } = input;
   const { empty, copy } = data;
@@ -658,12 +659,11 @@ export async function approveLost(
     ...(comesBack ? ["", comesBackText(plan, from)] : []),
     ...rotationText(plan, flags),
   ].join("\n");
-  const hash = sha256Hex(
-    canonicalJson({ environment: deps.paths.environment, target: plan.target, empty, details }),
-  );
+  const bound = { environment: deps.paths.environment, target: plan.target, empty, details };
+  const hash = sha256Hex(canonicalJson(bound));
   const approval = await deps.approvals.request({
     kind: "remote-exec",
-    title: `${SERVER_LOST_TITLE} set ${name} up again without it`,
+    title: `${SERVER_LOST_TITLE} set ${name} up again without it${input.pool?.deletes === true ? ", and delete its servers on demand" : ""}`,
     details,
     planHash: hash,
     allowDestroy: true,
@@ -685,7 +685,7 @@ export async function approveLost(
     decision: "approved",
     detail: `${old} counts as lost (proof: ${proof.proof}). ${proof.lines.join(" ")}${copy === undefined ? "" : ` Its data comes back from the copy ${copy.id} (record ${copy.sha256}).`}`,
   });
-  return hash;
+  return { kind: "remote-exec", hash, bound };
 }
 
 /**

@@ -499,24 +499,45 @@ export function planAppGone(
   };
 }
 
-/** A larger plan's approval with a deletion's lines and hash in it, when it is a `remote-exec`. */
+/** The approval of something larger that a deletion is part of, whose `details` the user read. */
 export interface LargerApproval {
-  hash: string;
   kind: "remote-exec";
+  /** The approved hash: the SHA-256 of `bound` as canonical JSON. */
+  hash: string;
+  /** All that approval is bound to. Its `details` hold the deletion's lines and its hash. */
+  bound: Readonly<Record<string, unknown>> & { readonly details: string };
 }
 
 /**
- * Stops unless the user approved `approved` with deletions: an infrastructure plan's hash, or the
- * `remote-exec` approval a caller names as such.
+ * Stops unless the user approved `deletion`, with deletions allowed: by its own hash, or in the
+ * larger approval `approved`. That one counts only when its hash is really that of a text with
+ * `deletion`'s hash in it, whatever its caller says.
  * @throws OpsCrewError `PLAN_NOT_APPROVED` or `DESTROY_NOT_APPROVED`.
  */
 export async function assertPoolApproval(
   deps: Pick<PhaseDeps, "approvals" | "audit">,
-  approved: string | LargerApproval,
+  deletion: Pick<PoolDeletion, "hash">,
+  approved?: LargerApproval,
 ): Promise<void> {
-  if (typeof approved === "string") {
-    await deps.approvals.assertApprovedPlan(approved, { allowDestroy: true });
+  if (approved === undefined) {
+    await deps.approvals.assertApprovedPlan(deletion.hash, { allowDestroy: true });
     return;
+  }
+  const { hash, bound } = approved;
+  if (sha256Hex(canonicalJson(bound)) !== hash || !bound.details.includes(deletion.hash)) {
+    await deps.audit.append({
+      kind: "approval",
+      actor: "opscrew",
+      action: approved.kind,
+      target: hash,
+      decision: "refused",
+      detail: `the approval didn't name this deletion of servers on demand (${deletion.hash})`,
+    });
+    throw new OpsCrewError(
+      "PLAN_NOT_APPROVED",
+      "This deletes servers on demand, but what you approved doesn't name them. Nothing was deleted.",
+      { hint: "Run the command again: it lists them and asks for your approval." },
+    );
   }
   const { allowDestroy } = await deps.approvals.assertApprovedRemoteExec(approved.hash);
   if (allowDestroy === true) return;
@@ -536,9 +557,9 @@ export async function assertPoolApproval(
 }
 
 /**
- * Deletes what the approval `approved` named: `deletion`'s own hash, or that of a larger plan
- * whose approval had `deletion`'s lines and hash in it. Once the provider's list is empty it forgets
- * the pool, or, while `app` never answered, notes that the program there may make servers again.
+ * Deletes what the user approved: `deletion` by its own hash, or in the larger approval `approved`,
+ * which had `deletion`'s lines and hash in it ({@link assertPoolApproval}). Once the provider's list
+ * is empty it forgets the pool, or, while `app` never answered, notes that the program there may make servers again.
  * @throws OpsCrewError naming what is left, what it costs and the command that goes on; the record
  * then stays.
  */
@@ -546,10 +567,10 @@ export async function runPoolDeletion(
   deps: PhaseDeps,
   input: PoolFromHereInput,
   deletion: PoolDeletion,
-  approved: string | LargerApproval = deletion.hash,
+  approved?: LargerApproval,
 ): Promise<void> {
   const { plan, record } = input;
-  await assertPoolApproval(deps, approved);
+  await assertPoolApproval(deps, deletion, approved);
   // The approval may have waited for hours: `app` may be back.
   const host = await requireNoProgram(deps, input);
   const { pool, provider, again } = await openPool(deps, input);

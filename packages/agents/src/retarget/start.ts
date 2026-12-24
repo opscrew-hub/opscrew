@@ -52,6 +52,7 @@ import type { NetworkHostFacts } from "../network";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
 import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
+import type { LargerApproval } from "../provision/pool-from-here";
 import {
   boundHostAdapter,
   carryRecords,
@@ -1399,7 +1400,7 @@ export async function startMove(
       });
     }
     let empty: string[];
-    let approved: string | undefined;
+    let approved: LargerApproval | undefined;
     if (lost !== undefined) {
       empty = lost.data.empty;
       // Each file twice: the copy beside what it restores, which is larger than its dump.

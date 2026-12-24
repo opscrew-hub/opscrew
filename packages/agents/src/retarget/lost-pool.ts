@@ -11,6 +11,7 @@ import {
   assertPoolApproval,
   forgetPool,
   hasPoolToken,
+  type LargerApproval,
   type PoolDeletion,
   type PoolFromHereInput,
   type PoolHost,
@@ -28,11 +29,13 @@ import type { RetargetServices } from "./types";
 export interface LostPool {
   /** The approval's lines: each server, address and disk, what they cost, and the list's hash. */
   lines: string[];
+  /** False when there is nothing left to delete there and OpsCrew only forgets the pool. */
+  deletes: boolean;
   /**
-   * Deletes them under the first approval, by its hash. `look` asks once more whether the lost server
+   * Deletes them under the first approval, which must hold the list's hash. `look` asks once more whether the lost server
    * is really gone, as that approval may have waited for hours, and throws when it isn't.
    */
-  run(approvedHash: string, look: () => Promise<LostProof["proof"]>): Promise<void>;
+  run(approved: LargerApproval, look: () => Promise<LostProof["proof"]>): Promise<void>;
 }
 
 /** The lost server as `pool-from-here.ts` sees it. Nothing here asks it over SSH. */
@@ -91,10 +94,10 @@ export async function planLostPool(
             `The plan keeps its scaling settings: \`opscrew provision${flags}\` after \`--finish\` puts the program for servers on demand on the new server.`,
           ]),
     ],
-    run: async (hash, look) => {
-      const approved = { hash, kind: "remote-exec" } as const;
+    deletes: deletion.resources.length > 0,
+    run: async (approved, look) => {
       if (byWord) {
-        await assertPoolApproval(deps, approved);
+        await assertPoolApproval(deps, deletion, approved);
         await look();
         await forgetPool(deps);
         return;
