@@ -1474,7 +1474,8 @@ describe.runIf(SH_AVAILABLE)("the mark every autoscaler run leaves (T10015)", ()
     ["locked", { cryptLocked: true }],
     ["canary", { canary: "container" }],
     ["paused", { paused: true }],
-    ["stopped", { stopped: true, held: "" }],
+    ["stopped", { stopped: true }],
+    ["held", { stopped: true, held: "promotion db:1" }],
   ] satisfies [string, AutoscaleFixtureOptions][])(
     "says %s when it waits for that",
     async (why, opts) => {

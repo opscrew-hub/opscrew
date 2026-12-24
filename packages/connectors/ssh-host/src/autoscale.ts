@@ -24,12 +24,15 @@ import {
 import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  POOL_HOST_KEYS,
+  POOL_ROUND,
   POOL_SETUP,
   POOL_WEB_ACT,
   POOL_WEB_AVAILABLE,
   POOL_WEB_BUSY,
   POOL_WEB_CLAIM,
   POOL_WEB_LOOK,
+  POOL_WEB_START,
 } from "./autoscale-on-demand";
 import {
   ALERT_LINE,
@@ -44,7 +47,7 @@ import {
   workersRecipe,
   workersRequest,
 } from "./autoscale-workers";
-import { APPS_DIR } from "./constants";
+import { APPS_DIR, AUTOSCALE_COPY_PROXY_PORT } from "./constants";
 import {
   controllerRunFile,
   controllerRunFns,
@@ -58,6 +61,7 @@ import {
   COPY_CONTROL_PRIVATE_KEY_REL,
 } from "./copy-control";
 import { CONTROLLER_DECISION_BUNDLE, CRASH_LOOP_SCRIPT, CRASH_LOOP_USER } from "./crash-loop";
+import { CREATED_COPIES_SCRIPT, CREATED_ROUND_SEC } from "./created-copies";
 import { type AutoscaleFacts, AutoscaleFactsSchema, type HostFacts } from "./facts";
 import { POOL_INSPECT_SNIPPET, parsePoolFacts, poolControllerStep } from "./pool-controller";
 import { type HostPrivilege, PINNED_IMAGE_RE, readAsRoot } from "./privilege";
@@ -102,8 +106,7 @@ export const AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC = 60;
 /** Lease duration in milliseconds written under `.start.lock` before invoking the decision container (ADR 0042 D6). */
 export const AUTOSCALE_LEASE_TTL_MS = 900_000;
 
-/** Default copy proxy port on each remote copy server (`APP_COPY_PROXY_PORT`). */
-export const AUTOSCALE_COPY_PROXY_PORT = 18090;
+export { AUTOSCALE_COPY_PROXY_PORT };
 
 /** Shared root-owned POSIX autoscaler controller script. */
 export const AUTOSCALE_SCRIPT = "/usr/local/lib/opscrew/autoscale.sh";
@@ -291,8 +294,8 @@ export function autoscaleServiceDropInText(options: {
   nodeImage: string;
   /** With workers: a stop sent on `app` goes on after the run that sent it has ended. */
   workers?: boolean;
-  /** The app's copies run on servers made on demand. */
-  pool?: boolean;
+  /** The app's copies run on servers made on demand, which this WireGuard interface links to. */
+  pool?: { interface: string };
 }): string {
   return [
     `# ${autoscaleServiceDropInPath(options.app)}`,
@@ -302,7 +305,15 @@ export function autoscaleServiceDropInText(options: {
     `Environment=OPSCREW_BUNDLE_SHA256=${options.bundleSha256}`,
     `Environment=OPSCREW_COPY_KEY_SHA256=${options.copyKeySha256}`,
     `Environment=OPSCREW_NODE_IMAGE=${options.nodeImage}`,
-    ...(options.pool === true ? ["Environment=OPSCREW_POOL=yes"] : []),
+    ...(options.pool === undefined
+      ? []
+      : [
+          "Environment=OPSCREW_POOL=yes",
+          // Only root can read whether the private network works. Never a reason not to run.
+          `ExecStartPre=+-/bin/sh ${CREATED_COPIES_SCRIPT} ${options.app} tunnel ${options.pool.interface}`,
+          // Bringing the created copies to a release comes on top of a run (`./created-copies`).
+          `TimeoutStartSec=${900 + 3 * CREATED_ROUND_SEC}`,
+        ]),
     ...(options.workers === true ? ["KillMode=process"] : []),
     "",
   ].join("\n");
@@ -509,7 +520,7 @@ fi
 
 ${APP_WAITS_FNS}
 paused() { deploys_paused "$APP_DIR" && RUN=paused; }
-${w ? workersBeforeLock() : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
+${p ? POOL_ROUND : ""}${w ? workersBeforeLock(p) : ""}# 2. Coordinate with deploys, snapshots, drills, and crash-loop on .start.lock (ADR 0042 D6).
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
   RUN=busy
@@ -609,11 +620,11 @@ is_declared_copy() {
 # Helper to call opscrew-copy-control on a copy server over WireGuard SSH.
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
-  # -n: ssh would read the list the callers' loops still go through.
+${p ? POOL_HOST_KEYS : ""}  # -n: ssh would read the list the callers' loops still go through.
   ssh -n ${w ? "-o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
     -o BatchMode=yes \\
-    -o StrictHostKeyChecking=yes \\
-    -o UserKnownHostsFile="$KNOWN_HOSTS" \\
+    -o StrictHostKeyChecking=${p ? '"$_cs_check"' : "yes"} \\
+    -o UserKnownHostsFile="${p ? "$_cs_hosts" : "$KNOWN_HOSTS"}" \\
     -o ConnectTimeout=10 \\
     -p "$_cs_port" \\
     "deploy@$_cs_addr" "$_cs_cmd"
@@ -724,7 +735,12 @@ write_active_copies() {
   mv -f "$_wac_tmp" "$ACTIVE_FILE"
 }
 
-if [ ! -f "$COPY_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then
+if [ ! -f "$COPY_KEY" ] || ${
+    // A created server's host key is taken when it first answers.
+    p
+      ? '{ [ "${OPSCREW_POOL:-no}" != yes ] && [ ! -f "$KNOWN_HOSTS" ]; }'
+      : '[ ! -f "$KNOWN_HOSTS" ]'
+  }; then
   append_action "refused-state" "Copy-control SSH key or known_hosts is missing on app." "" true "$EXPECTED_RECIPE_SHA"
   exit 1
 fi
@@ -1049,9 +1065,9 @@ ${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown co
     _t_addr=\${_ap% *}
     _t_port=\${_ap#* }
     # Only the release app runs starts there, by name: a copy that missed a deploy never serves an old one.
-    _start_code=0
-    copy_ssh "$_t_addr" "$_t_port" "start $(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1)" >/dev/null 2>&1 || _start_code=$?
-    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
+    _start_code=0${p ? ' _start_said=""' : ""}
+${p ? POOL_WEB_START : ""}    copy_ssh "$_t_addr" "$_t_port" "start $(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" 2>/dev/null | head -n 1)" >/dev/null 2>&1 || _start_code=$?
+${p ? "    fi\n" : ""}    if [ "$_start_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then
       # A deploy or a hold is at work there and nothing changed: the next run asks again.
       busy_server
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
@@ -1059,7 +1075,7 @@ ${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown co
     fi
     if [ "$_start_code" != 0 ]; then
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
-      append_action "refused-state" "Starting copy $DEC_ENSURE failed." "" true "$EXPECTED_RECIPE_SHA"
+      append_action "refused-state" "Starting copy $DEC_ENSURE failed${p ? "${_start_said:+: $_start_said}" : ""}." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
     # Wait for copy health check through its app-proxy (ADR 0042 D8).
@@ -1107,7 +1123,7 @@ ${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown co
     exit 0
     ;;
   scale-in)
-    if [ "$ALLOW_SCALE_IN" != true ] || ! is_declared_copy "$DEC_REMOVE"; then
+    if ${p ? '{ [ "$REPLACING" = no ] && [ "$ALLOW_SCALE_IN" != true ]; }' : '[ "$ALLOW_SCALE_IN" != true ]'} || ! is_declared_copy "$DEC_REMOVE"; then
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Decision requested scale-in outside approved recipe bounds." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
@@ -1117,7 +1133,7 @@ ${p ? POOL_WEB_CLAIM : ""}    # Write lastScaleAtMs BEFORE acting so cooldown co
       append_action "refused-state" "Decision requested scale-in of copy $DEC_REMOVE which is not active." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
-    if [ $((OBSERVED_TOTAL_COPIES - 1)) -lt "$MIN_COPIES" ]; then
+    if ${p ? '[ "$REPLACING" = no ] && ' : ""}[ $((OBSERVED_TOTAL_COPIES - 1)) -lt "$MIN_COPIES" ]; then
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Decision requested scale-in below approved minCopies ($MIN_COPIES)." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
@@ -1391,7 +1407,7 @@ const WebInstallParamsSchema = z.strictObject({
   billing: z.enum(["per-copy", "kept"]),
   statelessCopies: z.string().min(1),
   minCopies: z.number().int().min(1).max(50),
-  maxCopies: z.number().int().min(2).max(50),
+  maxCopies: z.number().int().min(1).max(50),
   cooldownSeconds: z.number().int().min(60).max(86_400),
   triggersJson: z.string().min(2),
   budgetAmount: z.number().finite().positive(),
@@ -1418,8 +1434,11 @@ const WebInstallParamsSchema = z.strictObject({
   recipeSha256: Sha256Schema,
   /** The desired `workers` section as JSON (feature 100). */
   workersJson: z.string().min(2).optional(),
-  /** The copies run on servers made on demand, which the plan's `pool` step has. */
-  onDemand: z.literal(true).optional(),
+  /** The copies run on servers made on demand, which the plan's `pool` step has: the app's interface. */
+  onDemand: z
+    .string()
+    .regex(/^wg-opscrew\d{1,5}$/)
+    .optional(),
   ...PLAN_COPIES_PARAMS,
 });
 
@@ -1579,7 +1598,8 @@ export function autoscaleStep(
       bundleSha256: hashes.bundle,
       copyKeySha256: parsed.copyKeySha256,
       nodeImage: parsed.nodeImage,
-      ...script,
+      workers: script.workers,
+      ...(parsed.pool === undefined ? {} : { pool: { interface: parsed.pool.created.interface } }),
     }),
   );
   const timerDropInSha = sha256Hex(autoscaleTimerDropInText(app, parsed.timerIntervalSec));
@@ -1621,7 +1641,7 @@ export function autoscaleStep(
     timerSha256: hashes.timer,
     recipeSha256,
     ...(parsed.workers !== undefined ? { workersJson: workersStepParam(parsed.workers) } : {}),
-    ...(script.pool ? { onDemand: true } : {}),
+    ...(parsed.pool === undefined ? {} : { onDemand: parsed.pool.created.interface }),
     ...planCopiesParams(parsed.planCopies),
   };
 
@@ -1723,6 +1743,11 @@ export interface PlanAutoscaleOptions {
   facts?: AutoscaleFacts | undefined;
   /** Where the plan has its workers, for a removal (an install has it in `desired`). */
   planCopies?: PlanCopies | undefined;
+  /**
+   * The pool's step alone, which makes the created servers' keys. The app's servers learn those
+   * before the controller asks for the first server.
+   */
+  only?: "pool" | undefined;
 }
 
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
@@ -1732,7 +1757,9 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
   const steps = [
     // First, so the controller finds what the pool has from its first run on.
     desired === undefined ? undefined : poolStepOf(options.facts, options.app, desired),
-    autoscaleStep(options.facts, options.app, desired, options.planCopies),
+    options.only === "pool"
+      ? undefined
+      : autoscaleStep(options.facts, options.app, desired, options.planCopies),
   ].filter((step): step is HostStep => step !== undefined);
   return {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
@@ -2153,7 +2180,7 @@ fi`,
     );
   }
   const p = parsed.data;
-  const script = { workers: p.workersJson !== undefined, pool: p.onDemand === true };
+  const script = { workers: p.workersJson !== undefined, pool: p.onDemand !== undefined };
   const scriptText = renderAutoscaleScript(script);
   const hashes = autoscaleFileHashes(script);
   if (
@@ -2210,7 +2237,8 @@ fi`,
     bundleSha256: p.bundleSha256,
     copyKeySha256: p.copyKeySha256,
     nodeImage: p.nodeImage,
-    ...script,
+    workers: script.workers,
+    ...(p.onDemand === undefined ? {} : { pool: { interface: p.onDemand } }),
   });
   const timerDropInText = autoscaleTimerDropInText(p.app, p.timerIntervalSec);
   const dropInSha = sha256Hex(dropInText);

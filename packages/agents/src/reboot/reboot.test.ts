@@ -638,6 +638,26 @@ describe("rebootServer", () => {
       "The app's health is not checked: the app is stopped and stays stopped.",
     );
   });
+
+  it("takes an app that a promotion holds for one that runs, whatever its marker says", async () => {
+    const { fetch, calls } = healthyFetch(100);
+    const plan = stagingPlan([]);
+    const world = await keyedWorld(plan, { fetch });
+
+    await rebootServer(world.deps, {
+      services: services(world, fakeServerApi().api, {
+        stopped: {
+          app: plan.app.name,
+          raw: JSON.stringify({ stoppedAt: "2026-12-24T10:00:00Z", runId: "promotion-db" }),
+        },
+      }),
+    });
+
+    const [request] = world.handler.requests;
+    expect(request?.details).toContain("The app's containers start again on their own.");
+    expect(request?.details).not.toContain("stays stopped");
+    expect(calls.length).toBeGreaterThan(0);
+  });
 });
 
 describe("isServerRebootRequest", () => {

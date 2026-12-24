@@ -24,9 +24,14 @@ const SECRETS_ROOT = "/etc/opscrew/controllers";
 export const AUTOSCALE_V2_CREDENTIAL_DISCLOSURE =
   "On-demand scaling keeps a cloud credential of its own on your server `app`: in a file only root can read, never in git, on GitHub, in a plan or in a log. OpsCrew checked, without changing anything, that it reaches nothing but this app's pool. Whoever is root on `app` or in its docker group (the deploy runner too) can use it to create servers and anything else that provider sells, up to that project's or account's own limits and beyond your monthlyBudgetCap. Set the provider's own limit or a spending alert for it.";
 
+/** Root's folder on `app` (0700) for what the app's pool needs and nobody else may read. */
+export function poolSecretsDir(app: string): string {
+  return `${SECRETS_ROOT}/${app}`;
+}
+
 /** The file on `app` that holds the pool's credential: what {@link poolCredentialText} writes. */
 export function autoscalePoolTokenFile(app: string): string {
-  return `${SECRETS_ROOT}/${app}/controller-token`;
+  return `${poolSecretsDir(app)}/controller-token`;
 }
 
 /**
@@ -75,7 +80,7 @@ export function autoscalePoolStepScripts(step: HostStep): StepScripts {
   }
   const { app, controllerTokenSha256 } = parsed.data;
   const scriptParams = {
-    SECRETS_DIR: `${SECRETS_ROOT}/${app}`,
+    SECRETS_DIR: poolSecretsDir(app),
     TOKEN_FILE: autoscalePoolTokenFile(app),
     TOKEN_SHA256: controllerTokenSha256,
   };

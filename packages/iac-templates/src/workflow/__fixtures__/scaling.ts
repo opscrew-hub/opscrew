@@ -112,3 +112,87 @@ export function scalingPlan(o: { scaled?: boolean; canary?: boolean; web?: strin
     deployment: {},
   });
 }
+
+/**
+ * {@link scalingPlan} with a pool: web copies on created servers web-8 and web-9, the worker
+ * `mailer` on job-8. w-2, and web-2 with `keptWeb`, are kept servers that don't scale. The schema refuses `on-demand` until
+ * T10008, so it is added to the parsed plan.
+ */
+export function poolPlan(
+  o: { canary?: boolean; keptWeb?: boolean; webPool?: boolean; workerPool?: boolean } = {},
+): DeployPlan {
+  const parsed = scalingPlan({ scaled: false, canary: o.canary });
+  const { servers: kept, ...app } = parsed.app;
+  const plan = {
+    ...parsed,
+    app: o.keptWeb === true ? { ...app, servers: kept } : app,
+    servers: parsed.servers?.filter((s) => o.keptWeb === true || s.name !== "web-2"),
+  };
+  const price = { amount: 0.01, currency: "EUR" as const, asOf: "2026-12-23T10:00:00.000Z" };
+  const cap = { amount: 60, currency: "EUR" as const };
+  const web = o.webPool !== false;
+  const worker = o.workerPool !== false;
+  return {
+    ...plan,
+    processes: {
+      ...plan.processes,
+      workers: plan.processes.workers.map(({ servers: _servers, ...rest }) => rest),
+    },
+    scaling: {
+      ...plan.scaling,
+      ...(web
+        ? {
+            autoscale: {
+              app: "shop",
+              environment: "prod",
+              poolMode: "on-demand",
+              statelessCopies: ["web-8", "web-9"],
+              minCopies: 1,
+              maxCopies: 3,
+              triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25 }],
+              monthlyBudgetCap: cap,
+            },
+          }
+        : {}),
+      ...(worker
+        ? {
+            workerAutoscale: {
+              poolMode: "on-demand",
+              monthlyBudgetCap: cap,
+              workers: [
+                {
+                  worker: "mailer",
+                  copies: ["job-8"],
+                  maxCopies: 2,
+                  backlog: {
+                    command: "node backlog.js",
+                    unit: "jobs",
+                    scaleOutAbove: 100,
+                    scaleInBelow: 5,
+                  },
+                  monthlyShare: { amount: 20, currency: "EUR" },
+                },
+              ],
+            },
+          }
+        : {}),
+      pool: {
+        provider: "hetzner",
+        location: "nbg1",
+        sizes: [
+          ...(web ? [{ runs: "app", serverType: "cpx22", hourlyPrice: price }] : []),
+          ...(worker ? [{ runs: "mailer", serverType: "cx23", hourlyPrice: price }] : []),
+        ],
+        slots: [
+          ...(web
+            ? [
+                { name: "web-8", address: "10.200.4.18" },
+                { name: "web-9", address: "10.200.4.19" },
+              ]
+            : []),
+          ...(worker ? [{ name: "job-8", address: "10.200.4.20" }] : []),
+        ],
+      },
+    },
+  } as DeployPlan;
+}

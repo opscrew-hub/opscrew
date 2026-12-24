@@ -1677,6 +1677,39 @@ describe("a controller that doesn't run, or only waits (ADR 0042, one hold, poin
     expect(w.open()[0]?.title).toContain("crash-loop controller doesn't run on own-example-app");
   });
 
+  it("takes a promotion's marker for no stop, so one left half way doesn't silence the check", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-check-stopped-"));
+    try {
+      const stoppedAt = "2025-10-28T11:30:00Z";
+      const by = { shop: "promotion-db", blog: "local-0123456789ab", wiki: "move-cloudflare" };
+      for (const [app, runId] of Object.entries(by)) {
+        await mkdir(join(dir, "apps", app), { recursive: true });
+        await writeFile(join(dir, "apps", app, ".stopped"), JSON.stringify({ stoppedAt, runId }));
+      }
+      const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+        encoding: "utf8",
+      }).stdout.trim();
+      const stopped = (command: string) => {
+        const run = spawnSync("sh", ["-c", command.replaceAll("/srv/apps", `${root}/apps`)], {
+          encoding: "utf8",
+        });
+        expect(run.status, run.stderr).toBe(0);
+        return run.stdout.split("\n").filter((line) => line.includes(" stopped"));
+      };
+      const others = [`scheduled blog stopped ${stoppedAt}`, `scheduled wiki stopped ${stoppedAt}`];
+      expect(stopped(STANDBY_CHECK_COMMAND).sort()).toEqual([
+        others[0],
+        "scheduled shop stopped",
+        others[1],
+      ]);
+      // The command that servers without a standby or a controller have is the one they had.
+      expect(stopped(CHECK_COMMAND)).toContain(`scheduled shop stopped ${stoppedAt}`);
+      expect(CHECK_COMMAND).not.toContain("promotion");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads only lines in the controllers' own form, with the server's own clock", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-check-runs-"));
     try {
