@@ -206,7 +206,9 @@ Normal deploys wake a stopped app:
   still does not push new files from your repository or rebuild your app's image. While a failed
   restore's data is still partly changed, `restart` is refused and names the command that puts it
   back; `start` of a stopped stack starts only its databases, for that restore (see
-  [When a restore fails](snapshots.md#when-a-restore-fails)).
+  [When a restore fails](snapshots.md#when-a-restore-fails)). When a proxy in front of Portainer
+  gives up before Portainer is done, OpsCrew watches the stack's status instead, for up to 10
+  minutes.
 
 ## Server reboots keep a stopped app stopped
 
