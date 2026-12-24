@@ -685,10 +685,13 @@ work as in the two sections above, and both modes check the same things before t
    npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN
    ```
 
+   Do you want this for a second app or environment too? Then don't store the token: see
+   [Two environments, two tokens](#two-environments-two-tokens).
 4. **Run `npx opscrew provision`.** Before it changes anything, it checks that the token reaches nothing
    but this app's created servers. Then it asks for one approval for the program and the token on `app`,
    and one for each server of the app that has to learn the new servers' keys. The first says how many
-   follow. No server is made yet.
+   follow. No server is made yet. If your app scaled over servers you keep until now, this run first
+   removes that scaling, with an approval of its own: nothing scales until step 6 is done.
 5. **Merge OpsCrew's pull request and let it deploy.** The new servers get your app from `app`, which
    has a release for them from this deploy on.
 6. **Run `npx opscrew provision` again.** It asks for one more approval, makes one server, starts your
@@ -700,15 +703,45 @@ If your app already had a deploy with this plan, steps 4 and 6 are one run.
 
 OpsCrew can't see beforehand whether a token may create servers, whether your account has reached a
 limit, or whether a new server can reach `app`. So the last approval includes one real server, and
-says what it costs: at Hetzner one hour of that server, or two if the try takes longer than an hour.
-A web copy gets no request of a visitor there. A worker may do a few of its jobs, and ends them first.
-With both web copies and workers on demand, the try is a web copy.
+says what it costs. At Hetzner that is at least one started hour of that server, and at most three:
+when every wait takes as long as OpsCrew allows, the server exists for about two and a quarter hours. It
+costs more only if your provider doesn't delete it or `app` goes off meanwhile. A web copy gets no
+request of a visitor there. A worker may do a few of its jobs, and ends them first. With both web copies
+and workers on demand, the try is a web copy.
 
 - **If the try fails,** scaling stays off and your app runs as before. The message says what went
   wrong, for example that the token can only read, and which server may still be there, with its price.
 - **If your computer or its connection goes off meanwhile,** the program on `app` deletes the server by
   itself. Run `npx opscrew provision` again to go on.
 - **A later change** isn't tried again, unless you move the servers to another provider or location.
+
+### Two environments, two tokens
+
+Your computer stores one `OPSCREW_CONTROLLER_HCLOUD_TOKEN`, but each app and each environment with
+servers on demand has a project and a token of its own. With more than one of them, store none
+(`npx opscrew credentials remove OPSCREW_CONTROLLER_HCLOUD_TOKEN`) and set the variable for the run that
+needs it. In bash or zsh, `read` keeps the token out of your shell's history:
+
+```bash
+read -rs OPSCREW_CONTROLLER_HCLOUD_TOKEN    # paste staging's token and press Enter
+export OPSCREW_CONTROLLER_HCLOUD_TOKEN
+npx opscrew provision --env staging
+unset OPSCREW_CONTROLLER_HCLOUD_TOKEN
+```
+
+In another shell, store the token before the run with `npx opscrew credentials set`, and remove it after.
+
+- **Runs that need it:** the first `provision` with servers on demand, one that moves them to another
+  provider or location, `rotate controller-token`, and a `provision`, `destroy` or
+  `retarget --server-lost` once `app` is lost. Any other `provision` leaves the token on `app` as it is,
+  and says that it didn't check it.
+- **The variable wins over a stored token,** so one you stored for another environment does no harm to a
+  run with the variable set.
+- **Another environment's token** is refused as soon as its project has a server. While it has none,
+  OpsCrew can't tell, and puts it on this environment's `app`. So name the projects after the app and the
+  environment, such as `shop-staging-on-demand`. To put a mistake right, set the right token and run
+  `npx opscrew rotate controller-token --env <name>` at a moment when this environment has no created
+  server: while it has one, the command refuses.
 
 ### What it can cost
 
@@ -725,16 +758,18 @@ With both web copies and workers on demand, the try is a web copy.
 - **If `app` is lost,** the program that deletes created servers is lost with it. Those that exist go
   on and cost money until you run `npx opscrew provision` or `npx opscrew destroy` with
   `OPSCREW_CONTROLLER_HCLOUD_TOKEN` set, or delete them in the provider's console. At Hetzner they are
-  named `<app>-<copy>`, such as `shop-auto-1`.
+  named `<app>-<copy>`, such as `shop-auto-1`. After `npx opscrew provision` made `app` anew, the run
+  that tries a server (step 6 above) deletes the old ones first, and its approval names each with its id.
 
 ### Things to know before you turn it on
 
 - **Every app and every environment needs a project of its own** for its created servers. OpsCrew
   refuses a token whose project has anything else in it. Take most care with two apps that have the
   same name and environment: in one project the provider can't tell their servers apart, and each app
-  would delete the other's. `npx opscrew provision` refuses to install when the project already has
-  servers with your app's name that neither this computer nor `app` knows, but it can't see an app that
-  has no server there at that moment.
+  would delete the other's. So `npx opscrew provision` and `npx opscrew rotate controller-token` stop,
+  change nothing and name each server there, with its id, that OpsCrew didn't make for this app. It
+  knows its own by the ids on `app`, or by this computer's record that a server was tried before: a
+  matching name isn't enough. It can't see an app that has no server there at that moment.
 - **A new server needs a few minutes** before it serves: it starts, installs Docker and gets your app's
   image from `app`. That suits a load that lasts, such as busy hours. For short peaks, use servers you
   keep.

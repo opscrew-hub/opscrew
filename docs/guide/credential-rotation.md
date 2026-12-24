@@ -267,7 +267,8 @@ is on the server, which OpsCrew replaces through the server's host plan, approve
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the
 app's server, readable by root only, and is replaced the same way. The new token must be for the same
 project as the old one. OpsCrew checks that it reaches nothing but these servers; whether it can also
-create one shows only when the load asks for the next.
+create one shows only when the load asks for the next. Each app and environment has its own token: see
+[Two environments, two tokens](scaling.md#two-environments-two-tokens).
 
 OpsCrew never makes these. Make the new token at the provider, set it in its variable, then run
 `npx opscrew rotate <name>`. OpsCrew checks that the token has the permissions it needs. Then it
