@@ -648,6 +648,7 @@ describe("a provider that can't be trusted", () => {
   it("deletes servers that both died, which it keeps until then, once the pool goes", async () => {
     const world = await ready(new World(), "web-2", "web-3");
     world.resources = world.resources.map((server) => ({ ...server, ready: false }) as never);
+    world.boots = undefined;
     await world.minutes(90);
     expect([world.state("web-2"), world.state("web-3")]).toEqual(["down", "down"]);
     expect(world.took()).toEqual([]);
