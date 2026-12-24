@@ -2,11 +2,9 @@
 // script that has a part in it (ADR 0042, amendment of 2026-12-23, point 14).
 import { describe, expect, it, onTestFinished } from "vitest";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
-import { desiredOf, OnDemandApp } from "./__fixtures__/on-demand-app";
+import { desiredOf, OnDemandApp, POOL_ID } from "./__fixtures__/on-demand-app";
 import { parseAutoscaleFacts, planAutoscale } from "./autoscale";
 import { hostPlanHash } from "./hash";
-import { poolDropInPath } from "./pool-controller";
-import { listedServerText, serversNotAskedFor } from "./pool-empty";
 import {
   hasPoolRelease,
   LONGEST_TRY_SEC,
@@ -55,6 +53,11 @@ const rest = (app: OnDemandApp) => ({
 });
 const NOTHING = { provider: [], mark: undefined, wanted: undefined, rehearsed: undefined };
 const REHEARSED = { ...NOTHING, rehearsed: "hetzner nbg1\n" };
+/** What marks a server of another project whose app has this one's name and environment. */
+const FOREIGN: [string, string | undefined][] = [
+  ["no pool's id", undefined],
+  ["another pool's id", "ffffffffffff"],
+];
 const progress = (stdout: string) =>
   stdout.split("\n").flatMap((line) => line.match(/^opscrew\.progress=(.+)$/)?.[1] ?? []);
 const notes = (stdout: string) =>
@@ -148,8 +151,6 @@ describe("the rehearsal in the plan", () => {
       { ...step.params, servers: `web-9/${WEB_9};x` },
       { ...step.params, location: "nbg1 x" },
       { ...step.params, service: "mailer" },
-      { ...step.params, earlier: "web-9" },
-      { ...step.params, earlier: "web-9/41 x" },
     ];
     for (const params of wrong) {
       expect(() => poolRehearsalStepScripts({ ...step, params: { ...params } })).toThrow();
@@ -157,46 +158,30 @@ describe("the rehearsal in the plan", () => {
   });
 });
 
-describe("what the provider lists although nothing on app asked for a server", () => {
+describe("what the provider still has of the pool, from before app was made anew", () => {
   const LISTED = "pool-timer shop\npool-listed shop web-9/41 web-8/-";
-  const read = (text: string) => parseAutoscaleFacts(text);
+  const desired = desiredOf(BOTH);
+  const reason = (text: string) => stepOf(desired, text).reason;
 
-  it("is read with its ids, and is nothing once something asked", () => {
-    const servers = serversNotAskedFor(read(LISTED), "shop");
-    expect(servers).toEqual([{ name: "web-9", id: "41" }, { name: "web-8" }]);
-    expect(servers.map(listedServerText)).toEqual(["web-9 (id 41)", "what is left of web-8"]);
-    expect(serversNotAskedFor(read(`${LISTED}\npool-asked shop`), "shop")).toEqual([]);
-    expect(serversNotAskedFor(read(LISTED), "blog")).toEqual([]);
-    expect(serversNotAskedFor(read("pool-timer shop\npool-listed shop "), "shop")).toEqual([]);
-  });
-
-  it("is deleted by the try only when the caller says whose it is, and named in its approval", () => {
-    const desired = desiredOf(BOTH);
-    const [own, unknown] = [true, false].map((earlier) =>
-      poolRehearsalStep(read(LISTED), "shop", desired, { earlier }),
+  it("is named with its ids where the try deletes it", () => {
+    expect(reason(LISTED)).toMatch(
+      /^First it deletes what your provider still has of this pool.*: web-9 \(id 41\), what is left of web-8\. It costs/,
     );
-    expect(own?.params).toMatchObject({ earlier: "web-9/41 web-8/-" });
-    expect(own?.reason).toMatch(/^First it deletes.*web-9 \(id 41\), what is left of web-8\. /);
-    expect(unknown?.params).not.toHaveProperty("earlier");
-    const plan = (earlierServers: boolean) =>
-      planAutoscale({ app: "shop", desired, facts: read(LISTED), earlierServers });
-    expect(hostPlanHash(plan(true))).not.toBe(hostPlanHash(plan(false)));
-    // After a clean try nothing listed can be from before.
-    const done = read(`${LISTED}\npool-rehearsed shop hetzner nbg1`);
-    const step = poolRehearsalStep(done, "shop", desired, { earlier: true });
-    expect(step?.params).not.toHaveProperty("earlier");
+    for (const none of [
+      "pool-timer shop\npool-listed shop ",
+      "pool-timer shop\npool-listed blog web-9/41",
+      `${LISTED}\npool-rehearsed shop hetzner nbg1`,
+    ]) {
+      expect(reason(none)).not.toContain("First it deletes");
+    }
   });
 
-  it("is left by a removal, unless the caller says whose it is", () => {
-    const facts = read(`pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}\n${LISTED}`);
-    const left = poolRemovalStep(facts, "shop");
-    expect(left?.title).toBe("Remove the program that makes shop's servers on demand");
-    expect(left?.reason).toMatch(/web-9 \(id 41\), what is left of web-8.*left as it is/);
-    expect(left?.params).toEqual({ remove: true, app: "shop", shared: true, leaves: true });
-    const own = poolRemovalStep(facts, "shop", { earlierServers: true });
-    expect(own?.title).toContain("Delete shop's servers on demand");
-    expect(own?.reason).toContain("web-9 (id 41)");
-    expect(own?.params).toMatchObject({ earlier: "web-9/41 web-8/-" });
+  it("isn't deleted, nor named, where the scaling controller uses it", () => {
+    const facts = parseAutoscaleFacts(LISTED);
+    const timer = { enabled: true, active: true };
+    const instance = { app: "shop", dropIn: null, timerDropIn: null, recipe: null, timer };
+    const scaling = { ...facts, instances: [instance] };
+    expect(poolRehearsalStep(scaling, "shop", desired)?.reason).not.toContain("First it deletes");
   });
 });
 
@@ -434,7 +419,7 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
     ],
     [
       "while another run tries one",
-      (app: OnDemandApp) => app.mark("locked-5"),
+      (app: OnDemandApp) => app.mark("locked-6"),
       /Another run of OpsCrew is trying/,
     ],
     [
@@ -501,35 +486,62 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
     SLOW,
   );
 
-  it(
-    "deletes nothing that it didn't make, and names what is there",
-    () => {
-      const { app, step } = web();
-      app.foreign("web-9", 41);
-      // The program lists it by itself, long before the try.
+  it.each(FOREIGN)(
+    "neither lists nor deletes a server with %s, in the try, the rounds and the removal",
+    (_what, poolId) => {
+      const { app } = web();
+      app.add("web-8", 41, { poolId });
+      const theirs = ["shop-web-8", "shop-web-8"];
       app.minutes(1);
+      expect(app.state("web-8")).toBe("none");
+      expect(app.facts?.pool?.listed).toBeUndefined();
+      expect(app.facts?.pool?.recipes?.shop).toEqual({
+        poolId: POOL_ID,
+        provider: "hetzner",
+        location: "nbg1",
+        slots: ["web-8", "web-9"],
+      });
+      const step = poolRehearsalStep(app.facts, "shop", app.desired) as HostStep;
+      expect(step.reason).not.toContain("web-8 (id 41)");
+      const tried = app.calls(() => expect(app.run(step).stderr).toBe(""));
+      expect(tried[0]).toBe("cloud: made web-9");
+      expect(tried).not.toContain("cloud: deleted web-8");
+      expect(rest(app)).toEqual({ ...REHEARSED, provider: theirs });
+      app.minutes(1);
+      const removal = poolRemovalStep(app.facts, "shop") as HostStep;
+      const removed = app.calls(() => expect(app.run(removal).stderr).toBe(""));
+      expect(removed).toEqual(["scaling: stops"]);
+      expect(app.left).toEqual(theirs);
+    },
+    SLOW,
+  );
+
+  it.each(FOREIGN)(
+    "fails when a server with %s has the name, and leaves that one alone",
+    (_what, poolId) => {
+      const { app, step } = web();
+      app.add("web-9", 41, { poolId });
       const calls = app.calls(() => {
         const result = app.run(step);
         expect(result.status).toBe(1);
-        expect(result.stderr).toMatch(/web-9 \(id 41\).*Nothing was deleted/);
+        expect(result.stderr).toMatch(/scaling isn't on\. Nothing of it is left.*uniqueness_error/);
       });
       expect(calls).toEqual([]);
-      const untouched = { ...NOTHING, provider: ["shop-web-9", "shop-web-9"] };
-      expect(rest(app)).toEqual(untouched);
       app.minutes(2);
-      expect(rest(app)).toEqual(untouched);
+      expect(rest(app)).toEqual({ ...NOTHING, provider: ["shop-web-9", "shop-web-9"] });
     },
     SLOW,
   );
 
   it(
-    "deletes what the approval named as the lost app's, and goes on",
+    "deletes first what the lost app left, which has the pool's id, and names it before",
     () => {
       const { app } = web();
-      app.foreign("web-9", 41);
+      app.add("web-9", 41, { poolId: POOL_ID });
       app.minutes(1);
-      const step = poolRehearsalStep(app.facts, "shop", app.desired, { earlier: true }) as HostStep;
-      expect(step.params).toMatchObject({ earlier: "web-9/41" });
+      expect(app.facts?.pool?.listed).toEqual({ shop: [{ name: "web-9", id: "41" }] });
+      const step = poolRehearsalStep(app.facts, "shop", app.desired) as HostStep;
+      expect(step.reason).toMatch(/^First it deletes.*web-9 \(id 41\)/);
       const calls = app.calls(() => {
         const result = app.run(step);
         expect([result.stderr, result.status]).toEqual(["", 0]);
@@ -542,37 +554,12 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
   );
 
   it(
-    "deletes none of them when another one is there that the approval doesn't name",
+    "has the removal of the pool delete what the lost app left",
     () => {
       const { app } = web();
-      app.foreign("web-9", 41);
+      app.add("web-9", 41, { poolId: POOL_ID });
       app.minutes(1);
-      const options = { earlier: true };
-      const step = poolRehearsalStep(app.facts, "shop", app.desired, options) as HostStep;
-      const removal = poolRemovalStep(app.facts, "shop", { earlierServers: true }) as HostStep;
-      app.foreign("web-8", 51);
-      for (const each of [step, removal]) {
-        const calls = app.calls(() => {
-          const { stderr, status } = app.run(each);
-          expect(status).toBe(1);
-          expect(stderr).toMatch(/has web-8 \(id 51\) with the names.*othing was deleted/);
-        });
-        expect(calls).toEqual(each === step ? [] : ["scaling: stops"]);
-      }
-      app.minutes(2);
-      expect(app.left).toHaveLength(4);
-      expect(poolRemovalStep(app.facts, "shop")).toBeDefined();
-    },
-    SLOW,
-  );
-
-  it(
-    "has the removal of the pool delete what the approval named as the lost app's",
-    () => {
-      const { app } = web();
-      app.foreign("web-9", 41);
-      app.minutes(1);
-      const step = poolRemovalStep(app.facts, "shop", { earlierServers: true }) as HostStep;
+      const step = poolRemovalStep(app.facts, "shop") as HostStep;
       const calls = app.calls(() => expect(app.run(step).stderr).toBe(""));
       expect([calls, app.left]).toEqual([["scaling: stops", "cloud: deleted web-9"], []]);
     },
@@ -596,41 +583,6 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       expect(calls[0]).toBe("cloud: made web-9");
       expect(calls.at(-1)).toBe("cloud: deleted web-9");
       expect(rest(app)).toEqual(left);
-    },
-    SLOW,
-  );
-
-  it(
-    "leaves a server that it never made to its owner when the pool goes",
-    () => {
-      const { app } = web();
-      app.foreign("web-9", 41);
-      app.minutes(1);
-      const calls = app.calls(() => {
-        const result = app.run(poolRemovalStep(app.facts, "shop") as HostStep);
-        expect([result.stderr, result.status]).toEqual(["", 0]);
-        expect(notes(result.stdout).join("\n")).toMatch(/web-9 \(id 41\)/);
-      });
-      expect(calls).toEqual(["scaling: stops"]);
-      expect(app.left).toHaveLength(2);
-      expect(poolRemovalStep(app.facts, "shop")).toBeUndefined();
-    },
-    SLOW,
-  );
-
-  it(
-    "deletes nothing under an approval that said so, when something asked for a server since",
-    () => {
-      const { app } = web();
-      app.foreign("web-9", 41);
-      app.minutes(1);
-      const removal = poolRemovalStep(app.facts, "shop") as HostStep;
-      app.fleet.wanted("web-8 new");
-      const calls = app.calls(() =>
-        expect(app.run(removal).stderr).toMatch(/after this plan was made, so nothing was removed/),
-      );
-      expect(calls).toEqual(["scaling: stops"]);
-      expect(poolRemovalStep(app.facts, "shop")).toBeDefined();
     },
     SLOW,
   );
@@ -681,46 +633,32 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
 });
 
 describe.runIf(SH_AVAILABLE)("a try that is cut off", () => {
+  // Another project of the user has a server for a copy of the same name, app and environment.
+  const THEIRS = ["theirs", "theirs"];
   it.each([
-    ["a web copy", web],
-    ["a worker's copy", worker],
+    ["a web copy", web, "web-9"],
+    ["a worker's copy", worker, "job-9"],
   ])(
-    "leaves no server of %s behind, wherever it was killed, and the next one goes on",
-    (_what, make) => {
+    "leaves no server of %s behind and another project's alone, wherever it was killed, and the next one goes on",
+    (_what, make, tried) => {
       let cuts = 0;
       let paid = 0;
       for (; ; cuts += 1) {
         const { app, step } = make();
         app.cloud = { ...app.cloud, runsAfter: 5, answersAfter: 12 };
+        app.add(tried, 41, { called: "theirs" });
         if (!app.cut(step, cuts + 1)) break;
-        if (app.cloud.servers.length > 0) paid += 1;
+        if (app.cloud.servers.length > 1) paid += 1;
         // Nobody runs anything: app does it by itself.
         app.minutes(4);
-        expect([cuts, rest(app)]).toEqual([cuts, { ...NOTHING, rehearsed: app.rehearsed }]);
+        const { rehearsed } = app;
+        expect([cuts, rest(app)]).toEqual([cuts, { ...NOTHING, provider: THEIRS, rehearsed }]);
         const again = app.run(step);
         expect([cuts, again.stderr, again.status]).toEqual([cuts, "", 0]);
-        expect([cuts, rest(app)]).toEqual([cuts, REHEARSED]);
+        expect([cuts, rest(app)]).toEqual([cuts, { ...REHEARSED, provider: THEIRS }]);
       }
       expect(cuts).toBeGreaterThan(10);
       expect(paid).toBeGreaterThan(5);
-    },
-    SLOW,
-  );
-
-  it(
-    "leaves another project's server alone, wherever its look at the list was killed",
-    () => {
-      for (let at = 1; ; at += 1) {
-        const { app, step } = web();
-        app.foreign("web-9", 41);
-        const cut = app.cut(step, at);
-        app.minutes(2);
-        const there = { ...NOTHING, provider: ["shop-web-9", "shop-web-9"] };
-        expect([at, rest(app)]).toEqual([at, there]);
-        if (cut) continue;
-        expect(at).toBeGreaterThan(2);
-        return;
-      }
     },
     SLOW,
   );

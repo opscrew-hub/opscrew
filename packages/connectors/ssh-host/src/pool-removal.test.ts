@@ -55,6 +55,7 @@ const SHARED = [
 
 const pool = (names: string[], place: Partial<DesiredPool> = {}): DesiredPool =>
   DesiredPoolSchema.parse({
+    poolId: "0a1b2c3d4e5f",
     provider: "hetzner",
     location: "nbg1",
     startedHours: true,
@@ -82,7 +83,7 @@ const facts = (apps: string[], more: string[] = []) =>
         `pool ${poolRecipePath(app)} 644 root ${HASH}`,
         `pool-timer ${app}`,
         `pool-token ${app}`,
-        `pool-recipe ${app} hetzner nbg1 web-2 web-3`,
+        `pool-recipe ${app} 0a1b2c3d4e5f hetzner nbg1 web-2 web-3`,
       ]),
       ...more,
     ].join("\n"),

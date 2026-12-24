@@ -38,6 +38,8 @@ import type { ShellResult } from "./shell-harness";
 const CTRL = "/srv/apps/shop/.controllers";
 const SECRETS = "/etc/opscrew/controllers/shop";
 const FIRST_BOOT = "#cloud-config\n";
+/** The pool's own id. */
+export const POOL_ID = "0a1b2c3d4e5f";
 /** A server's first boot at the provider, and from then on until its copy command answers. */
 const RUNS_AFTER_SEC = 25;
 const ANSWERS_AFTER_SEC = 50;
@@ -99,6 +101,8 @@ function reply(cloud, method, path, body) {
   }
   if (method === "GET") return kind === "servers" ? list("servers", cloud.servers.map((s) => server(cloud, s))) : list("primary_ips", cloud.ips.map(address));
   if (method === "POST") {
+    const there = kind === "primary_ips" ? cloud.ips : cloud.servers;
+    if (there.some((one) => one.name === body.name)) return [409, { error: { code: "uniqueness_error", message: "name is already used" } }];
     cloud.ids += 1;
     if (kind === "primary_ips") {
       cloud.ips.push({ id: cloud.ids, name: body.name, labels: body.labels, assignee: null });
@@ -218,14 +222,10 @@ echo $(($(cat "$S/now") + $1)) > "$S/now.new"; mv "$S/now.new" "$S/now"; cut`,
 echo "curl $last" >> '${app.root}/calls.log'
 [ ! -f "$S/unhealthy" ]; code=$?; cut; exit "$code"`,
     );
-    // Only the rehearsal's own process holds its mark, for as long as it runs. It is known by its first
-    // lock, so that it can be killed before it has the mark.
+    // Only the rehearsal's own process holds its mark, for as long as it runs.
     this.stub(
       "flock",
       `case "$*" in
-  "-n 5")
-    [ ! -f "$S/locked-5" ] || exit 1
-    echo "$PPID" > "$S/held" ;;
   "-n 6")
     if [ "\${IN_POOL:-}" = 1 ]; then ! kill -0 "$(cat "$S/held" 2>/dev/null || echo 999999999)" 2>/dev/null; exit; fi
     [ ! -f "$S/locked-6" ] || exit 1
@@ -284,21 +284,23 @@ esac`,
     return [...this.cloud.servers, ...this.cloud.ips].map((item) => item.name);
   }
   /**
-   * A server with its address that the program here never made, in the pool's project: another project of
-   * the user has the same names for its app and environment, so the same labels.
+   * A server with its address that this `app` never made, in the pool's project. With the pool's id it is
+   * from before `app` was made anew. Without, it is another project's of the user, with an app of the same
+   * name and environment, so the same names and labels.
    */
-  foreign(name: string, id: number): void {
+  add(name: string, id: number, { poolId, called = `shop-${name}` }: { poolId?: string | undefined; called?: string } = {}): void {
     const labels = {
       "managed-by": "opscrew",
       "opscrew-pool": "shop",
       "opscrew-environment": "prod",
       "opscrew-copy": name,
+      ...(poolId === undefined ? {} : { "opscrew-pool-id": poolId }),
     };
     const { servers, ips, ...cloud } = this.cloud;
     this.cloud = {
       ...cloud,
-      servers: [...servers, { id, name: `shop-${name}`, labels, created: this.now - 600 }],
-      ips: [...ips, { id: id + 1, name: `shop-${name}`, labels, assignee: id }],
+      servers: [...servers, { id, name: called, labels, created: this.now - 600 }],
+      ips: [...ips, { id: id + 1, name: called, labels, assignee: id }],
     };
   }
   /** The provider refuses every request of a method from now on, or none any more. */
@@ -413,6 +415,7 @@ export function desiredOf(
   servers: readonly { name: string; address: string; service: string }[],
 ): DesiredAutoscale & { pool: DesiredPool } {
   const pool = DesiredPoolSchema.parse({
+    poolId: POOL_ID,
     provider: "hetzner",
     location: "nbg1",
     startedHours: true,
