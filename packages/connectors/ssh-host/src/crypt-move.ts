@@ -480,11 +480,12 @@ aim_proxy() {
   mv -f "$_state.opscrew" "$_state"
 }
 # As \`up --wait\`, which Compose before 5.1 fails for a service whose health check is turned off, as a
-# worker's is. One that runs once, for a setting of the server, has ended well.
+# worker's is. One that runs once, for a setting of the server, has ended well. Five looks in a row
+# have to find the same: a container that crashes soon after each start runs between two crashes.
 wait_app() {
   _services=$(docker compose --project-directory "$APP_DIR" config --services) || return 1
   _services=" $(echo $_services) "
-  _left=120
+  _left=120 _looks=0 _before=''
   while [ "$_left" -gt 0 ]; do
     sleep 1
     _left=$((_left - 1))
@@ -506,7 +507,14 @@ wait_app() {
     done <<EOT
 $_states
 EOT
-    [ "$_ready" = no ] || return 0
+    _ids=$(containers -aq) || return 1
+    _starts=''
+    # One of them may be gone by now.
+    [ -z "$_ids" ] || _starts=$(docker inspect --format '{{.State.StartedAt}}' $_ids 2>/dev/null || true)
+    [ "$_ready" = yes ] && [ "$_starts" = "$_before" ] || _looks=0
+    _before="$_starts"
+    if [ "$_ready" = yes ]; then _looks=$((_looks + 1)); fi
+    [ "$_looks" -lt 5 ] || return 0
   done
   return 1
 }
