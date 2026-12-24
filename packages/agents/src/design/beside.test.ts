@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
@@ -113,10 +113,10 @@ describe("the first app's design beside other apps' websites (108)", () => {
     expect((await redesign(deps, [])).plan.target).not.toHaveProperty("sharedWeb");
   });
 
-  /** The bot gets a website of its own: its declared `app.healthCheck` goes. */
+  /** The bot gets a website of its own: it declares a port in place of its health check. */
   const withWebsite = async (requirements: Partial<Requirements> = {}, declared = bot()) => {
     const deps = await deployedBot(requirements, declared);
-    await rm(deps.paths.files.declared);
+    await writeFile(deps.paths.files.declared, "schemaVersion: 1\napp:\n  port: 3000\n");
     return deps;
   };
 

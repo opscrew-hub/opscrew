@@ -296,6 +296,7 @@ describe("design for a second app on the server of another app", () => {
             ...app.own,
             hostKey: ED25519_FINGERPRINT,
             shares: { facts },
+            joined: true,
           });
         }
         const result = await design(app);

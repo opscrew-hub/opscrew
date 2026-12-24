@@ -488,7 +488,7 @@ describe("target.sharedWeb (feature 108, FR-10804)", () => {
       app: { ...app, port: 3000, healthPath: "/health" },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "vhserver" } },
     };
-    expect(issuesOf(DeployPlanSchema.safeParse(game))).toEqual([]);
+    expect(DeployPlanSchema.safeParse(game).error?.issues ?? []).toEqual([]);
   });
 
   it("refuses it on the user's own server and on an extra server", async () => {
