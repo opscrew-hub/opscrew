@@ -124,14 +124,18 @@ interface WindowSetup {
  * Stops a window of an app that `opscrew maintenance on` closed (feature 107): each one ends, or
  * goes back, with the app running.
  */
-async function requireOpenApp({ deps, plan, move, app }: MoveRun): Promise<void> {
-  if (!canClose(plan) || (await readClosed(app.remote, plan.app.name)) === undefined) return;
+async function requireOpenApp(run: MoveRun): Promise<void> {
+  if (!(await isClosed(run))) return;
+  const { deps, plan, move } = run;
   const { root, environment, app: key } = deps.paths;
   throw closedRefusal(
     `move ${move.service} to ${serverWords(move.to)}`,
     await commandFlags(root, environment, key),
   );
 }
+
+const isClosed = async ({ plan, app }: MoveRun): Promise<boolean> =>
+  canClose(plan) && (await readClosed(app.remote, plan.app.name)) !== undefined;
 
 async function windowSetup(run: MoveRun): Promise<WindowSetup> {
   const { deps, plan, move, services } = run;
@@ -171,7 +175,8 @@ async function windowSetup(run: MoveRun): Promise<WindowSetup> {
  *   seen on the new copy), the old copy stopped, and the check and the deploys resumed.
  *
  * Before the app starts on the new copy, any failure puts the app's settings back, starts the app
- * on the old copy and stops with the cause and the next step; the step stays `deployed`. Once it
+ * on the old copy (not one closed meanwhile) and stops with the cause and the next step; the step
+ * stays `deployed`. Once it
  * has started there, the move only goes forward ({@link forwardFailure}), as does a window that
  * stopped after it switched the settings ({@link rollForward}).
  */
@@ -229,6 +234,8 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
       await stopService(app.remote, "app", ops);
       await audited(deps, "stop app", app.name);
       if (copies) await copyDatabase(sized, ops, size);
+      // Closed since, from a checkout that doesn't record this move: the start would open it.
+      await requireOpenApp(sized);
       // A copy started elsewhere meanwhile wrote to the old copy after its dump.
       await requireCopiesStopped(deps, plan, run.services, words, true);
       if (changes) {
@@ -619,6 +626,17 @@ async function rollBack(run: MoveRun, cause: unknown, done: WindowDone): Promise
       );
     }
     await reloadAgent(deps, app, plan);
+  }
+  // One that `opscrew maintenance on` closed meanwhile (107) stays stopped, and closed.
+  if (await isClosed(run)) {
+    const { root, environment, app: key } = deps.paths;
+    const off = `opscrew maintenance off${await commandFlags(root, environment, key)}`;
+    await resumeCheck(deps, done.target, plan, done.approval);
+    return new OpsCrewError(
+      codeOf(cause),
+      `The maintenance window failed: ${failureReason(cause)}. The app is still closed for maintenance, on ${old}; the new copy on ${serverWords(move.to)} is not used.`,
+      { hint: `Open the app with \`${off}\`, then run \`${MOVE_COMMAND}\` again.` },
+    );
   }
   try {
     await startService(app.remote, "app", done.ops);
