@@ -144,9 +144,9 @@ proposal is there, with the setting that raises the most copies. When the cloud 
 no autoscaling of the app, advise lists that under what it could not read.
 
 **Autoscaling isn't proposed as a way to save money yet.** On servers you keep, it saves nothing: a
-server with a stopped copy costs the same. It saves only where OpsCrew creates a server when the
-load needs it and deletes it after, which
-[isn't available yet](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
+server with a stopped copy costs the same. It can save where OpsCrew creates a server when the load
+needs it and deletes it after. You turn that on yourself, with
+[servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
 
 ### Cost
 

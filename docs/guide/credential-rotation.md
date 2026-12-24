@@ -257,10 +257,17 @@ The other tokens:
 | `ghcr` | `OPSCREW_GHCR_READ_TOKEN` |
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
+| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
 is on the server, which OpsCrew replaces through the server's host plan, approved by its hash (see
 [Rotating the updater's token](home-hosting.md#rotating-the-updaters-token)).
+
+`controller-token` is the token that makes and deletes an app's
+[servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the
+app's server, readable by root only, and is replaced the same way. The new token must be for the same
+project as the old one. OpsCrew checks that it reaches nothing but these servers; whether it can also
+create one shows only when the load asks for the next.
 
 OpsCrew never makes these. Make the new token at the provider, set it in its variable, then run
 `npx opscrew rotate <name>`. OpsCrew checks that the token has the permissions it needs. Then it

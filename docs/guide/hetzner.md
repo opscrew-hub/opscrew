@@ -6,7 +6,8 @@ server, the app deployed from [GitHub](https://github.com/) with TLS, health che
 and the `verify`, `secure` and `drift` checks.
 
 **What OpsCrew reaches:** api.hetzner.cloud for servers, firewalls, volumes and live prices,
-and `<location>.your-objectstorage.com` for Hetzner Object Storage.
+`<location>.your-objectstorage.com` for Hetzner Object Storage, and api.hetzner.com when you turn on
+[servers on demand](#servers-on-demand).
 
 ## When to choose Hetzner Cloud
 
@@ -196,6 +197,24 @@ snapshots can go there too, with `npx opscrew snapshot offsite on --to hetzner` 
 - **Hetzner Cloud's networks and volumes.** The app's servers, and your devices if you like, are
   linked by OpsCrew's own private network (WireGuard): see
   [Your devices on the private network](private-network.md).
+
+## Servers on demand
+
+OpsCrew can create servers here when your app's load rises and delete them when it falls, also for an
+app that runs somewhere else: see
+[On-demand cloud pool autoscaling](scaling.md#on-demand-cloud-pool-autoscaling-version-2).
+
+- **A project and a token of their own.** Make a new project in the Hetzner Cloud Console, then a
+  **Read & Write** token in it, and set `OPSCREW_CONTROLLER_HCLOUD_TOKEN` to it. OpsCrew refuses a
+  project that has anything else in it, since the token stays on your app's server.
+- **What OpsCrew checks,** without changing anything: that project's servers, volumes, networks and
+  the rest at api.hetzner.cloud, and its Storage Boxes and inference tokens at api.hetzner.com, which
+  takes the same token.
+- **What Hetzner can't tell beforehand** is whether a token may only read. The first install finds out:
+  it makes one server and deletes it, for one hour's price of that server (two if it takes longer).
+- **Whole hours.** Hetzner bills every started hour of a server and of its public IPv4 address.
+- **In the console** the servers are named `<app>-<copy>`, such as `shop-auto-1`, each with an address
+  of the same name.
 
 ## Replacing the token
 

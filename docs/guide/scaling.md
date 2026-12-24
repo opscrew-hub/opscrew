@@ -422,7 +422,9 @@ controller (`scaling.autoscale` in `opscrew/plan.yaml`).
 
 > **Version 1 saves no money:** Version 1 starts and stops app containers on the copy servers you
 > already provisioned and keep paying for, so it saves no money on cloud server bills — it frees
-> capacity during quiet periods and brings standby copies online automatically under load.
+> capacity during quiet periods and brings standby copies online automatically under load. To pay for
+> extra servers only while the load needs them, see
+> [on-demand cloud pool autoscaling](#on-demand-cloud-pool-autoscaling-version-2).
 
 ```yaml
 scaling:
@@ -525,8 +527,9 @@ many jobs wait (`scaling.workerAutoscale`), with or without web autoscaling. An 
 only its workers needs no second web copy and no load balancer, and the controller never touches
 the reverse proxy.
 
-> **It saves no money:** the servers a worker's copies run on are already in your plan, and you
-> keep paying for them whether a copy runs there or not.
+> **On servers you keep, it saves no money:** you pay for them whether a copy runs there or not.
+> [On demand](#on-demand-cloud-pool-autoscaling-version-2), OpsCrew creates a worker's servers when its
+> queue grows and deletes them after.
 
 Name the servers in the worker first, then set its bounds:
 
@@ -630,23 +633,123 @@ out of the plan altogether, where the command says when a copy may still run.
 
 ## On-demand cloud pool autoscaling (version 2)
 
-This isn't available yet: OpsCrew can't create a server when load rises and delete it when load
-falls. `poolMode: on-demand` is refused, for web copies and for workers.
+With `poolMode: on-demand`, OpsCrew creates a server when the load rises and deletes it when the load
+falls, for web copies, for workers or for both. You pay for a created server only while it exists.
+Servers can be created at [Hetzner Cloud](hetzner.md) so far. Your app itself may run at another
+provider, or on a server of your own with a public address.
 
-Use `poolMode: kept` (the default), with copies on servers that are already in your plan. If your
-plan has `scaling.autoscale.poolMode: on-demand`, which earlier versions accepted without ever
-creating a server, change it to `kept` and name servers from `app.servers` in `statelessCopies`, or
-remove `scaling.autoscale`. Until then most commands stop and say so. `npx opscrew status` and
-`npx opscrew destroy` still work: they leave that setting out and tell you.
+`poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
+work as in the two sections above, and both modes check the same things before they install.
 
-If you ran `npx opscrew rotate controller-token` with version 0.2.17, it may have put a token on your
-server that nothing uses. After you change or remove that setting, the next `npx opscrew provision`
-shows its deletion for your approval, and `npx opscrew destroy` deletes it with the app. Delete the
-token at its provider too.
+### Turning it on
 
-### How created servers will follow your app
+1. **Write it into `opscrew/plan.yaml`.** Give the copies names that `servers` doesn't have, and say
+   where their servers are made:
 
-This part is built, and applies once on-demand servers can be turned on.
+   ```yaml
+   scaling:
+     loadBalancer:
+       kind: edge
+     autoscale:
+       app: shop
+       environment: prod
+       poolMode: on-demand
+       statelessCopies: [auto-1, auto-2]   # new names, the first one starts first
+       minCopies: 1
+       maxCopies: 3                        # app and both servers
+       triggers:
+         - metric: cpu_percent
+           scaleOutAbove: 150
+           scaleInBelow: 50
+       monthlyBudgetCap: { amount: 40, currency: EUR }
+       allowScaleInRemoval: true           # false never deletes a server when the load falls
+     pool:
+       provider: hetzner
+       location: nbg1
+   ```
+
+   For workers, set `scaling.workerAutoscale.poolMode: on-demand` and name the servers in the worker's
+   `copies`. Leave them out of the worker's own `servers`: that list is for servers you keep. A created
+   server runs that one worker and nothing else, with no open port.
+2. **Run `npx opscrew design`.** It adds the server type for each kind of copy, its hourly price and
+   its address on the app's [private network](private-network.md) to `scaling.pool`, and shows the most
+   these servers can cost a month. To choose a type yourself, change `serverType` there and run it again.
+3. **Make a project for these servers alone** at the provider, and a token in it that can create and
+   delete servers (at Hetzner, **Read & Write**). Your own token (`HCLOUD_TOKEN`) can't be used: this
+   one is kept on your app's server, and whoever gets into that server could use it on everything it
+   reaches.
+
+   ```bash
+   npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN
+   ```
+
+4. **Run `npx opscrew provision`.** Before it changes anything, it checks that the token reaches nothing
+   but this app's created servers. Then it asks for one approval for the program and the token on `app`,
+   and one for each server of the app that has to learn the new servers' keys. The first says how many
+   follow. No server is made yet.
+5. **Merge OpsCrew's pull request and let it deploy.** The new servers get your app from `app`, which
+   has a release for them from this deploy on.
+6. **Run `npx opscrew provision` again.** It asks for one more approval, makes one server, starts your
+   app on it, checks it and deletes it. Only when all of that worked is scaling turned on.
+
+If your app already had a deploy with this plan, steps 4 and 6 are one run.
+
+### The first server is a try
+
+OpsCrew can't see beforehand whether a token may create servers, whether your account has reached a
+limit, or whether a new server can reach `app`. So the last approval includes one real server, and
+says what it costs: at Hetzner one hour of that server, or two if the try takes longer than an hour.
+A web copy gets no request of a visitor there. A worker may do a few of its jobs, and ends them first.
+With both web copies and workers on demand, the try is a web copy.
+
+- **If the try fails,** scaling stays off and your app runs as before. The message says what went
+  wrong, for example that the token can only read, and which server may still be there, with its price.
+- **If your computer or its connection goes off meanwhile,** the program on `app` deletes the server by
+  itself. Run `npx opscrew provision` again to go on.
+- **A later change** isn't tried again, unless you move the servers to another provider or location.
+
+### What it can cost
+
+- **The cap covers the worst case.** Your servers, plus every created server running the whole month
+  (744 hours), must fit `monthlyBudgetCap`, and each worker's servers its `monthlyShare`. Otherwise
+  design refuses the plan. Write the cap in the currency of the created servers' prices. When your own
+  servers are priced in another one, the approval names the exchange rate it used.
+- **A provider may bill whole hours.** At Hetzner a server that runs for ten minutes costs one hour, so
+  servers that come and go often cost more than the minutes they ran. A longer `cooldownSeconds` helps.
+- **The cap binds OpsCrew, not the token.** Anyone with root on `app` or in its `docker` group (the
+  deploy runner too) can create anything that token allows. Set a limit or a spending alert for that
+  project at the provider.
+- **If `app` is lost,** the program that deletes created servers is lost with it. Those that exist go
+  on and cost money until you run `npx opscrew provision` or `npx opscrew destroy` with
+  `OPSCREW_CONTROLLER_HCLOUD_TOKEN` set, or delete them in the provider's console. At Hetzner they are
+  named `<app>-<copy>`, such as `shop-auto-1`.
+
+### Things to know before you turn it on
+
+- **Every app and every environment needs a project of its own** for its created servers. OpsCrew
+  refuses a token whose project has anything else in it. Take most care with two apps that have the
+  same name and environment: in one project the provider can't tell their servers apart, and each app
+  would delete the other's. `npx opscrew provision` refuses to install when the project already has
+  servers with your app's name that neither this computer nor `app` knows, but it can't see an app that
+  has no server there at that moment.
+- **It isn't for every app.** Copies on demand are refused with SQLite, a kept folder or volumes, whose
+  data is on one server's disk; in the environment of [previews](previews.md); and on a server of yours
+  that is reached only through a Cloudflare Tunnel.
+- **To replace the token,** set the new one and run `npx opscrew rotate controller-token`
+  ([Rotating your app's credentials](credential-rotation.md#your-own-tokens)).
+- **To turn it off,** remove `scaling.pool` and set `poolMode: kept` with servers of yours, or remove
+  the scaling, then run `npx opscrew provision`. It deletes the created servers first, and the token
+  on `app` last.
+- **A plan from before version 0.2.18** can have `poolMode: on-demand` without `scaling.pool`. Those
+  versions accepted it and never created a server. Most commands stop and ask for `scaling.pool`;
+  `npx opscrew status` and `npx opscrew destroy` leave the setting out and tell you. Add the pool as
+  above, or change the mode to `kept`.
+- **If you ran `npx opscrew rotate controller-token` with version 0.2.17,** it may have put a token on
+  your server that nothing uses. When you turn servers on demand on, your new token replaces it. When
+  you remove the setting instead, `npx opscrew provision` shows its deletion for your approval, and
+  `npx opscrew destroy` deletes it with the app. Delete the old token at its provider too.
+
+### How created servers follow your app
 
 - **What a created server has:** Docker, a firewall that lets in only `app` over the
   [private network](private-network.md), and the web process or one worker. It never has your deploy
@@ -656,8 +759,8 @@ This part is built, and applies once on-demand servers can be turned on.
   holds the server's own private network key and none of your app's settings. With that key someone
   could reach your services' ports on the private network, which still ask for their passwords.
   `npx opscrew rotate network` replaces it.
-- **Until the first deploy with servers on demand in the plan** none is created: `app` has no release
-  for them yet.
+- **Until the first deploy with servers on demand in the plan** none is created, not even the one that
+  the install tries: `app` has no release for them yet.
 - **A deploy, a rollback or `values set`** ends by asking `app` to bring each created copy to the new
   release, one at a time and in at most 15 minutes for all of them. It never fails for a copy that
   can't be brought along: the workflow run shows a warning, that copy gets no requests or new jobs,
