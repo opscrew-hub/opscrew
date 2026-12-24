@@ -293,7 +293,7 @@ describe.skipIf(SKIP !== undefined)("the localhost target with real Docker", () 
     if (project === undefined) return;
     for (const name of PROJECTS) {
       const left = await labelled(name);
-      if (left.containers.length > 0) await docker(["rm", "-f", ...left.containers]);
+      if (left.containers.length > 0) await docker(["rm", "-f", "-v", ...left.containers]);
       for (const net of left.networks) await docker(["network", "rm", net]);
       if (left.volumes.length > 0) await docker(["volume", "rm", "-f", ...left.volumes]);
     }

@@ -364,9 +364,14 @@ function webFilterDetails(facts: HostFacts, step: HostStep, applied?: HostPlan):
       );
     }
     const ranges = { ipv4: filterRanges(step) ?? [], ...(ipv6 !== undefined ? { ipv6 } : {}) };
-    if (wf.files.nftDropIn !== webFilterFileHashes(ranges).nftDropIn) {
+    const nftDropIn = "/etc/systemd/system/opscrew-web-filter.service.d/nftables.conf";
+    if (wf.files.nftDropIn === undefined) {
       out.push(
-        `The web filter no longer follows nftables.service (its drop-in /etc/systemd/system/opscrew-web-filter.service.d/nftables.conf is missing or edited), so restarting or reloading nftables would leave the web ports unfiltered. ${NEXT_STEP}`,
+        `The web filter no longer follows nftables.service (its drop-in ${nftDropIn} is missing), so restarting or reloading nftables would leave the web ports unfiltered. ${NEXT_STEP}`,
+      );
+    } else if (wf.files.nftDropIn !== webFilterFileHashes(ranges).nftDropIn) {
+      out.push(
+        `The web filter's drop-in for nftables.service (${nftDropIn}) is an older OpsCrew's or was edited. With an older one, Docker can stay stopped when nftables reloads several times within a minute. ${NEXT_STEP}`,
       );
     }
     if (ipv6 !== undefined && wf.table6 === undefined) {

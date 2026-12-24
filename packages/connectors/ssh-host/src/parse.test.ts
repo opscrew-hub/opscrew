@@ -15,6 +15,7 @@ import {
   parseDockerUserChain,
   parseDpkg,
   parseFree,
+  parseKernel,
   parseNsswitchPasswd,
   parseOsRelease,
   parseSs,
@@ -383,6 +384,20 @@ describe("parsers", () => {
     expect(parseAvx("flags\t\t: fpu vme sse4_2 avx avx2\nbugs\t\t: spectre_v1")).toBe(true);
     expect(parseAvx("flags\t\t: fpu vme sse4_2 avx512f")).toBe(false);
     expect(parseAvx("")).toBe(false);
+    // Only a 7.0 kernel of Ubuntu's takes its version from the signature, as MongoDB reads it.
+    expect(
+      parseKernel("7.0.0-15-generic\n#15-Ubuntu SMP\nUbuntu 7.0.0-15.15-generic 7.0.6\n"),
+    ).toEqual({ release: "7.0.0-15-generic", upstream: "7.0.6" });
+    expect(
+      parseKernel("6.8.0-90-generic\n#91-Ubuntu SMP\nUbuntu 6.8.0-90.91-generic 6.8.12"),
+    ).toEqual({ release: "6.8.0-90-generic" });
+    expect(parseKernel("7.0.9\n#1 SMP Debian 7.0.9-1\n")).toEqual({ release: "7.0.9" });
+    for (const signature of ["", "Ubuntu", "Ubuntu 7.0.0-15.15-generic-7.0.6", "Debian 7 7.0.6"]) {
+      expect(parseKernel(`7.0.0-15-generic\n#15-Ubuntu SMP\n${signature}`)).toEqual({
+        release: "7.0.0-15-generic",
+      });
+    }
+    expect(parseKernel("")).toBeUndefined();
     expect(
       parseAptPeriodic(
         'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";',

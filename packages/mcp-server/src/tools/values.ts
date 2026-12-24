@@ -6,6 +6,7 @@ import {
   changePlatformAppValues,
   checkValueChange,
   chooseDeployBranch,
+  cloudValuesNote,
   formatPlainAppValue,
   isBuildValue,
   type ProvisionServices,
@@ -118,17 +119,24 @@ export function registerValuesTools(
             data: { environment: name, hasRecord: record !== undefined, values: [] },
           };
         }
+        const atCloud = cloudValuesNote(plan, flag);
         const lines = [
           `App values in ${name}:`,
           ...rows.map(formatValueRow),
-          ...(record === undefined
-            ? [
+          ...(atCloud !== undefined
+            ? ["", atCloud]
+            : record === undefined
+              ? [
+                  "",
+                  `Set/unset status is only available on a computer with ${name}'s recorded values (\`opscrew provision${flag}\` or \`opscrew secrets restore${flag}\`).`,
+                ]
+              : []),
+          ...(atCloud !== undefined
+            ? []
+            : [
                 "",
-                `Set/unset status is only available on a computer with ${name}'s recorded values (\`opscrew provision${flag}\` or \`opscrew secrets restore${flag}\`).`,
-              ]
-            : []),
-          "",
-          `User-sourced non-secret (plain) declared variables can be updated with opscrew_values_set; secret variables must be set in the user's terminal (\`npx opscrew values set${flag} <NAME>\`).`,
+                `User-sourced non-secret (plain) declared variables can be updated with opscrew_values_set; secret variables must be set in the user's terminal (\`npx opscrew values set${flag} <NAME>\`).`,
+              ]),
         ];
         return {
           text: lines.join("\n"),

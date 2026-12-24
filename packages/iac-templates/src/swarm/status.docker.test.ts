@@ -89,7 +89,7 @@ const FAKE_DOCKER = [
 
 describe.skipIf(reason !== undefined)("the Swarm status reader (OPSCREW_DOCKER_TESTS=1)", () => {
   afterAll(() => {
-    for (const name of started) spawnSync("docker", ["rm", "-f", name], { encoding: "utf8" });
+    for (const name of started) spawnSync("docker", ["rm", "-f", "-v", name], { encoding: "utf8" });
   });
 
   it("caddy validate accepts swarm-status's Caddyfile", () => {

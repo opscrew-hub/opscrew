@@ -17,6 +17,7 @@ import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templa
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
+import { workflowBranch } from "../environments/branches";
 import type { MoveShell } from "../move/shells";
 import type { GitHubSetup } from "../provision/credentials";
 import { serverWords } from "../shared";
@@ -85,6 +86,7 @@ async function whyPaused(deps: Pick<PhaseDeps, "paths">, at: PromotionAt) {
   const plan = await readArtifact("plan", deps.paths.files.plan);
   return whyStayPaused(plan, await branchPlanText(at.github, plan), {
     shell: at.shell,
+    branch: workflowBranch(plan, at.github.defaultBranch),
     except: at.db,
   });
 }
@@ -125,7 +127,7 @@ export async function leftPromotion(
       unread.push(server);
     }
   }
-  const { branch } = at.plan.cicd;
+  const branch = workflowBranch(at.plan, at.github.defaultBranch);
   const nameless =
     at.pause === undefined || at.pause.db !== undefined
       ? {}
@@ -166,12 +168,13 @@ export async function endPause(
   since: string | undefined,
 ): Promise<boolean> {
   const { github, plan, db } = at;
+  const branch = workflowBranch(plan, github.defaultBranch);
   const key = checkEnvironmentKey(plan);
   const byHand = `remove ${pauseByHand(plan)}`;
   const stay = (why: string) =>
     deps.reporter.warn(
       deps.redactor.redact(
-        `The deploys of ${key} stay paused: ${why}, so a deploy from there could start a database's old primary again. Once ${plan.cicd.branch} holds this computer's files, ${byHand}.`,
+        `The deploys of ${key} stay paused: ${why}, so a deploy from there could start a database's old primary again. Once ${branch} holds this computer's files, ${byHand}.`,
       ),
     );
   try {
@@ -179,13 +182,13 @@ export async function endPause(
     if (now?.reason !== "promote") return true;
     if (now.db === undefined) {
       stay(
-        `they are since ${now.since}, for ${pauseOwner(now)}, and ${plan.cicd.branch} may still have it on its old primary's server`,
+        `they are since ${now.since}, for ${pauseOwner(now)}, and ${branch} may still have it on its old primary's server`,
       );
       return true;
     }
     if (now.db !== db) {
       deps.reporter.info(
-        `The deploys of ${key} stay paused, as they are since ${now.since} for ${pauseOwner(now)}: \`opscrew provision\` resumes them once ${plan.cicd.branch} holds its rewritten plan.`,
+        `The deploys of ${key} stay paused, as they are since ${now.since} for ${pauseOwner(now)}: \`opscrew provision\` resumes them once ${branch} holds its rewritten plan.`,
       );
       return true;
     }

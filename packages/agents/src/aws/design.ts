@@ -37,6 +37,7 @@ import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../desi
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -115,6 +116,8 @@ export interface RunAwsDesignOptions extends AwsPluginOptions {
   readonly declared?: DeclaredApp;
   /** Default git branch for generated CI/CD workflow. */
   readonly branch?: string;
+  /** A new environment's settings (`opscrew env add`); a later design keeps the plan's own. */
+  readonly environment?: NewEnvironment;
   /** App name override (defaults to sanitized project directory/facts name). */
   readonly appName?: string;
 }
@@ -408,8 +411,7 @@ export async function runAwsDesign(
   warnings.push(...designed.warnings);
 
   const envName = deps.paths.environment;
-  const baseName = sanitizeAppName(options.appName ?? facts.name);
-  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
+  const planned = planApp(deps.paths, sanitizeAppName(options.appName ?? facts.name), previous);
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
@@ -418,7 +420,7 @@ export async function runAwsDesign(
   }
   const finalAutoscale = plugin.describeAutoscale?.({
     target: finalTarget,
-    serviceName: `opscrew-${appName}-${envName}`,
+    serviceName: `opscrew-${planned.name}-${envName}`,
   });
   if (finalAutoscale !== undefined) {
     lines.push(finalAutoscale.summary);
@@ -448,7 +450,7 @@ export async function runAwsDesign(
     createdAt: nowIso,
     updatedAt: nowIso,
     app: {
-      name: appName,
+      ...planned,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
       env: managedSymfonyEnv({
@@ -460,6 +462,7 @@ export async function runAwsDesign(
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
+    ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `aws-${chosenPreset}`,
     processes: { workers: designed.workers, cron: [] },
@@ -480,7 +483,7 @@ export async function runAwsDesign(
       provider: "github-actions",
       workflowPath: workflowPathFor(deps.paths.app, envName),
       registry: "ghcr",
-      branch: options.branch ?? "main",
+      branch: options.branch ?? previous?.cicd.branch ?? "main",
       deployTags: {
         enabled: deployTagsMode !== "off",
         release: deployTagsMode === "tag-and-release",

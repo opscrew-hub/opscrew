@@ -25,6 +25,7 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { provisionCommand, writeManagedSecrets } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -40,6 +41,7 @@ import {
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
+import { appliedProject, inProject, plannedProject } from "./project";
 
 export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly engine: IacEngine;
@@ -146,7 +148,8 @@ export async function runGcpProvision(
   const target = requireGcpTarget(plan);
   requireManagedZone(plan, options.cloudflare, "Google Cloud");
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
+  // The design's own project, whatever the terminal names.
+  const connector = resolveGcpConnector(plugin, inProject(deps, target.pins.projectId), options);
 
   deps.reporter.step("Verifying Google Cloud credentials");
   const identity = await connector.verifyCredentials();
@@ -300,10 +303,11 @@ export async function runGcpProvision(
     };
   }
 
+  const project = plannedProject(plan, planSummary.planJson);
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: `Apply GCP ${target.preset} plan for ${plan.app.name} (${target.region})`,
-    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`,
+    details: `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${project === undefined ? "" : ` In the Google Cloud project ${project}.`}`,
     planHash: planSummary.planHash,
     policy: policyResults,
     ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
@@ -343,19 +347,18 @@ export async function runGcpProvision(
     deps.reporter.step(
       `Writing ${options.secrets.length} secret(s) out-of-band to Google Secret Manager (never stored in Terraform state)`,
     );
-    const secretRes = await connector.writeSecrets({
+    const applied = appliedProject(applyResult.outputs) ?? project;
+    writtenSecretNames = await writeManagedSecrets(deps, {
+      provider: "gcp",
+      connector: resolveGcpConnector(plugin, inProject(deps, applied), options),
       region: target.region,
-      secrets: options.secrets,
-    });
-    writtenSecretNames = secretRes.written;
-    await deps.audit.append({
-      at: deps.clock.now().toISOString(),
-      kind: "secret-set",
-      actor: "opscrew",
+      store: "Google Cloud's Secret Manager",
+      writes: options.secrets,
+      names: options.secrets.map((secret) => secret.name),
       action: "gcp-secrets-write",
-      target: planSummary.planHash,
-      decision: "allow",
-      detail: `Wrote ${writtenSecretNames.length} secret(s) out-of-band: ${writtenSecretNames.join(", ")}`,
+      hash: planSummary.planHash,
+      detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+      again: await provisionCommand(deps),
     });
   }
 

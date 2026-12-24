@@ -1755,6 +1755,7 @@ async function design(
       ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
+      ...(options.environment === undefined ? {} : { environment: options.environment }),
     });
     return {
       options: awsRes.options,
@@ -1774,6 +1775,7 @@ async function design(
       ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
+      ...(options.environment === undefined ? {} : { environment: options.environment }),
     });
     return {
       options: azureRes.options,
@@ -1793,6 +1795,7 @@ async function design(
       ...chooseBy,
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
       ...(options.branch === undefined ? {} : { branch: options.branch }),
+      ...(options.environment === undefined ? {} : { environment: options.environment }),
     });
     return {
       options: gcpRes.options,

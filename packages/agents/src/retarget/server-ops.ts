@@ -55,6 +55,11 @@ export interface ServerOpOptions {
   /** The Postgres service's Compose name (default `db`), such as a moving service's own. */
   database?: string;
   /**
+   * Starts of the app leave out what its compose file has it depend on: a promoted database's
+   * stopped old primary is among those there ({@link startService}).
+   */
+  noDeps?: boolean;
+  /**
    * The Postgres service has the app's two logins (`logins: separate`, 047): a restore loads the
    * dump as `loginsLoad` says.
    */
@@ -232,7 +237,10 @@ export async function stopService(
   );
 }
 
-/** Starts a Compose service (as {@link stopService} finds it) with `docker compose up -d`. */
+/**
+ * Starts a Compose service (as {@link stopService} finds it) with `docker compose up -d`, the app
+ * without the services it depends on when `options.noDeps` says so.
+ */
 export async function startService(
   remote: RemoteExec,
   service: MoveService,
@@ -240,9 +248,10 @@ export async function startService(
 ): Promise<void> {
   const folder = projectFolder(service, options);
   const hint = composePsHint(remote.host, { ...options, folder });
+  const up = `docker compose up -d${options.noDeps === true && service === "app" ? " --no-deps" : ""}`;
   await runStep(
     remote,
-    `cd ${folder} && docker compose up -d ${service}`,
+    `cd ${folder} && ${up} ${service}`,
     5 * MINUTE,
     { what: `start ${serviceLabel(service)}`, hint },
     options.redact,
@@ -251,7 +260,7 @@ export async function startService(
   if (processes.length === 0) return;
   await runStep(
     remote,
-    `cd ${folder} && docker compose up -d ${processes.join(" ")}`,
+    `cd ${folder} && ${up} ${processes.join(" ")}`,
     5 * MINUTE,
     { what: "start the app's workers and cron", hint },
     options.redact,
@@ -671,8 +680,9 @@ export async function runRelease(
 
 /**
  * A move's marker in the app's folder (`MOVE_WAITING`, FR-3027): `waiting` while the move's data
- * is still on the old side, `copied` once the move copied it there while the old side serves, none
- * once the maintenance window started the app on the final data and it answers there.
+ * is still on the old side, `copied` once the move copied it there while the old side serves, or
+ * when it copies none (then until the switch is settled), none once the maintenance window started
+ * the app on the final data and it answers there.
  */
 export type MoveMarker = "waiting" | "copied" | undefined;
 
@@ -692,11 +702,11 @@ export async function markMove(
   const file = `${folder}/${MOVE_WAITING}`;
   const commands: Record<NonNullable<MoveMarker>, string> = {
     waiting: `mkdir -p ${folder} && : > ${file}`,
-    copied: `printf '%s\\n' ${MOVE_COPIED} > ${file}`,
+    copied: `mkdir -p ${folder} && printf '%s\\n' ${MOVE_COPIED} > ${file}`,
   };
   const what = {
     waiting: "hold the app for its data",
-    copied: "let the deploys start the app on its copied data",
+    copied: "let the deploys start the app before the switch",
   };
   await runStep(
     remote,

@@ -6,7 +6,13 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderEdgeSite } from "../runtime";
-import { EDGE_PROXIES, type EdgeProxy, renderEdgeCompose } from "./index";
+import {
+  appProxyAlias,
+  EDGE_PROXIES,
+  type EdgeProxy,
+  edgeAppUpstream,
+  renderEdgeCompose,
+} from "./index";
 import { NGINX_CONF } from "./nginx";
 import { translateVercelRouting } from "./vercel-routing";
 
@@ -467,6 +473,14 @@ if (reason) console.warn(`[iac-templates] skipping vercel.json routing in Docker
 
 const LABEL = "dev.opscrew.test=vercel-routing";
 
+/** The same to `shop`'s own kamal-proxy, as provision translates it (049). */
+const translateFor = (r: PlatformRouting, proxy: EdgeProxy) =>
+  translateVercelRouting(r, {
+    proxy,
+    hostnames: ["shop.example.com"],
+    upstream: edgeAppUpstream(proxy, "shop"),
+  });
+
 /** `shop` on the plan's server edge with `proxy`, at shop.example.com. */
 function shop(proxy: EdgeProxy, o: Parameters<typeof testPlan>[0] = {}): DeployPlan {
   const plan = testPlan({ domain: "shop.example.com", ...o });
@@ -527,7 +541,7 @@ describe.skipIf(reason !== undefined)(
       "%s's own checker accepts every fixture's additions in the full edge",
       (proxy) => {
         for (const [name, r] of Object.entries(FIXTURES)) {
-          const files = edgeFiles(shop(proxy), proxy, translate(r, proxy).text);
+          const files = edgeFiles(shop(proxy), proxy, translateFor(r, proxy).text);
           const run = spawnSync(
             "docker",
             [
@@ -614,7 +628,7 @@ describe.skipIf(reason !== undefined)(
           "exec caddy run --config /etc/caddy/App --adapter caddyfile",
         );
         const plan = shop(proxy, { provider: "own", access: "tunnel" });
-        const edge = script(edgeFiles(plan, proxy, translate(spa, proxy).text), RUN[proxy]);
+        const edge = script(edgeFiles(plan, proxy, translateFor(spa, proxy).text), RUN[proxy]);
         const start = (name: string, alias: string, image: string, command: string) =>
           spawnSync(
             "docker",
@@ -641,7 +655,7 @@ describe.skipIf(reason !== undefined)(
             { encoding: "utf8", timeout: 240_000 },
           );
         const started = [
-          start(`${id}-app`, "kamal-proxy", IMAGES.caddy.ref, app),
+          start(`${id}-app`, appProxyAlias("shop"), IMAGES.caddy.ref, app),
           start(`${id}-edge`, "edge", IMAGE[proxy], edge),
         ];
         for (const run of started) expect(run.status, run.stderr).toBe(0);
@@ -653,7 +667,7 @@ describe.skipIf(reason !== undefined)(
       }, 300_000);
 
       afterAll(() => {
-        spawnSync("docker", ["rm", "-f", `${id}-app`, `${id}-edge`]);
+        spawnSync("docker", ["rm", "-f", "-v", `${id}-app`, `${id}-edge`]);
         spawnSync("docker", ["network", "rm", id]);
       });
 

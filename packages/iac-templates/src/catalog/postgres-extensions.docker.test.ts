@@ -740,7 +740,7 @@ describe.skipIf(reason !== undefined)("PostgreSQL extensions on Docker (045)", (
         ].join("\n"),
       );
       // Stop the 0.8.7 container while keeping its named data volume intact.
-      docker(["rm", "-f", oldDb.name]);
+      docker(["rm", "-f", "-v", oldDb.name]);
 
       // Start the new pinned 1.0.0 image against the exact same data volume.
       const upgraded = new ExtDatabase(

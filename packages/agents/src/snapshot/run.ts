@@ -5,7 +5,12 @@
  */
 import { githubConnector } from "@opscrew/connector-github";
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, onOneServer, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudProvider,
+  onOneServer,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hostingFolder } from "../hosting/provision-plans";
@@ -15,6 +20,7 @@ import { missing } from "../provision/credentials";
 import { moveInProgress } from "../provision/guard";
 import { gitClient, githubClientFromToken, githubCoordinates } from "../shared";
 import { runningDeploy } from "../shared/deploy-pause";
+import { DATABASE_CONSOLE, notOnManagedCloud } from "../shared/managed-cloud";
 import { deploysOnTheirOwn } from "../status/deploys";
 import type { SnapshotServices } from "./types";
 
@@ -52,7 +58,8 @@ export async function snapshotRun(
 /**
  * Where `run`'s data lives ({@link SnapshotTarget}).
  * @throws OpsCrewError `PHASE_PRECONDITION` for a site on Cloudflare's hosting or GitHub Pages,
- * which keeps no data OpsCrew snapshots, and for a hosting account, whose snapshots
+ * which keeps no data OpsCrew snapshots, for AWS, Azure and Google Cloud, whose backups
+ * `opscrew snapshot` and `snapshot list` reach on their own (`./cloud`), and for a hosting account, whose snapshots
  * `opscrew snapshot` and `opscrew restore` reach through its agent (`takeHostingSnapshot`).
  */
 export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
@@ -67,6 +74,13 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
       {
         hint: "The panel's File Manager lists, downloads and deletes them; `opscrew snapshot` takes one, and `opscrew restore <id>` puts one back.",
       },
+    );
+  }
+  if (isManagedCloudProvider(provider)) {
+    throw notOnManagedCloud(
+      run.plan,
+      "restore, delete, schedule, drill or copy elsewhere the snapshots of an app",
+      `\`opscrew snapshot list${run.flags}\` lists the backups of the app's database and \`opscrew snapshot${run.flags}\` takes one. The rest is in ${DATABASE_CONSOLE[provider]}.`,
     );
   }
   throw new OpsCrewError(

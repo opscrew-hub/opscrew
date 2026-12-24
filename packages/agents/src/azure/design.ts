@@ -35,6 +35,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
 
 const PRESETS: readonly AzurePreset[] = ["lean", "balanced", "production-ha"];
@@ -47,6 +48,8 @@ export interface RunAzureDesignOptions extends AzurePluginOptions {
   readonly requirements?: Requirements;
   readonly declared?: DeclaredApp;
   readonly branch?: string;
+  /** A new environment's settings (`opscrew env add`); a later design keeps the plan's own. */
+  readonly environment?: NewEnvironment;
   readonly appName?: string;
 }
 
@@ -293,8 +296,7 @@ export async function runAzureDesign(
 
   const finalCost = buildAzureCostEstimate(finalTarget, nowIso);
   const envName = deps.paths.environment;
-  const baseName = sanitizeAppName(options.appName ?? facts.name);
-  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
+  const planned = planApp(deps.paths, sanitizeAppName(options.appName ?? facts.name), previous);
   const domain = requirements.domain?.trim();
   const dnsProvider =
     domain !== undefined &&
@@ -309,7 +311,7 @@ export async function runAzureDesign(
     createdAt: nowIso,
     updatedAt: nowIso,
     app: {
-      name: appName,
+      ...planned,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
       env: managedSymfonyEnv({
@@ -321,6 +323,7 @@ export async function runAzureDesign(
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
+    ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `azure-${chosenPreset}`,
     processes: { workers: [], cron: [] },
@@ -342,7 +345,7 @@ export async function runAzureDesign(
       provider: "github-actions",
       workflowPath: workflowPathFor(deps.paths.app, envName),
       registry: "ghcr",
-      branch: options.branch ?? "main",
+      branch: options.branch ?? previous?.cicd.branch ?? "main",
       deployTags: {
         enabled: deployTagsMode !== "off",
         release: deployTagsMode === "tag-and-release",

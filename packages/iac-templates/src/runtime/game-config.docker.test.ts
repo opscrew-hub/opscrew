@@ -441,9 +441,20 @@ function tempFolder(name: string): string {
 
 afterAll(() => {
   for (const name of containers) {
-    spawnSync("docker", ["rm", "-f", name], { env: DOCKER_ENV, stdio: "ignore" });
+    spawnSync("docker", ["rm", "-f", "-v", name], { env: DOCKER_ENV, stdio: "ignore" });
   }
-  for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+  for (const dir of folders) {
+    // The containers left files of their own users there, which only root can remove on Linux.
+    spawnSync(
+      "docker",
+      [
+        ...["run", "--rm", "-v", `${dir}:/clean`, IMAGES.nodeAlpine.ref],
+        ...["find", "/clean", "-mindepth", "1", "-delete"],
+      ],
+      { env: DOCKER_ENV, stdio: "ignore" },
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
   for (const ref of pulled) {
     spawnSync("docker", ["image", "rm", ref], { env: DOCKER_ENV, stdio: "ignore" });
   }

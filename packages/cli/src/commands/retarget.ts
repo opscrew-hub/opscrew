@@ -1,5 +1,6 @@
 import {
   abortRetarget,
+  cloudNoMove,
   finishRetarget,
   HOST_KEY_FINGERPRINT,
   type MoveTargetId,
@@ -20,6 +21,8 @@ import {
 import {
   type DeployPlan,
   isCloudProvider,
+  isManagedCloudProvider,
+  ManagedCloudProviderSchema,
   readArtifact,
   type ServerlessProvider,
   ServerlessProviderSchema,
@@ -416,6 +419,7 @@ async function runCommand(
       ctx.isInteractive && option === undefined ? requirements?.budgetMonthly : undefined;
     const to = flags.to ?? requirements?.provider;
     if (to === "hosting") throw noMoveToHosting();
+    if (to !== undefined && isManagedCloudProvider(to)) throw cloudNoMove(to);
     const side = starting
       ? await newSideAnswers(ctx, deps0, {
           to,
@@ -601,8 +605,9 @@ export function register(program: Command, ctx: CliContext): void {
           "own",
           "portainer",
           ...ServerlessProviderSchema.options,
-          // Offered only to say plainly that a move can't go there.
+          // These offered only to say plainly that a move can't go there.
           "hosting",
+          ...ManagedCloudProviderSchema.options,
         ])
         .conflicts(["finish", "abort"]),
     )
@@ -701,6 +706,8 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .action(async ({ to, ...rest }: Omit<RetargetFlags, "to"> & { to?: string }) => {
       if (to === "hosting") throw noMoveToHosting();
+      const cloud = ManagedCloudProviderSchema.options.find((id) => id === to);
+      if (cloud !== undefined) throw cloudNoMove(cloud);
       const flags: RetargetFlags = {
         ...rest,
         ...(to === undefined ? {} : { to: to as NonNullable<RetargetFlags["to"]> }),

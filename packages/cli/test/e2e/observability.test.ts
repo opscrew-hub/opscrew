@@ -910,9 +910,12 @@ RUN apt-get update -qq \\
     if (work !== "") await rm(work, { recursive: true, force: true });
   }, TWO_MINUTES);
 
-  /** `df -P -B1 /`'s table: its header, and one line for `/`. */
+  /**
+   * `df -P -B1 /`'s table (its header, and one line for `/`), then `scheduled` with no app after it:
+   * this server has none.
+   */
   const DF =
-    /^Filesystem\s+1-blocks\s+Used\s+Available\s+Capacity\s+Mounted on\n\S+(\s+\d+){3}\s+\d+%\s+\/\n$/;
+    /^Filesystem\s+1-blocks\s+Used\s+Available\s+Capacity\s+Mounted on\n\S+(\s+\d+){3}\s+\d+%\s+\/\nscheduled\n$/;
 
   it(
     "writes the restricted line beside the deploy key",
@@ -923,7 +926,9 @@ RUN apt-get update -qq \\
       );
       const lines = keys.split("\n");
       expect(lines).toHaveLength(2);
-      expect(lines[1]).toBe(checkKeyLine(checkKey.publicKeyOpenSsh, repository));
+      // The key as `<type> <base64>`, without the comment its generator gave it.
+      const publicKey = checkKey.publicKeyOpenSsh.split(" ").slice(0, 2).join(" ");
+      expect(lines[1]).toBe(checkKeyLine(publicKey, repository));
     },
     TWO_MINUTES,
   );

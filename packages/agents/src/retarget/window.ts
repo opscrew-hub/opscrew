@@ -8,6 +8,7 @@ import {
   checkEnvironmentKey,
   POSTGRES_OWNER,
   portainerStackName,
+  processServices,
   ROLLBACK_INPUTS,
   serviceImageRef,
 } from "@opscrew/iac-templates";
@@ -29,7 +30,8 @@ import { checksInActions } from "../check/settings";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
 import { requireCopiesStopped } from "../move/copies";
-import { withDeploysPaused } from "../move/deploys";
+import { withDeployInWindow, withDeploysPaused } from "../move/deploys";
+import { imageInputs } from "../promote/redeploy";
 import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
@@ -45,6 +47,7 @@ import {
   syncMinutes,
 } from "./bucket";
 import { type MountDelta, mountDelta } from "./delta";
+import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
 import { assertDistinctServers } from "./servers";
@@ -964,7 +967,9 @@ async function preCopy(
         }
         if (image === undefined) return;
         started = true;
-        await startOnData(session, { fresh, image, detail: SERVING });
+        await withDeployInWindow(deps, session.github, plan, session.services, RUN_COMMAND, () =>
+          startOnData(session, { fresh, image, detail: SERVING }),
+        );
         // Its workers and cron would write to the copy while the old app's write to the data.
         await audited(session, "stop app", freshWords, () => fresh.stopApp(session), SERVING);
         await audited(
@@ -1170,7 +1175,19 @@ async function startOnData(
   ctx: { fresh: MoveSide; image: string; detail?: string },
 ): Promise<void> {
   const { fresh, image, detail } = ctx;
-  const words = sideWords(session.plan.target, "new");
+  const { deps, plan, github } = session;
+  const words = sideWords(plan.target, "new");
+  const inputs = await imageInputs(
+    deps,
+    { api: session.githubApi, owner: github.owner, repo: github.repo },
+    plan,
+    image,
+    {
+      where: words,
+      unchanged: "Nothing was deployed.",
+      hint: `Put a version of the app built for it there (\`opscrew promote --to ${deps.paths.environment}\`).`,
+    },
+  );
   await audited(
     session,
     "let the deploys start the app on its data",
@@ -1180,7 +1197,7 @@ async function startOnData(
   );
   await runDeployWorkflow(session, {
     inputs: {
-      [ROLLBACK_INPUTS.digest]: image.slice(image.indexOf("@") + 1),
+      ...inputs,
       [ROLLBACK_INPUTS.rollback]: "false",
     },
     purpose: `with the image deployed on ${words} (${shortImage(image)}), on its data`,
@@ -1193,8 +1210,9 @@ async function startOnData(
 
 /**
  * A server's new side whose deploy waits for data the window found nothing of, with `image`: it
- * starts the app there with {@link startOnData}, with no downtime, as the old side keeps serving,
- * then the marker goes. A failure leaves the deploys there waiting again.
+ * starts the app there with {@link startOnData}, with no downtime, as the old side keeps serving.
+ * The marker stays until the switch is settled, so no deploy before it says the version is live
+ * (#509). A failure leaves the deploys there waiting again.
  */
 async function startWithoutCopy(
   session: MoveSession,
@@ -1216,9 +1234,6 @@ async function startWithoutCopy(
     await quietly(session, clean, `stop the web server on ${words}`, () => fresh.stopEdge(session));
     throw error;
   }
-  await audited(session, "remove the move's marker", words, async () =>
-    fresh.markMove?.(session, undefined),
-  );
 }
 
 /** What a window changed on the new side so far. */
@@ -1397,9 +1412,16 @@ async function rollBackWindow(
 function startByHand(session: MoveBase): string {
   const from = moveOf(session).from.target;
   const words = sideWords(from, "old");
-  return from.provider === "portainer"
-    ? `Start the app's stack (${portainerStackName(session.plan)}) in your Portainer`
-    : `As deploy on ${words}, run \`docker compose up -d\` in the app's folder`;
+  if (from.provider === "portainer") {
+    return `Start the app's stack (${portainerStackName(session.plan)}) in your Portainer`;
+  }
+  const { plan } = session;
+  const left = oldPrimaries(plan).map(({ name }) => name);
+  if (left.length === 0) {
+    return `As deploy on ${words}, run \`docker compose up -d\` in the app's folder`;
+  }
+  const names = [...statefulServices(plan), "app", ...processServices(plan)];
+  return `As deploy on ${words}, run \`docker compose up -d --no-deps ${names.join(" ")}\` in the app's folder (without \`--no-deps\` and those names it can start the old primary of ${listText(left)} again)`;
 }
 
 /**

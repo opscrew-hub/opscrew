@@ -1,7 +1,7 @@
 # Tasks: Restore, restore drills and moves on AWS, Azure and Google Cloud (104)
 
-Starts once #540 is merged. One pull request for T10401 to T10404 (`claude/541-cloud-restore`), one
-for T10405 and T10406 (`claude/541-cloud-moves`).
+Starts once #540 is merged. One pull request for T10401 to T10404 and T10408
+(`claude/541-cloud-restore`), one for T10405 and T10406 (`claude/541-cloud-moves`).
 
 - [x] T10400 (lead) `research.md`, `spec.md`, `plan.md` and this file
 - [ ] T10401 The data task
@@ -12,6 +12,14 @@ for T10405 and T10406 (`claude/541-cloud-moves`).
     managed database renders the same bytes. The approval for the next provision of an existing app
     names the task.
   - **Effort:** xhigh.
+- [ ] T10408 The release command on the clouds (after T10401)
+  - **Owns:** the deploy workflows and HCL in `packages/providers/{aws,azure,gcp}/src`,
+    `packages/agents/src/shared/managed-values.ts` (the warning goes), their tests, the guides of
+    the three clouds
+  - **Accept:** decision 12; US5; FR-10412. Per cloud and kind of compute: it runs before the new
+    version is live, a failure keeps the old version, and an app without one renders the same bytes.
+    `design` no longer warns.
+  - **Effort:** high.
 - [ ] T10402 Drills, `snapshot delete` and `snapshot schedule` (after T10401)
   - **Owns:** `packages/agents/src/snapshot/cloud*.ts`,
     `packages/agents/src/{aws,azure,gcp}/operations.ts`, the commands and MCP tools that reach them, their tests, `docs/guide/snapshots.md`

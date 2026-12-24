@@ -20,7 +20,9 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { type RunningReads, runningInputs } from "../promote/running";
 import { dataEncryptionSecretNames } from "../provision/data-encryption";
 import { requireNoCloudflareMove } from "../provision/guard";
 import {
@@ -33,9 +35,9 @@ import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/s
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";
-import { dispatchAndFollow } from "../shared/deploy-run";
 import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { codeOf, continued } from "../shared/errors";
+import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
 import { replaceDeployKeyObject } from "./infra";
 import {
   bareKey,
@@ -44,6 +46,7 @@ import {
   type KeyStage,
   keyStage,
   moveIntoPlace,
+  onlyRemovalLeft,
   type SshKeyName,
 } from "./keys-files";
 import {
@@ -66,7 +69,9 @@ export interface SshKeyGitHub {
   api: Pick<
     GitHubClient,
     "setActionsSecret" | "setEnvironmentSecret" | "dispatchWorkflow" | "waitForWorkflowRun"
-  >;
+  > &
+    DeployReads &
+    RunningReads;
   owner: string;
   repo: string;
   defaultBranch: string;
@@ -247,14 +252,25 @@ function planHash(deps: PhaseDeps, plan: DeployPlan, keyPlan: KeyPlan): string {
   );
 }
 
+/** The deploy user's shell with the key in place now, as `moveShell` takes it. */
+function shellServices(
+  deps: PhaseDeps,
+  { remote, provision }: Pick<SshKeyServices, "remote" | "provision">,
+): Pick<ProvisionServices, "remote"> {
+  if (remote !== undefined) {
+    return { remote: (host) => remote(host, deps.paths.files.deployKey) };
+  }
+  return provision?.remote === undefined ? {} : { remote: provision.remote };
+}
+
 /** How the new key proves itself, in the plan's words. */
-function proofText(plan: DeployPlan, which: SshKeyName): string {
+function proofText(plan: DeployPlan, which: SshKeyName, branch: string): string {
   switch (which) {
     case "deploy-key":
       if (onlyHere(plan, which)) {
         return "This computer logs in to the server over SSH with the new key: the deploy runs on the server itself, so no deploy uses it.";
       }
-      return `A deploy of ${plan.cicd.branch} is started and followed to its end: it reaches every server with the new key.`;
+      return `A deploy ${followsBranch(plan) ? `of ${branch}` : `on ${branch} of the version it runs now`} is started and followed to its end: it reaches every server with the new key.`;
     case "check-key":
       return "Each server answers the check's fixed command over SSH with the new key, and a run of the scheduled check is started and followed to its end.";
     case "preview-key":
@@ -287,6 +303,7 @@ async function approve(
   plan: DeployPlan,
   keyPlan: KeyPlan,
   again: string,
+  branch: string,
 ): Promise<string> {
   const { which, holders, secret, repository } = keyPlan;
   const name = NAMES[which];
@@ -301,7 +318,7 @@ async function approve(
           secret === undefined
             ? "2. GitHub holds no copy of it: the deploy runs on the server itself."
             : `2. ${secretText(secret, repository)} is replaced with its private half, encrypted on this computer before upload and never shown.`,
-          `3. ${proofText(plan, which)}`,
+          `3. ${proofText(plan, which, branch)}`,
           "4. Only once that passed is the old key removed from each server, and the new one takes its place on this computer.",
           `If a step fails before the old key goes, both keys keep working, and \`${again}\` goes on from where it stopped.`,
         ]
@@ -385,20 +402,25 @@ async function prove(
     services: SshKeyServices;
     hash: string;
     again: string;
+    /** The branch the deploy workflow runs on. */
+    branch: string;
+    /** What the deploy workflow is given: the version a promoted environment runs. */
+    inputs: Record<string, string>;
   },
 ): Promise<void> {
   const { holders, nextFile, nextPublicKey, repository, services, again } = input;
   if (which === "deploy-key" && !onlyHere(plan, which)) {
     const workflowFile = posix.basename(plan.cicd.workflowPath);
-    const { branch } = plan.cicd;
+    const { branch } = input;
     deps.reporter.step(`Starting ${workflowFile} on ${branch}, which deploys with the new key`);
-    const run = await dispatchAndFollow(deps, services.github, {
+    const run = await followDeploy(deps, plan, services.github, {
       workflowFile,
       ref: branch,
-      inputs: {},
+      inputs: input.inputs,
       target: deps.paths.environment,
       command: again,
       detail: `${workflowFile} on ${branch}: the proof of the new deploy key (rotation ${input.hash})`,
+      waits: "the new deploy key has not proved itself yet",
     });
     if (run.status === "deployed") return;
     throw new OpsCrewError(
@@ -491,6 +513,7 @@ export async function rotateSshKey(
   }
   const name = NAMES[which];
   const repository = `${services.github.owner}/${services.github.repo}`;
+  const branch = workflowBranch(plan, services.github.defaultBranch);
   // Where GitHub holds the key's private half.
   const secret = onlyHere(plan, which)
     ? undefined
@@ -504,10 +527,26 @@ export async function rotateSshKey(
               : {}),
           }
         : deploySecretPlace(plan, DEPLOY_SECRETS.sshKey);
+  // The proof is a deploy; what is left once the key proved itself needs none.
+  if (
+    which === "deploy-key" &&
+    !onlyHere(plan, which) &&
+    !(await onlyRemovalLeft(deps.paths, which))
+  ) {
+    await requireDeploysGo(deps, plan, services.github, again);
+  }
   let stage = await keyStage(deps.paths, which, deps.redactor);
   let hash: string;
   if (stage.stage === "add") {
     const { current, next, nextFile } = stage;
+    // What the proof deploys, before anything is asked or changed.
+    const inputs =
+      which === "deploy-key" && !onlyHere(plan, which)
+        ? await runningInputs(deps, plan, services.github, shellServices(deps, services), {
+            unchanged: "Nothing was changed.",
+            again,
+          })
+        : {};
     hash = await approve(
       deps,
       plan,
@@ -521,6 +560,7 @@ export async function rotateSshKey(
         repository,
       },
       again,
+      branch,
     );
     try {
       await addEverywhere(deps, which, {
@@ -542,6 +582,8 @@ export async function rotateSshKey(
         services,
         hash,
         again,
+        branch,
+        inputs,
       });
     } catch (error) {
       // Before the removal both keys work.
@@ -566,6 +608,7 @@ export async function rotateSshKey(
         repository,
       },
       again,
+      branch,
     );
   }
   try {

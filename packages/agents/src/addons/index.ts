@@ -19,6 +19,7 @@ export {
   addonOpen,
   addonStatus,
   addonStatusOf,
+  addonsAtCloud,
   BESZEL_LOCAL_URL,
   describeAddonStatus,
   describeMonitoringStatus,

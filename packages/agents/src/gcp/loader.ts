@@ -50,7 +50,8 @@ export async function loadGcpPlugin(
 
 export function resolveGcpConnector(
   plugin: ManagedCloudProviderDefinition,
-  deps: Pick<PhaseDeps, "fetch" | "env" | "redactor" | "clock">,
+  deps: Pick<PhaseDeps, "fetch" | "env" | "redactor" | "clock"> &
+    Partial<Pick<PhaseDeps, "reporter">>,
   options: GcpPluginOptions = {},
 ): ManagedCloudConnector {
   if (options.connector !== undefined) return options.connector;
@@ -59,6 +60,7 @@ export function resolveGcpConnector(
     env: deps.env,
     redactor: deps.redactor,
     now: () => deps.clock.now(),
+    warn: (message) => deps.reporter?.warn(deps.redactor.redact(message)),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   });
 }

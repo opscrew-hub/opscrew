@@ -508,6 +508,12 @@ export const HostFactsSchema = z.object({
   cpus: z.number().int().nonnegative(),
   /** The CPU flags in /proc/cpuinfo include `avx` (x86 only; MongoDB 5 and later need it). */
   avx: z.boolean(),
+  /**
+   * The running Linux kernel, which MongoDB refuses for some versions: `uname -r`, and on Ubuntu's
+   * 7.0 kernels the kernel project's version it comes from (/proc/version_signature). Absent when
+   * it could not be read, and in an inspection from before OpsCrew read it.
+   */
+  kernel: z.object({ release: z.string(), upstream: z.string().optional() }).optional(),
   memoryBytes: z.number().nonnegative(),
   diskFreeBytes: z.number().nonnegative(),
   systemd: z.boolean(),

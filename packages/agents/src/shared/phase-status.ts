@@ -1,9 +1,10 @@
 import { PHASES, type PhaseName } from "@opscrew/contracts";
 import { isUserFacingError, type PhaseRecord } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, isManagedCloudTarget, isServerlessProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { deploySentence } from "../design/strategy";
 import { signingPublicLog } from "../interview/questions";
+import { isCloudHost } from "./managed-cloud";
 
 /** Phases shown only once they ran: a move to another provider and the Portainer add-on. */
 const OPTIONAL_PHASES: readonly PhaseName[] = ["retarget", "portainer"];
@@ -75,6 +76,17 @@ export function supplyChainLines(
       ? `Image retention: keeps the newest ${imageRetention.keep} deployed images in GitHub's container registry, never the running or the previous one (cicd.imageRetention in opscrew/plan.yaml).`
       : "Image retention: off. Every deployed image stays in GitHub's container registry (cicd.imageRetention in opscrew/plan.yaml).",
   ];
+}
+
+/**
+ * The image and deploy lines of `status` (CLI and MCP), for an app OpsCrew's own deploy runs: none
+ * for a site without a server, whose version is shown instead, nor for an app on AWS, Azure or
+ * Google Cloud, whose deploy is the cloud's.
+ */
+export function imageStatusLines(plan: DeployPlan): string[] {
+  if (isServerlessProvider(plan.target.provider)) return [];
+  if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) return [];
+  return [...buildStatusLines(plan), ...supplyChainLines(plan)];
 }
 
 /**

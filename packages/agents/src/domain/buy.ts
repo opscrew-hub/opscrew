@@ -18,6 +18,7 @@ import { elsewhereFlow, requireRegistrarYears } from "./elsewhere";
 import { buyCommandOf, registrarDashboard } from "./links";
 import {
   approveDomainSwitch,
+  dnsCommands,
   type ProjectFiles,
   projectChanges,
   projectLines,
@@ -582,7 +583,7 @@ async function setUpOwned(
   lines.push(...changes.lines);
   if (changes.replaces !== undefined) {
     lines.push(
-      `This replaces ${changes.replaces} in the project files; its DNS records stay until \`opscrew dns\` or \`opscrew provision\` updates them.`,
+      `This replaces ${changes.replaces} in the project files; its DNS records stay until ${dnsCommands(files.plan, "or")} updates them.`,
     );
   }
   const decision = await deps.approvals.request({

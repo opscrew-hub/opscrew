@@ -904,15 +904,31 @@ point the app back at the old primary:
 Then `npx opscrew db replica rebuild` makes the old primary the standby again. It is refused until
 the deploys have resumed, since it replaces the record that provision knows the promotion by.
 
-**While the app moves to [another Cloudflare account](cloudflare-move.md)**, provision waits for that
-move:
+**While the app moves to [another Cloudflare account](cloudflare-move.md)**, the same steps work. Until
+that move ends, `npx opscrew provision` publishes only the promotion, without calling Cloudflare or
+your server's provider:
 
-- **Before its switch**, run `npx opscrew cloudflare move --abort`, then the steps above, then start
-  the move again. The switch is refused until the deploys have resumed.
-- **Once the switch has begun**, OpsCrew can't publish the promotion yet. The app runs on the new
-  primary, its deploys stay paused, and the move's finish stops where it needs a deploy. Don't end the
-  pause by hand: a deploy of the branch's old files can start the old primary again. So while the old
-  primary still runs, finish the move first and promote after it.
+1. It opens the pull request with the promoted `opscrew/plan.yaml` and the deployment files that say
+   where the database runs, after your approval. The infrastructure files wait for the first
+   provision after the move.
+2. It gives the GitHub deploy secrets that held the old primary's address the new one, for every
+   server that runs the app. That needs its own approval, bound to a hash. The app's other settings in
+   them come from its own server, so that server must answer. There are three exceptions, and the
+   approval names each value: a value of yours that this computer has recorded differently replaces
+   the server's, since OpsCrew can't tell which is newer; a planned value the server doesn't have yet
+   comes from this computer, if it is yours or one OpsCrew generated; and one that is neither in the
+   plan nor in this computer's record, as after `npx opscrew values unset`, is left out.
+
+   Run it on a computer with the current passwords. If another computer has rotated one since, it
+   stops before it changes anything: pull the latest files and run `npx opscrew secrets restore`.
+   GitHub's secrets can't be read back, so a value set on another computer that no deploy has brought
+   to the server yet is replaced by the server's: in that case, run it on that computer.
+3. Once the pull request is merged, run it again: it resumes the deploys and starts one.
+
+`npx opscrew provision --plan-only` shows all of it and changes nothing. A run that stopped part way
+goes on when you run it again. The move's switch and its finish are refused until the deploys have
+resumed; then run the one that stopped again. Don't end the pause by hand: a deploy of the branch's
+old files can start the old primary again.
 
 #### When the app's own server held the primary
 
@@ -924,16 +940,28 @@ server until you move it**: run `npx opscrew retarget` next (see
 app's server is recorded as stopped, and the app gets the database's new address on its new
 server.
 
-The promotion's pause still stops the new server's first deploy, and `npx opscrew provision`, which
-normally ends it, needs the server that is gone. So `retarget` creates the server, stores the deploy
-secrets and stops there. End the pause by hand:
+`npx opscrew provision` needs the server that failed, so the move publishes the promotion instead and
+ends its pause itself:
 
-1. Check that the deploy branch holds this computer's `opscrew/plan.yaml` and deployment files.
-   Commit and push them if no pull request from `retarget` did. A deploy of the old files would start
-   an empty database on the new server and point the app at it.
-2. Remove the environment (`<app>/<environment>`) from the repository variable
-   `OPSCREW_DEPLOY_PAUSED` (GitHub → Settings → Secrets and variables → Actions → Variables).
-3. Run `npx opscrew retarget` again.
+1. Commit this computer's `opscrew/plan.yaml` and merge it into the deploy branch. The deploys stay
+   paused, so merging it deploys nothing. Until the branch holds it, with every service on the server
+   it runs on now, `retarget` stops before it creates a server or stores a secret: a deploy of the old
+   files would start an empty database on the new server and point the app at it.
+2. Run `npx opscrew retarget`. It creates the server, opens a pull request with the deployment files
+   for it and stops.
+3. Merge that pull request, which deploys nothing either, and run `npx opscrew retarget` again. It
+   stores the deploy secrets with the database's new address, resumes the deploys and goes on with the
+   move.
+
+The old primary's folder stays on the old server: `retarget` neither copies it nor starts that
+database again, and `npx opscrew retarget --finish` deletes it with the server or the app's other data
+there. If you want its last writes, copy the folder that the move's summary names before you finish.
+
+`retarget` first measures what the app stored on its old server, so that server must answer over SSH.
+While it doesn't, the move stops with nothing changed.
+
+While the app also moves to another Cloudflare account, `retarget` waits for that move, whose finish
+needs the app's own server. Before the switch, run `npx opscrew cloudflare move --abort` first.
 
 ### Copying the standby again
 
@@ -1023,6 +1051,21 @@ When the standby runs on a server of `servers`, that server then runs nothing, w
   - **On x86 servers, MongoDB needs a CPU with AVX.** Some older servers you may already have lack
     it, and MongoDB would crash at start, so on a server you own `npx opscrew provision` checks the
     CPU first and stops with a plain message when AVX is missing.
+  - **MongoDB doesn't start on Linux kernels 6.19.0 to 7.0.13**, because of a
+    [known problem between the two](https://jira.mongodb.org/browse/SERVER-121912). On a server you
+    own, `npx opscrew provision` and a move to it check the kernel first and stop with a plain message.
+    - **To fix it**, update the kernel to 7.0.14 or newer and restart the server. The restart stops
+      everything on it for a moment, other apps too.
+    - **Ubuntu names its 7.0 kernels `7.0.0-<build>`**, so `uname -r` doesn't tell. The last number
+      in `cat /proc/version_signature` does. The generic kernel is fine from `7.0.0-31` on: run
+      `sudo apt update && sudo apt full-upgrade`, then restart. Ubuntu 26.04 needs this too when it
+      hasn't had its updates.
+    - **On a server OpsCrew created**, the kernel is Ubuntu 24.04's. Its standard one is 6.8, which
+      is fine, but Ubuntu 24.04 also offers 7.0 kernels, and `npx opscrew provision` doesn't check
+      the kernel on most of these servers. If you or your provider's image put a 7.0 kernel there,
+      check it as above.
+    - **In your Portainer**, OpsCrew can't see the Docker host's kernel, so check it yourself before
+      you deploy an app with MongoDB. MongoDB's log says `MongoDB cannot start` when it refuses.
 - **PostgreSQL and MariaDB** run with their image's defaults.
 
 ## Where the data is

@@ -1598,6 +1598,11 @@ function webFilterStep({ facts, desired, found, findings }: SetupContext): HostS
   lines.push(
     `nftables.service flushes every table when it stops, restarts or reloads (with iptables-nft, iptables' rules too), so ${WEB_FILTER_SERVICE} follows it (a drop-in) and installs the filter again; restarting or reloading nftables.service restarts Docker too, so its own rules come back, and stopping it stops Docker.`,
   );
+  if (wf.files.nftDropIn !== undefined && wf.files.nftDropIn !== hashes.nftDropIn) {
+    lines.push(
+      "The drop-in there is an older OpsCrew's or was edited, so it is written again: a reload now also lets Docker start again however often nftables reloads within a minute.",
+    );
+  }
   if (ipv6 && wf.files.script === hashes.script && wf.table6 !== table6) {
     lines.push(
       `OpsCrew's nftables table ${WEB_FILTER_TABLE} is not as OpsCrew set it up (missing, flushed or changed); it is loaded again.`,
