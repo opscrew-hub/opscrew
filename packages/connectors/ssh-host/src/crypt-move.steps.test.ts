@@ -80,6 +80,8 @@ class Server {
   readonly #saved = join(this.#base, "saved");
   /** The Compose file of the plan with encryption. */
   readonly composeOf = { crypt: CRYPT };
+  /** Root's, on the server. */
+  umask = "022";
 
   constructor() {
     mkdirSync(this.root);
@@ -317,6 +319,7 @@ case "$*" in
   "ps "*"service=canary"*) [ ! -f "$R/state/canary" ] || echo canary1; exit 0 ;;
   "ps "*"service=app-proxy"*) exit 0 ;;
   "ps "*.State*)
+    echo look >> "$R/state/looks"
     [ "$(now)" = "$(side) running" ] || exit 0
     if [ -s "$R/state/starting" ]; then
       sed -i 1d "$R/state/starting"
@@ -330,6 +333,9 @@ case "$*" in
     exit 0 ;;
   "compose "*" config --services") printf 'db\\nsettings\\nworker\\n'; exit 0 ;;
   "ps "*.Names*) [ ! -f "$C" ] || cat "$R/state/name"; exit 0 ;;
+  "inspect "*StartedAt*)
+    [ ! -s "$R/state/crashes" ] || { wc -l < "$R/state/crashes"; sed -i 1d "$R/state/crashes"; }
+    exit 0 ;;
   "inspect "*) cat "$R/state/mounts" 2>/dev/null; exit 0 ;;
   "volume inspect "*.Mountpoint*_kamal-proxy-config) [ -d "$V/shop_kamal-proxy-config" ] || exit 1; echo "$V/shop_kamal-proxy-config/_data"; exit 0 ;;
 esac
@@ -404,7 +410,7 @@ exit 0`,
   async #script(script: string, input: string): Promise<Ran> {
     this.write(
       "state/script.sh",
-      `echo $$ > '${this.root}/state/pid'\n${script
+      `echo $$ > '${this.root}/state/pid'\numask ${this.umask}\n${script
         .replace(/^PATH=.*$/m, `PATH=${this.root}/bin:/usr/bin:/bin`)
         .replace(ROOTED, `${this.root}$&`)}`,
     );
@@ -794,6 +800,61 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
       expect(ran.code, ran.stderr).toBe(0);
       expect(server.read("state/starting")).toBe("");
       expect(server.containers.trim()).toBe("crypt running");
+    } finally {
+      server.dispose();
+    }
+  });
+
+  it("takes several looks in a row, and starts over when a container started again", async () => {
+    for (const [crashes, looks] of [
+      ["", 5],
+      ["1\n2\n3\n", 8],
+    ] as const) {
+      const server = new Server();
+      try {
+        server.fill(DISK);
+        server.write("srv/apps/shop/compose.yaml", PLAIN);
+        server.write("state/containers", "plain running");
+        server.write("state/crashes", crashes);
+        const ran = await server.provision("in");
+        expect(ran.code, ran.stderr).toBe(0);
+        expect(server.read("state/looks")?.trim().split("\n")).toHaveLength(looks);
+      } finally {
+        server.dispose();
+      }
+    }
+  });
+
+  it("takes the move back when an app keeps crashing a few seconds after each start", async () => {
+    const server = new Server();
+    try {
+      server.fill(DISK);
+      server.write("srv/apps/shop/compose.yaml", PLAIN);
+      server.write("state/containers", "plain running");
+      // As many as the looks at the new version: the app it goes back to runs.
+      server.write("state/crashes", "x\n".repeat(120));
+      const ran = await server.provision("in");
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toContain("did not become healthy");
+      expect(server.containers.trim()).toBe("plain running");
+    } finally {
+      server.dispose();
+    }
+  });
+
+  it("leaves a record that the deploy user can read, whatever root's umask is", async () => {
+    const server = new Server();
+    server.umask = "077";
+    try {
+      server.fill(DISK);
+      server.write("srv/apps/shop/compose.yaml", PLAIN);
+      server.write("state/containers", "plain running");
+      for (let at = 1; at < 20 && !server.has(RECORD); at += 1) {
+        server.stopAt(at, "cut");
+        await server.provision("in");
+      }
+      expect(server.read(RECORD)).toContain("opscrew-crypt-move 1 in");
+      expect(statSync(join(server.root, RECORD)).mode & 0o777).toBe(0o644);
     } finally {
       server.dispose();
     }

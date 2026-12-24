@@ -162,6 +162,37 @@ describe("deploy workflow unlock step (081, T8109)", () => {
           expect(statSync(file).ino).not.toBe(inode);
         }
         expect(existsSync(`${file}.new`)).toBe(false);
+
+        // No record of a move out that a deploy can go by: a cut one, a move in's.
+        const record = join(dir, ".crypt-move");
+        for (const text of [
+          "",
+          "opscrew-crypt-move 1 out swi",
+          "opscrew-crypt-move 1 in switched\n",
+        ]) {
+          writeFileSync(record, text);
+          const { ino } = statSync(file);
+          expect((await run()).exitCode, text).toBe(0);
+          if (process.platform === "linux" && process.getuid?.() !== 0) {
+            expect(statSync(file).ino, text).not.toBe(ino);
+          }
+        }
+        // During a move out: the plain file stays, whoever's it is by now.
+        for (const phase of ["copying", "switching", "switched"]) {
+          writeFileSync(record, `opscrew-crypt-move 1 out ${phase}\ndata/db\n`);
+          for (const mode of [0o444, 0o644]) {
+            chmodSync(file, mode);
+            const { ino } = statSync(file);
+            const stopped = await run();
+            expect(stopped.exitCode, phase).toBe(1);
+            expect(stopped.stderr).toContain("being moved out of the encrypted volume");
+            expect(statSync(file).ino).toBe(ino);
+          }
+        }
+        // One that hasn't switched yet: the app is still on the volume, and the deploy goes on.
+        chmodSync(file, 0o644);
+        writeFileSync(file, "- /srv/crypt/shop/data/db:/data\n");
+        expect((await run()).exitCode).toBe(0);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

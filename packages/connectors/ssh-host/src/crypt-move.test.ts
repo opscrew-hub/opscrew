@@ -141,6 +141,7 @@ function createMoveHarness(
   write("/state/mounted-shop", "1");
 
   stub("flock", "exit 0", { log: false });
+  stub("sleep", "exit 0", { log: false });
   stub("mountpoint", `name="\${2##*/}"; [ -f "$S/mounted-$name" ]`, { log: false });
   stub(
     "docker",
