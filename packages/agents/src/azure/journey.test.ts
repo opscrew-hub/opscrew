@@ -30,7 +30,7 @@ import {
   writeManagedState,
 } from "../testing/managed-cloud";
 import { azureEngineEnv } from "./loader";
-import { runAzureSnapshotList } from "./operations";
+import { runAzureDestroy, runAzureSnapshotList } from "./operations";
 
 const run = promisify(execFile);
 
@@ -90,6 +90,8 @@ class FakeAzure {
   readonly asked: string[] = [];
   /** How often the vault still refuses the role that the apply gave a moment ago. */
   roleDelay = 1;
+  /** The database server doesn't take a password. */
+  passwordFails = false;
   /** What the app on the server answers with. */
   appStatus = 200;
   private polls = 0;
@@ -153,6 +155,9 @@ class FakeAzure {
     const server = /flexibleServers\/([^/]+)$/.exec(path)?.[1];
     if (server !== undefined && method === "GET") {
       return json({ properties: { administratorLogin: "opscrew", state: "Ready" } });
+    }
+    if (server !== undefined && method === "PATCH" && this.passwordFails) {
+      return json({ error: { code: "ServerIsBusy", message: "The server is busy." } }, 409);
     }
     if (server !== undefined && method === "PATCH") {
       const { properties } = JSON.parse(body) as {
@@ -691,6 +696,32 @@ describe("an app on Azure (#540)", () => {
     expect(azure.secrets.get("DATABASE-URL")).toContain(`:${now?.password}@`);
     const changes = azure.asked.filter((one) => /^(PUT|PATCH) /.test(one));
     expect(changes.map((one) => one.split(" ")[0])).toEqual(["PATCH", "PUT"]);
+  });
+
+  it("gives a database made after a destroy a password, also when that run stops halfway", async () => {
+    const { deps, azure, engine, plan, provision } = await project({ engine: "postgres" });
+    const pending = (action: "create" | "delete") => {
+      const destroys = action === "delete";
+      engine.pending = [
+        { address: "example.app", type: "example", name: "app", action, destroys },
+      ] as unknown as typeof engine.pending;
+    };
+    await provision();
+    pending("delete");
+    await runAzureDestroy(deps, { plan, engine });
+    // Azure keeps a deleted vault, and the next one of that name has the old values.
+    expect(azure.secrets.get("DATABASE-URL")).toContain(`:${azure.passwords[0]?.password}@`);
+    pending("create");
+    azure.passwordFails = true;
+    await expect(provision()).rejects.toThrow();
+    expect(azure.passwords).toHaveLength(1);
+    // The next run has no infrastructure to change, and still finishes this one.
+    engine.pending = [];
+    await writeManagedState(deps, plan);
+    azure.passwordFails = false;
+    await provision();
+    expect(azure.passwords).toHaveLength(2);
+    expect(azure.secrets.get("DATABASE-URL")).toContain(`:${azure.passwords[1]?.password}@`);
   });
 
   it("lists the backups of the server that the infrastructure made", async () => {
