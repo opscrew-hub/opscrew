@@ -17,6 +17,7 @@ export * from "./firewalls";
 export * from "./first-boot";
 export * from "./logs";
 export * from "./mail-server";
+export * from "./managed-cloud";
 export * from "./move";
 export * from "./network";
 export * from "./other-apps";

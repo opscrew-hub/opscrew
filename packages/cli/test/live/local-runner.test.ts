@@ -455,7 +455,7 @@ describe.skipIf(MISSING.length > 0)(
         for (const project of projects()) {
           await attempt(`remove what is left of ${project} in Docker`, async () => {
             const left = await composeResources(project);
-            if (left.containers.length > 0) await docker(["rm", "-f", ...left.containers]);
+            if (left.containers.length > 0) await docker(["rm", "-f", "-v", ...left.containers]);
             for (const network of left.networks) await docker(["network", "rm", network]);
             if (left.volumes.length > 0) await docker(["volume", "rm", "-f", ...left.volumes]);
           });

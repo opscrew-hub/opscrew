@@ -21,6 +21,7 @@ import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
 import { auditFinishedRun, followDeploy, NOT_RECORDED, notDeployed } from "../shared/deploy-run";
 import { refuseMailServer } from "../shared/mail-server";
+import { refuseOnCloud } from "../shared/managed-cloud";
 import {
   auditCheckGateOverride,
   type CheckGateResult,
@@ -289,6 +290,11 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     "it runs mailcow's own images, not an image of the repository",
     "Update mailcow on its server as mailcow's guide says; `opscrew status` tells you when a newer release is out.",
   );
+  refuseOnCloud(
+    plan,
+    "promote a release to an environment",
+    `Merge or push to ${plan.cicd.branch}: the deploy workflow builds that commit and deploys it to ${target}.`,
+  );
   if (plan.environment?.previews !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -343,6 +349,11 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   }
   const { source } = deploySource;
   const sourcePlan = await readArtifact("plan", environmentPaths(deps.paths, source).files.plan);
+  refuseOnCloud(
+    sourcePlan,
+    `promote ${source}'s releases: ${source} runs`,
+    `Deploy ${target} from its branch: \`opscrew env set ${target} --from main\`, then \`opscrew provision --env ${target}\`.`,
+  );
   // The branch whose pushes build the images the target is promoted with, as its workflow's verify
   // job checks it (a promoted plan always has one: `builderBranch` stops otherwise).
   const branch = (await builderBranch(targetPaths, plan)) as string;

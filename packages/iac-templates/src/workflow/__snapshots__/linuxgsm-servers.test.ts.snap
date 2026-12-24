@@ -3,7 +3,7 @@
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:1052e18adbd6d8d3e6b176bd6e3e9af9e6b845ab8eb991c85fb727566a937c26
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:09c9f452dda3f82a2487d368e825320aaea6c685670993288791fc5ffe54f7fc
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
 opscrew/deploy-steps/deploy-upload.sh sha256:162698048a965edf84549b2c6b241cda86fa247a6cf9a77165d4162e4d494d01
 opscrew/deploy-steps/deploy-start.sh sha256:0a7432bff1ebc7b661c6be60f66bc8ae1abb03f2049fac0c33505d3fa73d18e1
@@ -14,7 +14,7 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:df84323532633930ea70131883b1c2f148e8f6ac3f715956934ccf232344edfe
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:09c9f452dda3f82a2487d368e825320aaea6c685670993288791fc5ffe54f7fc
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
 opscrew/deploy-steps/deploy-upload.sh sha256:0b92ee763db76f542f6f9d9a0efc6a936e6aa1691eadca93279e38a17ec79989
 opscrew/deploy-steps/deploy-start.sh sha256:12fdcf42bf0d81f3f03ac51bf0b1cbad63f085491755a7f6fe1da0c449dc7520
@@ -24,13 +24,13 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:18ddbf3752a2dafbabfbe721bbe28e1b88e4397f9515f4b6535e450c82d2aa23"
+.forgejo/workflows/opscrew-deploy.yml sha256:1b35ab0e81c1abbbbae1537845af93147b5c4126380383e15e1c02d01016940e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:1e5cd4c90e17bcf13bdfe94cc09cc6dd1d49fcd2b636f087eb902068aadffc88
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:09c9f452dda3f82a2487d368e825320aaea6c685670993288791fc5ffe54f7fc
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
 opscrew/deploy-steps/deploy-upload.sh sha256:0b92ee763db76f542f6f9d9a0efc6a936e6aa1691eadca93279e38a17ec79989
 opscrew/deploy-steps/deploy-start.sh sha256:12fdcf42bf0d81f3f03ac51bf0b1cbad63f085491755a7f6fe1da0c449dc7520
@@ -48,7 +48,7 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:ffedba5fe8f133f284b9ca05c3d37843cbcef125e155223430820cb0547570f8
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:09c9f452dda3f82a2487d368e825320aaea6c685670993288791fc5ffe54f7fc
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
 opscrew/deploy-steps/deploy-upload.sh sha256:e41c62026f328a0a3d5bfbe144a6bc81c332190d1d34f064cb88f9173e4b69f0
 opscrew/deploy-steps/deploy-start.sh sha256:4b89deac3784691ad71f6fd1ea2c0c9f7327885a5aa6514a2ab81d44dd0cf200

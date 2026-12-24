@@ -383,7 +383,6 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
   it.each([
     [["--finish", "--abort"]],
     [["--to", "digitalocean", "--finish"]],
-    [["--to", "aws"]],
     [["--snapshot"]],
     [["--approve", "not-a-hash"]],
     [["--abort", "--allow-downtime", "--confirm", "shop"]],
@@ -391,6 +390,16 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     move = await moveProject();
     const ctx = move.context();
     expect(await run(ctx, "retarget", ...args)).toBe(2);
+    expect(move.events).toEqual([]);
+    expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
+  });
+
+  it.each(["aws", "azure", "gcp"])("refuses a move to %s plainly (#531)", async (cloud) => {
+    move = await moveProject();
+    const ctx = move.context();
+    expect(await run(ctx, "retarget", "--to", cloud)).toBe(1);
+    expect(ctx.errors).toContain("OpsCrew doesn't move an app to or away from");
+    expect(ctx.errors).toContain("opscrew destroy");
     expect(move.events).toEqual([]);
     expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
   });

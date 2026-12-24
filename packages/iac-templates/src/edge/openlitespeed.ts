@@ -755,8 +755,9 @@ export const OPENLITESPEED_HEALTHCHECK = {
 
 /**
  * The purge of the app's page cache (`sh -c`, in the running container), on a deploy and a
- * rollback: the kept answers are removed, which takes effect at once (ADR 0031 D4); the cache's
- * own `.cacheman` files stay.
+ * rollback: the kept answers are removed (ADR 0031 D4), and the workers from before the reload that
+ * follows can still give out one they hold in memory until they end, about a second later. The
+ * cache's own `.cacheman` files stay.
  */
 export function openlitespeedCachePurge(app: string): string {
   const dir = shellQuote(cacheDir(app));

@@ -219,7 +219,7 @@ describe.skipIf(reason !== undefined)("the storage server's SFTP login on ubuntu
       expect(out).toContain("percent-u sshd -t: ok\npercent-u login: ok\n");
       expect(out).toContain("opscrew-dir sshd -t: ok\nopscrew-dir login: refused\n");
     } finally {
-      docker(["rm", "-f", name]);
+      docker(["rm", "-f", "-v", name]);
       rmSync(dir, { recursive: true, force: true });
     }
   });

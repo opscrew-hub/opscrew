@@ -3,6 +3,10 @@
 #
 #   gh workflow run docker-tests.yml --ref <branch> \
 #     -f package=@opscrew/iac-templates -f files="src/runtime/agent.docker.test.ts"
+#
+# The files run one after another: they share one Docker, where each removes the images it pulled and
+# some check that nothing is left, so a file running beside another sees or removes what is the
+# other's.
 name: Docker tests
 
 on:
@@ -16,11 +20,20 @@ on:
           - "@opscrew/iac-templates"
           - "@opscrew/connector-ssh-host"
           - "@opscrew/agents"
+          - "@opscrew/connector-docker"
+          - "@opscrew/connector-portainer"
+          - "@opscrew/connector-sftp"
+          - "@opscrew/provider-aws"
+          - "@opscrew/secops"
           - opscrew
       files:
         description: The test files or folders, from the package's folder, with spaces between them
         type: string
         required: true
+      examples:
+        description: For test/e2e/docker.test.ts, the examples to run, with commas between them (all when empty)
+        type: string
+        default: ""
       arch:
         description: The runner's architecture
         type: choice
@@ -36,7 +49,7 @@ jobs:
   tests:
     name: Docker tests (${{ inputs.arch }})
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,11 +60,31 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.1
+          tofu_wrapper: false
+      - name: The runner
+        run: |
+          uname -srm
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          free -m
+          df -h /
+      # The runner has a MySQL of its own. The kernel applies that one's AppArmor profile by path, so
+      # also to the mysqld of a Docker that a test runs inside a container, where Docker's own profile
+      # is missing: that mysqld could then not read its image's /etc/my.cnf. On a server, Docker's own
+      # profile covers the container instead.
+      - name: Unload the AppArmor profile of the runner's own MySQL
+        run: |
+          profile=/etc/apparmor.d/usr.sbin.mysqld
+          if [ -f "$profile" ]; then sudo apparmor_parser -R "$profile"; fi
       - name: The chosen tests
         env:
           OPSCREW_DOCKER_TESTS: "1"
           PACKAGE: ${{ inputs.package }}
           FILES: ${{ inputs.files }}
+          EXAMPLES: ${{ inputs.examples }}
         run: |
           set -euo pipefail
           read -ra files <<< "$FILES"
@@ -59,4 +92,6 @@ jobs:
           for file in "${files[@]}"; do
             [[ "$file" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ ]] || { echo "::error::Not a test path: $file"; exit 1; }
           done
-          pnpm --filter "$PACKAGE" exec vitest run --reporter=verbose "${files[@]}"
+          # Unset, not empty, when none are named: the test then runs every example.
+          if [ -n "$EXAMPLES" ]; then export OPSCREW_DOCKER_EXAMPLES="$EXAMPLES"; fi
+          pnpm --filter "$PACKAGE" exec vitest run --no-file-parallelism --reporter=verbose "${files[@]}"

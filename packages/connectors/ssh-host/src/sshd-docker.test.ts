@@ -12,6 +12,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { MODULI_FILTER, SSHD_MODULI, SSHD_MODULI_FILE, sshdDropIn } from "./constants";
 import { planAddon } from "./plan";
@@ -188,7 +189,8 @@ apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends openssh-server openssh-client cron procps >/dev/null
 useradd --create-home --shell /bin/bash deploy
 install -d -m 0755 /run/sshd
-install -d -m 0755 -o deploy -g deploy /srv/apps
+# As cloud-init leaves them on a server OpsCrew created.
+install -d -m 0750 -o deploy -g deploy /srv/edge /srv/apps
 install -m 0600 /t/pk /root/pk
 # The previews step as OpsCrew applies it on a server it created: as deploy, with the values and
 # the recipe on stdin.
@@ -226,12 +228,16 @@ describe.skipIf(reason !== undefined)("the preview key on ubuntu:24.04", () => {
       const [step] = plan.steps;
       if (step === undefined) throw new Error("no step");
       const scripts = stepScripts(plan, step);
+      const line = (text: string) => `${Buffer.from(text).toString("base64")}\n`;
+      // The previews' certificate, in a PEM's shape: the step stores it, and nothing here serves it.
+      const certificate = `-----BEGIN CERTIFICATE-----\n${randomBytes(48).toString("base64")}\n-----END CERTIFICATE-----\n`;
       writeFileSync(join(dir, "pk"), privateKey);
       writeFileSync(join(dir, "apply.sh"), scripts.apply);
       writeFileSync(join(dir, "verify.sh"), scripts.verify);
       writeFileSync(
         join(dir, "stdin"),
-        `${Buffer.from("MODE=preview\n").toString("base64")}\n${scripts.payload ?? ""}`,
+        // The values, the certificate and its key, then the recipe, as the plan's apply sends them.
+        `${line("MODE=preview\n")}${line(certificate)}${line(fakeSecret("private-key-pem"))}${scripts.payload ?? ""}`,
       );
       writeFileSync(join(dir, "dropin.conf"), sshdDropIn({ ...login, moduliFile: false }));
       writeFileSync(join(dir, "check.sh"), PREVIEW_SCRIPT);

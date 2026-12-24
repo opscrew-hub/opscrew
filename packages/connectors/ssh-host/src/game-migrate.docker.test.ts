@@ -665,7 +665,7 @@ print(json.dumps(out, sort_keys=True))`,
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    spawnSync("docker", ["rm", "-f", this.containerId], { encoding: "utf8" });
+    spawnSync("docker", ["rm", "-f", "-v", this.containerId], { encoding: "utf8" });
     activeContainers.delete(this.containerId);
   }
 }
@@ -968,7 +968,7 @@ describe.skipIf(reason !== undefined)(
         activeFixtures.delete(fixture);
       }
       for (const cid of [...activeContainers]) {
-        spawnSync("docker", ["rm", "-f", cid], { encoding: "utf8" });
+        spawnSync("docker", ["rm", "-f", "-v", cid], { encoding: "utf8" });
         activeContainers.delete(cid);
       }
       for (const dir of [...activeTempDirs]) {

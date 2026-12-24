@@ -464,7 +464,7 @@ describe.skipIf(SKIP !== undefined)(
         // A client a failed check left running would keep the network from being removed.
         const left = await docker(["ps", "-aq", "--filter", `network=${project.name}_internal`]);
         const clients = left.stdout.split(/\s+/).filter((id) => id !== "");
-        if (clients.length > 0) await docker(["rm", "-f", ...clients]);
+        if (clients.length > 0) await docker(["rm", "-f", "-v", ...clients]);
         await compose(project, ["down", "-v", "--remove-orphans"]);
         await rm(dir, { recursive: true, force: true });
       }, TWO_MINUTES);

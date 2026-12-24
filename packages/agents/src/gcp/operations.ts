@@ -15,7 +15,7 @@ import type {
   ManagedCloudStatusSummary,
   PlanSummary,
 } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   type GcpPreset,
@@ -27,8 +27,18 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
+import { managedDrift } from "../drift/managed";
+import type { DriftReport } from "../drift/types";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import {
+  approveManagedRotation,
+  requireManagedAccess,
+  requireSameAccount,
+  rotationCommand,
+  takeManagedSnapshot,
+  writeManagedSecrets,
+} from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -40,6 +50,7 @@ import {
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
+import { requireOwnSecrets, withOwnProject } from "./project";
 
 export interface GcpPlanInput extends GcpPluginOptions {
   readonly plan?: DeployPlan;
@@ -54,8 +65,20 @@ async function resolvePlanAndTarget(
   return { plan, target };
 }
 
+/** The app's service or instance, named as the rendered files name it (49 characters at most). */
+function gcpServiceName(appName: string, environment: string): string {
+  const raw = `opscrew-${appName}-${environment}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  if (raw.length <= 49) return raw;
+  const suffix = createHash("sha256").update(raw).digest("hex").slice(0, 6);
+  return `${raw.slice(0, 42).replace(/-+$/g, "")}-${suffix}`;
+}
+
 function gcpDbInstanceName(appName: string, environment: string): string {
-  return `opscrew-${appName}-${environment}-db`.slice(0, 63);
+  return `${gcpServiceName(appName, environment)}-db`;
 }
 
 /** The outputs that hold the app's address, in order. */
@@ -68,7 +91,8 @@ export async function runGcpStatus(
 ): Promise<{ status: ManagedCloudStatusSummary; lines: string[]; address?: string }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
+  const own = await withOwnProject(deps, plan, options.engine);
+  const connector = resolveGcpConnector(plugin, own, options);
   const status = await connector.readStatus({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -80,6 +104,10 @@ export async function runGcpStatus(
     `GCP ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.endpoint === undefined ? "" : ` (${status.compute.endpoint})`}`,
     ...(address === undefined ? [] : [`App address: ${address}`]),
+    ...status.services.map(
+      (s) =>
+        `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`,
+    ),
   ].map((line) => deps.redactor.redact(line));
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
@@ -88,6 +116,7 @@ export async function runGcpLogs(
   deps: PhaseDeps,
   options: GcpPlanInput & {
     readonly serviceName?: string;
+    readonly engine?: IacEngine;
     readonly since?: Date;
     readonly limit?: number;
     readonly filterPattern?: string;
@@ -95,8 +124,9 @@ export async function runGcpLogs(
 ): Promise<{ serviceName: string; lines: readonly ManagedCloudLogLine[] }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
-  const serviceName = options.serviceName ?? `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const own = await withOwnProject(deps, plan, options.engine);
+  const connector = resolveGcpConnector(plugin, own, options);
+  const serviceName = options.serviceName ?? gcpServiceName(plan.app.name, deps.paths.environment);
   const lines = await connector.readLogs({
     logGroup: serviceName,
     region: target.region,
@@ -125,7 +155,8 @@ export async function runGcpVerify(
 }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
+  const own = await withOwnProject(deps, plan, options.engine);
+  const connector = resolveGcpConnector(plugin, own, options);
   const checks: Array<{ id: string; ok: boolean; detail: string }> = [];
 
   const identity = await connector.verifyCredentials();
@@ -185,21 +216,16 @@ export async function runGcpVerify(
   return { ok: checks.every((c) => c.ok), checks };
 }
 
+/** `opscrew drift` for Google Cloud targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runGcpDrift(
   deps: PhaseDeps,
   options: GcpPlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
   },
-): Promise<{
-  readonly driftedFiles: readonly string[];
-  readonly driftedResources: number;
-  readonly planSummary: PlanSummary;
-}> {
+): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
-
   const secretNames = plan.app.env.filter((e) => e.secret).map((e) => e.name);
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -214,36 +240,19 @@ export async function runGcpDrift(
     ...managedRenderInputs(plan),
   });
 
-  const driftedFiles: string[] = [];
-  for (const file of expectedFiles) {
-    const onDisk = await readTextIfExists(path.join(infraDir, file.path));
-    if (onDisk !== file.content) {
-      driftedFiles.push(`${plan.infra.dir}/${file.path}`);
-    }
-  }
-
-  const planFile = path.join(deps.paths.stateDir, `gcp-drift-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    refreshOnly: true,
-    env: deps.env,
-  });
-
-  return {
-    driftedFiles,
-    driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
-    planSummary,
-  };
+  const own = await withOwnProject(deps, plan, options.engine);
+  await requireManagedAccess(own, plugin, resolveGcpConnector(plugin, own, options));
+  return managedDrift(own, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
 export async function runGcpSnapshotList(
   deps: PhaseDeps,
-  options: GcpPlanInput = {},
+  options: GcpPlanInput & { readonly engine?: IacEngine } = {},
 ): Promise<readonly ManagedCloudSnapshotEntry[]> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
+  const own = await withOwnProject(deps, plan, options.engine);
+  const connector = resolveGcpConnector(plugin, own, options);
   return connector.listSnapshots({
     region: target.region,
     identifierPrefix: gcpDbInstanceName(plan.app.name, deps.paths.environment),
@@ -255,30 +264,23 @@ export async function runGcpSnapshotList(
 
 export async function runGcpSnapshotTake(
   deps: PhaseDeps,
-  options: GcpPlanInput & { readonly instanceId?: string; readonly snapshotId?: string } = {},
+  options: GcpPlanInput & {
+    readonly instanceId?: string;
+    readonly snapshotId?: string;
+    readonly engine?: IacEngine;
+  } = {},
 ): Promise<ManagedCloudSnapshotEntry> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  if (dbComponent === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `GCP plan for ${plan.app.name} has no managed Cloud SQL database component to snapshot.`,
-    );
-  }
-  const stamp = deps.clock
-    .now()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d+Z$/, "Z")
-    .toLowerCase();
-  const dbId = gcpDbInstanceName(plan.app.name, deps.paths.environment);
-  return connector.takeSnapshot({
+  const own = await withOwnProject(deps, plan, options.engine, true);
+  const connector = resolveGcpConnector(plugin, own, options);
+  return takeManagedSnapshot(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    service: dbComponent.service,
-    instanceId: options.instanceId ?? dbId,
-    snapshotId: options.snapshotId ?? `${dbId}-${stamp}`,
+    instanceId: options.instanceId ?? gcpDbInstanceName(plan.app.name, deps.paths.environment),
+    ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
 
@@ -404,53 +406,50 @@ export async function runGcpRestoreDrill(
 
 export async function runGcpRotateSecrets(
   deps: PhaseDeps,
-  options: GcpPlanInput & { readonly secrets: readonly ManagedCloudSecretWrite[] },
+  options: GcpPlanInput & {
+    readonly secrets: readonly ManagedCloudSecretWrite[];
+    readonly engine?: IacEngine;
+  },
 ): Promise<{ readonly planHash: string; readonly written: readonly string[] }> {
   if (options.secrets.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "At least one secret must be specified to rotate.");
   }
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
-  const connector = resolveGcpConnector(plugin, deps, options);
+  const own = await withOwnProject(deps, plan, options.engine, true);
+  const connector = resolveGcpConnector(plugin, own, options);
 
-  const canonical = JSON.stringify({
-    app: plan.app.name,
-    environment: deps.paths.environment,
+  const store = "Google Cloud's Secret Manager";
+  const { secrets } = options;
+  await requireOwnSecrets(
+    deps,
+    plan,
+    secrets.map((secret) => secret.name),
+    options.engine,
+  );
+  const { hash: planHash, account } = await approveManagedRotation(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    secrets: [...options.secrets]
-      .map((s) => ({ store: s.store, name: s.name }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    store,
+    secrets,
   });
-  const planHash = createHash("sha256").update(canonical).digest("hex");
-
-  const decision = await deps.approvals.request({
-    kind: "remote-exec",
-    title: `Rotate ${options.secrets.length} GCP Secret Manager secret(s) for ${plan.app.name} (${target.region})`,
-    details: `Out-of-band Secret Manager version update: ${options.secrets.map((s) => s.name).join(", ")}`,
-    planHash,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "PLAN_NOT_APPROVED",
-      `GCP secret rotation was not approved (${decision.reason ?? "declined"}). Nothing was rotated.`,
-    );
-  }
-  await deps.approvals.assertApprovedRemoteExec(planHash);
-
-  const res = await connector.writeSecrets({
+  await requireSameAccount(deps, plugin, connector, account);
+  const names = secrets.map((secret) => secret.name);
+  const written = await writeManagedSecrets(deps, {
+    provider: "gcp",
+    connector,
     region: target.region,
-    secrets: options.secrets,
-  });
-  await deps.audit.append({
-    at: deps.clock.now().toISOString(),
-    kind: "secret-set",
-    actor: "opscrew",
+    store,
+    writes: secrets,
+    names,
     action: "gcp-rotate-secrets",
-    target: planHash,
-    decision: "allow",
-    detail: `Rotated ${res.written.length} secret(s) out-of-band: ${res.written.join(", ")}`,
+    hash: planHash,
+    detail: (done) => `Rotated ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+    again: await rotationCommand(deps, names),
   });
-  return { planHash, written: res.written };
+  return { planHash, written };
 }
 
 export interface GcpAdviceItem {

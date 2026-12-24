@@ -309,9 +309,17 @@ describe.skipIf(!findExecutable("git"))("ownHostDrift on a server at home", () =
       delete f.webFilter.files.nftDropIn;
     });
     expect(await homeDetails(s)).toEqual([
-      "web-filter: The web filter no longer follows nftables.service (its drop-in /etc/systemd/system/opscrew-web-filter.service.d/nftables.conf is missing or edited), so restarting or reloading nftables would leave the web ports unfiltered. Run `opscrew provision`: it shows the change and applies it only after you approve it.",
+      "web-filter: The web filter no longer follows nftables.service (its drop-in /etc/systemd/system/opscrew-web-filter.service.d/nftables.conf is missing), so restarting or reloading nftables would leave the web ports unfiltered. Run `opscrew provision`: it shows the change and applies it only after you approve it.",
       "web-filter: OpsCrew's IPv6 filter (the nftables table inet opscrew-web) was flushed or edited, so it may let visitors reach the site over IPv6 around Cloudflare. Run `opscrew provision`: it shows the change and applies it only after you approve it.",
     ]);
+
+    // An older OpsCrew's drop-in still follows nftables.
+    edit(s, (f) => {
+      f.webFilter.files.nftDropIn = "d".repeat(64);
+    });
+    expect((await homeDetails(s))[0]).toBe(
+      "web-filter: The web filter's drop-in for nftables.service (/etc/systemd/system/opscrew-web-filter.service.d/nftables.conf) is an older OpsCrew's or was edited. With an older one, Docker can stay stopped when nftables reloads several times within a minute. Run `opscrew provision`: it shows the change and applies it only after you approve it.",
+    );
   });
 
   it("from IPv6 to IPv4 behind the proxy: the IPv6 table left on the server is reported", async () => {
