@@ -309,15 +309,17 @@ export async function runAzureProvision(
   const adds =
     runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
   const listed = new Set(plan.app.env.map(({ name }) => name));
+  const { runningVariables: read } = vault;
   const running = await beforeChanges(deps, () =>
     runningVariables(deps, {
       plan,
-      connector: adds
-        ? {
-            runningVariables: async (input) =>
-              (await vault.runningVariables?.(input))?.filter(({ name }) => listed.has(name)),
-          }
-        : vault,
+      connector:
+        adds && read !== undefined
+          ? {
+              runningVariables: async (input) =>
+                (await read(input))?.filter(({ name }) => listed.has(name)),
+            }
+          : vault,
       engine: options.engine,
       region: target.region,
       runs,
