@@ -154,6 +154,28 @@ describe("deploymentRecord's placement", () => {
   });
 });
 
+describe("deploymentRecord after later steps changed the plan", () => {
+  it("keeps their changes, and adds each approval once", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = splitPlan() as DeployPlan;
+    const approvals = [
+      { planHash: "b".repeat(64), approver: "you", at: "2026-10-12T08:00:00.000Z", kind: "host" },
+    ];
+    const record = deploymentRecord(deps, {
+      plan,
+      url: undefined,
+      iac: { planHash: "a".repeat(64), applied: true },
+      approvals,
+    });
+    const first = record(false);
+    const changed = { ...first, dns: { ...first.dns, domain: "later.example.com" } };
+    const again = record(true, changed);
+    expect(again.dns.domain).toBe("later.example.com");
+    expect(again.approvals).toEqual([...plan.approvals, ...approvals]);
+    expect(again.deployment).toEqual(first.deployment);
+  });
+});
+
 describe("mergeDeploysNote", () => {
   const plan = testPlan();
   const pr = "https://github.com/acme/shop/pull/7";
