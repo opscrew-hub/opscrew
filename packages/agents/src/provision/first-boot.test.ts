@@ -9,7 +9,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { providerProfile } from "../providers";
 import { readDeployPublicKey } from "../shared";
-import { hasDeployment } from "../shared/server-address";
+import { hasDeployment, readServerAddresses } from "../shared/server-address";
 import {
   createProject,
   createTestPhaseDeps,
@@ -121,7 +121,10 @@ async function setup(
     engine: async () =>
       new FakeEngine({
         ...scenario(provider),
-        ...(options.deployed ? { changes: existingServer(provider) } : {}),
+        // Once a run made the server, the next one's plan doesn't make it again.
+        ...((await readServerAddresses(deps.paths)).deployment !== undefined
+          ? { changes: existingServer(provider) }
+          : {}),
       }),
     provider: {
       configured: true,

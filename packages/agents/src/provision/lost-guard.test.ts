@@ -86,7 +86,7 @@ async function setup(plan: DeployPlan) {
     runner: projectRunner(),
     approvalHandler: handler,
   });
-  const engine = new FakeEngine();
+  const engine = new FakeEngine(CREATES);
   const services: ProvisionServices = {
     otherApps: {
       inspect: async () => {

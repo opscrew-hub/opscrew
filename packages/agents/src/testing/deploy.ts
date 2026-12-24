@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   CloudflareClient,
   type CloudflareDnsRecord,
@@ -447,8 +447,22 @@ const CREATE: ResourceChange[] = [
   },
 ];
 
+/**
+ * What {@link FakeEngine} plans unless told otherwise: {@link CREATE}, without the server once the
+ * project whose plans folder holds `planFile` has one on record, as a real state would.
+ */
+async function firstChanges(planFile: string): Promise<ResourceChange[]> {
+  const record = await readFile(join(dirname(dirname(planFile)), "server.json"), "utf8").catch(
+    () => "{}",
+  );
+  return JSON.parse(record).deployment === undefined
+    ? CREATE
+    : CREATE.filter(({ type }) => type !== "hcloud_server");
+}
+
 export interface FakeEngineScenario {
   planJson?: unknown;
+  /** The plan's changes; by default what makes the server, or its key and firewall once it exists. */
   changes?: ResourceChange[];
   /** State renames (`moved` blocks) the plan reports. */
   moves?: ResourceMove[];
@@ -506,7 +520,7 @@ export class FakeEngine implements IacEngine {
     const content = `fake plan ${++this.#counter} for ${dir}`;
     await writeFile(planFile, content);
     await this.#variables.record(dir, sha256(content), options.vars);
-    const changes = (this.scenario.changes ?? CREATE).flatMap((change) =>
+    const changes = (this.scenario.changes ?? (await firstChanges(planFile))).flatMap((change) =>
       !this.stateRemoved.includes(change.address)
         ? [change]
         : change.action === "replace"

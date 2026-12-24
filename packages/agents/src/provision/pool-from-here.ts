@@ -24,6 +24,7 @@ import type {
   UserFacingError,
 } from "@opscrew/contracts";
 import {
+  canonicalJson,
   errorText,
   exists,
   isUserFacingError,
