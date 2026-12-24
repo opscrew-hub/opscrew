@@ -174,6 +174,18 @@ pool_look() {
     leaving) POOL_BUSY=yes ;;
   esac
 }
+# Whether nothing is at work at the copy on server $1, which nothing then is until fd 7 is closed. A
+# deploy or a rotation that brings it along has it between two containers, so it isn't asked: it keeps
+# its server, and gets no other change.
+copy_free() {
+  [ "$POOL" = yes ] || return 0
+  exec 7>"$CTRL_DIR/.created-$1.lock"
+  if flock -n 7; then return 0; fi
+  exec 7>&-
+  POOL_BUSY=yes
+  if [ "$WORD" = failed ]; then want "$1" "failed $WORD_ID"; else want "$1" used; fi
+  return 1
+}
 # SEEN, for server $1 whose copy is running or stopped, or silent when it doesn't say: the same, or
 # off for one that is silent and where nothing can run.
 pool_seen() {
@@ -282,7 +294,12 @@ while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
     if [ "$LOOK" = none ]; then WEB_NONE="$WEB_NONE $_c_name"; fi
     continue
   fi
+  if ! copy_free "$_c_name"; then
+    case "$FILE_ACTIVE_SET" in *" $_c_name "*) OBSERVED_ACTIVE="\${OBSERVED_ACTIVE:+$OBSERVED_ACTIVE }$_c_name" ;; esac
+    continue
+  fi
   _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || _c_out=""
+  exec 7>&-
   case "$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"running"[ \\t]*:[ \\t]*true/) print "true"; else if ($0 ~ /"running"[ \\t]*:[ \\t]*false/) print "false" }')" in
     true) pool_seen "$_c_name" running ;;
     false) pool_seen "$_c_name" stopped ;;
@@ -418,8 +435,11 @@ export const POOL_WORKER_LOOK = `  POOL_BUSY=no LEFT_SERVERS="" _ow_gone=no _ow_
     if [ "$_ow_s" != app ]; then pool_look "$_ow_s"; fi
     if [ "$LOOK" = none ]; then _ow_none="$_ow_none $_ow_s"; fi
     SEEN=off
-    if [ "$LOOK" = ask ]; then
+    if [ "$LOOK" = ask ] && [ "$_ow_s" != app ] && ! copy_free "$_ow_s"; then
+      if [ "$_ow_s" = "$S_DRAIN" ] || in_csv "$_ow_s" "$_ow_listed"; then SEEN=running UP=1 CODE=""; fi
+    elif [ "$LOOK" = ask ]; then
       if ! worker_on "$W" "$_ow_s"; then SEEN=silent; elif [ "$UP" -gt 0 ]; then SEEN=running; else SEEN=stopped; fi
+      exec 7>&-
       if [ "$_ow_s" != app ]; then pool_seen "$_ow_s" "$SEEN"; fi
     fi
     if [ "$SEEN" = silent ]; then

@@ -231,7 +231,15 @@ export class Fleet {
       `case "$*" in "-u +%s") exec /usr/bin/date "$@" ;; *+*%s) echo "2026-10-12T10:00:00Z $(cat "$R/now")" ;; *) exec /usr/bin/date "$@" ;; esac`,
     );
     this.shim("sleep", 'echo "sleep $1" >> "$R/events"');
-    this.shim("flock", '[ ! -f "$R/locked" ]');
+    // `at-work-<server>`: a deploy or a rotation brings the copy there along, under a lock of its own.
+    this.shim(
+      "flock",
+      `if [ "$*" = "-n 7" ]; then
+  one=$(readlink /proc/$$/fd/7)
+  one=\${one##*/.created-}
+  [ ! -f "$R/at-work-\${one%.lock}" ]
+else [ ! -f "$R/locked" ]; fi`,
+    );
     this.shim("curl", 'echo "curl" >> "$R/events"');
     this.shim(
       "docker",

@@ -320,6 +320,36 @@ use() {
 /** What becomes of a server: looked at, brought, taken out of use, or given up. */
 const VERDICTS = `
 lock_app() { exec 9>"$APP_DIR/.start.lock"; if ! flock -w 120 9; then exec 9>&-; return 1; fi; }
+# pool.wanted with the lines in $1, in one piece. Under the app's lock.
+write_wanted() {
+  _ww=$(mktemp "$CTRL_DIR/.pool-wanted.XXXXXX")
+  printf '%s\\n' "wanted 1 $APP_BOOT
+$1
+end" | awk 'NF' > "$_ww"
+  chmod 0640 "$_ww"
+  mv -f "$_ww" "$WANTED_FILE"
+}
+# The pool's program deletes a server that pool.wanted doesn't name, after it wrote in pool.slots that
+# it leaves. So the row's name is there before its copy starts again, and the record is read after
+# that. The lock is the controller's too: it writes that file with what it saw before. Without a whole
+# file from this start the program deletes nothing, and the controller writes the first one. Ends with
+# 2 for a server that goes, and with 1 when it can't tell.
+claim() {
+  lock_app || return 1
+  _cl_word=used
+  if _cl=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
+    _cl_word=$(printf '%s\\n' "$_cl" | awk -v name="$NAME" '$1 == name { print $2 }')
+    if [ -z "$_cl_word" ]; then write_wanted "$_cl
+$NAME used"; fi
+  fi
+  exec 9>&-
+  if [ "$_cl_word" = failed ]; then return 2; fi
+  _cl=$(awk -v boot="$APP_BOOT" '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || return 1
+  case "$(printf '%s\\n' "$_cl" | awk -v name="$NAME" '$1 == name { print $2 " " $3 }')" in
+    "ready $ID" | "spare $ID" | "down $ID") return 0 ;;
+    *) return 2 ;;
+  esac
+}
 active_has() { [ -f "$ACTIVE_FILE" ] && grep -qxF "$1" "$ACTIVE_FILE"; }
 write_active() {
   _wa=$(mktemp "$CTRL_DIR/.active-copies.XXXXXX")
@@ -440,6 +470,13 @@ bring_one() {
   if waits; then V=busy; return 0; fi
   if [ "$HERE" != yes ] && ! send_image; then WHY="the image didn't get there."; return 0; fi
   if ! send_files; then WHY="its files didn't get there."; return 0; fi
+  _bo=0
+  claim || _bo=$?
+  case "$_bo" in
+    0) ;;
+    2) WHY="its server is about to be deleted."; return 0 ;;
+    *) V=busy; return 0 ;;
+  esac
   # What came in between stops every copy, or gives this one another release.
   if waits; then V=busy; return 0; fi
   _bo=0
@@ -521,15 +558,10 @@ EOL
       awk 'NR == FNR { if (NF == 4) slot[$1] = 1; next } !($1 in slot)' "$TABLE" "$ACTIVE_FILE" | write_active
     fi
     if _sa_words=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
-      _sa_new=$(mktemp "$CTRL_DIR/.pool-wanted.XXXXXX")
-      printf '%s\\n' "wanted 1 $APP_BOOT
-$(printf '%s\\n' "$_sa_words" | awk -v free="$_sa_free" -v failed="$_sa_failed" '
+      write_wanted "$(printf '%s\\n' "$_sa_words" | awk -v free="$_sa_free" -v failed="$_sa_failed" '
         !NF || index(free, " " $1 " ") { next }
         (at = index(failed, " " $1 " ")) { split(substr(failed, at + 1), f, " "); print $1 " failed " f[2]; next }
-        { print }')
-end" | awk 'NF' > "$_sa_new"
-      chmod 0640 "$_sa_new"
-      mv -f "$_sa_new" "$WANTED_FILE"
+        { print }')"
     fi
   fi
   exec 9>&-

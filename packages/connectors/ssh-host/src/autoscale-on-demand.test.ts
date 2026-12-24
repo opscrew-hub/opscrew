@@ -982,6 +982,38 @@ describe.runIf(SH_AVAILABLE)("the release and the settings of created copies", (
   );
 
   it(
+    "leaves a copy alone while a deploy brings it along: it keeps its server and gets no other change",
+    async () => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12", "web-3": "ready 13" });
+      pool.says("web-2 used");
+      pool.fleet.write("apps/shop/.controllers/active-copies", "web-2\n");
+      // Between two containers it would say that nothing runs, and its server would go.
+      pool.has("at-work-web-2");
+      pool.cpu(95);
+      expect(pool.asked(() => expect(pool.fleet.run(0)).toEqual([]))).toEqual(["web-3"]);
+      expect([pool.wanted, pool.copies, pool.said]).toEqual([["web-2 used"], ["web-2"], []]);
+      expect(pool.fleet.state).toMatchObject({ activeStatelessCopies: ["web-2"] });
+      pool.has("at-work-web-2", false);
+      pool.runs("web-2");
+      expect(pool.fleet.run(60)).toEqual(["start web-3", "curl", "edge upstreams"]);
+      expect(pool.wanted.toSorted()).toEqual(["web-2 used", "web-3 used"]);
+
+      const worker = await Pool.create(workers(), { "w-2": "ready 12", "w-3": "ready 13" });
+      worker.says("w-2 used");
+      worker.fleet.write("apps/shop/.controllers/active-workers/mailer", "app\nw-2\n");
+      worker.fleet.backlog("mailer", "echo 0");
+      worker.has("at-work-w-2");
+      expect(worker.asked(() => expect(worker.fleet.run(0)).toEqual([]))).toEqual(["w-3"]);
+      expect([worker.wanted, worker.fleet.active()]).toEqual([["w-2 used"], ["app", "w-2"]]);
+      worker.has("at-work-w-2", false);
+      worker.fleet.set("w-2", "mailer", 1);
+      expect(worker.fleet.run(60)).toEqual(["stop w-2 mailer"]);
+      expect(worker.wanted).toEqual(["w-2 used"]);
+    },
+    SLOW,
+  );
+
+  it(
     "starts a copy once its image and files are there, and says why one didn't start",
     async () => {
       const pool = await Pool.create(web(), { "web-2": "ready 12" });

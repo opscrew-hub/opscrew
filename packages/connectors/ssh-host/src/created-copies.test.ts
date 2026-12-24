@@ -148,6 +148,63 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
   );
 
   it(
+    "asks to keep a copy's server before it starts there again, and starts none on one that goes",
+    () => {
+      const fleet = running();
+      const ctrl = fleet.app.posix("/srv/apps/shop/.controllers");
+      const state = fleet.app.posix("/state");
+      const wantedAtUse = () => fleet.app.read("/state/at-use")?.split("\n").slice(1, -2);
+      // Its copy serves, but the controller's file doesn't name it.
+      fleet.wanted("web-9 used");
+      fleet.release("2");
+      fleet.app.write("/state/then-use.sh", `cp '${ctrl}/pool.wanted' '${state}/at-use'\n`);
+      expect(fleet.run(["bring-all", "900"]).status).toBe(0);
+      expect(wantedAtUse()).toEqual(["web-9 used", "web-8 used"]);
+      expect(fleet.file("pool.wanted")).toBe(fleet.app.read("/state/at-use"));
+
+      // The program wrote that it leaves before it saw the name, or it was given up.
+      const slots = fleet.file("pool.slots") ?? "";
+      const goes = [
+        [slots.replace("web-8 ready", "web-8 leaving"), "pool.slots"],
+        [slots.replace("web-8 ready 12", "web-8 ready 99"), "pool.slots"],
+        [fleet.file("pool.wanted")?.replace("web-8 used", "web-8 failed 12"), "pool.wanted"],
+      ];
+      for (const [i, [text, file]] of goes.entries()) {
+        const before = fleet.file(file ?? "") ?? "";
+        expect(text).not.toBe(before);
+        fleet.active("web-8", "web-9");
+        fleet.release(`${3 + i}`);
+        fleet.app.write("/state/changed", text ?? "");
+        fleet.app.write("/state/then-put.sh", `cp '${state}/changed' '${ctrl}/${file}'\n`);
+        let said: string[] = [];
+        const calls = fleet.calls(() => {
+          said = fleet.run(["bring-all", "900"]).said;
+        });
+        expect(said.join("\n")).toContain("web-8 isn't on this release: its server is about to be");
+        expect(calls).not.toContain("web-8 use keep");
+        expect([digit(fleet, "web-8"), digit(fleet, "web-9")]).toEqual(["2", `${3 + i}`]);
+        expect(fleet.file("active-copies")).toBe("web-9\n");
+        fleet.app.write(`/srv/apps/shop/.controllers/${file}`, before);
+      }
+    },
+    SLOW,
+  );
+
+  it(
+    "starts copies while the controller hasn't said anything since app's last start, and says nothing for it",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      const earlier = (fleet.file("pool.wanted") ?? "").replace(/^wanted 1 .*$/m, "wanted 1 -");
+      fleet.app.write("/srv/apps/shop/.controllers/pool.wanted", earlier);
+      fleet.release("2");
+      expect(fleet.run(["bring-all", "900"]).status).toBe(0);
+      expect(digit(fleet, "web-8")).toBe("2");
+      expect(fleet.file("pool.wanted")).toBe(earlier);
+    },
+    SLOW,
+  );
+
+  it(
     "keeps copies away from requests until they have the new settings, when a rotation asks for it",
     () => {
       const fleet = running();
