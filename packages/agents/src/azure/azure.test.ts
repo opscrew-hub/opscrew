@@ -738,16 +738,11 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
             1,
           );
           expect(later.lines).toMatch(
-            new RegExp(`disk of the app's database has ${gigabytes} GB.*never changes its size`),
+            new RegExp(
+              `disk of the app's database has ${gigabytes} GB.*never changes its size.*Compute \\+ storage`,
+            ),
           );
-          await expect(
-            design("azure-balanced", `database.storageGb=${other}`),
-          ).rejects.toMatchObject({
-            code: "INVALID_INPUT",
-            message: expect.stringContaining(`a disk of ${gigabytes} GB`),
-            hint: expect.stringMatching(/Azure portal.*Compute \+ storage/),
-          });
-          // The size that it has is no other, and is nobody's choice once the disk grows again.
+          // The size that it has is nobody's choice once the disk grows again.
           const same = await design("azure-balanced", `database.storageGb=${gigabytes}`);
           expect(same.target.choices).toEqual([]);
 
@@ -1215,7 +1210,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       after?: object,
     ];
     const ANEW = ["delete", "create"];
-    const provision = async (changes: readonly Change[], planOnly = false, of = plan) => {
+    const provision = async (changes: readonly Change[], planOnly = false) => {
       const engine = fakeEngine({
         planJson: {
           resource_changes: changes.map(([type, name, actions, before = null, after = null]) => ({
@@ -1240,7 +1235,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       const request = vi.spyOn(deps.approvals, "request").mockClear();
       await runAzureProvision(deps, {
         planOnly,
-        plan: of,
+        plan,
         engine,
         githubRepo: "acme/shop",
         connector: fakeConnector(),
@@ -1291,21 +1286,6 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     await approvalOf([MYSQL, "app", ["update"], standby, { ...standby, sku_name: "GP_x" }]);
     await approvalOf([MYSQL, "app", ANEW, server(false), standby]);
     await approvalOf([DATABASE, "app", ["update"], server(false), standby]);
-    // A larger disk that somebody wrote in the plan, which the engine leaves out; not one that grew.
-    if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
-    const { database: planned, ...others } = plan.target.components;
-    if (planned === undefined) throw new Error("no database");
-    const database = { ...planned, config: { ...planned.config, storageGb: 64 } };
-    const larger = { ...plan, target: { ...plan.target, components: { ...others, database } } };
-    const withDisk = (gigabytes: number) => {
-      const is = { ...server(false), storage_mb: gigabytes * 1024 };
-      return [DATABASE, "app", ["update"], is, is] as const;
-    };
-    await expect(provision([withDisk(32)], false, larger)).rejects.toMatchObject({
-      message: expect.stringMatching(/a disk of 32 GB.*Nothing was changed/s),
-      hint: expect.stringContaining("Compute + storage"),
-    });
-    await provision([withDisk(128)], false, larger);
     const gone = await approvalOf([DATABASE, "app", ["delete"], server(false)]);
     expect(gone).toMatch(/database is deleted with all its data/);
     expect(await approvalOf([DATABASE, "app", ANEW])).toMatch(/without its data/);

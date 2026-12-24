@@ -390,30 +390,6 @@ export function refusedStandby(
   };
 }
 
-/**
- * What to say when `gets` has another disk for a database that stays: Azure never makes one smaller,
- * and it can have grown since OpsCrew last looked, so the files leave it alone.
- * https://learn.microsoft.com/azure/postgresql/compute-storage/how-to-scale-storage-size
- * https://learn.microsoft.com/azure/mysql/flexible-server/concepts-service-tiers-storage#storage
- */
-export function refusedDisk(
-  had: AzureParts,
-  gets: AzureParts,
-  deleted: ReadonlySet<AzurePart> = deletedParts(had, gets),
-): { message: string; hint: string } | undefined {
-  if (
-    deleted.has("database") ||
-    had.database !== gets.database ||
-    !differs(had, gets, "database.storageGb")
-  ) {
-    return undefined;
-  }
-  return {
-    message: `The app's database has a disk of ${had.settings["database.storageGb"]} GB, and OpsCrew doesn't change the disk of a database that is there: database.storageGb is for a new one.`,
-    hint: "To enlarge it, open the server in the Azure portal, choose Compute + storage and give it a larger storage size. Azure never makes a disk smaller. OpsCrew leaves it at the size it has there: run `opscrew design` without database.storageGb.",
-  };
-}
-
 const COMPUTE_NAMES: Readonly<Record<AzureComputeKind, string>> = {
   "container-apps": "Container App",
   "app-service": "web app",
@@ -615,13 +591,11 @@ const ChangeSchema = z.looseObject({
 
 /**
  * What `plan` of `target` deletes, makes anew or makes smaller, from the engine's own account of it,
- * and what can't be done of it: Azure would refuse it ({@link refusedStandby}), or the engine leaves it
- * out ({@link refusedDisk}).
+ * and what Azure would refuse of it ({@link refusedStandby}).
  */
 export function plannedChanges(
   plan: Pick<PlanSummary, "changes" | "planJson">,
   target: AzureTarget,
-  plugin: Pick<LoadedAzurePlugin, "madeWith">,
 ): {
   deleted: ReadonlySet<AzurePart>;
   text: string[];
@@ -657,16 +631,10 @@ export function plannedChanges(
       one.action === "delete" || one.action === "replace" ? (partOf(one) ?? []) : [],
     ),
   );
-  // The engine's plan has the disk that is there. One that is smaller in the design has grown since.
-  const design = partsOfTarget(target, plugin);
-  const [is, asked] = [had, design].map(({ settings }) => Number(settings["database.storageGb"]));
-  const larger = is !== undefined && asked !== undefined && asked > is;
   return {
     deleted,
     text: changesText(had, gets, target, deleted),
-    refused:
-      refusedStandby(had, gets, deleted) ??
-      (larger ? refusedDisk(had, design, deleted) : undefined),
+    refused: refusedStandby(had, gets, deleted),
   };
 }
 

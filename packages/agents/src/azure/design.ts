@@ -43,7 +43,6 @@ import {
   deployedParts,
   KEPT_SETTINGS,
   partsOfTarget,
-  refusedDisk,
   refusedStandby,
 } from "./deployed";
 import { type AzurePluginOptions, type LoadedAzurePlugin, loadAzurePlugin } from "./loader";
@@ -284,7 +283,7 @@ function withDeployedDisk(
     return { target, stays };
   }
   const line = stays
-    ? `The disk of the app's database has ${is} GB, which the price counts. OpsCrew never changes its size.`
+    ? `The disk of the app's database has ${is} GB, which the price counts. OpsCrew never changes its size: enlarge it in the Azure portal, under the server's Compute + storage.`
     : `The new database gets a disk of ${is} GB, as the one that is there has: \`--set ${DISK}=<GB>\` gives it another.`;
   return { target: set(target, `${DISK}=${is}`), line, stays };
 }
@@ -518,16 +517,9 @@ export async function runAzureDesign(
       plugin,
       set,
     });
-    const names = (flags: readonly string[]) => flags.some((flag) => pathOf(flag) === DISK);
-    const refused = names(setFlags)
-      ? refusedDisk(had.parts, partsOfTarget(sizes.target, plugin))
-      : undefined;
-    if (refused !== undefined) {
-      throw new OpsCrewError("INVALID_INPUT", refused.message, { hint: refused.hint });
-    }
     const disk = withDeployedDisk(sizes.target, {
       there: had.parts,
-      chose: names(chosen),
+      chose: chosen.some((flag) => pathOf(flag) === DISK),
       plugin,
       set,
     });

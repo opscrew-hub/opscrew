@@ -492,7 +492,7 @@ export async function runAzureProvision(
       ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
     });
     const planSummary = planned.summary;
-    const { text: changes, refused } = plannedChanges(planSummary, target, plugin);
+    const { text: changes, refused } = plannedChanges(planSummary, target);
     if (refused !== undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

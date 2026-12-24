@@ -88,8 +88,8 @@ OpsCrew never changes its size, because Azure would make the database anew for a
 - **MySQL's disk grows by itself.** For PostgreSQL, turn on storage autogrow in the Azure portal, or
   enlarge the disk there yourself, both under the server's **Compute + storage**. A later `provision`
   leaves them as they are.
-- `design` refuses another `database.storageGb` for a database that is there. It takes the size of the disk
-  into the price once a `provision` has seen it.
+- `database.storageGb` counts only for a new database. For the one that is there, `design` takes the size of
+  its disk into the price once a `provision` has seen it.
 - A newer version, a maintenance window and the zone that the server runs in are left as they are at Azure too.
 
 **A MySQL server gets its standby only when Azure makes it.** On a deployed MySQL app without one,

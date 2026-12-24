@@ -300,7 +300,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       { target }: DeployPlan = plan,
     ) => {
       if (target.provider !== "azure") throw new Error("not Azure's plan");
-      return [...plannedChanges(planSummary, target, plugin).deleted].sort();
+      return [...plannedChanges(planSummary, target).deleted].sort();
     };
     const again = (of: DeployPlan = plan) =>
       provisionWithValues("azure", deps, { plan: of, engine, planOnly: true });
@@ -416,7 +416,6 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       expect((await again(plan)).planSummary.changes.map(({ type }) => type)).not.toContain(
         `azurerm_${engine === "mysql" ? "mysql" : "postgresql"}_flexible_server`,
       );
-      await expect(design("database.storageGb=256")).rejects.toThrow(/disk of 128 GB/);
 
       // A server that is made anew gets the size that was chosen for it.
       const anew = await design("database.geoRedundantBackup=false", "database.storageGb=256");
@@ -424,7 +423,9 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       expect(deletes(second, anew.plan)).toContain("database");
       const made = second.changes.find(({ type }) => type.endsWith("_flexible_server"));
       expect(made?.action).toBe("replace");
-      expect(differences(second.planJson).join("\n")).toMatch(/128.* -> .*(?:256|262144)/);
+      expect(differences(second.planJson).join("\n")).toMatch(
+        /(?:128|131072).* -> .*(?:256|262144)/,
+      );
       expect(unanswered).toEqual([]);
     },
     1_500_000,
