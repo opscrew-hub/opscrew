@@ -130,7 +130,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "retarget/sides/portainer.ts": { elsewhere: 1 },
   "retarget/switch.ts": { elsewhere: 1 },
   "retarget/window.ts": { elsewhere: 1 },
-  "rollback/resume.ts": { elsewhere: 2 },
+  "rollback/resume.ts": { elsewhere: 1 },
   "rotate/addons-beszel.ts": { elsewhere: 1 },
   "rotate/addons-portainer.ts": { elsewhere: 1 },
   "rotate/app-site.ts": { elsewhere: 2 },
