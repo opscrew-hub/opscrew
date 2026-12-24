@@ -12,17 +12,19 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
-import { DATA_KEY_ENV_VAR, DeployPlanSchema } from "@opscrew/plan-schema";
+import { DATA_KEY_ENV_VAR, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { UNLOCK_SCRIPT } from "../runtime/crypt-paths";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { CRYPT_UNLOCK_STEP_ID, cryptUnlockScript } from "./crypt-unlock";
 import { deploySecretNamesFor, renderWorkflow, renderWorkflowFiles } from "./index";
 import { deploySecretName } from "./shared";
@@ -109,6 +111,59 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     );
     expect(unlockStep?.run).not.toContain("ssh ");
     expect(yamlText.match(new RegExp(`secrets\\.${secretName}\\b`, "g"))).toHaveLength(1);
+  });
+
+  it("takes compose.yaml over from the move, after its checks and before the copy (#536)", async () => {
+    for (const environment of [undefined, { runner: "server" }]) {
+      const upload = (plan: DeployPlan) => {
+        const doc = parse(workflowWithScripts(plan, testContext()).content) as {
+          jobs: Record<string, WorkflowJob>;
+        };
+        return doc.jobs.deploy?.steps?.find((s) => s.id === "upload")?.run?.split("\n") ?? [];
+      };
+      const plan = encryptedPlan(environment === undefined ? {} : { environment });
+      const lines = upload(plan);
+      const at = lines.findIndex((line) => line.includes("compose.yaml.new"));
+      expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes("/.controllers/paused")));
+      expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes("/.snapshots/.held")));
+      expect(at).toBeLessThan(lines.findIndex((line) => /^(?:scp|cp) -r /.test(line)));
+      expect(upload({ ...plan, dataEncryption: undefined }).join("\n")).not.toContain(
+        "compose.yaml.new",
+      );
+
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-upload-"));
+      try {
+        const root = dir.replaceAll("\\", "/");
+        const file = join(dir, "compose.yaml");
+        writeFileSync(join(dir, "ssh"), '#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n');
+        chmodSync(join(dir, "ssh"), 0o755);
+        const line = (lines[at] ?? "").replaceAll("/srv/apps/shop", root);
+        const run = () =>
+          runner.run(
+            "bash",
+            ["-c", `set -euo pipefail; ssh_opts=(); HOST=x; dir=${root}\n${line}`],
+            {
+              env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+            },
+          );
+        // A first deploy.
+        expect((await run()).exitCode).toBe(0);
+        expect(existsSync(file)).toBe(false);
+        // Not writable, as root's is for the deploy user, whose folder it is in.
+        writeFileSync(file, "services: {}\n");
+        chmodSync(file, 0o444);
+        const inode = statSync(file).ino;
+        const ran = await run();
+        expect(ran.exitCode, ran.stderr).toBe(0);
+        expect(readFileSync(file, "utf8")).toBe("services: {}\n");
+        if (process.platform === "linux" && process.getuid?.() !== 0) {
+          expect(statSync(file).ino).not.toBe(inode);
+        }
+        expect(existsSync(`${file}.new`)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   it("prepares encrypted data and volume folders inside /srv/crypt/<app> in the start script", () => {

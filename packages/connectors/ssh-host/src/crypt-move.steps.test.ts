@@ -342,6 +342,8 @@ case "$*" in
     [ "$s" = plain ] || [ -f "$R/state/mounted" ] || exit 1
     case "$*" in *--no-start*) echo "$s stopped" > "$C"; exit 0 ;; esac
     echo "$s running" > "$C"
+    # An older deploy that had passed its checks before the move uploads its script now.
+    [ ! -f "$R/state/late" ] || cp "$R/state/late" "$R/srv/apps/shop/snapshot.sh"
     ! grep -qw "$s" "$R/state/unhealthy" 2>/dev/null || exit 1 ;;
   *" stop"*) [ ! -f "$C" ] || { now | sed s/running/stopped/ > "$C.n"; mv "$C.n" "$C"; } ;;
   *" start"*) [ ! -f "$C" ] || { now | sed s/stopped/running/ > "$C.n"; mv "$C.n" "$C"; } ;;
@@ -894,6 +896,33 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
         expect(readdirSync(join(server.root, "srv/apps/shop")).join(" ")).not.toMatch(/\.bak/);
       },
     );
+  });
+
+  it("ends with its own script when an older deploy uploads one meanwhile", async () => {
+    await on(START["the move in"].prepare, async (server) => {
+      server.write("state/late", PLAIN_SCRIPT);
+      const ran = await server.provision("in");
+      expect(ran.code, ran.stderr).toBe(0);
+      expect(server.read(SCRIPT)).toBe(ENCRYPTED_SCRIPT);
+    });
+  });
+
+  it("changes nothing when the new version mounts a file that only a deploy brings", async () => {
+    await on(START["the move in"].prepare, async (server) => {
+      server.composeOf.crypt = `${CRYPT}      - ./crontab:/etc/crontab:ro\n`;
+      const before = everything(server);
+      const ran = await server.move("in", await server.inventory("in"));
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toContain("crontab");
+      expect(ran.stderr).toContain("deploy it once");
+      expect(everything(server)).toEqual(before);
+      expect(server.containers).toBe("plain running");
+      expect(server.has(RECORD)).toBe(false);
+
+      server.write("srv/apps/shop/crontab", "");
+      const again = await server.provision("in");
+      expect(again.code, again.stderr).toBe(0);
+    });
   });
 
   it("doesn't say that all is as before when the app doesn't start again either", async () => {

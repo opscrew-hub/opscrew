@@ -303,11 +303,17 @@ script() {
 }
 
 useradd --create-home deploy
+# upload <name>: whether the deploy user can put its compose.yaml over the one there.
+upload() {
+  if su deploy -s /bin/sh -c 'cat /srv/upload.yaml > /srv/apps/shop/compose.yaml' 2>/dev/null; then echo "UPLOAD $1 yes"; else echo "UPLOAD $1 no"; fi
+}
+cp /t/old.yaml /srv/upload.yaml && chmod 0644 /srv/upload.yaml
 chown deploy:deploy /srv/apps/shop
 cp /t/old-snapshot.sh /srv/apps/shop/snapshot.sh
 chown deploy:deploy /srv/apps/shop/snapshot.sh
 chmod 0600 /srv/apps/shop/snapshot.sh
 cp /t/old.yaml /srv/apps/shop/compose.yaml
+chown deploy:deploy /srv/apps/shop/compose.yaml
 docker compose --project-directory /srv/apps/shop up -d --wait --wait-timeout 120
 docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -c "CREATE TABLE items (id int primary key, label text); INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');"
 docker compose --project-directory /srv/apps/shop exec -T db sh -c "printf 'named-vol-ok' > /var/lib/uploads/hello.txt"
@@ -318,6 +324,7 @@ if sh /t/bad-in.sh < /t/bad.in; then echo "the bad move went through" >&2; exit 
 reach TAKEN_BACK
 [ ! -e /srv/apps/shop/.snapshots/.held ] && echo "NOT_HELD=yes"
 script TAKEN_BACK
+upload TAKEN_BACK
 roll
 cut_move move-in.sh new.in copy
 see CUT_IN out
@@ -329,6 +336,7 @@ echo "ROWS_IN=$ROWS_IN VOL_IN=$VOL_IN"
 [ -f ${MOUNT}/data/db/PG_VERSION ] && [ ! -e /srv/data/shop/db ] && echo "MOVED_IN=yes"
 reach MOVED_IN
 script MOVED_IN
+upload MOVED_IN
 echo "HELD $(cut -d ' ' -f 1 /srv/apps/shop/.snapshots/.held)"
 # Below the volume, where a deploy looks while it is locked.
 mkdir /mnt/below && mount --bind "$(dirname ${MOUNT})" /mnt/below
@@ -350,6 +358,8 @@ echo "ROWS_OUT=$ROWS_OUT VOL_OUT=$VOL_OUT"
 [ -f /srv/data/shop/db/PG_VERSION ] && [ ! -e ${LUKS_FILE} ] && [ ! -e /dev/mapper/${MAPPER} ] && [ ! -e /srv/apps/shop/.crypt-move ] && [ ! -e ${MOUNT} ] && [ ! -e /srv/apps/shop/.snapshots/.held ] && echo "MOVED_OUT=yes"
 reach MOVED_OUT
 script MOVED_OUT
+upload MOVED_OUT
+echo "OWNERS $(stat -c %U /srv/apps/shop/.snapshots /srv/apps/shop/.start.lock | sort -u)"
 roll
 reach DEPLOYED_OUT
 `;
@@ -403,6 +413,14 @@ reach DEPLOYED_OUT
         "SCRIPT MOVED_IN deploy:600 merge the pull request first",
         "SCRIPT MOVED_OUT deploy:600 resumed",
       ]);
+      // An older version's upload that has passed its checks already still can't land after the
+      // move in; the encrypted plan's takes the file over first.
+      expect(run.stdout.match(/^UPLOAD .*$/gm)).toEqual([
+        "UPLOAD TAKEN_BACK yes",
+        "UPLOAD MOVED_IN no",
+        "UPLOAD MOVED_OUT yes",
+      ]);
+      expect(run.stdout).toContain("OWNERS deploy\n");
       expect(run.stdout).toContain("NOT_HELD=yes");
       expect(run.stdout).toContain("HELD encryption\n");
       expect(run.stdout).toContain("HELD_BELOW encryption locked\n");
