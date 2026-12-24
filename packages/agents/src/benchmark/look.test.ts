@@ -1,5 +1,7 @@
 /** Which server a benchmark measures and what its look says (feature 106, T10601: FR-10601, FR-10618). */
+import { inspectBenchmark } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { appHealthcheck } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
@@ -8,6 +10,7 @@ import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { recordOwnServer } from "../shared/server-record";
 import { snapshotWorld, splitStagingPlan } from "../snapshot/__fixtures__/world";
 import {
+  BenchmarkTestServer,
   createTestPhaseDeps,
   ED25519_FINGERPRINT,
   OWN_IPV4,
@@ -104,6 +107,34 @@ describe("the server to measure", () => {
     expect(shown).toContain("read the server for a benchmark");
     expect(shown).not.toContain(SERVER_IPV4);
   });
+});
+
+describe("the health check OpsCrew renders for an app", () => {
+  it.each(["node", "bun", "deno", "python", "ruby", "php", "wget", "bash"] as const)(
+    "gives the web address of another app there: %s",
+    async (probe) => {
+      const base = testPlan();
+      const plan = { ...base, app: { ...base.app, build: { ...base.app.build, probe } } };
+      const check = appHealthcheck(plan as DeployPlan) as { test: string[] };
+      const server = new BenchmarkTestServer();
+      server.look = {
+        apps: "blog",
+        containers: JSON.stringify({
+          project: "blog",
+          service: "app",
+          benchmark: "",
+          image: "ghcr.io/acme/blog",
+          memory: 0,
+          health: "healthy",
+          // Compose reads `$$` as one `$`.
+          test: check.test.map((word) => word.replaceAll("$$", "$")),
+          port: ["3000", null],
+        }),
+      };
+      const facts = await inspectBenchmark(server.remote("x"));
+      expect(facts.containers[0]?.healthUrl).toBe("http://127.0.0.1:3000/api/health");
+    },
+  );
 });
 
 describe("what the look says", () => {

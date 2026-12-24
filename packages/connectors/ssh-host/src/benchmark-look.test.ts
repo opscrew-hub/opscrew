@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell parameters in health checks.
 /** What the benchmark reads on servers of different sizes and kinds (feature 106, FR-10601). */
 import { describe, expect, it } from "vitest";
 import {
@@ -165,6 +166,50 @@ describe("the look", () => {
       "http://127.0.0.1:80/",
     );
     expect(healthUrlOf(null)).toBeUndefined();
+  });
+
+  it("puts the container's own port into a check that reads it from the environment", () => {
+    const check = [
+      "CMD",
+      "node",
+      "-e",
+      "fetch('http://127.0.0.1:'+process.env.PORT+'/up',{}).then(r=>process.exit(r.ok?0:1))",
+    ];
+    expect(healthUrlOf(check, "8080")).toBe("http://127.0.0.1:8080/up");
+    expect(healthUrlOf(["CMD-SHELL", "curl -f http://localhost:${PORT}/up || exit 1"], "81")).toBe(
+      "http://127.0.0.1:81/up",
+    );
+    expect(healthUrlOf(["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/5432"], "81")).toBeUndefined();
+    // Without the port, or with a path OpsCrew wouldn't write into a script, there is no address.
+    expect(healthUrlOf(check)).toBeUndefined();
+    expect(healthUrlOf(check, "80; id")).toBeUndefined();
+    expect(
+      healthUrlOf(
+        ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/a b')"],
+        "80",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("reads no more of a container's environment than its port", () => {
+    const format = /^FORMAT=.*$/m.exec(benchmarkLookScript())?.[0] ?? "";
+    expect(format.match(/Config\.Env/g)).toHaveLength(1);
+    expect(format).toContain('(eq (index $v 0) "PORT")');
+    const facts = parseBenchmarkLook(
+      output({
+        containers: [
+          [
+            '{"project":"blog","service":"app","benchmark":"","image":"a","memory":0,"health":"healthy","test":["CMD","php","-r","exit(@file_get_contents(\'http://127.0.0.1:\'.getenv(\'PORT\').\'/up\')===false?1:0);"],"port":["3000","8080",null]}',
+            '{"project":"bot","service":"app","benchmark":"","image":"a","memory":0,"health":null,"test":["NONE"],"port":[null]}',
+          ].join("\n"),
+        ],
+      }),
+    );
+    // The last one counts, as in the container.
+    expect(facts.containers.map(({ healthUrl, webless }) => [healthUrl, webless])).toEqual([
+      ["http://127.0.0.1:8080/up", undefined],
+      [undefined, true],
+    ]);
   });
 
   it("counts what the host took", () => {

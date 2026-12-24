@@ -106,7 +106,9 @@ describe.skipIf(GIT === undefined)("opscrew provision on a server the user owns"
       ["iac-apply", infra],
       ["host-apply", host],
     ]);
-    expect(second.ctx.output).toContain("run `opscrew benchmark` to measure what the new server");
+    expect(second.ctx.output).toContain(
+      "before you merge the first deploy, run `opscrew benchmark` if you want to know what the new server can do",
+    );
     // The CLI names no address for an own server (the agents keep it in the local state).
     expect(second.ctx.output).not.toContain("Created or updated the server at");
     expect(await readFile(paths.files.plan, "utf8")).not.toContain(OWN_IPV4);

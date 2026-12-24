@@ -89,6 +89,13 @@ describe("the plan's file", () => {
     expect(planText(file, choose({ internet: true }).plan)).toContain(INTERNET_TERMS.consent);
   });
 
+  it("says that nothing holds the first deploy of an app without a folder there", () => {
+    const words = /OpsCrew has no folder for shop on this server yet.*don't merge its first deploy/;
+    expect(planText(fileOf(), choose().plan)).not.toMatch(words);
+    const bare = choose({ facts: factsOf() });
+    expect(planText(fileOf(bare), bare.plan)).toMatch(words);
+  });
+
   it("reads as a plan a person can approve", () => {
     expect(planText(fileOf(), choose().plan)).toMatchSnapshot();
   });

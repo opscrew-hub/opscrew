@@ -327,9 +327,11 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     // GitHub's machine has some Debian images already; the tools' own has to be the run's to bring.
     sh(`docker image rm -f ${DEBIAN}`);
     must(
-      "sudo -n mkdir -p /srv/apps/shop/.snapshots /srv/data && sudo -n touch /srv/apps/shop/.start.lock && sudo -n sh -c 'echo keep > /srv/apps/shop/compose.yaml'",
+      "sudo -n mkdir -p /srv/apps/shop/.snapshots /srv/data && sudo -n sh -c 'echo keep > /srv/apps/shop/compose.yaml'",
     );
     must("id bench-deploy > /dev/null 2>&1 || sudo -n useradd -m -G docker bench-deploy");
+    // As the setup leaves it: the first deploy makes the start lock, and there was none yet.
+    must("sudo -n chown -R bench-deploy:bench-deploy /srv/apps/shop");
     must(
       `docker run -d --name bench-shop-db --label com.docker.compose.project=shop --label com.docker.compose.service=db -e POSTGRES_USER=app -e POSTGRES_DB=app -e POSTGRES_HOST_AUTH_METHOD=trust --health-cmd 'pg_isready -h 127.0.0.1 -U app' --health-interval 1s ${POSTGRES} -c autovacuum=off`,
     );
@@ -406,9 +408,17 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       "http://127.0.0.1:3000/healthz",
     );
     const began = Date.now();
+    expect(sh("sudo -n test -e /srv/apps/shop/.start.lock").code).not.toBe(0);
     const { run, result } = await start(everything);
     expect(result).toEqual({ started: true });
-    // The app's own start lock is held, so no deploy or timer touches it meanwhile.
+    // The app's own start lock is held, so no deploy or timer touches it meanwhile, not even the
+    // first one, which finds the lock it would make itself.
+    expect(must("sudo -n stat -c '%U %s %F' /srv/apps/shop/.start.lock")).toBe(
+      "bench-deploy 0 regular empty file",
+    );
+    expect(
+      sh("sudo -n -u bench-deploy sh -c 'exec 7> /srv/apps/shop/.start.lock; flock -n 7'").code,
+    ).not.toBe(0);
     expect(sh("sudo -n flock -n /srv/apps/shop/.start.lock true").code).not.toBe(0);
     // A second one refuses, and says until when.
     const second = await start(CPU);
@@ -447,6 +457,10 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       found: false,
       clean: true,
     });
+    // The empty lock is all that stays: another deploy may wait at it already.
+    before.files = inventory().files ?? [];
+    expect(changedSince(marker)).toEqual(["/srv/apps/shop", "/srv/apps/shop/.start.lock"]);
+    must(`touch ${marker}`);
     expectAsBefore();
     expect((await readBenchmark(server, run, 1)).state).toBe("gone");
     expect(await stopBenchmark(server)).toMatchObject({ found: false, clean: true });

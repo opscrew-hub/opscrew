@@ -85,6 +85,26 @@ describe("the choice of tests", () => {
     expect(ids(twice).filter((id) => id.startsWith("service"))).toEqual(["service-blog-db"]);
   });
 
+  it("names another app whose web address it doesn't know, and tests one with two copies once", () => {
+    const news = { app: "ghcr.io/acme/news" };
+    const without = (project: string) =>
+      containersOf(project, news).map(({ healthUrl: _url, ...container }) => container);
+    const choice = choose({
+      facts: factsOf({
+        containers: [
+          ...without("blog"),
+          ...without("bot").map((container) => ({ ...container, webless: true })),
+          ...containersOf("news", news),
+          ...containersOf("news", news),
+        ],
+        apps: ["blog", "bot", "news"],
+      }),
+    });
+    expect(codes(choice.leftOut)).toEqual(["web-blog no-address"]);
+    expect(choice.leftOut[0]?.title).toBe("The web address of blog");
+    expect(ids(choice).filter((id) => id.startsWith("web"))).toEqual(["web-news"]);
+  });
+
   it("takes a job for a server without an app, and refuses one it doesn't know", () => {
     expect(ids(choose({ jobs: parseJobs("radio, valkey") }))).toEqual([
       "cpu-one",

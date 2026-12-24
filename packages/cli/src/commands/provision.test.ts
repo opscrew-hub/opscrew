@@ -303,7 +303,9 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       await git(project.env, project.bare, "branch", "--list", "opscrew/deploy-setup"),
     ).toContain("opscrew/deploy-setup");
     expect(second.ctx.output).toContain(`Created or updated the server at ${SERVER_IPV4}.`);
-    expect(second.ctx.output).toContain("run `opscrew benchmark` to measure what the new server");
+    expect(second.ctx.output).toContain(
+      "before you merge the first deploy, run `opscrew benchmark` if you want to know what the new server can do",
+    );
     expect(second.ctx.output).toContain("https://github.com/acme/shop/pull/7");
     expect(second.ctx.output).toContain("`opscrew verify`");
     expect(second.ctx.output).toContain("`opscrew secure`");
