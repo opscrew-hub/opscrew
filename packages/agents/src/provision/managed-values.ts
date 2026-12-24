@@ -287,7 +287,9 @@ export async function gatherManagedValues(
     buildArgs: Object.fromEntries(build.filter(isPublic)),
     changes: async (outputs) => {
       const changed = (await complete(outputs)).filter(
-        ({ name, value }) => value !== null && recorded?.app[name] !== value,
+        // An address that isn't known yet is a change, whatever the record has.
+        ({ name, value }) =>
+          value !== null && (value === undefined || recorded?.app[name] !== value),
       );
       // `DATABASE_URL`, or a framework's own setting for the password.
       const login =

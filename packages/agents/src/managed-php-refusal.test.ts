@@ -351,7 +351,7 @@ describe("managed-cloud design carries the PHP build into the plan and the rende
     });
   }
 
-  it("declared.yaml's PHP fields reach the plan too, and an app without them is as before", async () => {
+  it("declared.yaml's PHP fields reach the plan too, and an app without them gets only Laravel's own settings", async () => {
     const deps = await makeDeps();
     const res = await design("gcp", deps, {
       facts: laravelFacts({ s3: true }),
@@ -365,7 +365,9 @@ describe("managed-cloud design carries the PHP build into the plan and the rende
 
     const plain = await design("gcp", await makeDeps(), { facts: laravelFacts({ s3: true }) });
     expect(plain.plan.app.build).toBeUndefined();
-    expect(managedRenderInputs(plain.plan)).toEqual({});
+    expect(managedRenderInputs(plain.plan)).toEqual({
+      appEnv: { APP_DEBUG: "false", APP_ENV: "production", LOG_CHANNEL: "stderr" },
+    });
   });
 
   it("refuses a planned secret's name as a plain value", async () => {

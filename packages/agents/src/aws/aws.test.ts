@@ -1847,9 +1847,9 @@ describe("opscrew provision on AWS passes the app's secret values from the envir
     expect(vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets).toEqual([
       { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET", value },
     ]);
-    expect(deps.reporter.info).toHaveBeenCalledWith(
+    expect(deps.reporter.warn).toHaveBeenCalledWith(
       expect.stringMatching(
-        /^No value given for DATABASE_URL .*AWS keeps any value stored before, and the app needs one before it starts\.$/,
+        /^DATABASE_URL has no value here, and OpsCrew can't tell whether .+ has it\. The app needs it to start\.$/,
       ),
     );
     // The value is hidden from anything OpsCrew prints.

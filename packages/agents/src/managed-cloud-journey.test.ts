@@ -3,7 +3,7 @@
  * #540): its values, its database's password and address, a terminal closed halfway, and
  * `opscrew rotate`. Every cloud is a fake.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   ManagedCloudAppServices,
@@ -94,20 +94,29 @@ function fakeStore() {
 
 async function project(id: ManagedCloudProviderId, options: ManagedCloudProjectOptions = {}) {
   const store = fakeStore();
+  const { SUPPORT_EMAIL, ...given } = options.env ?? {
+    APP_SECRET,
+    SUPPORT_EMAIL: "help@example.com",
+  };
   const made = await managedCloudProject(id, {
     deployed: false,
-    env: { APP_SECRET, SUPPORT_EMAIL: "help@example.com" },
     facts: FACTS,
     appServices: APP_SERVICES,
     outputs: outputsOf(id),
     cloud: store.cloud,
     ...options,
+    env: given,
   });
   const { deps, engine } = made;
   engine.pending = [
     { address: "example.app", type: "example", name: "app", action: "create", destroys: false },
   ] as unknown as typeof engine.pending;
   const env = { ...deps.env };
+  if (SUPPORT_EMAIL !== undefined) {
+    // A plain variable comes from the values file: the terminal's own is the terminal's.
+    env.OPSCREW_APP_ENV_FILE = "values.env";
+    await writeFile(join(deps.paths.root, "values.env"), `SUPPORT_EMAIL=${SUPPORT_EMAIL}\n`);
+  }
   /** `opscrew provision` with the values file a script would name. */
   const provision = async (input: { planOnly?: boolean } = {}) => {
     const plan = await readArtifact("plan", deps.paths.files.plan);

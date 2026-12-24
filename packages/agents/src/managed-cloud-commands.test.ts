@@ -230,7 +230,17 @@ describe("a cloud variable of the terminal that differs from the environment's o
       ["azure", "AZURE_LOG_ANALYTICS_WORKSPACE_ID"],
       ["gcp", "GOOGLE_CLOUD_PROJECT"],
     ] as const) {
-      const project = await managedCloudProject(id, { env, outputs, edit: withAppSecret });
+      const project = await managedCloudProject(id, {
+        env,
+        outputs,
+        // Designed in another terminal, whose project the plan would name.
+        edit: (made) => {
+          const plan = withAppSecret(made);
+          if (plan.target.provider !== "gcp") return plan;
+          const { projectId: _named, ...pins } = plan.target.pins;
+          return { ...plan, target: { ...plan.target, pins } };
+        },
+      });
       const { deps, plan, cloud, engine, services } = project;
       engine.output = async () => {
         throw Object.assign(new Error("No OpenTofu here."), { code: "ENGINE_NOT_FOUND" });
