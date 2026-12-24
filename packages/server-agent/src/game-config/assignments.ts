@@ -6,7 +6,8 @@
  * and evaluates nothing.
  *
  * A value is a string, a number, a boolean or a word that ends on its line. Arrays, inline tables,
- * strings of several lines and any other form are kept whole, and a field on one is `invalid`.
+ * strings of several lines, a Lua call on one line and any other form are kept whole, and a field
+ * on one is `invalid`.
  */
 import type { ConfigRefusal, GameConfigAdapter, GameConfigField } from "./adapter";
 import { valueFromText } from "./lines";
@@ -358,6 +359,8 @@ const lineOf = (reader: Reader, start: number): Pick<Entry, "line"> => {
 // ---------------------------------------------------------------------------------------------
 
 const SII_NAME = /[A-Za-z_][A-Za-z0-9_.]*/y;
+/** Project CARS also takes a name in quotes; one with an escape has no sure end. */
+const SII_QUOTED_NAME = /"[^"\\\r\n]+"/y;
 
 function siiDocument(reader: Reader): Block {
   reader.skip();
@@ -414,12 +417,13 @@ function siiLines(reader: Reader, end: "" | "}"): Block {
     if (reader.char === end) return block;
     if (siiInclude(reader)) continue;
     const start = reader.at;
-    const name = reader.take(SII_NAME);
+    const quoted = end === "" ? reader.take(SII_QUOTED_NAME) : undefined;
+    const name = quoted?.slice(1, -1) ?? reader.take(SII_NAME);
     if (name === undefined) reader.refuse(start);
-    const array = reader.take(/\[[0-9]*\]/y) ?? "";
+    const array = (quoted === undefined && reader.take(/\[[0-9]*\]/y)) || "";
     reader.take(/[ \t]+/y);
     reader.expect(":");
-    reader.mark(`${name}${array}:`, start);
+    reader.mark(`${quoted ?? name}${array}:`, start);
     reader.take(/[ \t]+/y);
     const from = reader.at;
     const value = reader.value(ends, () => {
@@ -459,6 +463,24 @@ const LUA_WORDS = new Set(
   true until while`.split(/\s+/),
 );
 
+const LUA_NAME = `(?!(?:${[...LUA_WORDS].join("|")})(?![A-Za-z0-9_]))[A-Za-z_][A-Za-z0-9_]*`;
+const LUA_PATH = `${LUA_NAME}(?:\\.${LUA_NAME})*`;
+const LUA_ARGUMENT = [
+  "-?[0-9]+(?:\\.[0-9]+)?(?![A-Za-z0-9_.])",
+  "(?:true|false|nil)(?![A-Za-z0-9_.])",
+  LUA_PATH,
+  '"(?:[^"\\\\\\r\\n]|\\\\[^\\r\\n])*"',
+  "'(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])*'",
+].join("|");
+/**
+ * A call whose end is sure: on one line, with only numbers, words and strings in it. `//` after it
+ * would be a division, not a comment.
+ */
+const LUA_CALL = new RegExp(
+  `${LUA_PATH}[ \\t]*\\([ \\t]*(?:(?:${LUA_ARGUMENT})[ \\t]*(?:,[ \\t]*(?:${LUA_ARGUMENT})[ \\t]*)*)?\\)(?![ \\t]*//)`,
+  "y",
+);
+
 /** `= value` after a name. */
 function luaAssigned(
   reader: Reader,
@@ -487,7 +509,12 @@ function luaAssigned(
 function luaValue(reader: Reader, ends: () => boolean): Value | undefined {
   const start = reader.at;
   const long = reader.longBracket(start);
-  if (long === undefined) return reader.value(ends);
+  if (long === undefined) {
+    return reader.value(ends, () => {
+      reader.at = start;
+      if (reader.take(LUA_CALL) === undefined) reader.refuse(start);
+    });
+  }
   reader.at = long;
   reader.mark("kept", start);
   return undefined;

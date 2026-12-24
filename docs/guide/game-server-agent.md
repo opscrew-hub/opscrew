@@ -817,11 +817,14 @@ can't place exactly:
 
 - **JSON:** comments and trailing commas (JSONC, JSON5).
 - **YAML:** anchors, aliases, tags, merge keys (`<<`), directives, a second document, a tab in the
-  indentation, or children at uneven indentation.
+  indentation, or children at uneven indentation. Two values that YAML refuses but SCP: Secret
+  Laboratory writes only read as `invalid`: `::`, and a text that starts with `%`, each alone on its
+  key's line.
 - **XML:** a DOCTYPE, an entity the file defines itself, a processing instruction other than the
   first line, an encoding other than UTF-8, or tags that don't match.
 - **`armacfg`:** a preprocessor line (`#include`, `#define`), or a setting or class with no `;`.
-- **Lua:** anything but tables of plain values, such as a function, a calculation or a condition.
+- **Lua:** anything but tables of plain values, such as a function, a calculation or a condition. A
+  call on one line with plain values in it, such as `Vector3( 1, 2, 3 )`, only reads as `invalid`.
 - **TOML:** a line that isn't TOML.
 
 Files a shell reads, such as LinuxGSM's own configs, can't be granted in any format.
@@ -849,7 +852,8 @@ array, an object or a whole file.
 - **YAML, TOML, Lua and `armacfg`:** the names from the top, 1 to 8 of them:
   `/world-settings/default/mob-spawn-range`, `/advanced/compression-threshold`,
   `/Server/MaxPlayers`, `/Missions/First/difficulty`.
-- **`sii`:** `/<class>/<name>` (`/server_config/max_players`), or `/<name>` in a file without blocks.
+- **`sii`:** `/<class>/<name>` (`/server_config/max_players`), or `/<name>` in a file without blocks,
+  where the file may have the name in quotes.
 - **XML:** the elements from the root, then the attribute as `@name`, or nothing more for the
   element's text. `[@attribute=value]` picks one element among several with the same name:
   `/ServerSettings/property[@name=ServerMaxPlayerCount]/@value`.
@@ -882,6 +886,8 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   above). In XML every element, attribute and `[@attribute=value]` value on the way counts. Three
   names of ARK's hold the word Session and are fine, spelled exactly like this: `SessionSettings`,
   `SessionName` (the server's name) and `GameSession` (whose `MaxPlayers` is the player limit).
+  An INI section may also end in `GameSession` after the game's own name, such as
+  `/Script/Mordhau.MordhauGameSession` or `TIGameSession`; the keys in it are checked as everywhere.
   `SessionId`, `SessionKey` and every other such name stay refused.
 - **Read-write fields may not name a port, an address, code, a location or loaded content.**
   Only the field's own key counts, never its section or parent. Its name is split at punctuation,

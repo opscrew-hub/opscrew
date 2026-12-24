@@ -6,7 +6,8 @@
  * It refuses, with the line: a tab in indentation, an anchor, an alias, a tag, a merge key, a
  * complex key, a directive, a second document, children at uneven indentation, a character YAML 1.1
  * ends a line at, and any form it doesn't know. It keeps lists, flow collections, block scalars and
- * scalars of several lines, and places no value in them.
+ * scalars of several lines, and places no value in them. It keeps two forms the same way that YAML
+ * refuses and SCP: Secret Laboratory writes: `::`, and a text that starts with `%`.
  */
 import type { ConfigRefusal, GameConfigAdapter, GameConfigField } from "./adapter";
 import { valueFromText } from "./lines";
@@ -78,6 +79,8 @@ const NOT_YAML =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]|\p{Cs}/u;
 /** What a plain scalar can't start with; `-`, `?` and `:` can when no space follows. */
 const PLAIN_START = /^(?:[^\s\-?:,[\]{}#&*!|>'"%@`]|[-?:](?=\S))/;
+/** A key's value YAML refuses, but whose end is sure when it is alone on the line. */
+const NOT_YAML_VALUE = /^(?:%|::(?=[ \t]+#|[ \t]*$))/;
 const SINGLE_QUOTED = /'(?:[^']|'')*'/y;
 const DOUBLE_QUOTED = /"(?:[^"\\]|\\[\s\S])*"/y;
 const ESCAPE = /\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(\r?\n|[\s\S]))/g;
@@ -303,6 +306,17 @@ class Reader {
   private inline(row: Row, from: number, colon: number): YamlValue | undefined {
     if (/^[|>]/.test(this.text.slice(from, row.end))) {
       this.blockScalar(row, from, row.indent);
+      this.kept(colon);
+      return undefined;
+    }
+    const refused = NOT_YAML_VALUE.exec(this.text.slice(from, row.end))?.[0];
+    if (refused !== undefined) {
+      this.plainPart(from + refused.length, row.end);
+      this.next = this.rowFrom(this.lineEnd(row.end));
+      // It may go on in a deeper line, or a list may follow that belongs to the key.
+      if (this.next !== undefined && this.next.indent > row.indent) {
+        throw new Unplaced(this.next.start);
+      }
       this.kept(colon);
       return undefined;
     }

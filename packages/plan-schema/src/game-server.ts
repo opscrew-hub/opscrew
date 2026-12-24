@@ -741,11 +741,26 @@ export const SECRET_GAME_CONFIG_KEY_SUBSTRINGS: readonly string[] = SECRET_KEY_S
  * The names of {@link HARMLESS_SESSION_NAMES} are not.
  */
 export function isSecretGameConfigKey(key: string): boolean {
-  const lower = key.toLowerCase();
+  return holdsSecretWord(withoutHarmlessSession(key));
+}
+
+function holdsSecretWord(name: string): boolean {
+  const lower = name.toLowerCase();
   if (SECRET_KEY_SUBSTRINGS.some((sub) => lower.includes(sub))) return true;
-  return keyTokens(withoutHarmlessSession(key)).some(
+  return keyTokens(name).some(
     (token) => SECRET_KEY_TOKENS.has(token) || token.endsWith("PASS") || token.endsWith("PW"),
   );
+}
+
+/**
+ * The same for the name of an `ini` section, which may also end in `GameSession` after a game's own
+ * name (spec FR-8966), as `/Script/Mordhau.MordhauGameSession` does. What is before it is still
+ * checked, and so is every key in the section.
+ */
+function isSecretGameConfigSection(section: string): boolean {
+  return section.endsWith("GameSession")
+    ? holdsSecretWord(section.slice(0, -"GameSession".length))
+    : isSecretGameConfigKey(section);
 }
 
 /**
@@ -966,7 +981,10 @@ export function secretGameConfigName(
   tokens: readonly string[],
   format: GameConfigFormat,
 ): string | undefined {
-  return pointerNames(tokens, format).find((name) => isSecretGameConfigKey(name));
+  const inSection = format === "ini" && tokens.length > 1;
+  return pointerNames(tokens, format).find((name, index) =>
+    inSection && index === 0 ? isSecretGameConfigSection(name) : isSecretGameConfigKey(name),
+  );
 }
 
 /**
