@@ -220,6 +220,8 @@ export class BenchmarkTestServer {
       }
     }
     const written = this.working?.run === run ? this.working.written : log.length;
+    // Nothing is at work and nothing new is there: the run ended without its last line.
+    if (this.working === undefined && Number(from) > log.length) return "@@dead\n@@log\n@@end";
     return ["@@log", ...log.slice(Number(from) - 1, written), "@@end"].join("\n");
   }
 
