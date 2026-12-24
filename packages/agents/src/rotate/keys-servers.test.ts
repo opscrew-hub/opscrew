@@ -20,7 +20,11 @@ describe("runKeyScript", () => {
       };
       const shell = {
         host: "server",
-        run: async () => ({ exitCode: 1, stdout: "", stderr: `bad key:\n${key}\nstopped` }),
+        run: async () => ({
+          exitCode: 1,
+          stdout: "",
+          stderr: `bad key:\n${key.split("\n").slice(0, -1).join("\n")}\nstopped`,
+        }),
       };
       const error = (await runKeyScript(holder, shell, "true", "add the key").catch(
         (e: unknown) => e,
