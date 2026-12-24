@@ -115,7 +115,7 @@ export interface ManagedValues {
    * The values the running app has already, for an app that leaves where they are: after
    * {@link keep}, they can go to the new store before the apply takes the old one.
    */
-  current?(outputs: Readonly<Record<string, unknown>>): Promise<ManagedValue[]>;
+  current?(): Promise<ManagedValue[]>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
   /** The services of the plan whose place one of the user's own keeps. */
@@ -854,12 +854,11 @@ export async function gatherManagedValues(
       const values = moved.map(([name, value]) => ({ name, value }));
       recorded = await takeOver(deps, plan, values);
     },
-    current: async (outputs) =>
-      (await complete(outputs)).filter(
-        (one): one is ManagedValue =>
-          typeof one.value === "string" &&
-          one.value === (moving.get(one.name) ?? recorded?.app[one.name]),
-      ),
+    current: async () =>
+      names.flatMap((name) => {
+        const value = moving.get(name) ?? recorded?.app[name];
+        return value === undefined ? [] : [{ name, value }];
+      }),
     record: async (written) => {
       recorded = await recordManagedValues(deps, plan, written, assembled.values.build);
     },

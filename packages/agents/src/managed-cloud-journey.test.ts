@@ -2059,7 +2059,14 @@ describe("a value the running app has, wherever its values move (#540)", () => {
   } as const;
   type Step = keyof typeof STEPS;
   /** What an apply does, by what the state has of it after a cut. */
-  type Done = "old gone" | "bundle gone" | "database made" | "bundle made" | "new made";
+  type Done =
+    | "service gone"
+    | "old gone"
+    | "bundle gone"
+    | "database made"
+    | "bundle made"
+    | "definition made"
+    | "new made";
   /** An apply that stops with only `done`; `outputs: false` when the state has lost them. */
   interface Halfway {
     done: readonly Done[];
@@ -2145,6 +2152,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       { address: "example.app", type: "example", name: "app", action: "update", destroys: false },
     ] as unknown as typeof engine.pending;
     const DATABASE = "aws_db_instance.app";
+    const DEFINITION = "aws_ecs_task_definition.app";
     const BUNDLE_ADDRESS = "aws_secretsmanager_secret.app_env";
     engine.apply = async () => {
       const to = await placeOf();
@@ -2153,11 +2161,11 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       const compute = to === "host" ? "aws_instance.app" : "aws_ecs_service.app";
       state.add("aws_vpc.main");
       if (does("old gone")) {
-        for (const address of ["aws_instance.app", "aws_ecs_service.app"]) {
-          if (address !== compute || anew.server) state.delete(address);
-        }
+        if (to !== "host" || anew.server) state.delete("aws_instance.app");
+        if (to === "host") state.delete(DEFINITION);
         anew.server = false;
       }
+      if (to === "host" && does("service gone")) state.delete("aws_ecs_service.app");
       if (to !== "bundle" && made === "there" && does("bundle gone")) {
         made = "deleted";
         bundle = undefined;
@@ -2172,6 +2180,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
         made = "there";
         state.add(BUNDLE_ADDRESS);
       }
+      if (to !== "host" && does("definition made")) state.add(DEFINITION);
       if (does("new made")) state.add(compute);
       if (halfway?.outputs === false) engine.outputs = {};
       if (halfway === undefined) {
@@ -2412,10 +2421,23 @@ describe("a value the running app has, wherever its values move (#540)", () => {
    * the same with SSM and the bundle, and an EC2 server another one after a change of its size.
    */
   const MOVES = [
-    ["ssm", "EC2", [["old gone"], ["new made"]]],
-    ["bundle", "EC2", [["old gone"], ["bundle gone", "old gone"], ["new made"]]],
-    ["host", "SSM", [["old gone"], ["new made"]]],
-    ["host", "the bundle", [["old gone"], ["bundle made"], ["new made", "bundle made"]]],
+    ["ssm", "EC2", [["service gone"], ["old gone", "service gone"], ["new made"]]],
+    [
+      "bundle",
+      "EC2",
+      [["service gone"], ["old gone", "service gone"], ["bundle gone", "old gone"], ["new made"]],
+    ],
+    ["host", "SSM", [["old gone"], ["definition made"], ["new made", "definition made"]]],
+    [
+      "host",
+      "the bundle",
+      [
+        ["old gone"],
+        ["bundle made"],
+        ["definition made", "bundle made"],
+        ["new made", "definition made"],
+      ],
+    ],
     ["host", "EC2", [["old gone"], ["new made", "old gone"]]],
     ["ssm", "the bundle", [["bundle made"]]],
     ["bundle", "SSM", [["bundle gone"]]],
@@ -2482,8 +2504,14 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       statesOf([
         ["database made"],
         ...(at === "bundle"
-          ? ([["bundle made"], ["new made", "bundle made"]] as const)
-          : ([["new made"]] as const)),
+          ? ([
+              ["bundle made"],
+              ["definition made", "bundle made"],
+              ["new made", "definition made"],
+            ] as const)
+          : at === "ssm"
+            ? ([["definition made"], ["new made", "definition made"]] as const)
+            : ([["new made"]] as const)),
       ]).map((done) => ({ at, done, left: done.join(", ") || "only the network" })),
     ),
   )("is in place at $at when the first apply stopped with: $left", async ({ at, done }) => {
@@ -2497,6 +2525,42 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     expect(values).toMatchObject({ APP_SECRET, AUTH_SECRET: expect.stringMatching(/.{20}/) });
     expect(values.DATABASE_URL).toContain(`:${app.password()}@`);
     await stays(app, values, app.password());
+  });
+
+  it.each(MOVES.filter(([at]) => at !== "ssm"))(
+    "is never an older one from %s to %s after a cut of a run that gave another",
+    async (at, step, steps) => {
+      for (const done of statesOf(steps)) {
+        const app = await appAt(at, { database: true });
+        app.older(OLDER);
+        const before = app.running();
+        await app.design(step);
+        if (at === "host" && step === "EC2") app.replaces("server");
+        app.terminal({ APP_SECRET: "of-the-terminal" });
+        app.cutAt({ done, outputs: true });
+        await expect(app.provision()).rejects.toThrow();
+        app.cutAt(undefined);
+        app.terminal({});
+        await app.provision();
+        expect([done, app.running()]).toEqual([done, before]);
+        await stays(app, before, app.password());
+      }
+    },
+  );
+
+  it("is the store's while Lambda waits for the app's first image", async () => {
+    const setFlags = ["compute=lambda-web"];
+    const { deps, engine, store, provision } = await project("aws", { setFlags });
+    await provision();
+    engine.resources = ["aws_ecr_repository.app", "aws_iam_role.lambda_exec"];
+    store.values.set("AUTH_SECRET", "rotated-elsewhere");
+    await provision();
+    expect(store.values.get("AUTH_SECRET")).toBe("rotated-elsewhere");
+    for (const name of ["app_values.json", "generated_values.json"]) {
+      await rm(join(deps.paths.projectHomeDir, name), { force: true });
+    }
+    await provision();
+    expect(store.values.get("AUTH_SECRET")).toBe("rotated-elsewhere");
   });
 
   it("isn't looked for in SSM when an app's first EC2 server wasn't made", async () => {
@@ -2544,7 +2608,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     app.older(OLDER);
     const before = app.running();
     await app.design("the bundle");
-    app.cutAt({ done: ["old gone", "bundle made", "new made"], outputs: true });
+    app.cutAt({ done: ["old gone", "bundle made", "definition made", "new made"], outputs: true });
     await expect(app.provision()).rejects.toThrow();
     app.cutAt(undefined);
     await app.provision();

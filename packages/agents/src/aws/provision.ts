@@ -704,6 +704,12 @@ const AWS_SERVICES = [
 ];
 
 /**
+ * What only an app that reads a store has beside its service. Lambda's function comes with the
+ * app's first image, after a whole apply, and a service that someone deleted leaves its definition.
+ */
+const AWS_SERVICE_PARTS = ["aws_ecs_task_definition.app", "aws_iam_role.lambda_exec"];
+
+/**
  * Where the running app has its values, by the state's addresses and outputs: an earlier design's
  * place, until an apply. `undefined` before the first one. `nowhere` after one that stopped between
  * the old service or server and the new: a store may then have values from before the app left it.
@@ -716,8 +722,9 @@ function awsPlace(
   const host = held.includes("aws_instance.app") || serverHostOf(outputs) !== undefined;
   if (host && !service) return "host";
   if (held.length === 0 && Object.keys(outputs).length === 0) return undefined;
-  // Lambda's function comes only with the app's first image, after a whole apply.
-  if (!service && !held.includes("aws_iam_role.lambda_exec")) return "nowhere";
+  if (held.length > 0 && !service && !AWS_SERVICE_PARTS.some((one) => held.includes(one))) {
+    return "nowhere";
+  }
   return held.includes("aws_secretsmanager_secret.app_env") ? "bundle" : "ssm";
 }
 
@@ -727,7 +734,7 @@ interface AwsLeftPlace {
   values: readonly ManagedValue[];
   /** The app runs nowhere: only what this computer's record lacks, from the store that may have it. */
   fills?: true;
-  /** An apply made the bundle, and stopped before it had its values. */
+  /** An apply stopped before the bundle had its values. */
   unfinished?: true;
 }
 
@@ -812,7 +819,7 @@ async function awsLeftPlace(
   return {
     at: "ssm",
     values: values.filter((one) => !older(one)),
-    ...(at === "bundle" ? { unfinished: true as const } : {}),
+    ...(to === "bundle" ? { unfinished: true as const } : {}),
   };
 }
 
@@ -1403,7 +1410,9 @@ export async function runAwsProvision(
         Object.keys(previous).length > 0 &&
         serverHostOf(previous) === undefined,
       // This computer's record is the only one that can be read of a host's settings.
-      unread: async () => (at === "host" || at === "nowhere") && !(await hasGatheredValues(deps)),
+      unread: async () =>
+        (at === "host" || at === "nowhere" || left?.unfinished === true) &&
+        !(await hasGatheredValues(deps)),
       appUrl: (outputs) => awsAppUrl(target, outputs),
       planOnly: options.planOnly === true,
       ...(hosts
@@ -1745,7 +1754,7 @@ export async function runAwsProvision(
   await values.keep();
   if (left !== undefined && (left.at !== "ssm" || left.fills === true) && !ec2Compose) {
     // Any computer can then finish an apply that stops once it deleted the old place.
-    const current = (await values.current?.(previous)) ?? [];
+    const current = (await values.current?.()) ?? [];
     const names = current.map(({ name }) => name);
     const before = awsSecretsBundled(target)
       ? ((await connector.storedSecrets?.({
