@@ -78,6 +78,7 @@ describe.skipIf(!findExecutable("git"))("finishRetarget", () => {
     expect(result).toMatchObject({ step: "finished", done: true, snapshotId: "snap-4711" });
     expect(trail(since(h, mark))).toEqual([
       `${h.newServer.ipv4} start caddy`,
+      `${h.newServer.ipv4} remove marker`,
       `confirm ${APP}`,
       "snapshot 4711",
       "approve iac-apply",
@@ -205,6 +206,7 @@ describe.skipIf(!findExecutable("git"))("finishRetarget", () => {
     expect(result.snapshotId).toBeUndefined();
     expect(trail(since(h, mark)).filter((line) => !line.startsWith("approve git"))).toEqual([
       `${h.newServer.ipv4} start caddy`,
+      `${h.newServer.ipv4} remove marker`,
       `confirm ${APP}`,
       "approve iac-apply",
       "apply deletes=4",
@@ -313,7 +315,10 @@ describe.skipIf(!findExecutable("git"))("finishRetarget", () => {
     const mark = h.events.length;
     const refused = await caught(finish(h, { confirm: async () => false }));
     expect(refused.code).toBe("APPROVAL_REFUSED");
-    expect(trail(since(h, mark))).toEqual([`${h.newServer.ipv4} start caddy`]);
+    expect(trail(since(h, mark))).toEqual([
+      `${h.newServer.ipv4} start caddy`,
+      `${h.newServer.ipv4} remove marker`,
+    ]);
     expect(h.engine.state.servers.server_previous).toBeDefined();
     expect((await moveOnDisk(h))?.step).toBe("switched");
   });
@@ -347,7 +352,10 @@ describe.skipIf(!findExecutable("git"))("finishRetarget", () => {
     expect(await finish(h)).toMatchObject({ step: "finished", done: true });
     const lines = trail(since(h, mark));
     expect(lines.slice(0, 2)).toEqual([`${n} start caddy`, `${OLD_IPV4} stop app`]);
-    expect(lines.filter((line) => line.startsWith(n))).toEqual([`${n} start caddy`]);
+    expect(lines.filter((line) => line.startsWith(n))).toEqual([
+      `${n} start caddy`,
+      `${n} remove marker`,
+    ]);
     expect(h.engine.state.servers).toEqual({
       server: expect.objectContaining({ provider: "digitalocean", ipv4: n }),
     });

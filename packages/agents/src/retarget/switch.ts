@@ -603,7 +603,8 @@ function logsHint(session: MoveSession): string {
  * starts (`startEdge`; a shared edge reloads); without managed DNS the app's domain must resolve
  * to the new side (and no longer to the old one), so the check below reaches the new side and
  * not the old app; the app must answer through its URL within 5 minutes; then the old side's app
- * stops (`stopApp`) when it still runs. With Cloudflare the applied DNS plan is the proof (a
+ * stops (`stopApp`) when it still runs, and a move's marker left on the new side goes, so its
+ * deploys check the app and say the version is live again (#509). With Cloudflare the applied DNS plan is the proof (a
  * proxied domain resolves to Cloudflare's edge). Returns the site, or stops with `refuse(…)`: the
  * old side is kept.
  */
@@ -682,6 +683,16 @@ async function settleSwitch(
         `OpsCrew could not stop the app on ${old}: ${reasonOf(error)}. It keeps running until \`${FINISH_COMMAND}\` removes it.`,
       );
     }
+  }
+  const side = moveSide(session, "new");
+  if (side.markMove !== undefined) {
+    await side.markMove(session, undefined);
+    await auditMove(session, {
+      kind: "remote-exec",
+      action: "remove the move's marker",
+      target: fresh,
+      decision: "approved",
+    });
   }
   return site;
 }

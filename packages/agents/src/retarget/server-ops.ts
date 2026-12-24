@@ -680,8 +680,9 @@ export async function runRelease(
 
 /**
  * A move's marker in the app's folder (`MOVE_WAITING`, FR-3027): `waiting` while the move's data
- * is still on the old side, `copied` once the move copied it there while the old side serves, none
- * once the maintenance window started the app on the final data and it answers there.
+ * is still on the old side, `copied` once the move copied it there while the old side serves, or
+ * when it copies none (then until the switch is settled), none once the maintenance window started
+ * the app on the final data and it answers there.
  */
 export type MoveMarker = "waiting" | "copied" | undefined;
 
@@ -701,12 +702,11 @@ export async function markMove(
   const file = `${folder}/${MOVE_WAITING}`;
   const commands: Record<NonNullable<MoveMarker>, string> = {
     waiting: `mkdir -p ${folder} && : > ${file}`,
-    // A lost server's move writes it before the app's first deploy, which makes the folder.
     copied: `mkdir -p ${folder} && printf '%s\\n' ${MOVE_COPIED} > ${file}`,
   };
   const what = {
     waiting: "hold the app for its data",
-    copied: "let the deploys start the app on its copied data",
+    copied: "let the deploys start the app before the switch",
   };
   await runStep(
     remote,

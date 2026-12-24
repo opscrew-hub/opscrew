@@ -6,7 +6,8 @@ import { writeRenderedFiles } from "../shared";
 import { OLD_IPV4 } from "../testing";
 import { trail } from "./__fixtures__/assert";
 import { NEW_IPV4, type PairHarness, pairHarness } from "./__fixtures__/pairs";
-import { renderFiles } from "./session";
+import { moveOf, renderFiles, saveMove } from "./session";
+import { completeSwitch } from "./switch";
 import type { RetargetResult } from "./types";
 import { maintenanceWindow } from "./window";
 
@@ -80,10 +81,21 @@ describe.skipIf(!findExecutable("git"))("FR-3027: the window on a server the mov
       `${NEW_IPV4} mark copied`,
       `dispatch main sha256:${"e".repeat(12)}`,
       `${NEW_IPV4} stop caddy`,
-      `${NEW_IPV4} remove marker`,
     ]);
-    expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, caddy: false, marker: undefined });
+    // The marker stays until the switch, so no deploy before it says the version is live (#509).
+    expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, caddy: false, marker: "copied" });
+    expect(h.hosts.deploy(NEW_IPV4)).toBe("moved");
     expect(h.reporter.text()).toContain("There is no data to copy after all");
+    // Run again before the switch (a script waits for its approval): nothing is done twice.
+    const mark = h.events.length;
+    expect(await maintenanceWindow(h.session, { allowDowntime: true })).toBe("done");
+    expect(trail(h.events.slice(mark))).toEqual([]);
+    expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, marker: "copied" });
+    // The switch's end removes it: the next deploy is live.
+    await saveMove(h.session, { ...moveOf(h.session), step: "switched" });
+    await completeSwitch(h.session);
+    expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, caddy: true, marker: undefined });
+    expect(h.hosts.deploy(NEW_IPV4)).toBe("deployed");
   });
 
   it("with nothing to copy, starts the app while the marker holds it, whatever a later run recorded", async () => {
@@ -94,7 +106,7 @@ describe.skipIf(!findExecutable("git"))("FR-3027: the window on a server the mov
     // A push deploy failed after the move's own deploy: its outcome says started.
     h.hosts.host(NEW_IPV4).outcome = "started";
     expect(await maintenanceWindow(h.session, { allowDowntime: true })).toBe("done");
-    expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, marker: undefined });
+    expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: true, marker: "copied" });
   });
 
   it("with nothing to copy, a failed start leaves the new server waiting for its data again", async () => {

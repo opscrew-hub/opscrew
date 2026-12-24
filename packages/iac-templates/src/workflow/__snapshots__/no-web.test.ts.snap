@@ -97,7 +97,7 @@ stages:
                       esac
                     done < "$BUILD_SECRETS_DIR/_secrets"
                   fi
-                  docker build --pull -f 'Dockerfile' "$@" -t "\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION" '.'
+                  docker build --pull -f 'Dockerfile' "$@" --label "dev.opscrew.commit=$BUILD_SOURCEVERSION" -t "\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION" '.'
                   docker push "\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION"
                 name: build
                 displayName: Build and push the image
@@ -226,6 +226,7 @@ stages:
                             fi
                             if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                             printf 'Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                            printf '%s\\n' 'opscrew-deployed: prod none paused'
                             exit 1
                             ;;
                         esac
@@ -249,9 +250,10 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                          printf '%s\\n' 'opscrew-deployed: prod none waiting'
                           exit 1
                         fi
                         if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -297,6 +299,7 @@ stages:
                           fi
                           if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                          printf '%s\\n' 'opscrew-deployed: prod none paused'
                           exit 1
                         fi
                         rm -f .start.switched
@@ -442,6 +445,16 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                         OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
                         if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
+                        if [ "$OUTCOME" = finished ]; then
+                          DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
+                          case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                          if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                          DEPLOYED_DIGEST="$APP_IMAGE"
+                          DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                          case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                          if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                          echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+                        fi
                       name: deploy
                       displayName: Deploy the image
                       env:
@@ -596,9 +609,10 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                          printf '%s\\n' 'opscrew-deployed: prod none waiting'
                           exit 1
                         fi
                         if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -644,6 +658,7 @@ stages:
                           fi
                           if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                          printf '%s\\n' 'opscrew-deployed: prod none paused'
                           exit 1
                         fi
                         rm -f .start.switched
@@ -789,6 +804,16 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                         OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
                         if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
+                        if [ "$OUTCOME" = finished ]; then
+                          DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$TARGET_IMAGE'" 2> /dev/null || true)"
+                          case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                          if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                          DEPLOYED_DIGEST="$TARGET_IMAGE"
+                          DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                          case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                          if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                          echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+                        fi
                       name: rollback
                       displayName: Deploy the image rollback_to names again
                       env:
@@ -942,7 +967,7 @@ stages:
                       esac
                     done < "$BUILD_SECRETS_DIR/_secrets"
                   fi
-                  docker build --pull -f 'Dockerfile' "$@" -t "\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION" '.'
+                  docker build --pull -f 'Dockerfile' "$@" --label "dev.opscrew.commit=$BUILD_SOURCEVERSION" -t "\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION" '.'
                   docker push "\${APP_IMAGE_BASE}:$BUILD_SOURCEVERSION"
                 name: build
                 displayName: Build and push the image
@@ -1071,6 +1096,7 @@ stages:
                             fi
                             if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                             printf 'Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                            printf '%s\\n' 'opscrew-deployed: prod none paused'
                             exit 1
                             ;;
                         esac
@@ -1094,9 +1120,10 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                          printf '%s\\n' 'opscrew-deployed: prod none waiting'
                           exit 1
                         fi
                         if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -1142,6 +1169,7 @@ stages:
                           fi
                           if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                          printf '%s\\n' 'opscrew-deployed: prod none paused'
                           exit 1
                         fi
                         rm -f .start.switched
@@ -1264,6 +1292,16 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                         OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
                         if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
+                        if [ "$OUTCOME" = finished ]; then
+                          DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
+                          case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                          if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                          DEPLOYED_DIGEST="$APP_IMAGE"
+                          DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                          case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                          if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                          echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+                        fi
                       name: deploy
                       displayName: Deploy the image
                       env:
@@ -1418,9 +1456,10 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                          printf '%s\\n' 'opscrew-deployed: prod none waiting'
                           exit 1
                         fi
                         if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -1466,6 +1505,7 @@ stages:
                           fi
                           if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                          printf '%s\\n' 'opscrew-deployed: prod none paused'
                           exit 1
                         fi
                         rm -f .start.switched
@@ -1588,6 +1628,16 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                         OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
                         if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
+                        if [ "$OUTCOME" = finished ]; then
+                          DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$TARGET_IMAGE'" 2> /dev/null || true)"
+                          case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                          if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                          DEPLOYED_DIGEST="$TARGET_IMAGE"
+                          DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                          case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                          if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                          echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+                        fi
                       name: rollback
                       displayName: Deploy the image rollback_to names again
                       env:
@@ -1717,7 +1767,7 @@ pipelines:
                         esac
                       done < "$BUILD_SECRETS_DIR/_secrets"
                     fi
-                    docker build --pull -f 'Dockerfile' "$@" -t "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT" '.'
+                    docker build --pull -f 'Dockerfile' "$@" --label "dev.opscrew.commit=$BITBUCKET_COMMIT" -t "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT" '.'
                   - docker push "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
                   - PUSHED="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT")"
                   - APP_IMAGE="\${APP_IMAGE_BASE}@\${PUSHED##*@}"
@@ -1795,6 +1845,7 @@ pipelines:
                         fi
                         if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                         printf 'Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                        printf '%s\\n' 'opscrew-deployed: prod none paused'
                         exit 1
                         ;;
                     esac
@@ -1819,9 +1870,10 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                       echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                      printf '%s\\n' 'opscrew-deployed: prod none waiting'
                       exit 1
                     fi
                     if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -1867,6 +1919,7 @@ pipelines:
                       fi
                       if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                       printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                      printf '%s\\n' 'opscrew-deployed: prod none paused'
                       exit 1
                     fi
                     rm -f .start.switched
@@ -2035,6 +2088,17 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
                     esac
                   - 'echo "The app has no web process: the start step checked it on the server."'
+                  - |-
+                    if [ "$OUTCOME" = finished ]; then
+                      DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
+                      case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                      if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                      DEPLOYED_DIGEST="$APP_IMAGE"
+                      DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                      case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                      if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                      echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+                    fi
   custom:
     rollback:
       - variables:
@@ -2103,9 +2167,10 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                 echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                printf '%s\\n' 'opscrew-deployed: prod none waiting'
                 exit 1
               fi
               if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -2151,6 +2216,7 @@ pipelines:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                printf '%s\\n' 'opscrew-deployed: prod none paused'
                 exit 1
               fi
               rm -f .start.switched
@@ -2319,6 +2385,17 @@ pipelines:
               case "\${PREVIOUS_IMAGE:-}" in
                 "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
               esac
+            - |-
+              if [ "$OUTCOME" = finished ]; then
+                DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$TARGET_IMAGE'" 2> /dev/null || true)"
+                case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                DEPLOYED_DIGEST="$TARGET_IMAGE"
+                DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+              fi
 "
 `;
 
@@ -2395,7 +2472,7 @@ pipelines:
                         esac
                       done < "$BUILD_SECRETS_DIR/_secrets"
                     fi
-                    docker build --pull -f 'Dockerfile' "$@" -t "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT" '.'
+                    docker build --pull -f 'Dockerfile' "$@" --label "dev.opscrew.commit=$BITBUCKET_COMMIT" -t "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT" '.'
                   - docker push "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT"
                   - PUSHED="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$BITBUCKET_COMMIT")"
                   - APP_IMAGE="\${APP_IMAGE_BASE}@\${PUSHED##*@}"
@@ -2473,6 +2550,7 @@ pipelines:
                         fi
                         if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                         printf 'Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                        printf '%s\\n' 'opscrew-deployed: prod none paused'
                         exit 1
                         ;;
                     esac
@@ -2497,9 +2575,10 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                       echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                      printf '%s\\n' 'opscrew-deployed: prod none waiting'
                       exit 1
                     fi
                     if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -2545,6 +2624,7 @@ pipelines:
                       fi
                       if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                       printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                      printf '%s\\n' 'opscrew-deployed: prod none paused'
                       exit 1
                     fi
                     rm -f .start.switched
@@ -2690,6 +2770,17 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
                     esac
                   - 'echo "The app has no web process: the start step checked it on the server."'
+                  - |-
+                    if [ "$OUTCOME" = finished ]; then
+                      DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
+                      case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                      if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                      DEPLOYED_DIGEST="$APP_IMAGE"
+                      DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                      case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                      if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                      echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+                    fi
   custom:
     rollback:
       - variables:
@@ -2758,9 +2849,10 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                 echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+                printf '%s\\n' 'opscrew-deployed: prod none waiting'
                 exit 1
               fi
               if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -2806,6 +2898,7 @@ pipelines:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                printf '%s\\n' 'opscrew-deployed: prod none paused'
                 exit 1
               fi
               rm -f .start.switched
@@ -2951,6 +3044,17 @@ pipelines:
               case "\${PREVIOUS_IMAGE:-}" in
                 "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
               esac
+            - |-
+              if [ "$OUTCOME" = finished ]; then
+                DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$TARGET_IMAGE'" 2> /dev/null || true)"
+                case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+                if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+                DEPLOYED_DIGEST="$TARGET_IMAGE"
+                DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+                case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+                if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+                echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+              fi
 "
 `;
 
@@ -3151,6 +3255,7 @@ jobs:
           PAUSED: \${{ vars.OPSCREW_DEPLOY_PAUSED }}
         run: |
           set -euo pipefail
+          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
           since="$(field since)"
           if [[ "$(field reason)" == rollback ]]; then
@@ -3365,6 +3470,7 @@ jobs:
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }"
+            case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
           if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -3415,6 +3521,7 @@ jobs:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
                 exit 1
                 ;;
             esac
@@ -3456,9 +3563,10 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+            printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 1
           fi
           if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -3504,6 +3612,7 @@ jobs:
             fi
             if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+            printf '%s\\n' 'opscrew-deployed: prod none paused'
             exit 1
           fi
           rm -f .start.switched
@@ -3645,10 +3754,27 @@ jobs:
           fi
           echo finished > .start.outcome
           REMOTE
+          failed=0
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
-          } | tee "$RUNNER_TEMP/opscrew-start.out"
+          } | tee "$RUNNER_TEMP/opscrew-start.out" || failed=$?
+          grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
+          if (( failed )); then exit "$failed"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
+      - name: Say what was deployed
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
+        env:
+          IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
+          TAG: \${{ needs.build.outputs.tag || needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The commit tag is <commit>, or <commit>-<env> outside prod.
+          commit="\${TAG##*:}"
+          commit="\${commit%%-*}"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then commit=-; fi
+          digest="\${IMAGE##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then digest=-; fi
+          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Say what the rollback went back to
         if: inputs.rollback
         env:
@@ -4036,6 +4162,7 @@ jobs:
           PAUSED: \${{ vars.OPSCREW_DEPLOY_PAUSED }}
         run: |
           set -euo pipefail
+          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
           since="$(field since)"
           if [[ "$(field reason)" == rollback ]]; then
@@ -4250,6 +4377,7 @@ jobs:
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }"
+            case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
           if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -4300,6 +4428,7 @@ jobs:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
                 exit 1
                 ;;
             esac
@@ -4341,9 +4470,10 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+            printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 1
           fi
           if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -4389,6 +4519,7 @@ jobs:
             fi
             if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+            printf '%s\\n' 'opscrew-deployed: prod none paused'
             exit 1
           fi
           rm -f .start.switched
@@ -4507,10 +4638,27 @@ jobs:
           fi
           echo finished > .start.outcome
           REMOTE
+          failed=0
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
-          } | tee "$RUNNER_TEMP/opscrew-start.out"
+          } | tee "$RUNNER_TEMP/opscrew-start.out" || failed=$?
+          grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
+          if (( failed )); then exit "$failed"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
+      - name: Say what was deployed
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
+        env:
+          IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
+          TAG: \${{ needs.build.outputs.tag || needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The commit tag is <commit>, or <commit>-<env> outside prod.
+          commit="\${TAG##*:}"
+          commit="\${commit%%-*}"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then commit=-; fi
+          digest="\${IMAGE##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then digest=-; fi
+          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Say what the rollback went back to
         if: inputs.rollback
         env:
@@ -4898,6 +5046,7 @@ jobs:
           VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
+          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
           since="$(field since)"
           if [[ "$(field reason)" == rollback ]]; then
@@ -5114,6 +5263,7 @@ jobs:
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }"
+            case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
           if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -5164,6 +5314,7 @@ jobs:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
                 exit 1
                 ;;
             esac
@@ -5205,9 +5356,10 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+            printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 1
           fi
           if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -5253,6 +5405,7 @@ jobs:
             fi
             if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+            printf '%s\\n' 'opscrew-deployed: prod none paused'
             exit 1
           fi
           rm -f .start.switched
@@ -5394,10 +5547,27 @@ jobs:
           fi
           echo finished > .start.outcome
           REMOTE
+          failed=0
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
-          } | tee "$RUNNER_TEMP/opscrew-start.out"
+          } | tee "$RUNNER_TEMP/opscrew-start.out" || failed=$?
+          grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
+          if (( failed )); then exit "$failed"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
+      - name: Say what was deployed
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
+        env:
+          IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
+          TAG: \${{ needs.build.outputs.tag || needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The commit tag is <commit>, or <commit>-<env> outside prod.
+          commit="\${TAG##*:}"
+          commit="\${commit%%-*}"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then commit=-; fi
+          digest="\${IMAGE##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then digest=-; fi
+          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Say what the rollback went back to
         if: inputs.rollback
         env:
@@ -6061,6 +6231,7 @@ jobs:
           VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
+          printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
           since="$(field since)"
           if [[ "$(field reason)" == rollback ]]; then
@@ -6277,6 +6448,7 @@ jobs:
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
             printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }"
+            case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
           if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -6327,6 +6499,7 @@ jobs:
                 fi
                 if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+                printf '%s\\n' 'opscrew-deployed: prod none paused' | tee -a "$GITHUB_STEP_SUMMARY" || true
                 exit 1
                 ;;
             esac
@@ -6368,9 +6541,10 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+            printf '%s\\n' 'opscrew-deployed: prod none waiting'
             exit 1
           fi
           if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -6416,6 +6590,7 @@ jobs:
             fi
             if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+            printf '%s\\n' 'opscrew-deployed: prod none paused'
             exit 1
           fi
           rm -f .start.switched
@@ -6534,10 +6709,27 @@ jobs:
           fi
           echo finished > .start.outcome
           REMOTE
+          failed=0
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
-          } | tee "$RUNNER_TEMP/opscrew-start.out"
+          } | tee "$RUNNER_TEMP/opscrew-start.out" || failed=$?
+          grep -xF -e 'opscrew-deployed: prod none waiting' -e 'opscrew-deployed: prod none paused' -e 'opscrew-deployed: prod none held' "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY" || true
+          if (( failed )); then exit "$failed"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
+      - name: Say what was deployed
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
+        env:
+          IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
+          TAG: \${{ needs.build.outputs.tag || needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The commit tag is <commit>, or <commit>-<env> outside prod.
+          commit="\${TAG##*:}"
+          commit="\${commit%%-*}"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then commit=-; fi
+          digest="\${IMAGE##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then digest=-; fi
+          printf '%s\\n' "opscrew-deployed: prod $commit $digest" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Say what the rollback went back to
         if: inputs.rollback
         env:
@@ -7081,7 +7273,7 @@ build:
           esac
         done < "$BUILD_SECRETS_DIR/_secrets"
       fi
-      docker build --pull -f 'Dockerfile' "$@" -t "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA" '.'
+      docker build --pull -f 'Dockerfile' "$@" --label "dev.opscrew.commit=$CI_COMMIT_SHA" -t "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA" '.'
     - docker push "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA"
     - DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"
     - echo "APP_IMAGE=$DIGEST" > build.env
@@ -7178,6 +7370,7 @@ deploy:
           fi
           if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
           printf 'Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+          printf '%s\\n' 'opscrew-deployed: prod none paused'
           exit 1
           ;;
       esac
@@ -7202,9 +7395,10 @@ deploy:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+        printf '%s\\n' 'opscrew-deployed: prod none waiting'
         exit 1
       fi
       if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -7250,6 +7444,7 @@ deploy:
         fi
         if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+        printf '%s\\n' 'opscrew-deployed: prod none paused'
         exit 1
       fi
       rm -f .start.switched
@@ -7395,6 +7590,17 @@ deploy:
       ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
     - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
     - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
+    - |-
+      if [ "$OUTCOME" = finished ]; then
+        DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
+        case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+        if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+        DEPLOYED_DIGEST="$APP_IMAGE"
+        DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+        case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+        if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+        echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+      fi
   artifacts:
     reports:
       dotenv: deploy.env
@@ -7490,9 +7696,10 @@ rollback:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+        printf '%s\\n' 'opscrew-deployed: prod none waiting'
         exit 1
       fi
       if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -7538,6 +7745,7 @@ rollback:
         fi
         if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+        printf '%s\\n' 'opscrew-deployed: prod none paused'
         exit 1
       fi
       rm -f .start.switched
@@ -7683,6 +7891,17 @@ rollback:
       ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
     - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
     - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
+    - |-
+      if [ "$OUTCOME" = finished ]; then
+        DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$TARGET_IMAGE'" 2> /dev/null || true)"
+        case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+        if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+        DEPLOYED_DIGEST="$TARGET_IMAGE"
+        DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+        case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+        if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+        echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+      fi
   artifacts:
     reports:
       dotenv: rollback.env
@@ -7855,7 +8074,7 @@ build:
           esac
         done < "$BUILD_SECRETS_DIR/_secrets"
       fi
-      docker build --pull -f 'Dockerfile' "$@" -t "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA" '.'
+      docker build --pull -f 'Dockerfile' "$@" --label "dev.opscrew.commit=$CI_COMMIT_SHA" -t "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA" '.'
     - docker push "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA"
     - DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "\${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"
     - echo "APP_IMAGE=$DIGEST" > build.env
@@ -7952,6 +8171,7 @@ deploy:
           fi
           if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
           printf 'Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+          printf '%s\\n' 'opscrew-deployed: prod none paused'
           exit 1
           ;;
       esac
@@ -7976,9 +8196,10 @@ deploy:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+        printf '%s\\n' 'opscrew-deployed: prod none waiting'
         exit 1
       fi
       if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -8024,6 +8245,7 @@ deploy:
         fi
         if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+        printf '%s\\n' 'opscrew-deployed: prod none paused'
         exit 1
       fi
       rm -f .start.switched
@@ -8146,6 +8368,17 @@ deploy:
       ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
     - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
     - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
+    - |-
+      if [ "$OUTCOME" = finished ]; then
+        DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
+        case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+        if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+        DEPLOYED_DIGEST="$APP_IMAGE"
+        DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+        case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+        if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+        echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+      fi
   artifacts:
     reports:
       dotenv: deploy.env
@@ -8241,9 +8474,10 @@ rollback:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
+        printf '%s\\n' 'opscrew-deployed: prod none waiting'
         exit 1
       fi
       if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
@@ -8289,6 +8523,7 @@ rollback:
         fi
         if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+        printf '%s\\n' 'opscrew-deployed: prod none paused'
         exit 1
       fi
       rm -f .start.switched
@@ -8411,6 +8646,17 @@ rollback:
       ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
     - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/bot/.start.outcome 2> /dev/null || true')"
     - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
+    - |-
+      if [ "$OUTCOME" = finished ]; then
+        DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$TARGET_IMAGE'" 2> /dev/null || true)"
+        case "$DEPLOYED_COMMIT" in *[!0123456789abcdef]*) DEPLOYED_COMMIT=- ;; esac
+        if [ "\${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi
+        DEPLOYED_DIGEST="$TARGET_IMAGE"
+        DEPLOYED_DIGEST="\${DEPLOYED_DIGEST##*@sha256:}"
+        case "$DEPLOYED_DIGEST" in *[!0123456789abcdef]*) DEPLOYED_DIGEST=- ;; esac
+        if [ "\${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi
+        echo "opscrew-deployed: prod $DEPLOYED_COMMIT $DEPLOYED_DIGEST"
+      fi
   artifacts:
     reports:
       dotenv: rollback.env

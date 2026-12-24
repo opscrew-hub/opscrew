@@ -96,6 +96,7 @@ import {
   withApply,
 } from "./session";
 import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
+import type { MoveSide } from "./sides/types";
 import {
   AAAA_RECORD,
   ABORT_COMMAND,
@@ -1099,8 +1100,26 @@ async function deployedInThisMove(session: MoveSession): Promise<boolean> {
 }
 
 /**
+ * On a server, when the move has no data to copy: the marker says `copied` until the switch is
+ * settled (`settleSwitch`). The deploys start the app there but don't check it through its domain,
+ * which still leads to the old side, nor say that the version is live (#509).
+ */
+async function leaveCheckToMove(session: MoveSession, side: MoveSide, words: string) {
+  if (side.markMove === undefined) return;
+  await side.markMove(session, "copied");
+  await auditMove(session, {
+    kind: "remote-exec",
+    action: "leave the app's check to the move",
+    target: words,
+    decision: "approved",
+    detail: `the deploys on ${words} start the app, and the move checks it there until the switch`,
+  });
+}
+
+/**
  * Step 4: with a private network, the new app server joins it first (`joinMoveNetwork`); on a
- * server, when the move copies data (FR-3027), the marker that holds the app for it, before the
+ * server, the marker that holds the app for the data the move copies (FR-3027), or that leaves its
+ * check to the move when it copies none ({@link leaveCheckToMove}), before the
  * deploy secrets point to the new side (a server's over SSH, or the build values for the user's
  * Portainer), so every deploy there sees it; deploy files that differ for the new side wait for
  * their pull request first (before the secrets, when a database's promotion pauses the deploys,
@@ -1137,6 +1156,7 @@ export async function deployStep(
   const words = sideWords(plan.target, "new");
   // A server's deploys bring up only the image and the services until the window copied the data.
   const waits = side.markMove !== undefined && copiesData(plan);
+  if (!waits) await leaveCheckToMove(session, side, words);
   if (waits) {
     await side.markMove?.(session, "waiting");
     await auditMove(session, {
@@ -1147,9 +1167,6 @@ export async function deployStep(
       detail: `the deploys on ${words} bring up only the app's image and services until the move copied its data`,
     });
   }
-  // The old side of a lost server's move (105) no longer answers the workflow's check from outside,
-  // and the app's records may change later: the deploy starts the app and leaves the check to the move.
-  const unchecked = !waits && isLostMove(session) && side.markMove !== undefined;
   // The branch has to hold every file of the promoted app before anything lets it deploy.
   if (promotion !== undefined) {
     const pending = await deployFilesProposal(session, true, true);
@@ -1167,28 +1184,21 @@ export async function deployStep(
     await storeDeploySecrets(session, "new");
   }
   if (promotion === undefined) {
-    const pending = await deployFilesStop(session, waits || unchecked);
+    const pending = await deployFilesStop(
+      session,
+      // An earlier OpsCrew's workflow doesn't know the marker, and its check through the app's
+      // domain can only fail while that leads to a lost server (105).
+      waits || (isLostMove(session) && side.markMove !== undefined),
+    );
     if (pending !== undefined) return pending;
   } else {
     await endPromotionPause(session);
   }
   // A script that stopped after the deploy (at a host plan's hash) does not deploy again.
   if (!deployed) {
-    if (unchecked) {
-      await side.markMove?.(session, "copied");
-      await auditMove(session, {
-        kind: "remote-exec",
-        action: "leave the first deploy's check to the move",
-        target: words,
-        decision: "approved",
-        detail: `the deploy on ${words} starts the app without checking it at its address; OpsCrew checks it there itself`,
-      });
-    }
     await runDeployWorkflow(session, firstDeploy(session, inputs));
     await writeFileAtomic(deployedFile(session), `${JSON.stringify(moveOf(session).startedAt)}\n`);
   }
-  // Also after a run that stopped right behind the deploy: later deploys check the app again.
-  if (unchecked) await side.markMove?.(session, undefined);
   const stop = await side.deploy(session);
   if (stop !== undefined) return stop;
   // Self-hosted monitoring on the new app server (and the stack's own server), once the deploy
