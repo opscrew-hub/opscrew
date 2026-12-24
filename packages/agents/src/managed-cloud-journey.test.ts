@@ -1066,6 +1066,69 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect(store.values.get("SENTRY_DSN")).toBe("set-by-hand");
   });
 
+  it.each([
+    ["lightsail-containers", "ecs-fargate"],
+    ["lambda-web", "ecs-fargate"],
+    ["cloud-run", "compute-engine"],
+  ] as const)(
+    "move from %s to %s, also when the apply stops after it deleted the old one",
+    async (runs, compute) => {
+      const set = {
+        DATABASE_URL: OWN,
+        SENTRY_DSN: "set-by-hand",
+        // Of the kind OpsCrew would make up anew: what the app signed with the old one is lost.
+        AUTH_SECRET: "signed-by-hand",
+        MAIL_KEY: "mail-by-hand",
+      };
+      const { deps, cloud, engine, store, provision, list, said } = await from0217(runs, set, {
+        facts: appFacts(["AUTH_SECRET", "SENTRY_DSN"], [["postgres", "pg"]]),
+        appServices: { database: { engine: "postgres" } },
+        env: {},
+        setFlags: [`compute=${compute}`],
+      });
+      if (runs === "cloud-run") await runDesign(deps, {});
+      await list("MAIL_KEY");
+      const { apply } = engine;
+      engine.apply = async () => {
+        engine.resources = engine.resources.filter(
+          (address) => !(MADE_BY_0217[runs] as readonly string[]).includes(address),
+        );
+        cloud.earlierSecrets = async () => [];
+        cloud.runningVariables = async () => undefined;
+        return { ok: false, outputs: {}, log: "the line dropped" };
+      };
+      await expect(provision()).rejects.toThrow(/the line dropped/);
+      expect([...store.values]).toEqual([]);
+
+      engine.apply = apply;
+      await provision();
+      expect(Object.fromEntries(store.values)).toMatchObject(set);
+      expect(store.passwords).toEqual([]);
+      const planned = JSON.stringify(await readArtifact("plan", deps.paths.files.plan));
+      for (const text of [said(), planned]) {
+        expect(text).not.toMatch(/by-hand|db\.example\.com/);
+      }
+    },
+  );
+
+  it("aren't kept on this computer before the plan is approved", async () => {
+    const { deps, provision } = await from0217(
+      "lambda-web",
+      { SENTRY_DSN: "set-by-hand" },
+      { ...reads("SENTRY_DSN"), setFlags: ["compute=ecs-fargate"] },
+    );
+    await provision({ planOnly: true });
+    expect(await readAppValues(deps)).toBeUndefined();
+    (deps.approvalHandler as ScriptedApprovalHandler).request = async () => ({
+      approved: false,
+      approver: "test-user",
+      decidedAt: "2026-10-11T12:00:00.000Z",
+      reason: "no",
+    });
+    await expect(provision()).rejects.toThrow(/not approved/);
+    expect(await readAppValues(deps)).toBeUndefined();
+  });
+
   it("are named when the app moves to EC2 with Compose, which has no store", async () => {
     const set = { DATABASE_URL: OWN, PAGE_SIZE: "50" };
     const { engine, provision, env } = await from0217("ecs-fargate", set, {
