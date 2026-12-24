@@ -48,7 +48,7 @@ export function settledQueries(app: string, env: string, web = ["app"]): Record<
     memoryP95: `quantile_over_time(0.95, (1 - max by (${BY}) (node_memory_MemAvailable_bytes{${SEL}}) / max by (${BY}) (node_memory_MemTotal_bytes{${SEL}}))[14d:5m])`,
     loadOverCpus: `avg_over_time((max by (${BY}) (node_load15{${SEL}}) > bool on (${BY}) count by (${BY}) (node_cpu_seconds_total{${SEL},mode="idle"}))[14d:5m])`,
     diskFullInDays: `max by (${BY}) (node_filesystem_avail_bytes{${SEL},mountpoint="/"}) / max by (${BY}) (-deriv(node_filesystem_avail_bytes{${SEL},mountpoint="/"}[7d]) > 0) / 86400`,
-    // Asked only where servers on demand can be proposed.
+    // What servers on demand would have run for (100).
     extraCopyHours: `label_replace(sum_over_time((max_over_time((${extra(Math.max(2, web.length))})[1h:5m]))[14d:1h]), "server", "app", "", "")`,
     extraCopyDays: `label_replace(sum_over_time((max_over_time((${extra(2)})[1d:5m]))[14d:1d]), "server", "app", "", "")`,
     containerCpu: `quantile_over_time(0.95, (sum by (${BY}, service) (rate(container_cpu_usage_seconds_total{${SEL}}[5m])))[14d:5m])`,
@@ -80,8 +80,9 @@ export function prometheusOutput(
   answers: Partial<Record<Figure, Answer | string>>,
   labels: { app: string; env: string } = RECORDED,
 ): string {
+  const web = /server=~"([^"]+)"/.exec(decodeURIComponent(command))?.[1]?.split("|");
   const byQuery = new Map(
-    Object.entries(settledQueries(labels.app, labels.env)).map(([figure, q]) => [q, figure]),
+    Object.entries(settledQueries(labels.app, labels.env, web)).map(([figure, q]) => [q, figure]),
   );
   return command
     .split("; ")

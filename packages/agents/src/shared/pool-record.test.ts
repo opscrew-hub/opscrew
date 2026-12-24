@@ -40,9 +40,10 @@ const refusal = (why: string, again: string) => ({
 });
 
 describe("the record of a pool", () => {
-  it("is the plan's pool, without its addresses or keys", () => {
+  it("is the plan's pool, without its addresses or keys, and without an id: no plan knows that", () => {
     const plan = withCreatedCopies(testPlan(), { installed: true });
-    expect(poolRecordOf(plan)).toEqual(POOL_RECORD);
+    const { poolId: _id, ...record } = POOL_RECORD;
+    expect(poolRecordOf(plan)).toEqual(record);
     expect(poolRecordOf(testPlan())).toBeUndefined();
   });
 

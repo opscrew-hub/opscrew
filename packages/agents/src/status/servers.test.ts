@@ -142,7 +142,7 @@ describe("status while the app's server can't be read, with servers on demand (1
       throw new OpsCrewError("PROVIDER_ERROR", "Hetzner Cloud answered HTTP 503.");
     };
     const report = await componentStatusReport(deps, plan, {
-      services: { remote: fakeServers({}).remote, serverPool },
+      services: { remote: fakeServers({}).remote, serverPool: serverPool.open },
     });
     expect(report.status).toBeUndefined();
     expect(JSON.stringify(report)).not.toContain(token);

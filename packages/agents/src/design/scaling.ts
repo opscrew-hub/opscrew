@@ -1,7 +1,7 @@
 import {
-  AUTOSCALE_CREDENTIAL_DISCLOSURE,
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  autoscaleCredentialDisclosure,
 } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
@@ -367,7 +367,7 @@ export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scali
 /**
  * Plain-English design disclosures for bounded autoscaling (`scaling.autoscale`, ADR 0042 D3/D4):
  * - Always states where the copy-control SSH key lives, what it reaches, and who can exceed the
- *   recipe's limits (`AUTOSCALE_CREDENTIAL_DISCLOSURE`).
+ *   recipe's limits, and with a pool where its token is (`autoscaleCredentialDisclosure`).
  * - In version 1 kept-pool mode (`billing: "kept"`), states plainly that stopping idle copy
  *   containers saves no money because the servers stay provisioned (`AUTOSCALE_V1_NO_SAVINGS_NOTICE`).
  * - For workers that scale on their queue (100), who can change what a backlog command does, that
@@ -382,7 +382,7 @@ export function autoscaleDesignLines(
   if (policy === undefined && workers.length === 0) return [];
   return [
     ...(policy?.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
-    AUTOSCALE_CREDENTIAL_DISCLOSURE,
+    autoscaleCredentialDisclosure(plan.scaling?.pool !== undefined),
     ...workers.map(
       ({ worker, minCopies, maxCopies, backlog }) =>
         `Worker ${worker} runs ${minCopies} to ${maxCopies} copies by its backlog in ${backlog.unit}: one more above ${backlog.scaleOutAbove}, one fewer below ${backlog.scaleInBelow}.${minCopies === 0 ? ` With none running, its jobs wait until the next reading, about every ${AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC} seconds, starts one.` : ""}`,

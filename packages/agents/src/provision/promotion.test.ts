@@ -15,7 +15,7 @@ import {
   workerVariables,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { appEnvOf } from "../replica/__fixtures__/switch";
 import { credentialsRecordFile, keepValueGenerations } from "../rotate/record";
 import { appEnvText, copyServerAppEnv, parseDotenv } from "../shared";
@@ -25,12 +25,6 @@ import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
 import { type MovingWorld, movingWorld, pauseOf, RANGE, SETUP } from "./__fixtures__/promotion";
 import { promotionNotRecorded } from "./promotion";
-
-// A plan with a pool can't be saved until T10008 turns it on.
-vi.mock("@opscrew/plan-schema", async (original) => {
-  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
-  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
-});
 
 const PLAN = "opscrew/plan.yaml";
 const EDGE = "opscrew/runtime/edge/compose.yaml";

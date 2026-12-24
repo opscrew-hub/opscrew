@@ -423,12 +423,14 @@ describe("one change per run", () => {
     expect(evaluateControllerDecision(nothing)).toMatchObject({ ok: false });
   });
 
-  it("refuses servers on demand and a policy with an unknown field", () => {
-    for (const extra of [{ poolMode: "on-demand" }, { surprise: true }]) {
+  it("decides for copies on demand as for kept ones, and refuses an unknown field", () => {
+    const answer = (extra: object) => {
       const req = request({});
       Object.assign(req.workers.policy, extra);
-      expect(evaluateControllerDecision(req)).toMatchObject({ ok: false });
-    }
+      return evaluateControllerDecision(req);
+    };
+    expect(answer({ poolMode: "on-demand" })).toEqual(answer({}));
+    expect(answer({ surprise: true })).toMatchObject({ ok: false });
   });
 
   it("leaves a web request's answer without the workers' fields", () => {

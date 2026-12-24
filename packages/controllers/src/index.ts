@@ -65,6 +65,7 @@ export { CONTROLLER_DECISION_VERSION } from "./generated/version";
 export {
   bootIdOf,
   newPoolSlots,
+  PoolIdSchema,
   type PoolRecipe,
   PoolRecipeSchema,
   type PoolSlotRecord,

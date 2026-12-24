@@ -1,3 +1,4 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 
 /** The name of OpsCrew's entry in every app's configuration. */
@@ -64,12 +65,14 @@ export const KEYWORDS_AFTER: readonly string[] = ["cloudflare", "security", "sup
 
 /**
  * The names (never the values) of the variables Codex forwards to OpsCrew's server from the
- * environment it starts in: every cloud provider's credential variables, then the others.
+ * environment it starts in: every cloud provider's credential variables, then the others, then those
+ * for the servers on demand of an app (`controllerToken`).
  */
 export const CREDENTIAL_VARIABLES: readonly string[] = Array.from(
   new Set([
     ...CLOUD_PROVIDERS.flatMap((provider) => provider.credentials.envVars),
     ...OTHER_CREDENTIAL_VARIABLES,
+    ...CLOUD_PROVIDER_DECLARATIONS.flatMap(({ controllerToken }) => controllerToken?.envVars ?? []),
   ]),
 );
 
