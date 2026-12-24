@@ -29,6 +29,14 @@ const long = (
   return head + units.join("") + tail;
 };
 
+/** The most escapes a file may hold. */
+const ESCAPES = 65_536;
+/** A file of the largest size with {@link ESCAPES} times `unit` between `head` and `tail`. */
+const escapes = (unit: string, head: string, tail: string) => {
+  const rest = SIZE - ESCAPES * unit.length - head.length - tail.length - 3;
+  return `${head}${unit.repeat(ESCAPES)}€${"x".repeat(rest)}${tail}`;
+};
+
 /** `depth` levels of `open` and `close` around a 1, in an object with `z`. */
 const nested = (open: string, close: string, depth: number) =>
   `{"z":1,"a":${open.repeat(depth)}1${close.repeat(depth)}}`;
@@ -52,6 +60,10 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     ],
     [
       long((name, value) => `"${name}":"${value}",`, "{", '"z":1}'),
+      ...["\\n", "\\u0416", '\\"'].flatMap((unit) => [
+        escapes(unit, '{"z":1,"b":"', '"}'),
+        escapes(unit, '{"', '":1,"z":1}'),
+      ]),
       ...[full("/", '{"', '":1,"z":1}'), full("\n  ", '{"z":1', "}"), nested("[", "]", 190)],
     ],
     [
@@ -63,7 +75,12 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     "ini",
     "/S/z",
     [full("\n", "[S]\nz=1\n"), full("a=\n", "[S]\nz=1\n"), full("[a]\n", "[S]\nz=1\n")],
-    [long((name, value) => `${name}=${value}\n`, "[S]\nz=1\n")],
+    [
+      long((name, value) => `${name}=${value}\n`, "[S]\nz=1\n"),
+      long((name, value) => `${name}=${value}\n`, `[S]\nz=1\n[${"s".repeat(1_024)}]\n`),
+      long((name, value) => `${name}=${value}\n`, `[S]\nz=1\n[€${"s".repeat(1_023)}]\n`),
+    ],
+    [`[S]\nz=1\n[${"s".repeat(5_000)}]\n${"a=1\n".repeat(3_900)}`],
   ],
   ["ini", "/S/O/z", [], [long((name, value) => `${name}="${value}",`, "[S]\nO=(", "z=1)\n")]],
   [
@@ -87,7 +104,7 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     "cvars",
     "/z",
     [full("a\n", "z 1\n"), full("a;", "z 1\n"), full("say a b\n", "z 1\n"), full("a ", "z 1\n")],
-    [long((name, value) => `${name} ${value}\n`, "z 1\n")],
+    [long((name, value) => `${name} ${value}\n`, "z 1\n"), escapes("\\n", 'z 1\na "', '"')],
   ],
   [
     "xml",
@@ -95,6 +112,7 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     [full("<a/>", '<s z="1">', "</s>"), full('<a b=""/>', '<s z="1">', "</s>")],
     [
       long((name, value) => `<${name}>${value}</${name}>`, '<s z="1">', "</s>"),
+      escapes("\\n", '<s z="1"><p a="', '"/></s>'),
       full("&amp;", '<s z="1"><a>', "</a></s>"),
       ...["A", "&#65;"].map((unit) => full(unit, '<s z="1"><p a="', '"/></s>')),
       ...["aA", "Pw"].map((unit) => full(unit, '<s z="1"><p a="', '"/></s>')),
@@ -110,6 +128,8 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     ],
     [
       long((name, value) => `${name}: ${value}\n`, "z: 1\n"),
+      ...["\\n", "\\u0416", '\\"'].map((unit) => escapes(unit, 'z: 1\na: "', '"')),
+      escapes("''", "z: 1\na: '", "'"),
       full("1,", "z: 1\nb: [", "1]\n"),
       full("- 1\n", "z: 1\nb:\n"),
     ],
@@ -120,13 +140,17 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     [full("a=1;", "z=1;\n"), full("class a{};", "z=1;\n"), full("//\n", "z=1;\n")].concat(
       full('""', 'z=1;\na="', '";'),
     ),
-    [long((name, value) => `${name}=${value};\n`, "z=1;\n"), full("1,", "z=1;\nb[]={", "1};\n")],
+    [
+      long((name, value) => `${name}=${value};\n`, "z=1;\n"),
+      full("1,", "z=1;\nb[]={", "1};\n"),
+      escapes('""', 'z=1;\na="', '";'),
+    ],
   ],
   [
     "sii",
     "/z",
     [full("a:1\n", "z:1\n"), full("#\n", "z:1\n")],
-    [long((name, value) => `${name}: ${value}\n`, "z:1\n")],
+    [long((name, value) => `${name}: ${value}\n`, "z:1\n"), escapes("\\n", 'z:1\na:"', '"')],
   ],
   [
     "toml",
@@ -134,7 +158,10 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     [full("[a]\n", "z=1\n"), full("[a.b.c.d.e.f.g.h.i.j.k]\n", "z=1\n")].concat(
       ["\\n", "\\u0041"].map((unit) => full(unit, 'z=1\na="', '"')),
     ),
-    [long((name, value) => `${name} = "${value}"\n`, "z=1\n"), full("1,", "z=1\nb=[", "1]\n")],
+    [
+      long((name, value) => `${name} = "${value}"\n`, "z=1\n"),
+      full("1,", "z=1\nb=[", "1]\n"),
+    ].concat(["\\n", "\\u0416"].map((unit) => escapes(unit, 'z=1\na="', '"'))),
   ],
   [
     "lua",
@@ -142,7 +169,9 @@ const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
     [full("a=1,", "s={z=1,", "}"), full("{},", "s={z=1,", "}"), full("1,", "s={z=1,", "}")].concat(
       ["\\n", "\\\\"].map((unit) => full(unit, 's={z=1,a="', '"}')),
     ),
-    [long((name, value) => `${name}="${value}",\n`, "s={z=1,\n", "}\n")],
+    [long((name, value) => `${name}="${value}",\n`, "s={z=1,\n", "}\n")].concat(
+      ["\\n", "\\\\"].map((unit) => escapes(unit, 's={z=1,a="', '"}')),
+    ),
   ],
 ];
 
