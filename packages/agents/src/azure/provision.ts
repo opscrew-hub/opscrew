@@ -39,10 +39,8 @@ import {
   gatherManagedValues,
   hasManagedValues,
   type ManagedStore,
-  type ManagedValue,
   managedBuildInputs,
   managedValuesText,
-  recordManagedValues,
   requireListedVariables,
   storeManagedValues,
   tooLong,
@@ -141,6 +139,9 @@ const COMPUTES: readonly RunningCompute[] = [
   },
 ];
 
+/** A server with Docker Compose in the infrastructure's state. */
+const SERVER = "azurerm_linux_virtual_machine.app";
+
 /** Where the user set the variables of an app that OpsCrew 0.2.17 put on a server. */
 const SERVER_SETTINGS = "the app's server, with its /opt/opscrew/compose.yml";
 
@@ -231,7 +232,7 @@ const NAME_TAKEN =
 /** What to do when a name the app needs at Azure is taken, from the failed apply's `log`. */
 function nameTakenAdvice(log: string, appName: string, group: string): string | undefined {
   if (!NAME_TAKEN.test(log)) return undefined;
-  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise give the app another name than ${appName}: change \`app.name\` in \`opscrew/plan.yaml\`, and OpsCrew plans everything under the new name.`;
+  return `A name that the app needs at Azure is taken: the message above names it. The names have a part of their own for your subscription, app and environment, so it is probably left from an earlier deployment of this app: look for it in the Azure portal, in the resource group ${group}. If you need nothing in it, data included, delete it there (Azure can hold a deleted name for some days). Otherwise the app needs another name than ${appName}: run \`opscrew destroy\`, which deletes what OpsCrew made for it so far, data included, and change \`app.name\` in \`opscrew/plan.yaml\`. OpsCrew then plans everything under the new name.`;
 }
 
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
@@ -323,29 +324,22 @@ export async function runAzureProvision(
       engine: options.engine,
       region: target.region,
       runs,
+      stored: vault,
       again,
     }),
   );
   if (earlierServer) {
     await requireListedVariables(deps, { plan, replaced: SERVER_SETTINGS, again });
   }
-  /** What only the running app has: the apply can delete that app before the store has it. */
-  let moved: readonly ManagedValue[] = [];
   const values = await beforeChanges(deps, () =>
     gatherManagedValues(deps, {
       plan,
       plugin,
-      connector: {
-        storedSecrets: vault.storedSecrets,
-        readCachePassword: vault.readCachePassword,
-        earlierSecrets: async (input) => {
-          moved = (await vault.earlierSecrets?.(input)) ?? [];
-          return moved;
-        },
-      },
+      connector: vault,
       outputs: withCache(before),
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
       running,
+      gone: runs === undefined && Object.keys(before).length > 0 && !held.includes(SERVER),
       unread: async () => earlierServer,
       ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
       region: target.region,
@@ -543,16 +537,7 @@ export async function runAzureProvision(
       allowDestroy: planSummary.hasDestroy,
     });
 
-    if (!binding && moved.length > 0) {
-      const names = new Set(moved.map(({ name }) => name));
-      const { values: written } = await values.changes(earlier);
-      // On this computer, beside OpsCrew's other secrets: a run that stops halfway can go on.
-      await recordManagedValues(
-        deps,
-        plan,
-        written.filter(({ name }) => names.has(name)),
-      );
-    }
+    if (!binding) await values.keep();
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
       infraDir,

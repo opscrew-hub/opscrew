@@ -91,7 +91,7 @@ export async function runningVariables(
       "PHASE_PRECONDITION",
       `The infrastructure's state on this computer has ${title}, but ${cloud} has none in ${region}, so OpsCrew can't tell what the app has there. Nothing was changed.`,
       {
-        hint: `Check that the credentials in this terminal are for the account or project the app runs in. If someone deleted the service there, ${await lostText(deps, input, settings)}run \`${programOf(engine)} state rm ${address}\` in ${plan.infra.dir}, then \`${again}\` again, which makes it anew.`,
+        hint: `Check that the credentials in this terminal are for the account, subscription or project the app runs in. If someone deleted the service there, ${await lostText(deps, input, settings)}run \`${programOf(engine)} state rm ${address}\` in ${plan.infra.dir}, then \`${again}\` again, which makes it anew.`,
       },
     );
   }

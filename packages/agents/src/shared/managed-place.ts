@@ -16,10 +16,15 @@ import { commandFlags } from "../environments/choice";
 import { appliedProject } from "../gcp/project";
 import { managedCloudName, previousOutputs, requireManagedAccess } from "./managed-cloud";
 
-/** The region, and AWS's account or Google Cloud's project; each absent where nothing says it. */
+/**
+ * The region, and AWS's account, Azure's subscription or Google Cloud's project; each absent where
+ * nothing says it.
+ */
 export interface ManagedPlace {
   region?: string;
   account?: string;
+  /** Azure's resource group, which is named after the app and its environment. */
+  group?: string;
 }
 
 /** What one cloud's part is of everything here. */
@@ -38,6 +43,10 @@ interface PlaceOfCloud {
     flag: string;
     variable: string;
   };
+  /** The resource group of the app `name`, where the cloud has them. */
+  group?: (name: string, environment: string) => string;
+  /** The terminal's variable that names the account, where signing in doesn't choose it. */
+  accountVariable?: string;
   /** What gives the engine a place: the root module's variables, and its provider's own settings. */
   engine: (place: ManagedPlace) => {
     vars: Readonly<Record<string, string | undefined>>;
@@ -97,6 +106,40 @@ const PLACES: Partial<Record<DeployPlan["target"]["provider"], PlaceOfCloud>> = 
     },
     engine: ({ region, account }) => ({ vars: { region, project_id: account } }),
   },
+  azure: {
+    account: "subscription",
+    // No output names the subscription, and a web app's address says no region.
+    outputs: ({ resource_group_name: group, app_fqdn: address }) => {
+      const [, region] =
+        /\.([a-z0-9]+)\.(?:azurecontainerapps\.io|cloudapp\.azure\.com)$/.exec(
+          typeof address === "string" ? address : "",
+        ) ?? [];
+      return {
+        ...(region ? { region } : {}),
+        ...(typeof group === "string" && group !== "" ? { group } : {}),
+      };
+    },
+    attributes: ({ id, location }) => {
+      const [, account, group, below] =
+        /^\/subscriptions\/([^/]+)\/resourceGroups\/([^/]+)(\/.*)?$/i.exec(
+          typeof id === "string" ? id : "",
+        ) ?? [];
+      const region = typeof location === "string" ? plainRegion(location) : "";
+      return {
+        ...(region === "" || region === "global" ? {} : { region }),
+        ...(account ? { account } : {}),
+        // A subnet can be in the group of a network of the user's: only a group itself is the app's.
+        ...(group && below === undefined ? { group } : {}),
+      };
+    },
+    group: (name, environment) => `rg-opscrew-${name}-${environment}`.slice(0, 90),
+    accountVariable: "AZURE_SUBSCRIPTION_ID",
+    engine: ({ region, account }) => ({
+      vars: { location: region },
+      // Until the first apply, the terminal's own.
+      ...(account === undefined ? {} : { env: { ARM_SUBSCRIPTION_ID: account } }),
+    }),
+  },
 };
 
 /** A region's bare name: some resources keep its URL, or another letter case, or spaces. */
@@ -105,7 +148,7 @@ function plainRegion(region: string): string {
 }
 
 /**
- * Whether `one` and `other` name the same region or account of `provider`; `undefined` for a Google
+ * Whether `one` and `other` name the same region, account or group of `provider`; `undefined` for a Google
  * Cloud project by its number and by its id, which only the cloud could match.
  */
 export function samePlace(
@@ -186,6 +229,7 @@ export async function placeOf(
 
 /** What `kind` is called on the plan's cloud. */
 function wordFor(plan: Pick<DeployPlan, "target">, kind: keyof ManagedPlace): string {
+  if (kind === "group") return "resource group";
   return kind === "region" ? kind : (PLACES[plan.target.provider]?.account ?? kind);
 }
 
@@ -233,8 +277,8 @@ export function refuseOtherPlace(
 
 /**
  * The one check of every command that changes or deletes something at the app's cloud, before it
- * asks, records or reaches anything: the plan names the region, and the account or project, that the
- * state on this computer has the app in, and where the plan names no account, the credentials in
+ * asks, records or reaches anything: the plan names the region, the resource group, and the account or
+ * project, that the state on this computer has the app in, and where the plan names no account, the credentials in
  * this terminal belong to that one. `command` is without its flags (`rotate database`).
  * @throws OpsCrewError `PHASE_PRECONDITION` for another place, and `CREDENTIALS_INVALID`; nothing
  * changed.
@@ -270,6 +314,21 @@ export async function requireOwnPlace(
       now: region,
       names: "opscrew/plan.yaml names",
       back: back(`region=${place.region}`),
+      makes,
+    });
+  }
+  const group = cloud.group?.(plan.app.name, environment);
+  if (
+    place.group !== undefined &&
+    group !== undefined &&
+    !samePlace(plan.target.provider, "group", place.group, group)
+  ) {
+    refuseOtherPlace(deps, plan, {
+      kind: "group",
+      runs: place.group,
+      now: group,
+      names: "by its name in opscrew/plan.yaml it belongs in",
+      back: `The group has the app's name: give \`app.name\` in opscrew/plan.yaml its old value back, ${again}`,
       makes,
     });
   }
@@ -314,8 +373,14 @@ export async function requireOwnPlace(
     kind: "account",
     runs,
     now,
-    names: "the credentials in this terminal belong to",
-    back: `Sign in to ${runs} in this terminal, ${again}`,
+    names:
+      cloud.accountVariable === undefined
+        ? "the credentials in this terminal belong to"
+        : `${cloud.accountVariable} in this terminal names`,
+    back:
+      cloud.accountVariable === undefined
+        ? `Sign in to ${runs} in this terminal, ${again}`
+        : `Set ${cloud.accountVariable} to ${runs} in this terminal, with credentials that may change it, ${again}`,
     makes,
   });
 }
