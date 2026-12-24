@@ -17,20 +17,13 @@ const site = inventoryPlan();
 /** This app's website, by how it is served. */
 const SITES = {
   cloudflare: site,
-  "cloudflare-any": DeployPlanSchema.parse({
-    ...site,
-    security: { ...site.security, httpAllowedFrom: "any" },
-  }),
   "dns-only": DeployPlanSchema.parse({
     ...site,
     dns: { ...site.dns, proxied: false },
     security: { ...site.security, httpAllowedFrom: "any" },
   }),
-  edge: DeployPlanSchema.parse({
-    ...site,
-    dns: { ...site.dns, provider: "bunny", zone: "example.com", proxied: true },
-    security: { ...site.security, httpAllowedFrom: "edge", wafCustomRules: true },
-  }),
+  // The plan schema refuses another edge provider for a second app today; the answer holds for one.
+  edge: { ...site, dns: { ...site.dns, provider: "bunny", zone: "example.com" } } as DeployPlan,
   tunnel: { ...site, target: { ...site.target, access: "tunnel" } } as DeployPlan,
 };
 type Site = keyof typeof SITES;
@@ -62,33 +55,23 @@ type Step = keyof typeof STEPS;
 
 /** Applied, planned, then what is said to a site served in each way; `-` for nothing. */
 const TABLE: [WebSources, WebSources, Record<Site, Step | "-">][] = [
-  [
-    "everyone",
-    "everyone",
-    { cloudflare: "limit", "cloudflare-any": "-", "dns-only": "-", edge: "-", tunnel: "-" },
-  ],
+  ["everyone", "everyone", { cloudflare: "limit", "dns-only": "-", edge: "-", tunnel: "-" }],
   [
     "everyone",
     "cloudflare",
     {
       cloudflare: "apply the limit",
-      "cloudflare-any": "-",
       "dns-only": "-",
       edge: "-",
       tunnel: "-",
     },
   ],
-  [
-    "cloudflare",
-    "cloudflare",
-    { cloudflare: "-", "cloudflare-any": "-", "dns-only": "open", edge: "open", tunnel: "-" },
-  ],
+  ["cloudflare", "cloudflare", { cloudflare: "-", "dns-only": "open", edge: "open", tunnel: "-" }],
   [
     "cloudflare",
     "everyone",
     {
       cloudflare: "-",
-      "cloudflare-any": "-",
       "dns-only": "apply the opening",
       edge: "apply the opening",
       tunnel: "-",
@@ -188,9 +171,7 @@ describe("siteWebPorts (108, FR-10805, FR-10807)", () => {
           },
         });
       }
-      for (const serving of ["cloudflare-any", "tunnel"] as const) {
-        expect((await siteWebPorts(s.deps, SITES[serving]))?.notice).toBeUndefined();
-      }
+      expect(await siteWebPorts(s.deps, SITES.tunnel)).toEqual({ serving: "tunnel" });
     }
   });
 

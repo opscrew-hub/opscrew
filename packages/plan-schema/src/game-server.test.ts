@@ -1271,7 +1271,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             sharedPorts.push(value);
             continue;
           }
-          if (cloudTargetProperties && key === "sharedWeb") {
+          // Also in `deployment`, as the last apply left it.
+          if ((cloudTargetProperties || "lastApplyAt" in node) && key === "sharedWeb") {
             sharedWeb.push(value);
             continue;
           }
@@ -1534,8 +1535,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(portOffset).toHaveLength(2);
       expect(portOffset).toContainEqual({ type: "integer", minimum: 0, maximum: 1000 });
       expect(portOffset).toContainEqual({ description: "Set by design, not declared.", not: {} });
-      // Feature 108: the same two targets' optional sharedWeb.
+      // Feature 108: the same two targets' optional sharedWeb, and the deployment's.
       expect(sharedWeb).toEqual([
+        { type: "string", enum: ["cloudflare"] },
         { type: "string", enum: ["cloudflare"] },
         { type: "string", enum: ["cloudflare"] },
       ]);

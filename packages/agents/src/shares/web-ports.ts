@@ -20,11 +20,10 @@ import { firstAppPaths, readShares } from "./reference";
 export type WebSources = "everyone" | "cloudflare";
 
 /**
- * How a website is served: through Cloudflare's proxy only (`cloudflare`) or while the plan also
- * accepts direct visitors (`cloudflare-any`, `security.httpAllowedFrom: any`), with DNS only,
- * behind another edge provider, or through a Cloudflare Tunnel, which needs no open port.
+ * How a website is served: through Cloudflare's proxy, with DNS only, behind another edge provider,
+ * or through a Cloudflare Tunnel, which needs no open port.
  */
-export type SiteServing = "cloudflare" | "cloudflare-any" | "dns-only" | "edge" | "tunnel";
+export type SiteServing = "cloudflare" | "dns-only" | "edge" | "tunnel";
 
 /** The first app as this computer knows it: what {@link webPorts} reads of it. */
 export interface FirstAppWeb {
@@ -68,8 +67,7 @@ export function siteServing(plan: DeployPlan): SiteServing | undefined {
   if (tunnelMode(plan)) return "tunnel";
   const edge = activeEdgeProvider(plan);
   if (edge === undefined) return "dns-only";
-  if (edge !== "cloudflare") return "edge";
-  return webOnlyFromCloudflare(plan) ? "cloudflare" : "cloudflare-any";
+  return edge === "cloudflare" ? "cloudflare" : "edge";
 }
 
 /** The first app's folder or project in a sentence; {@link FirstAppWeb.root}. */
@@ -84,8 +82,6 @@ export function firstAppPlace(app: string, root: string | undefined): string {
  * first app with a website decides the ports with its own serving: never a notice.
  */
 export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
-  // Either way of these is fine with everyone's requests and with Cloudflare's alone.
-  const either = serving === "tunnel" || serving === "cloudflare-any";
   const { app, plan } = first;
   const notice = (
     kind: WebPortsNotice["kind"],
@@ -98,7 +94,7 @@ export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
     reported: step(firstAppPlace(app, undefined)),
   });
   if (plan === undefined) {
-    if (either) return { serving };
+    if (serving === "tunnel") return { serving };
     return {
       serving,
       notice: notice(
@@ -117,7 +113,7 @@ export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
   const planned: WebSources = sharesWebFromCloudflare(plan) ? "cloudflare" : "everyone";
   const state = { serving, applied, planned };
   const wanted: WebSources = serving === "cloudflare" ? "cloudflare" : "everyone";
-  if (either || applied === wanted) return state;
+  if (serving === "tunnel" || applied === wanted) return state;
   const facts = first.root === undefined;
   const lets =
     wanted === "cloudflare"

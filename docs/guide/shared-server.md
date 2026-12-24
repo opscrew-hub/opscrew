@@ -353,11 +353,11 @@ Cloudflare's proxy needs the step below first.
 
 ### When a website can't be reached
 
-Once ports 80 and 443 are limited to Cloudflare, a website with DNS only, or behind another
-provider, can't be reached there, and its certificate can't be issued. This happens when such a
-website joins after one behind Cloudflare left, or when you switch the only website to DNS only. The
-website's design, `provision`, `status`, `verify` and `secure` say so. After the website's
-provision, run the same two commands in the first app's folder:
+Once ports 80 and 443 are limited to Cloudflare, a website with DNS only can't be reached there, and
+its certificate can't be issued. This happens when such a website joins after one behind Cloudflare
+left, or when you switch the only website to DNS only. The website's design, `provision`, `status`,
+`verify` and `secure` say so. After the website's provision, run the same two commands in the first
+app's folder:
 
 ```bash
 npx opscrew design
