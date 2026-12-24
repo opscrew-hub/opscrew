@@ -1,0 +1,208 @@
+/**
+ * A server that runs a benchmark (feature 106), without a server: it answers the connector's
+ * scripts, and its log holds what each tool really printed on GitHub's machine
+ * (`benchmark/__fixtures__/outputs`). The internet test's output is made up in its script's shape:
+ * a recorded one would hold an address, and no test asks M-Lab.
+ */
+import { readFileSync } from "node:fs";
+import type { BenchmarkPlan, BenchmarkTest } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import { RunNoteSchema } from "../benchmark/report";
+
+type Steps = Record<string, string>;
+const RECORDED: Record<string, Steps> & { service: Record<string, Steps> } = JSON.parse(
+  readFileSync(new URL("../benchmark/__fixtures__/outputs/tests.json", import.meta.url), "utf8"),
+);
+
+/** What the tools of `test` printed, by step. */
+export function recordedOutputs(test: BenchmarkTest): Steps {
+  if (test.kind === "service") return RECORDED.service[test.service] ?? {};
+  if (test.kind === "internet") {
+    return {
+      run: JSON.stringify({
+        download: { mbps: 941.2, minRttMs: 4.1, sentBytes: 1_176_500_000, resentBytes: 2_353_000 },
+        upload: { mbps: 612.7 },
+      }),
+    };
+  }
+  const steps = RECORDED[test.kind] ?? {};
+  const wanted = Object.entries(steps).filter(
+    ([step]) =>
+      !(test.kind === "memory" && test.threads.length === 1 && step.endsWith("-all")) &&
+      !(test.kind === "game" && !test.busy && step === "busy"),
+  );
+  return Object.fromEntries(wanted);
+}
+
+/** 2026-12-24 12:00 UTC, when the fake server's runs start. */
+export const BENCHMARK_START = Date.UTC(2026, 11, 24, 12) / 1000;
+
+const base64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
+
+/** The log of a run of `plan` that goes well. */
+export function benchmarkLog(plan: BenchmarkPlan, note?: string): string[] {
+  let at = BENCHMARK_START;
+  const line = (text: string, seconds = 0) => {
+    at += seconds;
+    return `${at} ${text}`;
+  };
+  return [
+    line("start"),
+    ...(note === undefined ? [] : [line(`note ${base64(note)}`)]),
+    line("steal cpu  1000 0 500 80000 100 0 50 200 0 0"),
+    line("udp 17"),
+    line("tools sysbench fio openssl python3 curl oha", 10),
+    ...plan.tests.flatMap((test) => [
+      line(`begin ${test.id}`, 3),
+      ...Object.entries(recordedOutputs(test)).flatMap(([step, output]) =>
+        [1, 2, 3].map((run) => line(`result ${test.id} ${step} ${run} ${base64(output)}`, 2)),
+      ),
+      line(`end ${test.id}`),
+    ]),
+    line("steal cpu  3000 0 1500 160000 200 0 100 620 0 0", 3),
+    line("udp 20"),
+    line("measured", 1),
+    line("cleaned", 2),
+    line("done"),
+  ];
+}
+
+const LOOK: Record<string, string> = {
+  serverid: "00112233445566778899aabbccddeeff",
+  cpuinfo: "processor\t: 0\nmodel name\t: AMD EPYC-Rome Processor\nprocessor\t: 1\n",
+  nproc: "2",
+  arch: "x86_64",
+  virt: "kvm",
+  meminfo:
+    "MemTotal:        3911244 kB\nMemAvailable:    2811088 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB",
+  swaps: "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority",
+  disk: "/dev/sda1 30064771072 80000000000",
+  data: "/dev/sda1 30064771072 80000000000\n/srv/data",
+  loadavg: "0.42 0.30 0.20 1/250 12345",
+  stat: "cpu  1000 0 500 80000 100 0 50 200 0 0\ncpu  1010 0 510 80160 100 0 50 200 0 0",
+  snmp: "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors\nUdp: 1000 3 17 900 17",
+  netstat: "TcpExt: SyncookiesSent ListenOverflows ListenDrops\nTcpExt: 0 0 0",
+  conntrack: "120\n65536",
+  systemd: "",
+  aptget: "/usr/bin/apt-get",
+  docker: "28.3.0",
+  containers: "",
+  apps: "",
+  games: "",
+  runs: "",
+  unit: "inactive",
+};
+
+/** One server, whatever its address: `remote` is what `services.remote` takes. */
+export class BenchmarkTestServer {
+  /** Changes to what the look reads, by its section. */
+  look: Record<string, string> = {};
+  /** The names of the scripts that ran, and what the start was given. */
+  readonly calls: string[] = [];
+  /** The log of each run that waits there, by its id. */
+  readonly logs = new Map<string, string[]>();
+  /** The run at work, and how much of its log is written. */
+  working: { run: string; written: number; ends: number } | undefined;
+  /** What the start says instead of starting: its last line and exit code. */
+  refuses: { line: string; exitCode: number } | undefined;
+  /** This many of the next calls fail, as when the connection is gone. */
+  silent = 0;
+  /** What stays behind, as `left <what>`. */
+  left: string[] = [];
+  /** Changes the log a run will write. */
+  change: (log: string[]) => string[] = (log) => log;
+  /** Runs before each reading of the log. */
+  onRead: () => void = () => {};
+
+  constructor(private readonly privilege: "docker" | "sudo" | "root" = "docker") {}
+
+  readonly remote = (host: string): RemoteExec => ({
+    host,
+    run: async (command, options) => {
+      const text = `${command}\n${options?.input ?? ""}`;
+      // The start gets the runner's own script (`benchmark-run`) as its input.
+      const name =
+        [...text.matchAll(/opscrew-host: ([a-z-]+)/g)]
+          .map((match) => match[1] ?? "")
+          .find((script) => script !== "benchmark-run") ?? "other";
+      const answer = (stdout: string, exitCode = 0) => ({
+        exitCode,
+        stdout: `${stdout}\n`,
+        stderr: "",
+        timedOut: false,
+      });
+      if (name === "privilege") return answer(this.privilege);
+      this.calls.push(name);
+      if (this.silent > 0) {
+        this.silent -= 1;
+        return { ...answer(""), exitCode: 255, stderr: `ssh: connect to host ${host} port 22` };
+      }
+      const value = (key: string) =>
+        new RegExp(`^${key}='?\\\\?'?'?([^'\\\\\\n]*)`, "m").exec(text)?.[1] ?? "";
+      switch (name) {
+        case "benchmark-look":
+          return answer(this.lookOutput());
+        case "benchmark-start":
+          return this.start(text, value("RUN"), answer);
+        case "benchmark-read":
+          return answer(this.read(/\/([0-9a-f]{12})\/log/.exec(text)?.[1] ?? "", value("FROM")));
+        case "benchmark-running":
+          return answer(
+            this.working === undefined ? "" : `running ${this.working.run} ${this.working.ends}`,
+          );
+        case "benchmark-stop":
+          return answer(this.stop(value("ONLY"), value("FORGET")));
+        default:
+          return answer("");
+      }
+    },
+  });
+
+  private lookOutput(): string {
+    return Object.entries({ ...LOOK, ...this.look })
+      .map(([name, text]) => `@@opscrew-section ${name}\n${text}\n@@opscrew-exit 0`)
+      .join("\n");
+  }
+
+  private start<T>(text: string, run: string, answer: (stdout: string, exitCode?: number) => T): T {
+    if (this.refuses !== undefined) return answer(this.refuses.line, this.refuses.exitCode);
+    const note = Buffer.from(/note ([A-Za-z0-9+/=]{20,})/.exec(text)?.[1] ?? "", "base64");
+    const { plan } = RunNoteSchema.parse(JSON.parse(note.toString("utf8")));
+    this.logs.set(run, this.change(benchmarkLog(plan, note.toString("utf8"))));
+    this.working = { run, written: 1, ends: BENCHMARK_START + plan.totalSeconds };
+    return answer(`${BENCHMARK_START} start`);
+  }
+
+  private read(run: string, from: string): string {
+    this.onRead();
+    const log = this.logs.get(run);
+    if (log === undefined) return "@@gone";
+    const { working } = this;
+    if (working?.run === run) {
+      const next = log.findIndex(
+        (line, n) => n >= working.written && / (end|done|stopped|tools)( |$)/.test(line),
+      );
+      working.written = next === -1 ? log.length : next + 1;
+      if (working.written === log.length) this.working = undefined;
+    }
+    const written = this.working?.run === run ? this.working.written : log.length;
+    return ["@@log", ...log.slice(Number(from) - 1, written), "@@end"].join("\n");
+  }
+
+  private stop(only: string, forget: string): string {
+    const { working } = this;
+    const lines: string[] = [];
+    if (working !== undefined && only !== "" && only !== working.run) {
+      return `running ${working.run} ${working.ends}\nother`;
+    }
+    if (working !== undefined) {
+      const at = BENCHMARK_START + 60;
+      const log = (this.logs.get(working.run) ?? []).slice(0, working.written);
+      this.logs.set(working.run, [...log, `${at} stopped asked`, `${at} cleaned`, `${at} done`]);
+      this.working = undefined;
+      lines.push(...this.left, "removed");
+    } else lines.push(...this.left, this.left.length > 0 ? "removed" : "nothing");
+    if (forget !== "") this.logs.delete(forget);
+    return lines.join("\n");
+  }
+}

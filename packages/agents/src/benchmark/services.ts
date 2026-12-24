@@ -322,7 +322,7 @@ function redisLike(where: BenchmarkServiceStep["in"], tool: string): ServiceBenc
     settings: ({ options }) =>
       Object.fromEntries(Object.entries(options).filter(([name]) => name !== "grants")),
     steps: () => [measure("run", where, redisLoad(tool), { limitSeconds: 90 })],
-    seconds: 45,
+    seconds: 30,
     writesMb: 200,
     read: { run: redisCsv },
     figures: {
@@ -508,7 +508,7 @@ const elastic = (kind: "opensearch" | "elasticsearch", user: string): ServiceBen
   search(
     kind,
     `-a "${user}:$S_PASSWORD" --rand-regex-url 'http://127.0.0.1:9200/bench/_search\\?q=body:${WORD_PATTERN}'`,
-    { readySeconds: 180, seconds: 125 },
+    { readySeconds: 180, seconds: 100 },
   );
 
 const NEO4J_SCRIPT = `import base64, json, os, time, urllib.request
@@ -544,7 +544,7 @@ const NEO4J: ServiceBenchmark = {
       ),
     ),
   ],
-  seconds: 140,
+  seconds: 90,
   writesMb: 500,
   read: { add: added, query: oha("query") },
   figures: {
@@ -687,7 +687,7 @@ ${clickhouse("clickhouse-client", `--time -q "INSERT INTO bench SELECT number, t
       ),
     ];
   },
-  seconds: 90,
+  seconds: 60,
   writesMb: 500,
   read: {
     add: (output) => [
@@ -755,7 +755,7 @@ const RABBITMQ: ServiceBenchmark = {
       memoryMb: JVM_TOOLS_MB,
     }),
   ],
-  seconds: 105,
+  seconds: 90,
   writesMb: 2500,
   read: {
     run: (output) => [
@@ -867,7 +867,7 @@ const KAFKA_LIKE: ServiceBenchmark = {
       { memoryMb: JVM_TOOLS_MB, limitSeconds: 90 },
     ),
   ],
-  seconds: 110,
+  seconds: 80,
   writesMb: 1000,
   read: {
     in: (output) => [
@@ -907,19 +907,20 @@ export const SERVICE_BENCHMARKS: Readonly<Record<SelfHostedServiceKind, ServiceB
   meilisearch: search(
     "meilisearch",
     `-H "Authorization: Bearer $S_MASTER_KEY" --rand-regex-url 'http://127.0.0.1:7700/indexes/bench/search\\?q=${WORD_PATTERN}'`,
-    { readySeconds: 60, seconds: 70 },
+    { readySeconds: 60, seconds: 60 },
   ),
   typesense: search(
     "typesense",
     `-H "X-TYPESENSE-API-KEY: $S_API_KEY" --rand-regex-url 'http://127.0.0.1:8108/collections/bench/documents/search\\?query_by=body&q=${WORD_PATTERN}'`,
-    { readySeconds: 90, seconds: 70 },
+    { readySeconds: 90, seconds: 60 },
   ),
   clickhouse: CLICKHOUSE,
   neo4j: NEO4J,
   rabbitmq: RABBITMQ,
   nats: NATS,
   kafka: KAFKA_LIKE,
-  redpanda: KAFKA_LIKE,
+  // It took more than twice as long as Kafka on the same server.
+  redpanda: { ...KAFKA_LIKE, seconds: 150 },
   garage: GARAGE,
 };
 

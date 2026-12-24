@@ -495,6 +495,11 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       server.current?.kill("SIGKILL");
       await starting;
       expect(await stopBenchmark(server)).toMatchObject({ clean: true });
+      // One that had begun has a report, which waits its day.
+      const waiting = sh("sudo -n ls /run/opscrew-benchmark").out.trim().split("\n");
+      for (const run of waiting.filter((name) => name !== "")) {
+        expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
+      }
     }
     expectAsBefore();
   }, 600_000);

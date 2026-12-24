@@ -573,7 +573,7 @@ export function chooseTests(options: ChooseOptions): TestChoice {
       id: "game",
       title: "The game's own status query",
       code: "no-address",
-      why: "OpsCrew knows no query port of a game there: opscrew/plan.yaml has it as gameServer.agent.query.",
+      why: "OpsCrew knows no query port of a game there.",
     });
   }
   if (jobs.plain.has("sqlite")) {

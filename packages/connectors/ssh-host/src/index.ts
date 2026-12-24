@@ -174,7 +174,13 @@ export {
   BenchmarkTestSchema,
   benchmarkPlanHash,
 } from "./benchmark-plan";
-export { imagesOf, packagesFor, renderBenchmarkScript, secretVariable } from "./benchmark-script";
+export {
+  imagesOf,
+  packagesFor,
+  REPORT_WAIT_SECONDS,
+  renderBenchmarkScript,
+  secretVariable,
+} from "./benchmark-script";
 export {
   CANARY_ACTIONS,
   type CanaryAction,
