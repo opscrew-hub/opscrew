@@ -84,8 +84,8 @@ export function awsRegionMultiplier(region: string): number {
 export const AWS_UNIT_RATES_USD = {
   /** Public IPv4 address ($0.005/hr, global). */
   publicIpv4Monthly: 3.65,
-  /** NAT Gateway base ($0.045/hr) + 1 EIP ($3.65/mo), per AZ. */
-  natGatewayPerAzMonthly: 36.5,
+  /** NAT Gateway base ($0.045/hr) + 1 EIP ($3.65/mo). */
+  natGatewayMonthly: 36.5,
   /** Application Load Balancer base ($0.0225/hr) + ~1 LCU floor. */
   albBaseMonthly: 18.0,
   /** Lightsail Containers Nano ($7) / Micro ($10) / Small ($25). */
@@ -101,12 +101,10 @@ export const AWS_UNIT_RATES_USD = {
   /** RDS db.t4g.micro Single-AZ ($11.68 + $2.30 gp3 20 GB). */
   rdsMicroSingleAzMonthly: 14.0,
   rdsSmallSingleAzMonthly: 28.0,
-  /** Aurora Serverless v2 0 ACU auto-pause (storage floor ~$2) vs 0.5 ACU continuous (~$44). */
-  auroraServerlessPauseMonthly: 2.0,
-  auroraServerlessHalfAcuMonthly: 44.0,
-  /** ElastiCache Valkey cache.t4g.micro ($9.34) vs Serverless Valkey floor ($6.13). */
+  /** Each GB of RDS gp3 storage over those 20, Single-AZ ($0.115/GB-month). */
+  rdsGp3GbMonthly: 0.115,
+  /** ElastiCache for Valkey, one cache.t4g.micro node. */
   valkeyNodeMicroMonthly: 9.34,
-  valkeyServerlessFloorMonthly: 6.13,
   /** Secrets Manager single bundled JSON secret ($0.40/mo) vs SSM Parameter Store Standard ($0). */
   secretsManagerSingleMonthly: 0.4,
   ssmStandardMonthly: 0,
@@ -264,6 +262,19 @@ export function ec2HostMonthlyUsd(
   return roundUsd(regionalUsd(local, region) + (ipv4 ? AWS_UNIT_RATES_USD.publicIpv4Monthly : 0));
 }
 
+/** A load balancer with its public IPv4 addresses, one in each of its two zones. */
+export function albMonthlyUsd(region: string): number {
+  const { albBaseMonthly, publicIpv4Monthly } = AWS_UNIT_RATES_USD;
+  return roundUsd(regionalUsd(albBaseMonthly, region) + 2 * publicIpv4Monthly);
+}
+
+/** The one NAT Gateway OpsCrew makes for its own network; a network the user has keeps its own. */
+export function natMonthlyUsd(target: AwsNetworkShape & Pick<AwsTarget, "region">): number {
+  return awsBehindNat(target) && target.pins?.existingVpcId === undefined
+    ? regionalUsd(AWS_UNIT_RATES_USD.natGatewayMonthly, target.region)
+    : 0;
+}
+
 const EC2_PRICES_URL = "https://aws.amazon.com/ec2/pricing/on-demand/";
 
 /** Lightsail container power prices per node, from `AWS_UNIT_RATES_USD`. */
@@ -280,7 +291,7 @@ const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
  *
  * - `ecs-fargate`: the web tasks and each worker copy at its own size (`ecsWorkerCopiesMb`) at the
  *   architecture's Fargate rate, the ALB (`alb`) and a public IPv4 address per task (none behind
- *   the NAT Gateway) plus one.
+ *   the NAT Gateway).
  * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume, and its public IPv4
  *   address unless it sits behind the NAT Gateway, `awsBehindNat`), and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
@@ -296,7 +307,7 @@ export function awsComputeMonthlyPrice(
   const arch = awsComputeArchitecture(target);
   const num = (key: string, fallback: number) =>
     typeof cfg[key] === "number" ? (cfg[key] as number) : fallback;
-  const alb = cfg.alb !== false ? regionalUsd(AWS_UNIT_RATES_USD.albBaseMonthly, region) : 0;
+  const alb = cfg.alb !== false ? albMonthlyUsd(region) : 0;
   const instanceType = (fallback: string) =>
     typeof cfg.instanceType === "string" ? cfg.instanceType : fallback;
   const unpricedInstance = (type: string) =>
@@ -320,8 +331,8 @@ export function awsComputeMonthlyPrice(
         fargateTaskMonthlyUsd(cpu, num("memoryMb", 512), arch) * replicas +
         workers.reduce((sum, w) => sum + fargateTaskMonthlyUsd(w.cpu, w.memoryMb, arch), 0);
       // A public IPv4 address per task, web and worker alike (assign_public_ip), unless the tasks
-      // sit behind the NAT Gateway with none (#87); and one more, as every estimate counts.
-      const addresses = (awsBehindNat(target) ? 0 : replicas + workers.length) + 1;
+      // sit behind the NAT Gateway with none (#87).
+      const addresses = awsBehindNat(target) ? 0 : replicas + workers.length;
       return withNote(
         regionalUsd(usd, region) + alb + AWS_UNIT_RATES_USD.publicIpv4Monthly * addresses,
         undefined,
@@ -423,7 +434,7 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
       monthlyUsd: roundUsd(comp.monthlyCostUsd),
       notes: comp.why,
     });
-    if (key === "network" && comp.config.natGateway === true) {
+    if (key === "network" && comp.monthlyCostUsd > 0) {
       warnings.push(
         `NAT Gateway is enabled (~$${roundUsd(comp.monthlyCostUsd)}/mo + $0.045/GB processed). Set \`pins.noNat: true\` or switch to the \`lean\` preset to avoid NAT charges.`,
       );

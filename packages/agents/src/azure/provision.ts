@@ -16,6 +16,7 @@ import path from "node:path";
 import type {
   IacApplyResult,
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
   PlanSummary,
@@ -33,9 +34,19 @@ import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
+import {
+  gatherManagedValues,
+  hasManagedValues,
+  type ManagedStore,
+  managedBuildInputs,
+  managedValuesText,
+  storeManagedValues,
+} from "../provision/managed-values";
+import { managedCloudVariableInputs } from "../provision/publish";
+import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { provisionCommand, writeManagedSecrets } from "../shared/managed-cloud";
+import { previousOutputs, provisionCommand } from "../shared/managed-cloud";
 import {
   appRecord,
   type ManagedDnsRecord,
@@ -58,6 +69,11 @@ export interface RunAzureProvisionOptions extends AzurePluginOptions {
   readonly engine: IacEngine;
   readonly githubRepo: string;
   readonly plan?: DeployPlan;
+  /**
+   * How provision asks for the app's values (issue #540). Without it, `secrets` are written as they
+   * are and nothing is gathered.
+   */
+  readonly valueServices?: Pick<ProvisionServices, "askEnv" | "askEnvBatch">;
   readonly secrets?: readonly ManagedCloudSecretWrite[];
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
@@ -90,6 +106,20 @@ export interface AzureProvisionResult {
    * `opscrew provision --approve <hash>` applies that very plan.
    */
   readonly bindingPlanHash?: string;
+}
+
+/** Where the app's values go. */
+const STORE = "Azure Key Vault";
+
+/** Where the app's values go: `connector` writes them. */
+export function azureValueStore(connector: ManagedCloudConnector, region: string): ManagedStore {
+  return {
+    provider: "azure",
+    connector,
+    region,
+    store: STORE,
+    writes: (list) => list.map((one) => ({ store: "key-vault", ...one })),
+  };
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -198,6 +228,29 @@ export async function runAzureProvision(
     );
   }
 
+  const again = await provisionCommand(deps);
+  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
+  /** The connector for the vault that `outputs` name. */
+  const vaultOf = (outputs: Readonly<Record<string, unknown>>) =>
+    typeof outputs.key_vault_uri === "string" && options.connector === undefined
+      ? resolveAzureConnector(plugin, deps, {
+          ...options,
+          envOverrides: { AZURE_KEY_VAULT_URL: outputs.key_vault_uri },
+        })
+      : connector;
+  const values = await gatherManagedValues(deps, {
+    plan,
+    plugin,
+    connector: vaultOf(await previousOutputs(options.engine, infraDir, deps.env)),
+    region: target.region,
+    appUrl: ({ app_fqdn: host }) =>
+      typeof host === "string" && host !== "" ? `https://${host}` : undefined,
+    planOnly: options.planOnly === true,
+    ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
+    ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
+    again,
+  });
+
   const domain = plan.dns.domain;
   const bindable =
     domain !== undefined &&
@@ -230,7 +283,6 @@ export async function runAzureProvision(
   /** Where the domain points: the environment's IP at a Container App's apex, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
     apexIp ? outputs.static_ip : outputs.app_fqdn;
-  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   let bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
@@ -252,6 +304,9 @@ export async function runAzureProvision(
     environment: deps.paths.environment,
     target,
     branch: plan.cicd.branch,
+    ...(values.names.length > 0 ? { secretNames: values.names } : {}),
+    ...managedBuildInputs(plan, values),
+    ...managedCloudVariableInputs(plan),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
   });
   safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
@@ -278,7 +333,7 @@ export async function runAzureProvision(
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
       containerPort: requireWebProcess(plan, "the Azure render").port,
-      secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+      secretNames: values.names,
       ...managedRenderInputs(plan),
     });
     for (const file of hclFiles) safeRepoPath(infraDir, file.path);
@@ -329,20 +384,21 @@ export async function runAzureProvision(
     // Saved like a server target's plan, so the hash shown can be approved by a later run.
     await saveManagedPlan(deps, planned, policyResults);
 
-    // Secret values are written only after an approved apply, so with secrets the plan is asked
-    // and applied even when it changes nothing.
-    const nothing = planChangesNothing(planSummary) && (options.secrets?.length ?? 0) === 0;
+    // The app's values are written only after an approved apply, so with one to write the plan is
+    // asked and applied even when it changes nothing. The binding's round has none left to write.
+    const earlier = await options.engine.output(infraDir, { env: deps.env });
+    const nothing =
+      planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
     if (options.planOnly === true || nothing) {
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
       // What an earlier apply left in the state.
-      const outputs = await options.engine.output(infraDir, { env: deps.env });
-      return { planSummary, policyResults, outputs };
+      return { planSummary, policyResults, outputs: earlier };
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${binding ? "" : await managedValuesText(values, earlier, STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
@@ -395,35 +451,17 @@ export async function runAzureProvision(
   let bindingPlanHash: string | undefined;
   let applyResult = last.applyResult;
 
-  let writtenSecretNames: readonly string[] = [];
-  if (applyResult !== undefined && options.secrets !== undefined && options.secrets.length > 0) {
-    deps.reporter.step(
-      `Writing ${options.secrets.length} secret(s) out-of-band to Azure Key Vault (never stored in Terraform state)`,
-    );
-    const kvUri =
-      typeof applyResult.outputs.key_vault_uri === "string"
-        ? applyResult.outputs.key_vault_uri
-        : undefined;
-    const secretConnector =
-      kvUri !== undefined && options.connector === undefined
-        ? resolveAzureConnector(plugin, deps, {
-            ...options,
-            envOverrides: { AZURE_KEY_VAULT_URL: kvUri },
-          })
-        : connector;
-    writtenSecretNames = await writeManagedSecrets(deps, {
-      provider: "azure",
-      connector: secretConnector,
-      region: target.region,
-      store: "Azure Key Vault",
-      writes: options.secrets,
-      names: options.secrets.map((secret) => secret.name),
-      action: "azure-secrets-write",
-      hash: last.planSummary.planHash,
-      detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
-      again: await provisionCommand(deps),
-    });
-  }
+  const writtenSecretNames =
+    applyResult === undefined
+      ? []
+      : await storeManagedValues(deps, {
+          ...azureValueStore(vaultOf(applyResult.outputs), target.region),
+          values,
+          outputs: applyResult.outputs,
+          action: "azure-secrets-write",
+          hash: last.planSummary.planHash,
+          again,
+        });
 
   const planOnly = options.planOnly === true;
   const address = addressOf(last.outputs);

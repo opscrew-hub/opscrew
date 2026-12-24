@@ -5,6 +5,7 @@ import {
   type AwsTarget,
   AzureComputeKindSchema,
   GcpComputeKindSchema,
+  type GcpTarget,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { awsHostFiles } from "../aws/host";
@@ -54,16 +55,24 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
     const aws = await loadAwsPlugin(deps, options);
     const awsSets: ManagedCloudRenderedFile[][] = [];
     for (const preset of PRESETS) {
-      const base = aws.designTarget?.({
-        facts,
-        requirements: {
-          provider: "aws",
-          region: "eu-central",
-          domain: "shop.example.com",
-          expectedMonthlyUsers: "<1k",
-        },
-        preset,
-      }).target;
+      const design = (services: typeof facts.services) =>
+        aws.designTarget?.({
+          facts: { ...facts, services },
+          requirements: {
+            provider: "aws",
+            region: "eu-central",
+            domain: "shop.example.com",
+            expectedMonthlyUsers: "<1k",
+          },
+          preset,
+        }).target as AwsTarget;
+      const storage = {
+        service: "s3-cloudfront-oac",
+        why: "The bucket of an app that OpsCrew 0.2.17 or before designed.",
+        monthlyCostUsd: 0.5,
+        config: {},
+        alternatives: [],
+      };
       // Classic Lambda runs event jobs only and has no web root of its own to render.
       // CloudFront in front of ECS adds `cloudfront.tf`, which must go again when it's turned off.
       const variants = [
@@ -73,7 +82,13 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
         ["compute.service=ecs-fargate", "edge.httpsListener=true", "pins.cloudFront=true"],
       ];
       for (const setFlags of variants) {
-        const target = aws.applyOverrides?.({ target: base, setFlags }).target as AwsTarget;
+        // Lambda and Lightsail don't reach a database or cache in the app's own network.
+        const alone = /lambda-web|lightsail/.test(setFlags[0] ?? "");
+        const base = design(alone ? [] : facts.services);
+        const target = aws.applyOverrides?.({
+          target: { ...base, components: { ...base.components, storage } },
+          setFlags,
+        }).target as AwsTarget;
         awsSets.push([
           ...(aws.renderHcl?.({
             appName: "shop",
@@ -129,11 +144,20 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
     const gcp = await loadGcpPlugin(deps, options);
     const gcpSets: ManagedCloudRenderedFile[][] = [];
     for (const preset of PRESETS) {
-      const base = gcp.designTarget?.({
+      const designed = gcp.designTarget?.({
         facts,
         requirements: { provider: "gcp", region: "eu-central", domain: "shop.example.com" },
         preset,
-      }).target;
+      }).target as GcpTarget;
+      // The bucket of an app an earlier OpsCrew made one for.
+      const storage = {
+        service: "gcs",
+        why: "kept",
+        alternatives: [],
+        monthlyCostUsd: 1,
+        config: {},
+      };
+      const base = { ...designed, components: { ...designed.components, storage } };
       for (const compute of GcpComputeKindSchema.options) {
         const target = gcp.applyOverrides?.({
           target: base,
@@ -148,6 +172,8 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             dnsProvider: "cloudflare",
             githubRepo: "acme/shop",
             containerPort: 3000,
+            secretNames: ["APP_SECRET"],
+            stateResources: ['google_secret_manager_secret.app["APP_SECRET"]'],
           }) ?? []),
         ]);
       }

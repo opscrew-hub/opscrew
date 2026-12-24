@@ -107,7 +107,7 @@ export function ecsEc2Capacity(target: AwsComputeShape): AwsEcsEc2Capacity {
 
 /** What `awsBehindNat` reads: the network's design config and the pins. */
 export type AwsNetworkShape = {
-  readonly pins?: Pick<AwsPins, "noNat">;
+  readonly pins?: Pick<AwsPins, "noNat" | "existingVpcId">;
   readonly components: { readonly network?: Pick<AwsComponentDecision, "config"> };
 };
 

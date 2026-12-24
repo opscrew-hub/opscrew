@@ -575,12 +575,9 @@ In both cases the other way out is a server target, chosen in `npx opscrew inter
 
 ### Symfony's `DEFAULT_URI`
 
-- **With a domain,** OpsCrew sets `DEFAULT_URI` to `https://<domain>` and `APP_ENV` to `prod`.
-- **Without a domain, you supply it.** The service's URL is known only once it runs, so design
-  warns. Give the app a domain in `npx opscrew interview` and run design again. Or, on AWS and
-  Google Cloud, after the first deploy: set `secret: true` on `DEFAULT_URI` in `app.env` of
-  `opscrew/plan.yaml`, set `DEFAULT_URI` to the URL in the environment you run
-  `npx opscrew provision` from, and run it again. On Azure the domain is the only way.
+OpsCrew sets `APP_ENV` to `prod` and `DEFAULT_URI` to the app's address: `https://<domain>` with a
+domain, otherwise the address the cloud gives the app. That one is known only once the
+infrastructure is there, so `npx opscrew provision` writes it after the apply.
 
 ## Troubleshooting
 

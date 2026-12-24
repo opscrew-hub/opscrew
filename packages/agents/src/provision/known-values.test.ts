@@ -481,15 +481,15 @@ describe.skipIf(!findExecutable("git"))("provision with older values than GitHub
 });
 
 describe.skipIf(!findExecutable("git"))("provision of an EC2 server's app (#580)", () => {
-  it.each(["no record", "an older one"])(
-    "stops before any change where this computer has %s",
-    async (kept) => {
+  it.each(["ec2-compose", "ecs-fargate"])(
+    "stops before any change with older values than its deploys have (now on %s)",
+    async (compute) => {
       const project = await createProject();
       const github = new FakeGitHub();
       const { deps, engine, services } = await managedCloudProject("aws", {
         root: project.root,
         runner: projectRunner(),
-        setFlags: ["compute.service=ec2-compose"],
+        setFlags: [`compute.service=${compute}`],
         deployed: false,
         env: { GITHUB_TOKEN: fakeSecret("github-token") },
         edit: (plan) => ({
@@ -498,16 +498,12 @@ describe.skipIf(!findExecutable("git"))("provision of an EC2 server's app (#580)
             ...plan.app,
             env: [{ name: "SESSION_SECRET", secret: true, source: "generated" }],
           },
-          deployment: { ...plan.deployment, lastApplyAt: "2026-10-11T12:00:00.000Z" },
         }),
       });
+      const setup = { api: github, owner: "acme", repo: "shop" };
+      await changeGenerated(deps, () => ({ env: { SESSION_SECRET: "older" } }));
+      await setSecretAt(deps, setup, { name: APP_ENV }, "SESSION_SECRET=older\n");
       await github.setActionsSecret("acme", "shop", APP_ENV, "SESSION_SECRET=running\n");
-      if (kept === "an older one") {
-        const setup = { api: github, owner: "acme", repo: "shop" };
-        await changeGenerated(deps, () => ({ env: { SESSION_SECRET: "older" } }));
-        await setSecretAt(deps, setup, { name: APP_ENV }, "SESSION_SECRET=older\n");
-        await github.setActionsSecret("acme", "shop", APP_ENV, "SESSION_SECRET=running\n");
-      }
       const work = runProvision(deps, { services: { ...services, github } });
       await expect(work).rejects.toThrow(/SESSION_SECRET.*Nothing was changed/s);
       expect(engine.planned).toEqual([]);

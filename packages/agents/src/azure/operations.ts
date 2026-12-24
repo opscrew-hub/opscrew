@@ -30,6 +30,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { addressUrl, readManagedAddress, readOwnId } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -46,6 +47,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { nothingToDestroy } from "../shared/managed-place";
 import {
   type AzurePluginOptions,
   loadAzurePlugin,
@@ -230,7 +232,11 @@ export async function runAzureDrift(
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const { port } = requireWebProcess(plan, "the Azure render");
   const plugin = await loadAzurePlugin(deps, options);
+  const connector = resolveAzureConnector(plugin, deps, options);
+  await requireManagedAccess(deps, plugin, connector);
+  const secretNames = await managedStoreNames(deps, plan, connector, target.region);
   /** The files with the domain bound or not: provision binds it once its records are in DNS. */
   const render = (rendered: AzureTarget) =>
     plugin.renderHcl({
@@ -241,13 +247,12 @@ export async function runAzureDrift(
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
-      containerPort: requireWebProcess(plan, "the Azure render").port,
-      secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+      containerPort: port,
+      secretNames,
       ...managedRenderInputs(plan),
     });
 
   const renders = [target, withBinding(target, false), withBinding(target, true)].map(render);
-  await requireManagedAccess(deps, plugin, resolveAzureConnector(plugin, deps, options));
   return managedDrift(deps, { plan, engine: options.engine, renders });
 }
 
@@ -552,7 +557,7 @@ export async function runAzureDestroy(
   });
 
   if (planSummary.changes.length === 0) {
-    deps.reporter.info("No Azure resources to destroy.");
+    await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
   // The outputs that name the domain's records, read before the destroy removes them.
@@ -573,6 +578,7 @@ export async function runAzureDestroy(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+  await forgetDatabaseLogin(deps, plan);
 
   const applyResult = await options.engine.apply(
     infraDir,

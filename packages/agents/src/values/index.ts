@@ -117,7 +117,7 @@ export function cloudValuesNote(plan: DeployPlan, flags: string): string | undef
   if (cloud === undefined) return undefined;
   return isCloudHost(plan)
     ? `The app's values are in its .env file on the ${cloud} server. OpsCrew doesn't record here which are set: \`opscrew provision${flags}\` takes them from this terminal or .env.`
-    : `The app's secrets are in ${cloud}'s own store. OpsCrew doesn't record here which are set: see them in the cloud's console, or write one with \`opscrew rotate app:<NAME>${flags}\`.`;
+    : `The app's values are in ${cloud}'s own store: see them in the cloud's console. \`opscrew provision${flags}\` takes a new one from this terminal or .env, and \`opscrew rotate app:<NAME>${flags}\` replaces a secret.`;
 }
 
 /**

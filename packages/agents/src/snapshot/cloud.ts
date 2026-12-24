@@ -17,6 +17,7 @@ import {
   managedDeployed,
   noManagedState,
 } from "../shared/managed-cloud";
+import { requireOwnPlace } from "../shared/managed-place";
 import type { SnapshotRun } from "./run";
 import type { SnapshotEntry, SnapshotServices, TakenSnapshot, TakeSnapshotOptions } from "./types";
 
@@ -99,6 +100,7 @@ export async function takeCloudSnapshot(
     );
   }
   const kind = engineOf(await requireDatabase(run));
+  await requireOwnPlace(deps, plan, { command: "snapshot" });
   const { provider } = plan.target;
   const taken =
     provider === "aws"

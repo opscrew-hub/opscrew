@@ -26,18 +26,18 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import { applyCloudChoices, withKeptGuardrails } from "../design/cloud-choices";
 import { designWorkers } from "../design/components";
-import {
-  managedPhpBuild,
-  managedPhpNotes,
-  managedSymfonyEnv,
-  planPhpFieldsNotUsed,
-} from "../design/managed-php";
+import { withDatabaseTls } from "../design/database-tls";
+import { withManagedApp } from "../design/managed-app";
+import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
-import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
+import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { designLossTexts } from "../shared/cloud-data";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
+import { managedAppServices } from "../shared/managed-services";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -58,6 +58,18 @@ const AWS_DNS_PROXIED = false;
 interface WorkerLoad {
   readonly tasks: number;
   readonly memoryMb: string | number;
+}
+
+/**
+ * `target` with the bucket an earlier OpsCrew planned for the app (0.2.17 and before): a design
+ * without it would have the next provision delete the bucket and its files.
+ */
+function withKeptBucket(target: AwsTarget, previous: DeployPlan | undefined): AwsTarget {
+  const storage =
+    previous?.target.provider === "aws" ? previous.target.components.storage : undefined;
+  return storage === undefined
+    ? target
+    : { ...target, components: { ...target.components, storage } };
 }
 
 /** The `WorkerLoad` of `workers`. */
@@ -102,6 +114,8 @@ function withWorkerTasks(
 }
 
 export interface RunAwsDesignOptions extends AwsPluginOptions {
+  /** Prices and plans without writing `opscrew/plan.yaml`. */
+  readonly preview?: true;
   /** Option id (`aws-lean` / `lean`, `aws-balanced` / `balanced`, `aws-production-ha` / `production-ha`). */
   readonly optionId?: string;
   /** Interactive option picker when `optionId` is not set. */
@@ -264,7 +278,7 @@ export async function runAwsDesign(
     });
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
-      AwsTargetSchema.parse(raw.target),
+      withKeptBucket(AwsTargetSchema.parse(raw.target), previous),
       load,
     );
     designedByPreset.set(preset, {
@@ -339,19 +353,28 @@ export async function runAwsDesign(
   if (baseDesign === undefined) {
     throw new OpsCrewError("INTERNAL", `Missing designed preset "${chosenPreset}".`);
   }
-  let finalTarget = baseDesign.target;
+  let finalTarget = withKeptGuardrails(baseDesign.target, previous);
   const warnings: string[] = [...baseDesign.costTrapWarnings];
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
   // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
   const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
-  if (cloudFlags.length > 0) {
-    const overridden = plugin.applyOverrides({
-      target: finalTarget,
-      setFlags: cloudFlags,
-      ...probeRuleOff,
-    });
+  const {
+    overridden,
+    choices,
+    deployed,
+    lines: kept,
+  } = await applyCloudChoices(deps, {
+    previous,
+    target: finalTarget,
+    setFlags: cloudFlags,
+    presetGiven: options.optionId !== undefined || options.choose !== undefined,
+    applyOverrides: (input) => plugin.applyOverrides({ ...input, ...probeRuleOff }),
+  });
+  lines.push(...kept);
+  for (const line of kept) deps.reporter.info(line);
+  if (overridden !== undefined) {
     finalTarget = AwsTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
     warnings.push(...overridden.warnings);
@@ -361,6 +384,19 @@ export async function runAwsDesign(
     );
     // A --set may have moved the app to ECS, or set compute.workerTasks: the plan's workers decide.
     finalTarget = withWorkerTasks(plugin, finalTarget, load).target;
+  }
+  finalTarget = { ...finalTarget, ...choices };
+  const tls = withDatabaseTls(finalTarget, {
+    services: managedAppServices(plugin, finalTarget),
+    facts,
+    deployed,
+    sha2: true,
+    set: "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
+  });
+  finalTarget = tls.target;
+  warnings.push(...tls.warnings);
+  if (deployed !== undefined && previous !== undefined) {
+    warnings.push(...(await designLossTexts(deps, previous, finalTarget)));
   }
   const names = running.map((worker) => worker.name);
   if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
@@ -379,7 +415,6 @@ export async function runAwsDesign(
     set: phpSet,
     facts,
     file: declaredPath,
-    ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),
   });
   lines.push(...php.lines);
   warnings.push(...php.warnings);
@@ -445,21 +480,14 @@ export async function runAwsDesign(
       : ("none" as const);
 
   const deployTagsMode = requirements.deployTags ?? "off";
-  const basePlan: DeployPlan = DeployPlanSchema.parse({
+  const cloudPlan: DeployPlan = DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: nowIso,
     updatedAt: nowIso,
     app: {
       ...planned,
-      port: facts.port ?? 3000,
-      healthPath: facts.healthEndpoint ?? "/health",
-      env: managedSymfonyEnv({
-        cloud: "aws",
-        compute: finalTarget.compute,
-        facts,
-        domain: requirements.domain,
-        env: keptAppEnv(awsAppEnv(rawFacts), previous, architecture?.generatedAt),
-      }),
+      port: appPortFor(facts),
+      env: [],
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     ...planEnvironment(envName, options.environment ?? previous?.environment),
@@ -495,6 +523,21 @@ export async function runAwsDesign(
     ...(keptSecurity === undefined ? {} : { security: keptSecurity }),
   });
 
+  // The app's own part, by the same rules as on a server (issue #540).
+  const app = await withManagedApp(deps, {
+    plan: cloudPlan,
+    facts,
+    declared,
+    previous,
+    analyzedAt: architecture?.generatedAt,
+    services: managedAppServices(plugin, finalTarget),
+  });
+  const basePlan = app.plan;
+  for (const warning of app.warnings) {
+    warnings.push(warning);
+    deps.reporter.warn(deps.redactor.redact(warning));
+  }
+
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const plan = applied.plan;
   // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
@@ -508,7 +551,7 @@ export async function runAwsDesign(
     deps.reporter.info(redacted);
   }
 
-  await writePlan(deps, deps.paths.files.plan, plan);
+  if (options.preview !== true) await writePlan(deps, deps.paths.files.plan, plan);
 
   const chosenOption = designOptions.find((o) => o.id === `aws-${chosenPreset}`);
   if (chosenOption === undefined) {
@@ -519,9 +562,11 @@ export async function runAwsDesign(
     cost: finalCost,
     fitsBudget: finalCost.monthly.amount <= requirements.budgetMonthly.amount,
   };
-  deps.reporter.success(
-    `Designed AWS ${finalTarget.preset} plan (${finalTarget.compute}, ${finalTarget.region}, ~$${finalCost.monthly.amount.toFixed(2)}/mo USD).`,
-  );
+  if (options.preview !== true) {
+    deps.reporter.success(
+      `Designed AWS ${finalTarget.preset} plan (${finalTarget.compute}, ${finalTarget.region}, ~$${finalCost.monthly.amount.toFixed(2)}/mo USD).`,
+    );
+  }
 
   return {
     options: designOptions.map((o) => (o.id === updatedChosen.id ? updatedChosen : o)),
@@ -534,43 +579,4 @@ export async function runAwsDesign(
     costLines: baseDesign.costLines,
     appliedOverrides,
   };
-}
-
-/**
- * The app's environment variables in the plan (#87): each one the code reads (not `PORT`, which
- * is the plan's own), a secret when it looks like one. Each is the user's to set: nothing on AWS
- * fills a value yet, not even a database URL for RDS. A variable with a code default may stay
- * unset, unless it is a secret (its default is a development placeholder).
- */
-function awsAppEnv(facts: ProjectFacts): DeployPlan["app"]["env"] {
-  return facts.envVars
-    .filter((variable) => variable.name !== "PORT")
-    .map((variable) => ({
-      name: variable.name,
-      secret: variable.secretLikely,
-      source: "user" as const,
-      ...(variable.hasDefault === true && !variable.secretLikely ? { optional: true } : {}),
-    }));
-}
-
-/**
- * The app's environment variables on a re-design: an earlier AWS plan's `app.env` stays as the
- * user left it (removals, hand-added variables, each one's settings), except that a name the
- * detection marks secret stays secret (fail closed, as the server design). Only variables an
- * `opscrew analyze` found after that plan was written are added. Without an earlier AWS plan, the
- * detected variables.
- */
-function keptAppEnv(
-  detected: DeployPlan["app"]["env"],
-  previous: DeployPlan | undefined,
-  analyzedAt: string | undefined,
-): DeployPlan["app"]["env"] {
-  if (previous?.target.provider !== "aws") return detected;
-  const secretNow = new Set(detected.filter((v) => v.secret).map((v) => v.name));
-  const kept = previous.app.env.map((v) => ({ ...v, secret: v.secret || secretNow.has(v.name) }));
-  const analyzedLater =
-    analyzedAt === undefined || Date.parse(analyzedAt) > Date.parse(previous.updatedAt);
-  if (!analyzedLater) return kept;
-  const known = new Set(kept.map((v) => v.name));
-  return [...kept, ...detected.filter((v) => !known.has(v.name))];
 }

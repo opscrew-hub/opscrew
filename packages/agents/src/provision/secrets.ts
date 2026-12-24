@@ -67,6 +67,7 @@ import { tokenFirstSeen } from "../rotate/record-tokens";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
   type AppEnvironment,
+  type AssembleAppEnvOptions,
   assembleAppEnv,
   copyServerAppEnv,
   dotenvLine,
@@ -100,7 +101,9 @@ import type { ProvisionServices } from "./types";
  * it is: the origin TLS values (`./origin-tls`), the private network's keys, the device logins'
  * passwords, the self-hosted monitoring's values, and a rotation's (feature 025): the generation of
  * each value (the two-computer guard's) and the values of earlier generations (an unfinished
- * rotation's values are in a file of their own), and a WordPress site's first admin (083, T8312).
+ * rotation's values are in a file of their own), a WordPress site's first admin (083, T8312), and
+ * the hosts of its cloud's database and cache it is connected to, and an unfinished update of an
+ * earlier OpsCrew's server (#540).
  */
 const KEPT_VALUES = [
   "originTls",
@@ -116,6 +119,8 @@ const KEPT_VALUES = [
   "generations",
   "history",
   "wordpressAdmin",
+  "managedHosts",
+  "earlierServer",
 ] as const;
 
 /** The self-hosted monitoring's values this computer keeps for an environment. */
@@ -224,6 +229,8 @@ export async function buildAppEnvironment(
      * does not stop: it is that rotation.
      */
     rotating?: true;
+    /** The app's cloud keeps its values (`AssembleAppEnvOptions.store`). */
+    store?: AssembleAppEnvOptions["store"];
   } = {},
 ): Promise<AppEnvironment> {
   // Provision may have changed the infrastructure already, but not the values.
@@ -286,6 +293,7 @@ export async function buildAppEnvironment(
     ...(previous ? { previous } : {}),
     ...(options.storage !== undefined ? { storage: options.storage } : {}),
     ...(options.storageServer !== undefined ? { storageServer: options.storageServer } : {}),
+    ...(options.store !== undefined ? { store: options.store } : {}),
     ...(recorded !== undefined
       ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
       : {}),
@@ -317,6 +325,7 @@ export async function buildAppEnvironment(
     `${JSON.stringify({ ...environment.generated, ...kept })}\n`,
   );
   await registerAppSecrets(deps, plan, environment);
+  if (options.store !== undefined) return environment;
   if (options.portainer === true) reportUnsetStackVariables(deps, environment);
   else reportUnsetVariables(deps, environment);
   return environment;
@@ -1637,6 +1646,8 @@ export async function setDeploySecrets(
     checkServer?: string;
     /** What the approval says of the values instead of the app environment's names. */
     about?: string;
+    /** What else the approval says of the app's values. */
+    notes?: readonly string[];
     /** Deploy secrets (unprefixed names) that stay although this set does not hold them. */
     keep?: readonly string[];
   } = {},
@@ -1692,6 +1703,7 @@ export async function setDeploySecrets(
           ]),
       options.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
+      ...(options.notes ?? []),
       ...(same.size > 0
         ? [
             "Not stored again, since GitHub has them with the same values (names only):",

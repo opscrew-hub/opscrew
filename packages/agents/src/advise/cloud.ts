@@ -31,7 +31,7 @@ interface CloudAdvice {
 
 /** Where each cloud's own advice goes, and the design settings that follow it. */
 const ADVICE: Readonly<Record<string, { category: ProposalCategory; settings?: string }>> = {
-  "aws-avoid-nat-gateway": { category: "cost", settings: "--set pins.noNat=true" },
+  "aws-avoid-nat-gateway": { category: "cost", settings: "--set network.natGateway=false" },
   "aws-over-budget": { category: "cost" },
   "aws-container-insights-lean": {
     category: "cost",

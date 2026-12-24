@@ -255,14 +255,7 @@ export function environmentQuestions(
 ): EnvironmentQuestion[] {
   const { prodPlan, base, environments } = context;
   const machines = context.runnerHosts ?? [];
-  // On prod's cloud too, whose package this project has then.
-  const cloud = prodPlan.target.provider;
-  const interview = buildQuestions(
-    facts,
-    base,
-    [],
-    isManagedCloudProvider(cloud) ? { managedProviders: [cloud] } : {},
-  );
+  const interview = buildQuestions(facts, base);
   const asked = (id: QuestionId) => interview.find((q) => q.id === id) as Question;
   const provider = asked("provider");
   const { default: _baseDomainDefault, ...domainQuestion } = asked("domain");
@@ -273,6 +266,10 @@ export function environmentQuestions(
       ...provider,
       id: "provider",
       prompt: `Where should the ${name} environment run?`,
+      // Among AWS, Azure and Google Cloud only prod's own.
+      options: (provider.options ?? []).filter(
+        ({ value }) => !isManagedCloudProvider(value) || value === prodPlan.target.provider,
+      ),
       // A site's environments run where prod does.
       default:
         name === "dev" && !isServerlessProvider(prodPlan.target.provider)

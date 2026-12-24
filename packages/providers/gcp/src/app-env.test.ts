@@ -47,14 +47,14 @@ function compute(
 }
 
 describe("083 T8311 the app's plain environment on Cloud Run", () => {
-  it("renders each variable, sorted, before the secrets; the stop grace changes nothing", () => {
+  it("renders each variable, sorted, and no secret; the stop grace changes nothing", () => {
     const hcl = compute(target(), {
       appEnv: { OPSCREW_PHP_MEMORY_LIMIT: "256M", APP_ENV: "prod" },
       secretNames: ["APP_SECRET"],
       stopGraceSeconds: 120,
     });
     expect(hcl).toMatch(
-      /env \{\n\s+name {2}= "APP_ENV"\n\s+value = "prod"\n\s+\}\n\n\s+env \{\n\s+name {2}= "OPSCREW_PHP_MEMORY_LIMIT"\n\s+value = "256M"\n\s+\}\n\n\s+env \{\n\s+name = "APP_SECRET"\n\s+value_source/,
+      /env \{\n\s+name {2}= "APP_ENV"\n\s+value = "prod"\n\s+\}\n\n\s+env \{\n\s+name {2}= "OPSCREW_PHP_MEMORY_LIMIT"\n\s+value = "256M"\n\s+\}\n {4}\}/,
     );
     expect(hcl).toBe(
       compute(target(), {
