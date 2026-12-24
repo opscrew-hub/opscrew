@@ -3352,6 +3352,8 @@ interface AppServerChanges {
   webSources?: "change" | "unknown";
   /** A resize: the server's new type. */
   resizeTo?: string;
+  /** The files have the server on a private network, which a run that only planned it wrote too. */
+  networkInFiles?: true;
 }
 
 /**
@@ -3362,9 +3364,9 @@ interface AppServerChanges {
  * otherwise from the files of the last run (`renderedServers`, as the disk check reads them), and
  * again from the plan it makes ({@link unseenServerChange}). The web ports' sources:
  * {@link webSourcesOf}. A private network: only the run that makes it, when the last run's
- * `main.tf` put no server on one, so not after a run that only planned it. Without the last run's
- * `terraform.tfvars.json` (committed with the repository, so rarely missing) only an approved saved
- * plan says what this run does to the server.
+ * `main.tf` put no server on one; when it did, the server itself says whether it is on one
+ * (`networkInFiles`). Without the last run's `terraform.tfvars.json` (committed with the
+ * repository, so rarely missing) only an approved saved plan says what this run does to the server.
  */
 async function appServerChanges(
   deps: PhaseDeps,
@@ -3409,9 +3411,8 @@ async function appServerChanges(
   const changes: AppServerChanges = { ...web, ...(resizeTo !== undefined ? { resizeTo } : {}) };
   if (plan.network !== undefined) {
     const main = await readTextIfExists(join(root, rootMainFile(plan)));
-    if (main?.includes("wireguard_port") !== true) {
-      return { what: "putting the server on a private network", ...changes };
-    }
+    if (main?.includes("wireguard_port") !== true) return { what: NETWORKING, ...changes };
+    changes.networkInFiles = true;
   }
   if (enablingLb) return { what: "enabling a managed cloud load balancer", ...changes };
   return changes;
@@ -3419,6 +3420,9 @@ async function appServerChanges(
 
 /** A replace of the app's server, as `requireNoOtherApps` words it. */
 const REPLACING = "replacing the server";
+
+/** The app's server becoming a member of a private network, as `requireNoOtherApps` words it. */
+const NETWORKING = "putting the server on a private network";
 
 /**
  * The replace or resize of the app's server in the infrastructure plan `made` that the look before
@@ -3476,6 +3480,20 @@ async function webSourcesRefused(
   const found = await otherAppsOnServer(deps, reach, { services });
   if (!found.reached || found.unreadable.length > 0) return true;
   return servesWeb(plan) && webSourcesMisfit(plan, found.apps).length > 0;
+}
+
+/**
+ * Whether the server is on no private network of OpsCrew's yet, by the server itself: a provider's
+ * plan doesn't show it where the firewall is the server's own. One that can't be looked at doesn't
+ * count, since a server on a network may answer there alone.
+ */
+async function offPrivateNetwork(
+  deps: PhaseDeps,
+  reach: DeployPlan,
+  services: OtherAppsServices,
+): Promise<boolean> {
+  const found = await otherAppsOnServer(deps, reach, { services });
+  return found.reached && found.onPrivateNetwork === false;
 }
 
 /**
@@ -3686,7 +3704,12 @@ async function requireRoomForOtherApps(
     const doubt = await webSourcesDoubt(deps, plan, reach, services);
     if (doubt !== undefined) deps.reporter.warn(doubt);
   }
-  const what = webRefused ? WEB_SOURCES : changes.what;
+  const what = webRefused
+    ? WEB_SOURCES
+    : (changes.what ??
+      (changes.networkInFiles && (await offPrivateNetwork(deps, reach, services))
+        ? NETWORKING
+        : undefined));
   if (what !== undefined) {
     // Past it, no app runs there that a resize could leave too little memory.
     await requireNoOtherApps(deps, reach, what, again, { skip, services });
