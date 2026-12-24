@@ -788,7 +788,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       expect(s.github.deleted).toHaveLength(SECRET_NAMES.length);
       const { deployment } = await readArtifact("plan", s.deps.paths.files.plan);
       expect(deployment.destroyedAt).toBeDefined();
-      expect(await readPoolRecord(s.deps.paths)).toEqual({ ...POOL_RECORD, emptied: true });
+      expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
       expect(s.pool.deleted).toEqual(["web-9"]);
 
       approve = true;

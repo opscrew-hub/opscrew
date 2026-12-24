@@ -55,6 +55,13 @@ async function installedPool(deps: PhaseDeps, plan: DeployPlan): Promise<PoolAt 
   return record ?? plan.scaling?.pool;
 }
 
+/** The variables that hold the credential of a pool at `pool`'s provider; none where it has none. */
+export function poolTokenVariables(pool: Pick<PoolAt, "provider">): readonly string[] {
+  return (
+    CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === pool.provider)?.controllerToken?.envVars ?? []
+  );
+}
+
 /** Reads the credential of `plan`'s app for `pool`; undefined without a pool OpsCrew can create for. */
 export function poolAccess(
   deps: PhaseDeps,
@@ -62,11 +69,10 @@ export function poolAccess(
   pool: PoolAt | undefined,
 ): PoolAccess | undefined {
   if (pool === undefined) return undefined;
-  const envVars = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === pool.provider)?.controllerToken
-    ?.envVars;
+  const envVars = poolTokenVariables(pool);
   const provider = cloudProvider(pool.provider);
   const { serverPool } = provider;
-  if (envVars === undefined || serverPool === undefined) return undefined;
+  if (envVars.length === 0 || serverPool === undefined) return undefined;
   const values = envVars.map((name) => [name, deps.env[name]?.trim() ?? ""] as const);
   for (const [name, value] of values) if (value !== "") deps.redactor.addLiteral(value, name);
   return {

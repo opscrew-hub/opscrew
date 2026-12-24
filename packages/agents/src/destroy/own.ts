@@ -57,10 +57,10 @@ import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
 import {
   createdServersLine,
   deletePoolOfLostServer,
-  forgetEmptiedPool,
   type PoolRemovalInput,
   previewCreatedServers,
   removeCreatedServers,
+  settleEmptiedPool,
 } from "../provision/pool-removal";
 import {
   deleteRegistrations,
@@ -1350,6 +1350,7 @@ export async function destroyOwnServer(
         ...poolRemoval,
         plan,
         appDeleted: gone && vm?.released === false,
+        appGoesNext: !gone && vm?.released === false,
       }).catch(async (error: unknown) => {
         if (bucket !== undefined) await discardBucketDeletion(bucket);
         throw error;
@@ -1598,6 +1599,7 @@ export async function destroyOwnServer(
   // 7. Deploy secrets (tunnel ones included) and OpsCrew's record of the deployment
   let secretsRemoved: string[] = [];
   let current = plan;
+  let poolStopped: OpsCrewError | undefined;
   /** At home: the outside check's workflow, while no pull request removes it. */
   let homeLeft: string[] = [];
   if (removeApp) {
@@ -1610,6 +1612,11 @@ export async function destroyOwnServer(
     // The address DNS pointed at goes; the login and the confirmed host key stay (the server stays).
     // The extra servers OpsCrew deleted are forgotten.
     await forgetExtraCloudServers(deps, plan, snapshots);
+    if (vm?.released === false) {
+      const settled = await settleEmptiedPool(deps, { ...poolRemoval, plan });
+      poolApprovals.push(...settled.approvals);
+      poolStopped = settled.stopped;
+    }
     const approvals = [
       ...machines.map((outcome) => outcome.approval),
       ...poolApprovals,
@@ -1637,7 +1644,6 @@ export async function destroyOwnServer(
       await removeMailcowSecrets(deps.paths);
     }
     if (vm !== undefined) {
-      if (!vm.released) await forgetEmptiedPool(deps);
       // The server is gone: its login and the interview's answers about it go too.
       await recordOwnServer(deps.paths, undefined);
       await recordCreatedServer(deps.paths, undefined);
@@ -1781,6 +1787,7 @@ export async function destroyOwnServer(
   // A second app's public ports in the cloud firewall, which only the first app's plan closes.
   if (removeApp) remaining.push(...(await removedAppPortsLines(deps, plan)));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
+  if (poolStopped !== undefined) throw poolStopped;
   failIfBucketListed(bucketDeleted);
   return {
     destroyed,

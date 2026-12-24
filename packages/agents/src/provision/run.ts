@@ -1895,7 +1895,8 @@ async function provisionFlow(
       // user ordered is adopted, by the id the approved plan holds.
       beforeApply: async (saved) => {
         await first.hooks.beforeApply(saved);
-        // The program that deletes a pool's servers goes with the app's server: they go first.
+        // The program that deletes a pool's servers goes with the app's server: they go first. An
+        // emptied pool's list is read after it (7c-2), when no program makes any more.
         const emptied = (await readPoolRecord(deps.paths))?.emptied === true;
         if (replacesAppServer(plan, saved) && !emptied) {
           const given = `${rerun} --approve ${saved.planHash}${removalConfirmPhrase(plan, saved)

@@ -28,10 +28,10 @@ import { requireNoCloudflareMove } from "../provision/guard";
 import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import {
   createdServersLine,
-  forgetEmptiedPool,
   type PoolRemovalInput,
   previewCreatedServers,
   removeCreatedServers,
+  settleEmptiedPool,
 } from "../provision/pool-removal";
 import { placeWords } from "../retarget/sides";
 import {
@@ -942,6 +942,7 @@ async function destroyDeployment(
     what: "everything",
     phase: "provision",
     appDeleted: !serverInState && cancelTerm(provider) === undefined,
+    appGoesNext: serverInState && cancelTerm(provider) === undefined,
     services,
   };
   const pool =
@@ -988,6 +989,7 @@ async function destroyDeployment(
   let protection: Awaited<ReturnType<typeof liftProtection>>;
   let current = plan;
   let poolApprovals: ApprovalRecord[] = [];
+  let poolStopped: OpsCrewError | undefined;
   let ownApprovals: ApprovalRecord[] = [];
   let monitoringApprovals: ApprovalRecord[] = [];
   let mailDnsApproval: ApprovalRecord | undefined;
@@ -1034,7 +1036,11 @@ async function destroyDeployment(
       serverIds,
     });
     serverGone = true;
-    if (serverInState && cancelTerm(provider) === undefined) await forgetEmptiedPool(deps);
+    if (poolRemoval.appGoesNext === true) {
+      const settled = await settleEmptiedPool(deps, poolRemoval);
+      poolApprovals.push(...settled.approvals);
+      poolStopped = settled.stopped;
+    }
     if (bucket !== undefined && bucket.bucket.provider !== "r2") {
       bucketDeleted = await deleteBucket(bucket, {
         ...(services.sleep ? { sleep: services.sleep } : {}),
@@ -1126,6 +1132,7 @@ async function destroyDeployment(
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
+  if (poolStopped !== undefined) throw poolStopped;
   failIfBucketListed(bucketDeleted);
   return {
     ...(snapshotId !== undefined ? { snapshotId } : {}),

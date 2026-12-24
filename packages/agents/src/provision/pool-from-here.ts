@@ -21,6 +21,7 @@ import type {
   PoolResource,
   RemoteExec,
   ServerPoolApi,
+  UserFacingError,
 } from "@opscrew/contracts";
 import {
   errorText,
@@ -46,7 +47,7 @@ import {
 import { appServerShell } from "../shared/server-address";
 import { clearApprovedControllerHash } from "../status/controllers";
 import { autoscaleConfirmPhrase } from "./autoscale";
-import { type PoolAccess, poolAccess, probePool } from "./autoscale-pool";
+import { type PoolAccess, poolAccess, poolTokenVariables, probePool } from "./autoscale-pool";
 import { deployLogin } from "./origin-tls";
 import type { ProvisionServices } from "./types";
 
@@ -105,9 +106,15 @@ export function poolQuestion(app: string): string {
 }
 
 /** How the user ends it by hand when OpsCrew can't. */
-function byHand(deps: Pick<PhaseDeps, "paths">, record: PoolRecord): string {
+function byHand(
+  deps: Pick<PhaseDeps, "paths">,
+  { plan, record }: Pick<PoolFromHereInput, "plan" | "record">,
+): string {
+  // Without the record, slots with keys in the plan would name the pool again.
+  const fromPlan =
+    plan.scaling?.pool === undefined ? "" : " and take scaling.pool out of opscrew/plan.yaml";
   const { displayName, consoleUrl } = cloudProvider(record.provider);
-  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))}.`;
+  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))}${fromPlan}.`;
 }
 
 /**
@@ -120,13 +127,13 @@ export async function readPoolHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "redactor">,
   input: Pick<PoolFromHereInput, "plan" | "record" | "appDeleted" | "services">,
 ): Promise<PoolHost> {
-  const { plan, record, services = {} } = input;
+  const { plan, services = {} } = input;
   if (input.appDeleted === true) return { state: "deleted" };
   const unknown = (why: string, first: string) =>
     new OpsCrewError(
       "COMMAND_FAILED",
-      `OpsCrew can't look at the server app of ${plan.app.name}: ${deps.redactor.redact(why)}. The program that makes and deletes its servers on demand may be at work there, so nothing was deleted.`,
-      { hint: `${first} Then run this again. ${byHand(deps, record)}` },
+      `OpsCrew can't look at the server app of ${plan.app.name}: ${deps.redactor.redact(why).replace(/\.$/, "")}. The program that makes and deletes its servers on demand may be at work there, so nothing was deleted.`,
+      { hint: `${first} Then run this again. ${byHand(deps, input)}` },
     );
   const own = plan.target.provider === "own" ? plan.target : undefined;
   if (own !== undefined && own.access !== "public") {
@@ -157,7 +164,7 @@ export async function readPoolHost(
   } catch (error) {
     // Over the private network: this computer's own VPN may be off.
     if (!isUserFacingError(error)) throw error;
-    throw unknown(errorText(error).replace(/\.$/, ""), VPN);
+    throw unknown(errorText(error), VPN);
   }
   if (result.exitCode === 0) {
     if (/^pool_program:yes$/m.test(result.stdout)) return { state: "program", remote };
@@ -284,7 +291,7 @@ async function openPool(
       "CREDENTIALS_MISSING",
       `OpsCrew needs the token of ${input.plan.app.name}'s on-demand pool to delete its servers at ${provider.displayName} (${listText(input.record.servers.map((server) => server.name))}). Nothing was deleted.`,
       {
-        hint: `Set ${variables} on this computer to the pool's token. If you don't have it any more, create one for the pool's project at ${provider.consoleUrl}. Then run \`${input.command}\` again. ${byHand(deps, input.record)}`,
+        hint: `Set ${variables} on this computer to the pool's token. If you don't have it any more, create one for the pool's project at ${provider.consoleUrl}. Then run \`${input.command}\` again. ${byHand(deps, input)}`,
       },
     );
   }
@@ -303,24 +310,34 @@ function consoleLine({ record }: PoolFromHereInput): string {
   return `Look in ${displayName}'s console (${consoleUrl}), in the project that is the pool's: no server named ${listText(record.servers.map((server) => server.name))}, and no address or disk of one, may be left there. They cost money until they are deleted.`;
 }
 
+/** Whether this computer can read the provider's list. */
+export function hasPoolToken(deps: PhaseDeps, input: PoolFromHereInput): boolean {
+  return (
+    input.services?.serverPool !== undefined ||
+    poolAccess(deps, input.plan, input.record)?.credential !== undefined
+  );
+}
+
 /**
- * Reads what the provider has of the pool, without changing anything there. An empty list covers only
- * the token's own project, so the approval then is the user's word that the pool's project is empty.
- *
- * `retarget --server-lost app` (feature 105) puts the lines and the hash into its first approval and
- * gives that approval's hash to {@link runPoolDeletion}.
- * @throws OpsCrewError when the program on `app` can do it or OpsCrew can't look at `app`, the token
- * is missing or reaches more than the pool, or the provider can't be read.
+ * The provider's list of the pool (read-only). When it is empty, the token was seen to reach the pool's
+ * project alone. `marked`: the pool was seen empty before, so the user may have deleted its token since.
+ * A list that has something ends the record's mark of an emptied pool.
+ * @throws OpsCrewError when the token is missing or reaches more than the pool, or the provider can't
+ * be read.
  */
-export async function planPoolDeletion(
+export async function readPoolList(
   deps: PhaseDeps,
   input: PoolFromHereInput,
-): Promise<PoolDeletion> {
-  const { plan, record } = input;
+  marked: boolean = input.record.emptied === true,
+): Promise<{ resources: readonly PoolResource[]; provider: string }> {
+  const { plan, record, command } = input;
   const app = plan.app.name;
-  const confirmPhrase = autoscaleConfirmPhrase(plan);
-  const host = await requireNoProgram(deps, input);
-  const { pool, access, provider, again } = await openPool(deps, input);
+  const opened = await openPool(deps, input);
+  const { pool, access, provider } = opened;
+  const variables = listText(access.envVars);
+  const again = marked
+    ? `${opened.again} If you deleted it because the servers were gone, take ${variables} out of the environment and run \`${command}\` again.`
+    : opened.again;
   deps.reporter.step(`Reading ${app}'s servers on demand at ${provider}`);
   const all = record.servers.map((server) => server.name);
   let resources: readonly PoolResource[];
@@ -348,9 +365,55 @@ export async function planPoolDeletion(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The token lists none of ${app}'s servers on demand, and it isn't one for the pool's project alone: ${deps.redactor.redact(probed.reason)} So ${listText(all)} may still exist and cost money${poolCostText(record, all)}. Nothing was deleted.`,
-      { hint: `Set ${listText(access.envVars)} to a token of the pool's project. ${again}` },
+      { hint: `Set ${variables} to a token of the pool's project. ${again}` },
     );
   }
+  if (resources.length > 0 && record.emptied === true) {
+    const { emptied: _emptied, ...kept } = record;
+    await writePoolRecord(deps.paths, kept);
+  }
+  return { resources, provider };
+}
+
+/**
+ * Stops when the provider lists something of the pool while OpsCrew can't look at `app` (`blocked`): the
+ * program there may be at work, so this computer doesn't delete it. Does nothing without the token.
+ * @throws OpsCrewError `COMMAND_FAILED`, or as {@link readPoolList}.
+ */
+export async function requireNoneListed(
+  deps: PhaseDeps,
+  input: PoolFromHereInput,
+  blocked: UserFacingError,
+): Promise<void> {
+  if (!hasPoolToken(deps, input)) return;
+  const { resources, provider } = await readPoolList(deps, input);
+  if (resources.length === 0) return;
+  const names = [...new Set(resources.map((resource) => resource.name))];
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `${blocked.message} ${provider} lists ${listText(resources.map(resourceText))}, which cost money until they are deleted${poolCostText(input.record, names)}.`,
+    { ...(blocked.hint === undefined ? {} : { hint: blocked.hint }), cause: blocked },
+  );
+}
+
+/**
+ * Reads what the provider has of the pool, without changing anything there. An empty list covers only
+ * the token's own project, so the approval then is the user's word that the pool's project is empty.
+ *
+ * `retarget --server-lost app` (feature 105) puts the lines and the hash into its first approval and
+ * gives that approval's hash to {@link runPoolDeletion}.
+ * @throws OpsCrewError when the program on `app` can do it or OpsCrew can't look at `app`, the token
+ * is missing or reaches more than the pool, or the provider can't be read.
+ */
+export async function planPoolDeletion(
+  deps: PhaseDeps,
+  input: PoolFromHereInput,
+): Promise<PoolDeletion> {
+  const { plan, record } = input;
+  const app = plan.app.name;
+  const confirmPhrase = autoscaleConfirmPhrase(plan);
+  const host = await requireNoProgram(deps, input);
+  const { resources, provider } = await readPoolList(deps, input);
   const silent =
     host.state === "silent"
       ? `The program that made them is on app, and OpsCrew can't reach it: ${host.why}. If app still runs somewhere, its program can make servers again.`
@@ -387,23 +450,39 @@ export async function planPoolDeletion(
 }
 
 /**
- * For a pool whose list was empty before while `app` never answered: the user's word that `app` is
- * gone for good, which ends the mark on the record.
+ * For a pool whose list was empty before while `app` never answered, on a computer without its token:
+ * the user's word that ends the mark on the record. With `why`, `app` still can't be seen, and the word
+ * is also that it is gone for good; without, it was made anew or deleted since.
  */
 export function planAppGone(
   deps: Pick<PhaseDeps, "redactor">,
   input: PoolFromHereInput,
-  why: string,
+  why: string | undefined,
 ): PoolDeletion {
   const app = input.plan.app.name;
   const confirmPhrase = autoscaleConfirmPhrase(input.plan);
+  const { displayName } = cloudProvider(input.record.provider);
+  if (why === undefined) {
+    const envVars = poolTokenVariables(input.record);
+    return {
+      resources: [],
+      title: `Confirm that ${app}'s servers on demand are gone`,
+      ...boundTo(input, "confirm that the on-demand pool is empty", []),
+      confirmPhrase,
+      lines: [
+        `${displayName} listed none of ${app}'s servers on demand when OpsCrew last looked. The server app didn't answer then, and the program on it may have made some since.`,
+        consoleLine(input),
+        `Typing ${confirmPhrase} confirms that the pool's project has none of them. OpsCrew then forgets the pool.${envVars.length === 0 ? "" : ` To have OpsCrew look instead, set ${listText(envVars)} to the pool's token and run \`${input.command}\` again.`}`,
+      ],
+    };
+  }
   return {
     resources: [],
     title: `Confirm that the server app of ${app} is gone for good`,
     ...boundTo(input, "confirm that app and its on-demand pool are gone", []),
     confirmPhrase,
     lines: [
-      `${cloudProvider(input.record.provider).displayName} listed none of ${app}'s servers on demand when OpsCrew last looked, but the server app hasn't been seen since: ${deps.redactor.redact(why)}`,
+      `${displayName} listed none of ${app}'s servers on demand when OpsCrew last looked, but the server app hasn't been seen since: ${deps.redactor.redact(why)}`,
       "If it still runs somewhere, the program on it can make servers again.",
       consoleLine(input),
       `Typing ${confirmPhrase} confirms that app is gone for good and that the pool's project has none of them. OpsCrew then forgets the pool.`,

@@ -14,7 +14,7 @@ import {
   inspectAutoscale,
   planPoolRemoval,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, PhaseName, RemoteExec } from "@opscrew/contracts";
+import type { ApprovalRecord, PhaseName, RemoteExec, UserFacingError } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, onOneServer, poolServers } from "@opscrew/plan-schema";
@@ -41,17 +41,19 @@ import {
 } from "../shared/pool-record";
 import { deployShell } from "../status/certificates";
 import { autoscaleConfirmPhrase } from "./autoscale";
-import { poolAccess } from "./autoscale-pool";
 import { sharesOf } from "./own";
 import {
   approvePoolDeletion,
   deleteCreatedServersFromHere,
   forgetPool,
+  hasPoolToken,
   type PoolFromHereInput,
   planAppGone,
   planPoolDeletion,
   poolQuestion,
   readPoolHost,
+  readPoolList,
+  requireNoneListed,
   savePoolDeletion,
   showPoolDeletion,
 } from "./pool-from-here";
@@ -68,6 +70,11 @@ export interface PoolRemovalInput {
   phase: PhaseName;
   /** The infrastructure's state says that OpsCrew deleted `app`. */
   appDeleted?: boolean | undefined;
+  /**
+   * This command deletes `app` itself next. What an emptied pool's list says before that isn't the last
+   * word, so {@link settleEmptiedPool} looks after it.
+   */
+  appGoesNext?: boolean | undefined;
   services?:
     | (Pick<ProvisionServices, "remote" | "serverPool" | "sleep"> & {
         own?: { host?: Partial<HostAdapterApi> | undefined } | undefined;
@@ -89,9 +96,17 @@ type Removal =
   /** The program on `app` deletes the servers, or only its credential is left there. */
   | { by: "app"; step: HostPlanStep; known: PoolRecord | undefined; names: string[] }
   | { by: "here"; input: PoolFromHereInput }
-  /** Its list was empty before; the user says whether `app` is gone for good. */
-  | { by: "user"; input: PoolFromHereInput; why: string }
-  /** Its list was empty, and `app` doesn't make any again. */
+  /**
+   * Its list was empty before; the user gives their word on it ({@link planAppGone}). `blocked`: why
+   * OpsCrew can't look at `app`.
+   */
+  | {
+      by: "user";
+      input: PoolFromHereInput;
+      why?: string | undefined;
+      blocked?: UserFacingError | undefined;
+    }
+  /** Its list is empty, and `app` doesn't make any again. */
   | { by: "record" };
 
 /**
@@ -173,7 +188,13 @@ async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Re
   return program || token ? planOnApp(deps, input, remote, undefined, program) : undefined;
 }
 
-/** {@link planRemoval} of a pool that is on record. */
+/**
+ * {@link planRemoval} of a pool that is on record.
+ *
+ * With its token here, the provider's list is always read before the record goes. A mark that the pool
+ * was empty (the record's, or a removal's on `app`) only saves the typed word: `app` may have made
+ * servers after it, or come back from an image that has it.
+ */
 async function planKnownRemoval(
   deps: PhaseDeps,
   input: PoolRemovalInput,
@@ -193,17 +214,25 @@ async function planKnownRemoval(
     host = await readPoolHost(deps, here);
   } catch (error) {
     if (known.emptied !== true || what !== "everything" || !isUserFacingError(error)) throw error;
-    return { by: "user", input: here, why: errorText(error) };
+    if (input.appGoesNext === true) return laterLook(deps, plan);
+    await requireNoneListed(deps, here, error);
+    return { by: "user", input: here, why: errorText(error), blocked: error };
   }
   if (host.state === "program") return planOnApp(deps, input, host.remote, known, true);
   if (host.state !== "silent") {
-    const emptied = known.emptied === true || (host.state === "no-program" && host.emptied);
-    if (emptied) return { by: "record" };
+    const removed = host.state === "no-program" && host.emptied;
+    if (removed || known.emptied === true) {
+      if (!hasPoolToken(deps, here)) {
+        // The removal on `app` saw the list empty and took the program away. Else that one was still there.
+        return removed ? { by: "record" } : { by: "user", input: here };
+      }
+      if ((await readPoolList(deps, here, true)).resources.length === 0) return { by: "record" };
+    }
   } else if (known.emptied === true) {
     // `app` comes back before anything is installed over the pool: that ends it.
     if (what === "left") return undefined;
-    const credential = services.serverPool ?? poolAccess(deps, plan, known)?.credential;
-    if (credential === undefined) return { by: "user", input: here, why: `${host.why}.` };
+    if (input.appGoesNext === true) return laterLook(deps, plan);
+    if (!hasPoolToken(deps, here)) return { by: "user", input: here, why: `${host.why}.` };
   }
   deps.reporter.warn(
     host.state === "silent"
@@ -213,6 +242,14 @@ async function planKnownRemoval(
         : `The server app doesn't have the program that made ${plan.app.name}'s servers on demand. OpsCrew deletes them from this computer.`,
   );
   return { by: "here", input: here };
+}
+
+/** Leaves an emptied pool to {@link settleEmptiedPool}. */
+function laterLook(deps: Pick<PhaseDeps, "reporter">, plan: DeployPlan): undefined {
+  deps.reporter.info(
+    `The provider listed none of ${plan.app.name}'s servers on demand when OpsCrew last looked. OpsCrew comes back to them once the server app is deleted: nothing makes any then.`,
+  );
+  return undefined;
 }
 
 /** The host plan with which `app` deletes the servers, its program and its credential. */
@@ -318,6 +355,8 @@ async function carryOut(
   if (removal.by === "user") {
     const gone = planAppGone(deps, removal.input, removal.why);
     approvals.push(await approvePoolDeletion(deps, removal.input, gone));
+    // The approval may have waited for hours.
+    if (removal.blocked) await requireNoneListed(deps, removal.input, removal.blocked);
   }
   await forgetPool(deps);
   deps.reporter.success(`${input.plan.app.name} has no servers on demand any more.`);
@@ -362,7 +401,7 @@ export async function previewCreatedServers(
 
 async function removeOnApp(
   deps: PhaseDeps,
-  { command }: PoolRemovalInput,
+  { command, plan, what }: PoolRemovalInput,
   { step, known, names }: Extract<Removal, { by: "app" }>,
 ): Promise<ApprovalRecord[]> {
   const { root, environment, app } = deps.paths;
@@ -377,11 +416,17 @@ async function removeOnApp(
     const listed = /aren't all gone: ([a-z0-9, -]+)\./.exec(error.message)?.[1]?.split(", ");
     const left = listed ?? names;
     const cost = poolCostText(known, left);
+    const rotate = `\`opscrew rotate controller-token${flags}\``;
+    // `rotate` takes the pool from this computer's record or from the plan.
+    const elsewhere =
+      known === undefined && (what === "left" || plan.scaling?.pool === undefined)
+        ? `, on the computer that set the pool up: ${rotate}. This computer has no record of the pool, so here that command works only once you put scaling.pool back in opscrew/plan.yaml as it was; take it out again afterwards.`
+        : `: ${rotate}.`;
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `${error.message}${left.length === 0 ? "" : ` ${listText(left)} may still cost money${cost}.`}`,
       {
-        hint: `Run \`${command}\` again: it goes on with what is left. If the provider refuses the pool's token, put a new one on app first: \`opscrew rotate controller-token${flags}\`.`,
+        hint: `Run \`${command}\` again: it goes on with what is left. If the provider refuses the pool's token, put a new one on app first${elsewhere}`,
         cause: error,
       },
     );
@@ -452,7 +497,27 @@ export async function removeLeftPoolOfSilentApp(
   return removeCreatedServers(deps, { ...input, what: "left" });
 }
 
-/** Ends the mark of an emptied pool ({@link PoolRecord.emptied}) once OpsCrew deleted `app`. */
-export async function forgetEmptiedPool(deps: Pick<PhaseDeps, "paths">): Promise<void> {
-  if ((await readPoolRecord(deps.paths))?.emptied === true) await forgetPool(deps);
+/**
+ * Ends the mark of an emptied pool ({@link PoolRecord.emptied}) once OpsCrew deleted `app`: until then
+ * the program there could make servers, so the list counts only now, and what is there goes like any
+ * other. A stop doesn't end the rest of the teardown, which can't be taken back: it is returned, for the
+ * command to throw at its end. The record stays, and the next run goes on with it.
+ */
+export async function settleEmptiedPool(
+  deps: PhaseDeps,
+  input: PoolRemovalInput,
+): Promise<{ approvals: ApprovalRecord[]; stopped?: OpsCrewError }> {
+  if ((await readPoolRecord(deps.paths))?.emptied !== true) return { approvals: [] };
+  try {
+    return { approvals: await removeCreatedServers(deps, { ...input, appDeleted: true }) };
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    deps.reporter.warn(`${error.message} OpsCrew finishes the rest of the teardown first.`);
+    const stopped = new OpsCrewError(
+      error instanceof OpsCrewError ? error.code : "COMMAND_FAILED",
+      `${input.plan.app.name} is torn down, but OpsCrew isn't done with its servers on demand. ${error.message}`,
+      { ...(error.hint === undefined ? {} : { hint: error.hint }), cause: error },
+    );
+    return { approvals: [], stopped };
+  }
 }

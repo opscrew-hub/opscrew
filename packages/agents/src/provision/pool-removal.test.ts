@@ -210,7 +210,8 @@ describe("removeCreatedServers", () => {
     const refused = await removal({ approve: false });
     await expect(refused.run()).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(refused.pool.deleted).toEqual([]);
-    expect(await readPoolFile(refused.deps.paths)).toEqual(record);
+    // It isn't on record as empty any more.
+    expect(await readPoolFile(refused.deps.paths)).toEqual(POOL_RECORD);
 
     // A token that is refused by now, or is another project's, says nothing.
     const unread = await removal({ resources: [] });
@@ -298,7 +299,7 @@ describe("removeCreatedServers", () => {
     // The program may be at work there, so nothing is deleted from here.
     const made = await world({ record: EMPTIED, app });
     await expect(made.run(PLAN, "everything")).rejects.toMatchObject({
-      message: expect.stringMatching(/Permission denied.*lists server web-9 .*, address of web-9/),
+      message: expect.stringMatching(/Permission denied.*lists server web-9 .* address of web-9/),
       hint: expect.stringContaining("delete .opscrew/pool.json"),
     });
     expect([made.pool.deleted, made.handler.requests]).toEqual([[], []]);
@@ -310,7 +311,7 @@ describe("removeCreatedServers", () => {
     };
     await expect(since.run(PLAN, "everything")).rejects.toThrow("lists server web-9");
     expect(since.handler.requests).toHaveLength(1);
-    for (const w of [made, since]) expect(await readPoolFile(w.deps.paths)).toEqual(EMPTIED);
+    for (const w of [made, since]) expect(await readPoolFile(w.deps.paths)).toEqual(POOL_RECORD);
 
     const empty = await world({ record: EMPTIED, app, resources: [] });
     expect(await empty.run(PLAN, "everything")).toHaveLength(1);
