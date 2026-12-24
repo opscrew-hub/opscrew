@@ -42,6 +42,7 @@ export * from "./line-redactor";
 export * from "./mesh";
 export * from "./oidc";
 export * from "./paths";
+export * from "./placeholders";
 export * from "./plugins";
 export * from "./policy";
 export * from "./ppk";

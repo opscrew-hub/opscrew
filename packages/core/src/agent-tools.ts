@@ -21,7 +21,8 @@ import type {
 } from "@opscrew/contracts";
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
-import { redactKeyLines } from "./key-lines";
+import { redactOutput } from "./key-lines";
+import { placeholderProblem } from "./placeholders";
 import { isSecretPath, nodeRealpath } from "./policy";
 import { isRecord } from "./values";
 
@@ -629,6 +630,10 @@ async function runWrite(
   if (typeof input.content !== "string") {
     return { ok: false, output: "The `content` argument must be a string." };
   }
+  const problem = await placeholderProblem("Write", input, () =>
+    readFile(checked.absolute, "utf8").catch(() => undefined),
+  );
+  if (problem !== undefined) return { ok: false, output: problem };
   await mkdir(path.dirname(checked.absolute), { recursive: true });
   await writeFile(checked.absolute, input.content, "utf8");
   return { ok: true, output: `Wrote ${checked.rel} (${input.content.length} characters).` };
@@ -649,6 +654,8 @@ async function runEdit(
   if (typeof newStr !== "string") {
     return { ok: false, output: "The `new_string` argument must be a string." };
   }
+  const problem = await placeholderProblem("Edit", input, async () => undefined);
+  if (problem !== undefined) return { ok: false, output: problem };
   const current = await readFile(checked.absolute, "utf8");
   const count = current.split(oldStr).length - 1;
   if (count === 0) {
@@ -960,7 +967,7 @@ async function runBash(
   if (result.timedOut) parts.push(`(command timed out after ${requestedTimeout}ms)`);
   if (parts.length === 0) parts.push(`(exited with code ${result.exitCode})`);
   // A diff, a search or the end of a file can start inside a key.
-  const body = capOutput(parts.join("\n"), (text) => redactKeyLines(redact(text)));
+  const body = capOutput(parts.join("\n"), (text) => redactOutput(text, redact));
   if (result.exitCode !== 0 || result.timedOut) {
     return { ok: false, output: `Exit code ${result.exitCode}\n${body}` };
   }
