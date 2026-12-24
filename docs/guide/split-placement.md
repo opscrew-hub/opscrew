@@ -37,6 +37,9 @@ services:
   system's share.
 - **Only services move.** The web process, workers, cron jobs, the release command, [SQLite](https://www.sqlite.org/) and the
   reverse proxy stay on the app's server. An extra server serves no web traffic.
+- **A bare-metal LinuxGSM game** can use it too: the game stays on its server and its services go on
+  others. A few things differ, such as where the login is and what can't move yet; see
+  [Supporting services on their own servers](game-server-agent.md#supporting-services-on-their-own-servers).
 - **Your own server as the extra one:** give it `target: { provider: own, mode: vps-compose, arch: amd64 }`.
   Design asks for its address and login once and keeps them on this computer, as it does for the
   app's server.
