@@ -8,6 +8,7 @@ import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { createdPlan } from "../design/created";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import {
   createProject,
   createTestPhaseDeps,
@@ -17,6 +18,7 @@ import {
   MemoryCatalog,
   offer,
   ownPlan,
+  planJsonFor,
   projectRunner,
   ScriptedApprovalHandler,
   testPlan,
@@ -283,10 +285,82 @@ describe("requireNoSmallerDisk", () => {
         command: "opscrew provision",
       });
     await expect(guard(medium.id)).resolves.toEqual([]);
+    // Back to what the last provision left, after a declined plan of a larger one (#583).
+    await expect(
+      requireNoSmallerDisk({ root, plan: asLeft(plan), catalogFor, command: "opscrew provision" }),
+    ).resolves.toEqual([]);
     // A custom size isn't refused, but the check it couldn't make is said.
     await expect(guard("c6-m12-d100")).resolves.toEqual([
       `${displayName}'s catalogue doesn't list c6-m12-d100, so OpsCrew couldn't check that the ${serverNoun} OpsCrew created keeps at least the disk of ${small.id}. ${displayName} can't make a ${serverNoun}'s disk smaller: check the size before you approve.`,
     ]);
+  });
+});
+
+/** `plan` as the last provision left it, by its own record. */
+function asLeft(plan: DeployPlan): DeployPlan {
+  const provisionedBy = "0.2.17";
+  return {
+    ...plan,
+    deployment: {
+      ...plan.deployment,
+      provisionedPlanSha256: provisionedPlanSha256(plan, provisionedBy),
+      provisionedBy,
+    },
+  };
+}
+
+describe("requireNoSmallerDisk after a run that only planned, whose files hold other types (#583)", () => {
+  const command = "opscrew provision";
+
+  it("lets plan.yaml go back to what the last provision left, whatever the files say", async () => {
+    // cx23 and cx33 run; a declined plan would have made them cx33 and cx43.
+    const plan = deployedPlan("cx23", [extra("db", "nbg1", "cx33")]);
+    const root = await rootWith(plan, {
+      location: "nbg1",
+      server_type: "cx33",
+      db_location: "nbg1",
+      db_server_type: "cx43",
+    });
+    await expect(
+      requireNoSmallerDisk({ root, plan: asLeft(plan), ...catalogs(), command }),
+    ).resolves.toEqual([]);
+    await refusal(requireNoSmallerDisk({ root, plan, ...catalogs(), command }));
+  });
+
+  it("refuses a smaller disk by the infrastructure plan's own change", async () => {
+    // cx33 and cx43 run; the files hold the smaller types already.
+    const plan = deployedPlan("cx23", [extra("db", "nbg1", "cx33")]);
+    const root = await rootWith(plan, {
+      location: "nbg1",
+      server_type: "cx23",
+      db_location: "nbg1",
+      db_server_type: "cx33",
+    });
+    await expect(requireNoSmallerDisk({ root, plan, ...catalogs(), command })).resolves.toEqual([]);
+    const planned = {
+      changes: ["server", "server_db"].map((module) => ({
+        address: `module.${module}.hcloud_server.this`,
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "update" as const,
+      })),
+      planJson: {
+        variables: { server_type: { value: "cx23" }, db_server_type: { value: "cx33" } },
+        resource_changes: [
+          { module: "server", from: "cx33", to: "cx23" },
+          { module: "server_db", from: "cx43", to: "cx33" },
+        ].map(({ module, from, to }) => ({
+          address: `module.${module}.hcloud_server.this`,
+          change: { before: { server_type: from }, after: { server_type: to } },
+        })),
+      },
+    };
+    const { message } = await refusal(
+      requireNoSmallerDisk({ root, plan, ...catalogs(), command, planned }),
+    );
+    expect(message).toContain("Server app can't move from cx33 (80 GB disk) to cx23 (40 GB)");
+    expect(message).toContain("Server db can't move from cx43 (160 GB disk) to cx33 (80 GB)");
   });
 });
 
@@ -379,6 +453,47 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
     await expect(readFile(join(project.root, plan.infra.dir, "main.tf"), "utf8")).rejects.toThrow();
     const printed = `${deps.reporter.text()}\n${JSON.stringify(deps.audit.entries)}\n${error.message}\n${error.hint}`;
     expect(printed).not.toContain(HCLOUD);
+
+    // The files hold the smaller type already (a plan that was declined): the plan itself says it.
+    await writeFile(tfvarsFile, `${JSON.stringify({ location: "nbg1", server_type: "cx23" })}\n`);
+    const address = "module.server.hcloud_server.this";
+    const shrinks = new FakeEngine({
+      changes: [
+        {
+          address,
+          type: "hcloud_server",
+          name: "this",
+          provider: "registry.opentofu.org/hetznercloud/hcloud",
+          action: "update",
+        },
+      ],
+      planJson: {
+        ...(planJsonFor() as Record<string, unknown>),
+        variables: { server_type: { value: "cx23" } },
+        resource_changes: [
+          { address, change: { before: { server_type: "cx33" }, after: { server_type: "cx23" } } },
+        ],
+      },
+    });
+    for (const planOnly of [true, false]) {
+      const late = await refusal(
+        runProvision(deps, {
+          planOnly,
+          skipOtherAppsCheck: true,
+          push: false,
+          secrets: false,
+          services: {
+            engine: async () => shrinks,
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            github: new FakeGitHub(),
+          },
+        }),
+      );
+      expect(late.message).toContain("Server app can't move from cx33 (80 GB disk) to cx23");
+      expect(late.message).toContain("OpsCrew applied nothing of this infrastructure plan.");
+    }
+    expect(handler.requests.filter((request) => request.kind === "iac-apply")).toEqual([]);
+    expect(shrinks.applied).toEqual([]);
   });
 });
 

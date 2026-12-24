@@ -9,6 +9,7 @@ import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema
 import { cloudProvider } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { appMemoryMb } from "../shared/memory";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { botPlan } from "../shares/__fixtures__/first-apps";
 import {
   createProject,
@@ -727,6 +728,78 @@ describe.skipIf(!findExecutable("git"))(
         });
         const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
         expect(approval?.details).toContain(RESTART);
+      });
+    });
+
+    describe("after a run that only planned the change, whose files hold it already (#583)", () => {
+      it("refuses a replace while another app runs there, by the infrastructure plan, before its approval", async () => {
+        const t = await firstAppProject(
+          deployedPlan("cx23"),
+          rendered({ location: "fsn1" }),
+          {},
+          { changes: [serverChange("replace")] },
+        );
+        expect((await t.provision()).error).toBeUndefined();
+        expect(JSON.parse(await readFile(t.tfvarsFile, "utf8"))).toMatchObject({
+          location: "nbg1",
+        });
+        t.records.push(secondAppRecord());
+        for (const planOnly of [true, false]) {
+          const run = await t.provision({ planOnly, push: false, secrets: false });
+          expect(run.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+          const { message } = run.error as OpsCrewError;
+          expect(message).toContain(
+            'The server also runs "inventory" (from github.com/example/inventory), and replacing the server would break it.',
+          );
+          expect(message).toContain("OpsCrew applied nothing of this infrastructure plan.");
+          expect(run.printed()).not.toContain(SERVER_IPV4);
+        }
+        expect(t.handler.requests.filter((r) => r.kind === "iac-apply")).toEqual([]);
+        expect(t.engine.applied).toEqual([]);
+      });
+
+      it("says in the approval of a resize that the other apps restart, and refuses one that doesn't hold them", async () => {
+        const t = await firstAppProject(
+          deployedPlan("cx33"),
+          rendered(),
+          { records: [secondAppRecord()] },
+          resizeScenario("cx23", "cx33"),
+        );
+        expect((await t.provision()).printed()).toContain(RESTART);
+        const again = { planOnly: false, push: false, secrets: false };
+        await t.provision(again);
+        const approval = t.handler.requests.find((request) => request.kind === "iac-apply");
+        expect(approval?.details).toContain(RESTART);
+
+        t.records.splice(0, 1, secondAppRecord({ memoryMb: 7000 }));
+        const applied = t.engine.applied.length;
+        const refused = await t.provision(again);
+        expect(refused.error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect((refused.error as OpsCrewError).message).toContain("cx33 has 8192 MB of memory");
+        expect(t.engine.applied).toHaveLength(applied);
+      });
+
+      it("goes on once plan.yaml is again as the last provision left it", async () => {
+        const plan = deployedPlan("cx23");
+        const back = {
+          ...plan,
+          deployment: {
+            ...plan.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.17"),
+            provisionedBy: "0.2.17",
+          },
+        } as DeployPlan;
+        const planned = rendered({ location: "fsn1", serverType: "cx33" });
+        const look = { records: [secondAppRecord()] };
+        wentOn(await provisionWith(back, planned, look));
+        // Changed since, the files are all that says what runs.
+        await refusedBeforeAnyChange(
+          await provisionWith(
+            { ...back, app: { ...back.app, memoryMb: back.app.memoryMb + 64 } } as DeployPlan,
+            planned,
+            look,
+          ),
+        );
       });
     });
 
