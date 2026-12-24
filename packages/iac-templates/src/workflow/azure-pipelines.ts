@@ -14,6 +14,7 @@ import {
   labelLines,
   pipelineEnvFiles,
   serverSteps,
+  unlessClosedPage,
 } from "./pipeline-shell";
 import {
   cpuCheck,
@@ -359,7 +360,11 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           webProcessOf(plan) === undefined
             ? 'echo "The app has no web process: the start step checked it on the server."'
             : plan.dns.domain
-              ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
+              ? unlessClosedPage(
+                  plan,
+                  `https://${plan.dns.domain}${healthPath(plan)}`,
+                  `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
+                )
               : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
         ],
         {},
