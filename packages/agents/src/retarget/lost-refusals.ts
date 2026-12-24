@@ -47,7 +47,8 @@ export function putCopyBack(plan: Pick<DeployPlan, "deployment">, flags: string)
 /**
  * The way on where this version has no move for a lost server: nothing there needs the old one. A
  * server OpsCrew created is made anew by `opscrew provision`, once the user typed the app's name
- * (`provision/lost-guard.ts`). `data` puts the app's data back.
+ * (`provision/lost-guard.ts`), and one of the user's is replaced by another's answers: both keep the
+ * environment, whose copies `opscrew restore` finds. `data` puts the app's data back.
  */
 function elsewhere(
   plan: Pick<DeployPlan, "target">,
@@ -56,7 +57,11 @@ function elsewhere(
 ): string {
   const backup =
     "If your provider has a backup or a snapshot of the whole server, restore it in its console: then nothing needs to move.";
-  return isCloudProvider(plan.target.provider)
+  const { target } = plan;
+  if (target.provider === "own" && !madeByOpsCrew(target)) {
+    return `${backup} Otherwise give another server's address in \`opscrew interview${flags}\`, then run \`opscrew design${flags}\` and \`opscrew provision${flags}\`: that sets the app up there, with nothing in its databases. Then ${data}.`;
+  }
+  return isCloudProvider(target.provider)
     ? `${backup} Otherwise delete the server there if it is still listed, and run \`opscrew provision${flags}\`: once you type the app's name it makes a new, empty server. Then ${data}.`
     : `${backup} Otherwise set the app up in a new environment (\`opscrew env add <name>\`, then \`opscrew design\` and \`opscrew provision\` with \`--env <name>\`), ${data}, and point its domain there.`;
 }

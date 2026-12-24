@@ -667,19 +667,19 @@ describe("what this version can't replace", () => {
         "a database moved to a newer PostgreSQL",
         { ...plan, deployment: { ...plan.deployment, postgresDataGenerations: { db: 2 } } },
         "PostgreSQL was moved to a newer version",
-        "restore <id> --from offsite",
+        "restore <id> --from offsite --key-file <file> --only db --env staging",
       ],
       [
         "a server at home",
         { ...plan, target: { ...own, home: { ipv4: true } } },
         "on a server at home",
-        "opscrew env add",
+        "another server's address in `opscrew interview --env staging`",
       ],
       [
         "a tunnel",
         { ...plan, target: { ...own, access: "tunnel" } },
         "Cloudflare Tunnel",
-        "opscrew env add",
+        "another server's address in `opscrew interview --env staging`",
       ],
       [
         "deploys that ran on the server",
