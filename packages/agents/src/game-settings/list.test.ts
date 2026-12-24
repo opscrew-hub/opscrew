@@ -55,6 +55,7 @@ describe("listGameSettings", () => {
         { pointer: "/open", access: "read-write", type: "boolean" },
       ],
       hidden: 0,
+      withoutValue: new Map(),
       unplaced: 1,
     });
   });
@@ -118,7 +119,6 @@ describe("listGameSettings", () => {
       settings: [
         { pointer: "/Version", type: "integer" },
         { pointer: "/Server/VAC_Secure", type: "boolean", text: ["true", "false"] },
-        { pointer: "/Server/Motd", type: "string", access: "read-write" },
       ],
     });
     const openra = "Server:\n\tName: x\n\tListenPort: 1234\n";
@@ -139,6 +139,58 @@ describe("listGameSettings", () => {
       code: "no-format",
       line: 2,
     });
+  });
+
+  it("takes no plain list of words for a game's own format", () => {
+    const word = fakeSecret("generic-password", "word");
+    const names = ["Kilimanjaro", "Zanzibar", "Serengeti"];
+    const lists = [
+      `${word}\n`,
+      `${names.join("\n")}\n`,
+      `${names.map((one) => `${one} 1`).join("\n")}\n`,
+    ];
+    for (const [path, text] of [
+      ...lists.map((one) => ["admins.txt", one] as const),
+      // A brace the text only mentions is no block, and an empty one holds no setting.
+      ["notes.txt", `${names.join("\n")}\nServer\n{\n}\n`] as const,
+      ["players.yaml", lists[0] ?? ""] as const,
+      ["players.yaml", lists[1] ?? ""] as const,
+    ]) {
+      const result = list(path, text);
+      expect(result, text).toMatchObject({ code: "no-format" });
+      for (const one of [word, ...names]) expect(JSON.stringify(result)).not.toContain(one);
+    }
+  });
+
+  it.each([
+    [
+      "unturned",
+      "Config.txt",
+      (stray: string) => `Version 1\nServer\n{\n\tPvP true\n\t${stray}\n}\n`,
+    ],
+    ["miniyaml", "settings.yaml", (stray: string) => `Server:\n\tPvP: True\n\t${stray}\n`],
+    ["miniyaml", "settings.yaml", (stray: string) => `Server:\n\tPvP: True\n${stray}\n\tA: 1\n`],
+  ] as const)("never names a stray word in a block of %s (%s)", (format, path, text) => {
+    const word = "Kilimanjaro";
+    for (const asked of [undefined, format]) {
+      const result = settings(path, text(word), asked);
+      expect(result.format).toBe(format);
+      expect(Object.keys(access(result))).toContain("/Server/PvP");
+      expect(JSON.stringify(result)).not.toContain(word);
+    }
+  });
+
+  it("counts the names without a value, which a grant can still name", () => {
+    const text = "Server\n{\n\tPvP true\n\tMotd\n\tQuery_Port\n\tLogin_Token\n}\n";
+    const { withoutValue, hidden } = settings("Config.txt", text);
+    expect([...withoutValue.values()]).toEqual([
+      { pointer: "/Server/Motd", access: "read-write", type: "string", maxLength: 256 },
+      { pointer: "/Server/Query_Port", access: "read", type: "string", maxLength: 256 },
+    ]);
+    expect(hidden).toBe(1);
+    // With --format, a list of words is only a number.
+    const words = settings("a.txt", "Kilimanjaro\nZanzibar\n", "unturned");
+    expect([words.settings, words.withoutValue.size]).toEqual([[], 2]);
   });
 
   it("names the formats when several read the file with different settings", () => {

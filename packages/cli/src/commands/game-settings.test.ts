@@ -107,6 +107,29 @@ describe("opscrew game settings", () => {
     });
   });
 
+  it("counts the names without a value, and says how to grant one by name", async () => {
+    const word = "Kilimanjaro";
+    const options = { text: `Server\n{\n\tPvP true\n\tMotd\n\t${word}\n}\n` };
+    const file = "Config.txt";
+    const shown = await run([file], options);
+    expect(shown.out).toContain("/Server/PvP");
+    expect(shown.out).toMatch(/2 names without a value.*--allow/);
+    const json = await run([file, "--json"], options);
+    expect(JSON.parse(json.out)).toMatchObject({ settings: [{}], withoutValue: 2 });
+    const all = await run([file, "--allow-all", "--json"], options);
+    const declared = (await all.read("opscrew/declared.yaml")) ?? "";
+    expect(declared).toContain("/Server/PvP");
+    for (const text of [shown.out, json.out, all.out, declared]) {
+      expect(text).not.toMatch(/Kilimanjaro|Motd/);
+    }
+    const one = await run([file, "--allow", "/Server/Motd"], options);
+    expect(one.out).toContain("Added 1 setting to opscrew/declared.yaml.");
+    // A file of one word, such as a password, is no settings file.
+    const secret = await run(["admins.txt", "--json"], { text: `${word}\n` });
+    expect(JSON.parse(secret.out)).toMatchObject({ error: { code: "no-format" } });
+    expect(secret.out + secret.err).not.toContain(word);
+  });
+
   it("gives a refusal as JSON with a stable code, and exit code 1 (FR-8986)", async () => {
     for (const [args, options, error] of [
       [[FILE], { game: false }, { code: "not-a-game-server" }],

@@ -15,8 +15,12 @@ import { type GameSettingsList, isGameSettingsIssue, listGameSettings } from "./
 const PATH = "config/server.json";
 const TEXT = JSON.stringify({ name: "x", slots: 4, bindPort: 1, open: true });
 
-function settings(path = PATH, text = TEXT): GameSettingsList {
-  const list = listGameSettings({ path, bytes: new TextEncoder().encode(text) });
+function settings(path = PATH, text = TEXT, format?: "unturned"): GameSettingsList {
+  const list = listGameSettings({
+    path,
+    bytes: new TextEncoder().encode(text),
+    ...(format === undefined ? {} : { format }),
+  });
   if (isGameSettingsIssue(list)) throw new Error(list.message);
   return list;
 }
@@ -173,6 +177,27 @@ game:
       writableConfigs: [{ path: PATH, format: "json" }],
     });
     expect(await text()).toBeUndefined();
+  });
+
+  it("grants a name without a value only when it is named, and never with all", async () => {
+    const path = "Config.txt";
+    const list = settings(path, "Server\n{\n\tPvP true\n\tMotd\n}\n");
+    const { deps, game } = await project(NATIVE);
+    const all = await grantGameSettings(deps, { path, list, allow: "all" });
+    expect(all).toMatchObject({ added: [{ pointer: "/Server/PvP" }] });
+    const one = await grantGameSettings(deps, { path, list, allow: ["/Server/Motd"] });
+    expect(one).toMatchObject({ added: [{ pointer: "/Server/Motd", type: "string" }] });
+    expect((await game())?.writableConfigs).toMatchObject([
+      {
+        path,
+        format: "unturned",
+        fields: [{ pointer: "/Server/PvP" }, { pointer: "/Server/Motd" }],
+      },
+    ]);
+    const words = settings(path, "Kilimanjaro\n", "unturned");
+    expect(await grantGameSettings(deps, { path, list: words, allow: "all" })).toMatchObject({
+      code: "not-granted",
+    });
   });
 
   it("refuses what the plan would refuse, and changes nothing", async () => {
