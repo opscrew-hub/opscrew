@@ -242,6 +242,13 @@ function sharedServedText(
   }
   // The first app has a website: its plan holds the firewall, and this site follows it.
   if (there?.app === app) {
+    // Unless its last provision left the firewall otherwise, or another edge provider is before it.
+    if (proxied && notice !== undefined) {
+      return {
+        summary: `The app is served behind Cloudflare's proxy. ${notice.message}`,
+        tradeoff: `Served behind Cloudflare's proxy. ${notice.message}`,
+      };
+    }
     return proxied
       ? {
           summary: `The app is served behind Cloudflare's proxy: the server's firewall lets only Cloudflare's addresses reach ports 80 and 443, as the plan of "${app}" sets it.`,

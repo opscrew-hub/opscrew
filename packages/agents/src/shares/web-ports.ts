@@ -3,15 +3,24 @@
  * and as its first app's plan asks, against how this app's website is served (spec 108, FR-10805,
  * FR-10807). Design, provision, status, verify and secure all read this one answer.
  */
+import { join } from "node:path";
 import type { CheckResult } from "@opscrew/contracts";
 import type { ProjectPaths } from "@opscrew/core";
-import { sharesWebFromCloudflare, tunnelMode, webOnlyFromCloudflare } from "@opscrew/iac-templates";
+import { edgeProvider } from "@opscrew/edge-providers";
+import {
+  sharesWebFromCloudflare,
+  tunnelMode,
+  usesCompactEdgeCidrs,
+  webOnlyFromCloudflare,
+} from "@opscrew/iac-templates";
 import {
   activeEdgeProvider,
   type DeployPlan,
   readOptionalDeployedPlan,
 } from "@opscrew/plan-schema";
+import { z } from "zod";
 import { checkResult } from "../shared/check-results";
+import { readValidJson } from "../shared/files";
 import type { OwnShares } from "../shared/server-record";
 import { servesWeb } from "./first-app";
 import { firstAppPaths, readShares } from "./reference";
@@ -33,6 +42,8 @@ export interface FirstAppWeb {
   root?: string;
   /** Its plan (in the facts, as it was exported); absent when it couldn't be read. */
   plan?: DeployPlan;
+  /** What the files of its last provision open, in its folder ({@link firstAppWeb}). */
+  lastRun?: WebSources;
 }
 
 /** What doesn't fit between the firewall and this app's website, and what changes it. */
@@ -52,7 +63,10 @@ export interface WebPortsNotice {
 /** The web ports of the server a second app's website shares ({@link webPorts}). */
 export interface WebPorts {
   serving: SiteServing;
-  /** What the firewall lets in since its last apply; absent when the plan couldn't be read. */
+  /**
+   * What the firewall lets in since its last apply; absent when the plan couldn't be read, and when
+   * it lets only another edge provider in.
+   */
   applied?: WebSources;
   /** What the first app's plan asks for, which its next provision applies. */
   planned?: WebSources;
@@ -75,11 +89,67 @@ export function firstAppPlace(app: string, root: string | undefined): string {
   return root === undefined ? `project of "${app}"` : `folder of "${app}" (${root})`;
 }
 
+/** The web ports' sources in a root's committed `terraform.tfvars.json`. */
+const LastRunSchema = z.object({ http_allowed_cidrs: z.array(z.string()) });
+
+/**
+ * The first app `plan`, whose repository folder is `root`, for {@link webPorts}: with what the files
+ * of its last provision open (the committed `terraform.tfvars.json`, as its own provision reads
+ * them), when they are there.
+ */
+export async function firstAppWeb(
+  root: string,
+  plan: DeployPlan,
+): Promise<FirstAppWeb & { plan: DeployPlan }> {
+  const file = join(root, plan.infra.dir, "terraform.tfvars.json");
+  const cidrs = (await readValidJson(file, LastRunSchema))?.http_allowed_cidrs;
+  return {
+    app: plan.app.name,
+    root,
+    plan,
+    ...(cidrs === undefined
+      ? {}
+      : { lastRun: cidrs.includes("0.0.0.0/0") ? "everyone" : "cloudflare" }),
+  };
+}
+
+/**
+ * The edge provider in front of the first app's own website when it isn't Cloudflare, by name, and
+ * whether the server's firewall lets only its addresses in (Fastly's; it is open for the others).
+ */
+function otherEdge(plan: DeployPlan): { name: string; limited: boolean } | undefined {
+  const edge = servesWeb(plan) ? activeEdgeProvider(plan) : undefined;
+  if (edge === undefined || edge === "cloudflare") return undefined;
+  return { name: edgeProvider(edge).displayName, limited: usesCompactEdgeCidrs(plan) };
+}
+
+/** Whose addresses alone reach the web ports of the first app's server, once a site is cut off. */
+export function limitedTo(plan: DeployPlan): string {
+  return otherEdge(plan)?.name ?? "Cloudflare";
+}
+
+/**
+ * What the firewall lets in since the first app's last apply. `deployment.sharedWeb` wins. Without
+ * it a `target.sharedWeb` was never applied, as each apply of one is recorded. Else the files of the
+ * last provision say it, which design leaves as they were: a first app that gained or gave up a
+ * website of its own since then isn't provisioned that way yet. Without them (the server's facts)
+ * it is what the plan asks.
+ */
+function appliedSources(
+  plan: DeployPlan,
+  planned: WebSources,
+  lastRun: WebSources | undefined,
+): WebSources {
+  if (plan.deployment.sharedWeb !== undefined) return plan.deployment.sharedWeb;
+  if (sharesWebFromCloudflare(plan)) return "everyone";
+  return lastRun ?? planned;
+}
+
 /**
  * Whether the firewall of the server of `first` fits a website served as `serving` says. The first
- * app's design writes `target.sharedWeb` and only its provision changes the firewall, which
- * `deployment.sharedWeb` records, so a site that doesn't fit gets the commands still missing. A
- * first app with a website decides the ports with its own serving: never a notice.
+ * app's design writes `target.sharedWeb` and only its provision changes the firewall
+ * ({@link appliedSources}), so a site that doesn't fit gets the commands still missing. A first app
+ * with a website decides the ports with its own serving, so a notice only names its provision.
  */
 export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
   const { app, plan } = first;
@@ -105,24 +175,54 @@ export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
       ),
     };
   }
-  if (servesWeb(plan)) {
-    const own: WebSources = webOnlyFromCloudflare(plan) ? "cloudflare" : "everyone";
-    return { serving, applied: own, planned: own };
+  // Beside a website behind another edge provider no command of the first app's makes it fit.
+  const other = otherEdge(plan);
+  if (other !== undefined) {
+    const open = { serving, applied: "everyone", planned: "everyone" } as const;
+    if (serving === "tunnel") return { serving };
+    if (!other.limited && serving !== "cloudflare") return open;
+    const how = serving === "cloudflare" ? "behind Cloudflare's proxy" : "with DNS only";
+    const step = () => `Serve "${app}" ${how} too, or give this site a server of its own.`;
+    const why = `"${app}" is served through ${other.name}`;
+    return other.limited
+      ? {
+          serving,
+          notice: notice(
+            "cut-off",
+            `This site can't be reached: ${why}, so the firewall of its server lets only ${other.name}'s addresses reach ports 80 and 443.`,
+            step,
+          ),
+        }
+      : {
+          ...open,
+          notice: notice(
+            "past",
+            `This site can also be reached past Cloudflare's proxy: ${why}, so the firewall of its server lets everyone reach ports 80 and 443.`,
+            step,
+          ),
+        };
   }
-  const applied: WebSources = plan.deployment.sharedWeb ?? "everyone";
-  const planned: WebSources = sharesWebFromCloudflare(plan) ? "cloudflare" : "everyone";
+  const planned: WebSources = webOnlyFromCloudflare(plan) ? "cloudflare" : "everyone";
+  const applied = appliedSources(plan, planned, first.lastRun);
   const state = { serving, applied, planned };
   const wanted: WebSources = serving === "cloudflare" ? "cloudflare" : "everyone";
   if (serving === "tunnel" || applied === wanted) return state;
+  if (servesWeb(plan) && planned !== wanted) return state;
   const facts = first.root === undefined;
   const lets =
     wanted === "cloudflare"
       ? "lets only Cloudflare's addresses reach ports 80 and 443"
       : "lets everyone reach ports 80 and 443";
   const has = wanted === "cloudflare" ? "target.sharedWeb: cloudflare" : "target.sharedWeb";
+  // A website of its own, gained or given up since its last provision, changed what its plan asks.
+  const ownWebsite =
+    servesWeb(plan) || (wanted === "everyone" && plan.deployment.sharedWeb === undefined);
+  const changed = ownWebsite
+    ? "isn't provisioned yet"
+    : `${wanted === "cloudflare" ? "already has" : "no longer has"} ${has}`;
   const step = (place: string) =>
     planned === wanted
-      ? `In the ${place}, run \`opscrew provision\`: its plan ${wanted === "cloudflare" ? "already has" : "no longer has"} ${has}, and the firewall then ${lets}.`
+      ? `In the ${place}, run \`opscrew provision\`: its plan ${changed}, and the firewall then ${lets}.`
       : `In the ${place}, run \`opscrew design\`, then \`opscrew provision\`: its plan then has ${wanted === "cloudflare" ? "" : "no "}${has}, and the firewall ${lets}.`;
   if (wanted === "cloudflare") {
     const message = facts
@@ -151,11 +251,9 @@ export async function readFirstAppWeb(
   if (ref === undefined) return undefined;
   if ("facts" in ref) return { app: ref.facts.plan.app.name, plan: ref.facts.plan };
   const first = await firstPlanIn(deps, ref);
-  return {
-    app: first?.app.name ?? plan.target.shares.app,
-    root: ref.root,
-    ...(first === undefined ? {} : { plan: first }),
-  };
+  return first === undefined
+    ? { app: plan.target.shares.app, root: ref.root }
+    : firstAppWeb(ref.root, first);
 }
 
 /** The first app's plan in the folder of `ref`, or `undefined` when it is missing or damaged. */
@@ -191,12 +289,24 @@ export async function webPortsBeside(
   first: DeployPlan,
 ): Promise<WebPorts> {
   const ref = await readShares(deps.paths);
-  const root = ref !== undefined && "root" in ref ? ref.root : undefined;
-  return webPorts(serving, {
-    app: first.app.name,
-    plan: first,
-    ...(root === undefined ? {} : { root }),
-  });
+  return webPorts(
+    serving,
+    ref !== undefined && "root" in ref
+      ? await firstAppWeb(ref.root, first)
+      : { app: first.app.name, plan: first },
+  );
+}
+
+/**
+ * The last lines of a move for the website of the second app `plan`, while the firewall of its first
+ * app's server doesn't fit it: what is wrong and the first app's step; none otherwise.
+ */
+export async function movedSiteLines(
+  deps: { paths: ProjectPaths },
+  plan: DeployPlan,
+): Promise<string[]> {
+  const notice = (await siteWebPorts(deps, plan))?.notice;
+  return notice === undefined ? [] : [`${notice.message} ${notice.step}`];
 }
 
 /**

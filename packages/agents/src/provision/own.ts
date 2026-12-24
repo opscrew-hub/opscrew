@@ -572,8 +572,9 @@ export async function secondAppWebStep(
       ? "everyone can also reach this site past Cloudflare's proxy"
       : "this site can't be reached";
   // Without the first app's folder, its plan is the one the server's facts were exported with.
+  const ref = await readShares(deps.paths);
   const skip =
-    notice.step === notice.reported
+    ref !== undefined && "facts" in ref
       ? " Skip this if it was done after the server's facts were exported."
       : "";
   return [`Next: ${lowerFirst(notice.step)}${when} Until then, ${until}.${skip}`];

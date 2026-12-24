@@ -3,7 +3,8 @@
  * plan asks, against how this app's website is served (spec 108, FR-10805, FR-10807): every cell
  * says its exact text, or nothing.
  */
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inventoryPlan, secondAppProject } from "../provision/__fixtures__/second-app";
@@ -182,6 +183,140 @@ describe("siteWebPorts (108, FR-10805, FR-10807)", () => {
     const direct = DeployPlanSchema.parse({ ...first, dns: { ...first.dns, proxied: false } });
     await writeArtifact("plan", s.shared.first.files.plan, direct);
     expect((await siteWebPorts(s.deps, SITES["dns-only"]))?.notice).toBeUndefined();
+  });
+
+  /** A site of the first app's own, behind Cloudflare's proxy or with DNS only. */
+  const ownSite = (proxied: boolean) => {
+    const plan = testPlan({ deployed: true, domain: "shop.example.com" });
+    return DeployPlanSchema.parse({ ...plan, dns: { ...plan.dns, proxied } });
+  };
+  const UNPROVISIONED = {
+    past: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets only Cloudflare's addresses reach ports 80 and 443.",
+    "cut-off":
+      "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets everyone reach ports 80 and 443.",
+  } as const;
+
+  it.each<{
+    what: string;
+    first: DeployPlan;
+    lastRun: WebSources;
+    serving: Site;
+    applied: WebSources;
+    says?: { kind: "past" | "cut-off"; step: string };
+  }>([
+    {
+      what: "gained a website of its own behind the proxy",
+      first: ownSite(true),
+      lastRun: "everyone",
+      serving: "cloudflare",
+      applied: "everyone",
+      says: { kind: "past", step: UNPROVISIONED.past },
+    },
+    {
+      what: "gained one, and provisioned it",
+      first: ownSite(true),
+      lastRun: "cloudflare",
+      serving: "cloudflare",
+      applied: "cloudflare",
+    },
+    {
+      what: "gave up its website behind the proxy",
+      first: firstPlan("everyone", "everyone"),
+      lastRun: "cloudflare",
+      serving: "dns-only",
+      applied: "cloudflare",
+      says: { kind: "cut-off", step: UNPROVISIONED["cut-off"] },
+    },
+    {
+      what: "gave it up, beside a site behind the proxy",
+      first: firstPlan("everyone", "everyone"),
+      lastRun: "cloudflare",
+      serving: "cloudflare",
+      applied: "cloudflare",
+    },
+    {
+      what: "takes its own website from behind the proxy",
+      first: ownSite(false),
+      lastRun: "cloudflare",
+      serving: "dns-only",
+      applied: "cloudflare",
+      says: { kind: "cut-off", step: UNPROVISIONED["cut-off"] },
+    },
+    {
+      // `opscrew provision --plan-only` writes the files too; an apply would have been recorded.
+      what: "asks for the limit, in files that weren't applied",
+      first: firstPlan("everyone", "cloudflare"),
+      lastRun: "cloudflare",
+      serving: "cloudflare",
+      applied: "everyone",
+      says: { kind: "past", step: STEPS["apply the limit"] },
+    },
+    {
+      what: "has a record, which wins over its files",
+      first: firstPlan("cloudflare", "everyone"),
+      lastRun: "everyone",
+      serving: "dns-only",
+      applied: "cloudflare",
+      says: { kind: "cut-off", step: STEPS["apply the opening"] },
+    },
+  ])(
+    "reads what the last provision opened from the first app's files when it $what",
+    async ({ first, lastRun, serving, applied, says }) => {
+      const s = await secondAppProject();
+      const { root } = s.shared.ref;
+      await writeArtifact("plan", s.shared.first.files.plan, first);
+      const dir = join(root, first.infra.dir);
+      await mkdir(dir, { recursive: true });
+      const cidrs = lastRun === "everyone" ? ["0.0.0.0/0", "::/0"] : ["173.245.48.0/20"];
+      await writeFile(
+        join(dir, "terraform.tfvars.json"),
+        `${JSON.stringify({ http_allowed_cidrs: cidrs })}\n`,
+      );
+      const told = await siteWebPorts(s.deps, SITES[serving]);
+      expect(told?.applied).toBe(applied);
+      expect(told?.notice).toEqual(
+        says === undefined
+          ? undefined
+          : {
+              kind: says.kind,
+              message: FOLDER[says.kind],
+              step: `In the folder of "shop" (${root}), ${says.step}`,
+              reported: `In the project of "shop", ${says.step}`,
+            },
+      );
+    },
+  );
+
+  it("names the way out beside a first app behind another edge provider, which no provision fits", async () => {
+    const s = await secondAppProject();
+    const behind = async (edge: "bunny" | "fastly") => {
+      const plan = ownSite(true);
+      const dns = { ...plan.dns, provider: "bunny", ...(edge === "bunny" ? {} : { edge }) };
+      const first = DeployPlanSchema.parse({ ...plan, dns });
+      await writeArtifact("plan", s.shared.first.files.plan, first);
+    };
+    const step = (how: string) => `Serve "shop" ${how} too, or give this site a server of its own.`;
+    const proxied = step("behind Cloudflare's proxy");
+    await behind("bunny");
+    expect((await siteWebPorts(s.deps, SITES.cloudflare))?.notice).toEqual({
+      kind: "past",
+      message: `This site can also be reached past Cloudflare's proxy: "shop" is served through Bunny.net, so the firewall of its server lets everyone reach ports 80 and 443.`,
+      step: proxied,
+      reported: proxied,
+    });
+    expect((await siteWebPorts(s.deps, SITES["dns-only"]))?.notice).toBeUndefined();
+    await behind("fastly");
+    const message = `This site can't be reached: "shop" is served through Fastly, so the firewall of its server lets only Fastly's addresses reach ports 80 and 443.`;
+    for (const [serving, how] of [
+      ["cloudflare", "behind Cloudflare's proxy"],
+      ["dns-only", "with DNS only"],
+    ] as const) {
+      expect(await siteWebPorts(s.deps, SITES[serving])).toEqual({
+        serving,
+        notice: { kind: "cut-off", message, step: step(how), reported: step(how) },
+      });
+    }
+    expect((await siteWebPorts(s.deps, SITES.tunnel))?.notice).toBeUndefined();
   });
 
   it("is about a second app's website only", async () => {
