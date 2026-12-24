@@ -3,7 +3,9 @@
  * Starts a real PostgreSQL 17 container on a host data folder, inserts rows into a table, moves
  * the data folder into an encrypted-target mount directory with `renderCryptMoveInScript`, verifies
  * PostgreSQL 17 starts and preserves every row, then moves it back out with
- * `renderCryptMoveOutScript` and verifies PostgreSQL 17 starts and preserves every row.
+ * `renderCryptMoveOutScript` and verifies PostgreSQL 17 starts and preserves every row. Each move is
+ * killed on the way first (#536): both half way through the database's copy, and the move out once
+ * more after it switched the app over. The app runs on and writes a row before each next run.
  *
  * The scripts run as on a server: in a privileged Ubuntu 24.04 container (a server's util-linux and
  * coreutils, not BusyBox's) with its own Docker, so the folders and volumes they move are the ones
@@ -19,9 +21,11 @@ import { describe, expect, it } from "vitest";
 import { CRYPT_PBKDF_MEMORY_KB } from "./crypt";
 import { cryptFilePath, cryptMapperName, cryptMarkerText, cryptMountPoint } from "./crypt-files";
 import {
+  type CryptMoveItem,
   planCryptMoveIn,
   planCryptMoveOut,
   renderCryptMoveInScript,
+  renderCryptMoveInventoryScript,
   renderCryptMoveOutScript,
 } from "./crypt-move";
 
@@ -104,33 +108,38 @@ volumes:
         ],
         composeYaml: newCompose,
       });
-      const { plan: outPlan } = planCryptMoveOut({
-        app: "shop",
-        backing: "file",
-        items: [
-          {
-            kind: "data",
-            name: "db",
-            sourcePath: "/srv/crypt/shop/data/db",
-            destPath: "/srv/data/shop/db",
-            bytes: 1024,
-          },
-          {
-            kind: "volume",
-            name: "uploads",
-            sourcePath: "/srv/crypt/shop/volumes/uploads",
-            destPath: "/var/lib/docker/volumes/shop_uploads/_data",
-            dockerVolume: "shop_crypt_uploads",
-            bytes: 32,
-          },
-        ],
-        composeYaml: oldCompose,
-      });
+      const outItems: CryptMoveItem[] = [
+        {
+          kind: "data",
+          name: "db",
+          sourcePath: "/srv/crypt/shop/data/db",
+          destPath: "/srv/data/shop/db",
+          bytes: 1024,
+        },
+        {
+          kind: "volume",
+          name: "uploads",
+          sourcePath: "/srv/crypt/shop/volumes/uploads",
+          destPath: "/var/lib/docker/volumes/shop_uploads/_data",
+          dockerVolume: "shop_crypt_uploads",
+          bytes: 32,
+        },
+      ];
+      const moveOut = (items: CryptMoveItem[]) =>
+        renderCryptMoveOutScript(
+          planCryptMoveOut({ app: "shop", backing: "file", items, composeYaml: oldCompose }).plan,
+        );
 
       writeFileSync(join(dir, "old.yaml"), oldCompose);
       writeFileSync(join(dir, "new.yaml"), newCompose);
       writeFileSync(join(dir, "move-in.sh"), renderCryptMoveInScript(inPlan));
-      writeFileSync(join(dir, "move-out.sh"), renderCryptMoveOutScript(outPlan));
+      writeFileSync(join(dir, "move-out.sh"), moveOut(outItems));
+      // What the inventory makes of the volume's copies once the app was switched to the disk.
+      const older = outItems.map((item) => ({ ...item, finish: true as const }));
+      writeFileSync(join(dir, "finish-out.sh"), moveOut(older));
+      for (const side of ["in", "out"] as const) {
+        writeFileSync(join(dir, `see-${side}.sh`), renderCryptMoveInventoryScript("shop", side));
+      }
 
       const driver = `set -eu
 export DEBIAN_FRONTEND=noninteractive
@@ -177,20 +186,76 @@ mount -o nodev,nosuid /dev/mapper/${MAPPER} ${MOUNT}
 mkdir -p ${MOUNT}/volumes/uploads
 printf '%s\\n' '${cryptMarkerText("shop")}' > ${MOUNT}/.opscrew-crypt
 
+# Commands that kill the move that runs them, once, where a file in /stop asks for it.
+mkdir -p /stop/bin
+cat > /stop/bin/cp <<'STOP'
+#!/bin/sh
+case "$*" in
+  "-a "*"/db/. "*)
+    if [ -f /stop/copy ]; then
+      rm /stop/copy
+      /usr/bin/cp -a "$2/base" "$3/"
+      kill -9 "$(cat /stop/pid)"
+      exit 137
+    fi ;;
+esac
+exec /usr/bin/cp "$@"
+STOP
+cat > /stop/bin/docker <<'STOP'
+#!/bin/sh
+case "$*" in
+  *" up "*)
+    if [ -f /stop/start ]; then
+      rm /stop/start
+      kill -9 "$(cat /stop/pid)"
+      exit 137
+    fi ;;
+esac
+exec /usr/bin/docker "$@"
+STOP
+chmod 0755 /stop/bin/cp /stop/bin/docker
+# cut <script> <compose.yaml> <copy|start>: the move is killed there.
+cut_move() {
+  { echo 'echo $$ > /stop/pid'; sed 's|^PATH=|PATH=/stop/bin:|' "/t/$1"; } > /stop/move.sh
+  : > "/stop/$3"
+  if base64 "/t/$2" | tr -d '\\n' | sh /stop/move.sh; then echo "$1 was not cut" >&2; exit 1; fi
+  [ ! -e "/stop/$3" ] || { echo "$1 never came to its $3" >&2; exit 1; }
+}
+# see <name> <in|out>: what the inventory says of the interrupted move.
+see() {
+  sh "/t/see-$2.sh" | { grep -E '^(marker|stale|finish)' || true; } | tr '\\t' ' ' | sed "s/^/$1: /"
+}
+app() {
+  docker compose --project-directory /srv/apps/shop "$@"
+}
+add_row() {
+  app up -d --wait --wait-timeout 120
+  app exec -T db psql -U postgres -d shop -c "INSERT INTO items VALUES ($1, 'written since');"
+}
+
 cp /t/old.yaml /srv/apps/shop/compose.yaml
 docker compose --project-directory /srv/apps/shop up -d --wait --wait-timeout 120
 docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -c "CREATE TABLE items (id int primary key, label text); INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');"
 docker compose --project-directory /srv/apps/shop exec -T db sh -c "printf 'named-vol-ok' > /var/lib/uploads/hello.txt"
+cut_move move-in.sh new.yaml copy
+see CUT_IN out
+add_row 3
 base64 /t/new.yaml | tr -d '\\n' | sh /t/move-in.sh
 ROWS_IN=$(docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -tAc "SELECT count(*) FROM items;")
 VOL_IN=$(docker compose --project-directory /srv/apps/shop exec -T db cat /var/lib/uploads/hello.txt)
 echo "ROWS_IN=$ROWS_IN VOL_IN=$VOL_IN"
 [ -f ${MOUNT}/data/db/PG_VERSION ] && [ ! -e /srv/data/shop/db ] && echo "MOVED_IN=yes"
-base64 /t/old.yaml | tr -d '\\n' | sh /t/move-out.sh
+cut_move move-out.sh old.yaml copy
+see CUT_OUT in
+add_row 4
+cut_move move-out.sh old.yaml start
+see CUT_SWITCHED out
+add_row 5
+base64 /t/old.yaml | tr -d '\\n' | sh /t/finish-out.sh
 ROWS_OUT=$(docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -tAc "SELECT count(*) FROM items;")
 VOL_OUT=$(docker compose --project-directory /srv/apps/shop exec -T db cat /var/lib/uploads/hello.txt)
 echo "ROWS_OUT=$ROWS_OUT VOL_OUT=$VOL_OUT"
-[ -f /srv/data/shop/db/PG_VERSION ] && [ ! -e ${LUKS_FILE} ] && [ ! -e /dev/mapper/${MAPPER} ] && echo "MOVED_OUT=yes"
+[ -f /srv/data/shop/db/PG_VERSION ] && [ ! -e ${LUKS_FILE} ] && [ ! -e /dev/mapper/${MAPPER} ] && [ ! -e /srv/apps/shop/.crypt-move ] && echo "MOVED_OUT=yes"
 `;
       writeFileSync(join(dir, "driver.sh"), driver);
       // Pulled on its own, so its progress is not in the asserted run's output.
@@ -217,9 +282,18 @@ echo "ROWS_OUT=$ROWS_OUT VOL_OUT=$VOL_OUT"
         { encoding: "utf8", timeout: 840_000, maxBuffer: 64 * 1024 * 1024 },
       );
       expect(run.status, `${run.stdout.slice(-3000)}\n${run.stderr.slice(-6000)}`).toBe(0);
-      expect(run.stdout).toContain("ROWS_IN=2 VOL_IN=named-vol-ok");
+      // Half a copy each time, in the place the data was to go to.
+      expect(run.stdout).toContain("CUT_IN: marker in copying");
+      expect(run.stdout).toContain("CUT_IN: stale /srv/crypt/shop/data/db partial");
+      expect(run.stdout).toContain("CUT_OUT: marker out copying");
+      expect(run.stdout).toContain("CUT_OUT: stale /srv/data/shop/db partial");
+      // Then the older of two whole ones.
+      expect(run.stdout).toContain("CUT_SWITCHED: marker out switching");
+      expect(run.stdout).toContain("CUT_SWITCHED: stale /srv/crypt/shop/data/db old");
+      expect(run.stdout).toContain("CUT_SWITCHED: finish /srv/crypt/shop/data/db");
+      expect(run.stdout).toContain("ROWS_IN=3 VOL_IN=named-vol-ok");
       expect(run.stdout).toContain("MOVED_IN=yes");
-      expect(run.stdout).toContain("ROWS_OUT=2 VOL_OUT=named-vol-ok");
+      expect(run.stdout).toContain("ROWS_OUT=5 VOL_OUT=named-vol-ok");
       expect(run.stdout).toContain("MOVED_OUT=yes");
     } finally {
       rmSync(dir, { recursive: true, force: true });
