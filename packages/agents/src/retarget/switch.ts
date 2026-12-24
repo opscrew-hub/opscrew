@@ -181,11 +181,15 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
     : `run \`${RUN_COMMAND}\` again`;
   // A failed apply may have updated some records before it stopped; they point at the new side,
   // whose web server is stopped. Continuing completes the switch; aborting points them back first.
-  // Not for a closed app (107): that refusal comes before the first record.
+  // A closed app's refusal (107) comes before the first record, or once all of them point there.
   const partly =
-    !refused && !(cause instanceof ClosedOldSide) && (managedDns(plan) || dnssrvMove(plan))
-      ? ` Some DNS records of ${dnsHosts(plan).join(" and ")} may already point at ${sideWords(plan.target, "new")}, where the web server is stopped, so some visitors may get errors until you continue or abort: \`${RUN_COMMAND}\` completes the switch, \`${ABORT_COMMAND}\` points them back first.`
-      : "";
+    cause instanceof ClosedOldSide
+      ? cause.sent
+        ? ` ${sentAlready(session)}`
+        : ""
+      : !refused && (managedDns(plan) || dnssrvMove(plan))
+        ? ` Some DNS records of ${dnsHosts(plan).join(" and ")} may already point at ${sideWords(plan.target, "new")}, where the web server is stopped, so some visitors may get errors until you continue or abort: \`${RUN_COMMAND}\` completes the switch, \`${ABORT_COMMAND}\` points them back first.`
+        : "";
   // The cause's hint (the command that approves the switch) ends as a sentence of its own.
   const earlier = hintOf(cause).trim();
   const before = earlier === "" || /[.!?]$/.test(earlier) ? earlier : `${earlier}.`;
@@ -196,6 +200,22 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
       hint: `${before === "" ? "" : `${before} `}When you are ready, ${again}, or \`${ABORT_COMMAND}\` to undo the move.`,
     },
   );
+}
+
+/**
+ * What a refusal for a closed app adds once visitors are sent to the new side: opening the app on the
+ * old side isn't enough for them.
+ */
+function sentAlready({ plan }: MoveSession): string {
+  const fresh = sideWords(plan.target, "new");
+  const errors =
+    "where the web server is stopped, so visitors get errors, also once the app is open again, until the move goes on or is undone";
+  const goOn = `\`${RUN_COMMAND}\` completes the switch`;
+  if (managedDns(plan) || dnssrvMove(plan)) {
+    return `The DNS records of ${dnsHosts(plan).join(" and ")} already point at ${fresh}, ${errors}: ${goOn}, \`${ABORT_COMMAND}\` points them back first.`;
+  }
+  const old = sideWords(moveOf({ plan }).from.target, "old");
+  return `You confirmed that visitors go to ${fresh}, ${errors}: ${goOn}; to undo the move instead, point the records back at ${old} yourself and run \`${ABORT_COMMAND}\`.`;
 }
 
 /** The way out of a move that goes on from the whole copy when the new side is gone as well. */
@@ -468,10 +488,10 @@ async function switchByHand(
   return undefined;
 }
 
-/** Before a switch that changes no record itself: a closed app rolls it back ({@link rollBackSwitch}). */
+/** Before a switch whose records lead there already: a closed app rolls it back ({@link rollBackSwitch}). */
 async function requireOpenOrRollBack(session: MoveSession): Promise<void> {
   try {
-    await requireOldSideOpen(session, "switch");
+    await requireOldSideOpen(session, "sent");
   } catch (error) {
     throw await rollBackSwitch(session, error);
   }
@@ -564,7 +584,7 @@ async function switchDnssrv(
     );
     if ("stop" in switched) return switched.stop;
     // Records that point there already: nothing was written, so nothing asked yet.
-    if (!switched.outcome.applied) await requireOldSideOpen(session, "switch");
+    if (!switched.outcome.applied) await requireOldSideOpen(session, "sent");
   } catch (error) {
     throw await rollBackSwitch(session, error);
   }

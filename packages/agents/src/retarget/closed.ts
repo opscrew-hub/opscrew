@@ -10,7 +10,7 @@ import { canClose } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { askClosed } from "../shared/closed";
+import { askClosedAgain } from "../shared/closed";
 import { oldSideTarget } from "./layouts";
 import { networkBeforeMove } from "./network";
 import { type MoveBase, type MoveSession, moveBase, moveOf } from "./session";
@@ -18,8 +18,17 @@ import { moveSide, sideWords } from "./sides";
 import { ABORT_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetServices } from "./types";
 
-/** The switch's refusal for a closed app, before its first DNS record changed. */
-export class ClosedOldSide extends OpsCrewError {}
+/** The switch's refusal for a closed app. */
+export class ClosedOldSide extends OpsCrewError {
+  /** `sent`: visitors are sent to the new side already; else no DNS record was changed yet. */
+  constructor(
+    message: string,
+    readonly sent: boolean,
+    options: { hint: string },
+  ) {
+    super("PHASE_PRECONDITION", message, options);
+  }
+}
 
 /** `opscrew maintenance off` with the environment's flags. */
 export async function openCommand(deps: Pick<PhaseDeps, "paths">): Promise<string> {
@@ -32,7 +41,7 @@ export async function oldSideClosed(session: MoveBase): Promise<boolean | undefi
   // Only a server can close an app: the user's Portainer has no shell.
   const remote = await moveSide(session, "old").shell?.(session);
   if (remote === undefined) return false;
-  const said = await askClosed(remote, session.plan.app.name);
+  const said = await askClosedAgain(remote, session.plan.app.name, session.services.sleep);
   return said === undefined ? undefined : said !== "open";
 }
 
@@ -45,12 +54,13 @@ export const closedUnknown = (oldWords: string): string =>
 /**
  * Stops the move while the app is closed on the old side, as going on would open it on the new one:
  * before its next step (`run`), before the window stops anything (`window`), and before visitors go to
- * the new side (`switch`, whose way back says the rest). An old side that doesn't answer stops only the
- * window, which needs it anyway; otherwise the user is told. One that is gone is never asked.
+ * the new side (`switch`, or `sent` when they are sent there already; the way back says the rest). An
+ * old side that doesn't answer, asked again, stops only the window, which needs it anyway; otherwise
+ * the user is told. One that is gone is never asked.
  */
 export async function requireOldSideOpen(
   session: MoveSession,
-  at: "run" | "window" | "switch",
+  at: "run" | "window" | "switch" | "sent",
 ): Promise<void> {
   const { deps, plan } = session;
   const move = moveOf(session);
@@ -72,7 +82,9 @@ export async function requireOldSideOpen(
   }
   const why = `the app is closed for maintenance on ${old}, and this move would open it on ${sideWords(plan.target, "new")}`;
   const open = `Open it with \`${await openCommand(deps)}\``;
-  if (at === "switch") throw new ClosedOldSide("PHASE_PRECONDITION", why, { hint: `${open}.` });
+  if (at === "switch" || at === "sent") {
+    throw new ClosedOldSide(why, at === "sent", { hint: `${open}.` });
+  }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${upperFirst(why)}, so OpsCrew ${at === "window" ? "did not start the maintenance window" : "takes the move no further"}. ${KEPT}`,

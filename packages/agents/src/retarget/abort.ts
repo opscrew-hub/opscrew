@@ -28,7 +28,7 @@ import {
   type ServerAddress,
   stopBilling,
 } from "../shared";
-import { readClosed } from "../shared/closed";
+import { askClosedAgain } from "../shared/closed";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { forgetNewSide, newSideOnRecord } from "./both-lost";
@@ -303,7 +303,8 @@ async function closedThere(
   const remote = !isCloudProvider(plan.target.provider)
     ? await moveSide(session, "new").shell?.(session)
     : oldAddress && remoteFor(deps, services, deployKey.privateKeyFile, oldAddress.ipv4);
-  return remote !== undefined && (await readClosed(remote, plan.app.name)) !== undefined;
+  const said = remote && (await askClosedAgain(remote, plan.app.name, services.sleep));
+  return said !== undefined && said !== "open";
 }
 
 /**

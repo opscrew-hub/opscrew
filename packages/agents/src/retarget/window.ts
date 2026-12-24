@@ -52,6 +52,7 @@ import { type MountDelta, mountDelta } from "./delta";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
 import type { DeployedState } from "./server-ops";
+import { AppClosedError } from "./server-ops";
 import { assertDistinctServers } from "./servers";
 import {
   auditMove,
@@ -1490,8 +1491,8 @@ export async function restartOldApp(
   }
   // The app never runs on both servers.
   if (hold) await holdNewApp(session);
-  const closed = await oldSideClosed(session);
-  const what = closed ? "the app's services" : "the app";
+  let closed = await oldSideClosed(session);
+  let what = closed ? "the app's services" : "the app";
   const old = moveSide(session, "old");
   let failure: unknown;
   if (closed === undefined) {
@@ -1507,7 +1508,11 @@ export async function restartOldApp(
     try {
       if (!closed) await old.startApp(session);
     } catch (error) {
-      failure ??= error;
+      if (error instanceof AppClosedError) {
+        // Closed since that look.
+        closed = true;
+        what = "the app's services";
+      } else failure ??= error;
     }
   }
   if (failure !== undefined) {
