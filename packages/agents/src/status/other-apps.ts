@@ -77,9 +77,9 @@ export function sharedPortsStep(
 /**
  * What stays limited once the second app `plan` (a website behind Cloudflare's proxy) leaves the
  * server `facts` were read from, when no other website there is behind it: the web ports in the
- * first app's plan (spec FR-10807), which cuts off a later site that isn't behind it. `ref` is this app's reference to the first
- * app, read before the removal forgets it. None for any other app, or while a record there can't
- * be read: the first app's design decides then.
+ * first app's plan (spec FR-10807), which cuts off a later site that isn't behind it. `ref` is this
+ * app's reference to the first app, read before the removal forgets it. None for any other app, or
+ * while a record there can't be read: the first app's design decides then.
  */
 export async function removedSiteLines(
   deps: { paths: ProjectPaths },

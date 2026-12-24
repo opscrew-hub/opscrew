@@ -75,7 +75,8 @@ export function webSourcesFit(plan: DeployPlan, records: readonly AppRecord[]): 
 /**
  * The first app's `target.sharedWeb` for its design (spec FR-10804), from what its look at the
  * server `found`. When the server can't be looked at the value `before` had stays, or none is
- * written, and design says which; it stays too while a record there can't be read and no readable one decides.
+ * written, and design says which; it stays too while a record there can't be read and no readable
+ * one decides.
  */
 export function firstAppSharedWeb(
   deps: Pick<PhaseDeps, "reporter">,

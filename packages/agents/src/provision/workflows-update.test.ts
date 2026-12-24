@@ -156,6 +156,7 @@ describe("provisionedPlanSha256", () => {
         generatedBy: "0.2.15",
         provisionedPlanSha256: "b".repeat(64),
         provisionedBy: "0.2.15",
+        sharedWeb: "cloudflare",
       },
     });
     expect(provisionedPlanSha256(recorded, version)).toBe(hash);

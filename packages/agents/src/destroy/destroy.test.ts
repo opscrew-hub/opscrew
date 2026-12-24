@@ -576,7 +576,10 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
   });
 
   it("snapshots, lifts protection, destroys, removes the secrets and records the teardown", async () => {
-    const s = await setup();
+    const base = deployedPlan();
+    const s = await setup({
+      plan: { ...base, deployment: { ...base.deployment, sharedWeb: "cloudflare" } },
+    });
     const { deps, engine, servers, github, handler, services, events } = s;
     const serverAddressWhenSecretsGo: (string | undefined)[] = [];
     github.onDelete = async () => {
@@ -674,8 +677,8 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(await readFile(deps.paths.files.knownHosts, "utf8")).toBe(`${OTHER_HOST}\n`);
     expect(existsSync(s.secretsRecord)).toBe(false);
 
-    // Plan: no addresses, destroyedAt, approvals recorded, the provisioned plan's record and its
-    // version gone (`opscrew workflows update` then refuses); phase state
+    // Plan: no addresses, destroyedAt, approvals recorded, the provisioned plan's record, its
+    // version and the firewall's gone (`opscrew workflows update` then refuses); phase state
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(plan.deployment).toEqual({
       lastPlanHash: "a".repeat(64),

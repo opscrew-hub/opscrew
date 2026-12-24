@@ -113,9 +113,10 @@ export interface FirstProject {
 }
 
 /**
- * The first app `shop` (a site behind Cloudflare's proxy, or `plan`) provisioned on the server OpsCrew created for it at {@link SERVER_IPV4}, in a repository
- * folder and an OpsCrew home of its own: its plan, the server's address, its deploy key (synthetic
- * content, its public half a real one made now) and the server's pinned host key ({@link ED25519}).
+ * The first app `shop` (a site behind Cloudflare's proxy, or `plan`) provisioned on the server
+ * OpsCrew created for it at {@link SERVER_IPV4}, in a repository folder and an OpsCrew home of its
+ * own: its plan, the server's address, its deploy key (synthetic content, its public half a real one
+ * made now) and the server's pinned host key ({@link ED25519}).
  */
 export async function firstProject(
   plan: DeployPlan = testPlan({ deployed: true, domain: "shop.example.com" }),
