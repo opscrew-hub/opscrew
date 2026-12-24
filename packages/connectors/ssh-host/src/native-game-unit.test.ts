@@ -109,7 +109,7 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
     expect(condition).not.toMatch(/[%$]/);
     const file = `${root}/held`;
     const starts = () =>
-      spawnSync("sh", ["-c", condition.replace("/srv/apps/shop/.snapshots/.held", file)]).status;
+      spawnSync("sh", ["-c", condition.replaceAll("/srv/apps/shop/.snapshots/.held", file)]).status;
     expect(starts()).toBe(0);
     writeFileSync(file, "restore\ngame\ndata:db=20261107T120000Z\n");
     expect(starts()).toBe(1);

@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
 import { desiredFor } from "./__fixtures__/helpers";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import { applyHostPlan } from "./apply";
+import { hostPlanHash } from "./hash";
 import { factsFromOutput, INSPECT_SECTIONS, inspectHost, sectionsScript } from "./inspect";
 import { linuxGsmUnitName, linuxGsmUnitPath, renderLinuxGsmUnit } from "./linuxgsm";
 import { nativeGameUnitScripts } from "./native-game-unit";
@@ -116,13 +118,19 @@ it.skipIf(!BASH_AVAILABLE)(
 
       // So the next plan with the game's public ports sees no conflict.
       const fake = new FakeHost();
-      const facts = { ...(await inspectHost(fake)), listeners: found };
       const desired = desiredFor(fake, {
         app: "mc",
         publicPorts: ["2001/udp"],
         linuxGsm: true,
         linuxGsmPorts: ["2001/udp"],
       });
+      const first = planHost(await inspectHost(fake), desired, "provision");
+      await applyHostPlan(fake, first, {
+        approvedHash: hostPlanHash(first),
+        command: "provision",
+        verifyLogin: async () => true,
+      });
+      const facts = await inspectHost(fake);
       const conflicts = (listening: typeof found) =>
         planHost({ ...facts, listeners: listening }, desired, "provision").findings.filter(
           (finding) => finding.code === "public-port-conflict",
