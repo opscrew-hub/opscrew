@@ -23,6 +23,7 @@ import {
   AWS_CLOUDFRONT_TRAFFIC,
   AWS_UNIT_RATES_USD,
   awsComputeMonthlyPrice,
+  awsRegionMultiplier,
   estimateAwsMonthlyCost,
   regionalUsd,
   roundUsd,
@@ -163,6 +164,16 @@ export function applyAwsOverrides(
         switchCompute(draft, entry.value, target);
       } else {
         (draft as unknown as Record<string, unknown>)[head] = entry.value;
+      }
+      if (head === "region") {
+        // The compute is priced below, and a domain's edge and one secret cost the same everywhere.
+        computeChanged = true;
+        const factor = awsRegionMultiplier(String(entry.value)) / awsRegionMultiplier(String(prev));
+        for (const name of ["network", "database", "cache"]) {
+          const component = draft.components[name];
+          if (component === undefined) continue;
+          component.monthlyCostUsd = roundUsd(component.monthlyCostUsd * factor);
+        }
       }
       changes.push(`${head}: ${String(prev)} → ${String(entry.value)}`);
       continue;
