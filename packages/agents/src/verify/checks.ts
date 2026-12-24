@@ -12,12 +12,11 @@ import {
   checkResult,
   ipv6HttpsAnswers,
   providerConsole,
+  provisionedElsewhereHint,
   type ServerAddress,
   sameIp,
 } from "../shared";
 import type { PublicAddressLookup } from "../shared/public-dns";
-// From its own file: it is used while this one loads, before "../shared" has.
-import { provisionedElsewhereHint } from "../shared/server-record";
 import { proxyCertificateHosts, proxyRenewalAdvice } from "../status/certificates";
 import {
   type DnsResolver,

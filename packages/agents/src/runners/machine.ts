@@ -53,6 +53,7 @@ import {
   refusalReason,
   requireNoBlockers,
   type SshLogin,
+  SshLoginSchema,
 } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
 import {
@@ -62,8 +63,6 @@ import {
   type OwnServerSession,
   ownServerLoginCheck,
 } from "../shared/own-server";
-// From its own file: it is used while this one loads, before "../shared" has.
-import { SshLoginSchema } from "../shared/server-record";
 import {
   allowRunnerOn,
   checkedRepositoryUrl,
