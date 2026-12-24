@@ -19,12 +19,18 @@ import {
   OpsCrewError,
   parseHold,
 } from "@opscrew/core";
-import { APP_SERVER, createdCopies, readArtifact, webProcessOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  createdCopies,
+  type DeployPlan,
+  readArtifact,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { provisionedElsewhereHint, requireNoCreatedCopies } from "../shared";
+import { provisionedElsewhereHint, requireNoCreatedCopies, requireNoLeftPool } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
@@ -89,6 +95,15 @@ function hasAnyMarker(facts: AppControlFacts): boolean {
   return facts.marker !== undefined;
 }
 
+/** Whether `service` (the whole app without one) can have copies on other servers. */
+function scales(plan: DeployPlan, service: string | undefined): boolean {
+  return (
+    service === undefined ||
+    service === APP_SERVER ||
+    plan.processes.workers.some((worker) => worker.name === service)
+  );
+}
+
 /**
  * Starts, stops or restarts an environment's app (or one service) through a single-use
  * SHA-256-approved plan (feature 079, T7903 & T7904).
@@ -129,11 +144,13 @@ export async function controlApp(
   const beyondReach = createdCopies(plan).some(
     (copy) => service === undefined || copy.services.includes(service),
   );
-  if (verb !== "start" && beyondReach) {
-    await requireNoCreatedCopies(deps, plan, {
+  if (verb !== "start") {
+    const words = {
       why: `it does not ${verb} ${service ?? "the app"}: copies there would go on ${verb === "stop" ? "running" : "as they are"}`,
       again: `opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags}`,
-    });
+    };
+    if (beyondReach) await requireNoCreatedCopies(deps, plan, words);
+    else if (scales(plan, service)) await requireNoLeftPool(deps, plan, words);
   }
 
   // Inspect every server in selection plus APP_SERVER where the controller's lists may matter.
@@ -215,7 +232,7 @@ export async function controlApp(
         hint:
           poolServers === "unreadable"
             ? "Its program writes the file again within a few minutes: then try again. `npx opscrew status` says why if it doesn't."
-            : "Wait for the pool to scale in, or remove the scaling recipe, then try again.",
+            : `Take the pool out of the plan and run \`npx opscrew provision${flags}\`, which deletes its servers, or wait until none has a copy. Then try again.`,
       },
     );
   }

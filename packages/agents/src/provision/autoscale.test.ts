@@ -513,6 +513,37 @@ describe("autoscale controller provision approval, isolation, and design disclos
     expect(handler.requests).toEqual([]);
   });
 
+  it("deletes a pool's token that no program uses, as 0.2.17 could write it (100, T10021)", async () => {
+    const project = await createProject();
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    const applied: HostPlan[] = [];
+    await applyAutoscaleController(deps, {
+      plan: testPlan(),
+      services: {},
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        appRemote: async () => NOOP_REMOTE,
+        inspectApp: async () =>
+          cleanCtx({
+            autoscaleFacts: {
+              ...EMPTY_AUTOSCALE_FACTS,
+              pool: { files: {}, timers: {}, tokens: ["shop"] },
+            },
+          }),
+        apply: async (_r, p) => {
+          applied.push(p);
+          return { applied: p.steps.map((s) => s.id), skipped: [] };
+        },
+      },
+    });
+    expect(applied.map((p) => p.steps.map((s) => [s.id, s.params]))).toEqual([
+      [["pool", { remove: true, app: "shop", shared: false }]],
+    ]);
+    expect(handler.requests.map((r) => r.allowDestroy)).toEqual([undefined]);
+  });
+
   it("connects only when a controller may be there, and asks nothing when it is not (100, T10016)", async () => {
     const project = await createProject();
     const handler = new ScriptedApprovalHandler(() => true);

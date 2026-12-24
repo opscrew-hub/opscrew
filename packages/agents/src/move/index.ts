@@ -1,6 +1,6 @@
 import { OpsCrewError } from "@opscrew/core";
 import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, hasRemoteAppCopies } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { setupGitHub } from "../provision/credentials";
@@ -32,7 +32,8 @@ export async function requireMovable(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
 ): Promise<void> {
-  if (plan.move?.step !== "started") return;
+  // Servers on demand that left the plan don't count here: this run deletes them before the window.
+  if (plan.move?.step !== "started" || !hasRemoteAppCopies(plan)) return;
   await requireNoCopiesElsewhere(deps, plan, await moveWords(deps, plan.move));
 }
 

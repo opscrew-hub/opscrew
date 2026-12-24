@@ -195,6 +195,7 @@ import {
 import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
 import { PLATFORM_RUNNER_KINDS, platformRunnerUnitText } from "./platform-runner";
 import { poolControllerStepScripts } from "./pool-controller";
+import { poolRemovalStepScripts } from "./pool-removal";
 import { postgresColdFenceScripts } from "./postgres-cold-fence";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { networkSshRule, PublicSshFieldsSchema, publicSshRules } from "./public-ssh";
@@ -6345,7 +6346,9 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "autoscale-pool":
       return autoscalePoolStepScripts(step);
     case "pool":
-      return poolControllerStepScripts(step);
+      return step.params.remove === true
+        ? poolRemovalStepScripts(step)
+        : poolControllerStepScripts(step);
     case "canary-rollout":
       return canaryRolloutStepScripts(step);
   }

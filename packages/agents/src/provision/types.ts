@@ -513,6 +513,11 @@ export interface ProvisionResult {
    */
   leaveHomeHostPlanHash?: string;
   homeRecordsPlanHash?: string;
+  /**
+   * With `--plan-only`: the plan that takes away the servers on demand that left `plan.yaml`, to
+   * approve too, with the name `typedNames` has for it when it deletes any.
+   */
+  poolPlanHash?: string;
   /** With `--plan-only`: the scheduled check key's host plan hash (`check-key`), to approve too. */
   checkKeyPlanHash?: string;
   /**

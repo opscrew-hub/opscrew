@@ -1678,6 +1678,32 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     ).toEqual(["disarmed", "state", "budget", "state"]);
   });
 
+  it("posts the alerts of the servers on demand, each once, and that they are over (100, T10021)", async () => {
+    const world = reporting();
+    const { body, alert, titles } = controllerReports(world);
+    for (let hour = 0; hour < 3; hour += 1) {
+      expect(await alert("pool", "refused-state", world.now)).toBe(204);
+      world.now += 6 * FIVE_MINUTES;
+      expect(await alert("autoscale", "refused-state", world.now)).toBe(204);
+      world.now += 6 * FIVE_MINUTES;
+    }
+    expect(titles()).toEqual([
+      "OpsCrew check: shop (prod) pool controller has a server on demand that needs a look on hetzner-shop",
+      "OpsCrew check: shop (prod) autoscale controller refused to act (unreachable copy or invalid state) on hetzner-shop",
+    ]);
+    const [post] = world.posts;
+    expect(post?.body).toContain("A server it made costs money until it is deleted.");
+    expect(post?.body).toContain("To see which server it is about and why, run `npx");
+    expect(post?.body).not.toContain("rollback");
+
+    expect(await alert("pool", "refused-budget", world.now)).toBe(204);
+    expect(titles().at(-1)).toContain("refused to make a server on demand (its price)");
+    world.now += FIVE_MINUTES;
+    expect(await curl(world, body({ status: "ok" }))).toBe(204);
+    expect(titles().at(-1)).toContain("resolved");
+    expect(titles()).toHaveLength(4);
+  });
+
   it("goes on from an alert that an older version of itself kept", async () => {
     const world = reporting();
     const at = "2026-12-04T20:20:00Z";

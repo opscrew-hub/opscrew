@@ -133,8 +133,8 @@ what failed, and what to run to see more (`npx opscrew status`, `npx opscrew log
   failed", and says "stayed locked" again only after a run in which the unlock job didn't fail. An
   eyes reaction that comes and goes on that issue is how the check keeps count.
 - **When the check passes again,** it closes the issue with how long the problem lasted.
-- **An alert of the crash-loop rollback or the autoscaler** closes once the controller, or you, dealt
-  with it: see [the rollback's](rollback.md#alerts-and-alert-delay) and
+- **An alert of the crash-loop rollback, the autoscaler or the servers on demand** closes once the controller,
+  or you, dealt with it: see [the rollback's](rollback.md#alerts-and-alert-delay) and
   [the autoscaler's](scaling.md#bounded-autoscaling-version-1-kept-server-pool).
 - **A check that is no longer in `check.json`** gets its open issue closed with that reason.
 
@@ -290,7 +290,9 @@ Then run `npx opscrew provision`. It shows a Cloudflare plan with its hash for y
   never in the plan, a log or a file.
 
 There is one Worker per Cloudflare account, shared by every app that chooses it. A second app's
-plan adds only its own entry and secret, and names the other apps' entries it keeps.
+plan adds only its own entry and secret, and names the other apps' entries it keeps. Run
+`npx opscrew provision` with the same OpsCrew version for all of them: an older one puts its own
+Worker back, which refuses a server's report when it holds an alert that this Worker doesn't know.
 
 A new schedule can take up to 15 minutes to start at Cloudflare, so the first run may come that
 late.
@@ -366,6 +368,9 @@ key or what the Worker answered.
   - the disk, at 85% and again at 95% full;
   - the last scheduled snapshot, and its copy off the server;
   - the last scheduled restore drill, or a drill that is late;
+  - the newest alert of the [crash-loop rollback](rollback.md#automatic-rollback-on-a-crash-loop), of
+    [autoscaling](scaling.md) and of the program that makes and deletes servers on demand: a server
+    that couldn't be made or deleted, for example. Each is posted once, and again when it comes back;
   - the days left on the certificates the server serves for the app: under 14 fails. It asks the
     server's own web server, so behind Cloudflare's proxy this is the server's certificate, not
     Cloudflare's. A hostname the server doesn't serve over HTTPS isn't checked there and never

@@ -27,7 +27,7 @@ import {
 } from "./types";
 
 /** The script and units' version: a step never replaces a newer copy on the server. */
-export const UPTIME_REPORT_VERSION = 4;
+export const UPTIME_REPORT_VERSION = 5;
 
 /** The shared script. */
 export const UPTIME_REPORT_SCRIPT = "/usr/local/lib/opscrew/uptime-report.sh";
@@ -65,12 +65,13 @@ export function uptimeReportService(instance: string): string {
 /**
  * The check key's command for the one app folder `$APP` (the script's config gives it): the same
  * reading of `df`, the scheduled snapshot's log and the restore drills' log, so the scheduled
- * check's rules read the same lines.
+ * check's rules read the same lines. It reads the alerts of the program for servers on demand too
+ * (feature 100), which the check key does only in its longer form.
  */
 export const UPTIME_REPORT_READ = CHECK_KEY_COMMAND.replace(
   `for d in ${APPS_DIR}/*/; do`,
   `for d in ${APPS_DIR}/$APP/; do`,
-);
+).replace("(crash-loop|autoscale)", "(crash-loop|autoscale|pool)");
 
 /** The script, `# opscrew-uptime-report version <n>` on line 2. */
 export function renderUptimeReportScript(): string {
@@ -344,7 +345,7 @@ if [ "$read_ok" = yes ] && [ "$c_seen" = yes ]; then
     case "$c_at" in
       [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
         case "$c_ctrl" in
-          crash-loop | autoscale)
+          crash-loop | autoscale | pool)
             case "$c_act" in
               '' | *[!a-z0-9-]*) ;;
               *)
