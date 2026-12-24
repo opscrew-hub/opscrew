@@ -70,6 +70,7 @@ import {
   proxyRenewalAdvice,
   readRenewalFailure,
 } from "../status/certificates";
+import { sitePastCloudflare } from "../status/other-apps";
 import { appDeployed } from "../status/run";
 import { verifyHosts } from "../verify/checks";
 import { siteHost } from "../verify/serverless";
@@ -87,6 +88,7 @@ import {
   firstAppHardeningCheck,
   type OwnSecureTarget,
   ownSecureTarget,
+  sitePastCloudflareCheck,
 } from "./own";
 import {
   PORTAINER_PROBES_SKIPPED,
@@ -317,7 +319,7 @@ async function checkServer(
   const second = own?.firstApp !== undefined;
   const [expected, services, password] = await Promise.all([
     second
-      ? []
+      ? sitePastCloudflareCheck(await sitePastCloudflare(deps, plan))
       : own === undefined
         ? probeExpectedPorts(host, plan, { connect, timeoutMs })
         : probeOwnServerPorts(probeHost, plan, {

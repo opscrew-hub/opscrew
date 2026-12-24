@@ -12,7 +12,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { appDir } from "../edge";
-import { usesCloudflare } from "../predicates";
+import { sharesWebFromCloudflare, usesCloudflare } from "../predicates";
 import { cloudTarget } from "../providers";
 import { siteHosts } from "../runtime";
 import { artefactsFolder } from "../runtime-dir";
@@ -270,6 +270,11 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     lines.push(
       "- Web traffic reaches the server only through Cloudflare; the server's firewall accepts ports 80 and 443 only from",
       "  Cloudflare's IP ranges.",
+    );
+  } else if (sharesWebFromCloudflare(plan)) {
+    lines.push(
+      "- The server's firewall accepts ports 80 and 443 only from Cloudflare's IP ranges (`target.sharedWeb` in",
+      "  plan.yaml): the websites of the other apps on this server are behind Cloudflare's proxy.",
     );
   }
   lines.push(

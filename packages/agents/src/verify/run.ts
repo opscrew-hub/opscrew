@@ -60,6 +60,7 @@ import {
   readRenewalFailure,
   recordCertificateCheck,
 } from "../status/certificates";
+import { sitePastCloudflare } from "../status/other-apps";
 import {
   type CloudflareRanges,
   checkDeployRun,
@@ -385,9 +386,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     url = checkedUrl;
     github = await githubContext(deps, fetch);
 
+    // A second app's site whose first app doesn't limit the web ports to Cloudflare yet (108).
+    const past = await sitePastCloudflare(deps, plan);
     const outcome = await runVerifyChecks({
       plan,
       flag,
+      ...(past !== undefined ? { pastCloudflare: past.reported } : {}),
       ...(server !== undefined ? { server } : {}),
       resolver: options.resolver ?? defaultDnsResolver,
       fetch,

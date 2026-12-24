@@ -129,7 +129,12 @@ import {
 } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
-import { portsNotShared, sharedPortsStep } from "../status/other-apps";
+import {
+  pastCloudflare,
+  portsNotShared,
+  sharedPortsStep,
+  sharedWebStep,
+} from "../status/other-apps";
 import { hasAppInterface } from "../vpn/dashboards";
 import { planCopiesOf } from "./autoscale";
 import {
@@ -537,6 +542,30 @@ export async function secondAppPortsStep(
   const skip = root === undefined ? ` Skip this when that plan already lists ${them}.` : "";
   return [
     `Next: ${sharedPortsStep(ports, first.plan.app.name, root)}. Until then, the cloud firewall keeps ${them} closed.${skip}`,
+  ];
+}
+
+/**
+ * The second app's last line once its website is provisioned behind Cloudflare's proxy, while the
+ * plan of its first app (`first`) leaves the server's web ports open to everyone (spec FR-10805):
+ * the first app's next step, to take before the site's first deploy. None for any other app, or
+ * once that plan has `target.sharedWeb`.
+ */
+export async function secondAppWebStep(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  first: Pick<FirstAppView, "plan"> | undefined,
+): Promise<string[]> {
+  if (first === undefined || !pastCloudflare(plan, first.plan)) return [];
+  const ref = await readShares(deps.paths);
+  const root = ref !== undefined && "root" in ref ? ref.root : undefined;
+  const skip = root === undefined ? " Skip this when that plan already has it." : "";
+  const when =
+    plan.deployment.firstDeployAt === undefined
+      ? " Take this step before this site's first deploy."
+      : "";
+  return [
+    `Next: ${sharedWebStep(first.plan.app.name, root)}.${when} Until then, everyone can also reach this site past Cloudflare's proxy.${skip}`,
   ];
 }
 

@@ -204,6 +204,7 @@ import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
+import { servesWeb } from "../shares/first-app";
 import {
   appWords,
   type OtherAppsServices,
@@ -212,6 +213,7 @@ import {
   unreachableHint,
 } from "../shares/guard";
 import { requirePortsApart, sharedPortsOf } from "../shares/ports";
+import { sharedWebProblem, webSourcesFit } from "../shares/web";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -335,6 +337,7 @@ import {
   prepareExtraOwnServer,
   prepareOwnServer,
   secondAppPortsStep,
+  secondAppWebStep,
 } from "./own";
 import { provisionOwnSwarm } from "./own-swarm";
 import { keepShownHashes, shownHashFile } from "./pending-plans";
@@ -1210,7 +1213,8 @@ async function provisionFlow(
   if (previews) requirePreviewCertificate(plan, shared?.main?.plan, again);
   // A server OpsCrew creates holds only this app, so a proxy switch there is planned and said.
   const edgeNotes: string[] = [];
-  const switchNote = ownServer ? undefined : edgeSwitch(plan, served, []);
+  // An app without a website brings no proxy: another app's may run there (108).
+  const switchNote = ownServer || !servesWeb(plan) ? undefined : edgeSwitch(plan, served, []);
   // Except while another environment's previews run there too (FR-2230).
   if (switchNote !== undefined) {
     await requireNoProxySwitch(deps, rerun);
@@ -1404,7 +1408,8 @@ async function provisionFlow(
     // apps are there, and planned with its interruption while this app is alone (FR-1440, FR-1444).
     const running = await readEdgeOver(deps, ownRun.session.remote, plan.app.name);
     const others = otherActiveApps(ownRun.facts.apps, plan.app.name).map((r) => r.app);
-    const ownSwitch = edgeSwitch(plan, running, others);
+    // One without a website shares none of it.
+    const ownSwitch = servesWeb(plan) ? edgeSwitch(plan, running, others) : undefined;
     if (ownSwitch !== undefined) {
       await requireNoProxySwitch(deps, rerun);
       edgeNotes.push(ownSwitch);
@@ -3179,6 +3184,8 @@ async function provisionFlow(
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   // A second app: the first app's step that opens its ports in the firewall (FR-9428).
   for (const line of await secondAppPortsStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
+  // And the one that limits the web ports to Cloudflare for its website (108, FR-10805).
+  for (const line of await secondAppWebStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan
@@ -3269,6 +3276,8 @@ async function requireNoProxySwitch(deps: PhaseDeps, again: string): Promise<voi
 interface AppServerChanges {
   /** A change any app that runs there refuses, as `requireNoOtherApps` words it. */
   what?: string;
+  /** Which addresses reach the web ports changes: only the websites there can refuse it. */
+  webSources?: true;
   /** A resize: the server's new type. */
   resizeTo?: string;
 }
@@ -3368,17 +3377,39 @@ async function appServerChanges(
   const web = tfvars.http_allowed_cidrs;
   const wasOpen = Array.isArray(web) ? web.includes("0.0.0.0/0") : undefined;
   const resize = server.resizeTo !== undefined ? { resizeTo: server.resizeTo } : {};
-  if (wasOpen !== !webOnlyFromCloudflare(plan)) {
-    return { what: "changing which addresses reach the web ports", ...resize };
-  }
+  const changes: AppServerChanges = {
+    ...resize,
+    ...(wasOpen !== !webOnlyFromCloudflare(plan) ? { webSources: true } : {}),
+  };
   if (plan.network !== undefined) {
     const main = await readTextIfExists(join(root, rootMainFile(plan)));
     if (main?.includes("wireguard_port") !== true) {
-      return { what: "putting the server on a private network", ...resize };
+      return { what: "putting the server on a private network", ...changes };
     }
   }
-  if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
-  return resize;
+  if (enablingLb) return { what: "enabling a managed cloud load balancer", ...changes };
+  return changes;
+}
+
+/** A change of the web ports' sources, as `requireNoOtherApps` words it. */
+const WEB_SOURCES = "changing which addresses reach the web ports";
+
+/**
+ * Whether the websites of the other apps on the server refuse this run's change of the web ports'
+ * sources (`plan`'s are the new ones): one whose visitors it shuts out, or that it opens past
+ * Cloudflare's proxy (`webSourcesFit`). A plan of an app without a website that disagrees with
+ * their records is refused by `requireSharedPortsListed`, which names what to run. A server that
+ * can't be looked at, or a record that can't be read, counts as one that refuses.
+ */
+async function webSourcesRefused(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  reach: DeployPlan,
+  services: OtherAppsServices,
+): Promise<boolean> {
+  const found = await otherAppsOnServer(deps, reach, { services });
+  if (!found.reached || found.unreadable.length > 0) return true;
+  return servesWeb(plan) && !webSourcesFit(plan, found.apps);
 }
 
 /**
@@ -3386,10 +3417,11 @@ async function appServerChanges(
  * public port that `target.sharedPorts` doesn't list, so the server's firewall would leave it
  * closed (spec FR-9427): the plan was made before that app joined or changed, and `opscrew design`
  * lists it. Names each app, its ports and the commands. An active app's port that is one of this
- * app's own is refused too (`requirePortsApart`). It looks at every deployed server whose firewall
+ * app's own is refused too (`requirePortsApart`), and so is a `target.sharedWeb` the websites there
+ * disagree with (`requireSharedWebRight`). It looks at every deployed server whose firewall
  * OpsCrew renders from the plan's ports (`rendersServerFirewall`), whether or not the plan lists
  * other apps' ports. When the server can't be looked at, it refuses only when the plan lists other
- * apps' ports and the app's first deploy was checked (`deployment.firstDeployAt`, set by verify);
+ * apps' ports, or limits the web ports for them, and the app's first deploy was checked (`deployment.firstDeployAt`, set by verify);
  * otherwise it warns and goes on. The ports the plan lists stay open either way, so going on harms
  * no app a current plan knows of; a plan from before another app joined closes that app's ports,
  * which {@link closedPortsWarning} names once the infrastructure is planned. When an app's record
@@ -3414,23 +3446,27 @@ async function requireSharedPortsListed(
   const found = await otherAppsOnServer(deps, input.reach, {
     services: input.services.otherApps ?? {},
   });
+  // An app without a website: its plan says too which addresses reach the other apps' websites.
+  const sharedWeb = servesWeb(plan)
+    ? ""
+    : `, or whether target.sharedWeb there fits how the other apps' websites are served`;
   if (!found.reached) {
-    const why = `OpsCrew couldn't look at the server for other apps (${found.reason}), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists every other app's public ports`;
+    const why = `OpsCrew couldn't look at the server for other apps (${found.reason}), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists every other app's public ports${sharedWeb}`;
     if (skip) {
       deps.reporter.warn(`${why}, and is going on as you asked (--skip-other-apps-check).`);
       return true;
     }
-    const listsPorts = (target.sharedPorts ?? []).length > 0;
-    if (!listsPorts || plan.deployment.firstDeployAt === undefined) {
+    const listsApps = (target.sharedPorts ?? []).length > 0 || target.sharedWeb !== undefined;
+    if (!listsApps || plan.deployment.firstDeployAt === undefined) {
       deps.reporter.warn(
-        `${why}. It goes on: the ports listed there stay open, and the server's firewall closes another app's port that isn't listed. If another app shares this server, run \`opscrew design\` once the server can be reached, which lists its public ports.`,
+        `${why}. It goes on: the ports listed there stay open, and the server's firewall closes another app's port that isn't listed. If another app shares this server, run \`opscrew design\` once the server can be reached, which lists its public ports${servesWeb(plan) ? "" : " and sets target.sharedWeb for its website"}.`,
       );
       return true;
     }
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${why}.`,
-      `${unreachableHint(found.reason, again)} Where it reaches the server, \`opscrew design\` lists the other apps' public ports in target.sharedPorts.`,
+      `${unreachableHint(found.reason, again)} Where it reaches the server, \`opscrew design\` lists the other apps' public ports in target.sharedPorts${servesWeb(plan) ? "" : " and sets target.sharedWeb"}.`,
     );
   }
   const open = new Set(
@@ -3455,11 +3491,12 @@ async function requireSharedPortsListed(
       `Run \`opscrew design\`, which lists ${one ? "it" : "them"}, then \`${again}\` again.`,
     );
   }
+  requireSharedWebRight(plan, found.apps, again);
   // A record OpsCrew can't read never counts as an app without ports. Only its name is shown.
   const { unreadable } = found;
   if (unreadable.length === 0) return false;
   const one = unreadable.length === 1;
-  const why = `The server also runs ${listText(unreadable.map((app) => `"${app}"`))}, whose ${one ? "record" : "records"} on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists ${one ? "its" : "their"} public ports`;
+  const why = `The server also runs ${listText(unreadable.map((app) => `"${app}"`))}, whose ${one ? "record" : "records"} on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists ${one ? "its" : "their"} public ports${sharedWeb}`;
   if (skip) {
     deps.reporter.warn(
       `${why}; going on as you asked (--skip-other-apps-check), the server's firewall may close them.`,
@@ -3470,6 +3507,32 @@ async function requireSharedPortsListed(
     "PHASE_PRECONDITION",
     `${why}.`,
     `Provision ${one ? "it" : "each one"} again with a current OpsCrew in ${one ? "its" : "each one's"} repository, then run \`opscrew design\` here, which lists the other apps' public ports, and \`${again}\` again; or run \`${again} --skip-other-apps-check\` to go on without checking ${one ? "its" : "their"} ports.`,
+  );
+}
+
+/**
+ * Refuses the first app's plan `plan`, of an app without a website, while `target.sharedWeb`
+ * disagrees with the records of the websites on its server (spec 108, FR-10806): without it one
+ * behind Cloudflare's proxy can be reached past it, and with it nobody reaches one served
+ * otherwise. Names each website and the commands.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
+function requireSharedWebRight(
+  plan: DeployPlan,
+  records: readonly AppRecord[],
+  again: string,
+): void {
+  const problem = sharedWebProblem(plan, records);
+  if (problem === undefined) return;
+  const apps = listText(problem.apps.map((app) => `"${app}"`));
+  const are = problem.apps.length === 1 ? "is" : "are";
+  const them = problem.apps.length === 1 ? "it" : "them";
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    problem.kind === "missing"
+      ? `${apps} on this app's server ${are} served behind Cloudflare's proxy, and opscrew/plan.yaml has no target.sharedWeb, so the server's firewall would let everyone reach ${them} past it.`
+      : `${apps} on this app's server ${problem.apps.length === 1 ? "isn't" : "aren't"} served behind Cloudflare's proxy, and target.sharedWeb in opscrew/plan.yaml lets only Cloudflare's addresses reach ports 80 and 443, so the server's firewall would keep visitors away from ${them}.`,
+    `Run \`opscrew design\`, which ${problem.kind === "missing" ? "adds target.sharedWeb: cloudflare" : "removes target.sharedWeb"}, then \`${again}\` again.`,
   );
 }
 
@@ -3529,8 +3592,12 @@ async function requireRoomForOtherApps(
   if (!isCloudTarget(target) || !hasDeployment(plan)) return [];
   const { reach, again, options } = input;
   const skip = options.skipOtherAppsCheck;
-  const { what, resizeTo } = await appServerChanges(deps, { ...plan, target }, options);
+  const changes = await appServerChanges(deps, { ...plan, target }, options);
+  const { resizeTo } = changes;
   const services = input.services.otherApps ?? {};
+  const webRefused =
+    changes.webSources === true && (await webSourcesRefused(deps, plan, reach, services));
+  const what = webRefused ? WEB_SOURCES : changes.what;
   if (what !== undefined) {
     // Past it, no app runs there that a resize could leave too little memory.
     await requireNoOtherApps(deps, reach, what, again, { skip, services });

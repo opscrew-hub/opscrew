@@ -90,6 +90,11 @@ export interface VerifyCheckContext {
    */
   ipv6Route?: () => Promise<boolean>;
   /**
+   * What to do when the origin answers past Cloudflare's proxy on a server whose firewall is another
+   * app's (`sitePastCloudflare`), instead of this app's own next step.
+   */
+  pastCloudflare?: string;
+  /**
    * Asks a public resolver about a host this computer cannot resolve (for the user's Portainer:
    * Cloudflare's DNS over HTTPS), once per host; the caller registers the addresses it returns
    * with the redactor. With addresses and {@link fetchWithLookup}, the DNS, site and TLS checks of
@@ -933,7 +938,7 @@ async function ownOriginResult(
       "medium",
       "fail",
       `Port 443 on your server's ${where} answers directly, so visitors can reach it around Cloudflare's protection.`,
-      { remediation: OWN_ORIGIN_REMEDIATION },
+      { remediation: ctx.pastCloudflare ?? OWN_ORIGIN_REMEDIATION },
     );
   }
   const note =
