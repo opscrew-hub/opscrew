@@ -37,6 +37,24 @@ const INPUT = {
   message: "Placeholder until the first deploy",
 };
 
+describe("GitHubClient.branchHead", () => {
+  const read = (route: Route, branch = "opscrew-deploy") => {
+    const { fetch, calls } = fakeGitData({
+      [`GET /repos/acme/shop/git/ref/heads/${encodeURIComponent(branch)}`]: route,
+    });
+    const head = new GitHubClient({ token: TOKEN, fetch }).branchHead("acme", "shop", branch);
+    return { head, calls };
+  };
+
+  it("gives the commit the branch points to, and nothing for a branch GitHub doesn't have", async () => {
+    const found = read({ body: { ref: "refs/heads/opscrew-deploy", object: { sha: COMMIT } } });
+    await expect(found.head).resolves.toBe(COMMIT);
+    expect(found.calls.map((call) => call.method)).toEqual(["GET"]);
+    const missing = read({ status: 404, body: { message: "Not Found" } });
+    await expect(missing.head).resolves.toBeUndefined();
+  });
+});
+
 describe("GitHubClient.createOrphanBranch", () => {
   it("creates a branch holding only one file: blob, tree, commit without parents, ref", async () => {
     const { fetch, calls } = fakeGitData(CREATED);

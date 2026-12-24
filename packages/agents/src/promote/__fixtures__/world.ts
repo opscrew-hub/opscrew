@@ -189,19 +189,29 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
   readonly attemptReads: number[] = [];
   /** Thrown by `runAttemptJobs`. */
   jobsError: Error | undefined;
+  /**
+   * How the deploy job ended at each read, in order (its last stays): `null` while GitHub gives no
+   * conclusion, `undefined` when the run has no such job. Over the skipped runs when set.
+   */
+  deployJobs: (string | null | undefined)[] | undefined;
   /** The run's deploy job, by the name it has in the workflow of each target. */
   async runAttemptJobs(_owner: string, _repo: string, runId: number, attempt: number) {
     this.jobReads.push(runId);
     this.attemptReads.push(attempt);
     if (this.jobsError !== undefined) throw this.jobsError;
     const skipped = this.reruns.includes(runId) ? this.rerunSkipped : this.skippedRuns.has(runId);
-    const conclusion = skipped ? "skipped" : "success";
+    let conclusion: string | null | undefined = skipped ? "skipped" : "success";
+    if (this.deployJobs !== undefined) {
+      conclusion = this.deployJobs.length > 1 ? this.deployJobs.shift() : this.deployJobs[0];
+    }
+    if (conclusion === undefined) return [];
+    const ended = conclusion;
     return [
       PAGES_PUBLISH_JOB,
       "Deploy to the server",
       "Deploy to Portainer",
       "Deploy to Cloudflare",
-    ].map((name) => ({ name, conclusion }));
+    ].map((name) => ({ name, conclusion: ended }));
   }
 
   /** The artifacts of each workflow run, by its id (none listed: GitHub has no such run). */

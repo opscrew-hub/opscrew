@@ -197,6 +197,16 @@ describe("promote on Cloudflare's hosting", () => {
     expect(world.deps.reporter.text()).not.toContain("now runs the build");
   });
 
+  it("can't tell of a run whose deploy job has no conclusion", async () => {
+    const world = await siteWorld();
+    world.github.deployJobs = [null];
+    const services = { ...world.services, sleep: async () => {} };
+    const error = await failure(promote(world.deps, { target: "prod", services }));
+    expect(error.message).toContain(
+      "how its deploy job ended: OpsCrew doesn't count the site as deployed.",
+    );
+  });
+
   it("binds the promotion's hash to each of its parts", () => {
     const parts = {
       target: "prod",

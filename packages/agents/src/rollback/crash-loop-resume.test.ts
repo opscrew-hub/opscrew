@@ -27,6 +27,7 @@ function fakeGitHub(vars: Record<string, string> = {}): RollbackGitHubApi {
       store.delete(name);
     },
     listWorkflowRuns: async () => [],
+    branchHead: async () => "f".repeat(40),
     dispatchWorkflow: async () => {},
     getWorkflowRun: async () => {
       throw new Error("unexpected getWorkflowRun");
@@ -374,6 +375,18 @@ describe("opscrew rollback --resume --approve <hash> with a paused controller", 
       expect(world.events).toEqual([]);
       expect(world.requests).toHaveLength(1);
     }
+  });
+
+  it("takes no hash for a pause it can't read, even the very hash it shows", async () => {
+    const world = await pausedServer();
+    world.server.readable = false;
+    const approveHash = await world.planned();
+    const error = await failure(world.run({ approveHash }));
+    expect(error.code).toBe("PLAN_NOT_APPROVED");
+    expect(error.message).toContain("couldn't read what paused the deploys on the server");
+    expect(error.hint).toContain("in a terminal");
+    expect(world.requests).toHaveLength(1);
+    expect(world.events).toEqual([]);
   });
 
   it("is never approved by --yes, and leaves the setting alone then", async () => {

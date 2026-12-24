@@ -1,5 +1,11 @@
 import { findExecutable, OpsCrewError, toPosixRelative } from "@opscrew/core";
-import { backupsRootDir, pagesVerificationRootDir, storageRootDir } from "@opscrew/iac-templates";
+import {
+  backupsRootDir,
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
+  pagesVerificationRootDir,
+  storageRootDir,
+} from "@opscrew/iac-templates";
 import {
   type CloudflareMove,
   type DeployPlan,
@@ -299,6 +305,40 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     await writeArtifact("plan", w.deps.paths.files.plan, withCopies(await w.planNow(), "web"));
     expect(await w.run()).toMatchObject({ step: "prepared", done: true });
     expect(w.done()).toEqual(before);
+  });
+
+  it("refuses while a rotation or PostgreSQL maintenance pauses an environment, before anything changes", async () => {
+    const pause = async (w: PrepareWorld, entry: object) =>
+      w.github.variables.set(
+        DEPLOY_PAUSED_VARIABLE,
+        JSON.stringify({ [checkEnvironmentKey(await w.planNow("staging"))]: entry }),
+      );
+    const since = "2026-10-11T11:00:00.000Z";
+    const hash = "a".repeat(64);
+    for (const [entry, end] of [
+      [{ reason: "rotation", since, hash }, "`opscrew rotate` with its services"],
+      [{ reason: "postgres-rebuild", since, hash }, "`opscrew provision --env staging`"],
+    ] as const) {
+      const w = await prepareWorld("proxied", { staging: true });
+      await pause(w, entry);
+      const refused = await w.run().catch((error) => error);
+      expect(refused).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(refused.message).toMatch(/Nothing was changed\.$/);
+      expect(`${refused.message} ${refused.hint}`).toContain(end);
+      expect(refused.hint).not.toContain("--abort");
+      expect(refused.hint).toContain(
+        `then run \`opscrew cloudflare move --to ${w.fresh.id}\` again.`,
+      );
+      expect(w.requests).toEqual([]);
+      expect(w.done()).toEqual([]);
+      expect((await w.planNow()).cloudflareMove).toBeUndefined();
+    }
+    // A move that began before: called off first, since nothing else runs during it.
+    const w = await prepareWorld("proxied", { staging: true });
+    expect(await w.run({ interactive: false })).toMatchObject({ step: "started", done: false });
+    await pause(w, { reason: "rotation", since, hash });
+    const refused = await w.run({ to: null }).catch((error) => error);
+    expect(refused.hint).toMatch(/^Run `opscrew cloudflare move --abort` first/);
   });
 
   it("prepares an app with copies on other servers and no bucket on R2", async () => {

@@ -283,6 +283,49 @@ describe("promote", () => {
     expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
   });
 
+  it("audits a skipped deploy job as refused, after the run that GitHub calls a success", async () => {
+    const world = await promoteWorld();
+    world.github.skippedRuns.add(777);
+    await failure(promote(world.deps, { target: "prod", services: world.services }));
+    const entries = world.deps.audit.entries.filter((e) => e.action === "deploy workflow");
+    expect(entries.map((e) => [e.decision, e.detail])).toEqual([
+      ["approved", "workflow run 777 finished: success"],
+      ["refused", "workflow run 777: deploy job skipped"],
+    ]);
+  });
+
+  it("reads a deploy job without a conclusion again, and records nothing while it has none", async () => {
+    const world = await promoteWorld();
+    let sleeps = 0;
+    const services = {
+      ...world.services,
+      sleep: async () => {
+        sleeps++;
+      },
+    };
+    world.github.deployJobs = [null];
+    const unknown = await failure(promote(world.deps, { target: "prod", services }));
+    expect(unknown.code).toBe("PHASE_PRECONDITION");
+    expect(unknown.message).toBe(
+      `prod's deploy run succeeded (${DEPLOY_RUN_URL}), but GitHub doesn't say yet how its deploy job ended: OpsCrew did not record the image as running.`,
+    );
+    expect(world.github.jobReads).toHaveLength(4);
+    expect(sleeps).toBe(3);
+    expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
+
+    world.github.deployJobs = [undefined];
+    const missing = await failure(promote(world.deps, { target: "prod", services }));
+    expect(missing.message).toContain(
+      "so OpsCrew can't tell whether it deployed: OpsCrew did not record the image as running.",
+    );
+    expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
+
+    world.github.deployJobs = [null, null, "success"];
+    expect(await promote(world.deps, { target: "prod", services })).toMatchObject({
+      status: "deployed",
+    });
+  });
+
   it("accepts the source's digest given explicitly", async () => {
     const world = await promoteWorld();
     const result = await promote(world.deps, {
@@ -1325,6 +1368,29 @@ describe("promote", () => {
       expect(world.github.dispatches).toHaveLength(2);
       expect(await readPendingPromotion(world.deps.paths)).toBeUndefined();
       expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
+    });
+
+    it("keeps a pending run whose deploy job has no conclusion yet, and forgets one without that job", async () => {
+      const world = await leftWaiting();
+      const services = { ...world.services, sleep: async () => {} };
+      world.github.reviewer = "none";
+      world.github.deployJobs = [null];
+      expect(await promote(world.deps, { target: "prod", services })).toMatchObject({
+        status: "waiting",
+      });
+      expect(world.deps.reporter.text()).toContain("has not finished yet");
+      expect(await readPendingPromotion(world.deps.paths)).toMatchObject({ runId: 777 });
+      expect(world.github.dispatches).toHaveLength(1);
+
+      world.github.deployJobs = [undefined, "success"];
+      expect(await promote(world.deps, { target: "prod", services })).toMatchObject({
+        status: "deployed",
+      });
+      expect(world.deps.reporter.text()).toContain(
+        `prod's deploy run that waited for a reviewer has no job "Deploy to the server" (${DEPLOY_RUN_URL}), so OpsCrew can't tell whether it deployed. OpsCrew forgot it and goes on with a new promotion.`,
+      );
+      expect(world.github.dispatches).toHaveLength(2);
+      expect(await readPendingPromotion(world.deps.paths)).toBeUndefined();
     });
 
     it("forgets a pending run that was cancelled, and lets a new promotion go ahead", async () => {

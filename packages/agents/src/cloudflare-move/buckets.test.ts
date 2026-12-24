@@ -555,6 +555,52 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       expect(w.handler.requests).toEqual([]);
     });
 
+    it("names the app and the environment in the command that ends a rollback's pause", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+      await mkdir(join(w.deps.paths.root, "opscrew", "apps", "blog"), { recursive: true });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, PINNED);
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.hint).toBe(
+        "End it with `opscrew rollback --resume --app .`. Then run `opscrew cloudflare move --finish --app .` again.",
+      );
+    });
+
+    it("stops when a rollback paused the deploys while the user was deciding, and keeps its pause", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+      w.answers.approve = () => {
+        w.github.variables.set(DEPLOY_PAUSED_VARIABLE, PINNED);
+        return true;
+      };
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.message).toContain("for a rollback, and the maintenance window needs them.");
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(PINNED);
+      expect(w.trail).toEqual(["rclone size"]);
+      expect(await windowOf(w)).toBeUndefined();
+    });
+
+    it.each([
+      ["rotation", "a credential rotation", "--undo"],
+      ["postgres-rebuild", "PostgreSQL maintenance", "opscrew provision --cancel-postgres-rebuild"],
+    ])(
+      "after the switch, names the way out by hand of a %s that no command can end",
+      async (reason, what, end) => {
+        const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+        const entry = { reason, since: "2026-10-11T11:00:00.000Z", hash: "a".repeat(64) };
+        const paused = JSON.stringify({ "shop/prod": entry });
+        w.github.variables.set(DEPLOY_PAUSED_VARIABLE, paused);
+        const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+        expect(error.code).toBe("PHASE_PRECONDITION");
+        expect(error.message).toContain(what);
+        expect(error.message).toMatch(/Nothing was changed\.$/);
+        expect(error.hint).toContain("take the cloudflareMove block out of opscrew/plan.yaml");
+        expect(error.hint).toContain(end);
+        expect(error.hint).toContain("put the block back exactly as it was");
+        expect(error.hint).toMatch(/run `opscrew cloudflare move --finish` again\.$/);
+        expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(paused);
+        expect(w.trail).toEqual([]);
+      },
+    );
+
     it("keeps a rollback's pause through a window in Portainer, where no workflow deploys", async () => {
       const w = await bucketWorld("portainer", { command: FINISH_COMMAND });
       w.github.variables.set(DEPLOY_PAUSED_VARIABLE, PINNED);

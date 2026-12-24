@@ -251,6 +251,52 @@ describe("switchMove: refusals", () => {
     }
   });
 
+  it.each([
+    [{ reason: "rotation", hash: "a".repeat(64) }, "a credential rotation", "opscrew rotate"],
+    [
+      { reason: "rotation", hash: "a".repeat(64), restore: { server: "12345" } },
+      "a whole-server restore",
+      "opscrew restore --server 12345",
+    ],
+    [
+      { reason: "postgres-rebuild", hash: "a".repeat(64) },
+      "PostgreSQL maintenance",
+      "opscrew provision",
+    ],
+  ])(
+    "refuses while %j pauses the deploys, before the approval and after it",
+    async (entry, what, end) => {
+      for (const when of ["before", "after"]) {
+        const h = await switchHarness();
+        h.deps.interactive = true;
+        const key = checkEnvironmentKey(await readArtifact("plan", h.deps.paths.files.plan));
+        const pause = () =>
+          h.github.variables.set(
+            DEPLOY_PAUSED_VARIABLE,
+            JSON.stringify({ [key]: { since: "2026-11-20T11:00:00.000Z", ...entry } }),
+          );
+        if (when === "before") pause();
+        else {
+          const handler = h.deps.approvalHandler as ScriptedApprovalHandler;
+          const request = handler.request.bind(handler);
+          handler.request = async (asked) => {
+            pause();
+            return request(asked);
+          };
+        }
+        const error = await refused(h.run());
+        expect(error.message).toContain(`The deploys of ${key} are paused`);
+        expect(error.message).toContain(what);
+        // Neither runs during the move, so the move is called off first.
+        expect(error.hint).toMatch(/^Run `opscrew cloudflare move --abort` first/);
+        expect(`${error.message} ${error.hint}`).toContain(end);
+        expect(error.hint).toMatch(/then run `opscrew cloudflare move --to \S+` again\.$/);
+        expect(h.readOnly()).toBe(true);
+        expect(h.asked()).toHaveLength(when === "before" ? 0 : 1);
+      }
+    },
+  );
+
   it("refuses an app that is not prepared yet", async () => {
     const h = await switchHarness({ step: "started" });
     const error = await refused(h.run());

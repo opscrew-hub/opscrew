@@ -128,7 +128,7 @@ class FakeCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
     return [];
   }
   /** How the runs' deploy job ended. */
-  deployJob = "success";
+  deployJob: string | null = "success";
   async runAttemptJobs() {
     return [{ name: "Deploy to the server", conclusion: this.deployJob }];
   }
@@ -641,6 +641,45 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
       hint: expect.stringContaining("opscrew canary start"),
     });
     expect(github.dispatchedCalls).toHaveLength(2);
+  });
+
+  it("can't tell of a canary, nor of its promotion, whose deploy job has no conclusion", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const plan = {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const github = new FakeCanaryGitHub();
+    await writeWorkflow(deps.paths.root, plan, github);
+    github.deployJob = null;
+    let status = idleStatus(base.app.name);
+    const services: CanaryServices = {
+      github,
+      drift: cleanDrift,
+      sleep: async () => {},
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (): Promise<ApplyResult> => ({ applied: ["canary-rollout"], skipped: [] }),
+      readStatus: async () => status,
+    };
+    await expect(
+      runCanary(deps, { action: "start", percent: 10, image: DIGEST, services }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("OpsCrew can't tell whether the canary runs"),
+    });
+    status = runningStatus(base.app.name);
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
+      message: expect.stringContaining("OpsCrew doesn't count the canary's version as deployed"),
+    });
   });
 
   it("refuses promote when no canary is running or when canary is already the active target", async () => {

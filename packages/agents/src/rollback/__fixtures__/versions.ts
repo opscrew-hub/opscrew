@@ -63,6 +63,10 @@ export class FakeRollbackGitHub extends FakePromoteGitHub implements VersionsGit
   readonly runLists: { workflowFile: string; branch?: string; perPage?: number }[] = [];
   /** Digests GHCR still tags but no longer has the image of. */
   readonly lost = new Set<string>();
+  /** The head of a branch, when it isn't the commit of its newest run. */
+  readonly heads = new Map<string, string>();
+  /** The commit the followed run runs on, when it isn't the branch's head. */
+  runHead: string | undefined;
   /** The tags of every `describeTags`. */
   readonly described: string[][] = [];
 
@@ -86,6 +90,21 @@ export class FakeRollbackGitHub extends FakePromoteGitHub implements VersionsGit
         createdAt: run.createdAt,
         ...(run.headCommit !== undefined ? { headCommit: run.headCommit } : {}),
       }));
+  }
+
+  async branchHead(_owner: string, _repo: string, branch: string): Promise<string | undefined> {
+    const newest = [...this.runs.values()]
+      .filter((run) => run.headBranch === branch)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return this.heads.get(branch) ?? newest?.headSha;
+  }
+
+  override async waitForWorkflowRun(
+    ...args: Parameters<FakePromoteGitHub["waitForWorkflowRun"]>
+  ): ReturnType<FakePromoteGitHub["waitForWorkflowRun"]> {
+    const run = await super.waitForWorkflowRun(...args);
+    const headSha = this.runHead ?? (await this.branchHead("acme", "shop", "main"));
+    return { ...run, headSha: headSha ?? run.headSha };
   }
 
   async imageTags(owner: string, image: string, credential?: RegistryCredential) {
