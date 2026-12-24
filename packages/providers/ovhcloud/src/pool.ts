@@ -799,12 +799,12 @@ async function listWhole<T>(
   const seen = new Set<string>();
   let cursor: string | null = null;
   do {
-    const { data, headers } = await client.send("GET", path, schema, {
+    const page: { data: T[]; headers: Headers } = await client.send("GET", path, schema, {
       query,
       ...(cursor !== null && { headers: { "X-Pagination-Cursor": cursor } }),
     });
-    out.push(...(data as T[]));
-    cursor = headers.get("x-pagination-cursor-next");
+    out.push(...page.data);
+    cursor = page.headers.get("x-pagination-cursor-next");
     if (cursor !== null) {
       if (seen.has(cursor)) throw unclear(`gives the same page of GET ${path} again`);
       seen.add(cursor);
