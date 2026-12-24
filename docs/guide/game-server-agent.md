@@ -1201,8 +1201,9 @@ in memory only, so a revision changes whenever the file changes or the agent res
 - A missing field is added when its parent is there: a member of its JSON object or Lua table, a line
   in its YAML mapping, INI section, TOML table or `armacfg`, `sii`, `unturned` or `miniyaml` block, or a line
   at the end of a flat file. A name without a value gets it on its own line. A missing INI section is added too, at the end of the file, but not when a header there names it
-  another way (`[ Server ]`, `[Server] ; note`), which the game may read as the same section. So is a missing top-level
-  `miniyaml` block, for a setting directly in it: `/Server/Name` adds `Server:` with `Name` under it. Any
+  another way (`[ Server ]`, `[Server] ; note`), which the game may read as the same section. A missing
+  top-level `miniyaml` block is added the same way, for a setting directly in it: `/Server/Name` adds `Server:`
+  with `Name` under it. Any
   other missing parent is refused, and so is a missing XML attribute or element: add it by hand once.
 - A patch creates a file that isn't there (see [Files that aren't there yet](#files-that-arent-there-yet)).
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
