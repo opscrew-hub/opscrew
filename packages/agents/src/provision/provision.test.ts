@@ -164,6 +164,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       lastApplyAt: "2026-10-11T12:00:00.000Z",
       provisionedPlanSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
       provisionedBy: "0.0.0-test",
+      webPortsOpenTo: "any",
       generatedBy: "0.0.0-test",
     });
     // The apply changed the plan, so it says when.

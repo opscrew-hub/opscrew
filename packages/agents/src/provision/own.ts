@@ -570,7 +570,9 @@ export async function secondAppWebStep(
   const until =
     notice.kind === "past"
       ? "everyone can also reach this site past Cloudflare's proxy"
-      : "this site can't be reached";
+      : notice.kind === "cut-off"
+        ? "this site can't be reached"
+        : "OpsCrew can't tell whether this site can be reached";
   // Without the first app's folder, its plan is the one the server's facts were exported with.
   const ref = await readShares(deps.paths);
   const skip =

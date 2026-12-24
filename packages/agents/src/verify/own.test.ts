@@ -307,6 +307,7 @@ describe("runVerify on a server the user owns", () => {
     await recordServerAddress(deps.paths, { ipv4: OWN_IPV4 });
     const first = firstAppPaths(deps.paths, { root, environment: "prod" }).files.plan;
     const limits = { sharedWeb: "cloudflare" };
+    const limited = { webPortsOpenTo: "cloudflare" };
     const verified = async (target: object, deployment: object, site = joinedPlan) => {
       const bot = botPlan("bot");
       await writeArtifact("plan", first, {
@@ -339,7 +340,7 @@ describe("runVerify on a server the user owns", () => {
       'In the project of "bot", run `opscrew provision`: its plan already has target.sharedWeb',
     );
     // Its firewall has it: the rules there were changed, and they are that app's to put back.
-    expect(await remediation(limits, limits)).toBe(
+    expect(await remediation(limits, limited)).toBe(
       `This server's firewall belongs to "bot". In its project, run \`opscrew drift\` to see whether its rules for ports 80 and 443 were changed, then \`opscrew provision\`, which puts them back.`,
     );
 
@@ -349,7 +350,7 @@ describe("runVerify on a server the user owns", () => {
       dns: { ...joinedPlan.dns, proxied: false },
       security: { ...joinedPlan.security, httpAllowedFrom: "any" },
     });
-    const cut = byId((await verified(limits, limits, direct)).checks, "shared-web-ports");
+    const cut = byId((await verified(limits, limited, direct)).checks, "shared-web-ports");
     expect(cut).toMatchObject({
       status: "warn",
       message: expect.stringContaining("This site can't be reached"),

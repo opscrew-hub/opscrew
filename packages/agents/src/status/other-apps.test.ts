@@ -19,6 +19,7 @@ import {
   ED25519_FINGERPRINT,
   FakeGitHub,
   freshFacts,
+  provisioned,
   SERVER_IPV4,
   secondAppRecord,
   sharedServerProject,
@@ -244,12 +245,12 @@ describe("a second app's site beside a first app without one (108)", () => {
     const s = await secondAppProject();
     const write = (planned: boolean, applied = planned) => {
       const plan = botPlan();
-      const web = (on: boolean) => (on ? { sharedWeb: "cloudflare" } : {});
-      return writeArtifact("plan", s.shared.first.files.plan, {
-        ...plan,
-        target: { ...plan.target, ...web(planned) },
-        deployment: { ...plan.deployment, ...web(applied) },
-      } as DeployPlan);
+      const target = { ...plan.target, ...(planned ? { sharedWeb: "cloudflare" } : {}) };
+      return writeArtifact(
+        "plan",
+        s.shared.first.files.plan,
+        provisioned({ ...plan, target } as DeployPlan, applied ? "cloudflare" : "any"),
+      );
     };
     await write(false);
     return { s, write, first: async () => readArtifact("plan", s.shared.first.files.plan) };

@@ -3,16 +3,19 @@
  * feature 108): a bot with no public port, a bot or Docker game with one, and a native game.
  */
 import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { testPlan } from "../../testing";
+import { provisioned, testPlan } from "../../testing";
 
-/** A bot `name` with no website, and the public UDP `ports` when given. */
+/**
+ * A bot `name` with no website, and the public UDP `ports` when given; its last provision opened
+ * the web ports to everyone.
+ */
 export function botPlan(
   name = "shop",
   ports: readonly number[] = [],
   provider: CloudProvider = "hetzner",
 ): DeployPlan {
   const base = testPlan({ deployed: true, postgres: false, provider });
-  return DeployPlanSchema.parse({
+  const plan = DeployPlanSchema.parse({
     ...base,
     app: {
       name,
@@ -24,6 +27,7 @@ export function botPlan(
     },
     deploy: { ...base.deploy, strategy: "recreate" },
   });
+  return provisioned(plan);
 }
 
 /** A native Valheim world `name`, reached on 2456 and 2457/udp. */

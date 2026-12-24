@@ -48,6 +48,7 @@ import {
   PORTAINER_CERT,
   PORTAINER_TOKEN,
   PORTAINER_URL,
+  provisioned,
   portainerServices,
   preparedServerFacts,
   ScriptedRunner,
@@ -74,7 +75,7 @@ export interface FirstAppOptions {
   bot?: true;
   /**
    * What holds the bot's web ports to Cloudflare's addresses (feature 108): the firewall as last
-   * applied (`deployment.sharedWeb`), and its plan (`target.sharedWeb`). Default neither.
+   * applied (`deployment.webPortsOpenTo`), and its plan (`target.sharedWeb`). Default neither.
    */
   limits?: readonly ("applied" | "planned")[];
   /** Its web process's memory limit in MB (default the plan's). */
@@ -84,12 +85,9 @@ export interface FirstAppOptions {
 /** The bot `blog`, whose web ports `limits` hold to Cloudflare ({@link FirstAppOptions.limits}). */
 export function limitedBot(limits: FirstAppOptions["limits"] = []): DeployPlan {
   const bot = botPlan(FIRST);
-  const web = (on: boolean) => (on ? { sharedWeb: "cloudflare" } : {});
-  return DeployPlanSchema.parse({
-    ...bot,
-    target: { ...bot.target, ...web(limits.includes("planned")) },
-    deployment: { ...bot.deployment, ...web(limits.includes("applied")) },
-  });
+  const web = limits.includes("planned") ? { sharedWeb: "cloudflare" } : {};
+  const plan = DeployPlanSchema.parse({ ...bot, target: { ...bot.target, ...web } });
+  return provisioned(plan, limits.includes("applied") ? "cloudflare" : "any");
 }
 
 /**
@@ -110,7 +108,7 @@ export async function firstAppFolder(homeDir: string, o: FirstAppOptions = {}) {
     dns: { ...base.dns, proxied: o.proxied ?? false },
     target: { ...base.target, ...(o.edge === undefined ? {} : { edge: o.edge }) },
   });
-  const plan = o.bot === true ? limitedBot(o.limits) : site;
+  const plan = o.bot === true ? limitedBot(o.limits) : provisioned(site);
   await writeArtifact("plan", paths.files.plan, plan);
   await updateServerAddresses(paths, (current) => ({ ...current, deployment: FIRST_ADDRESS }));
   const key = fakeSecret("private-key-pem", "blog-deploy-key");

@@ -3,19 +3,20 @@ import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { moveHarness, SERVER_IPV4, testPlan } from "../testing";
+import { moveHarness, ownPlan, SERVER_IPV4, testPlan } from "../testing";
 import { openSession, renderFiles, withApply } from "./session";
 
 describe("withApply", () => {
-  it("records an applied target.sharedWeb, and drops the record of a server without it (108)", () => {
+  it("records whom the apply opened the web ports to, for a server OpsCrew created (108)", () => {
     const plan = testPlan({ deployed: true });
-    const sharedWeb = "cloudflare" as const;
     const applied = (moving: typeof plan) =>
       withApply(moving, { planHash: "a".repeat(64) }, "2026-12-24T12:00:00.000Z").deployment;
-    const limited = { ...plan, target: { ...plan.target, sharedWeb } } as typeof plan;
-    expect(applied(limited)).toMatchObject({ sharedWeb });
-    const left = { ...plan, deployment: { ...plan.deployment, sharedWeb } };
-    expect(applied(left)).not.toHaveProperty("sharedWeb");
+    expect(applied(plan)).toMatchObject({ webPortsOpenTo: "any" });
+    const limited = { ...plan, target: { ...plan.target, sharedWeb: "cloudflare" } } as typeof plan;
+    expect(applied(limited)).toMatchObject({ webPortsOpenTo: "cloudflare" });
+    expect(applied({ ...ownPlan(), deployment: applied(limited) })).not.toHaveProperty(
+      "webPortsOpenTo",
+    );
   });
 });
 

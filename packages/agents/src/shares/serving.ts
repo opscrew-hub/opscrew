@@ -4,15 +4,21 @@
  * proxy, so the first website there, or an app with public ports, decides for the ones after it.
  */
 import { type AppRecord, takesPartInServing } from "@opscrew/connector-ssh-host";
-import { allPublicPortsOf, type DeployPlan } from "@opscrew/plan-schema";
+import { edgeProvider } from "@opscrew/edge-providers";
+import { webPortsOpenTo } from "@opscrew/iac-templates";
+import { activeEdgeProvider, allPublicPortsOf, type DeployPlan } from "@opscrew/plan-schema";
 import { servesWeb } from "./first-app";
 
 /** What decides how a website on the server is served ({@link servingThere}). */
 export interface ServingThere {
-  /** Behind Cloudflare's proxy, or with DNS only. */
+  /** Behind Cloudflare's proxy (or `proxy`), or with DNS only. */
   proxied: boolean;
   /** The app that decides it. */
   app: string;
+  /** Behind another edge provider's proxy (only the first app can be): its name. */
+  proxy?: string;
+  /** Whose addresses alone the first app's plan lets reach the web ports; absent: everyone's. */
+  onlyFrom?: string;
   /**
    * `web`: that app has a website, and every website there is served as it is. `ports`: it has
    * public ports, so its players or callers use the server's own address, which Cloudflare's proxy
@@ -44,9 +50,29 @@ export function servingThere(
   self?: string,
 ): ServingThere | undefined {
   const app = first.app.name;
-  if (servesWeb(first)) return { proxied: first.dns.proxied, app, why: "web" };
+  const openTo = webPortsOpenTo(first);
+  const only = openTo === "any" ? {} : { onlyFrom: edgeProvider(openTo).displayName };
+  if (servesWeb(first)) {
+    const edge = activeEdgeProvider(first);
+    const other = edge !== undefined && edge !== "cloudflare";
+    const proxy = other ? { proxy: edgeProvider(edge).displayName } : {};
+    return { proxied: first.dns.proxied, app, why: "web", ...proxy, ...only };
+  }
   if (allPublicPortsOf(first).length > 0) return { proxied: false, app, why: "ports" };
-  return servingAmong(records, self);
+  const there = servingAmong(records, self);
+  return there?.proxied === true ? { ...there, ...only } : there;
+}
+
+/**
+ * How `there`'s website is served, in a sentence, with whose addresses alone reach `server`'s web
+ * ports when the plan of its first app limits them.
+ */
+export function proxiedText(there: ServingThere, server: string): string {
+  const firewall =
+    there.onlyFrom === undefined
+      ? ""
+      : `, so ${server}'s firewall lets web traffic in only from ${there.onlyFrom}`;
+  return `"${there.app}" is served behind ${there.proxy ?? "Cloudflare"}'s proxy${firewall}`;
 }
 
 /**

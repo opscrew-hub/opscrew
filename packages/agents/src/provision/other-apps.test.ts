@@ -20,6 +20,7 @@ import {
   HOST_KEY,
   planJsonFor,
   projectRunner,
+  provisioned,
   readyRemote,
   ScriptedApprovalHandler,
   SERVER_IPV4,
@@ -169,10 +170,18 @@ function resizeScenario(from: string, to: string): FakeEngineScenario {
 async function firstAppProject(
   plan: DeployPlan,
   tfvars: Record<string, unknown> | undefined,
-  look: { records?: AppRecord[]; fails?: Error; unreadable?: string[]; mainTf?: string } = {},
+  look: {
+    records?: AppRecord[];
+    fails?: Error;
+    unreadable?: string[];
+    mainTf?: string;
+    /** Whom the last apply opened the web ports to (default as the files; `null`: no record). */
+    web?: "any" | "cloudflare" | null;
+  } = {},
   scenario: FakeEngineScenario = {},
 ) {
-  const project = await createProject(plan);
+  const { web = tfvars?.http_allowed_cidrs === CLOUDFLARE ? "cloudflare" : "any" } = look;
+  const project = await createProject(web === null ? plan : provisioned(plan, web));
   roots.push(project.root, project.bare);
   const tfvarsFile = join(project.root, plan.infra.dir, "terraform.tfvars.json");
   const tfvarsText = tfvars === undefined ? undefined : `${JSON.stringify(tfvars)}\n`;
@@ -400,6 +409,38 @@ describe.skipIf(!findExecutable("git"))(
           records: [secondAppRecord()],
         });
         await refusedBeforeAnyChange(t);
+      });
+
+      it("refuses by what the last apply left, not by files that no apply followed", async () => {
+        const t = await provisionWith(proxiedPlan("any"), rendered({ web: OPEN }), {
+          records: [secondAppRecord()],
+          web: "cloudflare",
+        });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toContain(
+          "changing which addresses reach the web ports would break it",
+        );
+      });
+
+      it("goes on when nothing says what the last apply left, and warns when the plan doesn't fit a site there", async () => {
+        const warning = `OpsCrew doesn't know whom the firewall lets reach ports 80 and 443 now. This plan lets everyone reach them, which doesn't fit how "inventory" on this server is served. If the infrastructure plan changes the firewall's rules for these ports, don't approve it while it runs there.`;
+        const files = rendered({ web: OPEN });
+        const misfit = { records: [secondAppRecord()], web: null };
+        const t = await provisionWith(proxiedPlan("any"), files, misfit);
+        // Past the look at the server: what stops it next is this test's missing token.
+        expect(t.error).toMatchObject({ code: "CREDENTIALS_MISSING" });
+        expect(t.deps.reporter.text()).toContain(warning);
+        const direct: AppRecord = { ...secondAppRecord(), access: "public" };
+        const fits = await provisionWith(deployedPlan("cx23"), files, {
+          records: [direct],
+          web: null,
+        });
+        wentOn(fits);
+        expect(fits.deps.reporter.text()).not.toContain("doesn't know whom the firewall");
+        // Files that differ from the plan are a change, whether or not an apply followed them.
+        await refusedBeforeAnyChange(
+          await provisionWith(proxiedPlan("any"), rendered({ web: CLOUDFLARE }), misfit),
+        );
       });
 
       it("looks only for the other apps' ports while the web ports' sources stay the same", async () => {

@@ -139,6 +139,7 @@ describe("runSecure of a second app", () => {
     const root = join(deps.paths.root, "elsewhere", "shop");
     const { plan } = firstAppPaths(deps.paths, { root, environment: "prod" }).files;
     const limits = { sharedWeb: "cloudflare" };
+    const limited = { webPortsOpenTo: "cloudflare" };
     const secure = async () => {
       const result = await runSecure(deps, { scanners: noScanners, tcpConnect: closed() });
       return result.probes.find((check) => check.id === "shared-web-ports");
@@ -165,7 +166,7 @@ describe("runSecure of a second app", () => {
       status: "warn",
       remediation: expect.stringContaining('In the project of "shop", run `opscrew provision`'),
     });
-    expect(await secured(limits, limits)).toBeUndefined();
+    expect(await secured(limits, limited)).toBeUndefined();
 
     // Secure goes on when that app's plan can't be read.
     await writeFile(plan, "schemaVersion: 1\napp: [\n");
@@ -181,7 +182,7 @@ describe("runSecure of a second app", () => {
       dns: { ...site.dns, proxied: false },
       security: { ...site.security, httpAllowedFrom: "any" },
     } as typeof site);
-    expect(await secured(limits, limits)).toMatchObject({
+    expect(await secured(limits, limited)).toMatchObject({
       status: "warn",
       message: expect.stringContaining("This site can't be reached"),
       remediation: expect.stringContaining("its plan then has no target.sharedWeb"),

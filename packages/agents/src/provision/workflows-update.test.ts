@@ -13,6 +13,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureDeployKey } from "../shared";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import {
   createProject,
   createTestPhaseDeps,
@@ -29,7 +30,7 @@ import {
   testPlan,
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
-import { previewsNext, provisionedPlanSha256 } from "./publish";
+import { previewsNext } from "./publish";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 import { updateWorkflows } from "./workflows-update";
@@ -156,7 +157,7 @@ describe("provisionedPlanSha256", () => {
         generatedBy: "0.2.15",
         provisionedPlanSha256: "b".repeat(64),
         provisionedBy: "0.2.15",
-        sharedWeb: "cloudflare",
+        webPortsOpenTo: "cloudflare",
       },
     });
     expect(provisionedPlanSha256(recorded, version)).toBe(hash);

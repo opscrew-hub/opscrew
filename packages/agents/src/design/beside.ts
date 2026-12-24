@@ -106,7 +106,10 @@ async function firstOwnWebsite(
   const app = `"${there.app}"`;
   const lines: string[] = [];
   let designed = plan;
-  if (there.proxied) requireSharedServing({ first: plan, there }, requirements, flags);
+  if (there.proxied) {
+    const only = sharesWebFromCloudflare(previous) ? { onlyFrom: "Cloudflare" } : {};
+    requireSharedServing({ first: plan, there: { ...there, ...only } }, requirements, flags);
+  }
   if (plan.dns.proxied !== there.proxied) {
     // Without a value of its own, the web ports' sources follow the proxy setting.
     const { httpAllowedFrom: _follows, ...security } = plan.security;

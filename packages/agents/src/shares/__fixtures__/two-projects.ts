@@ -35,6 +35,7 @@ import {
 } from "../../shared";
 import { inspectOwnServerForDesign } from "../../shared/own-server-design";
 import {
+  asProvisioned,
   createTestPhaseDeps,
   ED25519,
   euCatalog,
@@ -47,6 +48,7 @@ import {
   ownCloudflare,
   ownRunner,
   PUBLIC_CHANGES,
+  provisioned,
   ScriptedApprovalHandler,
   ScriptedRunner,
   SERVER_IPV4,
@@ -136,7 +138,7 @@ export async function firstProject(
   });
   // Its paths as `firstApp` lays them out for the project a command runs in.
   const paths = firstAppPaths(base.paths, { root, environment: "prod" });
-  await writeArtifact("plan", paths.files.plan, plan);
+  await writeArtifact("plan", paths.files.plan, asProvisioned(plan));
   await updateServerAddresses(paths, (current) => ({
     ...current,
     deployment: { ipv4: SERVER_IPV4 },
@@ -336,7 +338,8 @@ export async function applyFirst(first: FirstProject): Promise<void> {
   const { deps } = first;
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const iac = { planHash: "a".repeat(64), applied: true };
-  const record = deploymentRecord(deps, { plan, url: undefined, iac, approvals: [] });
+  const applied = provisioned(plan);
+  const record = deploymentRecord(deps, { plan: applied, url: undefined, iac, approvals: [] });
   await writeArtifact("plan", deps.paths.files.plan, record(false));
 }
 

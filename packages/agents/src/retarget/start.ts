@@ -9,7 +9,7 @@ import {
   OpsCrewError,
   upperFirst,
 } from "@opscrew/core";
-import { edgeProxy, usesTunnel } from "@opscrew/iac-templates";
+import { edgeProxy, usesTunnel, webPortsOpenTo } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type AppBuild,
@@ -80,6 +80,7 @@ import type { OwnServerConnection } from "../shared/server-record";
 import { extraServers, hasExtraServers } from "../shared/servers";
 import { knownHostsName, type ScannedHostKey, writeKnownHost } from "../shared/wait";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
+import { letsIn } from "../shares/web-ports";
 import { besideFirstApp } from "./beside";
 import {
   bucketChoice,
@@ -337,27 +338,32 @@ function requireAddressedOldSide(plan: DeployPlan): void {
 
 /**
  * Stops when the firewall of the old cloud server still has what other apps there needed
- * (`target.sharedPorts`, `target.sharedWeb`, or the latter as last applied): the move renders that
- * server without it, so its first plan would change the firewall, which a move never does. No other
- * app runs there any more, or the move had stopped on it (`requireNoOtherApps`).
+ * (`target.sharedPorts`, `target.sharedWeb`), or opens the web ports to others than the plan asks
+ * (`deployment.webPortsOpenTo`): the move renders that server from its plan, without them, so its
+ * first plan would change the firewall, which a move never does. No other app runs there any more,
+ * or the move had stopped on it (`requireNoOtherApps`).
  */
-function requireNoSharedFirewall(
-  { app, target, deployment }: DeployPlan,
-  command: string,
-  flags: string,
-): void {
+function requireNoSharedFirewall(plan: DeployPlan, command: string, flags: string): void {
+  const { app, target, deployment } = plan;
   if (!isCloudTarget(target)) return;
+  const provision = `\`opscrew provision${flags}\`, which changes the firewall. Then run \`${command}${flags}\` again.`;
   const left = [
     ...((target.sharedPorts ?? []).length === 0 ? [] : ["target.sharedPorts"]),
-    ...(target.sharedWeb === undefined && deployment.sharedWeb === undefined
-      ? []
-      : ["target.sharedWeb"]),
+    ...(target.sharedWeb === undefined ? [] : ["target.sharedWeb"]),
   ];
-  if (left.length === 0) return;
+  if (left.length > 0) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `The firewall of ${app.name}'s server still has what other apps there needed (${listText(left)} in opscrew/plan.yaml), and a move doesn't change the old server's firewall.`,
+      `Run \`opscrew design${flags}\`, which takes out what no app there needs any more, then ${provision}`,
+    );
+  }
+  const { webPortsOpenTo: applied } = deployment;
+  if (applied === undefined || applied === webPortsOpenTo(plan)) return;
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `The firewall of ${app.name}'s server still has what other apps there needed (${listText(left)} in opscrew/plan.yaml), and a move doesn't change the old server's firewall.`,
-    `Run \`opscrew design${flags}\`, which takes out what no app there needs any more, then \`opscrew provision${flags}\`, which changes the firewall. Then run \`${command}${flags}\` again.`,
+    `The last provision of ${app.name} opened ports 80 and 443 of its server to ${letsIn(applied)}, opscrew/plan.yaml now asks for ${letsIn(webPortsOpenTo(plan))}, and a move doesn't change the old server's firewall.`,
+    `Run ${provision}`,
   );
 }
 

@@ -3,30 +3,22 @@
  * and as its first app's plan asks, against how this app's website is served (spec 108, FR-10805,
  * FR-10807). Design, provision, status, verify and secure all read this one answer.
  */
-import { join } from "node:path";
 import type { CheckResult } from "@opscrew/contracts";
 import type { ProjectPaths } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import {
-  sharesWebFromCloudflare,
-  tunnelMode,
-  usesCompactEdgeCidrs,
-  webOnlyFromCloudflare,
-} from "@opscrew/iac-templates";
+import { tunnelMode, webPortsOpenTo } from "@opscrew/iac-templates";
 import {
   activeEdgeProvider,
   type DeployPlan,
   readOptionalDeployedPlan,
+  type WebPortsOpenTo,
 } from "@opscrew/plan-schema";
-import { z } from "zod";
+import { sinceStoppedApply } from "../provision/takeover";
 import { checkResult } from "../shared/check-results";
-import { readValidJson } from "../shared/files";
+import { appliedWebPorts } from "../shared/provisioned-plan";
 import type { OwnShares } from "../shared/server-record";
 import { servesWeb } from "./first-app";
 import { firstAppPaths, readShares } from "./reference";
-
-/** Which addresses ports 80 and 443 let in. */
-export type WebSources = "everyone" | "cloudflare";
 
 /**
  * How a website is served: through Cloudflare's proxy, with DNS only, behind another edge provider,
@@ -42,17 +34,16 @@ export interface FirstAppWeb {
   root?: string;
   /** Its plan (in the facts, as it was exported); absent when it couldn't be read. */
   plan?: DeployPlan;
-  /** What the files of its last provision open, in its folder ({@link firstAppWeb}). */
-  lastRun?: WebSources;
 }
 
 /** What doesn't fit between the firewall and this app's website, and what changes it. */
 export interface WebPortsNotice {
   /**
    * `past`: everyone reaches the site past Cloudflare's proxy. `cut-off`: its visitors don't reach
-   * it. `unreadable`: the first app's plan couldn't be read.
+   * it. `unknown`: nothing says whom the firewall lets in since its last apply. `unreadable`: the
+   * first app's plan couldn't be read.
    */
-  kind: "past" | "cut-off" | "unreadable";
+  kind: "past" | "cut-off" | "unknown" | "unreadable";
   message: string;
   /** The step in the first app's project, as a sentence, with its folder here when it is known. */
   step: string;
@@ -64,12 +55,12 @@ export interface WebPortsNotice {
 export interface WebPorts {
   serving: SiteServing;
   /**
-   * What the firewall lets in since its last apply; absent when the plan couldn't be read, and when
-   * it lets only another edge provider in.
+   * Whom the firewall lets in since its last apply; absent when nothing says it, and when the plan
+   * couldn't be read.
    */
-  applied?: WebSources;
-  /** What the first app's plan asks for, which its next provision applies. */
-  planned?: WebSources;
+  applied?: WebPortsOpenTo;
+  /** Whom the first app's plan asks for, which its next provision applies. */
+  planned?: WebPortsOpenTo;
   /** Absent when the firewall fits the site. */
   notice?: WebPortsNotice;
 }
@@ -89,67 +80,28 @@ export function firstAppPlace(app: string, root: string | undefined): string {
   return root === undefined ? `project of "${app}"` : `folder of "${app}" (${root})`;
 }
 
-/** The web ports' sources in a root's committed `terraform.tfvars.json`. */
-const LastRunSchema = z.object({ http_allowed_cidrs: z.array(z.string()) });
-
 /**
- * The first app `plan`, whose repository folder is `root`, for {@link webPorts}: with what the files
- * of its last provision open (the committed `terraform.tfvars.json`, as its own provision reads
- * them), when they are there.
+ * The first app `plan` for {@link webPorts}, from its repository folder's `paths`: while an apply
+ * that stopped halfway left its marker there, nothing says whom the firewall lets in.
  */
 export async function firstAppWeb(
-  root: string,
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
   plan: DeployPlan,
 ): Promise<FirstAppWeb & { plan: DeployPlan }> {
-  const file = join(root, plan.infra.dir, "terraform.tfvars.json");
-  const cidrs = (await readValidJson(file, LastRunSchema))?.http_allowed_cidrs;
-  return {
-    app: plan.app.name,
-    root,
-    plan,
-    ...(cidrs === undefined
-      ? {}
-      : { lastRun: cidrs.includes("0.0.0.0/0") ? "everyone" : "cloudflare" }),
-  };
+  return { app: plan.app.name, root: paths.root, plan: await sinceStoppedApply(paths, plan) };
 }
 
-/**
- * The edge provider in front of the first app's own website when it isn't Cloudflare, by name, and
- * whether the server's firewall lets only its addresses in (Fastly's; it is open for the others).
- */
-function otherEdge(plan: DeployPlan): { name: string; limited: boolean } | undefined {
-  const edge = servesWeb(plan) ? activeEdgeProvider(plan) : undefined;
-  if (edge === undefined || edge === "cloudflare") return undefined;
-  return { name: edgeProvider(edge).displayName, limited: usesCompactEdgeCidrs(plan) };
-}
-
-/** Whose addresses alone reach the web ports of the first app's server, once a site is cut off. */
-export function limitedTo(plan: DeployPlan): string {
-  return otherEdge(plan)?.name ?? "Cloudflare";
-}
-
-/**
- * What the firewall lets in since the first app's last apply. `deployment.sharedWeb` wins. Without
- * it a `target.sharedWeb` was never applied, as each apply of one is recorded. Else the files of the
- * last provision say it, which design leaves as they were: a first app that gained or gave up a
- * website of its own since then isn't provisioned that way yet. Without them (the server's facts)
- * it is what the plan asks.
- */
-function appliedSources(
-  plan: DeployPlan,
-  planned: WebSources,
-  lastRun: WebSources | undefined,
-): WebSources {
-  if (plan.deployment.sharedWeb !== undefined) return plan.deployment.sharedWeb;
-  if (sharesWebFromCloudflare(plan)) return "everyone";
-  return lastRun ?? planned;
+/** Whom `openTo` lets reach the web ports, in a sentence. */
+export function letsIn(openTo: WebPortsOpenTo): string {
+  return openTo === "any" ? "everyone" : `only ${edgeProvider(openTo).displayName}'s addresses`;
 }
 
 /**
  * Whether the firewall of the server of `first` fits a website served as `serving` says. The first
  * app's design writes `target.sharedWeb` and only its provision changes the firewall
- * ({@link appliedSources}), so a site that doesn't fit gets the commands still missing. A first app
- * with a website decides the ports with its own serving, so a notice only names its provision.
+ * (`appliedWebPorts`), so a site that doesn't fit gets the commands still missing. A first app with
+ * a website decides the ports with its own serving, so when its next provision doesn't make them
+ * fit either, the notice says what in that serving to change.
  */
 export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
   const { app, plan } = first;
@@ -175,65 +127,100 @@ export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
       ),
     };
   }
-  // Beside a website behind another edge provider no command of the first app's makes it fit.
-  const other = otherEdge(plan);
-  if (other !== undefined) {
-    const open = { serving, applied: "everyone", planned: "everyone" } as const;
-    if (serving === "tunnel") return { serving };
-    if (!other.limited && serving !== "cloudflare") return open;
-    const how = serving === "cloudflare" ? "behind Cloudflare's proxy" : "with DNS only";
-    const step = () => `Serve "${app}" ${how} too, or give this site a server of its own.`;
-    const why = `"${app}" is served through ${other.name}`;
-    return other.limited
-      ? {
-          serving,
-          notice: notice(
-            "cut-off",
-            `This site can't be reached: ${why}, so the firewall of its server lets only ${other.name}'s addresses reach ports 80 and 443.`,
-            step,
-          ),
-        }
-      : {
-          ...open,
-          notice: notice(
-            "past",
-            `This site can also be reached past Cloudflare's proxy: ${why}, so the firewall of its server lets everyone reach ports 80 and 443.`,
-            step,
-          ),
-        };
-  }
-  const planned: WebSources = webOnlyFromCloudflare(plan) ? "cloudflare" : "everyone";
-  const applied = appliedSources(plan, planned, first.lastRun);
-  const state = { serving, applied, planned };
-  const wanted: WebSources = serving === "cloudflare" ? "cloudflare" : "everyone";
+  const planned = webPortsOpenTo(plan);
+  const applied = appliedWebPorts(plan);
+  const state = { serving, planned, ...(applied === undefined ? {} : { applied }) };
+  const wanted = serving === "cloudflare" ? "cloudflare" : "any";
   if (serving === "tunnel" || applied === wanted) return state;
-  if (servesWeb(plan) && planned !== wanted) return state;
+  const step = firstAppStep(plan, wanted, applied);
   const facts = first.root === undefined;
-  const lets =
-    wanted === "cloudflare"
-      ? "lets only Cloudflare's addresses reach ports 80 and 443"
-      : "lets everyone reach ports 80 and 443";
-  const has = wanted === "cloudflare" ? "target.sharedWeb: cloudflare" : "target.sharedWeb";
-  // A website of its own, gained or given up since its last provision, changed what its plan asks.
-  const ownWebsite =
-    servesWeb(plan) || (wanted === "everyone" && plan.deployment.sharedWeb === undefined);
-  const changed = ownWebsite
-    ? "isn't provisioned yet"
-    : `${wanted === "cloudflare" ? "already has" : "no longer has"} ${has}`;
-  const step = (place: string) =>
-    planned === wanted
-      ? `In the ${place}, run \`opscrew provision\`: its plan ${changed}, and the firewall then ${lets}.`
-      : `In the ${place}, run \`opscrew design\`, then \`opscrew provision\`: its plan then has ${wanted === "cloudflare" ? "" : "no "}${has}, and the firewall ${lets}.`;
-  if (wanted === "cloudflare") {
+  if (applied === undefined) {
+    const doubt =
+      wanted === "any"
+        ? "it can't tell whether visitors reach this site"
+        : "it can't tell whether visitors reach this site, and only through Cloudflare's proxy";
+    // The facts are of when they were exported: this app learns of a later provision from new ones.
+    const again = facts
+      ? " Then export the server's facts there again (`opscrew shares export`) and run this app's `opscrew interview` with them."
+      : "";
+    return {
+      ...state,
+      notice: notice(
+        "unknown",
+        `OpsCrew doesn't know whom the firewall of "${app}"'s server lets reach ports 80 and 443, so ${doubt}.`,
+        (place) => `${step(place)}${again}`,
+      ),
+    };
+  }
+  const kind = applied === "any" ? "past" : "cut-off";
+  const consequence =
+    kind === "past"
+      ? "This site can also be reached past Cloudflare's proxy"
+      : "This site can't be reached";
+  const lets = `lets ${letsIn(applied)} reach ports 80 and 443`;
+  const edge = servesWeb(plan) ? activeEdgeProvider(plan) : undefined;
+  if (edge !== undefined && edge !== "cloudflare" && applied === planned) {
+    const through = `"${app}" is served through ${edgeProvider(edge).displayName}`;
+    return {
+      ...state,
+      notice: notice(
+        kind,
+        `${consequence}: ${through}, so the firewall of its server ${lets}.`,
+        step,
+      ),
+    };
+  }
+  if (kind === "past") {
     const message = facts
       ? `The facts this app has of "${app}"'s server don't say that its firewall lets only Cloudflare's addresses reach ports 80 and 443. If it doesn't yet, this site can also be reached past Cloudflare's proxy.`
-      : `This site can also be reached past Cloudflare's proxy: the firewall of "${app}"'s server lets everyone reach ports 80 and 443.`;
-    return { ...state, notice: notice("past", message, step) };
+      : `${consequence}: the firewall of "${app}"'s server ${lets}.`;
+    return { ...state, notice: notice(kind, message, step) };
   }
+  const behind = `behind ${edgeProvider(applied).displayName}'s proxy`;
   const message = facts
-    ? `The facts this app has of "${app}"'s server say that its firewall lets only Cloudflare's addresses reach ports 80 and 443. If it still does, this site can't be reached: it isn't behind Cloudflare's proxy.`
-    : `This site can't be reached: the firewall of "${app}"'s server lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy.`;
-  return { ...state, notice: notice("cut-off", message, step) };
+    ? `The facts this app has of "${app}"'s server say that its firewall ${lets}. If it still does, this site can't be reached: it isn't ${behind}.`
+    : `${consequence}: the firewall of "${app}"'s server ${lets}, and this site isn't ${behind}.`;
+  return { ...state, notice: notice(kind, message, step) };
+}
+
+/**
+ * What to do in the first app's project so that the firewall opens the web ports to `wanted`, whom
+ * it lets in now being `applied` (`undefined`: unknown), by the place that names that project.
+ */
+function firstAppStep(
+  plan: DeployPlan,
+  wanted: "any" | "cloudflare",
+  applied: WebPortsOpenTo | undefined,
+): (place: string) => string {
+  const planned = webPortsOpenTo(plan);
+  const then = `lets ${letsIn(wanted)} reach ports 80 and 443`;
+  const limits = wanted === "cloudflare";
+  if (planned === wanted) {
+    const why =
+      applied === undefined
+        ? "its last run left no record of it"
+        : limits && !servesWeb(plan)
+          ? "its plan already has target.sharedWeb: cloudflare"
+          : "its plan isn't provisioned yet";
+    return (place) =>
+      `In the ${place}, run \`opscrew provision\`: ${why}, and the firewall then ${then}.`;
+  }
+  if (!servesWeb(plan)) {
+    const has = limits ? "target.sharedWeb: cloudflare" : "no target.sharedWeb";
+    return (place) =>
+      `In the ${place}, run \`opscrew design\`, then \`opscrew provision\`: its plan then has ${has}, and the firewall ${then}.`;
+  }
+  // The first app's own serving decides, and its provision doesn't make the ports fit this site.
+  if (applied === undefined) {
+    return (place) =>
+      `In the ${place}, run \`opscrew provision\`: its last run left no record of it, and OpsCrew then knows.`;
+  }
+  if (limits && activeEdgeProvider(plan) === "cloudflare") {
+    return (place) =>
+      `In the ${place}, set security.httpAllowedFrom: edge in its plan and run \`opscrew provision\`: the firewall then ${then}. Or give this site a server of its own.`;
+  }
+  const how = limits ? "behind Cloudflare's proxy" : "with DNS only";
+  return () => `Serve "${plan.app.name}" ${how} too, or give this site a server of its own.`;
 }
 
 /**
@@ -253,7 +240,7 @@ export async function readFirstAppWeb(
   const first = await firstPlanIn(deps, ref);
   return first === undefined
     ? { app: plan.target.shares.app, root: ref.root }
-    : firstAppWeb(ref.root, first);
+    : firstAppWeb(firstAppPaths(deps.paths, ref), first);
 }
 
 /** The first app's plan in the folder of `ref`, or `undefined` when it is missing or damaged. */
@@ -292,7 +279,7 @@ export async function webPortsBeside(
   return webPorts(
     serving,
     ref !== undefined && "root" in ref
-      ? await firstAppWeb(ref.root, first)
+      ? await firstAppWeb(firstAppPaths(deps.paths, ref), first)
       : { app: first.app.name, plan: first },
   );
 }

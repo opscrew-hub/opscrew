@@ -38,7 +38,7 @@ import {
   usesManagedLoadBalancer,
   usesOriginMtls,
   usesTunnel,
-  webOnlyFromCloudflare,
+  webPortsOpenTo,
   withServerImports,
 } from "@opscrew/iac-templates";
 import {
@@ -200,6 +200,11 @@ import {
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
 import { leftPool, readPoolRecord } from "../shared/pool-record";
+import {
+  appliedWebPorts,
+  provisionedPlanSha256,
+  withAppliedWebPorts,
+} from "../shared/provisioned-plan";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
@@ -213,7 +218,8 @@ import {
   unreachableHint,
 } from "../shares/guard";
 import { requirePortsApart, sharedPortsOf } from "../shares/ports";
-import { sharedWebProblem, webSourcesFit } from "../shares/web";
+import { sharedWebProblem, webSourcesMisfit } from "../shares/web";
+import { letsIn } from "../shares/web-ports";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -378,7 +384,7 @@ import {
   stagePostgres,
 } from "./postgres-rebuild-stage";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
-import { provisionedPlanSha256, type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -455,6 +461,7 @@ import {
   lostServers,
   markApplyStarted,
   NOTHING_LOST,
+  sinceStoppedApply,
   takeoverNotes,
 } from "./takeover";
 import type { ProvisionOptions, ProvisionResult, ProvisionServices, SavedPlan } from "./types";
@@ -2021,8 +2028,16 @@ async function provisionFlow(
     for (const note of await lostNotes(applied.plan)) deps.reporter.warn(note);
     warnClosed(applied.plan);
   }
-  // Applied, or nothing left to apply: no apply of this environment stopped halfway any more.
-  if (options.planOnly !== true) await clearApplyMarker(deps);
+  // Applied, or nothing left to apply: the firewall is as the plan asks, which another app on the
+  // server reads (108), and no apply of this environment stopped halfway any more.
+  if (options.planOnly !== true) {
+    plan = { ...plan, deployment: withAppliedWebPorts(plan.deployment, plan) };
+    await writePlanIfChanged(
+      deps,
+      persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+    );
+    await clearApplyMarker(deps);
+  }
   // After an apply that imported servers the state holds them, so the root's main.tf goes back to
   // what OpsCrew renders without the imports (a plan from it changes nothing; drift compares the
   // files with that render) before anything below commits it.
@@ -3292,8 +3307,11 @@ async function requireNoProxySwitch(deps: PhaseDeps, again: string): Promise<voi
 interface AppServerChanges {
   /** A change any app that runs there refuses, as `requireNoOtherApps` words it. */
   what?: string;
-  /** Which addresses reach the web ports changes: only the websites there can refuse it. */
-  webSources?: true;
+  /**
+   * Which addresses reach the web ports: they change, which only the websites there can refuse, or
+   * nothing says whether they do (`unknown`), which only warns.
+   */
+  webSources?: "change" | "unknown";
   /** A resize: the server's new type. */
   resizeTo?: string;
 }
@@ -3347,8 +3365,8 @@ function savedServerChange(
  * that would break apps from other repositories there, before anything is written. A run that
  * applies an approved saved plan reads the server's replace, delete or resize from that plan's
  * JSON, since the run that made it rewrote the files; otherwise from the files of the last run
- * (`renderedServers`, as the disk check reads them). The web ports' sources: the last run's
- * `http_allowed_cidrs` against whether this plan opens them to all. A private network: only the
+ * (`renderedServers`, as the disk check reads them). The web ports' sources: {@link webSourcesOf}.
+ * A private network: only the
  * run that makes it, when the last run's `main.tf` put no server on one. Without the last run's
  * `terraform.tfvars.json` (committed with the repository, so rarely missing) only an approved saved
  * plan says what this run does to the server.
@@ -3365,13 +3383,17 @@ async function appServerChanges(
     approved === undefined ? undefined : await findSavedPlan(deps.paths.files.plansDir, approved);
   const enablingLb = usesManagedLoadBalancer(plan) && plan.deployment.loadBalancer === undefined;
   const tfvars = await committedTfvars(root, plan);
+  const web = await webSourcesOf(deps, plan, tfvars);
   if (tfvars === undefined) {
     if (saved?.planJson === undefined) {
-      return enablingLb ? { what: "enabling a managed cloud load balancer" } : {};
+      return enablingLb ? { what: "enabling a managed cloud load balancer", ...web } : web;
     }
     const fromSaved = savedServerChange(saved, resourceType);
     if (fromSaved.replace) return { what: "replacing the server" };
-    const resize = fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {};
+    const resize = {
+      ...web,
+      ...(fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {}),
+    };
     if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
     return resize;
   }
@@ -3390,12 +3412,9 @@ async function appServerChanges(
         : { replace: change?.kind === "replace" };
   }
   if (server.replace) return { what: "replacing the server" };
-  const web = tfvars.http_allowed_cidrs;
-  const wasOpen = Array.isArray(web) ? web.includes("0.0.0.0/0") : undefined;
-  const resize = server.resizeTo !== undefined ? { resizeTo: server.resizeTo } : {};
   const changes: AppServerChanges = {
-    ...resize,
-    ...(wasOpen !== !webOnlyFromCloudflare(plan) ? { webSources: true } : {}),
+    ...web,
+    ...(server.resizeTo !== undefined ? { resizeTo: server.resizeTo } : {}),
   };
   if (plan.network !== undefined) {
     const main = await readTextIfExists(join(root, rootMainFile(plan)));
@@ -3407,13 +3426,34 @@ async function appServerChanges(
   return changes;
 }
 
+/**
+ * Whether this run changes which addresses reach the web ports: against the last apply's
+ * (`appliedWebPorts`). When that isn't known, the files of the last run (`tfvars`) that differ from
+ * `plan` say so too, but files that agree with it say nothing: one that only planned, or whose
+ * apply failed, wrote them as well.
+ */
+async function webSourcesOf(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  tfvars: Record<string, unknown> | undefined,
+): Promise<Pick<AppServerChanges, "webSources">> {
+  const planned = webPortsOpenTo(plan);
+  const applied = appliedWebPorts(await sinceStoppedApply(deps.paths, plan));
+  if (applied !== undefined) return applied === planned ? {} : { webSources: "change" };
+  const web = tfvars?.http_allowed_cidrs;
+  const wasOpen = Array.isArray(web) ? web.includes("0.0.0.0/0") : undefined;
+  return {
+    webSources: wasOpen === undefined || wasOpen === (planned === "any") ? "unknown" : "change",
+  };
+}
+
 /** A change of the web ports' sources, as `requireNoOtherApps` words it. */
 const WEB_SOURCES = "changing which addresses reach the web ports";
 
 /**
  * Whether the websites of the other apps on the server refuse this run's change of the web ports'
  * sources (`plan`'s are the new ones): one whose visitors it shuts out, or that it opens past
- * Cloudflare's proxy (`webSourcesFit`). A plan of an app without a website that disagrees with
+ * Cloudflare's proxy (`webSourcesMisfit`). A plan of an app without a website that disagrees with
  * their records is refused by `requireSharedPortsListed`, which names what to run. A server that
  * can't be looked at, or a record that can't be read, counts as one that refuses.
  */
@@ -3425,7 +3465,26 @@ async function webSourcesRefused(
 ): Promise<boolean> {
   const found = await otherAppsOnServer(deps, reach, { services });
   if (!found.reached || found.unreadable.length > 0) return true;
-  return servesWeb(plan) && !webSourcesFit(plan, found.apps);
+  return servesWeb(plan) && webSourcesMisfit(plan, found.apps).length > 0;
+}
+
+/**
+ * The warning while nothing says whether this run changes the web ports' sources, and `plan`'s
+ * don't fit a website there. It can't refuse: a provision is what records them again, so an app
+ * that has been served like this all along could never be provisioned.
+ */
+async function webSourcesDoubt(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  reach: DeployPlan,
+  services: OtherAppsServices,
+): Promise<string | undefined> {
+  const found = await otherAppsOnServer(deps, reach, { services });
+  const sites = found.reached && servesWeb(plan) ? webSourcesMisfit(plan, found.apps) : [];
+  if (sites.length === 0) return undefined;
+  const them = listText(sites.map((app) => `"${app}"`));
+  const one = sites.length === 1;
+  return `OpsCrew doesn't know whom the firewall lets reach ports 80 and 443 now. This plan lets ${letsIn(webPortsOpenTo(plan))} reach them, which doesn't fit how ${them} on this server ${one ? "is" : "are"} served. If the infrastructure plan changes the firewall's rules for these ports, don't approve it while ${one ? "it runs" : "they run"} there.`;
 }
 
 /**
@@ -3612,7 +3671,11 @@ async function requireRoomForOtherApps(
   const { resizeTo } = changes;
   const services = input.services.otherApps ?? {};
   const webRefused =
-    changes.webSources === true && (await webSourcesRefused(deps, plan, reach, services));
+    changes.webSources === "change" && (await webSourcesRefused(deps, plan, reach, services));
+  if (changes.webSources === "unknown") {
+    const doubt = await webSourcesDoubt(deps, plan, reach, services);
+    if (doubt !== undefined) deps.reporter.warn(doubt);
+  }
   const what = webRefused ? WEB_SOURCES : changes.what;
   if (what !== undefined) {
     // Past it, no app runs there that a resize could leave too little memory.

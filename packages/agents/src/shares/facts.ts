@@ -11,6 +11,7 @@ import type { RunReportSecret } from "@opscrew/contracts";
 import { type ProjectPaths, stripBom, validateSealedKeyPair, writeFileAtomic } from "@opscrew/core";
 import { isCloudTarget } from "@opscrew/plan-schema";
 import { refusedBeforeChange } from "../previews/host";
+import { sinceStoppedApply } from "../provision/takeover";
 import { hostKeyFingerprint } from "../shared/wait";
 import { type SharedServerFacts, SharedServerFactsSchema } from "./facts-schema";
 import { type FirstAppDeps, firstApp } from "./first-app";
@@ -51,7 +52,8 @@ export async function exportFacts(deps: FirstAppDeps): Promise<SharedServerFacts
     kind: "opscrew-shared-server",
     ...which,
     environment,
-    plan: first.plan,
+    // With whom its last apply opened the web ports to (108), unless one stopped halfway.
+    plan: await sinceStoppedApply(first.paths, first.plan),
     address: first.address,
     login: first.login,
     hostKey: { type: first.hostKey.type, key: first.hostKey.key },

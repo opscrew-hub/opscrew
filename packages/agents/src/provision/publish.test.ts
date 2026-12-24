@@ -447,16 +447,21 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the plan's recor
     ]);
   });
 
-  it("opens one for deployment.sharedWeb, which a second computer reads there (108)", async () => {
+  it("opens one for deployment.webPortsOpenTo, which a second computer reads there, when the committed plan doesn't say the same (108)", async () => {
     const p = await provisioned();
     await p.firstSetup();
     await p.merge();
-    await writeArtifact("plan", p.deps.paths.files.plan, {
-      ...p.plan,
-      deployment: { ...p.plan.deployment, sharedWeb: "cloudflare" },
-    });
+    const web = (webPortsOpenTo: "any" | "cloudflare") =>
+      writeArtifact("plan", p.deps.paths.files.plan, {
+        ...p.plan,
+        deployment: { ...p.plan.deployment, webPortsOpenTo },
+      });
+    await web("cloudflare");
     await p.publish();
     expect(await p.committed()).toEqual(["opscrew/plan.yaml"]);
+    expect(p.github.pulls).toHaveLength(1);
+    await p.merge();
+    await p.publish();
     expect(p.github.pulls).toHaveLength(1);
   });
 

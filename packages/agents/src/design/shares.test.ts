@@ -237,6 +237,45 @@ describe("design for a second app on the server of another app", () => {
     expect(error.hint).toMatch(/a server of its own/);
   });
 
+  /** The proxied first app `shop` with `edge` in front of it instead of Cloudflare. */
+  const behindEdge = (edge: "bunny" | "fastly") => {
+    const plan = testPlan({ deployed: true, domain: "shop.example.com" });
+    const dns = { ...plan.dns, provider: "bunny", ...(edge === "bunny" ? {} : { edge }) };
+    return DeployPlanSchema.parse({ ...plan, dns });
+  };
+
+  it("names the edge provider before the first app, and its server's firewall only where that is limited (108)", async () => {
+    for (const [edge, says] of [
+      ["bunny", `"shop" is served behind Bunny.net's proxy, and this app's domain`],
+      [
+        "fastly",
+        `"shop" is served behind Fastly's proxy, so its server's firewall lets web traffic in only from Fastly, and this app's domain`,
+      ],
+    ] as const) {
+      const app = await secondApp({
+        plan: behindEdge(edge),
+        requirements: { dnsProvider: "other" },
+      });
+      const error = await refusal(app, design(app));
+      expect(error.message).toContain(
+        `${says} isn't on Cloudflare: it would be served behind Cloudflare's proxy, which needs its domain on your Cloudflare account.`,
+      );
+      expect(error.hint).toMatch(/^Give this app a server of its own with `opscrew interview`/);
+    }
+  });
+
+  it("says that a proxied first app whose firewall is open on purpose leaves this site open too (108)", async () => {
+    const base = testPlan({ deployed: true, domain: "shop.example.com" });
+    const security = { ...base.security, httpAllowedFrom: "any" };
+    const { chosen } = await design(
+      await secondApp({ plan: DeployPlanSchema.parse({ ...base, security }) }),
+    );
+    expect(chosen.summary).toContain(
+      `The app is served behind Cloudflare's proxy. This site can also be reached past Cloudflare's proxy: the firewall of "shop"'s server lets everyone reach ports 80 and 443. In the project of "shop", set security.httpAllowedFrom: edge in its plan and run \`opscrew provision\``,
+    );
+    expect(chosen.summary).not.toContain("only Cloudflare reach");
+  });
+
   it("stops a name too deep for Cloudflare's proxy beside a proxied first app, with advice for it", async () => {
     const app = await secondApp({ requirements: { domain: "api.landing.example.com" } });
     const error = await refusal(app, design(app), "INVALID_INPUT");
@@ -340,6 +379,7 @@ describe("design for a second app on the server of another app", () => {
 
     it("says what the firewall there lets in, as applied and as that app's plan asks (FR-10805, FR-10807)", async () => {
       const limits = { sharedWeb: "cloudflare" };
+      const limited = { webPortsOpenTo: "cloudflare" };
       /** The bot `plan`, its web ports held to Cloudflare in its plan and in its firewall. */
       const bot = (planned: object, applied: object, plan = botPlan()) =>
         DeployPlanSchema.parse({
@@ -356,7 +396,7 @@ describe("design for a second app on the server of another app", () => {
         return chosen.summary;
       };
       // Behind Cloudflare: held already, or only in the plan.
-      expect(await summary({ plan: bot(limits, limits) })).toContain(
+      expect(await summary({ plan: bot(limits, limited) })).toContain(
         `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
       );
       expect(said).not.toContain("Once this app is provisioned");
@@ -369,18 +409,18 @@ describe("design for a second app on the server of another app", () => {
       // Not behind it: a leftover limit keeps visitors away.
       const cut = `This site can't be reached: the firewall of "shop"'s server lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy. Once this app is provisioned, in the project of "shop", run \`opscrew design\`, then \`opscrew provision\`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443.`;
       const elsewhere = { requirements: { dnsProvider: "other" as const } };
-      const alone = await summary({ plan: bot(limits, limits), ...elsewhere });
+      const alone = await summary({ plan: bot(limits, limited), ...elsewhere });
       expect(alone).toContain(`The app is served with DNS only. ${cut}`);
       expect(alone).not.toContain("the server lets everyone reach");
       expect(said).toContain(cut);
       const ports = await summary({
-        plan: bot(limits, limits, botPlan("shop", [3000])),
+        plan: bot(limits, limited, botPlan("shop", [3000])),
         memoryGb: 8,
       });
       expect(ports).toContain('The app is served with DNS only: "shop" has public ports');
       expect(ports).toContain(cut);
-      expect(await summary({ plan: bot({}, limits), ...elsewhere })).toContain(
-        "run `opscrew provision`: its plan no longer has target.sharedWeb",
+      expect(await summary({ plan: bot({}, limited), ...elsewhere })).toContain(
+        "run `opscrew provision`: its plan isn't provisioned yet",
       );
     });
 
@@ -398,7 +438,7 @@ describe("design for a second app on the server of another app", () => {
       });
       const error = await refusal(proxied, design(proxied));
       expect(error.message).toMatch(
-        /^"inventory" is served behind Cloudflare's proxy, so the server's firewall lets web traffic in only from Cloudflare/,
+        /^"inventory" is served behind Cloudflare's proxy, and this app's domain isn't on Cloudflare/,
       );
     });
 

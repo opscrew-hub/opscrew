@@ -19,7 +19,7 @@ import { refusedBeforeChange } from "../previews/host";
 import { deepDomainProblem } from "../shared/deep-domain";
 import type { MemoryLimit } from "../shared/memory";
 import { isUnpriced } from "../shared/unpriced";
-import type { ServingThere } from "../shares/serving";
+import { proxiedText, type ServingThere } from "../shares/serving";
 import type { WebPorts } from "../shares/web-ports";
 import { type Components, memoryText } from "./components";
 import { convertMoney } from "./cost";
@@ -242,10 +242,10 @@ function sharedServedText(
   }
   // The first app has a website: its plan holds the firewall, and this site follows it.
   if (there?.app === app) {
-    // Unless its last provision left the firewall otherwise, or another edge provider is before it.
+    // Unless its last provision left the firewall otherwise, or its own serving doesn't fit.
     if (proxied && notice !== undefined) {
       return {
-        summary: `The app is served behind Cloudflare's proxy. ${notice.message}`,
+        summary: `The app is served behind Cloudflare's proxy. ${notice.message} ${notice.reported}`,
         tradeoff: `Served behind Cloudflare's proxy. ${notice.message}`,
       };
     }
@@ -270,6 +270,12 @@ function sharedServedText(
     return {
       summary: `The app is served behind Cloudflare's proxy${asOther}. The firewall of "${app}"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
       tradeoff: `Served behind Cloudflare's proxy${asOther}: the server's cloud firewall lets only Cloudflare reach ports 80 and 443, for every app on it.`,
+    };
+  }
+  if (notice.kind !== "past") {
+    return {
+      summary: `The app is served behind Cloudflare's proxy${asOther}. ${notice.message} Once this app is provisioned, ${lowerFirst(notice.reported)}`,
+      tradeoff: `Served behind Cloudflare's proxy${asOther}. ${notice.message} Provision ends with the step that changes it.`,
     };
   }
   return {
@@ -345,19 +351,23 @@ export function requireSharedServing(
   }
   if (!there.proxied) return;
   const app = there.app;
+  // This app can be behind Cloudflare's proxy or served with DNS only, whatever is before the other.
+  const how = there.proxy === undefined ? "so this app is too" : "and this app behind Cloudflare's";
   if (hasCloudflareDomain(requirements) && domain !== undefined) {
     const deep = deepDomainProblem(domain, "give this app a server of its own");
     if (deep === undefined) return;
     throw refusedBeforeChange(
       "INVALID_INPUT",
-      `"${app}" is served behind Cloudflare's proxy, so this app is too, and ${deep.reason}.`,
+      `"${app}" is served behind ${there.proxy ?? "Cloudflare"}'s proxy, ${how}, and ${deep.reason}.`,
       `In \`opscrew interview${flags}\`, ${deep.next}; then run \`opscrew design${flags}\` again.`,
     );
   }
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `"${app}" is served behind Cloudflare's proxy, so ${app === shares.first.app.name ? "its" : "the"} server's firewall lets web traffic in only from Cloudflare, and this app's domain ${requirements.domain === undefined ? "isn't set" : "isn't on Cloudflare"}: it would be served behind Cloudflare's proxy too, which needs its domain on your Cloudflare account.`,
-    `Put the domain's DNS on Cloudflare (or use a name in a zone you have there) and answer dnsProvider cloudflare with \`opscrew interview${flags}\`; or give this app a server of its own there; then run \`opscrew design${flags}\` again.`,
+    `${proxiedText(there, app === shares.first.app.name ? "its server" : "the server")}, and this app's domain ${requirements.domain === undefined ? "isn't set" : "isn't on Cloudflare"}: it would be served behind Cloudflare's proxy${there.proxy === undefined ? " too" : ""}, which needs its domain on your Cloudflare account.`,
+    there.proxy === undefined
+      ? `Put the domain's DNS on Cloudflare (or use a name in a zone you have there) and answer dnsProvider cloudflare with \`opscrew interview${flags}\`; or give this app a server of its own there; then run \`opscrew design${flags}\` again.`
+      : `Give this app a server of its own with \`opscrew interview${flags}\`, or serve "${app}" behind Cloudflare's proxy or with DNS only, as this app would be; then run \`opscrew design${flags}\` again.`,
   );
 }
 

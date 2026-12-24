@@ -61,6 +61,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { readOwnServerRecord } from "../shared/own-server";
+import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import {
   createdByOpsCrew,
   deployMailShell,
@@ -519,7 +520,11 @@ export async function provisionMailServer(
     }
     throw error;
   }
-  if (options.planOnly !== true) await clearApplyMarker(deps);
+  if (options.planOnly !== true) {
+    plan = { ...plan, deployment: withAppliedWebPorts(plan.deployment, plan) };
+    await writePlanIfChanged(deps, { ...plan, approvals: [...plan.approvals, ...approvals] });
+    await clearApplyMarker(deps);
+  }
   if (applied.applied && plannedImports(applied.plan?.planJson).length > 0) {
     await writeRenderedFiles(
       root,

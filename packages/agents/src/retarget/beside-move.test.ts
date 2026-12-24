@@ -14,7 +14,7 @@ import { sharedAccessWarning } from "../design/own";
 import { BEFORE } from "../provision/__fixtures__/second-app";
 import { readServerAddresses, serverAddressesFile } from "../shared";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
-import { APP, ED25519, OLD_IDS, OLD_IPV4, OLD_IPV6, TOKENS } from "../testing";
+import { APP, ED25519, OLD_IDS, OLD_IPV4, OLD_IPV6, provisioned, TOKENS } from "../testing";
 import { crashAfter, expectGated, trail } from "./__fixtures__/assert";
 import {
   type BesidePair,
@@ -355,11 +355,13 @@ describe.skipIf(!findExecutable("git"))(
       await writeArtifact(
         "plan",
         h.first.paths.files.plan,
-        DeployPlanSchema.parse({
-          ...plan,
-          dns: { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true },
-          security: { ...plan.security, httpAllowedFrom: "edge" },
-        }),
+        provisioned(
+          DeployPlanSchema.parse({
+            ...plan,
+            dns: { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true },
+            security: { ...plan.security, httpAllowedFrom: "edge" },
+          }),
+        ),
       );
       await expect(switchStep(h.session, {})).rejects.toMatchObject({
         message: `OpsCrew didn't switch ${APP} to the server of "${FIRST}": its firewall lets only Fastly's addresses reach ports 80 and 443, and this site isn't behind Fastly's proxy, so its visitors couldn't reach it there.`,
@@ -377,6 +379,10 @@ describe.skipIf(!findExecutable("git"))("--abort and --finish of a move beside a
     async (from) => {
       const h = await besidePair(from, { step: "deployed" });
       const before = await readServerAddresses(h.paths);
+      // What an apply of the move recorded of the new side's web ports.
+      const moving = await readArtifact("plan", h.paths.files.plan);
+      const deployment = { ...moving.deployment, webPortsOpenTo: "any" as const };
+      await writeArtifact("plan", h.paths.files.plan, { ...moving, deployment });
       const result = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
       expect(result).toMatchObject({ step: "aborted", done: true });
       expect(h.server.applies.map((a) => a.plan.purpose)).toEqual(["teardown"]);
@@ -390,6 +396,7 @@ describe.skipIf(!findExecutable("git"))("--abort and --finish of a move beside a
       expect(local.retarget).toBeUndefined();
       const plan = await readArtifact("plan", h.paths.files.plan);
       expect(plan.retarget).toBeUndefined();
+      expect(plan.deployment.webPortsOpenTo).toBeUndefined();
       expect(plan.target.provider).toBe(h.plan.retarget?.from.target.provider);
       // A second app's old side keeps its first app's cost item (found live: "Your own server").
       const old = h.plan.retarget?.from.target;

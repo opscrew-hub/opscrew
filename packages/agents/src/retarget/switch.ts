@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import type { ApprovalRecord, FetchLike, ResourceChange } from "@opscrew/contracts";
 import { OpsCrewError, upperFirst } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import {
   EDGE_PROXIES,
   edgeProxy,
@@ -19,7 +20,7 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
-import { movedSiteLines, siteWebPorts } from "../shares/web-ports";
+import { letsIn, movedSiteLines, siteWebPorts } from "../shares/web-ports";
 import { newSideGoneToo, noteWholeCopy } from "./copied";
 import {
   dnssrvMove,
@@ -464,24 +465,31 @@ async function switchByHand(
 }
 
 /**
- * Stops before the window and the switch when the firewall of the first app's server came to let
- * only Cloudflare's addresses in since the move started, and the site isn't behind its proxy: its
- * visitors couldn't reach it there, and after the switch the move can't be aborted (spec 108).
+ * Stops before the window and the switch when the firewall of the first app's server came to keep
+ * the site's visitors away since the move started, or an apply there stopped halfway, so nobody
+ * knows whom it lets in: after the switch the move can't be aborted (spec 108). A move off a lost
+ * server can't be aborted even now, so its hint doesn't offer it.
  */
-async function requireVisitorsReach({ deps, plan }: MoveSession): Promise<void> {
-  const notice = (await siteWebPorts(deps, plan))?.notice;
-  if (notice?.kind !== "cut-off") return;
+async function requireVisitorsReach(session: MoveSession): Promise<void> {
+  const { deps, plan } = session;
+  const web = await siteWebPorts(deps, plan);
+  const notice = web?.notice;
+  if (notice === undefined || notice.kind === "past") return;
   const { target } = plan;
   const server =
     target.provider === "own" && target.shares !== undefined
       ? `the server of "${target.shares.app}"`
       : sideWords(target, "new");
+  const applied = web?.applied;
+  const why =
+    applied === undefined
+      ? "it doesn't know whom its firewall lets reach ports 80 and 443, so it can't tell whether visitors could reach this site there."
+      : `its firewall lets ${letsIn(applied)} reach ports 80 and 443, and this site isn't behind ${edgeProvider(applied).displayName}'s proxy, so its visitors couldn't reach it there.`;
+  const undo = isLostMove(session) ? "" : ` Or undo the move with \`${ABORT_COMMAND}\`.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `OpsCrew didn't switch ${plan.app.name} to ${server}: its firewall lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy, so its visitors couldn't reach it there.`,
-    {
-      hint: `${notice.step} Then run \`${RUN_COMMAND}\` again. Or undo the move with \`${ABORT_COMMAND}\`.`,
-    },
+    `OpsCrew didn't switch ${plan.app.name} to ${server}: ${why}`,
+    { hint: `${notice.step} Then run \`${RUN_COMMAND}\` again.${undo}` },
   );
 }
 

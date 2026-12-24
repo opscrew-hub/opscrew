@@ -47,7 +47,6 @@ import {
 import { serverAgentOf } from "../provision/agent";
 import { portainerCloudflare } from "../provision/credentials";
 import { recordedEdge, withCloudflareZone } from "../provision/render";
-import { appliedSharedWeb } from "../provision/steps";
 import { planWhere } from "../runners/words";
 import {
   approvalEntry,
@@ -73,6 +72,7 @@ import {
   writePlan,
   writeRenderedFiles,
 } from "../shared";
+import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import { oldSideTarget } from "./layouts";
 import {
   loadMoveServers,
@@ -670,7 +670,7 @@ export function moveOf(session: Pick<MoveSession, "plan">): Retarget {
 
 /**
  * The plan after an applied infrastructure plan: the approval copied into `approvals` and the
- * apply recorded in `deployment` (`lastPlanHash`, `lastApplyAt`, `sharedWeb`).
+ * apply recorded in `deployment` (`lastPlanHash`, `lastApplyAt`, `webPortsOpenTo`).
  */
 export function withApply(
   plan: DeployPlan,
@@ -678,14 +678,12 @@ export function withApply(
   at: string,
 ): Pick<DeployPlan, "approvals" | "deployment"> {
   const { approval } = applied;
-  const { sharedWeb: _before, ...deployment } = plan.deployment;
   return {
     approvals: approval ? [...plan.approvals, approvalEntry(approval)] : plan.approvals,
     deployment: {
-      ...deployment,
+      ...withAppliedWebPorts(plan.deployment, plan),
       lastPlanHash: applied.planHash,
       lastApplyAt: at,
-      ...appliedSharedWeb(plan),
     },
   };
 }

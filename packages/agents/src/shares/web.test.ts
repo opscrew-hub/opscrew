@@ -5,7 +5,7 @@ import { createTestPhaseDeps, secondAppRecord, testPlan } from "../testing";
 import { botPlan, gamePlan } from "./__fixtures__/first-apps";
 import type { OtherApps } from "./guard";
 import { servingAmong } from "./serving";
-import { firstAppSharedWeb, sharedWebOf, sharedWebProblem, webSourcesFit } from "./web";
+import { firstAppSharedWeb, sharedWebOf, sharedWebProblem, webSourcesMisfit } from "./web";
 
 /** A website there, behind Cloudflare's proxy or with DNS only; a bot; and one with its data kept. */
 const proxied = secondAppRecord({ app: "blog" });
@@ -63,13 +63,19 @@ describe("target.sharedWeb from the other apps' records (108, FR-10804)", () => 
     expect(sharedWebProblem(testPlan(), [proxied])).toBeUndefined();
   });
 
-  it("tells whether the web ports' sources of a plan fit every website there", () => {
+  it("names the websites there that the web ports' sources of a plan don't fit", () => {
     const site = testPlan({ domain: "shop.example.com" });
-    expect(webSourcesFit(site, [proxied, bot])).toBe(true);
-    expect(webSourcesFit(site, [direct])).toBe(false);
-    expect(webSourcesFit(testPlan(), [direct, bot])).toBe(true);
-    expect(webSourcesFit(testPlan(), [proxied])).toBe(false);
-    expect(webSourcesFit(limited(botPlan()), [proxied])).toBe(true);
+    expect(webSourcesMisfit(site, [proxied, bot])).toEqual([]);
+    expect(webSourcesMisfit(site, [direct])).toEqual(["wiki"]);
+    expect(webSourcesMisfit(testPlan(), [direct, bot])).toEqual([]);
+    expect(webSourcesMisfit(testPlan(), [proxied])).toEqual(["blog"]);
+    expect(webSourcesMisfit(limited(botPlan()), [proxied])).toEqual([]);
+    // Fastly's addresses alone let in the visitors of neither.
+    const fastly = { ...site, dns: { ...site.dns, provider: "bunny", edge: "fastly" } };
+    expect(webSourcesMisfit(DeployPlanSchema.parse(fastly), [proxied, direct])).toEqual([
+      "blog",
+      "wiki",
+    ]);
   });
 
   it("keeps the last value while the server can't be looked at or a record can't be read, and says so", async () => {

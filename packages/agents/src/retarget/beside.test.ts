@@ -24,7 +24,7 @@ import {
   updateServerAddresses,
 } from "../shared";
 import { exportFacts } from "../shares/facts";
-import { OLD_IPV4, OLD_IPV6, secondAppRecord, testKeyPair } from "../testing";
+import { OLD_IPV4, OLD_IPV6, provisioned, secondAppRecord, testKeyPair } from "../testing";
 import {
   type BesideStart,
   besideStart,
@@ -191,15 +191,17 @@ async function editPlan(h: BesideStart, edit: (plan: DeployPlan) => object): Pro
 }
 
 /**
- * `blog`'s plan changed by `edit`, and in its folder the files a provision rendered for the web
- * ports (`web`), which one that is waiting, declined or failed leaves there too.
+ * `blog`'s plan changed by `edit`, whose last apply recorded nothing of the web ports, and in its
+ * folder the files a provision rendered for them (`web`), which one that is waiting, declined or
+ * failed leaves there too.
  */
 async function redesignFirst(
   h: BesideStart,
   edit: (plan: DeployPlan) => object,
   web?: string[],
 ): Promise<void> {
-  const plan = DeployPlanSchema.parse(edit(h.first.plan));
+  const { webPortsOpenTo: _record, ...deployment } = h.first.plan.deployment;
+  const plan = DeployPlanSchema.parse({ ...edit(h.first.plan), deployment });
   await writeArtifact("plan", h.first.paths.files.plan, plan);
   if (web === undefined) return;
   const dir = join(h.first.ref.root, plan.infra.dir);
@@ -264,18 +266,15 @@ const REFUSALS: readonly Refusal[] = [
     what: "a firewall that the first app's next provision opens again (108)",
     first: { bot: true, proxied: false, limits: ["applied"] },
     says: "shop's visitors couldn't reach it there",
-    hint: "run `opscrew provision`: its plan no longer has target.sharedWeb, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+    hint: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
   },
   {
     what: "a first app behind Fastly, whose addresses alone reach its server (108)",
     change: async (h) => {
       const { plan } = h.first;
       const dns = { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true };
-      await writeArtifact(
-        "plan",
-        h.first.paths.files.plan,
-        DeployPlanSchema.parse({ ...plan, dns }),
-      );
+      const behind = provisioned(DeployPlanSchema.parse({ ...plan, dns }));
+      await writeArtifact("plan", h.first.paths.files.plan, behind);
     },
     says: `the firewall of the server of "${FIRST}" lets only Fastly's addresses reach ports 80 and 443, and shop isn't behind Fastly's proxy.`,
     hint: `Serve "${FIRST}" behind Cloudflare's proxy too, or give this site a server of its own.`,
@@ -292,6 +291,21 @@ const REFUSALS: readonly Refusal[] = [
     change: async (h) => redesignFirst(h, (plan) => plan, ["151.101.0.0/16"]),
     says: UNKNOWN_FIREWALL,
     hint: "run `opscrew provision`: its last run left no record of it, and the firewall then lets only Cloudflare's addresses reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a first app that left Cloudflare's proxy, whose last apply still held the ports to it (108)",
+    first: { proxied: false },
+    change: async (h) =>
+      writeArtifact("plan", h.first.paths.files.plan, provisioned(h.first.plan, "cloudflare")),
+    says: `the firewall of the server of "${FIRST}" lets only Cloudflare's addresses reach ports 80 and 443, and shop isn't behind Cloudflare's proxy.`,
+    hint: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets everyone reach ports 80 and 443.",
+  },
+  {
+    what: "a first app that left Fastly for Cloudflare, whose last apply was Fastly's (108)",
+    change: async (h) =>
+      writeArtifact("plan", h.first.paths.files.plan, provisioned(h.first.plan, "fastly")),
+    says: `the firewall of the server of "${FIRST}" lets only Fastly's addresses reach ports 80 and 443, and shop isn't behind Fastly's proxy.`,
+    hint: "run `opscrew provision`: its plan isn't provisioned yet, and the firewall then lets only Cloudflare's addresses reach ports 80 and 443.",
   },
   {
     what: "a site with DNS only beside a first app behind Bunny.net (108)",

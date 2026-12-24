@@ -578,7 +578,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
   it("snapshots, lifts protection, destroys, removes the secrets and records the teardown", async () => {
     const base = deployedPlan();
     const s = await setup({
-      plan: { ...base, deployment: { ...base.deployment, sharedWeb: "cloudflare" } },
+      plan: { ...base, deployment: { ...base.deployment, webPortsOpenTo: "cloudflare" } },
     });
     const { deps, engine, servers, github, handler, services, events } = s;
     const serverAddressWhenSecretsGo: (string | undefined)[] = [];

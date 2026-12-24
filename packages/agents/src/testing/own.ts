@@ -50,7 +50,7 @@ import {
   updateServerAddresses,
 } from "../shared";
 import { firstAppPaths } from "../shares/reference";
-import { fakeCloudflare, SERVER_IPV4, testPlan } from "./deploy";
+import { asProvisioned, fakeCloudflare, SERVER_IPV4, testPlan } from "./deploy";
 import { createTestPhaseDeps, ScriptedRunner, type TestPhaseDeps } from "./deps";
 import { applyPlatformRunners } from "./platform-runners";
 import { noProviderSchemas, plainStateResources } from "./state";
@@ -680,8 +680,8 @@ export interface SharedServerProject {
 /**
  * A first app `shop` provisioned on a Hetzner server at {@link SERVER_IPV4} (`plan`, default
  * {@link testPlan} deployed, proxied at `shop.example.com`) in a repository folder of its own, with
- * its address, deploy key (synthetic content, its public half a real one made now) and the
- * server's pinned host key ({@link ED25519})
+ * the web ports open as it asks unless it records otherwise, its address, deploy key (synthetic
+ * content, its public half a real one made now) and the server's pinned host key ({@link ED25519})
  * on this computer; and a second app's project whose `own` names it, with its own deploy key. The
  * runner's `ssh-keyscan` answers `keys` (default: the pinned key).
  */
@@ -697,7 +697,7 @@ export async function sharedServerProject(
   await writeArtifact(
     "plan",
     first.files.plan,
-    o.plan ?? testPlan({ deployed: true, domain: "shop.example.com" }),
+    asProvisioned(o.plan ?? testPlan({ deployed: true, domain: "shop.example.com" })),
   );
   await updateServerAddresses(first, (current) => ({
     ...current,

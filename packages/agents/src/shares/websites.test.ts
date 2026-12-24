@@ -164,7 +164,7 @@ describe.skipIf(!findExecutable("git"))(
         const left = DeployPlanSchema.parse({
           ...bot,
           target: { ...bot.target, sharedWeb: "cloudflare" },
-          deployment: { ...bot.deployment, sharedWeb: "cloudflare" },
+          deployment: { ...bot.deployment, webPortsOpenTo: "cloudflare" },
         });
         const { server, first, second, record } = await joined(left, way, { dnsProvider: "other" });
         expect(record).toMatchObject({ access: "public" });

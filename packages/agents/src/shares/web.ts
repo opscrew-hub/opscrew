@@ -5,7 +5,7 @@
  */
 import type { AppRecord } from "@opscrew/connector-ssh-host";
 import { listText } from "@opscrew/core";
-import { sharesWebFromCloudflare, webOnlyFromCloudflare } from "@opscrew/iac-templates";
+import { sharesWebFromCloudflare, webPortsOpenTo } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudTarget, type SharedWeb } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { servesWeb } from "./first-app";
@@ -63,13 +63,15 @@ export function sharedWebProblem(
 }
 
 /**
- * True when the web ports' sources in the first app's `plan` let the visitors of every website
- * among `records` in, and no one past the proxy of one behind Cloudflare: a change to them then
- * breaks no app there.
+ * The websites among `records`, by name, that the web ports' sources in the first app's `plan`
+ * don't fit: they shut its visitors out, or let everyone past Cloudflare's proxy to it. A change to
+ * those sources breaks no app there while it names none.
  */
-export function webSourcesFit(plan: DeployPlan, records: readonly AppRecord[]): boolean {
+export function webSourcesMisfit(plan: DeployPlan, records: readonly AppRecord[]): string[] {
   const { proxied, direct } = websitesOf(records);
-  return (webOnlyFromCloudflare(plan) ? direct : proxied).length === 0;
+  const openTo = webPortsOpenTo(plan);
+  if (openTo === "any") return proxied;
+  return openTo === "cloudflare" ? direct : [...proxied, ...direct];
 }
 
 /**

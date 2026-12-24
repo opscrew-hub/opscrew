@@ -3,7 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
 import { botPlan } from "../shares/__fixtures__/first-apps";
-import { createTestPhaseDeps, testPlan } from "../testing";
+import { createTestPhaseDeps, ownPlan, provisioned, testPlan } from "../testing";
 import { requireDesignedPlacement } from "./servers";
 import { deploymentRecord, mergeDeploysNote, pausedMergeNote, reportPausedMerge } from "./steps";
 
@@ -131,26 +131,26 @@ describe("deploymentRecord's cost times (031 US4)", () => {
   });
 });
 
-describe("deploymentRecord's sharedWeb (108)", () => {
-  it("is what the infrastructure step left the firewall at, set and removed with the plan's", async () => {
+describe("deploymentRecord's webPortsOpenTo (108)", () => {
+  it("is what the last apply left the firewall at, whatever the plan asks now", async () => {
     const deps = await createTestPhaseDeps();
-    const bot = botPlan();
-    const recorded = (sharedWeb: boolean, applied: boolean, before = bot) =>
+    const recorded = (plan: DeployPlan) =>
       deploymentRecord(deps, {
-        plan: {
-          ...before,
-          target: { ...bot.target, ...(sharedWeb ? { sharedWeb: "cloudflare" } : {}) },
-        } as typeof bot,
+        plan,
         url: undefined,
-        iac: { planHash: "a".repeat(64), applied },
+        iac: { planHash: "a".repeat(64), applied: true },
         approvals: [],
-      })(false);
-    expect(recorded(false, true).deployment).not.toHaveProperty("sharedWeb");
-    const limited = recorded(true, true);
-    expect(limited.deployment).toMatchObject({ sharedWeb: "cloudflare" });
-    // Nothing to change means the server has it already.
-    expect(recorded(true, false).deployment).toMatchObject({ sharedWeb: "cloudflare" });
-    expect(recorded(false, true, limited).deployment).not.toHaveProperty("sharedWeb");
+      })(false).deployment;
+    const bot = botPlan();
+    expect(recorded(bot)).toMatchObject({ webPortsOpenTo: "any" });
+    expect(recorded(provisioned(bot, "cloudflare"))).toMatchObject({
+      webPortsOpenTo: "cloudflare",
+    });
+    // The deployment's record invents none: only an apply says it (`withAppliedWebPorts`).
+    expect(recorded(testPlan({ deployed: true }))).not.toHaveProperty("webPortsOpenTo");
+    // A server of the user's has no firewall of OpsCrew's at a provider.
+    const own = { ...bot, target: ownPlan().target } as DeployPlan;
+    expect(recorded(own)).not.toHaveProperty("webPortsOpenTo");
   });
 });
 
