@@ -1372,6 +1372,26 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     }
   });
 
+  it("sets a setting in an object named with digits, and nothing in an array", async () => {
+    const file = "serverfiles/GameXishu.json";
+    const text =
+      '{\n  "10": { "ExpRatio": 1, "b": [ 1 ] },\n  "1": { "ExpRatio" : 2 },\n  "list": [ 5, 6 ],\n  "0": {}\n}\n';
+    writeFileSync(at(`game-data/${file}`), text);
+    const fields = ["/1/ExpRatio", "/list/0"].map((pointer) => ({
+      ...{ pointer, access: "read-write", type: "integer", min: 0, max: 9 },
+    }));
+    const bounds = { ...TYPED, writableConfigs: [{ path: file, format: "json", fields }] };
+    const agent = await loadTyped();
+    const read1 = await agent.handleAction(bounds, configRequest("read", { file }));
+    expect(read1.fields).toMatchObject([{ state: "set", value: 2 }, { state: "invalid" }]);
+    const patch = (set: object) =>
+      agent.handleAction(bounds, configRequest("patch", { file, revision: read1.revision, set }));
+    expect(await patch({ "/list/0": 7 })).toMatchObject({ ok: false, code: "unsupported-content" });
+    expect(read(`game-data/${file}`)).toBe(text);
+    expect(await patch({ "/1/ExpRatio": 7 })).toMatchObject({ ok: true });
+    expect(read(`game-data/${file}`)).toBe(text.replace('" : 2', '" : 7'));
+  });
+
   it("patches two fields, changing only their bytes, keeps a recovery copy, and rolls back once", async () => {
     const agent = await loadTyped();
     const revision = await revisionOf(agent);

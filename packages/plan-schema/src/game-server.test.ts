@@ -2093,17 +2093,20 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       );
     });
 
-    it.each(["/players/0", "/list/-", "/0"])(
-      "refuses the array index in json pointer %j",
-      (pointer) => {
-        expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([
-          expect.stringMatching(
-            /^writableConfigs\.0\.fields\.0\.pointer: names ".+", an array index; a field names an object member, never an array element, so drop this field$/,
-          ),
-        ]);
-        expect(pointerIssues("json", "a.json", intField("/players0/a1"))).toEqual([]);
-      },
-    );
+    it("accepts a json member named with digits only", () => {
+      for (const pointer of ["/1/ExpRatio", "/players/0", "/0"]) {
+        expect(pointerIssues("json", "a.json", intField(pointer)), pointer).toEqual([]);
+      }
+    });
+
+    it.each(["/list/-", "/-/a", "/-"])("refuses the array index in json pointer %j", (pointer) => {
+      expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([
+        expect.stringMatching(
+          /^writableConfigs\.0\.fields\.0\.pointer: names ".+", an array index; a field names an object member, never an array element, so drop this field$/,
+        ),
+      ]);
+      expect(pointerIssues("json", "a.json", intField("/players0/a1"))).toEqual([]);
+    });
 
     it("refuses enum values that are empty, hold control characters, repeat, or exceed maxLength", () => {
       const withEnum = (values: string[], maxLength = 8) =>
@@ -3537,9 +3540,9 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
           /^linuxgsm\.ports\.0\.set\.0\.pointer: names "password", which looks like a secret/,
         ),
       ]);
-      const element = file("server.json", "json", "/players/0");
+      const element = file("server.json", "json", "/players/-");
       expect(gameIssues({ ports: [port("game", 2001, element)] })).toEqual([
-        expect.stringMatching(/^linuxgsm\.ports\.0\.set\.0\.pointer: names "0", an array index/),
+        expect.stringMatching(/^linuxgsm\.ports\.0\.set\.0\.pointer: names "-", an array index/),
       ]);
       // 089 keeps a granted port field read-only; a port target writes exactly such a field.
       const bindPort = file("server.json", "json", "/game/bindPort");

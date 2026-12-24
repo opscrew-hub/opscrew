@@ -1065,6 +1065,26 @@ describe("native typed config-edit (feature 089)", () => {
     expect(start(older, v2)).toThrow("Invalid approved actions.");
   });
 
+  it("sets a setting in an object named with digits, and nothing in an array", async () => {
+    const f = folders();
+    const file = "GameXishu.json";
+    const text =
+      '{\n  "10": { "ExpRatio": 1, "b": [ 1 ] },\n  "1": { "ExpRatio" : 2 },\n  "list": [ 5, 6 ],\n  "0": {}\n}\n';
+    writeFileSync(join(f.data, file), text);
+    const fields = ["/1/ExpRatio", "/list/0"].map((pointer) => ({
+      ...{ pointer, type: "integer", min: 0, max: 9 },
+    }));
+    const bounds = typedBounds(typedPlan({}, [{ path: file, format: "json", fields }]));
+    const { reply } = await helper(f.env, { op: "read", file }, { bounds });
+    expect(reply.fields).toMatchObject([{ state: "set", value: 2 }, { state: "invalid" }]);
+    const patch = async (set: object) =>
+      (await helper(f.env, { op: "patch", file, revision: reply.revision, set }, { bounds })).reply;
+    expect(await patch({ "/list/0": 7 })).toMatchObject({ ok: false, code: "unsupported-content" });
+    expect(f.text(file)).toBe(text);
+    expect(await patch({ "/1/ExpRatio": 7 })).toMatchObject({ ok: true });
+    expect(f.text(file)).toBe(text.replace('" : 2', '" : 7'));
+  });
+
   it("reads, patches, refuses a stale patch and rolls back Arma Reforger's config as the game user", async () => {
     const f = folders();
     const read = await helper(f.env, { op: "read" });

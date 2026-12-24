@@ -1173,7 +1173,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
       { ...ARMA, fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 9, max: 1 }] },
     ],
     ["an unknown type", { ...ARMA, fields: [{ pointer: "/game/name", type: "date" }] }],
-    ["an array index", { ...ARMA, fields: [{ pointer: "/game/0", type: "boolean" }] }],
+    ["an array index", { ...ARMA, fields: [{ pointer: "/game/-", type: "boolean" }] }],
   ])("blocks %s, naming the field", (_name, entry) => {
     const rule = typedRule([entry], "game-server-typed-config-fields-valid");
     expect(rule?.passed).toBe(false);
