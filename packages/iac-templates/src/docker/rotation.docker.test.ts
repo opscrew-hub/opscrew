@@ -18,7 +18,8 @@
  * a restore's re-login of a copy from before its key's rotation, the old key deleted by its ID).
  * On MySQL also the app's Node.js drivers (#547), which log in without TLS only while the server has
  * the login in its cache: after the first start, a restart, FLUSH PRIVILEGES and a rotation. And
- * MySQL's rotation and its undo by the server's own script, `rotate.sh`, a cut-off one too.
+ * the undo by the server's own script, `rotate.sh`, of a rotation that finished its `begin` (MySQL)
+ * or was cut off in it (MySQL, PostgreSQL, OpenSearch, MongoDB).
  *
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1. Each case removes its
  * project with its volumes and network, and the run removes the images it pulled.
@@ -32,7 +33,7 @@ import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { docker, hasImage } from "../__fixtures__/docker";
-import { initStepsFor, renderContext, serviceSpec } from "../catalog";
+import { initStepsFor, renderContext, serviceRotation, serviceSpec } from "../catalog";
 import { GARAGE_STORAGE, withPlacement, withServices } from "../catalog/__fixtures__/plans";
 import type {
   RotationCommand,
@@ -441,18 +442,16 @@ const CUTTING_DOCKER = [
 ].join("\n");
 
 /**
- * `rotate.sh` of the project's MySQL as OpsCrew renders it for a database server of its own, where
- * it changes the services only: `begin` or `--undo`, with the `old` and `next` values of the app and
- * of root. Its exit status and output, which never holds a value.
+ * `rotate.sh` of the project's service as OpsCrew renders it for a server of its own, where it
+ * changes the services only: `begin` or `--undo`, with the old and the new `values` of each of the
+ * service's secrets. Its exit status and output, which never holds a value.
  */
-function serverRotation(project: Project, old: SqlValues, next: SqlValues) {
-  const split = splitPlan();
-  const services = split.services.filter((s) => s.kind === "mysql");
-  const server = services[0]?.server;
+function serverRotation(project: Project, values: readonly { old: string; new: string }[]) {
+  const server = "data";
   const service = project.service.name;
-  const plan = { ...split, services: services.map((s) => ({ ...s, name: service })) };
+  const plan: DeployPlan = { ...splitPlan(), services: [{ ...project.service, server }] };
   const envFile = `${service}.env`;
-  const steps = serviceSpec("mysql").rotation.secrets.map(
+  const steps = serviceRotation(project.service).secrets.map(
     (r): RotateStep => ({
       service,
       envFile,
@@ -471,10 +470,6 @@ function serverRotation(project: Project, old: SqlValues, next: SqlValues) {
   const script = `${project.dir}/rotate.sh`;
   write(script, `${renderRotateScript(plan, steps, server).join("\n")}\n`);
   const envFiles = { [envFile]: "UNUSED=1\n" };
-  const values = [
-    { old: old.password, new: next.password },
-    { old: old.root, new: next.root },
-  ];
   const input = rotateInput(plan, steps, { envFiles, values }, server);
   const hash = createHash("sha256").update(project.name).digest("hex");
   return (action: "begin" | "undo", env: Record<string, string> = {}) => {
@@ -492,8 +487,9 @@ function serverRotation(project: Project, old: SqlValues, next: SqlValues) {
       timeout: 300_000,
     });
     const output = `${result.stdout}${result.stderr}`;
-    for (const value of [old.password, old.root, next.password, next.root]) {
-      expect(output).not.toContain(value);
+    for (const pair of values) {
+      expect(output).not.toContain(pair.old);
+      expect(output).not.toContain(pair.new);
     }
     return { status: result.status, output };
   };
@@ -765,7 +761,11 @@ describe.skipIf(reason !== undefined)(
             expect(project.ok(files) === `${old.password}\n${old.root}`, at).toBe(true);
             expect(project.sh("[ ! -e /tmp/opscrew-old-password ]").status, at).toBe(0);
           };
-          body(serverRotation(project, old, next), asBefore, logins);
+          const values = [
+            { old: old.password, new: next.password },
+            { old: old.root, new: next.root },
+          ];
+          body(serverRotation(project, values), asBefore, logins);
         });
       }
 
@@ -796,6 +796,53 @@ describe.skipIf(reason !== undefined)(
         });
       });
     });
+
+    // Services whose `begin` makes the new password the only one: skipped by the undo, a begin that
+    // was cut off would leave the app locked out.
+    for (const [kind, login] of [
+      [
+        "postgres",
+        (project: Project, password: string) =>
+          project.sh(`psql -X -t -A -h ${project.service.name} -U app -d app -c 'SELECT 1'`, {
+            PGPASSWORD: password,
+          }).status === 0,
+      ],
+      [
+        "opensearch",
+        (project: Project, password: string) =>
+          project.curl(["-u", `admin:${password}`, `http://${project.service.name}:9200/`]) ===
+          "200",
+      ],
+      [
+        "mongodb",
+        (project: Project, password: string) =>
+          project.sh(
+            `mongosh --quiet -u app -p "$P" --authenticationDatabase admin admin --eval 'db.runCommand({ ping: 1 }).ok'`,
+            { P: password },
+          ).status === 0,
+      ],
+    ] as const) {
+      it(`${kind}: rotate.sh --undo puts the old password back after a begin that was cut off, or that never ran (#550)`, async () => {
+        const [old, next] = [newValue(kind, "password"), newValue(kind, "password")];
+        const project = new Project(`${kind}-cut`, planOf({ kind }), { password: old });
+        await withProject(project, async () => {
+          await eventually(() => expect(login(project, old)).toBe(true));
+          const rotate = serverRotation(project, [{ old, new: next }]);
+          const cuts: Record<string, string>[] = [{ CUT: "*", CUT_BEFORE: "1" }, { CUT: "*" }];
+          for (const cut of cuts) {
+            const ran = !("CUT_BEFORE" in cut);
+            const at = ran ? "cut off" : "never ran";
+            expect(rotate("begin", cut).status, at).not.toBe(0);
+            // Which password logs in: the new one alone once the change ran.
+            expect([login(project, old), login(project, next)], at).toEqual([!ran, ran]);
+            const undone = rotate("undo");
+            expect(undone.status, undone.output).toBe(0);
+            expect([login(project, old), login(project, next)], at).toEqual([true, false]);
+            expect(project.checkHealth(), at).toBe(0);
+          }
+        });
+      });
+    }
 
     it("MySQL lets every Node.js driver in after a start, a restart and a rotation (#547)", async () => {
       const old = newValue("mysql", "password");
