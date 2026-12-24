@@ -49,6 +49,10 @@ function makeFakePortainer(initial: PortainerStack) {
               ]),
             };
           }
+          // No snapshots volume, so no note of partly changed data to read.
+          if (req.path.startsWith("/volumes/")) {
+            return { status: 404, headers: {}, body: Readable.from([Buffer.from("{}")]) };
+          }
           return { status: 200, headers: {}, body: Readable.from([Buffer.from("{}")]) };
         },
       };

@@ -617,21 +617,30 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(text).not.toContain("redeploy it in Portainer");
     });
 
-    it("refuses to restore for a rollback while an earlier restore left data partly changed (#571)", async () => {
-      const w = await world();
-      const other = "20261011T100000Z";
-      w.store(other, { ...about(other, w.c), kind: "manual", version: w.c.digest });
-      failWith(w, "pg_restore", 2);
-      await failure(w.restore(other));
+    it.each([
+      ["OpsCrew", {}],
+      ["the user", { state: "exited" }],
+      ["nobody", { state: "created", startedAt: undefined }],
+    ] as const)(
+      "refuses to restore for a rollback while an earlier restore left data partly changed, the app stopped by %s (#571)",
+      async (_who, app) => {
+        const w = await world();
+        Object.assign(appContainer(w), app);
+        const other = "20261011T100000Z";
+        w.store(other, { ...about(other, w.c), kind: "manual", version: w.c.digest });
+        failWith(w, "pg_restore", 2);
+        await failure(w.restore(other));
 
-      const refused = await failure(w.run({ database: "snapshot" }));
+        const refused = await failure(w.run({ database: "snapshot" }));
 
-      expect(refused.message).toContain("An earlier restore left db and sqlite partly changed");
-      expect(refused.message).toContain("Nothing was changed.");
-      expect(w.volume().has(".restored")).toBe(false);
-      expect(w.github.dispatches).toEqual([]);
-      expect(appContainer(w).state).toBe("exited");
-    });
+        expect(refused.message).toContain("An earlier restore left db and sqlite partly changed");
+        expect(refused.message).toContain("Nothing was changed.");
+        expect(w.volume().has(".restored")).toBe(false);
+        expect(refused.hint).toContain(`opscrew restore ${SAVED}`);
+        expect(w.github.dispatches).toEqual([]);
+        expect(appContainer(w).state).not.toBe("running");
+      },
+    );
 
     it("says nothing was changed once when the disk is too full for the copy", async () => {
       const w = await world();

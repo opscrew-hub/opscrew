@@ -31,7 +31,7 @@ export interface FakeContainer {
    * and what the carrier's commands write there.
    */
   files?: Map<string, FakeFile>;
-  state: "created" | "running" | "exited";
+  state: "created" | "running" | "restarting" | "exited";
   /** When it last started (each start here is a second later); absent when it never did. */
   startedAt?: string;
   /** Its health check's answer while it runs; absent without a health check. */
@@ -279,7 +279,7 @@ export class FakeDocker implements DockerTransport {
         return empty(204);
       }
       case "POST /stop":
-        if (container.state !== "running") return empty(304);
+        if (container.state !== "running" && container.state !== "restarting") return empty(304);
         container.state = "exited";
         return empty(204);
       case "GET /json":
