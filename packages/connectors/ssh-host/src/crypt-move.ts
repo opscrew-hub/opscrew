@@ -491,6 +491,7 @@ wait_app() {
     _states=$(containers -a --filter label=com.docker.compose.oneoff=False --format '{{.Label "com.docker.compose.service"}} {{.State}} {{.Status}}') || return 1
     _ready=yes
     while read -r _s _state _status; do
+      [ -n "$_s" ] || continue
       case "$_services" in *" $_s "*) ;; *) continue ;; esac
       case "$_state $_status" in
         "exited Exited (0)"* | "running "*"(healthy)"*) ;;
