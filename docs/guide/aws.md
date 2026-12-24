@@ -37,6 +37,15 @@ OpenTofu state through a plan of its own, which you approve by typing the app's 
 in AWS. Delete it in the IAM console once nothing uses it. EC2 + Compose deploys over SSH and
 needs no provider.
 
+The deploy workflow reads the role from the GitHub Actions variable `OPSCREW_AWS_DEPLOY_ROLE_ARN`,
+which you add before the first merge: the deploy setup pull request says where its value comes from.
+Every other environment and [app](several-apps.md) in the repository has a variable of its own, named
+as its deploy secrets are: `OPSCREW_STAGING_AWS_DEPLOY_ROLE_ARN` for staging, for example.
+
+OpsCrew 0.2.17 and older used one name for all of them. The next `npx opscrew provision` of such an
+environment changes its workflow and opens a pull request. Before you merge it, add the variable it
+names, and check that `OPSCREW_AWS_DEPLOY_ROLE_ARN` still has the value of the first app's prod.
+
 ## 3. Choose a preset and customize with `--set`
 
 After the interview, run:
