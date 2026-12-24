@@ -51,6 +51,7 @@ import {
   storageVariableKind,
 } from "../shared/app-env";
 import { refuseMailServer } from "../shared/mail-server";
+import { isCloudHost, managedCloudName, refuseOnCloud } from "../shared/managed-cloud";
 import { writePlanIfChanged } from "../shared/plan-file";
 import { hasDeployment } from "../shared/server-address";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
@@ -101,6 +102,15 @@ const refuse = (message: string, hint?: string) =>
 const stop = (message: string, hint: string) =>
   new OpsCrewError("PHASE_PRECONDITION", nothing(message), { hint });
 
+/** What `opscrew values list` says of an app a cloud runs, whose values are there; else nothing. */
+export function cloudValuesNote(plan: DeployPlan, flags: string): string | undefined {
+  const cloud = managedCloudName(plan.target.provider);
+  if (cloud === undefined) return undefined;
+  return isCloudHost(plan)
+    ? `The app's values are in its .env file on the ${cloud} server. OpsCrew doesn't record here which are set: \`opscrew provision${flags}\` takes them from this terminal or .env.`
+    : `The app's secrets are in ${cloud}'s own store. OpsCrew doesn't record here which are set: see them in the cloud's console, or write one with \`opscrew rotate app:<NAME>${flags}\`.`;
+}
+
 /**
  * Refuses the change of `names` before any value is asked for or read, and before GitHub is
  * reached: a target whose values don't live in GitHub's secrets, an environment not set up or with
@@ -127,6 +137,17 @@ export async function checkValueChange(
     `opscrew values ${names.unset.length > 0 ? "unset" : "set"}`,
     "OpsCrew gives mailcow no values of yours",
     "Change mailcow's settings on its own web page.",
+  );
+
+  const unsetting = names.unset.length > 0;
+  refuseOnCloud(
+    plan,
+    `${unsetting ? "unset" : "set"} the app's values with \`opscrew values\``,
+    unsetting
+      ? `Take the variable out of \`app.env\` in opscrew/plan.yaml, then run \`${provision}\`: the app no longer gets it. Delete a value the cloud still keeps in its own console.`
+      : isCloudHost(plan)
+        ? `Set the value where provision reads it (this terminal, .env or the file OPSCREW_APP_ENV_FILE names), then run \`${provision}\`: it gives it to the deploy workflow, and the next deploy writes it on the server.`
+        : `For a new secret, first list it under \`app.env\` in opscrew/plan.yaml (\`name\`, \`secret: true\`, \`source: user\`) and run \`${provision}\`. Then set the value in this terminal and run \`opscrew rotate app:<NAME>${flags}\`.`,
   );
 
   const where = elsewhere(plan);

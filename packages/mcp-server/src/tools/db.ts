@@ -162,7 +162,7 @@ export function registerDbTools(
           };
         }
         return {
-          text: `Promoted the standby (promotion ${wanted}): it is the primary now, and the app uses it. Next: the user runs \`npx opscrew provision${flag}\` to publish the rewritten files and resume the deploys, then \`npx opscrew db replica rebuild${database === undefined ? "" : ` ${database}`}${flag}\` in a terminal to make the old primary the standby again.`,
+          text: `Promoted the standby (promotion ${wanted}): it is the primary now, and the app uses it. Next: the user runs \`npx opscrew provision${flag}\` to publish the rewritten files and resume the deploys, then \`npx opscrew db replica rebuild${database === undefined ? "" : ` ${database}`}${flag}\` in a terminal to make the old primary the standby again. If the app's own server was lost with the old primary, the app has no server: the user merges the rewritten opscrew/plan.yaml into the deploy branch, then runs \`npx opscrew retarget${flag}\` instead of provision.`,
           data: { promotionHash: wanted, approvals: dialogs.decisions },
         };
       }),

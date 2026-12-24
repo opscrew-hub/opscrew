@@ -1,5 +1,6 @@
 export {
   AGE_KEY_KINDS,
+  cloudStateFile,
   type RecoveryStatus,
   type RefreshRecoveryOptions,
   type RefreshRecoveryResult,
@@ -7,6 +8,7 @@ export {
   recoveryStatusLines,
   refreshRecoveryCopy,
   rotateRecoveryKey,
+  stateFileNote,
   UPDATE_NODE,
 } from "./copy";
 export { COPY_PATH, copyPath } from "./files";

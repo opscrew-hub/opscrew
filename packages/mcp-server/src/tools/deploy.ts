@@ -280,6 +280,29 @@ function hostingInTerminal(flag: string): OpsCrewError {
 }
 
 /**
+ * The answer while only a database's promotion waits to be published (the app's zone moves to
+ * another Cloudflare account): what provision said, then the terminal command, since it stores
+ * deploy secrets, which no tool does.
+ */
+function promotionReply(
+  messages: readonly { message: string }[],
+  promotion: NonNullable<ProvisionResult["promotion"]>,
+  flag: string,
+): { text: string; data: Record<string, unknown> } {
+  return {
+    text: [
+      ...messages.map(({ message }) => message),
+      ...(promotion.resumed
+        ? []
+        : [
+            `Show this to the user, then ask them to run \`npx opscrew provision${flag}\` in their terminal: it publishes the promotion's files, stores the deploy secrets after their approval, and resumes the deploys once the pull request is merged. No tool stores the secrets.`,
+          ]),
+    ].join("\n"),
+    data: { promotion },
+  };
+}
+
+/**
  * `opscrew_plan` on a hosting account: the DNS records' plan on Cloudflare (`dns`, saved by the
  * engine) and each hosting plan that changes something, as OpsCrew described them with their
  * hashes, and the terminal command that approves them (`--yes` never approves a plan).
@@ -738,6 +761,11 @@ export function registerDeployTools(
               postgresCutover: result.postgresCutover === true,
             },
           };
+        }
+        // Only a database's promotion waits, while the app's zone moves to another Cloudflare
+        // account: it stores deploy secrets, which no tool does.
+        if (result.promotion !== undefined) {
+          return promotionReply(call.reporter.messages, result.promotion, flag);
         }
         // A saved plan that changes nothing can be approved too, but is not offered.
         const found =
@@ -1302,6 +1330,9 @@ export function registerDeployTools(
           });
         } catch (error) {
           throw refusalWithNextStep(error, handler, gate, flag, plan.mailServer !== undefined);
+        }
+        if (result.promotion !== undefined) {
+          return promotionReply(call.reporter.messages, result.promotion, flag);
         }
         // The user's computer without its local runner: no GitHub secrets, workflow or pull request.
         const localOnlyRun = local && result.published === undefined;

@@ -398,3 +398,137 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(failedDrill.cleanedUp).toBe(true);
   });
 });
+
+describe("Google Cloud autoscaling at its most instances (issue #531)", () => {
+  const now = Date.parse("2026-11-27T12:00:00.000Z");
+  const scaling = async (lowest: number[], status = 200) => {
+    const urls: URL[] = [];
+    const connector = createGcpConnector({
+      fetch: async (url) => {
+        urls.push(new URL(String(url)));
+        const points = lowest.map((doubleValue, i) => ({
+          interval: { endTime: new Date(now - i * 3_600_000).toISOString() },
+          value: { doubleValue },
+        }));
+        return new Response(JSON.stringify({ timeSeries: [{ points }] }), { status });
+      },
+      env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.test" },
+      redactor,
+      now: () => new Date(now),
+    });
+    const found = await connector.readScaling?.({
+      appName: "acme",
+      environment: "prod",
+      region: "europe-west1",
+      computeKind: "cloud-run",
+      most: 8,
+    });
+    return { found, urls };
+  };
+
+  it("counts the unbroken hours a revision had the most, up to now", async () => {
+    const { found, urls } = await scaling([8, 8, 7, 8]);
+    expect(found).toEqual({ atMostSince: "2026-11-27T10:00:00.000Z" });
+    const asked = urls[0]?.searchParams;
+    expect(asked?.get("filter")).toContain("run.googleapis.com/container/instance_count");
+    expect(asked?.get("filter")).toContain('service_name="opscrew-acme-prod"');
+    expect(asked?.get("secondaryAggregation.perSeriesAligner")).toBe("ALIGN_MIN");
+  });
+
+  it("claims nothing below the most now, and says when it can't read", async () => {
+    expect((await scaling([7, 8, 8])).found).toEqual({});
+    await expect(scaling([], 403)).rejects.toThrow(/HTTP 403/);
+  });
+});
+
+/** A connector whose requests `answer` answers, with what was asked and the warnings. */
+function connectorWith(answer: (url: string) => Response | Promise<Response>, secret = "") {
+  const asked: string[] = [];
+  const warnings: string[] = [];
+  const connector = createGcpConnector({
+    fetch: async (input) => {
+      asked.push(String(input));
+      return answer(String(input));
+    },
+    env: { GOOGLE_CLOUD_PROJECT: "acme-123", GOOGLE_OAUTH_ACCESS_TOKEN: "ya29.test" },
+    redactor: {
+      ...redactor,
+      redact: (text) => (secret === "" ? text : text.replaceAll(secret, "[REDACTED]")),
+    },
+    sleep: async () => undefined,
+    warn: (message) => warnings.push(message),
+  });
+  return { connector, asked, warnings };
+}
+
+describe("Google Cloud errors (issue #531, review of #539)", () => {
+  it("redacts what Google Cloud answered before cutting it, so no part of a secret is left", async () => {
+    const secret = "hidden-value-of-the-app";
+    const { connector } = connectorWith(
+      () => new Response(`${"x".repeat(190)}${secret}`, { status: 500 }),
+      secret,
+    );
+    const region = "europe-west1";
+    const write = { store: "secret-manager" as const, name: "ONE", value: "1" };
+    const take = { region, service: "cloud-sql-postgres", instanceId: "db", snapshotId: "one" };
+    for (const call of [
+      async () => {
+        throw new Error((await connector.verifyCredentials()).error);
+      },
+      () => connector.readLogs({ logGroup: "app", region }),
+      () => connector.writeSecrets({ region, secrets: [write] }),
+      () => connector.listSnapshots({ region, identifierPrefix: "db" }),
+      () => connector.takeSnapshot(take),
+    ]) {
+      const error = await call().then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      );
+      expect(error?.message).toContain("HTTP 500");
+      expect(error?.message).not.toContain("hidden");
+    }
+  });
+
+  it("says which secrets were written when a write stops halfway, a lost connection included", async () => {
+    const secrets = ["ONE", "TWO", "THREE"].map((name) => ({
+      store: "secret-manager" as const,
+      name,
+      value: "1",
+    }));
+    for (const stop of [
+      () => new Response("denied", { status: 403 }),
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ]) {
+      const { connector } = connectorWith((url) =>
+        url.includes("/secrets/TWO:") ? stop() : new Response("{}", { status: 200 }),
+      );
+      await expect(
+        connector.writeSecrets({ region: "europe-west1", secrets }),
+      ).rejects.toMatchObject({ code: "COMMAND_FAILED", written: ["ONE"] });
+    }
+  });
+});
+
+describe("Google Cloud backups of more than one page (issue #531, review of #539)", () => {
+  const list = { region: "europe-west1", identifierPrefix: "opscrew-acme-staging-db" };
+  const page = (id: string, nextPageToken?: string) =>
+    new Response(JSON.stringify({ items: [{ id }], ...(nextPageToken ? { nextPageToken } : {}) }), {
+      status: 200,
+    });
+
+  it("reads every page, and says when it stops", async () => {
+    const two = connectorWith((url) =>
+      url.endsWith("?pageToken=next%2F1") ? page("2") : page("1", "next/1"),
+    );
+    expect(await two.connector.listSnapshots(list)).toHaveLength(2);
+    expect(two.asked[0]).toMatch(/\/instances\/opscrew-acme-staging-db\/backupRuns$/);
+    expect(two.warnings).toEqual([]);
+
+    const endless = connectorWith(() => page("again", "more"));
+    await endless.connector.listSnapshots(list);
+    expect(endless.asked).toHaveLength(20);
+    expect(endless.warnings).toEqual([expect.stringMatching(/first 20 pages.*may be missing/)]);
+  });
+});

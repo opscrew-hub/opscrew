@@ -55,6 +55,7 @@ import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { provisionCommand, writeManagedSecrets } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -1230,19 +1231,17 @@ export async function runAwsProvision(
     deps.reporter.step(
       `Writing ${options.secrets?.length ?? 0} secret(s) out-of-band to AWS Secrets Manager / SSM (never stored in Terraform state)`,
     );
-    const secretRes = await connector.writeSecrets({
+    writtenSecretNames = await writeManagedSecrets(deps, {
+      provider: "aws",
+      connector,
       region: target.region,
-      secrets: secretWrites,
-    });
-    writtenSecretNames = secretRes.written;
-    await deps.audit.append({
-      at: deps.clock.now().toISOString(),
-      kind: "secret-set",
-      actor: "opscrew",
+      store: "AWS Secrets Manager or SSM Parameter Store",
+      writes: secretWrites,
+      names: secretValues.map((secret) => secret.name),
       action: "aws-secrets-write",
-      target: planSummary.planHash,
-      decision: "allow",
-      detail: `Wrote ${writtenSecretNames.length} secret(s) out-of-band: ${writtenSecretNames.join(", ")}`,
+      hash: planSummary.planHash,
+      detail: (done) => `Wrote ${done.length} secret(s) out-of-band: ${done.join(", ")}`,
+      again: await provisionCommand(deps),
     });
   }
 

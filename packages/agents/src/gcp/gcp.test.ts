@@ -29,8 +29,10 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
+import { writeManagedState } from "../testing/managed-cloud";
 import {
   gcpStandingRestoreDrillHash,
   planGcpRetarget,
@@ -50,6 +52,9 @@ import {
 
 const PLAN_HASH = "e".repeat(64);
 const DESTROY_HASH = "f".repeat(64);
+
+/** The infrastructure files a drift report names. */
+const driftedFiles = ({ files }: DriftReport) => [...files.changed, ...files.created];
 
 const tempDirs: string[] = [];
 
@@ -434,7 +439,9 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       allowWorkspaceFallback: true,
     });
     const connector = fakeConnector();
-    const engine = fakeEngine();
+    const engine = fakeEngine({
+      outputs: { artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images" },
+    });
 
     const status = await runGcpStatus(deps, {
       plan: designed.plan,
@@ -464,7 +471,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       connector,
       allowWorkspaceFallback: true,
     });
-    expect(drift.driftedFiles.length).toBeGreaterThan(0);
+    expect(driftedFiles(drift).length).toBeGreaterThan(0);
 
     const snaps = await runGcpSnapshotList(deps, {
       plan: designed.plan,
@@ -473,8 +480,11 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     });
     expect(snaps).toHaveLength(1);
 
+    // A change reads the project from the outputs of the environment's own state.
+    await writeManagedState(deps, designed.plan);
     const taken = await runGcpSnapshotTake(deps, {
       plan: designed.plan,
+      engine,
       connector,
       allowWorkspaceFallback: true,
     });
@@ -489,8 +499,10 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(drill.verified).toBe(true);
     expect(drill.cleanedUp).toBe(true);
 
+    engine.stateResources = async () => ['google_secret_manager_secret.app["JWT_SECRET"]'];
     const rotated = await runGcpRotateSecrets(deps, {
       plan: designed.plan,
+      engine,
       connector,
       allowWorkspaceFallback: true,
       secrets: [{ store: "secret-manager", name: "JWT_SECRET", value: "new-secret-value" }],

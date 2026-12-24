@@ -5,7 +5,24 @@ import {
   readArtifact,
   resolveEnvironmentPaths,
 } from "@opscrew/plan-schema";
+import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranchFree } from "./branches";
+
+/**
+ * Stops when `environment` would be deployed with the releases of `source`, whose app a cloud
+ * runs: their images are in that cloud's registry, and OpsCrew promotes none from there.
+ */
+export function requireServerReleases(
+  sourcePlan: DeployPlan,
+  environment: string,
+  source: string,
+): void {
+  refuseOnCloud(
+    sourcePlan,
+    `deploy ${environment} with ${source}'s releases: ${source} runs`,
+    `Deploy ${environment} from a branch of its own (--from main --branch <branch>).`,
+  );
+}
 
 /** `plan.environment.deploySource`: built from main, or promoted from another environment. */
 export type DeploySource = NonNullable<DeployPlan["environment"]>["deploySource"];
@@ -43,6 +60,7 @@ export async function withDeploySource(
     for (let next: string | undefined = from; next !== undefined; ) {
       const sourcePaths = resolveProjectPaths(root, { env: {}, ...ofApp, environment: next });
       const sourcePlan: DeployPlan = await readArtifact("plan", sourcePaths.files.plan);
+      if (next === from) requireServerReleases(sourcePlan, environment, from);
       const source = sourcePlan.environment?.deploySource;
       next = source?.from === "promote" ? source.source : undefined;
       if (next === environment) {

@@ -15,6 +15,7 @@ import { providerProfile } from "../../providers";
 import { describeChanges } from "../../shared";
 import { moveProvider } from "../../shared/vps-target";
 import { previousCloud, previousTarget } from "../layouts";
+import { oldPrimariesOn, oldPrimaryLeftOut } from "../old-primary";
 import {
   liftMoveProtection,
   type MoveRemoval,
@@ -92,7 +93,9 @@ export function cloudSide(which: MoveServer, options: CloudSideOptions = {}): Mo
     ...ssh,
     prepare: createStep,
     remove: (session, confirm) =>
-      which === "old" ? removeOld(session, confirm, options) : removeNew(session, confirm, options),
+      which === "old"
+        ? removeOld(session, ssh, confirm, options)
+        : removeNew(session, confirm, options),
   };
 }
 
@@ -112,6 +115,7 @@ function removalFlags(app: string, snapshot: CloudSideOptions["snapshot"]): stri
  */
 async function removeOld(
   session: MoveSession,
+  ssh: Pick<MoveSide, "docker">,
   confirm: (preview: DestroyPreview) => Promise<boolean>,
   options: CloudSideOptions,
 ): Promise<SideStop> {
@@ -129,7 +133,13 @@ async function removeOld(
   }
   // Its address names its host key and its record; without it OpsCrew stops before deleting.
   if (session.servers.from === undefined) throw unknownOldServer(session.command);
-  const warning = dataWarning(session.plan, serverInState, old);
+  const left = serverInState ? oldPrimaryLeftOut(await oldPrimariesOn(session, ssh)) : "";
+  const warning = [
+    dataWarning(session.plan, serverInState, old),
+    ...(left === "" ? [] : [`The move copied the app's data to the new side${left}.`]),
+  ]
+    .filter((text) => text !== undefined)
+    .join(" ");
   const data = { serverData: serverData(session.plan).length > 0, backups: old.backups };
   // Where the provider's snapshots go with the server, none is taken: it would not keep the data.
   const outlives = snapshotsOutlive(old.provider);
