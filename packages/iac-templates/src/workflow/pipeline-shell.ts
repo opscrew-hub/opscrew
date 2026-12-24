@@ -9,6 +9,7 @@ import {
   basicAuthShellCheck,
   basicAuthShellRender,
   basicAuthSiteFor,
+  canClose,
   EDGE_DIR,
   edgeProxy,
 } from "../edge";
@@ -280,7 +281,7 @@ function basicAuthWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   const file = BASIC_AUTH_FILE[proxy];
   const missing = `Missing or invalid ${authVar} (expected <username>:<bcrypt-hash>). Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
-  const render = basicAuthShellRender(proxy, site);
+  const render = basicAuthShellRender(proxy, site, [], canClose(plan) ? plan.app.name : undefined);
   return [
     [
       `BASIC_AUTH_CONTENT="$(${readVar(authVar)})"`,

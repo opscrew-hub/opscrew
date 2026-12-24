@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import type { BasicAuthSite } from "../edge/basic-auth";
+import { caddyClosedLines } from "../edge/closed";
 import { httpsPortSuffix, LOCALHOST_TLS } from "../edge/localhost";
 import { caddyLockedDirectives } from "../edge/locked";
 import type { SharedOriginHeader } from "../edge/origin-token";
@@ -172,6 +173,8 @@ export interface CaddySite {
    * plain locked page before proxying.
    */
   lockedApp?: string | undefined;
+  /** The app whose page this site shows while `opscrew maintenance on` keeps it closed (107). */
+  closedApp?: string | undefined;
   /**
    * ACME DNS-01 challenge provider for origins behind CloudFront (`ec2-compose`, feature 034 T3415),
    * because HTTP-01 and TLS-ALPN-01 probes reach CloudFront instead of the EC2 host (R8.2).
@@ -296,7 +299,11 @@ export function caddySite(site: CaddySite & { mode: "tunnel" | "direct" }): stri
       tls.push(`\ttls ${site.acmeEmail}`);
     }
   }
-  return [...(site.mode === "tunnel" ? [TUNNEL_NOTE] : []), ...siteBlocks(site, tls)];
+  return [
+    ...(site.mode === "tunnel" ? [TUNNEL_NOTE] : []),
+    ...(site.closedApp === undefined ? [] : caddyClosedLines(site.closedApp).route),
+    ...siteBlocks(site, tls),
+  ];
 }
 
 /**
@@ -360,13 +367,13 @@ function redirectBlock(
 ): string[] {
   if (hosts.length === 0) return [];
   const sites = site.mode === "tunnel" ? hosts.map((host) => `http://${host}`) : hosts;
-  if (site.lockedApp !== undefined) {
-    const locked = caddyLockedDirectives(site.lockedApp);
+  if (site.lockedApp !== undefined || site.closedApp !== undefined) {
+    const locked = site.lockedApp === undefined ? undefined : caddyLockedDirectives(site.lockedApp);
     return [
       `${sites.join(", ")} {`,
       ...first,
-      ...locked.matcher,
-      ...locked.handle,
+      ...(site.closedApp === undefined ? [] : caddyClosedLines(site.closedApp).check),
+      ...(locked === undefined ? [] : [...locked.matcher, ...locked.handle]),
       "\thandle {",
       `\t\tredir https://${to}{uri} 308`,
       "\t}",
@@ -478,6 +485,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
   const lockedDirectives =
     site.lockedApp === undefined ? undefined : caddyLockedDirectives(site.lockedApp);
   lines.push(
+    ...(site.closedApp === undefined ? [] : caddyClosedLines(site.closedApp).check),
     ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
     ...(lockedDirectives === undefined
       ? [

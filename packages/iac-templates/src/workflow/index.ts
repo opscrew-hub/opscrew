@@ -28,6 +28,7 @@ import {
   basicAuthShellRender,
   basicAuthSiteFor,
   caddyDnsModule,
+  canClose,
   EDGE_DIR,
   edgeProxy,
   type LocalhostSite,
@@ -733,7 +734,7 @@ function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
   if (site === undefined) return [];
   const file = BASIC_AUTH_FILE[proxy];
   const missing = basicAuthMissing(plan);
-  const render = basicAuthShellRender(proxy, site);
+  const render = basicAuthShellRender(proxy, site, [], canClose(plan) ? plan.app.name : undefined);
   return [
     `    IFS=: read -r _ba_user _ba_hash <<< "\${${DEPLOY_SECRETS.basicAuth}:-}"`,
     `    ${basicAuthShellCheck(`echo "${missing}"; exit 1`)}`,

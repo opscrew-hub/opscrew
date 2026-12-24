@@ -70,6 +70,15 @@ export {
   basicAuthSnippet,
 } from "./basic-auth";
 export {
+  CLOSED_PAGE_HTML,
+  CLOSED_PAGE_MESSAGE,
+  CLOSED_RETRY_AFTER_SECONDS,
+  CLOSED_SITE_NOTE,
+  canClose,
+  closedPageFile,
+  closedPageName,
+} from "./closed";
+export {
   type LocalhostSite,
   localhostHostname,
   localhostTlsUpload,
