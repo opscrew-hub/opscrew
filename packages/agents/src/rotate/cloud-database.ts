@@ -97,11 +97,7 @@ export async function rotateCloudDatabase(
   const { plugin, store } = await cloudStore(deps, plan, engine);
   const managed = managedAppServices(plugin, plan.target);
   if (managed.database === undefined || store.connector.setDatabasePassword === undefined) {
-    throw notOnManagedCloud(
-      plan,
-      "rotate a database's password",
-      "OpsCrew didn't connect the app to a database there. Change the password where the database is, then give the app its new address with `opscrew rotate app:<NAME>`.",
-    );
+    throw noDatabase(plan);
   }
   const { database } = managedAddresses(outputs);
   if (database === undefined) {
@@ -169,6 +165,35 @@ export async function rotateCloudDatabase(
     names,
     next: `run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) now: until that deploy the running app can't open a new connection to its database.`,
   };
+}
+
+/**
+ * Makes a new password for the cloud's database of an app on a host there, whose settings go with
+ * its deploy (`isCloudHost`). Nothing changes at the cloud: the next provision sets the password in
+ * its approved apply and gives it to the deploy workflow, so the app waits for one deploy alone.
+ * @throws OpsCrewError `PHASE_PRECONDITION` where OpsCrew connects the app to no database.
+ */
+export async function rotateHostDatabase(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+): Promise<CloudRotation> {
+  const plugin = await loadAwsPlugin(deps, {});
+  const { database } = managedAppServices(plugin, plan.target);
+  if (database === undefined) throw noDatabase(plan);
+  await keepDatabasePassword(deps, database.engine, await newCloudValue(deps, CLOUD_DATABASE));
+  await forgetCloudCandidates(deps, [CLOUD_DATABASE]);
+  return {
+    names: [],
+    next: `run \`${await provisionCommand(deps)}\` and approve it: it gives the database its new password and stores it for the deploy. Then run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) at once: until that deploy the running app can't open a new connection to its database.`,
+  };
+}
+
+function noDatabase(plan: DeployPlan): OpsCrewError {
+  return notOnManagedCloud(
+    plan,
+    "rotate a database's password",
+    "OpsCrew didn't connect the app to a database there. Change the password where the database is, then give the app its new address with `opscrew rotate app:<NAME>`.",
+  );
 }
 
 /** Keeps `password` as the database's, where provision reads it. */

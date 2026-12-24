@@ -57,6 +57,18 @@ interface WorkerLoad {
   readonly memoryMb: string | number;
 }
 
+/**
+ * `target` with the bucket an earlier OpsCrew planned for the app (0.2.17 and before): a design
+ * without it would have the next provision delete the bucket and its files.
+ */
+function withKeptBucket(target: AwsTarget, previous: DeployPlan | undefined): AwsTarget {
+  const storage =
+    previous?.target.provider === "aws" ? previous.target.components.storage : undefined;
+  return storage === undefined
+    ? target
+    : { ...target, components: { ...target.components, storage } };
+}
+
 /** The `WorkerLoad` of `workers`. */
 function workerLoad(workers: readonly { count: number; memoryMb: number }[]): WorkerLoad {
   const copies = workers.flatMap((worker) =>
@@ -263,7 +275,7 @@ export async function runAwsDesign(
     });
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
-      AwsTargetSchema.parse(raw.target),
+      withKeptBucket(AwsTargetSchema.parse(raw.target), previous),
       load,
     );
     designedByPreset.set(preset, {

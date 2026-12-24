@@ -24,7 +24,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedAppEnv } from "../design/managed-php";
-import { assembleAppEnv, splitSettingOf } from "../shared/app-env";
+import { type AppEnvironment, appEnvText, assembleAppEnv, splitSettingOf } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
 import { writeManagedSecrets } from "../shared/managed-cloud";
@@ -66,6 +66,8 @@ export interface ManagedValues {
   changes(outputs: Readonly<Record<string, unknown>>): Promise<ManagedChanges>;
   /** Keeps `written` as what the store holds. */
   record(written: readonly ManagedValue[]): Promise<void>;
+  /** All of the app's settings, for a host whose deploy workflow writes them there. */
+  environment?(outputs: Readonly<Record<string, unknown>>): Promise<AppEnvironment>;
 }
 
 export interface GatherManagedValues {
@@ -84,6 +86,41 @@ export interface GatherManagedValues {
   secrets?: readonly ManagedValue[];
   /** The command to run again. */
   again: string;
+}
+
+/**
+ * `values` for an app on a host at its cloud, whose settings go with its deploy as a server's do:
+ * only the password of its cloud's database is left to set after the apply.
+ */
+export function hostValues(values: ManagedValues): ManagedValues {
+  return {
+    ...values,
+    changes: async (outputs) => {
+      const { password } = await values.changes(outputs);
+      return { values: [], waiting: [], ...(password === undefined ? {} : { password }) };
+    },
+    record: async () => undefined,
+  };
+}
+
+/**
+ * Stops a computer that would give the database of a host's app a password of its own, while the
+ * running app has the one of another computer.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; nothing changed.
+ */
+export async function requireDatabasePassword(
+  deps: PhaseDeps,
+  outputs: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const { database } = managedAddresses(outputs);
+  if (database === undefined || (await databasePassword(deps)) !== undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This computer doesn't have the password OpsCrew gave the app's database ${database.instance}. Nothing was changed.`,
+    {
+      hint: "Restore the recovery copy with `opscrew secrets restore`, or give the database a new password with `opscrew rotate database`, then run this again.",
+    },
+  );
 }
 
 /** The database's password as this computer keeps it, if it does. */
@@ -235,7 +272,10 @@ export async function gatherManagedValues(
     ([name]) => name !== "PORT" && planned.has(name) && !Object.hasOwn(settings, name),
   );
   const rules = { managed, ...(facts === undefined ? {} : { facts }) };
-  const complete = async (outputs: Readonly<Record<string, unknown>>) => {
+  const placed = async (
+    list: readonly (readonly [string, string])[],
+    outputs: Readonly<Record<string, unknown>>,
+  ) => {
     const addresses = managedAddresses(outputs);
     const appUrl = input.appUrl(outputs);
     const { cache } = addresses;
@@ -250,11 +290,12 @@ export async function gatherManagedValues(
         : { cache: { ...cache, password: cachePassword } }),
       ...(appUrl === undefined ? {} : { appUrl }),
     };
-    return values.map(([name, value]) => ({
+    return list.map(([name, value]) => ({
       name,
       value: atManagedAddress(name, value, at, rules),
     }));
   };
+  const complete = (outputs: Readonly<Record<string, unknown>>) => placed(values, outputs);
   // What is left out whatever the addresses are: a password the cloud's cache doesn't have.
   const without = new Set(
     connector.readCachePassword !== undefined
@@ -312,6 +353,19 @@ export async function gatherManagedValues(
     record: async (written) => {
       recorded = await recordManagedValues(deps, plan, written, assembled.values.build);
     },
+    environment: async (outputs) => {
+      const app = Object.fromEntries(
+        (await placed(Object.entries(assembled.values.app), outputs)).flatMap(({ name, value }) =>
+          typeof value === "string" ? [[name, value]] : [],
+        ),
+      );
+      return {
+        ...assembled,
+        appEnv: appEnvText(app),
+        names: assembled.names.filter((name) => Object.hasOwn(app, name) || !planned.has(name)),
+        values: { ...assembled.values, app },
+      };
+    },
   };
 }
 
@@ -323,12 +377,15 @@ export async function managedValuesText(
 ): Promise<string> {
   const { values: known, waiting, password } = await values.changes(outputs);
   const names = [...known.map(({ name }) => name), ...waiting].sort();
-  if (names.length === 0) return "";
-  const login =
-    password === undefined
-      ? ""
-      : ` OpsCrew sets a password of its own for the database's user${password === true ? "" : ` ${password.user}`}, which the cloud then no longer changes, and`;
-  return ` After the apply,${login === "" ? " OpsCrew" : login} writes ${listText(names)} to ${store}.`;
+  const steps = [
+    ...(password === undefined
+      ? []
+      : [
+          `sets a password of its own for the database's user${password === true ? "" : ` ${password.user}`}, which the cloud then no longer changes`,
+        ]),
+    ...(names.length === 0 ? [] : [`writes ${listText(names)} to ${store}`]),
+  ];
+  return steps.length === 0 ? "" : ` After the apply, OpsCrew ${steps.join(", and ")}.`;
 }
 
 /** Whether this run has anything to write. */
@@ -336,8 +393,8 @@ export async function hasManagedValues(
   values: ManagedValues,
   outputs: Readonly<Record<string, unknown>>,
 ): Promise<boolean> {
-  const { values: known, waiting } = await values.changes(outputs);
-  return known.length + waiting.length > 0;
+  const { values: known, waiting, password } = await values.changes(outputs);
+  return known.length + waiting.length > 0 || password !== undefined;
 }
 
 /** Keeps `written` as what the cloud's store holds, beside what the record had. */

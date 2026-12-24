@@ -175,6 +175,7 @@ describe("opscrew status on ECS with workers", () => {
 describe("opscrew status on an AWS compute whose state isn't read", () => {
   it("doesn't call it healthy", async () => {
     const { deps, plan, services, cloud } = await managedCloudProject("aws", {
+      facts: { services: [] },
       setFlags: ["compute.service=lambda-web"],
     });
     expect(plan.target).toMatchObject({ compute: "lambda-web" });
@@ -404,6 +405,7 @@ describe.each(MANAGED_CLOUDS)("opscrew logs on %s", (id) => {
 describe("opscrew logs on AWS's other computes", () => {
   it("reads Lambda's own log group", async () => {
     const { deps, plan, cloud } = await managedCloudProject("aws", {
+      facts: { services: [] },
       setFlags: ["compute.service=lambda-web"],
     });
     await readLogs(deps, plan);
@@ -412,6 +414,7 @@ describe("opscrew logs on AWS's other computes", () => {
 
   it("names Lightsail's own place", async () => {
     const { deps, plan, cloud } = await managedCloudProject("aws", {
+      facts: { services: [] },
       setFlags: ["compute.service=lightsail-containers"],
     });
     await expect(readLogs(deps, plan)).rejects.toMatchObject({
@@ -866,7 +869,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   });
 
   it("binds the approval to the account", async () => {
-    const hashes: string[] = [];
+    const hashes: (string | undefined)[] = [];
     for (const accountId of ["account-1", "account-2"]) {
       const { deps, plan, engine } = await managedCloudProject(id, {
         outputs,
@@ -880,7 +883,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   });
 
   it("binds the approval to the value", async () => {
-    const hashes: string[] = [];
+    const hashes: (string | undefined)[] = [];
     for (const secret of [value, `${value}2`]) {
       const { deps, plan, engine } = await managedCloudProject(id, {
         outputs,

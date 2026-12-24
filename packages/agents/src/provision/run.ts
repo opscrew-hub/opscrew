@@ -66,7 +66,7 @@ import {
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
 import { z } from "zod";
-import { runAwsProvision } from "../aws";
+import { type AwsProvisionResult, runAwsProvision } from "../aws";
 import {
   readyEc2ComposeHost,
   requireCloudflareDnsToken,
@@ -4008,6 +4008,7 @@ async function provisionManagedCloud(
   const serverHost =
     "serverHost" in result && typeof result.serverHost === "string" ? result.serverHost : undefined;
   const serverCreated = "serverCreated" in result && result.serverCreated === true;
+  const { appEnvironment: environment } = result as Pick<AwsProvisionResult, "appEnvironment">;
   let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } =
     github === undefined ? {} : { target: github };
   if (serverHost !== undefined && options.planOnly !== true) {
@@ -4044,6 +4045,7 @@ async function provisionManagedCloud(
                 host: reach.host,
                 knownHosts: reach.knownHosts,
                 services,
+                ...(environment === undefined ? {} : { environment }),
                 ...(cloudfrontOriginKvsArn !== undefined ? { cloudfrontOriginKvsArn } : {}),
               });
             },
