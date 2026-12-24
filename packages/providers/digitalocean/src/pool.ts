@@ -183,7 +183,6 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
   }
   redactor.addLiteral(token, TOKEN_VAR);
   const { app, environment, poolId, location, sleep = realSleep } = options;
-  const now = options.now ?? (() => new Date());
 
   const clientOf = (bearer: string, hint: string) =>
     new PoolClient({
@@ -197,7 +196,7 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
       redactor,
       readError,
       sleep,
-      now,
+      ...(options.now !== undefined && { now: options.now }),
     });
   const client = clientOf(token, HINT);
 
@@ -309,8 +308,6 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     });
   }
 
-  /** DigitalOcean's own clock, as far as it said. */
-  const clock = () => client.answeredAt ?? now().toISOString();
   /** The SSH key of a server's name, with when it was made: DigitalOcean only keeps what it is called. */
   async function keyOf(name: string) {
     const wanted = keyPart(publicKeyOfName(fullName(name)));
@@ -323,9 +320,11 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     return { ...key, madeAt };
   }
   const deleteKey = (id: number) => client.send("DELETE", `${SSH_KEYS}/${id}`, z.unknown());
-  /** Whether a create that left this key behind can't bring a server any more. */
+  /** Whether a create that left this key behind can't bring a server any more. By DigitalOcean's clock. */
   const isOld = ({ madeAt }: { madeAt: string | undefined }) =>
-    madeAt !== undefined && Date.parse(clock()) - Date.parse(madeAt) > NAME_HELD_MS;
+    madeAt !== undefined &&
+    client.answeredAt !== undefined &&
+    Date.parse(client.answeredAt) - Date.parse(madeAt) > NAME_HELD_MS;
 
   /**
    * Adds the SSH key of a server's name, and returns its id. A create that finds the key there stops: an
@@ -334,7 +333,7 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
    */
   async function takeName(name: string): Promise<number> {
     const body = {
-      name: `${fullName(name)} ${clock()} ${randomBytes(4).toString("hex")}`,
+      name: `${fullName(name)} ${client.answeredAt ?? "unknown"} ${randomBytes(4).toString("hex")}`,
       public_key: publicKeyOfName(fullName(name)),
     };
     let standing = await keyOf(name);
@@ -420,8 +419,12 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     if (!staying) {
       await quietly(async () => {
         const key = await keyOf(name);
-        // With no server seen, a create may still bring one, so its key stays for a while.
-        if (key !== undefined && (standing.length > 0 || isOld(key))) await deleteKey(key.id);
+        if (key === undefined) return;
+        const madeAt = Date.parse(key.madeAt ?? "");
+        // An older server isn't the one the key was made for: the list may show one again that is gone.
+        const seen = standing.some(({ created_at }) => Date.parse(created_at) >= madeAt);
+        // With its server not seen, a create may still bring it, so the key stays for a while.
+        if (seen || isOld(key)) await deleteKey(key.id);
       });
     }
     if (left.length > 0) return left.map(described);

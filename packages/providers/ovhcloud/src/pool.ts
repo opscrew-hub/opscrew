@@ -509,9 +509,14 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     if (!staying) {
       await quietly(async () => {
         const key = await keyOf(name);
-        // With no server seen, a create may still bring one, so its key stays for a while.
-        const seen = standing.length + left.length > 0;
-        if (key !== undefined && (seen || isOld(key))) await deleteKey(name);
+        if (key === undefined) return;
+        const madeAt = Date.parse(key.createdAt);
+        // An older server isn't the one the key was made for: the list may show one again that is gone.
+        const seen = [...standing, ...left].some(
+          ({ createdAt }) => Date.parse(createdAt) >= madeAt,
+        );
+        // With its server not seen, a create may still bring it, so the key stays for a while.
+        if (seen || isOld(key)) await deleteKey(name);
       });
     }
     if (left.length > 0) return described(left);

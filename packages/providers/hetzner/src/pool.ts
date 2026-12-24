@@ -230,10 +230,18 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
 
   /** Creates something once, and says it when something that isn't the pool's has the name. */
   async function make<T>(create: () => Promise<T>, find: () => Promise<T | undefined>): Promise<T> {
+    let looked = false;
+    const look = async () => {
+      const found = await find();
+      looked = true;
+      return found;
+    };
     try {
-      return await createOnce({ create, find, sleep });
+      return await createOnce({ create, find: look, sleep });
     } catch (error) {
-      if (isPoolRefusal(error) && error.apiCode === "uniqueness_error") throw nameTaken(error);
+      if (isPoolRefusal(error) && error.apiCode === "uniqueness_error") {
+        throw nameTaken(error, looked);
+      }
       throw error;
     }
   }
@@ -414,10 +422,15 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   };
 }
 
-/** The name is taken in the pool's project by something without the pool's id. */
-function nameTaken(error: PoolRequestError): PoolRequestError {
+/**
+ * The name is taken in the pool's project: by something without the pool's id if OpsCrew `looked`, and
+ * else by what may be the pool's own.
+ */
+function nameTaken(error: PoolRequestError, looked: boolean): PoolRequestError {
   return new PoolRequestError("PROVIDER_ERROR", error.message, {
-    hint: "The pool's Hetzner project has something of that name that isn't the pool's. Look at it in the Hetzner Cloud Console, and rename or delete it there.",
+    hint: looked
+      ? "The pool's Hetzner project has something of that name that isn't the pool's. Look at it in the Hetzner Cloud Console, and rename or delete it there."
+      : "The pool's Hetzner project has something of that name, and OpsCrew couldn't look at what it is: try again in a minute.",
     status: error.status,
     apiCode: error.apiCode,
   });

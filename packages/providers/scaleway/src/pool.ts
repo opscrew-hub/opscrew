@@ -230,13 +230,18 @@ const PRODUCTS: readonly { what: string; path: string; needsProject?: true }[] =
 /** How many of them a reason names. */
 const MAX_PRODUCTS = 10;
 
-/** What only an owner or an administrator of the organization reads. */
+/**
+ * What only an owner or an administrator of the organization reads, or a key with a permission set of
+ * the organization's own, such as BillingReadOnly or AuditTrailReadOnly.
+ */
 const ORGANIZATION_KINDS = [
   { what: "users", path: "/iam/v1alpha1/users" },
   { what: "applications", path: "/iam/v1alpha1/applications" },
   { what: "groups", path: "/iam/v1alpha1/groups" },
   { what: "policies", path: "/iam/v1alpha1/policies" },
   { what: "API keys", path: "/iam/v1alpha1/api-keys" },
+  { what: "billing", path: "/billing/v2beta1/consumptions" },
+  { what: "audit trail", path: "/audit-trail/v1alpha1/regions/fr-par/events" },
 ];
 
 /**
@@ -589,15 +594,28 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
 
   /**
    * Whether Scaleway lets the pool's key ask for `path`: also when nothing is there, since the key
-   * keeps its rights when something is made later.
+   * keeps its rights when something is made later. Any answer that says neither is an error, such as for
+   * a product that Scaleway closed.
    */
-  async function isAllowed(path: string, query: Record<string, string> = {}): Promise<boolean> {
+  async function isAllowed(
+    what: string,
+    path: string,
+    query: Record<string, string> = {},
+  ): Promise<boolean> {
     try {
       await client.read(path, z.unknown(), query);
       return true;
     } catch (error) {
       if (isDenied(error)) return false;
-      throw error;
+      if (!(error instanceof PoolRequestError)) throw error;
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `OpsCrew couldn't check whether ${SECRET_VAR} has a right to ${what}: ${error.message}`,
+        {
+          hint: "Nothing was installed or changed. Try again later. If it still says this, update OpsCrew, and report it to OpsCrew when that doesn't help either.",
+          cause: error,
+        },
+      );
     }
   }
 
@@ -674,7 +692,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
       ...PRODUCTS.map(({ what, path, needsProject }) => async () => {
         if (project === undefined && needsProject) return;
         const query: Record<string, string> = project ? { project_id: project } : {};
-        if (await isAllowed(path, query)) products.add(what);
+        if (await isAllowed(what, path, query)) products.add(what);
       }),
     ]);
     await inBatches(looks, 4, (look) => look());
@@ -694,7 +712,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     const manages = await organizationKinds(outside.map((server) => server.organization));
     if (manages.length > 0) {
       reasons.push(
-        `${SECRET_VAR} can read the ${listText(manages)} of the Scaleway organization, as an owner's or an administrator's key can. ${FIX}`,
+        `${SECRET_VAR} can read the ${listText(manages)} of the Scaleway organization, which a key for this pool has no right to. ${FIX}`,
       );
     }
     if (products.size > 0) {
@@ -741,10 +759,10 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     const read = new Set<string>();
     for (const organization_id of new Set(known)) {
       for (const { what, path } of ORGANIZATION_KINDS) {
-        if (await isAllowed(path, { organization_id })) read.add(what);
+        if (await isAllowed(what, path, { organization_id })) read.add(what);
       }
     }
-    if (await isAllowed(`/account/v3/projects/${projectId}`)) read.add("projects");
+    if (await isAllowed("projects", `/account/v3/projects/${projectId}`)) read.add("projects");
     return [...read];
   }
 
