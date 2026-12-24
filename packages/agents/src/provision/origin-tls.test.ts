@@ -600,6 +600,35 @@ describe("deployRenewedCertificate's warnings", () => {
   });
 });
 
+describe("deployRenewedCertificate for an environment that takes only promotions", () => {
+  it("starts nothing, whose run would lack the image, and names the promotion", async () => {
+    const deps = await createTestPhaseDeps({ environment: "staging" });
+    const base = testPlan({ domain: "example.com" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "shop-staging" },
+      environment: { name: "staging", deploySource: { from: "promote", source: "dev" } },
+      cicd: { ...base.cicd, branch: "release" },
+    });
+    const reached = async () => {
+      throw new Error("GitHub was asked to start a deploy.");
+    };
+    const github = { api: { dispatchWorkflow: reached }, owner: "acme", repo: "shop" };
+    await deployRenewedCertificate(
+      deps,
+      github as unknown as Parameters<typeof deployRenewedCertificate>[1],
+      plan,
+      "provision",
+    );
+    const said = deps.reporter.text();
+    expect(said).toContain("still has the previous origin certificate");
+    expect(said).toContain("Run `opscrew promote --to staging`");
+    expect(said).toContain("staging deploys what dev runs");
+    expect(said).not.toContain("release");
+    expect(deps.audit.entries).toEqual([]);
+  });
+});
+
 describe("readServerEdge with public SSH closed (FR-1816)", () => {
   const EDGE_OUTPUT = "opscrew-edge-read 1\nproxy=caddy\n--origin--\n--site--\n--end--\n";
 

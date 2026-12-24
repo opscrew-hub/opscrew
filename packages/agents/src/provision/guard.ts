@@ -38,17 +38,15 @@ export function moveInProgress(
  * The command a Cloudflare move's step needs next: preparing, the switch, the finish or the abort,
  * with a further app's `--app <key>` (the move takes no `--env`: it covers every environment).
  */
-function cloudflareMoveHint(move: CloudflareMove, app: string | undefined): string {
+export function cloudflareMoveNext(move: CloudflareMove, app: string | undefined): string {
   const run = `opscrew cloudflare move${app === undefined ? "" : ` --app ${app}`}`;
-  const next =
-    move.abort !== undefined
-      ? `Run \`${run} --abort\` to finish the abort; it goes on where it stopped.`
-      : move.step === "started"
-        ? `Run \`${run}\` to go on preparing it, or \`${run} --abort\` to call it off.`
-        : move.step === "prepared"
-          ? `Run \`${run} --switch\` once every app in the zone is prepared and \`${run} --finish\` after it, or \`${run} --abort\` before the switch.`
-          : `Run \`${run} --finish\` to complete it.`;
-  return `${next} Then run this command again.`;
+  return move.abort !== undefined
+    ? `Run \`${run} --abort\` to finish the abort; it goes on where it stopped.`
+    : move.step === "started"
+      ? `Run \`${run}\` to go on preparing it, or \`${run} --abort\` to call it off.`
+      : move.step === "prepared"
+        ? `Run \`${run} --switch\` once every app in the zone is prepared and \`${run} --finish\` after it, or \`${run} --abort\` before the switch.`
+        : `Run \`${run} --finish\` to complete it.`;
 }
 
 /**
@@ -64,7 +62,7 @@ export function requireNoCloudflareMove(plan: Pick<DeployPlan, "app" | "cloudfla
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `A move of ${move.zone} to another Cloudflare account is in progress. Nothing was changed.`,
-    { hint: cloudflareMoveHint(move, plan.app.key) },
+    { hint: `${cloudflareMoveNext(move, plan.app.key)} Then run this command again.` },
   );
 }
 

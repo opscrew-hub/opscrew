@@ -225,7 +225,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "azure-pipelines-deploy": 12,
       "bitbucket-deploy": 12,
       "deploy-steps": 17,
-      "check-script": 6,
+      "check-script": 7,
       "linuxgsm-ports": 1,
     });
   });

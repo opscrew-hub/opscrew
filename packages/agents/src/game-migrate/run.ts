@@ -56,7 +56,6 @@ import {
   MOVE_HOLD_SENTINEL,
   nativeRconVariable,
   type RenderedFile,
-  ROLLBACK_INPUTS,
   renderDeployment,
   renderGameAgentBounds,
   renderNativeGameAgentScript,
@@ -81,6 +80,8 @@ import type { CreateQuerySocket } from "@opscrew/server-agent";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
+import { imageInputs } from "../promote/redeploy";
+import type { ImageReads } from "../promote/types";
 import {
   deploymentRenderContext,
   type GitHubSetup,
@@ -255,7 +256,8 @@ export interface RunGameMigrationServices {
   readonly git?: GitClient | undefined;
   readonly githubSetup?: GitHubSetup | undefined;
   readonly githubApi?:
-    | Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun" | "getRepoVariable">
+    | (Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun" | "getRepoVariable"> &
+        ImageReads)
     | undefined;
   readonly readBranchSnapshot?:
     | ((branch: string) => Promise<PinnedBranchSnapshot | undefined>)
@@ -1519,6 +1521,24 @@ async function resolveDeployFileProposer(
   };
 }
 
+/**
+ * The inputs of the run that starts the Docker destination with `digest`: the image alone in an
+ * environment that follows a branch, with its build's tag in one that takes only promotions.
+ */
+function destinationInputs(
+  deps: PhaseDeps,
+  options: RunGameMigrationOptions,
+  api: ImageReads,
+  plan: DeployPlan,
+  digest: string,
+): Promise<Record<string, string>> {
+  return imageInputs(deps, { api, owner: options.owner, repo: options.repo }, plan, digest, {
+    where: "the server",
+    unchanged: "Nothing was changed.",
+    hint: `Put an image OpsCrew's workflow built there first (\`opscrew promote --to ${deps.paths.environment}\`), then run \`${MIGRATE_COMMAND}\` again.`,
+  });
+}
+
 async function resolveDeployWorkflowRunner(
   deps: PhaseDeps,
   options: RunGameMigrationOptions,
@@ -1545,7 +1565,7 @@ async function resolveDeployWorkflowRunner(
       github: { api, owner: options.owner, repo: options.repo },
       plan: effectivePlan,
       how: {
-        inputs: { [ROLLBACK_INPUTS.digest]: digest },
+        inputs: await destinationInputs(deps, options, api, plan, digest),
         purpose: "to start the Docker game destination on the migrated world",
         still: "OpsCrew will roll back to the native source if the start fails.",
         hint: `Check the workflow run in GitHub Actions, then run \`${MIGRATE_COMMAND}\` again.`,
@@ -2459,6 +2479,22 @@ export async function runGameMigration(
       {
         hint: `Set GITHUB_TOKEN (or authenticate with \`gh auth login\`), then run \`${MIGRATE_COMMAND}\` again.`,
       },
+    );
+  }
+
+  // The image must be one the workflow takes; past `hold`, a refusal there rolls back instead.
+  if (
+    toRuntime === "docker" &&
+    !holdAlreadyStarted &&
+    options.services?.runDeployWorkflow === undefined &&
+    options.services?.githubApi !== undefined
+  ) {
+    await destinationInputs(
+      deps,
+      options,
+      options.services.githubApi,
+      destination,
+      dockerImageDigest,
     );
   }
 

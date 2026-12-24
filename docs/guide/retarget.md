@@ -101,6 +101,15 @@ expected length. Nothing changes until you continue.
      web server files when the app comes from your Portainer, or Portainer's stack template when
      it goes there), OpsCrew opens one pull request with them and stops; merge it and run
      `npx opscrew retarget` again.
+   - An environment that takes only promotions gets the image its old side runs. OpsCrew checks it
+     as `opscrew promote` does, for the new server's processor too, before it creates or stores
+     anything.
+   - While the deploys are paused for a database's promotion, the move ends that pause right before
+     this deploy, once the deploy branch holds the promoted plan and files (see
+     [When the app's own server held the primary](databases.md#when-the-apps-own-server-held-the-primary)).
+     While they are paused for anything else, such as a rollback or a credential rotation, the move
+     doesn't start: it names what ends the pause. A move to your Portainer, which starts no workflow,
+     goes on during a rollback's pause and leaves the deploys paused.
    - When the move copies data to a server, its deploys there bring up only the app's image and
      its services until the copy: the release command and the app start on the copied data, so an
      app whose migrations need its existing tables never runs on an empty database. OpsCrew checks that the image is there and the services run. A deploy workflow on
@@ -185,6 +194,10 @@ database, uploads) and [self-hosted monitoring](monitoring.md) on the app's serv
   both sides too, and your release command runs on it when the app has one.
 - **A service that doesn't stop cleanly** (Docker kills it when the 120 seconds to stop run out, or
   for lack of memory) isn't copied: the window stops and starts the old app again.
+
+- **A database you promoted to another server** isn't moved: it already runs there. The old primary
+  it left stopped on the app's old server is not copied and never started. The summary names its
+  folder, which `--finish` deletes, and `--finish` says so again before you type the app's name.
 
 The data streams through this computer and is never stored on it.
 

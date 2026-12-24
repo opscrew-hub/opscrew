@@ -55,6 +55,11 @@ export interface ServerOpOptions {
   /** The Postgres service's Compose name (default `db`), such as a moving service's own. */
   database?: string;
   /**
+   * Starts of the app leave out what its compose file has it depend on: a promoted database's
+   * stopped old primary is among those there ({@link startService}).
+   */
+  noDeps?: boolean;
+  /**
    * The Postgres service has the app's two logins (`logins: separate`, 047): a restore loads the
    * dump as `loginsLoad` says.
    */
@@ -232,7 +237,10 @@ export async function stopService(
   );
 }
 
-/** Starts a Compose service (as {@link stopService} finds it) with `docker compose up -d`. */
+/**
+ * Starts a Compose service (as {@link stopService} finds it) with `docker compose up -d`, the app
+ * without the services it depends on when `options.noDeps` says so.
+ */
 export async function startService(
   remote: RemoteExec,
   service: MoveService,
@@ -240,9 +248,10 @@ export async function startService(
 ): Promise<void> {
   const folder = projectFolder(service, options);
   const hint = composePsHint(remote.host, { ...options, folder });
+  const up = `docker compose up -d${options.noDeps === true && service === "app" ? " --no-deps" : ""}`;
   await runStep(
     remote,
-    `cd ${folder} && docker compose up -d ${service}`,
+    `cd ${folder} && ${up} ${service}`,
     5 * MINUTE,
     { what: `start ${serviceLabel(service)}`, hint },
     options.redact,
@@ -251,7 +260,7 @@ export async function startService(
   if (processes.length === 0) return;
   await runStep(
     remote,
-    `cd ${folder} && docker compose up -d ${processes.join(" ")}`,
+    `cd ${folder} && ${up} ${processes.join(" ")}`,
     5 * MINUTE,
     { what: "start the app's workers and cron", hint },
     options.redact,

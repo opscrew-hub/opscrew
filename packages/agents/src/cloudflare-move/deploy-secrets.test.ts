@@ -2,13 +2,16 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ApprovalGate, findExecutable, MemoryApprovalStore, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { SITE_ARTIFACT } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appPlan } from "../apps/__fixtures__/sites";
+import { environmentPaths } from "../environments/paths";
 import { recordPortainerConnection } from "../shared/server-record";
 import {
   ownPlan,
   PORTAINER_URL,
+  PromotedWorkflow,
   portainerPlan,
   ScriptedApprovalHandler,
   sitePlan,
@@ -492,6 +495,64 @@ describe.skipIf(!findExecutable("git"))("the deploy's credentials for the new ac
         .map((e) => e.decision),
     ).toEqual(["refused", "approved"]);
     expect(await leaked(m)).toBe(false);
+  });
+
+  it("puts the build a promoted site runs into the new account, and stops before any change when it can't tell which", async () => {
+    const m = await moving("site");
+    const { plan, paths } = m.env;
+    await writeArtifact(
+      "plan",
+      environmentPaths(paths, "staging").files.plan,
+      appPlan(undefined, "staging", plan),
+    );
+    m.env.plan = DeployPlanSchema.parse({
+      ...plan,
+      environment: { deploySource: { from: "promote", source: "staging" } },
+      cicd: { ...plan.cicd, branch: "release" },
+    });
+    m.h.deps.interactive = true;
+    m.h.github.promoted = new PromotedWorkflow(`${plan.app.name}/prod`, ["run", "sha256"]);
+    const sha256 = "5".repeat(64);
+    const worker = { message: "" };
+    const { a } = m.session.accounts;
+    const asked: string[] = [];
+    a.client.listWorkerVersions = async (account) => {
+      asked.push(account);
+      return [{ id: "v1", createdOn: "2026-11-01T10:00:00Z", message: worker.message }];
+    };
+    a.client.listWorkerDeployments = async () => [
+      {
+        id: "d1",
+        createdOn: "2026-11-01T10:00:00Z",
+        versions: [{ id: "v1", percentage: 100 }],
+      },
+    ];
+    const artifact = { name: SITE_ARTIFACT, expired: false };
+    const add = () => addNewCredentials(m.session, m.env, {});
+    const refused = async (text: string) => {
+      const error = await add().catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect((error as OpsCrewError).message).toContain(text);
+      expect((error as OpsCrewError).message).toContain("Nothing was changed.");
+    };
+    await refused("not uploaded by OpsCrew's deploy workflow");
+    worker.message = `opscrew 501 ${sha256}`;
+    await refused("run 501");
+    m.h.github.registry.artifacts.set(501, [{ ...artifact, expired: true }]);
+    await refused("no longer keeps");
+    expect(m.handler.requests).toEqual([]);
+    expect(m.secrets().size).toBe(0);
+    expect(m.h.github.dispatches).toEqual([]);
+
+    m.h.github.registry.artifacts.set(501, [artifact]);
+    expect(await add()).toBeUndefined();
+    expect(new Set(asked)).toEqual(new Set([a.accountId]));
+    expect(m.h.github.inputs).toEqual([{ run: "501", sha256 }]);
+    expect(m.h.github.dispatches.map((run) => run.ref)).toEqual(["main"]);
+    // Done already: nothing is asked of the Worker or GitHub again.
+    m.h.github.registry.artifacts.clear();
+    expect(await add()).toBeUndefined();
+    expect(m.h.github.inputs).toHaveLength(1);
   });
 
   it("does nothing for a deploy that needs none of the new account's credentials", async () => {

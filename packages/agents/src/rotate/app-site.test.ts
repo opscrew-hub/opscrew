@@ -2,8 +2,10 @@
 // deploy started and followed to its end (US4, FR-2501, FR-2502, FR-2512).
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import type { CloudflareClient } from "@opscrew/connector-cloudflare";
 import { exists, OpsCrewError } from "@opscrew/core";
+import { SITE_ARTIFACT } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -15,6 +17,11 @@ import { generatedValuesFile } from "../shared/app-secrets";
 import { everythingShown } from "../snapshot/__fixtures__/world";
 import {
   createTestPhaseDeps,
+  DEPLOY_PAUSES,
+  FakeDeployPause,
+  FakeImageRegistry,
+  imageReads,
+  PromotedWorkflow,
   ScriptedApprovalHandler,
   sitePlan,
   type TestPhaseDeps,
@@ -30,9 +37,15 @@ const hex = () => randomBytes(32).toString("hex");
 const RUN_URL = "https://github.com/acme/docs/actions/runs/9";
 
 /** The repository: its secrets and the deploy runs it was asked to start. */
-class FakeGitHub {
+class FakeGitHub extends FakeDeployPause {
+  override deployJob = "Deploy to Cloudflare";
   readonly secrets = new Map<string, string>();
   readonly log: string[] = [];
+  /** The inputs of each run started, in order. */
+  readonly inputs: Record<string, string>[] = [];
+  readonly registry = new FakeImageRegistry();
+  /** Set for a promoted environment: what its workflow asks of each run. */
+  promoted: PromotedWorkflow | undefined;
   /** How the next run ends. */
   conclusion: string | null = "success";
   status: "completed" | "waiting" = "completed";
@@ -52,9 +65,11 @@ class FakeGitHub {
     _repo: string,
     workflowFile: string,
     ref: string,
-    _inputs: Record<string, string>,
+    inputs: Record<string, string>,
     onAccepted?: () => Promise<void>,
   ) {
+    this.promoted?.check(ref, inputs);
+    this.inputs.push(inputs);
     this.log.push(`dispatch ${workflowFile} ${ref}`);
     await onAccepted?.();
     return { runId: 9, url: RUN_URL };
@@ -95,8 +110,12 @@ interface World {
   github: FakeGitHub;
   plan: DeployPlan;
   old: Record<string, string>;
+  /** The Worker's running version, by the message its upload gave it. */
+  worker: { message: string };
   run(names: readonly string[], undo?: boolean): ReturnType<typeof rotateSiteAppSecrets>;
 }
+
+const ACCOUNT = "a".repeat(32);
 
 async function world(p = plan(), more: Record<string, string> = {}): Promise<World> {
   const handler = new ScriptedApprovalHandler(() => true);
@@ -111,15 +130,28 @@ async function world(p = plan(), more: Record<string, string> = {}): Promise<Wor
   await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
   await writeFile(generatedValuesFile(deps), `${JSON.stringify({ env: old })}\n`);
   const github = new FakeGitHub();
+  const api = Object.assign(github, imageReads(github.registry));
+  const worker = { message: "" };
+  const cloudflare = {
+    listWorkerVersions: async (account: string) =>
+      account === ACCOUNT
+        ? [{ id: "v1", createdOn: "2026-11-01T10:00:00Z", message: worker.message }]
+        : undefined,
+    listWorkerDeployments: async () => [
+      { id: "d1", createdOn: "2026-11-01T10:00:00Z", versions: [{ id: "v1", percentage: 100 }] },
+    ],
+  } as unknown as CloudflareClient;
   return {
     deps,
     handler,
     github,
     plan: p,
     old,
+    worker,
     run: (names, undo) =>
       rotateSiteAppSecrets(deps, p, names, {
-        github: { api: github, owner: "acme", repo: "docs", defaultBranch: "main" },
+        services: { sharedCloudflare: cloudflare },
+        github: { api, owner: "acme", repo: "docs", defaultBranch: "main" },
         ...(undo === true ? { undo } : {}),
       }),
   };
@@ -275,6 +307,48 @@ describe("rotateSiteAppSecrets", () => {
     expect(k.github.secrets.has("OPSCREW_ENV_APP_PREVIOUS_KEYS")).toBe(false);
   });
 
+  it.each(DEPLOY_PAUSES)(
+    "keeps and changes nothing while the deploys are paused: %o",
+    async (entry, command) => {
+      const w = await world();
+      w.github.pause(`${w.plan.app.name}/prod`, entry);
+      const error = await failure(w.run(["app:SESSION_SECRET"]));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(`${error.message} ${error.hint}`).toContain(command);
+      expect(error.hint).toContain("`opscrew rotate app:SESSION_SECRET`");
+      expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+      expect(w.handler.requests).toEqual([]);
+      expect(w.github.log).toEqual([]);
+    },
+  );
+
+  it("isn't done, nor undone, by a run whose deploy job a pause skipped", async () => {
+    const w = await world();
+    w.github.skipsDeploy = true;
+    const error = await failure(w.run(["app:SESSION_SECRET"]));
+    expect(error.message).toContain(`skipped its deploy job (${RUN_URL})`);
+    expect(error.message).toContain("The old and the new values stay on this computer");
+    expect(error.hint).toContain("`opscrew rotate app:SESSION_SECRET --undo`");
+    expect(await generatedEnv(w.deps)).toEqual(w.old);
+    await failure(w.run(["app:SESSION_SECRET"], true));
+    expect(await exists(pendingRotationFile(w.deps))).toBe(true);
+
+    // An undo is refused by a pause it can read, too, naming itself.
+    w.github.pause(`${w.plan.app.name}/prod`, DEPLOY_PAUSES[0]?.[0]);
+    const dispatches = w.github.inputs.length;
+    expect((await failure(w.run(["app:SESSION_SECRET"], true))).hint).toContain(
+      "`opscrew rotate app:SESSION_SECRET --undo`",
+    );
+    expect(w.github.inputs).toHaveLength(dispatches);
+
+    w.github.pause(`${w.plan.app.name}/prod`);
+    w.github.skipsDeploy = false;
+    await w.run(["app:SESSION_SECRET"], true);
+    expect(w.github.secrets.get("OPSCREW_ENV_SESSION_SECRET")).toBe(w.old.SESSION_SECRET);
+    expect(await exists(pendingRotationFile(w.deps))).toBe(false);
+  });
+
   it("refuses a service's name, and a promoted environment whose workflow reads none of its own values", async () => {
     const w = await world();
     const named = await failure(w.run(["db"]));
@@ -289,6 +363,57 @@ describe("rotateSiteAppSecrets", () => {
       "deploys the site built for the environment it is promoted from",
     );
     expect(promoted.github.log).toEqual([]);
+  });
+});
+
+describe("a site that takes only promotions and reads its own values (server-rendered)", () => {
+  const RUNNING = "5".repeat(64);
+  async function promoted() {
+    const base = plan({ promotedFrom: "staging" });
+    const w = await world({ ...base, cicd: { ...base.cicd, branch: "release" } });
+    w.github.promoted = new PromotedWorkflow(`${w.plan.app.name}/prod`, ["run", "sha256"]);
+    const tfvars = join(w.deps.paths.root, w.plan.infra.dir, "terraform.tfvars.json");
+    await mkdir(dirname(tfvars), { recursive: true });
+    await writeFile(tfvars, JSON.stringify({ cloudflare_account_id: ACCOUNT }));
+    return w;
+  }
+
+  it("deploys the build its Worker runs, and changes nothing when it can't tell which", async () => {
+    const w = await promoted();
+    for (const [message, says] of [
+      ["", "not uploaded by OpsCrew's deploy workflow"],
+      [`opscrew 501 ${RUNNING}`, "run 501"],
+    ] as const) {
+      w.worker.message = message;
+      const error = await failure(w.run(["app:SESSION_SECRET"]));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(says);
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("`opscrew promote --to prod`");
+    }
+    expect(w.handler.requests).toEqual([]);
+    expect(w.github.log).toEqual([]);
+
+    w.github.registry.artifacts.set(501, [{ name: SITE_ARTIFACT, expired: false }]);
+    await w.run(["app:SESSION_SECRET"]);
+    expect(w.github.inputs).toEqual([{ run: "501", sha256: RUNNING }]);
+    expect(w.github.log.at(-1)).toBe("dispatch opscrew-deploy.yml main");
+    const details = w.handler.requests[0]?.details;
+    expect(details).toContain("(opscrew-deploy.yml on main, with the version it runs now)");
+    expect(details).not.toContain("release");
+    expect((await generatedEnv(w.deps)).SESSION_SECRET).not.toBe(w.old.SESSION_SECRET);
+  });
+
+  it("puts the old values back with --undo after a failed deploy, with the same build", async () => {
+    const w = await promoted();
+    w.worker.message = `opscrew 501 ${RUNNING}`;
+    w.github.registry.artifacts.set(501, [{ name: SITE_ARTIFACT, expired: false }]);
+    w.github.conclusion = "failure";
+    await failure(w.run(["app:SESSION_SECRET"]));
+    w.github.conclusion = "success";
+    await w.run(["app:SESSION_SECRET"], true);
+    expect(w.github.secrets.get("OPSCREW_ENV_SESSION_SECRET")).toBe(w.old.SESSION_SECRET);
+    expect(w.github.inputs).toEqual(Array(2).fill({ run: "501", sha256: RUNNING }));
   });
 });
 
@@ -329,6 +454,7 @@ describe("a native game's RCON password (feature 091)", () => {
   it("replaces the agent's own deploy secret, deploys, and says to restart the game; nobody is logged out", async () => {
     const password = hex();
     const w = await world(native(), { RCON_PASSWORD: password });
+    w.github.deployJob = "Check the LinuxGSM service";
     expect(rotatesNativeRcon(w.plan, [NAME])).toBe(true);
     const result = await w.run([NAME]);
 
@@ -355,6 +481,7 @@ describe("a native game's RCON password (feature 091)", () => {
   it("puts the old password back with --undo after a failed deploy", async () => {
     const password = hex();
     const w = await world(native(), { RCON_PASSWORD: password });
+    w.github.deployJob = "Check the LinuxGSM service";
     w.github.conclusion = "failure";
     await failure(w.run([NAME]));
     expect(w.github.secrets.get("OPSCREW_GAME_RCON_PASSWORD")).not.toBe(password);

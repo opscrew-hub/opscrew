@@ -27,6 +27,7 @@ export * from "./portainer";
 export * from "./previews";
 export * from "./provider-backups";
 export * from "./registrars";
+export * from "./registry";
 export * from "./runner-github";
 export * from "./runner-machine";
 export * from "./serverless";
