@@ -14,7 +14,7 @@ import {
   isManagedCloudTarget,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { deployedComputes, requireDeployedDisk } from "../shared/cloud-data";
+import { DISK_FIELDS, deployedComputes, requireDeployedDisk } from "../shared/cloud-data";
 import { managedDeployed } from "../shared/managed-cloud";
 import {
   type ManagedPlace,
@@ -191,7 +191,7 @@ export async function applyCloudChoices(
     const flag = setFlags.findLast((one) => pathOf(one) === path);
     return flag === undefined ? undefined : chosenIn(flag);
   };
-  const gb = chosen("database.storageGb");
+  const [gb] = DISK_FIELDS.flatMap((field) => chosen(`database.${field}`) ?? []);
   if (gb !== undefined && deployed !== undefined && previous !== undefined) {
     const service = chosen("database.service") ?? deployed.components.database?.service;
     await requireDeployedDisk(deps, previous, { gb, service });

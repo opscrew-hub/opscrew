@@ -176,6 +176,9 @@ const DISKS: Readonly<
       gb: (had: DeployedResource["attributes"]) => unknown;
       engine: (had: DeployedResource["attributes"]) => unknown;
       where: string;
+      /** The design's field for it, in `components.database.config`. */
+      field: string;
+      smaller: string;
     }
   >
 > = {
@@ -183,11 +186,28 @@ const DISKS: Readonly<
     gb: ({ allocated_storage }) => allocated_storage,
     engine: ({ engine }) => engine,
     where: "in the RDS console (Modify, then Allocated storage)",
+    field: "storageGb",
+    smaller: " AWS can't make it smaller.",
+  },
+  google_sql_database_instance: {
+    gb: ({ settings }) => first(settings).disk_size,
+    engine: ({ database_version }) => database_version,
+    where: "in the Google Cloud console (Edit, then Storage)",
+    field: "diskGb",
+    smaller: "",
   },
 };
 
+const first = (value: unknown): Readonly<Record<string, unknown>> => {
+  const one: unknown = Array.isArray(value) ? value[0] : undefined;
+  return typeof one === "object" && one !== null ? (one as Record<string, unknown>) : {};
+};
+
+/** The fields of a design that ask for a database's disk. */
+export const DISK_FIELDS = [...new Set(Object.values(DISKS).map(({ field }) => field))];
+
 /**
- * Stops `opscrew design --set database.storageGb=<gb>` for a database that is there with another
+ * Stops `opscrew design --set database.storageGb=<gb>` (`diskGb` on Google Cloud) for a database that is there with another
  * size, which the plan wouldn't change. One of another kind than `service` is made anew, with it.
  */
 export async function requireDeployedDisk(
@@ -204,9 +224,9 @@ export async function requireDeployedDisk(
     const cloud = managedCloudName(previous.target.provider) ?? previous.target.provider;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The app's database at ${cloud} has a disk of ${has} GB, and \`--set database.storageGb\` counts only when OpsCrew makes a database.`,
+      `The app's database at ${cloud} has a disk of ${has} GB, and \`--set database.${disk.field}\` counts only when OpsCrew makes a database.`,
       {
-        hint: `Enlarge it ${disk.where}, while the app runs: later plans leave the new size alone. ${cloud} can't make it smaller. Then run opscrew design again without that \`--set\`.`,
+        hint: `Enlarge it ${disk.where}, while the app runs: later plans leave the new size alone.${disk.smaller} Then run opscrew design again without that \`--set\`.`,
       },
     );
   }

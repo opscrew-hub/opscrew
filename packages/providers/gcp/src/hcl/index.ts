@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { gcpAppServiceOutputs, requireGcpAppServices } from "../app-services";
+import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
 import { serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
 
@@ -718,7 +718,7 @@ function renderDatabaseTf(ctx: RenderGcpHclContext): string | undefined {
     edition           = "ENTERPRISE"
     tier              = ${hclString(tier)}
     availability_type = ${hclString(regionalHa ? "REGIONAL" : "ZONAL")}
-    disk_size         = 10
+    disk_size         = ${gcpDatabaseDiskGb(ctx.target)}
 
     ip_configuration {
       ipv4_enabled    = ${publicAccess ? "true" : "false"}
@@ -732,6 +732,11 @@ ${backupPitrBlock}
         retained_backups = ${retention}
       }
     }${iamAuthFlags}
+  }
+
+  # The size counts when the database is made: Google enlarges the disk by itself later.
+  lifecycle {
+    ignore_changes = [settings[0].disk_size]
   }
 ${publicAccess ? "" : "\n  depends_on = [google_service_networking_connection.private_vpc]\n"}}
 

@@ -1,7 +1,7 @@
 /**
  * What the clouds change of a database by themselves, or its user in the cloud's console (issue
- * #540): a larger disk, its automatic growth, another zone after the standby took over, a newer minor version. A later
- * plan of the real AWS and Google providers must leave the database alone.
+ * #540): a larger disk, its automatic growth, another zone after the standby took over, a newer
+ * minor version. A later plan of the real AWS and Google providers must leave the database alone.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and OpenTofu (`OPSCREW_TOFU_BIN` or `tofu` on PATH), which
  * downloads the providers. They sign in with made-up credentials: a plan that doesn't refresh asks
@@ -119,17 +119,21 @@ describe.skipIf(!RUN)("a later plan for a database that its cloud or user change
     ["aws", "mysql", {}],
     ["aws", "postgres", { edit: withoutTls }],
     ["gcp", "postgres", {}],
-    ["gcp", "mysql", {}],
+    // Its design asks for more than the deployed one has.
+    ["gcp", "mysql", { setFlags: ["database.diskGb=100"] }],
   ] as const)(
     "on %s leaves %s alone (%o)",
     async (id, kind, options) => {
       const { type, provider, literals, now, resized } = DATABASES[id];
       const project = await managedCloudProject(id, {
         deployed: false,
-        setFlags: [`database.${id === "aws" ? "multiAz" : "regionalHa"}=true`],
         facts: { services: [{ kind, evidence: ["DATABASE_URL"], variable: "DATABASE_URL" }] },
         env: { APP_SECRET: "the-users-own-value" },
         ...options,
+        setFlags: [
+          `database.${id === "aws" ? "multiAz" : "regionalHa"}=true`,
+          ...("setFlags" in options ? options.setFlags : []),
+        ],
       });
       const { deps, engine, plan } = project;
       folders.push(deps.paths.root);
@@ -206,9 +210,7 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
         return differing(next.before, next.after, next.after_unknown);
       };
       const [settings] = Array.isArray(made.settings) ? made.settings : [];
-      // Enlarged at Google Cloud, with its automatic growth turned off there.
-      const larger =
-        id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64, disk_autoresize: false }] };
+      const larger = id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64 }] };
       expect(await changedBy(larger)).toEqual([]);
       // The plan does compare: something else that differs is a change.
       expect(await changedBy({ ...larger, ...resized })).toHaveLength(1);

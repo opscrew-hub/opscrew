@@ -111,8 +111,8 @@ variables.
   and restart it.
 - **Its disk has 20 GB**, or what `npx opscrew design --set database.storageGb=<GB>` asks for before
   OpsCrew makes the database. Later, enlarge it in the RDS console (Modify, then Allocated storage),
-  while the app runs: OpsCrew leaves the new size alone, and `design` refuses another. AWS can't make
-  a disk smaller.
+  while the app runs, or turn on its storage autoscaling there: OpsCrew leaves both alone, and
+  `design` refuses another size. AWS can't make a disk smaller.
 - **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
   RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
   `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,

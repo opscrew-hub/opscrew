@@ -42,6 +42,8 @@ export const GCP_UNIT_RATES_USD = {
   computeEngineDiskAndAddressMonthly: 4.85,
   cloudSqlMicroMonthly: 11,
   cloudSqlDedicatedSingleMonthly: 52,
+  /** Each GB of a database's SSD over the 10 that its price has; a standby has them too. */
+  cloudSqlDiskGbMonthly: 0.17,
   /** One node; each replica is one more. */
   memorystoreValkeyNanoMonthly: 23,
   memorystoreValkeySmallMonthly: 104,

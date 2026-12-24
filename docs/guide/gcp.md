@@ -113,6 +113,10 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it for new
   connections, without a restart. A database that OpsCrew 0.2.17 or older made takes only connections
   with TLS until you set it to `false`.
+- **Its disk has 10 GB**, or what `npx opscrew design --set database.diskGb=<GB>` asks for before
+  OpsCrew makes the database. Google Cloud enlarges it by itself when it fills up. You can also do it
+  in the Google Cloud console (Edit, then Storage): OpsCrew leaves the new size alone, and `design`
+  refuses another.
 - **A MySQL database runs 8.0**, whose new users
   [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
   SQL: every driver does that without TLS too.

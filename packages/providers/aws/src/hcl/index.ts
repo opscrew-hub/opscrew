@@ -2004,8 +2004,8 @@ ${
   final_snapshot_identifier   = "opscrew-\${var.app_name}-\${var.environment}-final-\${formatdate("YYYYMMDDhhmmss", timestamp())}"
 
   lifecycle {
-    # AWS can't make a disk smaller, so one that was enlarged there stays as it is.
-    ignore_changes = [allocated_storage, final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
+    # AWS can't make a disk smaller, so one that was enlarged there, or grows by itself, stays as it is.
+    ignore_changes = [allocated_storage, max_allocated_storage, final_snapshot_identifier, manage_master_user_password${tls === undefined ? "" : ", engine_version"}]
   }
 }
 `;
