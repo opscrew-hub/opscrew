@@ -4,8 +4,8 @@ import type { HostPlan, StorageFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import type { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { copyServerEnvSecrets } from "@opscrew/iac-templates";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { CREATED_ENV_SECRETS, copyServerEnvSecrets } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
 import { inEnvironment } from "../promote/__fixtures__/world";
@@ -748,26 +748,45 @@ describe("rotateStorageSftp (T7613)", () => {
   });
 });
 
-describe("with copies on servers created on demand (100, T10017)", () => {
-  it("refuses either key before staging a new one", async () => {
+describe("with copies on servers created on demand (100, T10020)", () => {
+  it("gives them the new key with the deploy, whose last step brings those servers to it", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan: DeployPlan = {
+      ...withCreatedCopies(linksPlan()),
+      deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" },
+    };
+    await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+    await writeFile(
+      generatedValuesFile(deps),
+      `${JSON.stringify({ dbPassword: fakeSecret("generic-password", "copy-db") })}\n`,
+    );
+    await writeAppValues(deps, plan, { app: { STORAGE_SIGNING_KEY_ID: "k1" }, build: {} });
+    const github = new SiteGitHub();
+    await pushStorageEnvAndRedeploy(
+      deps,
+      plan,
+      { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+      { STORAGE_SIGNING_KEY_ID: "k2" },
+      { command: "opscrew rotate storage-links", detail: "rotate storage-links (k2)" },
+    );
+    const settings = github.secrets.get(CREATED_ENV_SECRETS.appEnv);
+    expect(settings).toContain("STORAGE_SIGNING_KEY_ID=k2");
+    // Theirs, not app's own: they reach the database at app's private address.
+    expect(settings).not.toBe(github.secrets.get("OPSCREW_APP_ENV"));
+    expect(github.dispatches).toHaveLength(1);
+  });
+
+  it("stages either key as for any other app", async () => {
     const deps = await createTestPhaseDeps();
     await ensureStorageValues(deps, deterministicRandom(0x11));
-    const plan = withCreatedCopies(linksPlan());
     const never = async () => {
       throw new Error("deployed");
     };
-    await expect(rotateStorageLinks(deps, plan, { deploy: never })).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("it does not rotate the storage-links key"),
+    const { keyId } = await rotateStorageLinks(deps, withCreatedCopies(linksPlan()), {
+      deploy: never,
+      planOnly: true,
     });
-    await expect(
-      rotateStorageSftp(deps, plan, { services: {}, deploy: never }),
-    ).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringContaining("it does not rotate the storage-sftp key"),
-    });
-    for (const file of [nextStorageLinksFile(deps), nextStorageSftpFile(deps)]) {
-      await expect(readFile(file, "utf8")).rejects.toThrow();
-    }
+    expect(keyId).toBe("k2");
+    expect(await readFile(nextStorageLinksFile(deps), "utf8")).toContain('"staged"');
   });
 });
