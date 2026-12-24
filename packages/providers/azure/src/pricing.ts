@@ -45,7 +45,7 @@ export const AZURE_UNIT_RATES_USD = {
   flexiblePostgresD2dsSingleMonthly: 125,
   flexiblePostgresD2dsHaMonthly: 250,
   flexibleMysqlB1msMonthly: 14,
-  flexibleMysqlD2dsSingleMonthly: 118,
+  flexibleMysqlD2adsSingleMonthly: 125,
   managedRedisB0Monthly: 12,
   managedRedisB1HaMonthly: 42,
   containerRegistryBasicMonthly: 5,

@@ -114,6 +114,19 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(outputs).not.toContain("password_wo");
   });
 
+  it("gives MySQL a size that MySQL has, at its price", () => {
+    const priced = (sets: string[]) => {
+      const { database } = design(["mysql"], sets).components;
+      return database?.monthlyCostUsd;
+    };
+    const single = AZURE_UNIT_RATES_USD.flexibleMysqlD2adsSingleMonthly;
+    expect(priced(["database.sku=GP_Standard_D2ads_v5"])).toBe(single);
+    // Two servers, on the smallest size that can have a second.
+    const redundant = ["database.zoneRedundant=true"];
+    expect(priced(redundant)).toBe(2 * single);
+    expect(files(design(["mysql"], redundant))["database.tf"]).toContain('"GP_Standard_D2ads_v5"');
+  });
+
   it("needs no newer engine and says nothing of a password without a database", () => {
     const { "versions.tf": versions, "outputs.tf": outputs } = files(design(["redis"]));
     expect(versions).toContain('required_version = ">= 1.6.0"');

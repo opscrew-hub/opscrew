@@ -794,6 +794,7 @@ locals {
 function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   const db = ctx.target.components.database;
   if (db === undefined) return undefined;
+  const mysql = db.service === "flexible-mysql";
   const serverName = azureDbServerName(ctx.appName, ctx.environment);
   const publicAccess = ctx.target.guardrails.privateDatabase === false;
   const zoneRedundant = db.config.zoneRedundant === true;
@@ -803,12 +804,11 @@ function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   let sku = typeof db.config.sku === "string" ? db.config.sku : "B_Standard_B1ms";
   // Azure does not support ZoneRedundant HA on Burstable (`B_*`) SKUs; auto-upgrade to GP tier.
   if (zoneRedundant && sku.startsWith("B_")) {
-    sku = "GP_Standard_D2ds_v5";
+    sku = mysql ? "GP_Standard_D2ads_v5" : "GP_Standard_D2ds_v5";
   }
   const retention =
     typeof db.config.backupRetentionDays === "number" ? db.config.backupRetentionDays : 7;
 
-  const mysql = db.service === "flexible-mysql";
   const publicNetwork = mysql
     ? `public_network_access             = "${publicAccess ? "Enabled" : "Disabled"}"`
     : `public_network_access_enabled     = ${publicAccess ? "true" : "false"}`;

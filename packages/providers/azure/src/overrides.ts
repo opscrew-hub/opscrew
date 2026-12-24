@@ -98,6 +98,13 @@ function repriceComponent(
           : AZURE_UNIT_RATES_USD.flexiblePostgresB1msMonthly;
     return regionalUsd(base * (config.zoneRedundant === true ? 2 : 1), region);
   }
+  if (name === "database" && service === "flexible-mysql") {
+    const base =
+      config.sku === "B_Standard_B1ms" && config.zoneRedundant !== true
+        ? AZURE_UNIT_RATES_USD.flexibleMysqlB1msMonthly
+        : AZURE_UNIT_RATES_USD.flexibleMysqlD2adsSingleMonthly;
+    return regionalUsd(base * (config.zoneRedundant === true ? 2 : 1), region);
+  }
   return currentUsd;
 }
 

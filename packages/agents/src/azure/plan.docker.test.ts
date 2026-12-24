@@ -79,7 +79,7 @@ const secret = (name: string) => ({
 const VARIANTS = [
   { compute: "container-apps", engine: "postgres", sets: [] },
   { compute: "container-apps", engine: "postgres", sets: ["database.zoneRedundant=true"] },
-  { compute: "container-apps", engine: "mysql", sets: [] },
+  { compute: "container-apps", engine: "mysql", sets: ["database.zoneRedundant=true"] },
   { compute: "app-service", engine: "postgres", sets: [] },
   { compute: "app-service", engine: undefined, sets: [] },
   { compute: "vm-compose", engine: "mysql", sets: [] },

@@ -200,11 +200,12 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
         },
       };
     } else {
-      const sku = preset === "lean" ? "B_Standard_B1ms" : "GP_Standard_D2ds_v5";
+      const sku = preset === "lean" ? "B_Standard_B1ms" : "GP_Standard_D2ads_v5";
       const baseUsd =
         preset === "lean"
           ? AZURE_UNIT_RATES_USD.flexibleMysqlB1msMonthly
-          : AZURE_UNIT_RATES_USD.flexibleMysqlD2dsSingleMonthly;
+          : AZURE_UNIT_RATES_USD.flexibleMysqlD2adsSingleMonthly *
+            (preset === "production-ha" ? 2 : 1);
       components.database = {
         service: "flexible-mysql",
         why: "Azure Database for MySQL Flexible Server in a private delegated VNet subnet with automated backups.",
