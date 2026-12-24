@@ -68,6 +68,8 @@ there is nothing to go back to: the app stays stopped, and the message says so.
 An app that OpsCrew 0.2.12 or older deployed last is still behind the server's shared proxy, and
 only a deploy gives it its own. OpsCrew then stops before it changes anything on the server. Turn
 encryption off in the plan, deploy the app once with this version, then turn encryption on again.
+OpsCrew stops in the same way when the new `compose.yaml` mounts a file from `/srv/apps/<app>` that
+only a deploy brings, and the message names the file.
 
 End a [canary](scaling.md#canary-and-percentage-rollouts-opscrew-canary) first: OpsCrew doesn't move the data while one takes traffic.
 
@@ -88,6 +90,8 @@ that `npx opscrew provision` opens. A deploy from it would start the app on empt
 leaves a hold on the app (`encryption <time>` in `/srv/apps/<app>/.snapshots/.held`):
 
 - a deploy of the version before the pull request stops and changes nothing;
+- until the first deploy after the merge, `compose.yaml` belongs to root, so that an older deploy that
+  was already on its way can't put its own back. The deploy after the merge takes it over by itself;
 - the first deploy after the merge that finishes ends the hold;
 - until then, a credential rotation, a restore, moving the app and a database promotion stop and ask
   you to merge first, and automatic scaling waits;
