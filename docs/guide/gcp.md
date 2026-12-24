@@ -165,7 +165,9 @@ deploy, which sets only what is in `opscrew/plan.yaml` and in Secret Manager.
 On Cloud Run, each `provision` compares the running app's variables with those and names what differs,
 never a value:
 
-- **In the plan, with no value in Secret Manager:** `provision` copies the value there.
+- **In the plan, with no value in Secret Manager:** `provision` copies the value there. Before the
+  approved apply, which can delete the old service, it also keeps the value on this computer, with
+  the app's other secrets: if the apply stops halfway, run `provision` again on the same computer.
 - **In the plan, with another value in Secret Manager:** Secret Manager's stays, and the next deploy
   puts it back. The approval names the variable, and says how to use the value on the service
   instead: for a secret of yours, set the variable to it in your terminal and run
