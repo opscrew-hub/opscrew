@@ -66,7 +66,7 @@ import {
 import {
   appEnvText,
   copyServerAppEnv,
-  readDotenvLine,
+  readAppEnvText,
   registerAppValues,
   serviceFilledNames,
   storageVariableKind,
@@ -287,16 +287,6 @@ async function serverAppEnv(run: Run): Promise<string> {
   return result.stdout;
 }
 
-/** The variables of an env file OpsCrew wrote, by name, in its order. */
-function envValues(text: string): Map<string, string> {
-  return new Map(
-    text.split(/\r?\n/).flatMap((line) => {
-      const pair = readDotenvLine(line);
-      return pair === undefined ? [] : [pair];
-    }),
-  );
-}
-
 /**
  * Whose the app's settings are: `mine`, the names of the user's own values in `plan`, and `filled`,
  * whether OpsCrew fills a name in itself (a service's, a bucket's or the storage server's settings,
@@ -362,7 +352,7 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
   if (files.some(({ file }) => file === "app.env")) {
     const changes = own.find(({ file }) => file === "app.env")?.changes ?? new Map();
     appEnv = withEnvChanges(await serverAppEnv(run), changes);
-    for (const [name, value] of envValues(appEnv)) values.set(name, value);
+    for (const [name, value] of readAppEnvText(appEnv)) values.set(name, value);
     // Before any is left out: none may be shown.
     registerAppValues(deps, plan, values);
     const unknown = [...changes].flatMap(([name, [, now]]) =>

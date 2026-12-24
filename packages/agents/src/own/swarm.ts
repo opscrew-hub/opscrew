@@ -19,6 +19,7 @@ import {
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type OwnDeployTarget, webProcessOf } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
 import { planFile } from "../runners/words";
@@ -233,6 +234,35 @@ export function ownSwarmStack(
     ports: ownSwarmPublishedPorts(plan),
   };
 }
+
+/**
+ * What the running services `services` ({@link swarmServiceEnv}) have for each variable the
+ * rendered stack passes to them as it is (`POSTGRES_PASSWORD: ${OPSCREW_DB_PASSWORD}`).
+ */
+export function runningStackValues(
+  swarm: RenderedSwarmStack,
+  stackName: string,
+  services: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): Map<string, string> {
+  const stack = StackEnvironmentSchema.parse(parseYaml(swarm.stack.content));
+  const values = new Map<string, string>();
+  for (const [service, { environment }] of Object.entries(stack.services)) {
+    const env = services.get(`${stackName}_${service}`);
+    for (const [name, text] of Object.entries(environment ?? {})) {
+      const variable = typeof text === "string" ? /^\$\{(\w+)\}$/.exec(text)?.[1] : undefined;
+      const value = env?.get(name);
+      if (variable !== undefined && value !== undefined) values.set(variable, value);
+    }
+  }
+  return values;
+}
+
+const StackEnvironmentSchema = z.object({
+  services: z.record(
+    z.string(),
+    z.object({ environment: z.record(z.string(), z.unknown()).optional() }),
+  ),
+});
 
 /**
  * Assembles the exact environment map required by `applySwarmPlan` (streamed over stdin only,

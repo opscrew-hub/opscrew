@@ -3041,10 +3041,6 @@ async function provisionFlow(
           environment.names,
           phase,
         );
-        // The copy made above has no date of what was stored since.
-        if (recoveryCopy !== undefined) {
-          recoveryCopy = await copyAgain(deps, github as GitHubSetup, plan, recoveryCopy);
-        }
       }
     },
     where: { host: secretsTarget.host, owner: repoCoords.owner, repo: repoCoords.repo },
@@ -4098,7 +4094,16 @@ async function provisionManagedCloud(
   ) {
     github = (await managedGitHubTarget(deps, options)) ?? null;
     // The deploy secrets stored after the apply need this token: check it before any change.
-    if (github !== null && options.secrets !== false) requireCloudflareDnsToken(deps, plan);
+    if (github !== null && options.secrets !== false) {
+      requireCloudflareDnsToken(deps, plan);
+      const again = `opscrew provision${flag}`;
+      const setup = github.github;
+      await requireKnownValues(deps, plan, {
+        again,
+        there: () => appSetUp(designed, { github: setup }),
+      });
+      await requireNewestValues(deps, plan, setup, { again });
+    }
     if (github !== null) {
       const placed = await placeDeploySecrets(deps, github.github, plan, {
         command: `opscrew provision${flag}`,

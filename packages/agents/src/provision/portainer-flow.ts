@@ -79,6 +79,7 @@ import {
   type ProjectEngine,
   pinnedPublicKey,
   portainerClientFor,
+  recordedStack,
   type StorageLogin,
   setPortainerRecordsAddress,
   stateContents,
@@ -103,6 +104,7 @@ import {
 import { deploySetupDependabot } from "./dependabot";
 import { deployBranchState, startDeployBranch } from "./deploy-branch";
 import { DRILL_VOLUME, leftScratchVolumes } from "./drill-scratch";
+import { requireNewestValues, requireSameValues } from "./known-values";
 import { checkOffsiteWrite, ownOffsiteOf } from "./offsite-check";
 import {
   keepCertificateRequest,
@@ -1175,6 +1177,28 @@ export async function provisionPortainer(
     services: portainerServices,
     phase,
   });
+  // The values the app's stack runs with, by their fingerprints: none is replaced unseen (#580).
+  const running = (
+    recordedStack(connection, facts, "app") ??
+    facts.stacks.find((stack) => stack.name === portainerStackName(plan))
+  )?.envFingerprints;
+  const secretVariables = portainerSecretVariables(plan);
+  await requireSameValues(deps, plan, {
+    again: command,
+    planOnly: options.planOnly,
+    where: "in your Portainer",
+    same: ({ variable, service, secret }, kept) => {
+      const name =
+        variable ??
+        secretVariables.find((one) => one.service === service && one.secret === secret)?.variable;
+      const held = name === undefined ? undefined : running?.[name];
+      if (name === undefined || held === undefined) return undefined;
+      return kept !== undefined && held === valueFingerprint(valueKey, name, kept);
+    },
+  });
+  if (options.secrets !== false) {
+    await requireNewestValues(deps, plan, github, { again: command, planOnly: options.planOnly });
+  }
   // On a Swarm, the node the app's data stays on, before anything changes.
   const swarm = await portainerSwarm(deps, {
     plan,

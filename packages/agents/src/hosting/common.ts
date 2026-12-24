@@ -5,20 +5,26 @@
  * deploy workflow and the provision pull request.
  */
 import type { GitClient } from "@opscrew/connector-github";
-import type { ApprovalRecord } from "@opscrew/contracts";
+import type { ApprovalRecord, HostingFiles } from "@opscrew/contracts";
 import { OpsCrewError, plural, upperFirst, writeFileAtomic } from "@opscrew/core";
 import { type RenderedFile, renderWorkflow } from "@opscrew/iac-templates";
 import type { DeployPlan, Requirements } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { COMMAND, typeNameHint } from "../destroy/common";
 import type { CloudflareSetup, GitHubSetup } from "../provision/credentials";
+import { requireSameValues } from "../provision/known-values";
 import { approveLaterHint } from "../provision/plan-apply";
 import type { DeployBranch } from "../provision/publish";
 import { deploymentRenderContext } from "../provision/render";
 import { placeDeploySecrets, setDeploySecrets } from "../provision/secrets";
 import { publishDeployment } from "../provision/steps";
 import type { ProvisionOptions, ProvisionResult } from "../provision/types";
-import { approveAndWriteRenderedFiles, PlanRefusedError, refusalReason } from "../shared";
+import {
+  approveAndWriteRenderedFiles,
+  PlanRefusedError,
+  readAppEnvText,
+  refusalReason,
+} from "../shared";
 import { HostingApplyError } from "./apply";
 import { hostnameOf } from "./provision-plans";
 
@@ -39,6 +45,32 @@ function auditOf(deps: PhaseDeps, hash: string) {
       decision,
       detail,
     });
+}
+
+/**
+ * Stops before any change when the app's settings file on the account has other generated values
+ * than this computer keeps, or ones it doesn't know (#580).
+ */
+export async function requireAccountValues(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    files: Pick<HostingFiles, "readFile">;
+    folder: string;
+    command: string;
+    planOnly: boolean;
+  },
+): Promise<void> {
+  const text = await input.files.readFile(`${input.folder}/shared/.env`);
+  if (text === undefined) return;
+  const there = readAppEnvText(text);
+  await requireSameValues(deps, plan, {
+    again: input.command,
+    planOnly: input.planOnly,
+    where: "on the hosting account",
+    same: ({ variable = "" }, kept) =>
+      there.has(variable) ? there.get(variable) === kept : undefined,
+  });
 }
 
 /**

@@ -135,6 +135,23 @@ every key in it to sops, so the one file opens older copies and newer ones.
 - **The copy changed on another computer.** When the copy in the repository is not the one this
   computer last wrote, provision stops before changing anything and says to run
   `npx opscrew secrets restore` first.
+- **Without a restore,** on a computer that has none of the app's generated values, provision,
+  `retarget` and the like stop before anything is asked or changed instead of giving the running
+  app new passwords. The message names the values and, when this checkout has a copy, the restore.
+- **An older record.** Another computer, a run in GitHub Actions or somebody by hand may have
+  stored one of the app's secrets in GitHub since this computer last did. OpsCrew keeps GitHub's
+  date of each secret it stores, in the copy too, and stops when the date there is another one,
+  since it would put older values back. Run `npx opscrew provision` on the other computer, merge
+  its pull request, then `git pull` and restore here. If this computer's values are the right ones
+  (an earlier run was cut right after it stored them), run the command in a terminal and type the
+  app's name. OpsCrew doesn't store a secret again that GitHub still has with the same value.
+- **Where OpsCrew can look at the app's values themselves,** in your Portainer, on your Docker
+  Swarm and on a hosting account, it compares them and stops the same way.
+
+The dates work with GitHub only. [Forgejo](https://forgejo.org/), [Gitea](https://about.gitea.com/)
+and the other Git hosts don't say when a secret was last changed, so there OpsCrew stops a computer
+without the app's values, but can't tell that a computer has older ones. The same goes for secrets
+stored by an OpsCrew from before it kept the dates: provision says so once.
 
 **When the server is lost too,** restore the copy as above, but run
 `npx opscrew retarget --to <target> --server-lost app` in place of `provision`: it needs the app's

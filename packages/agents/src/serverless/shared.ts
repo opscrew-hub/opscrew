@@ -6,9 +6,27 @@ import { previousValueVariables, siteEnvSecret } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
+import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
 import { buildAppEnvironment, setDeploySecrets } from "../provision/secrets";
 import { deploySecretsStep } from "../provision/steps";
 import type { ProvisionServices } from "../provision/types";
+
+/**
+ * Stops before any change when this computer has none of a live site's generated values, or older
+ * ones than GitHub has (#580).
+ */
+export async function requireSiteValues(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  github: GitHubSetup,
+  input: { again: string; planOnly?: boolean | undefined },
+): Promise<void> {
+  await requireKnownValues(deps, plan, {
+    again: input.again,
+    there: () => appSetUp(plan, { github }),
+  });
+  await requireNewestValues(deps, plan, github, input);
+}
 
 /**
  * Stores the site's deploy secrets in GitHub Actions after one `github-secrets` approval that lists

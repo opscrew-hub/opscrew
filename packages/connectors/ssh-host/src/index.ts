@@ -918,6 +918,7 @@ export {
   type SwarmStackEntry,
   SwarmStackEntrySchema,
   swarmPlanHash,
+  swarmServiceEnv,
   swarmStackFilePath,
   swarmStackName,
 } from "./swarm";

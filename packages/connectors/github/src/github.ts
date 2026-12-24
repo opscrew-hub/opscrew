@@ -1664,7 +1664,7 @@ export class GitHubClient {
   async #secretUpdatedAt(
     path: string,
     what: string,
-    permission: typeof SECRETS_READ,
+    permission: typeof SECRETS_READ | typeof ENVIRONMENTS_READ,
   ): Promise<string | undefined> {
     const { status, json } = await this.#request("GET", path, what, { ok: [404], permission });
     if (status === 404) return undefined;

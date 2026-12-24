@@ -3,7 +3,8 @@
  * and keeps them on the computer that did, since GitHub gives a secret's value back to nobody. So a
  * computer without them would make new ones, and one with older ones would put those back: both are
  * stopped here, before anything is asked or changed. {@link requireKnownValues} looks whether the
- * app exists, {@link requireNewestValues} compares GitHub's date of each secret with the one kept.
+ * app exists, {@link requireNewestValues} compares GitHub's date of each secret with the one kept,
+ * and {@link requireSameValues} compares with the values themselves where OpsCrew can read them.
  */
 import { isAbsolute, join } from "node:path";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
@@ -40,9 +41,12 @@ const NOTHING = "Nothing was changed.";
 const passwordOf = (service: string) => `the password of ${service}`;
 
 /** The names in the values file a script gives (`OPSCREW_APP_ENV_FILE`); none in a terminal. */
-async function givenNames(deps: PhaseDeps): Promise<ReadonlySet<string>> {
+async function givenNames(
+  deps: PhaseDeps,
+  options: { terminalToo?: true } = {},
+): Promise<ReadonlySet<string>> {
   const file = deps.env.OPSCREW_APP_ENV_FILE?.trim();
-  if (deps.interactive || !file) return new Set();
+  if ((deps.interactive && options.terminalToo !== true) || !file) return new Set();
   const text = await readTextIfExists(isAbsolute(file) ? file : join(deps.paths.root, file));
   const values = parseDotenv(text ?? "");
   return new Set([...values].filter(([, value]) => value !== "").map(([name]) => name));
@@ -77,6 +81,7 @@ async function unknownValues(
   plan: DeployPlan,
   names: { app: readonly string[]; services: readonly string[] },
   again: string,
+  options: { copied?: false } = {},
 ): Promise<OpsCrewError> {
   const restore = await restoreCommand(deps, plan);
   const file =
@@ -90,7 +95,9 @@ async function unknownValues(
       hint:
         restore !== undefined
           ? `Run \`${restore}\` here with your age key, then \`${again}\` again; or run it on the computer that set the app up.${file}`
-          : `This checkout has no recovery copy of them. Run \`${again}\` on the computer that set the app up; it also makes the recovery copy, which brings them here once you merged and pulled it.${file}`,
+          : options.copied === false
+            ? `Run \`${again}\` on the computer that set the app up, which has them.${file}`
+            : `This checkout has no recovery copy of them. Run \`${again}\` on the computer that set the app up; it also makes the recovery copy, which brings them here once you merged and pulled it.${file}`,
     },
   );
 }
@@ -116,6 +123,148 @@ export async function requireKnownValues(
   const names = generatedNames(plan, await givenNames(deps));
   if (names.app.length === 0 && names.services.length === 0) return;
   if (await input.there()) throw await unknownValues(deps, plan, names, input.again);
+}
+
+/** One value OpsCrew generated for the app: a variable of its own, or a service's secret. */
+export interface GeneratedValue {
+  /** The app's variable; none for a service's secret. */
+  variable?: string;
+  service?: string;
+  secret?: string;
+}
+
+/** Reads the value this computer keeps of a generated one, if any. */
+export async function keptGeneratedValues(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<(one: GeneratedValue) => string | undefined> {
+  const kept = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema)) ?? {};
+  return ({ variable, service = "", secret = "" }) => {
+    if (variable !== undefined) return kept.env?.[variable];
+    const kind = plan.services.find(({ name }) => name === service)?.kind;
+    return kind === "postgres" && secret === "password"
+      ? kept.dbPassword
+      : kept.services?.[service]?.[secret];
+  };
+}
+
+/**
+ * For a target where OpsCrew can compare the app's generated values with this computer's (an
+ * account's settings file, a stack's fingerprints, a Swarm's services). Stops when the app has one
+ * this computer doesn't know, or another one than it keeps: `again` would replace it. For another
+ * one, the user can say in a terminal, by typing the app's name, that this computer's is right.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, naming the values, never showing one.
+ */
+export async function requireSameValues(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    again: string;
+    planOnly?: boolean | undefined;
+    /** Where the app has them, in the messages: "on the hosting account". */
+    where: string;
+    /**
+     * Whether the app has `kept`, this computer's value of `one`; `undefined` when it has none (a
+     * variable new in the plan). `kept` is `undefined` when this computer has none.
+     */
+    same: (one: GeneratedValue, kept: string | undefined) => boolean | undefined;
+    /** The values file counts in a terminal too (a target that asks for no value). */
+    fileInTerminal?: true;
+    /** `false`: provision makes no recovery copy for this target. */
+    copied?: false;
+  },
+): Promise<void> {
+  const given = await givenNames(deps, input.fileInTerminal === true ? { terminalToo: true } : {});
+  const keptOf = await keptGeneratedValues(deps, plan);
+  const unknown = { app: new Set<string>(), services: new Set<string>() };
+  const other = new Set<string>();
+  const look = (one: GeneratedValue, label: string, group: "app" | "services") => {
+    const kept = keptOf(one);
+    const same = input.same(one, kept);
+    if (same === undefined || same) return;
+    if (kept === undefined) unknown[group].add(label);
+    else other.add(label);
+  };
+  for (const variable of generatedNames(plan, given).app) look({ variable }, variable, "app");
+  for (const service of plan.services.filter(({ enabled }) => enabled)) {
+    for (const { name: secret } of serviceSecrets(service)) {
+      look({ service: service.name, secret }, passwordOf(service.name), "services");
+    }
+  }
+  if (unknown.app.size > 0 || unknown.services.size > 0) {
+    const names = { app: [...unknown.app], services: [...unknown.services] };
+    throw await unknownValues(
+      deps,
+      plan,
+      names,
+      input.again,
+      input.copied === false ? { copied: false } : {},
+    );
+  }
+  if (other.size === 0) return;
+  const names = listText([...other]);
+  await confirmOlder(deps, plan, {
+    again: input.again,
+    planOnly: input.planOnly,
+    title: `Replace the values the app has ${input.where} with this computer's`,
+    what: `This computer keeps other values of ${names} than the app has ${input.where}, so \`${input.again}\` would replace them, and the app could lose access to its own data.`,
+    right: "you want this computer's values there",
+    file: ownFileHint([...other]),
+    ...(input.copied === false ? { copied: false } : {}),
+  });
+}
+
+/** The values file as a way on, where it can give every value of `names` (none is a service's). */
+function ownFileHint(names: readonly string[]): string {
+  return names.every((name) => !name.startsWith("the password"))
+    ? ` Or give the current ${listText([...names])} in the file that OPSCREW_APP_ENV_FILE names.`
+    : "";
+}
+
+/**
+ * This computer's values may be older than the app's: in a terminal the user confirms, by typing
+ * the app's name, that they are the right ones; otherwise it stops, saying how the current ones
+ * get here.
+ */
+async function confirmOlder(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    again: string;
+    planOnly?: boolean | undefined;
+    title: string;
+    what: string;
+    /** When this computer's values are the right ones. */
+    right: string;
+    file: string;
+    copied?: false;
+  },
+): Promise<void> {
+  const { again, what, file, right } = input;
+  const restore = await restoreCommand(deps, plan);
+  const fromCopy =
+    restore !== undefined
+      ? `If another computer changed them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
+      : `If another computer changed them, run \`${again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
+  if (deps.interactive && input.planOnly !== true) {
+    const decision = await deps.approvals.request({
+      kind: "github-secrets",
+      title: input.title,
+      details: [
+        what,
+        `Go on only when this computer has the right values: nobody else changed them, and ${right}.`,
+        fromCopy,
+      ].join("\n"),
+      confirmPhrase: plan.app.name,
+    });
+    if (decision.approved) return;
+    throw new OpsCrewError("APPROVAL_REFUSED", `${what} ${NOTHING}`, {
+      hint: `${fromCopy}${file}`,
+    });
+  }
+  throw new OpsCrewError("PHASE_PRECONDITION", `${what} ${NOTHING}`, {
+    hint: `${fromCopy}${file} If this computer has the right values (${right}), run \`${again}\` in a terminal, which asks you to confirm it.`,
+  });
 }
 
 /**
@@ -152,8 +301,9 @@ export async function appSetUp(
   }
   if (gitPlatform !== undefined) {
     const { client, remote } = gitPlatform;
-    const scoped = (await client.environmentCapability(remote, { branch: plan.cicd.branch }))
-      .available;
+    const scoped =
+      client.ensurePipeline !== undefined ||
+      (await client.environmentCapability(remote, { branch: plan.cicd.branch })).available;
     return client.secretExists(
       remote,
       deploySecretName(plan, DEPLOY_SECRETS.appEnv),
@@ -248,34 +398,13 @@ export async function requireNewestValues(
   if (newer.length === 0) return;
   const names = [...new Set(newer.flatMap((secret) => secret.names))];
   const secrets = newer.map(({ place }) => placeText(place));
-  const what = `${listText(secrets)} in GitHub ${newer.length === 1 ? "was" : "were"} stored again after this computer last did, so this computer may have older values of ${listText(names)}, and \`${input.again}\` would put them back.`;
-  const restore = await restoreCommand(deps, plan);
-  const fromCopy =
-    restore === undefined
-      ? `If another computer stored them, run \`${input.again}\` there. This checkout has no recovery copy to bring them here.`
-      : `If another computer stored them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${input.again}\` again. If you did that already, the copy in this checkout is older than what GitHub has: the other computer's copy must be pushed and merged first.`;
-  const file = newer.every(({ names: all }) =>
-    all.every((name) => !name.startsWith("the password")),
-  )
-    ? ` Or give the current ${listText(names)} in the file that OPSCREW_APP_ENV_FILE names.`
-    : "";
-  if (deps.interactive && input.planOnly !== true) {
-    const decision = await deps.approvals.request({
-      kind: "github-secrets",
-      title: `Put this computer's values back over newer secrets in ${repository}`,
-      details: [
-        what,
-        "Go on only when this computer has the right values: nobody else changed them, and an earlier run here was cut right after it stored them, or you changed a secret by hand and want OpsCrew's value back.",
-        fromCopy,
-      ].join("\n"),
-      confirmPhrase: plan.app.name,
-    });
-    if (decision.approved) return;
-    throw new OpsCrewError("APPROVAL_REFUSED", `${what} ${NOTHING}`, {
-      hint: `${fromCopy}${file}`,
-    });
-  }
-  throw new OpsCrewError("PHASE_PRECONDITION", `${what} ${NOTHING}`, {
-    hint: `${fromCopy}${file} If this computer has the right values (an earlier run here was cut right after it stored them, or somebody changed the secret by hand), run \`${input.again}\` in a terminal, which asks you to confirm it.`,
+  await confirmOlder(deps, plan, {
+    again: input.again,
+    planOnly: input.planOnly,
+    title: `Put this computer's values back over newer secrets in ${repository}`,
+    what: `${listText(secrets)} in GitHub ${newer.length === 1 ? "was" : "were"} stored again after this computer last did, so this computer may have older values of ${listText(names)}, and \`${input.again}\` would put them back.`,
+    right:
+      "an earlier run here was cut right after it stored them, or you changed a secret by hand and want OpsCrew's value back",
+    file: ownFileHint(names),
   });
 }
