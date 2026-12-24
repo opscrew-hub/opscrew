@@ -3,8 +3,12 @@
 // anything of it running on any of its servers, also when a script fails or is ended on its way. The
 // scripts run in a real shell against a fake `docker`.
 import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { parse } from "yaml";
 import { scalingPlan } from "./__fixtures__/scaling";
 import { exited, Host, NEW, OLD, running } from "./__fixtures__/server";
 import {
@@ -29,21 +33,18 @@ const balanced = (): DeployPlan => ({
 });
 
 const CLOSED = { closedAt: "2026-12-24T10:00:00Z", runId: "local-0123456789ab" };
-/** How the deploy names the app server's marker to the copy servers. */
+/** How a copy server's step names the app server's marker to its script. */
 const WORD = `${CLOSED.closedAt}/${CLOSED.runId}`;
 const close = (host: Host, services: string[]) =>
   host.write(".maintenance", `${JSON.stringify({ ...CLOSED, services })}\n`);
 const marker = (host: Host) => JSON.parse(host.read(".maintenance"));
 
-/** Every workflow file and step script of `of`, as one text. */
-const workflow = (of: DeployPlan) =>
-  renderWorkflowFiles(of, {
-    opscrewVersion: "0.2.18",
-    github: { owner: "acme", repo: "shop" },
-    deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew-deploy",
-  })
-    .map((file) => file.content)
-    .join("\n");
+/** A step of the deploy workflow. */
+interface Step {
+  name: string;
+  env: Record<string, string>;
+  run: string;
+}
 
 /** Which of the app's own containers run on `host`. */
 const runs = (host: Host) =>
@@ -222,55 +223,106 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
     });
   });
 
-  it("the app server's start script says how the app is closed, and each copy's step passes it on", () => {
-    const host = new Host({ app: exited() });
-    close(host, ["app"]);
-    const res = host.run(switchCommands(plan(), []), [NEW, "deploy"]);
-    expect(res.stdout.split("\n")).toContain(`opscrew-closed-marker:${WORD}`);
+  describe.runIf(SIGNALS)("a copy server's step", () => {
+    /** The step that deploys to `server`: its `env` and its script. */
+    const stepOf = (of: DeployPlan, server: string) => {
+      const files = renderWorkflowFiles(of, {
+        opscrewVersion: "0.2.18",
+        github: { owner: "acme", repo: "shop" },
+        deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew-deploy",
+      });
+      const name = `Deploy to copy server ${server}`;
+      const file = files.find(({ content }) => content.includes(`name: ${name}`));
+      const jobs = Object.values(parse(file?.content ?? "").jobs) as { steps?: Step[] }[];
+      const step = jobs.flatMap(({ steps }) => steps ?? []).find((each) => each.name === name);
+      if (step === undefined) throw new Error(`no step for ${server}`);
+      // A long script is a file of its own.
+      const own = files.find(({ path }) => step.run.includes(path));
+      return { env: step.env, run: own?.content ?? step.run };
+    };
 
-    const text = workflow(plan());
-    expect(text).toContain("COPY_MARKER: ${{ steps.start.outputs.closed_marker }}");
-    expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_MARKER" <<');
-    expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MARKER" <<');
-  });
+    /** Runs that step in bash, with an `ssh` that runs what it is given on `app` or on `copy`. */
+    const deploy = (of: DeployPlan, server: string, app: Host | undefined, copy: Host) => {
+      const { env, run } = stepOf(of, server);
+      const temp = mkdtempSync(join(process.env.OPSCREW_TEST_TMP ?? tmpdir(), "opscrew-closed-"));
+      onTestFinished(() => rmSync(temp, { recursive: true, force: true }));
+      writeFileSync(
+        join(temp, "ssh"),
+        `#!/bin/bash
+for at in "$@"; do shift; case "$at" in deploy@*) break ;; esac; done
+root="\${at#deploy@}"
+if [ ! -d "$root" ]; then echo "ssh: connect to host: timed out" >&2; exit 255; fi
+export PATH="$root/bin:$PATH" OPSCREW_APPS_DIR="$root/apps" OPSCREW_EDGE_DIR="$root/edge"
+export FAKE_CONTAINERS="$root/containers" FAKE_COPY_ADDRESS=10.200.4.2:18090
+exec sh -c "$(printf '%s ' "$@" | sed "s|/srv/apps|$root/apps|g")"
+`,
+      );
+      chmodSync(join(temp, "ssh"), 0o755);
+      const values = Object.entries(env).map(([name, value]) => {
+        if (value === "${{ secrets.OPSCREW_HOST }}") return [name, app?.root ?? "/nowhere"];
+        if (/_HOST \}\}$/.test(value)) return [name, copy.root];
+        return [name, name === "IMAGE" ? NEW : ""];
+      });
+      return spawnSync("bash", ["-c", run], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${temp}:${process.env.PATH}`,
+          RUNNER_TEMP: temp,
+          ...Object.fromEntries(values),
+        },
+      });
+    };
 
-  it.runIf(SIGNALS).each([
-    ["", "", "open"],
-    ["true", WORD, WORD],
-    ["true", "", "unread"],
-    ["true", "a'b/c", "unread"],
-  ])("a copy's step with closed=%j and marker=%j passes %j on", (closed, said, word) => {
-    const line = /^ *(if \[\[ "\$COPY_CLOSED" != true \]\].*)$/m.exec(workflow(plan()))?.[1];
-    const res = spawnSync("bash", ["-c", `set -euo pipefail\n${line}\nprintf %s "$COPY_MARKER"`], {
-      encoding: "utf8",
-      env: { ...process.env, COPY_CLOSED: closed, COPY_MARKER: said },
+    it("closes the copy as the app's server is closed when it runs, not when the deploy started", () => {
+      const app = new Host({ app: exited(NEW) });
+      close(app, ["app"]);
+      const copy = new Host({});
+      const res = deploy(plan(), "web-2", app, copy);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(marker(copy)).toEqual({ ...CLOSED, services: ["app", "mailer"] });
+      expect(runs(copy)).toEqual([]);
+
+      // `off` opened every server between the start step and this one.
+      const opened = new Host({});
+      opened.withoutReading();
+      const open = deploy(plan(), "web-2", new Host({ app: running(NEW) }), opened);
+      expect(open.status, open.stdout + open.stderr).toBe(0);
+      expect(() => opened.read(".maintenance")).toThrow();
+      expect(runs(opened)).toEqual(["app", "mailer"]);
+      expect(JSON.stringify(stepOf(plan(), "web-2").env)).not.toContain("closed");
     });
-    expect(res).toMatchObject({ status: 0, stdout: word });
-  });
 
-  it.runIf(SIGNALS)("a web copy behind a load balancer gets the page the app's server has", () => {
-    const text = workflow(balanced());
-    const read =
-      /^ *(\S.*) > "\$RUNNER_TEMP\/opscrew-closed\.html" <<'REMOTE'\n([\s\S]*?)\n *REMOTE$/m.exec(
-        text,
+    it("changes nothing on the copy when it can't ask the app's server, and says so", () => {
+      const copy = new Host({});
+      const res = deploy(plan(), "w-2", undefined, copy);
+      expect(res.status).toBe(1);
+      expect(res.stdout).toMatch(
+        /::error::OpsCrew could not ask the app's server whether the app is closed for maintenance.*server w-2/,
       );
-    const put =
-      /^ *if \[\[ "\$COPY_CLOSED" == true && -s .*\n( *ssh .*) < "\$RUNNER_TEMP.*\n *fi$/m.exec(
-        text,
-      );
-    const command = /'([^']+)'$/.exec(put?.[1] ?? "")?.[1] ?? "";
-    // The app's server: its page is beside the site files or in the page server's folder.
-    const app = new Host({ app: exited() });
-    app.write(".closed-page/page.html", "<h1>Back at 10</h1>");
-    const page = app.run(
-      (read?.[2] ?? "").split("\n").map((line) => line.trim()),
-      [],
-    ).stdout;
-    expect(page).toBe("<h1>Back at 10</h1>");
-    expect(command).toContain("/srv/apps/shop/.closed-page/page.html");
-    const copy = new Host({ app: exited() });
-    const here = command.replaceAll("/srv/apps/shop/", "");
-    copy.run(['cd "$OPSCREW_APPS_DIR/shop"', `printf '%s' '${page}' | { ${here}; }`], []);
-    expect(copy.read(".closed-page/page.html")).toBe(page);
+      expect(copy.container("mailer")).toBe("none");
+      expect(copy.calls()).toEqual([]);
+    });
+
+    it("changes nothing when the marker there can't be read", () => {
+      const app = new Host({ app: exited(NEW) });
+      app.write(".maintenance", "{}\n");
+      const copy = new Host({});
+      const res = deploy(plan(), "w-2", app, copy);
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain("did not say how");
+      expect(copy.container("mailer")).toBe("none");
+    });
+
+    it("brings a web copy behind a load balancer the page the app's server has", () => {
+      const app = new Host({ app: exited(NEW) });
+      close(app, ["app"]);
+      app.write(".closed-page/page.html", "<h1>Back at 10</h1>");
+      const copy = new Host({});
+      const res = deploy(balanced(), "web-2", app, copy);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(copy.read(".closed-page/page.html")).toBe("<h1>Back at 10</h1>");
+      expect(runs(copy)).toEqual([]);
+    });
   });
 });

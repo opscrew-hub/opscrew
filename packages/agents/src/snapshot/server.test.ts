@@ -1,3 +1,6 @@
+import { writeFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
 import type {
   AppServer,
@@ -9,7 +12,7 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret, fakeToken } from "@opscrew/core/testing";
-import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { CLOSED_PAGE_HTML, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -18,6 +21,7 @@ import {
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
+import { maintenancePagePath } from "../app-control/maintenance-page";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { inEnvironment } from "../promote/__fixtures__/world";
@@ -621,13 +625,35 @@ describe("opscrew restore --server", () => {
     const CLOSED = JSON.stringify({ closedAt: "2026-11-07T10:00:00Z", runId: "1-1" });
     const DOWN = { exitCode: 255, stdout: "", stderr: "ssh: connect to host: timed out" };
     /** The app's server, closed until the rebuild puts back the image from before. */
-    const closedWorld = async (o: { unread?: true; fails?: true } = {}) => {
+    const closedWorld = async (
+      o: {
+        unread?: true;
+        fails?: true;
+        old?: true;
+        page?: string;
+        /** The page's file while the approval waits. */
+        later?: string;
+      } = {},
+    ) => {
       const workers = [{ name: "mailer", command: "node mailer.js", source: "user" }];
       const world = await keyedWorld(
         stagingPlan([], { fields: { processes: { workers, cron: [] } } }),
+        {
+          answer: () => {
+            if (o.later !== undefined) writeFileSync(own, o.later);
+            return true;
+          },
+        },
       );
       const provider = fakeServerApi();
       const did: string[] = [];
+      const own = maintenancePagePath(world.deps.paths);
+      if (o.page !== undefined) {
+        await mkdir(dirname(own), { recursive: true });
+        await writeFile(own, o.page);
+      }
+      /** The SHA-256 of the page the rebuilt server got. */
+      const sent: string[] = [];
       let waking = 2;
       (world.servers.app as FakeSnapshotServer).answer = (command) => {
         const rebuilt = provider.events.length > 0;
@@ -636,12 +662,18 @@ describe("opscrew restore --server", () => {
           const stdout = rebuilt ? "" : `\n---OPSCREW-CLOSED-PRESENT---\n${CLOSED}\n`;
           return { exitCode: 0, stdout, stderr: "" };
         }
+        if (command.includes("maintenance.read")) {
+          const old = o.old ? "old /usr/local/lib/opscrew/autoscale.sh\n" : "";
+          return { exitCode: 0, stdout: `${old}site ready\nend\n`, stderr: "" };
+        }
         if (!command.includes("maintenance.step")) return undefined;
         // The rebuilt server takes a while to answer.
         if (rebuilt && waking-- > 0) return DOWN;
         if (o.fails) return { exitCode: 1, stdout: "", stderr: "" };
         const stopped = /^docker compose stop (.+)$/m.exec(command)?.[1];
         did.push(command.includes("mktemp .maintenance") ? "close" : `stop ${stopped}`);
+        const page = /!= ([0-9a-f]{64}) \]; then\n {2}echo "failed page"/.exec(command)?.[1];
+        if (page !== undefined) sent.push(page);
         return { exitCode: 0, stdout: "", stderr: "" };
       };
       world.deps.fetch = async () => {
@@ -662,7 +694,7 @@ describe("opscrew restore --server", () => {
             },
           },
         });
-      return { world, did, restore };
+      return { world, did, sent, restore };
     };
 
     it("closes it again right after the rebuild, and says that visitors may get in until then", async () => {
@@ -672,6 +704,39 @@ describe("opscrew restore --server", () => {
         "The app is closed for maintenance, and this snapshot may be from before it closed",
       );
       expect(did.slice(0, 2)).toEqual(["close", "stop app mailer"]);
+    });
+
+    it("puts the approved page there, whatever became of its file since", async () => {
+      const { world, sent, restore } = await closedWorld({
+        page: "<h1>Back at 10</h1>",
+        later: "",
+      });
+      await restore();
+      const page = sha256Hex("<h1>Back at 10</h1>");
+      expect(world.handler.requests[0]?.details).toContain(
+        `opscrew/maintenance.html (SHA-256 ${page})`,
+      );
+      expect(sent).toEqual([page]);
+    });
+
+    it("closes it with OpsCrew's page when the user's own can't be used, and says so before", async () => {
+      const { world, did, sent, restore } = await closedWorld({ page: " \n" });
+      await restore();
+      const details = world.handler.requests[0]?.details ?? "";
+      expect(details).toContain("opscrew/maintenance.html is empty");
+      expect(details).toContain(`OpsCrew's page (SHA-256 ${sha256Hex(CLOSED_PAGE_HTML)})`);
+      expect(details).not.toContain("Nothing was changed");
+      expect(sent).toEqual([sha256Hex(CLOSED_PAGE_HTML)]);
+      expect(did.slice(0, 2)).toEqual(["close", "stop app mailer"]);
+    });
+
+    it("says that a provision is needed when the image's programs don't know a closed app", async () => {
+      const { world, restore } = await closedWorld({ old: true });
+      await restore();
+      expect(world.deps.reporter.text()).toMatch(/can't keep an app closed.*opscrew provision/s);
+      const now = await closedWorld();
+      await now.restore();
+      expect(now.world.deps.reporter.text()).not.toContain("can't keep an app closed");
     });
 
     it("says how to close it when that fails", async () => {

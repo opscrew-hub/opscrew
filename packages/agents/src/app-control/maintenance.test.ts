@@ -6,9 +6,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { sha256Hex } from "@opscrew/core";
 import { CLOSED_PAGE_HTML } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, type Retarget } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
+import { ensureDeployKey, type OwnServerConnectionInput, updateServerAddresses } from "../shared";
 import { writePoolRecord } from "../shared/pool-record";
 import {
   DATA_IPV4,
@@ -17,7 +18,7 @@ import {
   splitStagingPlan,
   stagingPlan,
 } from "../snapshot/__fixtures__/world";
-import { portainerPlan, SERVER_IPV4, testPlan } from "../testing";
+import { portainerPlan, SERVER_IPV4, targetOf, testPlan } from "../testing";
 import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { type FakeServerState, makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
@@ -465,6 +466,76 @@ describe("opscrew maintenance off (107)", () => {
     expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
   });
 
+  describe("while the app moves to another server", () => {
+    const CLOSED = { closedAt: "2026-12-24T08:00:00Z", runId: "1-1" };
+    /** `shop` closed on its server, from which it moves: a cloud server, or the user's own. */
+    const moving = async (from: "hetzner" | "own", more: Partial<Retarget> = {}) => {
+      const plan = stagingPlan([]);
+      const target = from === "own" ? targetOf("own") : plan.target;
+      const w = await world({
+        plan: DeployPlanSchema.parse({
+          ...plan,
+          target: targetOf("digitalocean"),
+          retarget: {
+            from: { target, deploy: plan.deploy },
+            step: "deployed",
+            startedAt: "2026-12-24T07:00:00.000Z",
+            ...more,
+          },
+        }),
+        app: { containers: ["app"].map(container), closed: CLOSED, closedPage: "c".repeat(64) },
+      });
+      await ensureDeployKey(w.deps.paths, w.deps.redactor);
+      const own: OwnServerConnectionInput = {
+        host: SERVER_IPV4,
+        port: 22,
+        user: "root",
+        agent: true,
+        reachable: true,
+        serve: "dns-only",
+      };
+      await updateServerAddresses(w.deps.paths, (current) => ({
+        ...current,
+        retarget: {
+          from: { ipv4: SERVER_IPV4 },
+          next: { ipv4: "198.51.100.30" },
+          ...(from === "own" ? { fromOwn: own } : {}),
+        },
+      }));
+      return w;
+    };
+
+    it.each(["hetzner", "own"] as const)(
+      "opens it on the server it moves from (%s), as the way out before the window",
+      async (from) => {
+        const w = await moving(from);
+        expect(await caught(w.run("on"))).toMatchObject({
+          message: expect.stringContaining("is in progress"),
+        });
+        expect(w.steps()).toEqual([]);
+        expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+        expect(w.steps()).toEqual(["app: start app", "app: open"]);
+        expect(new Set(w.executed.map(({ host }) => host))).toEqual(new Set([SERVER_IPV4]));
+        expect(w.app.closed).toBeUndefined();
+      },
+    );
+
+    it.each([
+      { oldAppStoppedAt: "2026-12-24T07:30:00.000Z" },
+      { step: "migrated" as const },
+      { step: "switched" as const },
+      { lost: { confirmedAt: "2026-12-24T07:30:00.000Z", proof: "silent" as const } },
+    ])("stays refused once the old server no longer serves the app (%j)", async (more) => {
+      const w = await moving("hetzner", more);
+      expect(await caught(w.run("off"))).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("is in progress"),
+      });
+      expect(w.executed).toEqual([]);
+      expect(w.app.closed).toEqual(CLOSED);
+    });
+  });
+
   it("does nothing for an app that isn't closed", async () => {
     const w = await world();
     expect(await w.run("off")).toEqual({
@@ -562,6 +633,44 @@ describe("opscrew maintenance off (107)", () => {
 
     w.data.failStep = undefined;
     expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+  });
+
+  it("stops the web and workers again on a server whose last step fails", async () => {
+    const w = await world();
+    await w.run("on");
+    w.app.failStep = {
+      has: "rm -f .maintenance",
+      answer: { exitCode: 78, stdout: "failed app-proxy\n", stderr: "" },
+    };
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("still closed");
+    expect(error.message).not.toContain("unknown on");
+    expect(w.states()).toMatchObject({ "app@app": "exited", "mailer@app": "exited" });
+    // The other server was opened first: what runs there is said, since visitors get the page.
+    expect(error.message).toContain("Still running: app and mailer on data");
+    w.app.failStep = undefined;
+    expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+  });
+
+  it("names what still runs on a server that stays closed when it can't be stopped again", async () => {
+    const w = await world({ plan: balancedPlan() });
+    await w.run("on");
+    w.app.failStep = {
+      has: "rm -f .maintenance",
+      get answer() {
+        w.app.failStep = {
+          has: "docker compose stop",
+          answer: { exitCode: 1, stdout: "", stderr: "" },
+        };
+        return { exitCode: 78, stdout: "failed app-proxy\n", stderr: "" };
+      },
+    };
+    const error = await caught(w.run("off"));
+    expect(error.message).toContain("The app is open on data and still closed on app.");
+    expect(error.message).toContain("Still running: app, mailer and cron on app.");
+    // Visitors get in on `data`: what runs there belongs there.
+    expect(error.message).not.toMatch(/Still running:.* on data/);
+    expect(w.states()["app@data"]).toBe("running");
   });
 
   it("leaves alone what a server opened before serves, when another one fails", async () => {
