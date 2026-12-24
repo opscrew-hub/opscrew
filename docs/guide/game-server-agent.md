@@ -872,7 +872,10 @@ npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.
    Pass that flag with them.
 2. **With a file** it lists the settings in it: the name a grant uses, the type, and whether a plan may let
    owners change it or only see it. It never shows a value. Settings that are named or shaped like a
-   secret are only counted, and so are lists and blocks.
+   secret are only counted, and so are lists and blocks. **A name without a value is only counted too**,
+   because any stray word in a file, such as a password, looks the same. This is about `unturned`,
+   `miniyaml` and `properties` files. To grant one you know, name it: `--allow /Server/Use_FakeIP`. It
+   is granted as text, and `--allow-all` never picks it.
 3. **`--allow <setting>`** (repeat it for more) or **`--allow-all`** adds the chosen settings to your
    configuration by name, with their types. There is no grant for a whole file: a setting that a game's
    update adds needs a new grant.
@@ -895,8 +898,9 @@ Add `requireStopped: true` yourself for a file [the game writes back](#restarts-
 
 When a file fits several formats that read it differently, the command names them, and you choose with
 `--format`. `unturned` and `miniyaml`, the formats of one game each, are found only where no other format
-reads the file. An OpenRA file whose blocks are nested by spaces may show as `yaml`: pass
-`--format miniyaml` for it. A setting whose value a file leaves to the game is listed as text. `--json` prints the list for programs. In an AI assistant, the MCP tool
+reads the file and at least one setting in it is in a block, so a plain list of words is never taken for
+one. An OpenRA file whose blocks are nested by spaces may show as `yaml`: pass
+`--format miniyaml` for it. `--json` prints the list for programs. In an AI assistant, the MCP tool
 `opscrew_game_settings` gives the same list and never grants anything.
 
 ### Files in the home folder
@@ -1055,21 +1059,24 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   An INI section may also end in `GameSession` after the game's own name, such as
   `/Script/Mordhau.MordhauGameSession` or `TIGameSession`; the keys in it are checked as everywhere.
   `SessionId`, `SessionKey` and every other such name stay refused.
-- **Read-write fields may not name a port, an address, code, a location or loaded content.**
+- **Read-write fields may not name a port, an address, code, a location, loaded content, an admin or a
+  database.**
   Only the field's own key counts, never its section or parent. Its name is split at punctuation,
   capital letters and digits, and a field is kept to `access: read` when a part is one of:
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT` |
-  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
-  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
+  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` (as in `fs_game`) |
+  | Content loaded | `MOD`, `PLUGIN`, `ADDON`, `MODULE`, `WORKSHOP` |
+  | Trust and connections | `ADMIN`, `PROXY`, `DATABASE`, `CONNECTION` right before `STRING` |
 
-  A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd` or `file`
-  counts too, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
-  above it counts, also in the plural or with `admin` in it: `/ports/1`, `/plugins/0`,
-  `/adminIds/1`. Common words such as `Support`, `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
+  Each part counts in the plural too, such as `startupCommands`. A part ending in `port`, `host`,
+  `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`, `filename`, `exe`, `dll`, `args` or `admin`
+  counts as well, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
+  above it counts: `/ports/1`, `/plugins/0`, `/adminIds/1`. Every name in a list of admins counts:
+  `/admins/bob`. Common words such as `Support`, `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
   which hold code, are kept to `access: read` too: `regularCheck`, `doubleIdDetected` and every name
   like `onUserConnected`. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
@@ -1170,7 +1177,8 @@ in memory only, so a revision changes whenever the file changes or the agent res
 - The whole patch is refused when one field is refused. Nothing is half-written.
 - A missing field is added when its parent is there: a member of its JSON object or Lua table, a line
   in its YAML mapping, INI section, TOML table or `armacfg`, `sii`, `unturned` or `miniyaml` block, or a line
-  at the end of a flat file. A name without a value gets it on its own line. A missing INI section is added too, at the end of the file. Any other missing parent is
+  at the end of a flat file. A name without a value gets it on its own line. A missing INI section is added too, at the end of the file, but not when a header there names it
+  another way (`[ Server ]`, `[Server] ; note`), which the game may read as the same section. Any other missing parent is
   refused, and so is a missing XML attribute or element: add it by hand once.
 - A patch creates a file that isn't there (see [Files that aren't there yet](#files-that-arent-there-yet)).
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
@@ -1268,6 +1276,10 @@ A file that isn't UTF-8, holds a NUL or a lone carriage return, or has a line th
 place is `unsupported-content`. A `write-failed` reply that says the agent wrote the file but
 couldn't finish syncing it or keeping its recovery copy means the file did change: read it again
 before another change.
+
+One more case leaves the game's file under another name: the game wrote it while a rollback removed the file
+a patch had created, and the agent couldn't put it back (a full disk, say). The `write-failed` reply gives
+that name, which ends in `.tmp-` and 16 characters. Rename it by hand before the next change.
 
 A reply with `ok: false` and no `code` means the agent couldn't answer at all. Read the file again
 before another change, and see [Recovery and rollback](#recovery-and-rollback).
