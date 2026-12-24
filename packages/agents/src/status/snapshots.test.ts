@@ -1,9 +1,10 @@
 import { utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
+import { NO_VERSION_MARK } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { portainerWorld } from "../snapshot/__fixtures__/portainer";
+import { portainerWorld, RESTORED, STOPPED } from "../snapshot/__fixtures__/portainer";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
   everythingShown,
@@ -238,4 +239,46 @@ describe("status's snapshots in Portainer", () => {
       "Last snapshot: 20261107T030000Z, scheduled, 2026-11-07 03:00 UTC, the copy of cache failed, in your Portainer.",
     ]);
   });
+
+  it.skipIf(!SH_AVAILABLE)(
+    "says what a restore left partly changed and what puts it back, or how to remove a mark that is out of date (#571)",
+    async () => {
+      const plan = stagingPlan(
+        [
+          { kind: "postgres", name: "db" },
+          { kind: "valkey", name: "cache" },
+        ],
+        { base: portainerPlan({ deployed: true }) },
+      );
+      const world = await portainerWorld(plan);
+      for (const each of world.docker.containers.values()) each.state = "exited";
+      const write = (name: string, text: string) =>
+        world.volume().set(name, {
+          type: "file",
+          mode: 0o600,
+          uid: 0,
+          gid: 0,
+          data: Buffer.from(text),
+        });
+      const app = [...world.docker.containers.values()].find(
+        (each) => each.labels["com.docker.compose.service"] === "app",
+      );
+      write(STOPPED, `part db 20261011T120000Z\napp ${app?.id} ${app?.startedAt}\n`);
+      const lines = async () =>
+        (await snapshotStatusReport(world.deps, world.plan, world.services)).lines.join("\n");
+      expect(await lines()).toContain(
+        "An earlier restore left db partly changed. Run `opscrew restore 20261011T120000Z --only db` to put that data back.",
+      );
+      expect(await lines()).toContain(
+        "don't deploy and don't start the app: this stack has no check",
+      );
+
+      world.volume().delete(STOPPED);
+      write(RESTORED, `${NO_VERSION_MARK}\nopscrew restore 20261011T120000Z --only db\npartly\n`);
+      expect(await lines()).toContain(
+        "its mark still keeps the next deploy from starting. `opscrew restart` removes the mark.",
+      );
+      expect(world.volume().has(RESTORED)).toBe(true);
+    },
+  );
 });

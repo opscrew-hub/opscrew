@@ -141,13 +141,21 @@ function finish(
 /** The mark of what OpsCrew stopped, in the snapshots volume. */
 export const STOPPED = ".stopped-by-opscrew";
 
-/** Runs a script that reads, writes or removes {@link STOPPED} under `sh`, on a copy of it. */
-function playStopped(script: string, files: Map<string, FakeFile>): FakeRun {
+/** The mark that keeps versions off the data, which the stack's guard reads. */
+export const RESTORED = ".restored";
+
+/** The volume's own files that {@link playMarks} runs a script on. */
+const MARKS = [STOPPED, RESTORED, ".running"];
+
+/** Runs a script that reads, writes or removes {@link MARKS} under `sh`, on a copy of them. */
+function playMarks(script: string, files: Map<string, FakeFile>): FakeRun {
   const root = mkdtempSync(join(tmpdir(), "opscrew-snapshots-volume-")).replace(/\\/g, "/");
-  const before = files.get(STOPPED)?.data;
-  if (before !== undefined) writeFileSync(join(root, STOPPED), before);
+  for (const name of MARKS) {
+    const before = files.get(name)?.data;
+    if (before !== undefined) writeFileSync(join(root, name), before);
+  }
   const run = spawnSync("sh", ["-c", script.replaceAll("/snapshots", root)], { encoding: "utf8" });
-  files.delete(STOPPED);
+  for (const name of MARKS) files.delete(name);
   for (const name of readdirSync(root)) files.set(name, file(readFileSync(join(root, name))));
   return { exitCode: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
 }
@@ -257,8 +265,11 @@ export async function portainerWorld(
     world.ran.push({ ...container });
     const script = container.cmd[2] ?? "";
     const volume = files();
-    if (script.includes(`/snapshots/${STOPPED}`)) {
-      return SH_AVAILABLE ? playStopped(script, volume) : { exitCode: 0 };
+    if (
+      [STOPPED, RESTORED].some((name) => script.includes(`/snapshots/${name}`)) ||
+      script.startsWith("cat /snapshots/.running")
+    ) {
+      return SH_AVAILABLE ? playMarks(script, volume) : { exitCode: 0 };
     }
     if (script.includes('cat "$d"/about.json')) {
       const ids = [...volume.keys()].filter(

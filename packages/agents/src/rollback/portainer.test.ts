@@ -3,7 +3,12 @@ import { dirname, join } from "node:path";
 import type { FakeContainer, FakeFile } from "@opscrew/connector-docker/testing";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { DEPLOY_PAUSED_VARIABLE, IMAGES, portainerStackTemplatePath } from "@opscrew/iac-templates";
+import {
+  DEPLOY_PAUSED_VARIABLE,
+  IMAGES,
+  NO_VERSION_MARK,
+  portainerStackTemplatePath,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { blobOf, cleanDrift, DEPLOY_RUN_URL } from "../promote/__fixtures__/world";
@@ -17,6 +22,7 @@ import {
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { stagingPlan } from "../snapshot/__fixtures__/world";
 import { restoreSnapshot } from "../snapshot/restore";
+import { UNMARK } from "../snapshot/restore-portainer";
 import { PORTAINER_HOST, portainerPlan, type ScriptedApprovalHandler } from "../testing";
 import { type Built, failure, versionsWorld } from "./__fixtures__/versions";
 import { hexOf } from "./database";
@@ -123,35 +129,28 @@ async function world(
 
   const events: string[] = [];
   const volume = () => portainer.volume();
-  const name = (image: string) => (hexOf(image) === hexOf(c.digest) ? "c" : "b");
+  const name = (image: string) => (image.includes(c.digest) ? "c" : "b");
   const inner = docker.onStart;
   docker.onStart = (container) => {
     const script = container.cmd[2] ?? "";
     const service = container.labels["com.docker.compose.service"];
     if (service !== undefined) events.push(`start ${service} ${name(container.image)}`);
-    const mark =
-      /^umask 077 && printf '%s\\n' '([^']+)' '([^']+)'( restored)? > \/snapshots\/\.restored\.tmp/.exec(
-        script,
+    // The rollback's own mark, as the script leaves it; what says that data is partly changed is
+    // written with the note of it.
+    if (script.startsWith("umask 077 && {") && script.includes("/snapshots/.restored")) {
+      const played = inner?.(container);
+      const mark = rollbacksMark(volume());
+      events.push(
+        mark === ""
+          ? "unmark"
+          : `mark ${name(mark)}${mark.includes("\nrestored\n") ? " whole" : ""}`,
       );
-    if (mark !== null) {
-      const whole = mark[3] === undefined ? "" : "restored\n";
-      volume().set(".restored", file(`${mark[1]}\n${mark[2]}\n${whole}`));
-      events.push(`mark ${name(mark[1] ?? "")}${whole === "" ? "" : " whole"}`);
-      return { exitCode: 0 };
-    }
-    if (script.startsWith("if [ -f /snapshots/.restored ]; then echo mark;")) {
-      const text = volume().get(".restored")?.data?.toString();
-      return { exitCode: 0, stdout: text === undefined ? "" : `mark\n${text}` };
+      return played;
     }
     const reset = /^printf '%s\\n' '([^']+)' > \/snapshots\/\.running\.tmp/.exec(script)?.[1];
     if (reset !== undefined) {
       volume().set(".running", file(`${reset}\n`));
       events.push(`running ${name(reset)}`);
-      return { exitCode: 0 };
-    }
-    if (script === "rm -f /snapshots/.restored") {
-      volume().delete(".restored");
-      events.push("unmark");
       return { exitCode: 0 };
     }
     const from = /(?:--single-transaction|-xpf) \/snapshots\/([0-9A-Za-z]+)\//.exec(script)?.[1];
@@ -215,8 +214,9 @@ async function world(
   const run = (options: Omit<RollbackOptions, "services"> = {}) =>
     rollback(deps, { ...options, services });
   /** `opscrew restore <id>` in this Portainer. */
-  const restore = (id: string) =>
+  const restore = (id: string, only?: string) =>
     restoreSnapshot(deps, id, {
+      ...(only === undefined ? {} : { only }),
       services: {
         github,
         ...(portainer.services.portainer ? { portainer: portainer.services.portainer } : {}),
@@ -316,6 +316,15 @@ const MARK = (world: World) => `${imageOf(world.b)}\n${WAY_OUT}\nrestored\n`;
 
 /** The mark while the data may be partly changed: no `restored` line, only the copy's restore. */
 const PARTIAL = (world: World, image = imageOf(world.b)) => `${image}\n${WAY_OUT}\n`;
+
+/** Before a mark of the rollback's: `parts` are partly changed, which keeps every version off. */
+const HELD = `${NO_VERSION_MARK}\n${WAY_OUT} --only db and ${WAY_OUT} --only sqlite\npartly\n`;
+
+/** The rollback's mark in `files`, without what says that data is partly changed; `""` for none. */
+function rollbacksMark(files: Map<string, FakeFile>): string {
+  const text = files.get(".restored")?.data?.toString() ?? "";
+  return text.startsWith(NO_VERSION_MARK) ? text.split("\n").slice(3).join("\n") : text;
+}
 
 /** What the snapshots volume notes of stopped containers and partly changed data (#571). */
 const noteOf = (world: World) => world.volume().get(STOPPED)?.data?.toString() ?? "";
@@ -549,7 +558,7 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(error.hint).toBe(
         `Once the cause is fixed, run \`${WAY_OUT}\`: it puts that copy back and removes /snapshots/.restored. Then run \`${STAGING} --resume\` and redeploy the stack in Portainer.`,
       );
-      expect(w.volume().get(".restored")?.data?.toString()).toBe(PARTIAL(w));
+      expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w));
       expect(appContainer(w).state).toBe("exited");
       expect(paused(w)).toEqual({
         "shop/staging": expect.objectContaining({ reason: "rollback" }),
@@ -570,23 +579,33 @@ describe.skipIf(!SH_AVAILABLE)(
       );
       expect(stuck.hint).toContain(`run \`${WAY_OUT}\`: it puts that copy back`);
       // The mark names the way out on its second line, which the stack's guard prints.
-      expect(w.volume().get(".restored")?.data?.toString()).toBe(PARTIAL(w));
+      expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w));
       expect(w.volume().get(".running")?.data?.toString()).toBe(`${imageOf(w.c)}\n`);
       w.redeploy(w.c);
       expect(w.events.at(-1)).toBe("refused c");
 
-      // Any rollback refuses, naming the way out.
-      const refused = await failure(w.run({ database: "keep" }));
-      expect(refused.message).toBe(
-        `staging's data in your Portainer is marked for ${shortImage(imageOf(w.b))} by a rollback that did not end (/snapshots/.restored), so OpsCrew starts no other rollback on it. Nothing was changed.`,
+      // While data is partly changed no version starts, so no rollback goes ahead at all (#571).
+      const held = await failure(w.run({ database: "keep" }));
+      expect(held.message).toBe(
+        "An earlier restore left db and sqlite partly changed in your Portainer, and no version may start on it, so OpsCrew does not roll back. Nothing was changed.",
       );
-      expect(refused.hint).toBe(`Run \`${WAY_OUT}\`.`);
+      expect(held.hint).toContain(
+        `Run \`${WAY_OUT} --only db\` and \`${WAY_OUT} --only sqlite\` first, then roll back again.`,
+      );
+      expect(w.github.dispatches).toHaveLength(1);
 
       // Another snapshot of the running version leaves the mark alone.
       const other = "20261011T100000Z";
       w.store(other, { ...about(other, w.c), kind: "manual", version: w.c.digest });
       expect(await w.restore(other)).toMatchObject({ id: other });
       expect(w.volume().get(".restored")?.data?.toString()).toBe(PARTIAL(w));
+
+      // Then the data is whole, and any rollback refuses, naming the rollback's way out.
+      const refused = await failure(w.run({ database: "keep" }));
+      expect(refused.message).toBe(
+        `staging's data in your Portainer is marked for ${shortImage(imageOf(w.b))} by a rollback that did not end (/snapshots/.restored), so OpsCrew starts no other rollback on it. Nothing was changed.`,
+      );
+      expect(refused.hint).toBe(`Run \`${WAY_OUT}\`.`);
 
       await w.restore(SAVED);
       expect(w.volume().has(".restored")).toBe(false);
@@ -639,12 +658,58 @@ describe.skipIf(!SH_AVAILABLE)(
 
         expect(refused.message).toContain("An earlier restore left db and sqlite partly changed");
         expect(refused.message).toContain("Nothing was changed.");
-        expect(w.volume().has(".restored")).toBe(false);
+        expect(w.volume().get(".restored")?.data?.toString()).toMatch(
+          new RegExp(
+            `^no version \\(a restore failed halfway\\)\\nopscrew restore ${SAVED}.*\\npartly\\n$`,
+          ),
+        );
         expect(refused.hint).toContain(`opscrew restore ${SAVED}`);
         expect(w.github.dispatches).toEqual([]);
         expect(appContainer(w).state).not.toBe("running");
       },
     );
+
+    it("ends the rollback too when its copy goes back part by part, as the note's commands go (#571)", async () => {
+      const w = await world();
+      failWith(w, "pg_restore", 2);
+      await failure(w.run({ database: "snapshot" }));
+      await w.restore(SAVED, "db");
+      expect(w.volume().get(".restored")?.data?.toString()).toContain(PARTIAL(w));
+      expect(appContainer(w).state).toBe("exited");
+      await w.restore(SAVED, "sqlite");
+      expect(w.volume().has(".restored")).toBe(false);
+      expect(appContainer(w)).toMatchObject({ image: imageOf(w.c), state: "running" });
+    });
+
+    it("takes back a mark that a cut left on whole data, before it dispatches (#571)", async () => {
+      const w = await world();
+      w.volume().set(".restored", file(HELD));
+      const result = await w.run({ database: "keep" });
+      expect(result).toMatchObject({ status: "deployed", database: { choice: "keep" } });
+      expect(w.atDispatch[0]?.marked).toBeUndefined();
+      expect(w.events.at(-1)).toBe("ran b");
+    });
+
+    it("puts the copy back when it can't note that the target's data is whole: no version would start (#571)", async () => {
+      const w = await world();
+      const start = w.docker.onStart;
+      let whole = false;
+      let left = 1;
+      w.docker.onStart = (each) => {
+        const script = each.cmd[2] ?? "";
+        whole ||= script.includes("'restored'");
+        if (whole && left > 0 && script.includes("mktemp")) {
+          left--;
+          return { exitCode: 1 };
+        }
+        return start?.(each);
+      };
+      const error = await failure(w.run({ database: "snapshot" }));
+      expect(error.message).toContain("OpsCrew put the data back as it was");
+      expect(w.volume().has(".restored")).toBe(false);
+      expect(w.github.dispatches).toEqual([]);
+      expect(appContainer(w)).toMatchObject({ image: imageOf(w.c), state: "running" });
+    });
 
     it("says nothing was changed once when the disk is too full for the copy", async () => {
       const w = await world();
@@ -852,7 +917,7 @@ describe.skipIf(!SH_AVAILABLE)(
 
       expect(stuck.hint).toContain(`run \`${WAY_OUT}\`: it puts that copy back`);
       // The mark names the same restore, not the rollback that followed the run.
-      expect(w.volume().get(".restored")?.data?.toString()).toBe(PARTIAL(w));
+      expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w));
       expect(w.volume().get(".running")?.data?.toString()).toBe(`${imageOf(w.c)}\n`);
       await w.restore(SAVED);
       expect(w.volume().has(".restored")).toBe(false);
@@ -868,7 +933,7 @@ describe.skipIf(!SH_AVAILABLE)(
 
       const stuck = await failure(w.run({ database: "snapshot" }));
       expect(stuck.hint).toContain(`run \`${WAY_OUT}\``);
-      expect(w.volume().get(".restored")?.data?.toString()).toBe(PARTIAL(w, imageOf(w.c)));
+      expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w, imageOf(w.c)));
       expect(w.github.files.get(`${DEPLOY_BRANCH}:compose.yaml`)).toContain(w.b.digest);
 
       // The restore puts the copy back but keeps b, which the branch names, off c's data.
@@ -1101,7 +1166,7 @@ describe.skipIf(!SH_AVAILABLE)(
 
     it("removes the mark before recording, and keeps the pending record when that fails", async () => {
       const w = await world();
-      failWith(w, "rm -f /snapshots/.restored", 1);
+      failWith(w, UNMARK, 1);
 
       const error = await failure(w.run({ database: "snapshot" }));
 

@@ -7,12 +7,12 @@
 import type { FakeContainer } from "@opscrew/connector-docker/testing";
 import type { PortainerClient } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
+import { IMAGES, NO_VERSION_MARK } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { controlApp } from "../app-control/run";
 import { portainerPlan } from "../testing";
-import { type PortainerWorld, portainerWorld, STOPPED } from "./__fixtures__/portainer";
+import { type PortainerWorld, portainerWorld, RESTORED, STOPPED } from "./__fixtures__/portainer";
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import { RUNNING, type ServiceEntry, stagingPlan } from "./__fixtures__/world";
 import { deleteSnapshot } from "./delete";
@@ -133,6 +133,8 @@ async function stored(services?: ServiceEntry[]) {
 function stackOf(world: PortainerWorld) {
   const stack = { id: 7, name: STACK, endpointId: 3, status: 1, deploymentStatus: [] };
   const calls: string[] = [];
+  /** The stack's file, and what Portainer's start does ({@link guarded}). */
+  const play: { file: string; start?: () => void } = { file: "services: {}" };
   const change = (what: string, status: number) => async () => {
     calls.push(what);
     stack.status = status;
@@ -145,7 +147,13 @@ function stackOf(world: PortainerWorld) {
       listStacks: async () => [{ ...stack }],
       getStack: async () => ({ ...stack }),
       stopStack: change("stop", 2),
-      startStack: change("start", 1),
+      getStackFile: async () => play.file,
+      startStack: async () => {
+        if (play.start === undefined) return change("start", 1)();
+        calls.push("start");
+        play.start();
+        return { ...stack };
+      },
     }) as unknown as PortainerClient;
   const control = (verb: "start" | "stop" | "restart") =>
     controlApp(world.deps, {
@@ -156,7 +164,7 @@ function stackOf(world: PortainerWorld) {
         sleep: async () => {},
       },
     });
-  return { stack, calls, control };
+  return { stack, calls, control, play };
 }
 
 type Setup = Awaited<ReturnType<typeof stored>>;
@@ -167,6 +175,63 @@ function noted(world: PortainerWorld): Record<string, string> {
   return Object.fromEntries(
     [...text.matchAll(/^part (\S+) (\S+)$/gm)].map(([, name = "", copy = ""]) => [name, copy]),
   );
+}
+
+/** The mark that keeps versions off the data, as the stack's guard reads it. */
+const marked = (world: PortainerWorld) => world.volume().get(RESTORED)?.data?.toString();
+
+/** Writes `text` as the file `name` of the snapshots volume. */
+function write(world: PortainerWorld, name: string, text: string): void {
+  const data = Buffer.from(text);
+  world.volume().set(name, { type: "file", mode: 0o600, uid: 0, gid: 0, data });
+}
+
+/** The mark while `commands` are what puts partly changed data back. */
+const HELD = (...commands: string[]) =>
+  `${NO_VERSION_MARK}\n${commands.map((each) => `opscrew restore ${each}`).join(" and ")}\npartly\n`;
+
+/** The version the stack ran last, and names. */
+const IMAGE = `ghcr.io/acme/shop@sha256:${RUNNING}`;
+
+/**
+ * The stack stopped in Portainer, which removed its containers, with the check of the snapshot before
+ * a release in its file. Its start makes them all again and ends as Portainer's does when that check
+ * refuses: the services up, everything after the check never started, and an error.
+ */
+function guarded(s: Setup, image = IMAGE): void {
+  const { world, stack, play } = s;
+  const old = [...world.docker.containers.values()];
+  const app = s.of("app");
+  world.docker.containers.clear();
+  stack.status = 2;
+  write(world, ".running", `${IMAGE}\n`);
+  play.file = [
+    "services:",
+    "  snapshot: { restart: 'no', command: 'if [ -f /snapshots/.restored ]' }",
+    ...["db", "kafka", "app", "caddy"].map((name) => `  ${name}: { restart: unless-stopped }`),
+  ].join("\n");
+  play.start = () => {
+    const make = (from: FakeContainer, service: string, state: string, startedAt?: string) => {
+      const id = `${service}-again`.padEnd(64, "0");
+      const { startedAt: _, ...rest } = from;
+      const labels = { ...from.labels, "com.docker.compose.service": service };
+      world.docker.containers.set(id, {
+        ...rest,
+        id,
+        labels,
+        state,
+        ...(startedAt === undefined ? {} : { startedAt }),
+      });
+    };
+    for (const each of old) {
+      const service = each.labels["com.docker.compose.service"] ?? "";
+      if (service !== "app") make(each, service, "running", "2026-10-12T00:00:00Z");
+    }
+    for (const service of ["app", "caddy"]) make({ ...app, image }, service, "created");
+    make({ ...app, image: IMAGES.busybox.ref }, "snapshot", "exited", "2026-10-12T00:00:00Z");
+    stack.status = 4;
+    throw new OpsCrewError("PROVIDER_ERROR", 'service "snapshot" didn\'t complete successfully');
+  };
 }
 
 const ALL = { db: FIRST, kafka: FIRST, sqlite: FIRST };
@@ -330,6 +395,240 @@ describe.skipIf(!SH_AVAILABLE).each(Object.keys(WHO) as Who[])(
     });
   },
 );
+
+describe.skipIf(!SH_AVAILABLE)("the mark that keeps every version off partly changed data", () => {
+  it("is there before any data changes, for as long as a part is listed, and names what is left", async () => {
+    const s = await stored();
+    const seen: (string | undefined)[] = [];
+    const play = s.world.docker.onStart;
+    s.world.docker.onStart = (each) => {
+      if (/pg_restore|-xpf/.test(each.cmd[2] ?? "")) seen.push(marked(s.world));
+      if (each.id === s.of("app").id) seen.push(marked(s.world));
+      return play?.(each);
+    };
+    await s.restore(OLD);
+    expect(seen).toEqual([HELD(FIRST), HELD(FIRST), HELD(FIRST), undefined]);
+    expect(marked(s.world)).toBeUndefined();
+
+    const failed = await stuck("OpsCrew");
+    expect(marked(failed.world)).toBe(HELD(FIRST));
+    await failed.restore(FIRST, "sqlite");
+    expect(marked(failed.world)).toBe(HELD(`${FIRST} --only db`, `${FIRST} --only kafka`));
+    await failed.restore(FIRST);
+    expect(marked(failed.world)).toBeUndefined();
+  });
+
+  it("leaves a rollback's own mark beneath it, which is back once the data is whole", async () => {
+    const s = await stored();
+    const own = `${IMAGE}\nopscrew restore 20261010T000000Z\nrestored\n`;
+    write(s.world, RESTORED, own);
+    s.of("app").state = "exited";
+    s.broken.add("pg_restore");
+    await failure(s.restore(OLD));
+    expect(marked(s.world)).toBe(HELD(FIRST) + own);
+    s.broken.clear();
+    await s.restore(FIRST);
+    expect(marked(s.world)).toBe(own);
+    expect(s.of("app").state).toBe("exited");
+    expect(s.world.deps.reporter.text()).toContain("Run `opscrew restore 20261010T000000Z`.");
+  });
+
+  it("changes nothing when it can't be written: no part is listed, and the app runs again", async () => {
+    const s = await stored();
+    const play = s.world.docker.onStart;
+    s.world.docker.onStart = (each) =>
+      (each.cmd[2] ?? "").includes("partly") ? { exitCode: 1 } : play?.(each);
+    const error = await failure(s.restore(OLD));
+    expect(error.message).toContain("and changed nothing; the app runs again.");
+    expect(noted(s.world)).toEqual({});
+    expect(marked(s.world)).toBeUndefined();
+  });
+
+  it.each(["restart", "restore", "snapshot"] as const)(
+    "is taken back by %s when a cut left it on whole data",
+    async (how) => {
+      const s = await stored();
+      write(s.world, RESTORED, HELD(FIRST));
+      if (how === "restart") {
+        let atStart: string | undefined = "none";
+        s.play.start = () => {
+          atStart = marked(s.world);
+          s.stack.status = 1;
+        };
+        await s.control("restart");
+        expect(atStart).toBeUndefined();
+      } else if (how === "restore") await s.restore(OLD);
+      else await s.take();
+      expect(marked(s.world)).toBeUndefined();
+    },
+  );
+
+  it("is written by the next command for a list from before OpsCrew had it", async () => {
+    const s = await stuck("OpsCrew");
+    s.world.volume().delete(RESTORED);
+    await s.take();
+    expect(marked(s.world)).toBe(HELD(FIRST));
+    expect(noted(s.world)).toEqual(ALL);
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("opscrew start of a stopped stack on partly changed data", () => {
+  it("brings the databases up, not the app, and the restore it names then starts the app", async () => {
+    const s = await stuck("OpsCrew");
+    s.world.volume().delete(RESTORED);
+    guarded(s);
+    const asked = s.world.handler.requests.length;
+    const from = s.world.deps.reporter.text().length;
+    const result = await s.control("start");
+    expect(s.calls).toEqual(["start"]);
+    // Written before the start, also for a list from before OpsCrew had the mark.
+    expect(marked(s.world)).toBe(HELD(FIRST));
+    expect(result.changed).toBe(true);
+    expect(result.summary).toContain(
+      `db and kafka run, and the app, its workers and cron stay down, as their data is still partly changed. Now run \`opscrew restore ${FIRST}\`: the app starts once all of it is back.`,
+    );
+    expect(s.world.handler.requests.at(asked)?.details).toContain(
+      "the stack's own check keeps the app, its workers and cron from starting until that data is back",
+    );
+    expect(said(s, from)).toContain("partly changed in your Portainer, so only the stack's");
+    expect(s.of("app").state).toBe("created");
+    expect(noted(s.world)).toEqual(ALL);
+
+    // The databases run now: there is nothing more to start before the restore.
+    const again = await failure(s.control("start"));
+    expect(again.hint).toContain(`Put the data from just before that restore back: run \`opscrew`);
+
+    await s.restore(FIRST);
+    expect([...s.data.values()]).toEqual(["now", "now", "now"]);
+    expect(s.of("app").state).toBe("running");
+    expect(s.of("caddy").state).toBe("running");
+    expect(s.of("snapshot").state).toBe("exited");
+    expect(marked(s.world)).toBeUndefined();
+  });
+
+  it("leaves a version that never ran to the stack's own steps, after the restore", async () => {
+    const s = await stuck("OpsCrew");
+    guarded(s, `ghcr.io/acme/shop@sha256:${"9".repeat(64)}`);
+    const { summary } = await s.control("start");
+    expect(summary).toContain(
+      `\`opscrew restore ${FIRST}\`, then \`opscrew restart\` to start the app.`,
+    );
+    await s.restore(FIRST);
+    expect(s.of("app").state).toBe("created");
+    expect(s.world.deps.reporter.text()).toContain(START);
+    s.play.start = undefined;
+    expect((await s.control("restart")).changed).toBe(true);
+  });
+
+  it("stops an app that started all the same, and says so", async () => {
+    const s = await stuck("OpsCrew");
+    guarded(s);
+    const start = s.play.start;
+    s.play.start = () => {
+      try {
+        start?.();
+      } finally {
+        s.of("app").state = "running";
+      }
+    };
+    const error = await failure(s.control("start"));
+    expect(error.message).toContain("so OpsCrew stopped the app again");
+    expect(error.hint).toContain(`opscrew restore ${FIRST}`);
+    expect(s.of("app").state).toBe("exited");
+  });
+
+  it("gives Portainer's own error when it made no container of the app", async () => {
+    const s = await stuck("OpsCrew");
+    guarded(s);
+    s.play.start = () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "no space left on device");
+    };
+    expect((await failure(s.control("start"))).message).toContain("no space left on device");
+  });
+
+  it("says which service did not start on its partly changed files", async () => {
+    const s = await stuck("OpsCrew");
+    guarded(s);
+    const start = s.play.start;
+    s.play.start = () => {
+      try {
+        start?.();
+      } finally {
+        s.of("kafka").state = "exited";
+      }
+    };
+    const { summary } = await s.control("start");
+    expect(summary).toContain("db runs, and the app");
+    expect(s.world.deps.reporter.text()).toContain(
+      "kafka did not start: partly changed files can be why.",
+    );
+  });
+
+  it("refuses a restart, naming start; and stop says that start works", async () => {
+    const s = await stuck("OpsCrew");
+    guarded(s);
+    const error = await failure(s.control("restart"));
+    expect(error.hint).toContain("Run `opscrew start`, which starts the stack's databases without");
+    s.stack.status = 1;
+    const from = s.world.deps.reporter.text().length;
+    await s.control("stop");
+    expect(said(s, from)).toContain("`opscrew start` brings them up again without the app");
+  });
+
+  it("without the stack's check: refuses, and every text says what isn't protected", async () => {
+    const s = await stuck("OpsCrew");
+    s.broken.add("pg_restore");
+    const again = await failure(s.restore(OLD));
+    expect(again.hint).toContain("this stack has no check that keeps a deploy");
+    s.stack.status = 2;
+    const error = await failure(s.control("start"));
+    expect(s.calls).toEqual([]);
+    expect(error.hint).toContain(
+      "this stack has no check that keeps the app from starting with them, so the app will run on that data until the restore stops it",
+    );
+    expect(error.hint).not.toContain("containers there");
+    s.stack.status = 1;
+    await s.control("stop");
+    expect(s.world.deps.reporter.text()).toContain("so put that data back before you stop it");
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("a SQLite volume that was empty", () => {
+  /** The next copy of SQLite's volume finds nothing in it, which its script says with exit 3. */
+  const emptied = async () => {
+    const s = await stored();
+    s.world.copies.set("sqlite.tar", 3);
+    return s;
+  };
+  const wiped = (s: Setup) =>
+    s.world.ran.filter((each) => each.cmd[2] === "find /data -mindepth 1 -delete").length;
+
+  it("is recorded as empty, and a put-back empties it", async () => {
+    const s = await emptied();
+    s.broken.add(`/snapshots/${OLD}/sqlite.tar`);
+    const error = await failure(s.restore(OLD));
+    expect(error.message).toContain("nothing changed");
+    expect(wiped(s)).toBe(1);
+    const about = JSON.parse(s.world.volume().get(`${FIRST}/about.json`)?.data?.toString() ?? "");
+    expect(about.services).toContainEqual({
+      name: "sqlite",
+      kind: "sqlite",
+      skipped: true,
+      empty: true,
+    });
+    expect(s.of("app").state).toBe("running");
+  });
+
+  it("is emptied by a restore of that copy, whole or alone", async () => {
+    for (const only of [undefined, "sqlite"]) {
+      const s = await emptied();
+      await s.restore(OLD);
+      expect(wiped(s)).toBe(0);
+      await s.restore(FIRST, only);
+      expect(wiped(s)).toBe(1);
+    }
+  });
+});
 
 describe.skipIf(!SH_AVAILABLE)("a service whose partly changed files it can't read", () => {
   /** A queue's Valkey that crashes on partly changed files, left like that by a restore. */

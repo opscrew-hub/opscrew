@@ -26,6 +26,7 @@ import { SQLITE_COPY } from "../workflow/snapshots";
 import { portainerTestPlan } from "./__fixtures__/plans";
 import {
   fillPortainerStack,
+  NO_VERSION_MARK,
   PORTAINER_IMAGE_PLACEHOLDER,
   PORTAINER_RELEASE_PLACEHOLDER,
   portainerServiceEnvironment,
@@ -980,6 +981,18 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
         status: 0,
         stdout: "",
       });
+    });
+
+    it("lets no version start while a restore's data is partly changed, naming the restore (#571)", () => {
+      for (const image of [IMAGE, OLD, "ghcr.io/acme/shop:latest"]) {
+        const result = finalize(NO_VERSION_MARK, { OPSCREW_APP_IMAGE: image });
+        expect(result.status, image).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain(
+          `restored this stack's data for no version (a restore failed halfway), so no other version starts on it`,
+        );
+        expect(result.stderr).toContain(`run ${RESTORE} on the computer that ran it`);
+      }
     });
 
     it("lets the image the data was restored for start, by its digest", () => {
