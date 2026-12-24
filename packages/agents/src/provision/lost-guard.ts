@@ -19,13 +19,13 @@ import { placeWords } from "../retarget/sides";
 import { hasDeployment } from "../shared/server-address";
 import type { SavedPlan } from "./types";
 
-/** True when the app ran on a server OpsCrew created, with data of its own there. */
+/**
+ * True when the app's server, one OpsCrew created, can have held data of the app. A plan that names
+ * no first deploy counts too: older versions didn't record it, nor does a deploy that provision
+ * never saw answer.
+ */
 export function heldData(plan: DeployPlan): boolean {
-  const { deployment, target } = plan;
-  if (!isCloudTarget(target) || !hasDeployment(plan)) return false;
-  // Nothing was ever deployed there, or nothing of the app was kept there.
-  if (deployment.firstDeployAt === undefined && deployment.placement === undefined) return false;
-  return lostParts(plan).length > 0;
+  return isCloudTarget(plan.target) && hasDeployment(plan) && lostParts(plan).length > 0;
 }
 
 /** True when `saved` creates the app's own server again, after the app ran on one with its data. */
@@ -48,6 +48,7 @@ export function lostServerNotes(
   if (!remakesLostServer(plan, saved)) return [];
   const { name } = plan.app;
   const parts = listText(lostParts(plan).map(partWords));
+  const held = plan.deployment.firstDeployAt === undefined ? "It can have held" : "It held";
   try {
     refuseLostForGood(plan, flags);
   } catch (error) {
@@ -58,7 +59,7 @@ export function lostServerNotes(
   }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `The server ${name} ran on is gone from ${placeWords(plan.target)}, and this plan would put a new, empty one in its place. It held ${parts}, so OpsCrew doesn't do that by itself. Nothing was changed.`,
+    `The server ${name} ran on is gone from ${placeWords(plan.target)}, and this plan would put a new, empty one in its place. ${held} ${parts}, so OpsCrew doesn't do that by itself. Nothing was changed.`,
     {
       hint: `Run \`opscrew retarget --to ${plan.target.provider} ${LOST_FLAG}${flags}\`: it makes sure that the old server is gone, tells you what comes back and what is lost, and then sets ${name} up on a new one.`,
     },
