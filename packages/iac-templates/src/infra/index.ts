@@ -86,6 +86,7 @@ export {
 } from "./created-server";
 export { FIRST_BOOT_LOG } from "./first-boot";
 export { lostLayout, MOVE_LAYOUTS, type MoveLayoutName, moveLayout } from "./layouts";
+export { ambiguousMoves, followMoves, type MoveStatement, moveStatements } from "./moved";
 export {
   managesPortainerRecords,
   PORTAINER_WEBHOOK_PATH,

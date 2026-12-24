@@ -14,6 +14,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { writePromotion } from "../promote/record";
 import { readServerAddresses } from "../shared";
+import { recordApprovedControllerHash } from "../status/controllers";
 import {
   ED25519,
   freshFacts,
@@ -55,6 +56,37 @@ const comeBack = (w: LostWorld) => {
   w.ports.set(SSH, "open");
   w.old.back = true;
 };
+
+/** What `w`'s move to a Portainer needs, with the version recorded last; the options that start it. */
+async function toPortainer(w: LostWorld): Promise<RetargetOptions> {
+  w.services.portainer = portainerServices(w.hosts.docker(PORTAINER));
+  w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
+  w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+  w.deps.env.OPSCREW_GHCR_READ_TOKEN = fakeSecret("github-token", "ghcr read token");
+  w.deps.env.OPSCREW_REPO_READ_TOKEN = fakeSecret("github-token", "repo read token");
+  // Nothing builds the app for a Portainer, so it starts with the version recorded last.
+  await writePromotion(w.paths, {
+    digest: `sha256:${"a".repeat(64)}`,
+    source: "staging",
+    runUrl: "https://github.com/acme/shop/actions/runs/7",
+    at: "2026-10-01T10:00:00.000Z",
+    services: ["db"],
+  });
+  return {
+    ...w.lose,
+    to: "portainer",
+    portainer: {
+      url: PORTAINER_URL,
+      certFingerprint: PORTAINER_CERT.fingerprint,
+      environmentId: 3,
+      environmentName: "local",
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "caddy" },
+    },
+    portainerAddress: { ipv4: NEW_IPV4 },
+  };
+}
 
 describe.skipIf(!git)("a promoted app whose own server is lost", () => {
   it("moves to a cloud server, and finishes, without one call to the old server", async () => {
@@ -455,34 +487,9 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
 
   it("undoes a move to a Portainer whose app is not there yet: the secrets name the lost server again", async () => {
     const w = await lostWorld();
-    w.services.portainer = portainerServices(w.hosts.docker(PORTAINER));
-    w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
-    w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
-    w.deps.env.OPSCREW_GHCR_READ_TOKEN = fakeSecret("github-token", "ghcr read token");
-    w.deps.env.OPSCREW_REPO_READ_TOKEN = fakeSecret("github-token", "repo read token");
-    // Nothing builds the app for a Portainer, so it starts with the version recorded last.
-    await writePromotion(w.paths, {
-      digest: `sha256:${"a".repeat(64)}`,
-      source: "staging",
-      runUrl: "https://github.com/acme/shop/actions/runs/7",
-      at: "2026-10-01T10:00:00.000Z",
-      services: ["db"],
-    });
+    const portainer = await toPortainer(w);
     crashOn(w, "point deploy secrets");
-    const stopped = await broken(w, {
-      ...w.lose,
-      to: "portainer",
-      portainer: {
-        url: PORTAINER_URL,
-        certFingerprint: PORTAINER_CERT.fingerprint,
-        environmentId: 3,
-        environmentName: "local",
-        arch: "amd64",
-        redeploy: "updater",
-        web: { mode: "caddy" },
-      },
-      portainerAddress: { ipv4: NEW_IPV4 },
-    });
+    const stopped = await broken(w, portainer);
     expect(stopped).toContain("interrupted");
     expect((await planOf(w)).retarget?.step).toBe("created");
     expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
@@ -491,6 +498,22 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
     expect(w.github.runs).toEqual([]);
     expect(w.touched).toEqual([]);
   });
+
+  it.each([true, false])(
+    "at a Portainer, says that the lost server may have gone back from the version it starts (crash-loop rollback: %s)",
+    async (goesBack) => {
+      const w = await lostWorld();
+      // The plan has it no more, as a Portainer takes none, but no provision removed it since.
+      if (goesBack) await recordApprovedControllerHash(w.paths, "crash-loop", "f".repeat(64));
+      const portainer = await toPortainer(w);
+      w.handler.answer = () => false;
+      await broken(w, portainer);
+      const details = w.handler.requests.find(isLost)?.details ?? "";
+      // The app follows a branch, but nothing builds it there: a version on record starts.
+      expect(details).toContain(`sha256:${"a".repeat(64)}`);
+      expect(details.includes("may have gone back from that version by itself")).toBe(goesBack);
+    },
+  );
 
   it("stops when the old server answers before anything exists on the new side", async () => {
     const w = await lostWorld();

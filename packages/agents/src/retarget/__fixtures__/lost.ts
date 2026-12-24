@@ -448,6 +448,15 @@ async function publishInfrastructure(
   await h.git(h.root, "push", "-q", h.bare, "HEAD:refs/heads/main");
 }
 
+/** `plan` with the crash-loop rollback on, as a world's `change`. */
+export const withCrashLoopRollback = (plan: PlanWithoutNetwork): PlanWithoutNetwork => ({
+  ...plan,
+  scaling: DeployPlanSchema.parse({
+    ...plan,
+    scaling: { crashLoopRollback: { app: plan.app.name, environment: "prod" } },
+  }).scaling,
+});
+
 export type LostWorld = Awaited<ReturnType<typeof lostWorld>>;
 
 /** SSH at the lost server's address, as the look for it asks. */

@@ -33,6 +33,7 @@ import {
   lostWorld,
   planOf,
   snapshot,
+  withCrashLoopRollback,
 } from "./__fixtures__/lost";
 import { DB_PASSWORD } from "./__fixtures__/pairs";
 import { isServerLostRequest } from "./lost";
@@ -234,6 +235,22 @@ describe.skipIf(!git)("a rollback before the server was lost", () => {
     expect(kept["shop/prod"]).toMatchObject({ reason: "rollback", image: PINNED });
     expect(w.touched).toEqual([]);
   });
+
+  it.each([true, false])(
+    "may be one the lost server went back from, which the approval says (crash-loop rollback: %s)",
+    async (goesBack) => {
+      const w = await lostWorld({
+        change: goesBack ? withCrashLoopRollback : (plan) => plan,
+      });
+      w.github.registry.build(PINNED, { runId: 501, commit: "1".repeat(40) });
+      pauses(w, pause);
+      w.handler.answer = () => false;
+      await broken(w, w.lose);
+      const details = lostAsk(w) ?? "";
+      expect(details).toContain("the version it was rolled back to: ");
+      expect(details.includes("may have gone back from that version by itself")).toBe(goesBack);
+    },
+  );
 
   it("is refused before anything is created when that version can't run on the new server", async () => {
     const w = await lostWorld();

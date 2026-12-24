@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { duplexPair, Readable } from "node:stream";
 import {
@@ -48,7 +48,15 @@ import {
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES, MOVE_WAITING, sharedResources } from "@opscrew/iac-templates";
+import {
+  ambiguousMoves,
+  followMoves,
+  IMAGES,
+  MOVE_WAITING,
+  type MoveStatement,
+  moveStatements,
+  sharedResources,
+} from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   CloudProviderSchema,
@@ -208,8 +216,8 @@ interface FakeConfig {
   variables: Set<string>;
   /** The root's own resources (`resource "<type>" "<name>"`), by address. */
   root: Set<string>;
-  /** The root's own resources a `moved` block takes into `module.server`, by address. */
-  rootMoved: Set<string>;
+  /** Every `moved` block, the root's and its modules' own, with absolute addresses. */
+  moves: MoveStatement[];
   /** `module.server` is given the root's key instead of making its own. */
   borrows: boolean;
 }
@@ -241,13 +249,25 @@ async function readConfig(dir: string): Promise<FakeConfig> {
     ...(live ? { live: live[1] as ModuleName } : {}),
     variables: new Set([...variables.matchAll(/variable "(\w+)"/g)].map((v) => v[1] as string)),
     root: new Set([...main.matchAll(/^resource "(\w+)" "(\w+)"/gm)].map((m) => `${m[1]}.${m[2]}`)),
-    rootMoved: new Set(
-      [...main.matchAll(/moved \{\s*from\s*=\s*(\w+\.\w+)\s*to\s*=\s*module\.server\./g)]
-        .map((m) => m[1] as string)
-        .filter((from) => !from.startsWith("module.")),
-    ),
+    moves: await moveStatements([main], async (source) => {
+      const folder = join(dir, source);
+      const files = (await readdir(folder)).filter((file) => file.endsWith(".tf"));
+      return Promise.all(files.map((file) => readFile(join(folder, file), "utf8")));
+    }),
     borrows: /^module "server" \{$[^}]*?^ {2}ssh_key_id\s/m.test(main),
   };
+}
+
+/** Refuses what an engine's plan refuses (and its `validate` doesn't): two moves of one address. */
+function requireClearMoves({ moves }: FakeConfig): void {
+  const [address] = ambiguousMoves(moves);
+  if (address === undefined) return;
+  throw new Error(
+    `Error: Ambiguous move statements\n\nTwo moved blocks name ${address}: ${moves
+      .filter(({ from, to }) => from === address || to === address)
+      .map(({ from, to }) => `${from} to ${to}`)
+      .join(", ")}`,
+  );
 }
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -384,6 +404,14 @@ export class FakeMoveEngine implements IacEngine {
     if (atRoot ?? (previous ?? server)?.provider !== extra.provider) {
       this.#rooted.add(extra.provider);
     }
+  }
+
+  /**
+   * The app has a server at `provider` that stays in its plan, and its own server was somewhere
+   * else: the root holds what they share there.
+   */
+  holdAtRoot(provider: CloudProvider): void {
+    this.#rooted.add(provider);
   }
 
   /** What the root itself holds in the state: `<type>.<name>`, with its provider. */
@@ -545,7 +573,8 @@ export class FakeMoveEngine implements IacEngine {
       if (config.root.has(address)) continue;
       const own = `module.server.${address}[0]`;
       if (!effect.unshares.includes(provider)) effect.unshares.push(provider);
-      if (config.rootMoved.has(address)) {
+      // Anywhere but at the module's own address, the move saves nothing: it is deleted and made.
+      if (followMoves(config.moves, address) === own) {
         effect.moved.push({ from: address, to: own, type: resource[0] });
         continue;
       }
@@ -664,7 +693,9 @@ export class FakeMoveEngine implements IacEngine {
   /** A refresh-only plan: what of the state its provider doesn't find. It changes nothing. */
   async #look(dir: string, planFile: string): Promise<PlanSummary> {
     if (this.failLook !== undefined) throw this.failLook;
-    for (const [m, p] of (await readConfig(dir)).modules) {
+    const config = await readConfig(dir);
+    requireClearMoves(config);
+    for (const [m, p] of config.modules) {
       if (!this.#installed.has(`${m}:${p}`)) {
         throw new Error(`Module not installed: module.${m} (run init)`);
       }
@@ -755,6 +786,7 @@ export class FakeMoveEngine implements IacEngine {
     if (options.destroy) throw new Error("a move never plans a whole-root destroy");
     if (options.refreshOnly === true) return this.#look(dir, planFile);
     const config = await readConfig(dir);
+    requireClearMoves(config);
     this.#refreshed = options.env?.TF_CLI_ARGS_plan !== "-refresh=false";
     const effect = this.#compute(config, options.vars ?? {}, options.env);
     this.tamper?.(effect);

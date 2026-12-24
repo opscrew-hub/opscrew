@@ -42,6 +42,7 @@ import {
   ownRunner,
   ScriptedApprovalHandler,
 } from "../testing";
+import { NEW_IPV4 as PAIR_NEW_IPV4, type PairHarness, pairHarness } from "./__fixtures__/pairs";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import {
@@ -697,3 +698,116 @@ describe.skipIf(!findExecutable("git"))(
 /** The network host plans applied on `host`. */
 const net = (hosts: ReturnType<typeof cloudHosts>, host: string) =>
   appliesOf(hosts, "network", host);
+
+/**
+ * A move from the user's own server to Hetzner at step `switched`, of an app whose database is on
+ * the extra server `data`, at Hetzner already: the root holds the deploy key both use there.
+ */
+async function ownToDatasProvider(interactive = true) {
+  const h = await pairHarness("own", "hetzner", { step: "switched", dns: "none" });
+  h.deps.interactive = interactive;
+  h.hosts.host(PAIR_NEW_IPV4).caddy = true;
+  const { network: _none, retarget, ...base } = h.plan;
+  if (retarget === undefined) throw new Error("no move");
+  const { servers } = splitPlan();
+  const before = networked(
+    {
+      ...base,
+      target: retarget.from.target,
+      servers,
+      services: base.services.map((s) => (s.name === "db" ? { ...s, server: "data" } : s)),
+    } as Omit<DeployPlan, "network">,
+    { app: { udpPortsInUse: [], wireguardInterfaces: [] } },
+  );
+  const started = startNetwork(
+    before.plan.network as NonNullable<DeployPlan["network"]>,
+    undefined,
+  );
+  const plan = DeployPlanSchema.parse({
+    ...before.plan,
+    target: h.plan.target,
+    network: started.network,
+    retarget: { ...retarget, from: { ...retarget.from, member: started.member } },
+  });
+  await writeArtifact("plan", h.paths.files.plan, plan);
+  await recordGeneratedEntries(h.deps, "network", before.privateKeys);
+  await recordMoveKey(h.deps, started.privateKey);
+  await updateServerAddresses(h.paths, (current) => ({
+    ...current,
+    servers: { data: { ipv4: DATA_IP } },
+  }));
+  h.engine.holdAtRoot("hetzner");
+  const member = (name: string) => plan.network?.members.find((m) => m.name === name);
+  const hosts = cloudHosts({
+    [PAIR_NEW_IPV4]: cloudFacts({ publicKey: member("app")?.publicKey }),
+    [DATA_IP]: cloudFacts({ publicKey: member("data")?.publicKey }),
+  });
+  return { h, plan, services: { ...h.services, serverHost: hosts.adapter } as RetargetServices };
+}
+
+describe.skipIf(!findExecutable("git"))(
+  "the deploy key of a provider the app moves to from the user's own server, with a server there",
+  () => {
+    const KEY = "hcloud_ssh_key.deploy";
+    const applies = (h: PairHarness) => h.events.filter((e) => e.type === "apply");
+
+    it("--finish gives it to the new server, and the next plan leaves it alone", async () => {
+      const { h, services } = await ownToDatasProvider();
+      expect(h.engine.serverResources()).toContain(KEY);
+      const done = await finishRetarget(h.deps, { services, confirm: async () => true });
+      expect(done).toMatchObject({ step: "finished", done: true });
+      expect(h.engine.serverResources()).not.toContain(KEY);
+      expect(h.engine.serverResources()).toContain(`module.server.${KEY}`);
+      // One plan, approved by its hash, that renames and does nothing else.
+      expect(applies(h)).toEqual([
+        expect.objectContaining({ creates: [], deletes: [], updates: [], moves: 1 }),
+      ]);
+      const [asked] = h.handler.requests.filter((r) => r.kind === "iac-apply");
+      expect(asked?.details).toContain("the app's other servers there use it too");
+      expect(asked?.details).not.toContain("gave up");
+      // What the next provision plans, from the files the finish left.
+      const plan = await h.engine.plan(
+        join(h.root, "opscrew/infra/prod"),
+        join(h.root, "next.tfplan"),
+      );
+      expect(plan.changes).toEqual([]);
+      expect(plan.moves).toBeUndefined();
+    });
+
+    it("a script stops at that plan's hash, and finishes once --approve names it", async () => {
+      const { h, services } = await ownToDatasProvider(false);
+      let result = await finishRetarget(h.deps, { services, confirm: async () => true });
+      const hashes: string[] = [];
+      while (!result.done && result.pendingPlanHash !== undefined && hashes.length < 9) {
+        expect(hashes).not.toContain(result.pendingPlanHash);
+        expect(applies(h)).toEqual([]);
+        hashes.push(result.pendingPlanHash);
+        result = await finishRetarget(h.deps, {
+          services,
+          confirm: async () => true,
+          approvePlanHash: result.pendingPlanHash,
+        });
+      }
+      expect(result).toMatchObject({ step: "finished", done: true });
+      expect(hashes).toContain(h.engine.applied[0]);
+      expect(h.engine.serverResources()).toContain(`module.server.${KEY}`);
+    });
+
+    it("refuses a plan that would do more than rename it", async () => {
+      const { h, services } = await ownToDatasProvider();
+      h.engine.tamper = (effect) => {
+        effect.changes.push({
+          address: "module.server_data.hcloud_server.this",
+          type: "hcloud_server",
+          name: "this",
+          provider: "registry.opentofu.org/hetznercloud/hcloud",
+          action: "delete",
+        });
+      };
+      await expect(
+        finishRetarget(h.deps, { services, confirm: async () => true }),
+      ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(applies(h)).toEqual([]);
+    });
+  },
+);
