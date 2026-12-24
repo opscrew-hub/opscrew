@@ -4,8 +4,19 @@
  * agents get from the bounds manifest; this package runs on servers and doesn't depend on it.
  */
 
-/** The formats a typed `writableConfigs` entry may name (spec FR-8902). */
-export type GameConfigFormat = "json" | "ini" | "properties" | "keyvalue";
+/** The formats a typed `writableConfigs` entry may name (spec FR-8902 and FR-8960). */
+export type GameConfigFormat =
+  | "json"
+  | "ini"
+  | "properties"
+  | "keyvalue"
+  | "cvars"
+  | "xml"
+  | "yaml"
+  | "armacfg"
+  | "sii"
+  | "toml"
+  | "lua";
 
 /** One value a field holds or a patch sets: a JSON scalar other than `null`. */
 export type FieldValue = string | number | boolean;
@@ -30,7 +41,7 @@ export type GameConfigField =
   | (GameConfigFieldBase & { readonly type: "number"; readonly min: number; readonly max: number })
   | (GameConfigFieldBase & {
       readonly type: "boolean";
-      /** The spellings of true and false in text formats; never set for `json`. */
+      /** The spellings of true and false; never set for `json`, `toml` and `lua`. */
       readonly text?: readonly [string, string];
     });
 
@@ -73,11 +84,16 @@ export interface ParsedConfig {
 
 /**
  * What an adapter finds at one granted pointer. `value` comes only with `set`; `invalid` is a wrong
- * type or an unsafe integer. The edit core adds `sensitive`, `redacted` and the limits check.
+ * type, an unsafe integer or a value the format can't place; `sensitive` is a value the file itself
+ * names as a secret (an XML element whose `name` is secret-shaped). The edit core adds `sensitive`
+ * for a value that holds one, `redacted` and the limits check.
  */
 export type FieldRead =
   | { readonly pointer: string; readonly state: "set"; readonly value: FieldValue }
-  | { readonly pointer: string; readonly state: "missing" | "invalid" | "ambiguous" };
+  | {
+      readonly pointer: string;
+      readonly state: "missing" | "invalid" | "ambiguous" | "sensitive";
+    };
 
 /** One format's parser and writer (plan.md D3, spec FR-8910 and FR-8911). */
 export interface GameConfigAdapter<Doc extends ParsedConfig = ParsedConfig> {
@@ -98,6 +114,8 @@ export interface GameConfigAdapter<Doc extends ParsedConfig = ParsedConfig> {
     set: ReadonlyMap<string, FieldValue>,
     fields: readonly GameConfigField[],
   ): Uint8Array | ConfigRefusal;
+  /** True when the file runs other files, which can override its settings (spec FR-8970). */
+  runsOtherFiles?(doc: Doc): boolean;
 }
 
 /** True when an adapter's result is a refusal rather than a document or bytes. */

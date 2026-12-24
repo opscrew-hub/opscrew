@@ -1,7 +1,8 @@
 /**
- * The key=value adapter (research.md R3, "key=value"). Each line is blank, a comment (`#` or `;`
- * first) or `key=value`; anything else, and a line ending in `\` that a reader could continue, is
- * refused with its line number. Values have no escapes and are written as they are.
+ * The key=value adapter (research.md R3, "key=value"). Each line is blank, a comment (`#`, `;` or
+ * `//` first) or `key=value`; anything else, and a setting ending in `\` that a reader could
+ * continue, is refused with its line number. Values have no escapes and are written as they are.
+ * In a file with `//` comments, a value holding ` //` can't be placed: it could end there.
  */
 import { type ConfigRefusal, type GameConfigAdapter, isConfigRefusal } from "./adapter";
 import {
@@ -17,7 +18,10 @@ import {
 import { parseGameConfigPointer } from "./pointer";
 
 /** A parsed key=value file. */
-export type KeyValueDoc = LineDoc;
+export interface KeyValueDoc extends LineDoc {
+  /** The file has `//` comment lines, so its reader may end a value at `//` too. */
+  slashes: boolean;
+}
 
 // The single-line checks legacy edits make today (`GAME_CONFIG_EDIT_CHECKS` in iac-templates): no
 // control characters or line separators, no `$`, backtick or `;`, and no `\` at the end.
@@ -28,15 +32,18 @@ function parse(bytes: Uint8Array): KeyValueDoc | ConfigRefusal {
   const file = scanLines(bytes);
   if (isConfigRefusal(file)) return file;
   const entries: LineEntry[] = [];
+  let slashes = false;
   for (const [index, { text }] of file.lines.entries()) {
     const trimmed = text.trim();
+    if (trimmed.startsWith("//")) slashes = true;
+    // Comments first: no reader continues one, whatever it ends in.
+    if (trimmed === "" || /^(?:[#;]|\/\/)/.test(trimmed)) continue;
     if (text.endsWith("\\")) return { code: "unsupported-content", line: index + 1 };
-    if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
     const span = splitKeyValue(text);
     if (!span) return { code: "unsupported-content", line: index + 1 };
     entries.push({ ...span, line: index, scope: "", quoted: false });
   }
-  return { format: "keyvalue", file, entries };
+  return { format: "keyvalue", file, entries, slashes };
 }
 
 /** `/<key>`, matched exactly. A key found more than once is `ambiguous`; a missing one goes last. */
@@ -48,13 +55,19 @@ function locate(doc: KeyValueDoc, pointer: string): LineSpot {
   const matches = doc.entries.filter((entry) => entry.key === key);
   const [only] = matches;
   if (!only) return { scope: "", key, at: doc.file.lines.length };
-  return matches.length === 1 ? only : "ambiguous";
+  if (matches.length > 1) return "ambiguous";
+  const value = doc.file.lines[only.line]?.text.slice(only.valueStart, only.valueEnd) ?? "";
+  return doc.slashes && /(?:^|\s)\/\//.test(value) ? "opaque" : only;
 }
 
 const lineRules: LineFormat<KeyValueDoc> = {
   parse,
   locate,
-  writable: (text) => text.length <= 1024 && text === text.trim() && !NOT_WRITABLE.test(text),
+  writable: (text, doc) =>
+    text.length <= 1024 &&
+    text === text.trim() &&
+    !NOT_WRITABLE.test(text) &&
+    !(doc.slashes && text.includes("//")),
 };
 
 /**

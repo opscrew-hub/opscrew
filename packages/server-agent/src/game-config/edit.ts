@@ -31,6 +31,7 @@ import {
   type ParsedConfig,
   type RefusalCode,
 } from "./adapter";
+import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { jsonAdapter } from "./json";
 import { keyValueAdapter } from "./keyvalue";
@@ -559,12 +560,13 @@ const NOT_REGULAR = new Set(["ELOOP", "EISDIR", "ENXIO"]);
 // The editor.
 // ---------------------------------------------------------------------------------------------
 
-/** The four adapters, by format (plan.md D3). */
-const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
+/** The adapters, by format (plan.md D3 and D9 to D12). */
+const ADAPTERS: Partial<Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>>> = {
   json: jsonAdapter,
   ini: iniAdapter,
   properties: propertiesAdapter,
   keyvalue: keyValueAdapter,
+  cvars: cvarsAdapter,
 };
 
 export interface GameConfigEditorOptions {

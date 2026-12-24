@@ -168,10 +168,14 @@ export interface LineDoc extends ParsedConfig {
   entries: LineEntry[];
 }
 
-/** Where a pointer leads: its entry, `ambiguous`, or a missing key and where it would go. */
+/**
+ * Where a pointer leads: its entry, `ambiguous`, `opaque` for a value whose end isn't sure, or a
+ * missing key and where it would go.
+ */
 export type LineSpot =
   | LineEntry
   | "ambiguous"
+  | "opaque"
   | {
       scope: string;
       key: string;
@@ -184,7 +188,7 @@ export interface LineFormat<Doc extends LineDoc> {
   parse(bytes: Uint8Array): Doc | ConfigRefusal;
   locate(doc: Doc, pointer: string): LineSpot;
   /** Whether a new value's text may be written, before any quotes are added. */
-  writable(text: string): boolean;
+  writable(text: string, doc: Doc): boolean;
 }
 
 function storedText(doc: LineDoc, entry: LineEntry): string {
@@ -201,6 +205,7 @@ export function readLines<Doc extends LineDoc>(
   return fields.map((field) => {
     const spot = format.locate(doc, field.pointer);
     if (spot === "ambiguous") return { pointer: field.pointer, state: "ambiguous" };
+    if (spot === "opaque") return { pointer: field.pointer, state: "invalid" };
     if (!("line" in spot)) return { pointer: field.pointer, state: "missing" };
     return { pointer: field.pointer, ...valueFromText(field, storedText(doc, spot)) };
   });
@@ -237,9 +242,10 @@ export function patchLines<Doc extends LineDoc>(
     if (!field) return { code: "not-granted" };
     if (field.access === "read") return { code: "read-only" };
     const text = textFromValue(field, value);
-    if (text === undefined || !format.writable(text)) return { code: "invalid-value" };
+    if (text === undefined || !format.writable(text, doc)) return { code: "invalid-value" };
     const spot = format.locate(doc, pointer);
     if (spot === "ambiguous") return { code: "ambiguous" };
+    if (spot === "opaque") return { code: "unsupported-content" };
     if ("line" in spot) {
       const line = doc.file.lines[spot.line]?.text ?? "";
       const raw = spot.quoted ? `"${text}"` : text;
