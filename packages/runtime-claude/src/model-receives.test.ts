@@ -277,7 +277,7 @@ describe("what the model receives from Claude Code", { timeout: 60_000 }, () => 
     expect(results[0]).toContain("OpsCrew could not mask this result, so it is not shown");
   });
 
-  it("gets no result as it is when the phase is cancelled during a call", async () => {
+  it("gets only masked results when the phase is cancelled during a call", async () => {
     const read: Call = ["Read", { file_path: path.join(root, "app.txt") }];
     const grep: Call = ["Grep", { pattern: "token", path: root, output_mode: "content" }];
     const { redact } = new Redactor();

@@ -129,8 +129,8 @@ const CREDENTIAL_HINT =
 export const PRE_TOOL_USE_TIMEOUT_SECONDS = 30 * 60;
 
 /**
- * Seconds the SDK waits for the post-tool hooks, after which it goes on with the result as it is:
- * far more than {@link POST_TOOL_USE_LIMIT_SECONDS}, after which OpsCrew holds the result back.
+ * Seconds the SDK waits for the post-tool hooks: far more than {@link POST_TOOL_USE_LIMIT_SECONDS},
+ * so OpsCrew always answers first.
  */
 export const POST_TOOL_USE_TIMEOUT_SECONDS = 10 * 60;
 
@@ -544,7 +544,7 @@ class PhaseRun<T> {
 
   /**
    * After a call: the audit line and the masked result. When masking fails or the phase is ending,
-   * Claude Code gets {@link withheld} in its place and stops, so no result goes on as it is.
+   * Claude Code gets {@link withheld} in its place and stops.
    */
   readonly #postToolUse: HookCallback = async (input, _id, { signal }): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") {
@@ -553,7 +553,7 @@ class PhaseRun<T> {
     const id = input.tool_use_id;
     this.#open.add(id);
     const deadline = performance.now() + POST_TOOL_USE_TIMEOUT_SECONDS * 1000;
-    // Claude Code waits for the answer no longer, so only ending it at once keeps the result back.
+    // Nobody waits for the answer any more: the phase ends at once.
     const onAbort = () => {
       if (!this.#ending) this.#stopped = UNMASKED_ERROR;
       this.#ending = true;
@@ -594,8 +594,7 @@ class PhaseRun<T> {
   };
 
   /**
-   * Ends the phase early. Claude Code sends the result of a call it is ended in the middle of once
-   * more as it is, so it is ended only when it has the masked result of each call that runs.
+   * Ends the phase early, once every call that runs has its masked result.
    */
   #end(): void {
     this.#ending = true;
@@ -1231,8 +1230,8 @@ function isAbortError(error: unknown): boolean {
 const KIND_FIELDS = new Set(["type", "mode"]);
 
 /**
- * A tool's result with {@link UNMASKED_RESULT} in place of each text. It keeps its form, since Claude
- * Code sends the original in place of a result whose form is not the tool's.
+ * A tool's result with {@link UNMASKED_RESULT} in place of each text, in the form the tool's
+ * results have.
  */
 function withheld(value: unknown, key = ""): unknown {
   if (typeof value === "string") {
