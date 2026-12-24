@@ -153,6 +153,10 @@ describe.each(["aws", "gcp"] as const)("a database made anew on %s (#540)", (id)
     engine.applied = 0;
     engine.pending = [change(DATABASE[id], "replace")];
     const before = store.get("DATABASE_URL");
+    await provision({ planOnly: true });
+    expect(deps.reporter.text()).toMatch(
+      /makes the app's database anew.*Nothing was changed.*opscrew secrets restore/s,
+    );
     await expect(provision()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(/makes the app's database anew.*Nothing was changed/s),

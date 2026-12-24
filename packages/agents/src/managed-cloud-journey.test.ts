@@ -978,12 +978,20 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
       await runDesign(deps, {});
       Object.assign(env, { APP_SECRET });
       const held = [...engine.resources];
-      engine.resources = held.filter((address) => !/service\.app$/.test(address));
+      engine.resources = [
+        ...held.filter((address) => !/service\.app$/.test(address)),
+        runs === "cloud-run" ? "google_compute_network.main" : "aws_vpc.main",
+      ];
+      const gone = /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s;
+      // Also when an apply that stopped left a state without outputs.
+      const { outputs } = engine;
+      engine.outputs = {};
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toMatch(gone);
+      engine.outputs = outputs;
       await provision();
       engine.resources = held;
-      expect(approvalOf(deps)).toMatch(
-        /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s,
-      );
+      expect(approvalOf(deps)).toMatch(gone);
       const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
       requests.length = 0;
       Object.assign(env, { APP_SECRET: "a-new-one" });
