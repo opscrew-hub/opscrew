@@ -884,9 +884,9 @@ can't place exactly:
   a line that a blank or comment line cuts off from its block. OpenRA ends a block at a blank line that isn't
   indented. A `#` starts a comment anywhere, unless it is written `\#`.
 
-**Unturned's file** is `Servers/<server id>/Config.txt` from Unturned 3.25.8.0. A server that comes from an
-older version, with a `Config.json`, uses `Config_<Difficulty>Difficulty.txt` in the same folder instead, such
-as `Config_NormalDifficulty.txt`. Grant the one that is there: once there is a `Config.txt`, the game reads
+**Unturned's file** is `Servers/<server id>/Config.txt` from Unturned 3.25.8.0. Before that
+version, and on a server that still has its old `Config.json`, it is `Config_<Difficulty>Difficulty.txt` in the
+same folder, such as `Config_NormalDifficulty.txt`. Grant the one that is there: once there is a `Config.txt`, the game reads
 that one and no longer the other. The game rewrites the file at each start and keeps your values, and a
 name without a value uses the game's own default.
 
