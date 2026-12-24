@@ -143,7 +143,7 @@ describe.skipIf(!SH_AVAILABLE)("a snapshot by hand in the user's Portainer", () 
     expect(about.services).toEqual([
       { name: "db", kind: "postgres", file: "db.dump", size: 15, image: IMAGES.postgres.ref },
       { name: "kafka", kind: "kafka", file: "kafka.tar", size: 17, image: IMAGES.kafka.ref },
-      { name: "sqlite", kind: "sqlite", skipped: true },
+      { name: "sqlite", kind: "sqlite", skipped: true, empty: true },
     ]);
     expect([...world.volume().keys()].some((path) => path.includes(".taking"))).toBe(false);
 
