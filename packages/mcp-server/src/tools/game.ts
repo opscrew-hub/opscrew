@@ -26,7 +26,7 @@ export function registerGameSettingsTool(
     {
       title: "Game settings files",
       description:
-        "List a game server's settings files, or with file one file's settings (name, type, access; never a value; secrets only counted). Read-only. The user grants some for the dashboard with `npx opscrew game settings <file> --allow <setting>`.",
+        "List a game server's settings files, or with file one file's settings (name, type, access; never a value; secrets and names without a value only counted). Read-only. The user grants some for the dashboard with `npx opscrew game settings <file> --allow <setting>`.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,

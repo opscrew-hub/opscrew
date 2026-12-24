@@ -19,6 +19,8 @@ export type ListedValue =
       readonly field: GameConfigField;
       /** False for a value the agents can read but not write. */
       readonly writable: boolean;
+      /** True for a name whose value the file leaves to the game: any stray word looks like one. */
+      readonly unset?: true;
     }
   | {
       /**
@@ -107,7 +109,9 @@ export function listGameConfig(
     const base = { pointer, access: "read" } as const;
     const text: GameConfigField = { ...base, type: "string", maxLength: ANY.maxLength };
     // Its type isn't in the file, and both games read a value as text first.
-    if (only === "unset") return { state: "listed", pointer, tokens, field: text, writable: true };
+    if (only === "unset") {
+      return { state: "listed", pointer, tokens, field: text, writable: true, unset: true };
+    }
     let field: GameConfigField = text;
     let [read] = adapter.read(doc, [text]);
     if (read?.state === "set" && TEXT_FORMATS.has(adapter.id)) {

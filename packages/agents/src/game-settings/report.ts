@@ -32,6 +32,8 @@ export interface GameSettingsFileReport {
   readonly format: GameConfigFormat;
   readonly settings: readonly GameSetting[];
   readonly hidden: number;
+  /** How many names have no value. They are never named: any word in the file looks like one. */
+  readonly withoutValue: number;
   readonly unplaced: number;
   readonly granted?: {
     readonly file: string;
@@ -112,6 +114,7 @@ export async function gameSettings(
     format: list.format,
     settings: list.settings,
     hidden: list.hidden,
+    withoutValue: list.withoutValue.size,
     unplaced: list.unplaced,
     ...(granted === undefined
       ? {}
@@ -165,14 +168,20 @@ export function renderGameSettings(report: GameSettingsReport, flag = ""): strin
       `See a file's settings with \`${command} <file>\`.`,
     ].join("\n");
   }
-  const { file, format, settings, hidden, unplaced, granted } = report;
+  const { file, format, settings, hidden, withoutValue, unplaced, granted } = report;
+  const home = file.root === "home" ? " --root home" : "";
   const lines = [
     settings.length === 0
-      ? `${file.path} (${format}) has no setting that a plan can grant.`
+      ? `${file.path} (${format}) has no setting ${withoutValue > 0 ? "with a value " : ""}that a plan can grant.`
       : `Settings in ${file.path} (${format}), ${settings.length}:`,
     ...table(settings.map((one) => [one.pointer, typeText(one)])),
     ...(hidden > 0
       ? [`${plural(hidden, "setting")} hidden: a secret, or named or shaped like one.`]
+      : []),
+    ...(withoutValue > 0
+      ? [
+          `${plural(withoutValue, "name")} without a value not shown, as a stray word looks the same. To grant one you know, name it: \`${command} <file>${home} --allow /<block>/<name>\`.`,
+        ]
       : []),
     ...(unplaced > 0
       ? [`${unplaced} left out: lists, blocks, and values that no grant can name.`]
@@ -187,7 +196,6 @@ export function renderGameSettings(report: GameSettingsReport, flag = ""): strin
         : `Added ${plural(added.length, "setting")} to ${granted.file}${kept.length > 0 ? `; ${kept.length} were already there` : ""}.`,
     );
   } else if (settings.length > 0) {
-    const home = file.root === "home" ? " --root home" : "";
     lines.push(
       "",
       `Let the dashboard edit some of them with \`${command} <file>${home} --allow <setting>\` (repeat --allow), or all with --allow-all.`,

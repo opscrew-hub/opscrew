@@ -456,8 +456,8 @@ interface GameSettingsFlags extends AppEnvFlags {
 const SETTINGS_HELP = [
   "",
   "Without a file it lists the files that could hold settings. With one it lists the settings in it,",
-  "by name and type; it never shows a value, and it leaves out names and values that look like",
-  "secrets. It reads the file on the game's server and changes nothing there.",
+  "by name and type; it never shows a value, and it only counts names and values that look like",
+  "secrets, and names without a value, which --allow still takes. It reads the file on the game's server and changes nothing there.",
   "",
   "--allow writes the chosen settings into opscrew/declared.yaml (for a game in Docker,",
   "opscrew/plan.yaml). They take effect with the next plan you approve.",
@@ -502,7 +502,7 @@ function registerSettings(game: Command, ctx: CliContext): void {
       "Let the dashboard edit this setting, named as the list names it; repeat it for more",
       collect,
     )
-    .option("--allow-all", "Let the dashboard edit every listed setting")
+    .option("--allow-all", "Let the dashboard edit every listed setting with a value")
     .option("--json", "Print the list, or why there is none, as JSON");
   addEnvOption(settings)
     .addHelpText("after", SETTINGS_HELP)

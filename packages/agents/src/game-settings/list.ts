@@ -33,6 +33,11 @@ export interface GameSettingsList {
   readonly settings: readonly GameSetting[];
   /** Values that are, hold or look like a secret. */
   readonly hidden: number;
+  /**
+   * Names without a value, by pointer. Any stray word in the file looks like one, a password too, so
+   * no output holds more than their number; a grant takes one the user names.
+   */
+  readonly withoutValue: ReadonlyMap<string, GameSetting>;
   /** Lists, blocks and values no grant can name or the format can't place. */
   readonly unplaced: number;
 }
@@ -52,11 +57,13 @@ export const isGameSettingsIssue = (
 ): result is GameSettingsIssue => "code" in result;
 
 /**
- * The formats of one game each. They read almost any text (an indented YAML file, say), so without
- * `--format` one counts only when no other format reads the file and its names look like a game's.
+ * The formats of one game each. They read almost any text (a list of words, say), so without
+ * `--format` one counts only when no other format reads the file, its names look like a game's and
+ * something in it is in a block, as the settings of both games are.
  */
 const OWN_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["unturned", "miniyaml"]);
 const OWN_POINTER = /^(?:\/[A-Za-z0-9_]+)+$/;
+const IN_BLOCK = /^\/.+\//;
 
 /** The formats whose extensions fit `path`. */
 export function gameConfigFormatsOf(path: string): GameConfigFormat[] {
@@ -141,14 +148,21 @@ function settingOf(
 
 /** The list of `values`. Of two pointers where one starts the other, a plan takes only one. */
 function settingsOf(values: readonly ListedValue[], format: GameConfigFormat): GameSettingsList {
-  const found: { readonly setting: GameSetting; readonly compared: readonly string[] }[] = [];
+  const found: {
+    readonly setting: GameSetting;
+    readonly compared: readonly string[];
+    readonly unset: boolean;
+  }[] = [];
   let hidden = 0;
   let unplaced = 0;
   for (const value of values) {
     const setting = settingOf(value, format);
     if (setting === "hidden") hidden++;
     else if (setting === "unplaced") unplaced++;
-    else found.push({ setting, compared: comparedGameConfigTokens(value.tokens, format) });
+    else {
+      const compared = comparedGameConfigTokens(value.tokens, format);
+      found.push({ setting, compared, unset: value.state === "listed" && value.unset === true });
+    }
   }
   const keyOf = (tokens: readonly string[]) => JSON.stringify(tokens);
   const starts = new Set(
@@ -157,7 +171,7 @@ function settingsOf(values: readonly ListedValue[], format: GameConfigFormat): G
     ),
   );
   const seen = new Set<string>();
-  const settings = found.filter(({ compared }) => {
+  const kept = found.filter(({ compared }) => {
     const key = keyOf(compared);
     if (starts.has(key) || seen.has(key)) return false;
     seen.add(key);
@@ -165,9 +179,12 @@ function settingsOf(values: readonly ListedValue[], format: GameConfigFormat): G
   });
   return {
     format,
-    settings: settings.map(({ setting }) => setting),
+    settings: kept.filter(({ unset }) => !unset).map(({ setting }) => setting),
+    withoutValue: new Map(
+      kept.filter(({ unset }) => unset).map(({ setting }) => [setting.pointer, setting]),
+    ),
     hidden,
-    unplaced: unplaced + found.length - settings.length,
+    unplaced: unplaced + found.length - kept.length,
   };
 }
 
@@ -203,16 +220,18 @@ export function listGameSettings(options: {
       lists.push({ list, reading });
     }
   }
-  const places = ({ list }: (typeof lists)[number]) => list.settings.length > 0;
+  const places = ({ list }: (typeof lists)[number]) =>
+    list.settings.length + list.withoutValue.size > 0;
   const isOwn = ({ list }: (typeof lists)[number]) => OWN_FORMATS.has(list.format);
+  const looksOwn = ({ settings, withoutValue }: GameSettingsList) => {
+    const pointers = [...settings.map(({ pointer }) => pointer), ...withoutValue.keys()];
+    return (
+      pointers.some((one) => IN_BLOCK.test(one)) && pointers.every((one) => OWN_POINTER.test(one))
+    );
+  };
   const general = lists.some((one) => !isOwn(one) && places(one));
   const counted = lists.filter(
-    (one) =>
-      format !== undefined ||
-      !isOwn(one) ||
-      (!general &&
-        places(one) &&
-        one.list.settings.every(({ pointer }) => OWN_POINTER.test(pointer))),
+    (one) => format !== undefined || !isOwn(one) || (!general && looksOwn(one.list)),
   );
   const some = counted.filter(places);
   const [first, ...others] = some.length > 0 ? some : counted;

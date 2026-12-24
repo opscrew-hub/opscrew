@@ -87,6 +87,20 @@ function* iniValues(doc: IniDoc): Generator<OutlinedValue> {
   }
 }
 
+/** The `=` or `:` at the end of a properties line that gives its name an empty value. */
+const SEPARATOR = /(?<!\\)[=:][ \t\f]*$/;
+
+function* propertiesValues(doc: PropertiesDoc): Generator<OutlinedValue> {
+  const groups = byName(doc.entries, ({ key }) => key);
+  for (const one of lineValues(doc)) {
+    const [entry] = groups.get(one.tokens[0] ?? "") ?? [];
+    const bare = entry?.value === "" && !SEPARATOR.test(doc.file.lines[entry.index]?.text ?? "");
+    // Java reads any line as a setting, so a name alone may be a stray word.
+    if (bare && one.only !== "kept") yield { ...one, only: entry.continued ? "kept" : "unset" };
+    else yield one;
+  }
+}
+
 function* lineValues(doc: KeyValueDoc | PropertiesDoc): Generator<OutlinedValue> {
   const groups = byName<{ readonly key: string; readonly continued?: boolean }>(
     doc.entries,
@@ -197,7 +211,9 @@ function* treeValues({ block }: TreeEntry, path: readonly string[]): Generator<O
     if (entry === undefined) continue;
     const tokens = [...path, entry.name];
     const { value, slot, block: nested } = entry;
-    if (more.length > 0 || (value ?? slot ?? nested) === undefined) {
+    // A block's name with no colon after it, which the game never writes, may be a stray word.
+    const stray = nested !== undefined && slot?.before === ": ";
+    if (more.length > 0 || stray || (value ?? slot ?? nested) === undefined) {
       yield kept(...tokens);
       continue;
     }
@@ -210,7 +226,7 @@ function* treeValues({ block }: TreeEntry, path: readonly string[]): Generator<O
 const OUTLINES: Record<GameConfigFormat, (doc: never) => Iterable<OutlinedValue>> = {
   json: ({ root }: JsonConfig) => (root.type === "object" ? jsonValues(root, []) : [kept()]),
   ini: iniValues,
-  properties: lineValues,
+  properties: propertiesValues,
   keyvalue: lineValues,
   cvars: cvarsValues,
   xml: ({ text, scan }: SpanDoc<XmlScan>) => xmlValues(text, scan.root, [scan.root.name]),

@@ -51,7 +51,7 @@ export interface GrantGameSettingsOptions {
   readonly root?: GameConfigRoot;
   /** The file's settings, as `readGameSettings` listed them. */
   readonly list: GameSettingsList;
-  /** The pointers to grant, or every listed setting. */
+  /** The pointers to grant, a name without a value among them, or every listed setting. */
   readonly allow: readonly string[] | "all";
   /** ` --app …` and ` --env …` for the commands to run next. */
   readonly flag?: string;
@@ -196,14 +196,15 @@ function chosen(
 ): readonly GameSetting[] | GameSettingsGrantRefusal {
   if (allow === "all") return list.settings;
   const wanted = [...new Set(allow)];
-  const missing = wanted.filter((one) => !list.settings.some(({ pointer }) => pointer === one));
+  const all = [...list.settings, ...list.withoutValue.values()];
+  const missing = wanted.filter((one) => !all.some(({ pointer }) => pointer === one));
   if (missing.length > 0) {
     return {
       code: "not-listed",
       message: `${path} has no setting ${listText(missing.map(redact))} that a plan can grant. Run the command without --allow to see the ones it has. Nothing was changed.`,
     };
   }
-  return list.settings.filter(({ pointer }) => wanted.includes(pointer));
+  return all.filter(({ pointer }) => wanted.includes(pointer));
 }
 
 /** Grants settings of one file, as `opscrew game settings <file> --allow` does. */
