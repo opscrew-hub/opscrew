@@ -91,7 +91,7 @@ const DOCKER = [
   "compose() {",
   "  verb=$1; shift",
   '  case "$verb" in',
-  '    ps) for s; do :; done; if [ -f "$STATE/c.$s" ]; then echo "id-$s"; fi ;;',
+  '    ps) for s; do :; done; if [ "$1" = -aq ] && [ -f "$STATE/c.$s" ] || [ "$(cat "$STATE/c.$s")" = running ]; then echo "id-$s"; fi ;;',
   "    start | up | stop)",
   '      to=running; if [ "$verb" = stop ]; then to=exited; fi',
   '      for s; do case "$s" in -*) ;; *) echo "$to" > "$STATE/c.$s" ;; esac; done ;;',

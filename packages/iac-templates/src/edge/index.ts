@@ -71,6 +71,7 @@ export {
 } from "./basic-auth";
 export {
   CLOSED_HEADER,
+  CLOSED_HTML,
   CLOSED_PAGE_HTML,
   CLOSED_PAGE_MESSAGE,
   CLOSED_PAGE_SOURCE,

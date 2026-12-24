@@ -1,6 +1,12 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 
-import { APP_MARKERS, closedTest, HOLD_FILE, NOT_DEPLOYED_REASONS } from "@opscrew/core";
+import {
+  APP_MARKERS,
+  CLOSED_FILE,
+  closedTest,
+  HOLD_FILE,
+  NOT_DEPLOYED_REASONS,
+} from "@opscrew/core";
 import {
   APP_SERVER,
   appCopyServers,
@@ -104,6 +110,7 @@ import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
+import { closedPagePlace } from "./maintenance";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { hasStandby } from "./pause";
 import { portRepair, storageVolumeCheck } from "./servers";
@@ -1136,14 +1143,32 @@ export function recordProcesses(services: readonly string[], scaled = false): st
   ];
 }
 
+/** `closed` while `opscrew maintenance on` keeps the app closed, `open` otherwise. */
+function whileClosed(closed: readonly string[], open: readonly string[]): string[] {
+  return [
+    `if ${closedTest()}; then`,
+    ...closed.map((line) => `  ${line}`),
+    "else",
+    ...open.map((line) => `  ${line}`),
+    "fi",
+  ];
+}
+
 /**
  * The rollback's workers and cron: those in {@link PREVIOUS_PROCESSES} start again on
  * `$APP_IMAGE`, the others stop, so a service this deploy added never runs on the old image. With
  * `scaled` ({@link idleWorkerFunctions}), a worker the controller stopped gets its container
- * created on `$APP_IMAGE` and not started, and one it started since the deploy goes back too.
+ * created on `$APP_IMAGE` and not started, and one it started since the deploy goes back too. With
+ * `closes` ({@link canClose}), all of them are only created while the app is closed.
  */
-function restoreProcesses(services: readonly string[], scaled = false): string[] {
+function restoreProcesses(services: readonly string[], scaled = false, closes = false): string[] {
   if (services.length === 0) return [];
+  if (closes) {
+    return whileClosed(
+      [`docker compose up --no-start --no-deps ${services.join(" ")}`],
+      restoreProcesses(services, scaled),
+    );
+  }
   return [
     'up=""',
     'stop=""',
@@ -1181,13 +1206,10 @@ export function startProcesses(
 ): string[] {
   if (services.length === 0) return [];
   if (closes) {
-    return [
-      `if ${closedTest()}; then`,
-      `  docker compose up --no-start --no-deps ${services.join(" ")}`,
-      "else",
-      ...startProcesses(services, failed, scaled).map((line) => `  ${line}`),
-      "fi",
-    ];
+    return whileClosed(
+      [`docker compose up --no-start --no-deps ${services.join(" ")}`],
+      startProcesses(services, failed, scaled),
+    );
   }
   if (scaled) {
     const each = ["for service in $running; do", '  for id in $(worker_ids "$service"); do'];
@@ -1769,17 +1791,106 @@ function unlessClosed(plan: DeployPlan, command: string): string {
 export const CLOSED_NOTICE_PREFIX = "opscrew-closed:";
 
 /**
- * The last lines of a script that ran the app on another version or other values (107): while
- * `opscrew maintenance on` keeps it closed, its web stops again, checked and without a request, and the
- * script says so. kamal-proxy refuses requests again first, whatever it was told meanwhile.
+ * How the start script on an app with copies on other servers says how the app is closed, for the
+ * step of each copy ({@link closedLikeApp}): `<prefix><closedAt>/<runId>`, as its marker has them.
  */
-export function stayClosed(plan: DeployPlan, say = true): string[] {
+export const CLOSED_MARKER_PREFIX = "opscrew-closed-marker:";
+
+/** True for a server that runs a copy of the web process. */
+function runsWeb(plan: DeployPlan, server: string): boolean {
+  return server === APP_SERVER || (plan.app.servers?.includes(server) ?? false);
+}
+
+/** What `opscrew maintenance on` stops on `server`: its web copy, workers and cron. */
+function closedServices(plan: DeployPlan, server: string): string[] {
+  return [...(runsWeb(plan, server) ? ["app"] : []), ...processServices(plan, server)];
+}
+
+/** The marker's list of what closing the app stopped on `server`, its last field. */
+function closedServicesField(plan: DeployPlan, server: string): string {
+  return `"services":${JSON.stringify(closedServices(plan, server))}}`;
+}
+
+/** What the EXIT trap of a script that starts the app runs, so that a closed app never stays running. */
+export function closedExit(plan: DeployPlan, server: string): string[] {
+  if (!canClose(plan)) return [];
+  const stop = `docker compose stop ${closedServices(plan, server).join(" ")}`;
+  return [`if ${closedTest()}; then ${stop} > /dev/null 2>&1 || true; fi`];
+}
+
+/**
+ * The first lines of a script that runs the app on another version or other values (107), once it
+ * has the lock: while `opscrew maintenance on` keeps the app closed, whatever ends the script, a
+ * signal or a lost connection included, runs `onExit` ({@link closedExit} in it), and the marker
+ * lists what this plan runs there, since unlocking encrypted data starts everything else.
+ */
+export function staysClosed(plan: DeployPlan, server: string, onExit: readonly string[]): string[] {
+  if (!canClose(plan)) return [];
+  return [
+    `if ${closedTest()}; then`,
+    `  trap '${onExit.join("; ")}' EXIT`,
+    ...(
+      [
+        ["HUP", 129],
+        ["INT", 130],
+        ["PIPE", 141],
+        ["TERM", 143],
+      ] as const
+    ).map(([signal, code]) => `  trap 'exit ${code}' ${signal}`),
+    `  sed 's/"services":\\[[^]]*\\]}$/${closedServicesField(plan, server)}/' ${CLOSED_FILE} > ${CLOSED_FILE}.new`,
+    `  chmod 644 ${CLOSED_FILE}.new`,
+    `  mv -f ${CLOSED_FILE}.new ${CLOSED_FILE}`,
+    "fi",
+  ];
+}
+
+/**
+ * The lines on a copy server that close it as the app's server is, before anything starts there: a
+ * server that joined the app since has no marker. `$closed` is `open`, or what
+ * {@link CLOSED_MARKER_PREFIX} said; anything else stops the script with nothing changed.
+ */
+function closedLikeApp(plan: DeployPlan, server: string): string[] {
+  if (!canClose(plan)) return [];
+  const json = `{"closedAt":"%s","runId":"%s",${closedServicesField(plan, server)}`;
+  return [
+    'case "$closed" in',
+    "  open) ;;",
+    '  *[!A-Za-z0-9:/-]* | */*/* | /* | */) closed="" ;;',
+    "  */*)",
+    `    if ! ${closedTest()}; then`,
+    `      printf '${json}\\n' "\${closed%%/*}" "\${closed#*/}" > ${CLOSED_FILE}.new`,
+    `      chmod 644 ${CLOSED_FILE}.new`,
+    `      mv -f ${CLOSED_FILE}.new ${CLOSED_FILE}`,
+    "    fi ;;",
+    '  *) closed="" ;;',
+    "esac",
+    'if [ -z "$closed" ]; then',
+    `  echo ${shellQuote(`::error::The app is closed for maintenance, but its server did not say how, so OpsCrew changed nothing on the server ${server}. Run \`${opscrew(plan, "maintenance on")}\` again, then run this deploy again.`)}`,
+    "  exit 1",
+    "fi",
+  ];
+}
+
+/**
+ * The last lines of a script that ran the app on another version or other values (107): while
+ * `opscrew maintenance on` keeps it closed, its web on `server` stops again, checked and without a
+ * request, with any worker that runs, and the script says so. kamal-proxy refuses requests again
+ * first, whatever it was told meanwhile. Where visitors' requests come in, the page moves with them
+ * ({@link closedPagePlace}).
+ */
+export function stayClosed(plan: DeployPlan, server: string, say = true): string[] {
   if (!canClose(plan)) return [];
   const stop = kamalProxy(`stop ${plan.app.name} --drain-timeout ${drainSecondsOf(plan)}s`);
   return [
     `if ${closedTest()}; then`,
-    `  ${stop} > /dev/null 2>&1 || true`,
-    "  docker compose stop app",
+    ...(runsWeb(plan, server) ? [`  ${stop} > /dev/null 2>&1 || true`] : []),
+    `  docker compose stop ${closedServices(plan, server).join(" ")}`,
+    ...(say ? closedPagePlace(plan, server).map((line) => `  ${line}`) : []),
+    ...(say && server === APP_SERVER && hasRemoteAppCopies(plan)
+      ? [
+          `  sed -n 's|^{"closedAt":"\\([^"]*\\)","runId":"\\([^"]*\\)".*|${CLOSED_MARKER_PREFIX}\\1/\\2|p' ${CLOSED_FILE}`,
+        ]
+      : []),
     ...(say
       ? [
           `  echo ${shellQuote(`${CLOSED_NOTICE_PREFIX} ${plan.app.name} is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`${opscrew(plan, "maintenance off")}\`.`)}`,
@@ -1787,11 +1898,6 @@ export function stayClosed(plan: DeployPlan, say = true): string[] {
       : []),
     "fi",
   ];
-}
-
-/** After a new copy failed its check while the app is closed: the copy before it stops again too. */
-function stopIfClosed(plan: DeployPlan): string[] {
-  return canClose(plan) ? [`  if ${closedTest()}; then docker compose stop app; fi`] : [];
 }
 
 /** No canary while the app is closed: it would get no visitor (107). */
@@ -1944,7 +2050,6 @@ function switchLines(
     `if ! ${deployToProxy(plan, hosts)}; then`,
     ...failed.map((line) => `  ${line}`),
     '  docker rm -f "$new" > /dev/null',
-    ...stopIfClosed(plan),
     "  exit 1",
     "fi",
     ...(hooks.switched ?? []),
@@ -2676,11 +2781,15 @@ export interface ScriptOptions {
 }
 
 /**
- * What the start script's EXIT trap runs: with OpsCrew's agent (`agent`), the progress's
- * {@link PROGRESS_EXIT} first, then the registry logout.
+ * What the start script's EXIT trap runs: with OpsCrew's agent, the progress's
+ * {@link PROGRESS_EXIT} first, then {@link closedExit} and the registry logout.
  */
-function exitCommands(agent: boolean): string[] {
-  return agent ? [PROGRESS_EXIT, LOGOUT] : [LOGOUT];
+function exitCommands(plan: DeployPlan, o: ScriptOptions): string[] {
+  return [
+    ...(o.serverAgent === "on" ? [PROGRESS_EXIT] : []),
+    ...(o.preview === true ? [] : closedExit(plan, APP_SERVER)),
+    LOGOUT,
+  ];
 }
 
 /**
@@ -2873,7 +2982,8 @@ function snapshotLogNote(plan: DeployPlan): string {
  * With OpsCrew's agent (`agent`), the step is the deploy's `release` in `.deploy-progress`, and
  * the EXIT trap also writes the progress ({@link exitCommands}).
  */
-function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string[] {
+function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): string[] {
+  const agent = o.serverAgent === "on";
   const folder = appFolder(plan);
   const parts = snapshotParts(plan);
   const { migrations } = plan.app;
@@ -2989,7 +3099,7 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
     '  saved=""',
     "  before=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     mark(0),
-    ...holdRequests(plan, exitCommands(agent)).map((line) => `  ${line}`),
+    ...holdRequests(plan, exitCommands(plan, o)).map((line) => `  ${line}`),
     `  ${stopApp(plan)}`,
     ...save,
     ...changing,
@@ -3184,7 +3294,7 @@ export function switchCommands(
               `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck)))}`,
             ]
           : [keepProc, procMsg];
-      return switchApp(p, "", failedLines, exitCommands(agent), {
+      return switchApp(p, "", failedLines, exitCommands(plan, o), {
         processFailed: [keepProc, procMsg],
         writeEnv,
         ...(agent ? { switched: ["progress switch running"] } : {}),
@@ -3194,7 +3304,7 @@ export function switchCommands(
       p,
       hosts,
       ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
-      exitCommands(agent),
+      exitCommands(plan, o),
       {
         installEdge: true,
         writeEnv,
@@ -3264,6 +3374,7 @@ export function switchCommands(
         ]
       : []),
     ...heldRefusal(plan, o),
+    ...(o.preview === true ? [] : staysClosed(plan, APP_SERVER, exitCommands(plan, o))),
     ...(o.preview === true ? [] : moveRollbackRefusal(plan, o)),
     ...controllerPauseRefusal(plan, o),
     `rm -f ${START_SWITCHED}`,
@@ -3332,7 +3443,7 @@ export function switchCommands(
           "fi",
         ]
       : record),
-    ...(data ? databaseStep(plan, others, agent) : []),
+    ...(data ? databaseStep(plan, others, o) : []),
     ...writeCompanionEnvFilesScript(plan),
     ...(companionServices(plan).length > 0
       ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
@@ -3378,7 +3489,7 @@ export function switchCommands(
         ]
       : []),
     ...activeWorkersNotice(plan),
-    ...(o.preview === true ? [] : [...endEncryptionHold(plan), ...stayClosed(plan)]),
+    ...(o.preview === true ? [] : [...endEncryptionHold(plan), ...stayClosed(plan, APP_SERVER)]),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];
@@ -3855,6 +3966,8 @@ export function rollbackCommands(
     "fi",
   ];
   const agent = o.serverAgent === "on";
+  const closes = o.preview !== true && canClose(plan);
+  const onExit = closes ? closedExit(plan, APP_SERVER) : [];
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
   const game = startGameAgent(plan);
   const back = (p: DeployPlan) => [
@@ -3862,15 +3975,15 @@ export function rollbackCommands(
       p,
       proxyHosts(plan, localhost),
       [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
-      [],
+      onExit,
       agent || gameServerAgentOf(plan) !== undefined
         ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) }
         : {},
     ),
-    ...restoreProcesses(processServices(plan), scaledWorkers(plan).length > 0),
+    ...restoreProcesses(processServices(plan), scaledWorkers(plan).length > 0, closes),
     // The game-server agent a database rollback stopped with the app (stopApp).
     ...(game === undefined ? [] : [game]),
-    ...(o.preview === true ? [] : stayClosed(plan)),
+    ...(o.preview === true ? [] : stayClosed(plan, APP_SERVER)),
   ];
   const data = databaseRollback(plan, o);
   return [
@@ -3882,6 +3995,7 @@ export function rollbackCommands(
       `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
     ),
     ...heldRefusal(plan, o, "held"),
+    ...(closes ? staysClosed(plan, APP_SERVER, onExit) : []),
     ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
@@ -3964,7 +4078,7 @@ function databaseBack(
     "  export APP_IMAGE",
     "  {",
     ...[
-      ...holdRequests(plan, []),
+      ...holdRequests(plan, o.preview === true ? [] : closedExit(plan, APP_SERVER)),
       stopApp(plan),
       'if [ "$changed" = 1 ]; then',
       '  if [ -z "$saved" ]; then',
@@ -4034,7 +4148,6 @@ export function switchCopyApp(
     `if ! ${deployToProxy(plan, hosts)}; then`,
     ...failed.map((line) => `  ${line}`),
     '  docker rm -f "$new" > /dev/null',
-    ...stopIfClosed(plan),
     "  exit 1",
     "fi",
   ];
@@ -4104,12 +4217,15 @@ export function copyServerPrepullCommands(plan: DeployPlan, server: string): str
  * saves `.env` to `.env.previous`, switches the web copy through its WireGuard-bound `app-proxy`
  * and verifies HTTP health on `<wg_ip>:18090` (for web copies), starts and checks any workers
  * placed on `server`, and writes `finished` to `.start.outcome`. Never runs `release` or `cron`.
- * With scaled workers there (feature 100), the word after the mode holds the app server's lists.
+ * With scaled workers there (feature 100), the word after the mode holds the app server's lists, and
+ * the one after that says whether the app is closed ({@link closedLikeApp}).
  */
 export function copyServerSwitchCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
   const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
   const canary = isWebCopy && canaryOnServer(plan);
+  const closes = canClose(plan);
+  const onExit = closedExit(plan, server);
   const workers = processServices(plan, server);
   const scaled = scaledWorkers(plan, server).length > 0;
   const hosts = proxyHosts(plan, undefined);
@@ -4153,7 +4269,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
             'keep_failed "$service" "$id" "process $service"',
           ],
           scaled,
-          canClose(plan),
+          closes,
         ).map((line) => `  ${line}`),
         ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
@@ -4170,21 +4286,19 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     `echo started > ${START_OUTCOME}`,
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
-    ...(canary
-      ? [
-          'MODE="${2:-deploy}"',
-          ...(scaled ? ['_active_workers="${3:-}"'] : []),
-          `CANARY_PERCENT="\${${scaled ? 4 : 3}:-}"`,
-        ]
-      : [
-          ...(edgeCopy ? ['MODE="${2:-deploy}"'] : []),
-          ...(scaled ? [`_active_workers="\${${edgeCopy ? 3 : 2}:-}"`] : []),
-        ]),
+    ...[
+      ...(canary || edgeCopy ? [["MODE", "deploy"]] : []),
+      ...(scaled ? [["_active_workers", ""]] : []),
+      ...(closes ? [["closed", "open"]] : []),
+      ...(canary ? [["CANARY_PERCENT", ""]] : []),
+    ].map(([name, otherwise], at) => `${name}="\${${at + 2}:-${otherwise}}"`),
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',
     `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
     "  exit 1",
     "fi",
+    ...closedLikeApp(plan, server),
+    ...staysClosed(plan, server, onExit),
     ...(canary ? [...canaryPercentCheck(), ...closedCanaryRefusal(plan)] : []),
     ...(canary
       ? [
@@ -4198,6 +4312,16 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...wakeStoppedLines(plan, server),
     ...inactiveBranch,
     ...(canary ? canaryStartLines(plan, false) : []),
+    // Behind a load balancer visitors come in here: they get the page before a copy runs.
+    ...(closes && isWebCopy && !edgeCopy
+      ? [
+          `if ${closedTest()}; then`,
+          ...[...ensureCopyAppProxy(plan, server), ...closedPagePlace(plan, server)].map(
+            (line) => `  ${line}`,
+          ),
+          "fi",
+        ]
+      : []),
     ...recordProcesses(workers, scaled),
     ...(isWebCopy
       ? switchCopyApp(
@@ -4208,7 +4332,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
             'keep_failed app "$new" health',
             `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${deployTimeoutSeconds(plan)} seconds, so OpsCrew removed it and will roll back.`)}`,
           ],
-          [],
+          onExit,
           writeEnv,
         )
       : [writeEnv]),
@@ -4220,9 +4344,9 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         'keep_failed "$service" "$id" "process $service"',
       ],
       scaled,
-      canClose(plan),
+      closes,
     ),
-    ...(isWebCopy ? stayClosed(plan) : []),
+    ...stayClosed(plan, server),
     ...(canary
       ? [
           'if [ "$MODE" != canary ]; then',
@@ -4255,10 +4379,17 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
         "fi",
       ]
     : [];
+  const onExit = closedExit(plan, server);
   const switchBack = () =>
-    switchCopyApp(plan, server, hosts, [
-      `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
-    ]);
+    switchCopyApp(
+      plan,
+      server,
+      hosts,
+      [
+        `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
+      ],
+      onExit,
+    );
   const back = [
     ...(!isWebCopy
       ? [writeEnvFor(plan, server)]
@@ -4272,8 +4403,8 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
             ...switchBack().map((line) => `  ${line}`),
             "fi",
           ]),
-    ...restoreProcesses(workers, scaledWorkers(plan, server).length > 0),
-    ...(isWebCopy ? stayClosed(plan) : []),
+    ...restoreProcesses(workers, scaledWorkers(plan, server).length > 0, canClose(plan)),
+    ...stayClosed(plan, server),
   ];
   return [
     ...SCRIPT_ROOTS,
@@ -4284,6 +4415,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
       `::error::The start script of this run is still running on the copy server ${server} after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing there.`,
     ),
     ...heldRefusal(plan, {}, "held"),
+    ...staysClosed(plan, server, onExit),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     ...idleWorkerFunctions(plan, server),

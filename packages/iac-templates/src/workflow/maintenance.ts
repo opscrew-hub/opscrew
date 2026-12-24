@@ -14,6 +14,7 @@ import { APP_SERVER, appCopyServers, type DeployPlan } from "@opscrew/plan-schem
 import {
   APP_KAMAL_PROXY_SERVICE,
   CLOSED_HEADER,
+  CLOSED_HTML,
   CLOSED_SITE_NOTE,
   caddyClosedRoute,
   closedPageName,
@@ -83,6 +84,11 @@ export function maintenanceSite(plan: DeployPlan): { file: string; note: string;
 /** The page server's folder in the app's folder, only on servers behind a provider's load balancer. */
 const PAGE_DIR = ".closed-page";
 
+/** The page's file there, from the app's folder. */
+export function closedPagePath(): string {
+  return `${PAGE_DIR}/page.html`;
+}
+
 /** The page server's container, which is also its name on the app's network. */
 export function closedPageContainer(app: string): string {
   return `${app}-closed-page`;
@@ -93,7 +99,11 @@ const pageService = (app: string) => `${app}-closed`;
 
 const PAGE_PORT = 8080;
 
-/** The page server's Caddyfile: the page for everything, and 200 for the load balancer's health check. */
+/**
+ * The page server's Caddyfile: the page for everything, as 503. Only on the path the load balancer's
+ * health check asks for it is a 200, or the load balancer would drop the server; the same page, since
+ * that path may be the site's first one, and a visitor there can't be told from the check.
+ */
 export function closedPageCaddyfile(plan: DeployPlan): string {
   const name = "closed_page";
   return `${[
@@ -108,7 +118,11 @@ export function closedPageCaddyfile(plan: DeployPlan): string {
     `\thandle ${healthPath(plan)} {`,
     `\t\theader ${CLOSED_HEADER} "on"`,
     '\t\theader Cache-Control "no-store"',
-    "\t\trespond 200",
+    `\t\theader Content-Type "${CLOSED_HTML}"`,
+    "\t\trewrite * /page.html",
+    "\t\tfile_server {",
+    "\t\t\troot /etc/caddy",
+    "\t\t}",
     "\t}",
     "\thandle {",
     `\t\tinvoke ${name}`,
@@ -185,10 +199,7 @@ export function closeFrontLines(
     "fi",
   ];
   if (server.front === "edge") return [...read, ...toSites, ...marker, ...stop];
-  const container = closedPageContainer(app);
-  const hosts = siteHosts(plan)
-    .map((host) => ` --host ${host}`)
-    .join("");
+  const { files, start } = pageServerLines(plan);
   return [
     ...read,
     // Before the plan's traffic moved to the load balancer, or on its way back, the edge still serves.
@@ -197,22 +208,95 @@ export function closeFrontLines(
     "fi",
     ...marker,
     ...stop,
-    `mkdir -p ${PAGE_DIR}`,
-    `chmod 755 ${PAGE_DIR}`,
-    `printf '%s' ${shellQuote(closedPageCaddyfile(plan))} > ${PAGE_DIR}/Caddyfile`,
-    `cat "$_page" > ${PAGE_DIR}/page.html.new`,
-    `chmod 644 ${PAGE_DIR}/Caddyfile ${PAGE_DIR}/page.html.new`,
-    `mv -f ${PAGE_DIR}/page.html.new ${PAGE_DIR}/page.html`,
+    ...pageFrom('"$_page"'),
+    ...files,
     // The app is closed by now: without the page server visitors get kamal-proxy's own short 503.
     "_shown=",
-    ...withProxy(plan, [
+    ...withProxy(plan, start),
+    `if [ -z "$_shown" ]; then echo ${PLAIN_PAGE}; fi`,
+  ];
+}
+
+/** The page server's settings, its container, and its route for the site's hostnames, for `page.html` there. */
+function pageServerLines(plan: DeployPlan): { files: string[]; start: string[] } {
+  const { name: app } = plan.app;
+  const container = closedPageContainer(app);
+  const hosts = siteHosts(plan)
+    .map((host) => ` --host ${host}`)
+    .join("");
+  // A load balancer whose check names the server by its private address (DigitalOcean's).
+  const address = "$(sed -n 's/^OPSCREW_PRIVATE_IPV4=/--host /p' .env 2> /dev/null | head -n 1)";
+  return {
+    files: [
+      `chmod 755 ${PAGE_DIR}`,
+      `printf '%s' ${shellQuote(closedPageCaddyfile(plan))} > ${PAGE_DIR}/Caddyfile`,
+      `chmod 644 ${PAGE_DIR}/Caddyfile`,
+    ],
+    start: [
       `if [ -z "$(docker ps -q --filter name=^/${container}$)" ]; then`,
       `  docker rm -f ${container} > /dev/null 2>&1 || true`,
       `  docker run -d --name ${container} --restart unless-stopped --network ${app}_internal --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges --memory 64m -v "$PWD/${PAGE_DIR}:/etc/caddy:ro" ${IMAGES.caddy.ref} caddy run --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null 2>&1 || true`,
       "fi",
-      `if ${kamalProxy(`deploy ${pageService(app)} --target ${container}:${PAGE_PORT}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout 30s`)} > /dev/null 2>&1; then _shown=1; fi`,
-    ]),
-    `if [ -z "$_shown" ]; then echo ${PLAIN_PAGE}; fi`,
+      `if ${kamalProxy(`deploy ${pageService(app)} --target ${container}:${PAGE_PORT}${hosts} ${address} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout 30s`)} > /dev/null 2>&1; then _shown=1; fi`,
+    ],
+  };
+}
+
+/** The lines that put the page in {@link PAGE_DIR} from the file `from`, whole or not at all. */
+function pageFrom(from: string): string[] {
+  return [
+    `mkdir -p ${PAGE_DIR}`,
+    `cat ${from} > ${PAGE_DIR}/page.html.new`,
+    `chmod 644 ${PAGE_DIR}/page.html.new`,
+    `mv -f ${PAGE_DIR}/page.html.new ${PAGE_DIR}/page.html`,
+  ];
+}
+
+/** Removes the page server, its route and its files. */
+function dropPageServer(plan: DeployPlan): string[] {
+  const { name: app } = plan.app;
+  return [
+    `${kamalProxy(`remove ${pageService(app)}`)} > /dev/null 2>&1 || true`,
+    `docker rm -f ${closedPageContainer(app)} > /dev/null 2>&1 || true`,
+    `rm -rf ${PAGE_DIR}`,
+  ];
+}
+
+/**
+ * The lines of a deploy on a closed app's web server that have the page where this plan's visitors
+ * come in: the page server behind a provider's load balancer, on a server that joined the app since
+ * or when the load balancer is new, and only the edge's page once the load balancer is gone.
+ */
+export function closedPagePlace(plan: DeployPlan, server: string): string[] {
+  const at = maintenanceServers(plan).find(({ name }) => name === server);
+  if (at?.web !== true) return [];
+  const edgePage = `"$EDGE_DIR"/sites/${closedPageName(plan.app.name)}`;
+  const page = `${PAGE_DIR}/page.html`;
+  const inner = (lines: readonly string[]) => lines.map((line) => `  ${line}`);
+  if (at.front === "balancer") {
+    const { files, start } = pageServerLines(plan);
+    return [
+      `if [ ! -s ${page} ] && [ -f ${edgePage} ]; then`,
+      ...inner(pageFrom(edgePage)),
+      "fi",
+      `if [ -s ${page} ]; then`,
+      ...inner([...files, ...start]),
+      "fi",
+    ];
+  }
+  return [
+    `if [ -d ${PAGE_DIR} ]; then`,
+    ...(server === APP_SERVER
+      ? [
+          `  if [ ! -f ${edgePage} ] && [ -s ${page} ]; then`,
+          `    cat ${page} > ${edgePage}.new`,
+          `    chmod 644 ${edgePage}.new`,
+          `    mv -f ${edgePage}.new ${edgePage}`,
+          "  fi",
+        ]
+      : []),
+    ...inner(dropPageServer(plan)),
+    "fi",
   ];
 }
 
@@ -265,21 +349,31 @@ export function startWorkerLines(
 }
 
 /**
- * Lets visitors in again on one server. The page goes last, right after the marker: cut before that,
- * visitors still get it, and `opscrew maintenance off` runs again.
+ * Lets visitors in again on one server, where the web copy must still run unless the autoscaler keeps
+ * it stopped (`idle`). The page goes last, right after the marker: cut before that, visitors still get
+ * it, and `opscrew maintenance off` runs again.
  */
-export function openLines(plan: DeployPlan, server: MaintenanceServer): string[] {
+export function openLines(
+  plan: DeployPlan,
+  server: MaintenanceServer,
+  o: { idle?: boolean } = {},
+): string[] {
   const { name: app } = plan.app;
-  const resume = withProxy(plan, [
-    ...orFailed(`${kamalProxy(`resume ${app}`)} > /dev/null`, APP_KAMAL_PROXY_SERVICE),
-    ...(server.front === "balancer"
-      ? [`${kamalProxy(`remove ${pageService(app)}`)} > /dev/null 2>&1 || true`]
-      : []),
-  ]);
+  const resume = withProxy(
+    plan,
+    orFailed(`${kamalProxy(`resume ${app}`)} > /dev/null`, APP_KAMAL_PROXY_SERVICE),
+  );
   return [
-    ...(server.web ? resume : []),
-    ...(server.front === "balancer"
-      ? [`docker rm -f ${closedPageContainer(app)} > /dev/null 2>&1 || true`, `rm -rf ${PAGE_DIR}`]
+    ...(server.web && o.idle !== true
+      ? orFailed('[ -n "$(docker compose ps -q app)" ]', "app")
+      : []),
+    ...(server.web
+      ? [
+          ...resume,
+          `if [ -d ${PAGE_DIR} ]; then`,
+          ...dropPageServer(plan).map((line) => `  ${line}`),
+          "fi",
+        ]
       : []),
     `rm -f ${CLOSED_FILE}${server.front === undefined ? "" : ` "$EDGE_DIR"/sites/${closedPageName(app)}`}`,
   ];

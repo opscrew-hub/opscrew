@@ -29,6 +29,7 @@ import {
   basicAuthSiteFor,
   caddyDnsModule,
   canClose,
+  closedPageName,
   EDGE_DIR,
   edgeProxy,
   type LocalhostSite,
@@ -102,6 +103,7 @@ import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
+import { closedPagePath } from "./maintenance";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
 import {
@@ -169,6 +171,7 @@ import {
   appEnvWrite,
   appFolder,
   appHoldCommands,
+  CLOSED_MARKER_PREFIX,
   CLOSED_NOTICE_PREFIX,
   CONTROLLERS_DIR,
   canaryRollbackCommands,
@@ -1040,9 +1043,23 @@ function startStep(
           ...(said ? [`      ${inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move))}`] : []),
           "    fi",
           ...(canClose(plan)
-            ? [
-                `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then echo "closed=true" >> "$GITHUB_OUTPUT"; fi`,
-              ]
+            ? hasRemoteAppCopies(plan)
+              ? [
+                  `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then`,
+                  '      echo "closed=true" >> "$GITHUB_OUTPUT"',
+                  `      sed -n ${shellQuote(`s/^${CLOSED_MARKER_PREFIX}/closed_marker=/p`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_OUTPUT"`,
+                  // The page, for the web copies behind a load balancer ({@link copyClosedPage}).
+                  ...(balancedCopies(plan).length === 0
+                    ? []
+                    : [
+                        `      ${reach.sh} -s > "$RUNNER_TEMP/${CLOSED_PAGE_TEMP}" <<'REMOTE'`,
+                        ...remote(closedPageRead(plan)),
+                      ]),
+                  "    fi",
+                ]
+              : [
+                  `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then echo "closed=true" >> "$GITHUB_OUTPUT"; fi`,
+                ]
             : []),
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
@@ -2223,6 +2240,34 @@ function scaledCopyWorkers(plan: DeployPlan): boolean {
   return appCopyServers(plan).some((name) => scaledWorkers(plan, name).length > 0);
 }
 
+/** The job's temp file with a closed app's page (107), between its start step and its copies' steps. */
+const CLOSED_PAGE_TEMP = "opscrew-closed.html";
+
+/** The servers with a web copy behind a provider's load balancer, where visitors come in directly. */
+function balancedCopies(plan: DeployPlan): readonly string[] {
+  return usesManagedLoadBalancer(plan) ? (plan.app.servers ?? []) : [];
+}
+
+/** The script that prints a closed app's page as the app's server has it, or nothing. */
+function closedPageRead(plan: DeployPlan): string[] {
+  return [
+    ...SCRIPT_ROOTS,
+    `cat ${appFolder(plan)}/${closedPagePath()} 2> /dev/null || cat "$EDGE_DIR"/sites/${closedPageName(plan.app.name)} 2> /dev/null || true`,
+  ];
+}
+
+/** Puts a closed app's page on a web copy behind a load balancer that joined the app since. */
+function copyClosedPage(plan: DeployPlan): string[] {
+  const page = `${appDir(plan)}/${closedPagePath()}`;
+  const temp = `"$RUNNER_TEMP/${CLOSED_PAGE_TEMP}"`;
+  const put = `if [ -s ${page} ]; then exit 0; fi; mkdir -p "$(dirname ${page})" && cat > ${page}.new && chmod 644 ${page}.new && mv -f ${page}.new ${page}`;
+  return [
+    `    if [[ "$COPY_CLOSED" == true && -s ${temp} ]]; then`,
+    `      ${OVER_SSH(put)} < ${temp}`,
+    "    fi",
+  ];
+}
+
 /**
  * Serial 1-by-1 rolling deploy steps across all copy servers (`appCopyServers`: web copies first
  * in `plan.app.servers` order, then worker-only copies), run after `APP_SERVER`'s `start` step
@@ -2244,11 +2289,13 @@ function copySwitchSteps(
     const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
     const canaryWeb = canary && isWebCopy;
     const scaled = scaledWorkers(plan, name).length > 0;
+    const closes = canClose(plan);
     const words = [
       '"$IMAGE"',
       ...(edgeCopy ? ['"$COPY_MODE"'] : canaryWeb ? ['"$MODE"'] : []),
       // Before the percent, which is empty in a normal deploy and then no word of the remote shell.
       ...(scaled ? ['"$COPY_WORKERS"'] : []),
+      ...(closes ? ['"$COPY_MARKER"'] : []),
       ...(canaryWeb ? ['"$CANARY_PERCENT"'] : []),
     ].join(" ");
     return [
@@ -2270,6 +2317,13 @@ function copySwitchSteps(
           ]
         : []),
       ...(scaled ? ["    COPY_WORKERS: ${{ steps.start.outputs.active_workers }}"] : []),
+      // How the app is closed (107): a server that joined it since closes like the app's server.
+      ...(closes
+        ? [
+            "    COPY_CLOSED: ${{ steps.start.outputs.closed }}",
+            "    COPY_MARKER: ${{ steps.start.outputs.closed_marker }}",
+          ]
+        : []),
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
@@ -2283,6 +2337,12 @@ function copySwitchSteps(
       ...(scaled
         ? ['    if [[ ! "$COPY_WORKERS" =~ ^[a-z0-9:,/-]+$ ]]; then COPY_WORKERS=none; fi']
         : []),
+      ...(closes
+        ? [
+            '    if [[ "$COPY_CLOSED" != true ]]; then COPY_MARKER=open; elif [[ ! "$COPY_MARKER" =~ ^[A-Za-z0-9:/-]+$ ]]; then COPY_MARKER=unread; fi',
+          ]
+        : []),
+      ...(closes && balancedCopies(plan).includes(name) ? copyClosedPage(plan) : []),
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- ${words} <<'REMOTE'`,
       ...remote(copyServerSwitchCommands(plan, name)),
     ];

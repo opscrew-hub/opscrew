@@ -67,7 +67,8 @@ const HEADERS = [
   ["Cache-Control", "no-store"],
   [CLOSED_HEADER, "on"],
 ] as const;
-const HTML = "text/html; charset=utf-8";
+/** The page's content type. */
+export const CLOSED_HTML = "text/html; charset=utf-8";
 
 /** The page's file name in the folder of the site files. */
 export function closedPageName(app: string): string {
@@ -107,7 +108,7 @@ export function caddyClosedRoute(name: string, file: string, root: string): stri
   return [
     `&(${name}) {`,
     "\troute {",
-    `\t\theader Content-Type "${HTML}"`,
+    `\t\theader Content-Type "${CLOSED_HTML}"`,
     ...HEADERS.map(([header, value]) => `\t\theader ${header} "${value}"`),
     // A file server answers only GET and HEAD, and a cached copy's check with 304.
     "\t\tmethod GET",
@@ -158,7 +159,7 @@ export function nginxClosedLines(app: string, acme = false): string[] {
   const headers = [
     "\t\tauth_basic off;",
     ...HEADERS.map(([header, value]) => `\t\tadd_header ${header} "${value}" always;`),
-    `\t\tdefault_type "${HTML}";`,
+    `\t\tdefault_type "${CLOSED_HTML}";`,
   ];
   return [
     `\t${CLOSED_SITE_NOTE}`,
@@ -215,7 +216,7 @@ export function openlitespeedClosed(
       location: `${sites}/$1`,
       headers: [
         ...HEADERS.map(([header, value]) => `Header set ${header} "${value}"`),
-        `Header set Content-Type "${HTML}"`,
+        `Header set Content-Type "${CLOSED_HTML}"`,
       ],
     },
     rules: [

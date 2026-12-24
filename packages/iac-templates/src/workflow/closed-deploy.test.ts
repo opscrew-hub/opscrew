@@ -175,7 +175,7 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
       .map((file) => file.content)
       .join("\n");
     expect(text).toContain("COPY_MARKER: ${{ steps.start.outputs.closed_marker }}");
-    expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MODE" "${COPY_MARKER:-unread}" <<');
-    expect(text).toContain('sh -s -- "$IMAGE" "${COPY_MARKER:-unread}" <<');
+    expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MODE" "$COPY_MARKER" <<');
+    expect(text).toContain('sh -s -- "$IMAGE" "$COPY_MARKER" <<');
   });
 });
