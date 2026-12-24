@@ -110,8 +110,10 @@ export interface RotateStep {
   /** True when the service is created again from its new env file before the app's switch. */
   recreate: boolean;
   /**
-   * The commands that undo `begin` and `finish` where running them again with the two values
-   * swapped does not (Garage's key), after the app's switch back; they see the values swapped too.
+   * The commands that undo `begin` where running it and `finish` again with the two values swapped
+   * does not (Garage's key, MySQL's passwords), after the app's switch back. They see the values as
+   * `begin` does, `OPSCREW_OLD` the one to put back, and run too when `begin` was cut off or never
+   * ran.
    */
   undo?: readonly RotationStep[];
   /**
@@ -388,9 +390,10 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and
  * the agent too), creates the recreated services again, runs each `begin` command that ran again
  * with the values swapped, creates the poolers again if step 4 began, switches the app back if its
- * switch began, then runs each begun step's `finish` swapped, or its own `undo`, and releases the
- * hold; it goes on after its own last unit too. The commands' output stays in {@link ROTATE_LOG};
- * nothing it prints holds a value, and no value is ever on a command line.
+ * switch began, then runs each begun step's `finish` swapped, or its own `undo` (the values as they
+ * are, and also when its `begin` may have been cut off), and releases the hold; it goes on after its
+ * own last unit too. The commands' output stays in {@link ROTATE_LOG}; nothing it prints holds a
+ * value, and no value is ever on a command line.
  */
 export function renderRotateScript(
   plan: DeployPlan,
@@ -548,7 +551,8 @@ export function renderRotateScript(
       }))
       .reverse();
   });
-  // Once the app is back on the old values: each begun step's `finish` swapped, or its own undo.
+  // Once the app is back on the old values: each begun step's `finish` swapped, or its own undo,
+  // which takes the values as they are, also when the step's first command may not have finished.
   const swappedFinishes = reversed.flatMap(([i, step]): UndoUnit[] => {
     const start = begun.get(i)?.[0];
     if (start === undefined) return [];
@@ -556,10 +560,11 @@ export function renderRotateScript(
       step.undo === undefined
         ? `dropping the new value of ${step.service}`
         : `undoing the change of ${step.service}`;
+    const swapped = step.undo === undefined;
     return (step.undo ?? step.finish).map((command) => ({
       what,
-      when: `[ "$rot_done" -ge ${start.unit} ]`,
-      lines: inService(step, i, command, true),
+      when: `[ "$rot_done" -ge ${swapped ? start.unit : start.unit - 1} ]`,
+      lines: inService(step, i, command, swapped),
       service: step.service,
     }));
   });

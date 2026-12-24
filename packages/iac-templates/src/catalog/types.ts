@@ -157,8 +157,9 @@ export interface SecretRotation {
    * The commands that put the old value back before `finish`, wherever the rotation stopped, where
    * `begin` and `finish` with `OPSCREW_OLD` and `OPSCREW_NEW` swapped would not: Garage's key,
    * which is named rather than given, and MySQL's passwords, whose retained old one makes the
-   * swapped `begin` skip and its `finish` discard it. Then the service is created again from its
-   * old env file. Undefined for every other secret.
+   * swapped `begin` skip and its `finish` discard it. It takes the values as `begin` does
+   * (`OPSCREW_OLD` the one to put back), and changes nothing when `begin` never ran. Undefined for
+   * every other secret.
    */
   undo?: (ctx: ServiceContext) => RotationStep[];
 }
