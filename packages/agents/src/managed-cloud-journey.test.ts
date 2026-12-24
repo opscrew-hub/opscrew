@@ -3300,8 +3300,8 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     return runsOn;
   }
 
-  /** What the approval says of a value that may not be the one the app uses. */
-  const DOUBTS = /OpsCrew makes|older one|has another|has others|gone with it|has no value here/;
+  /** What the approval says of a value that may not be the app's; only PAGE_SIZE is in no store. */
+  const DOUBTS = /OpsCrew makes|older one|has another|has others|gone with it: (?!PAGE_SIZE gets)/;
 
   const AZURE_MOVES = Object.keys(AZURE_ADDRESSES).flatMap((from) =>
     Object.keys(AZURE_ADDRESSES).flatMap((to) => (from === to ? [] : [[from, to] as const])),
@@ -3420,7 +3420,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       await provision();
       for (const text of [planned, approvalOf(deps)]) {
         expect(text).toMatch(/OpsCrew makes [^.]*AUTH_SECRET/);
-        expect(text).toMatch(/state has no service.*gone with it: DATABASE_URL gets OpsCrew's/s);
+        expect(text).toMatch(/state has no service.*gone with it: DATABASE_URL and PAGE_SIZE get /s);
         // Each is said once, and nothing of a value that is in the vault.
         expect(text.match(/OpsCrew makes|gone with it/g)).toHaveLength(2);
         expect(text).not.toMatch(/older one|gets APP_SECRET/);
