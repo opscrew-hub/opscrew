@@ -146,7 +146,9 @@ export interface SecretRotation {
   /**
    * The commands that make the new value work, with `OPSCREW_OLD` the value the service has and
    * `OPSCREW_NEW` the one it gets; those of several secrets (Garage's key) use no value. Empty in
-   * `restart` mode.
+   * `restart` mode. Without an {@link SecretRotation.undo}, an undo runs them with the two swapped,
+   * also when they never ran or were cut off: they work whichever of the two the service has, and
+   * change nothing when it has `OPSCREW_NEW` already.
    * @throws OpsCrewError `INVALID_INPUT` where the service can't rotate as planned (Garage's key
    * when the plan keeps no bucket there).
    */
