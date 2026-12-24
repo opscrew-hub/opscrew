@@ -239,7 +239,7 @@ describe("the token of a pool that left the plan (T10021)", () => {
     expect(applied).toHaveLength(1);
     expect(
       await reprobeAutoscalePoolToken(deps, testPlan(), { pool: fakePool({ ok: true }).pool }),
-    ).toEqual({ status: "ok" });
+    ).toEqual({ status: "ok", place: "project" });
   });
 
   it("is said by status with the servers it may have made and what deletes them", async () => {
@@ -267,10 +267,11 @@ describe("reprobeAutoscalePoolToken", () => {
     await writePoolRecord(deps.paths, POOL_RECORD);
     const check = (result: PoolProbeResult | Error) =>
       reprobeAutoscalePoolToken(deps, planWithPool(), { pool: fakePool(result).pool });
-    expect(await check({ ok: true })).toEqual({ status: "ok" });
+    expect(await check({ ok: true })).toEqual({ status: "ok", place: "project" });
     expect(await check({ ok: false, reason: `${POOL_TOKEN} reads db` })).toEqual({
       status: "failed",
       detail: expect.not.stringContaining(POOL_TOKEN),
+      place: "project",
     });
     expect(await check(new OpsCrewError("PROVIDER_ERROR", "HTTP 503"))).toEqual({
       status: "error",
@@ -297,9 +298,15 @@ describe("reprobeAutoscalePoolToken", () => {
     });
     expect(without.ids).toEqual([]);
     const OTHER = "f0e1d2c3b4a5";
-    expect(await check(OTHER)).toEqual({ result: { status: "ok" }, ids: [OTHER] });
+    expect(await check(OTHER)).toEqual({
+      result: { status: "ok", place: "project" },
+      ids: [OTHER],
+    });
     await writePoolRecord(deps.paths, POOL_RECORD);
-    expect(await check(POOL_ID)).toEqual({ result: { status: "ok" }, ids: [POOL_ID] });
+    expect(await check(POOL_ID)).toEqual({
+      result: { status: "ok", place: "project" },
+      ids: [POOL_ID],
+    });
     const differ = await check(OTHER);
     expect(differ.result).toMatchObject({
       status: "error",
