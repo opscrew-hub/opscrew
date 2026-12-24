@@ -11,31 +11,48 @@ import {
 import type { CheckKey } from "./key";
 
 /**
- * True when `plan` has a PostgreSQL standby (057): the check key on its servers then runs a command
- * that reads the standby too (feature 100). Any other plan keeps the command it had.
+ * What else the check key's command reads for `plan`, in words: the state of its PostgreSQL standby
+ * (057) and when its scaling controllers last ran (feature 100). Empty for any other plan, whose key
+ * keeps the command it had.
  */
-export function keyReadsStandby(plan: Pick<DeployPlan, "services">): boolean {
-  return replicatedServices(plan).length > 0;
+function alsoRead(plan: CheckedPlan): string[] {
+  const { crashLoopRollback, autoscale, workerAutoscale } = plan.scaling ?? {};
+  return [
+    ...(replicatedServices(plan).length > 0 ? ["the state of the PostgreSQL standby"] : []),
+    ...((crashLoopRollback ?? autoscale ?? workerAutoscale)
+      ? ["when each scaling controller last ran"]
+      : []),
+  ];
+}
+
+type CheckedPlan = Pick<DeployPlan, "services" | "scaling">;
+
+/**
+ * True when the check key on `plan`'s servers needs the longer command, which reads both a
+ * PostgreSQL standby and the controllers' runs (`checkKeyLine`'s `standby`).
+ */
+export function keyReadsMore(plan: CheckedPlan): boolean {
+  return alsoRead(plan).length > 0;
 }
 
 /**
  * True when `deployUser`'s keys on a server the user owns, as inspection lists them, hold the
- * check key of `repository` with the command `plan` needs ({@link keyReadsStandby}).
+ * check key of `repository` with the command `plan` needs ({@link keyReadsMore}).
  */
 export function listsCheckKey(
   deployUser: HostFacts["deployUser"],
   repository: string,
-  plan: Pick<DeployPlan, "services">,
+  plan: CheckedPlan,
 ): boolean {
-  const known = keyReadsStandby(plan) ? deployUser?.standbyCheckKeys : deployUser?.checkKeys;
+  const known = keyReadsMore(plan) ? deployUser?.standbyCheckKeys : deployUser?.checkKeys;
   return (known ?? []).some((name) => name.toLowerCase() === repository.toLowerCase());
 }
 
 /**
  * True when the deploy user's authorized_keys on a server OpsCrew created already holds `key` as
  * the check key of `repository` (`owner/repo`), in exactly `checkKeyLine`'s line: an older
- * OpsCrew's line, with another command, is planned again, and so is one that doesn't read `plan`'s
- * standby ({@link keyReadsStandby}); one that reads another app's serves too. Read over `remote` as
+ * OpsCrew's line, with another command, is planned again, and so is one that doesn't read all
+ * `plan` needs ({@link keyReadsMore}); one that reads more serves too. Read over `remote` as
  * deploy (read-only, audited without the address).
  */
 export async function hasCheckKey(
@@ -43,7 +60,7 @@ export async function hasCheckKey(
   remote: RemoteExec,
   key: CheckKey,
   repository: string,
-  plan: Pick<DeployPlan, "services">,
+  plan: CheckedPlan,
 ): Promise<boolean> {
   const result = await remote.run("cat ~/.ssh/authorized_keys", { timeoutMs: 30_000 });
   await deps.audit.append({
@@ -56,7 +73,7 @@ export async function hasCheckKey(
   if (result.exitCode !== 0) return false;
   const lines = [
     checkKeyLine(key.publicKeyOpenSsh, repository, undefined, true),
-    ...(keyReadsStandby(plan) ? [] : [checkKeyLine(key.publicKeyOpenSsh, repository)]),
+    ...(keyReadsMore(plan) ? [] : [checkKeyLine(key.publicKeyOpenSsh, repository)]),
   ];
   return result.stdout.split(/\r?\n/).some((each) => lines.includes(each.trim()));
 }
@@ -89,18 +106,20 @@ export async function addCheckKey(
     repository,
     enable: {
       publicKey: input.key.publicKeyOpenSsh,
-      ...(keyReadsStandby(input.plan) ? { standby: true as const } : {}),
+      ...(keyReadsMore(input.plan) ? { standby: true as const } : {}),
     },
   });
   const server = runAs === "root" ? "your server" : "the server";
-  const standby = keyReadsStandby(input.plan) ? ", the state of the PostgreSQL standby" : "";
+  const more = alsoRead(input.plan)
+    .map((what) => `, ${what}`)
+    .join("");
   return approveAndApplyHostPlan(deps, {
     plan,
     remote: input.remote,
     apply: input.apply,
     // The step changes no SSH or firewall setting.
     verifyLogin: async () => true,
-    title: `Let the scheduled check of ${repository} read the disk${standby} and every app's scheduled snapshot results on ${server} with its own key`,
+    title: `Let the scheduled check of ${repository} read the disk${more} and every app's scheduled snapshot results on ${server} with its own key`,
     server,
     planOf: server,
     upToDate: `The scheduled check's key is on ${server}; nothing on it changes.`,

@@ -13,7 +13,7 @@ import {
 import { z } from "zod";
 import { addonTaken, alloyLegacyBlocked, keyFingerprint, ownerGone } from "./addons";
 import { needsEnvOf, type SharedAlloyMeta, SharedAlloyMetaSchema } from "./alloy-shared";
-import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep } from "./autoscale";
+import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep, poolStepOf } from "./autoscale";
 import {
   ADDON_KINDS,
   ADDON_NAMES,
@@ -326,6 +326,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "app-record",
   "dns-updater",
   "crash-loop",
+  "pool",
   "autoscale",
   "drills",
   "data-volume",
@@ -2631,6 +2632,9 @@ export function planHost(
       : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
+    d.autoscaleApart === true || d.autoscale === undefined
+      ? undefined
+      : poolStepOf(ctx.facts.autoscale, d.app, d.autoscale),
     d.autoscaleApart === true
       ? undefined
       : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale, d.planCopies),
@@ -4869,7 +4873,7 @@ const AddonEnableSchemas = {
   "check-key": z.strictObject({
     publicKey: PublicKeyLineSchema,
     storageRoot: StorageRootSchema.optional(),
-    /** The app has a PostgreSQL standby: the key's command reads it too. */
+    /** The app has a PostgreSQL standby or a scaling controller: the key's command reads them too. */
     standby: z.literal(true).optional(),
   }),
   "unlock-key": z.strictObject({ publicKey: PublicKeyLineSchema }),
@@ -5583,7 +5587,7 @@ function addonStep(
         ...(enable.storageRoot === undefined ? {} : { storageRoot: enable.storageRoot }),
         ...(enable.standby === undefined ? {} : { standby: true }),
       },
-      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 / and, when present, ${storageRoot}) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text.${enable.standby === undefined ? "" : " It also asks each PostgreSQL primary with a standby, with fixed read-only statements in its container, whether the standby is connected and how its replication slot is; it reads none of the app's data."} A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
+      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 / and, when present, ${storageRoot}) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text.${enable.standby === undefined ? "" : " It also asks each PostgreSQL primary with a standby, with fixed read-only statements in its container, whether the standby is connected and how its replication slot is, and reads when each scaling controller last ran and why it waited; it reads none of the app's data."} A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
     );
   }
   const addon = kind as AddonKind;

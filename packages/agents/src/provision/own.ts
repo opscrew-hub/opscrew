@@ -52,7 +52,7 @@ import {
   evaluateCompanionPolicies,
   evaluateGameServerPolicies,
 } from "@opscrew/secops";
-import { keyReadsStandby, listsCheckKey } from "../check/host";
+import { keyReadsMore, listsCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
 import { sharedAccessWarning } from "../design/own";
@@ -1915,7 +1915,7 @@ export async function addExtraServerCheckKey(
       enable: {
         publicKey: input.key.publicKeyOpenSsh,
         ...(storageRoot === undefined ? {} : { storageRoot }),
-        ...(keyReadsStandby(input.plan) ? { standby: true as const } : {}),
+        ...(keyReadsMore(input.plan) ? { standby: true as const } : {}),
       },
     }),
     remote: run.session.remote,

@@ -2,11 +2,12 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkKeyLine } from "@opscrew/connector-ssh-host";
+import { CONTROLLER_RUN_RESULTS, checkKeyLine } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { BOOT } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { CHECK_COMMAND, CONTROLLER_ALERTS } from "@opscrew/iac-templates";
+import { CHECK_COMMAND, CONTROLLER_ALERTS, CONTROLLER_WAITS } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateCrashLoopRollback } from "../scaling";
@@ -31,6 +32,7 @@ const NOW = new Date("2026-12-04T20:30:00.000Z");
 const CRASH_HASH = sha256Hex("crash-loop-recipe-v1");
 const AUTOSCALE_HASH = sha256Hex("autoscale-recipe-v1");
 const OTHER_HASH = sha256Hex("tampered-recipe");
+const POOL_HASH = sha256Hex("pool-recipe-v1");
 const FROM_DIGEST = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
 const TO_DIGEST = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 
@@ -68,6 +70,13 @@ function fakeControllersOutput(parts: {
   pausedRaw?: string;
   activeCopies?: string[];
   actions?: string[];
+  /** The server's clock, then each controller's mark: `crash-loop <time> <result> <since>`. */
+  runs?: (string | number)[];
+  /** `pool.json`, its hash and `pool.slots` of an app with servers on demand. */
+  poolRecipe?: unknown;
+  poolSlots?: string;
+  /** What names the server's start. */
+  poolBoot?: string;
 }): string {
   const pausedExists =
     parts.pausedPresent ?? (parts.paused !== undefined || parts.pausedRaw !== undefined);
@@ -93,6 +102,19 @@ function fakeControllersOutput(parts: {
         : JSON.stringify(parts.paused),
     `${CONTROLLERS_MARK}active-copies`,
     ...(parts.activeCopies ?? []),
+    ...(parts.runs === undefined ? [] : [`${CONTROLLERS_MARK}runs`, ...parts.runs]),
+    ...(parts.poolRecipe === undefined
+      ? []
+      : [
+          `${CONTROLLERS_MARK}pool-hash`,
+          POOL_HASH,
+          `${CONTROLLERS_MARK}pool-recipe`,
+          JSON.stringify(parts.poolRecipe),
+          `${CONTROLLERS_MARK}pool-boot`,
+          parts.poolBoot ?? BOOT,
+          `${CONTROLLERS_MARK}pool-slots`,
+          ...(parts.poolSlots?.split("\n").slice(0, -1) ?? []),
+        ]),
     `${CONTROLLERS_MARK}actions`,
     ...(parts.actions ?? []),
     "",
@@ -368,6 +390,225 @@ describe("parseControllersOutput and controllerStatusLines", () => {
   });
 });
 
+describe("each controller's last run (ADR 0042, one hold, point 3)", () => {
+  /** 2026-12-04 20:30 UTC on the server's clock, which may differ from this computer's. */
+  const SERVER_NOW = Date.UTC(2026, 11, 4, 20, 30) / 1000;
+  const shown = (...runs: string[]) => {
+    const parsed = parseControllersOutput(
+      fakeControllersOutput({
+        crashLoopHash: CRASH_HASH,
+        autoscaleHash: AUTOSCALE_HASH,
+        runs: [SERVER_NOW, ...runs],
+      }),
+      { nowMs: NOW.getTime() + 3_600_000 },
+    );
+    return {
+      controllers: parsed.controllers,
+      text: controllerStatusLines(
+        { controllers: parsed.controllers, syncedAuditCount: 0 },
+        " --env staging",
+      ).join("\n"),
+    };
+  };
+
+  it("shows when each ran, by the server's own clock, and why it waited", () => {
+    const { controllers, text } = shown(
+      `crash-loop ${SERVER_NOW - 20} ok ${SERVER_NOW - 90_000}`,
+      `autoscale ${SERVER_NOW - 60} paused ${SERVER_NOW - 600}`,
+    );
+    expect(controllers.map((each) => each.lastRun)).toEqual([
+      { at: "2026-12-04T20:29:40.000Z", result: "ok", since: "2026-12-03T19:30:00.000Z" },
+      { at: "2026-12-04T20:29:00.000Z", result: "paused", since: "2026-12-04T20:20:00.000Z" },
+    ]);
+    expect(text).toContain("    Last run: 2026-12-04 20:29 UTC, ok\n");
+    expect(text).toContain(
+      "    Last run: 2026-12-04 20:29 UTC. It did nothing: deploys are paused (since 2026-12-04 20:20 UTC)\n",
+    );
+    expect(text).not.toContain("doesn't run");
+  });
+
+  it("says that one doesn't run, or has waited for long, and what to do", () => {
+    const stale = shown(`crash-loop ${SERVER_NOW - 601} ok ${SERVER_NOW - 601}`);
+    expect(stale.controllers[0]?.lastRun?.alert).toBe("stale");
+    expect(stale.text).toContain(
+      "It last ran over 10 minutes ago, so it doesn't run now. `npx opscrew provision --env staging` starts its timer again; on the server, `systemctl status 'opscrew-crash-loop@*'` says why it stopped.",
+    );
+    // The timers go on while the app is stopped.
+    const stopped = shown(`autoscale ${SERVER_NOW - 601} stopped ${SERVER_NOW - 90_000}`);
+    expect(stopped.controllers[1]?.lastRun?.alert).toBe("stale");
+    expect(stopped.text).toContain("It last ran over 10 minutes ago, so it doesn't run now.");
+    const waits = shown(`autoscale ${SERVER_NOW} held ${SERVER_NOW - 1801}`);
+    expect(waits.controllers[1]?.lastRun?.alert).toBe("waits");
+    expect(waits.text).toContain("It has done nothing for over 30 minutes.");
+  });
+
+  it("doesn't call a stopped app or a refusal a wait, and knows a controller that hasn't run yet", () => {
+    for (const result of ["stopped", "refused"]) {
+      const { controllers } = shown(`autoscale ${SERVER_NOW} ${result} ${SERVER_NOW - 90_000}`);
+      expect(controllers[1]?.lastRun).not.toHaveProperty("alert");
+    }
+    const fresh = shown(`crash-loop ${SERVER_NOW - 5} new ${SERVER_NOW - 5}`);
+    expect(fresh.text).toContain("    Last run: none yet, installed 2026-12-04 20:29 UTC\n");
+    expect(fresh.controllers[0]?.lastRun).not.toHaveProperty("alert");
+    // An older controller leaves no mark, and a line in another form counts for nothing.
+    for (const { controllers, text } of [
+      shown(),
+      shown("autoscale soon ok 1", "crash-loop 1 ok"),
+    ]) {
+      expect(controllers.every((each) => each.lastRun === undefined)).toBe(true);
+      expect(text).toContain(
+        "    Last run: not known until `npx opscrew provision --env staging` updates it",
+      );
+    }
+  });
+});
+
+describe("the servers on demand (100, T10019)", () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 4, 20, minute) / 1000;
+  const slot = (name: string, hourly: number) => ({
+    name,
+    serverType: "cx23",
+    hourlyPrice: { amount: hourly, currency: "EUR" },
+  });
+  const RECIPE = {
+    schemaVersion: 1,
+    controller: "pool",
+    app: "shop",
+    environment: "prod",
+    provider: "hetzner",
+    location: "nbg1",
+    startedHours: true,
+    apiPrices: true,
+    slots: [slot("web-2", 0.0136), slot("web-3", 0.0136), slot("job-2", 0.02)],
+  };
+  const shown = (over: Partial<Parameters<typeof fakeControllersOutput>[0]>) => {
+    const { controllers, entries } = parseControllersOutput(
+      fakeControllersOutput({
+        autoscaleHash: AUTOSCALE_HASH,
+        autoscaleRecipe: {
+          policy: { poolMode: "on-demand" },
+          pricing: {
+            provider: "hetzner",
+            serverType: "cx23",
+            unitMonthlyCost: 10.1184,
+            currency: "EUR",
+          },
+        },
+        activeCopies: ["web-2"],
+        poolRecipe: RECIPE,
+        ...over,
+      }),
+      { nowMs: NOW.getTime(), approvedHashes: { pool: POOL_HASH } },
+    );
+    const text = controllerStatusLines({ controllers, syncedAuditCount: 0 }, "").join("\n");
+    return { controllers, entries, text };
+  };
+  const SLOTS = [
+    `slots 1 2 ${BOOT} ${at(29)}`,
+    `web-2 ready 11 used ${at(0)} ${at(2)} - 0`,
+    `web-3 waiting 12 used ${at(0)} ${at(5)} ${at(41)} 1`,
+    `job-2 deleting 13 used ${at(1)} ${at(7)} - 0`,
+    `job-3 none - new - ${at(7)} - 0`,
+    `job-4 unsure - new - ${at(8)} ${at(38)} 4`,
+    "end",
+    "",
+  ].join("\n");
+
+  it("shows each server, its approved recipe and its last run", () => {
+    const { controllers, text } = shown({
+      poolSlots: SLOTS,
+      runs: [at(30), `pool ${at(29)} ok ${at(1)}`],
+    });
+    expect(controllers.map((each) => each.controller)).toEqual(["autoscale", "pool"]);
+    expect(controllers[1]).toMatchObject({
+      recipeHashMatches: true,
+      lastRun: { result: "ok" },
+      pool: [
+        { name: "web-2", state: "ready", since: "2026-12-04T20:02:00.000Z" },
+        { name: "web-3", state: "waiting", until: "2026-12-04T20:41:00.000Z" },
+        { name: "job-2", state: "deleting" },
+        { name: "job-4", state: "unsure" },
+      ],
+    });
+    expect(text).toContain("  Servers on demand: on\n");
+    expect(text).toContain(
+      "    Servers: web-2 (ready since 2026-12-04 20:02 UTC), web-3 (none, and no new one before 2026-12-04 20:41 UTC), job-2 (being deleted since 2026-12-04 20:07 UTC) and job-4 (making it failed, and something of it may be there and cost money; no new one before 2026-12-04 20:38 UTC)\n",
+    );
+  });
+
+  it("counts what every server that exists costs, not only those with a copy", () => {
+    const { controllers, text } = shown({ poolSlots: SLOTS });
+    // (0.0136 + 0.02) x 744.
+    expect(controllers[0]?.onDemand).toEqual({
+      servers: ["web-2", "job-2"],
+      provider: "hetzner",
+      monthlyAll: { amount: 25, currency: "EUR" },
+    });
+    expect(text).toContain(
+      "Servers on demand: 2 servers run now (web-2 and job-2), each billed for the hours it runs: at most €25.00 for all of them for a whole month.",
+    );
+    const none = shown({ activeCopies: [], poolSlots: `slots 1 0 ${BOOT} -\nend\n` });
+    expect(none.text).toContain("    Servers: none now, so they cost nothing\n");
+    expect(none.text).toContain("none run now, so they cost nothing now");
+  });
+
+  it("doesn't say that none exist when the record is missing, cut short or from before a restart", () => {
+    const none = `slots 1 0 ${BOOT} -\nend\n`;
+    for (const parts of [
+      {},
+      { poolSlots: SLOTS.replace("end\n", "") },
+      // As an image of the server has it that was put back.
+      { poolSlots: none, poolBoot: BOOT.replace(/1$/, "2") },
+      { poolSlots: none, poolBoot: "" },
+    ]) {
+      const { controllers, text } = shown({ activeCopies: [], ...parts });
+      expect(controllers[1]?.pool).toBe("unreadable");
+      expect(controllers[0]).not.toHaveProperty("onDemand");
+      expect(text).toContain(
+        "    Servers: not known: .controllers/pool.slots is missing, damaged or from before the server's last restart.",
+      );
+      expect(text).not.toContain("cost nothing");
+    }
+  });
+
+  it("rounds an older recipe's price for one server to cents", () => {
+    const { controllers } = shown({ poolRecipe: undefined });
+    expect(controllers[0]?.onDemand?.monthlyEach).toEqual({ amount: 10.12, currency: "EUR" });
+  });
+
+  it("shows the pool's own alert beside the autoscaler's, and what it did", async () => {
+    const pool = (over: Partial<ControllerActionEntry>) =>
+      actionLine({
+        controller: "pool",
+        recipeHash: POOL_HASH,
+        from: undefined,
+        to: undefined,
+        ...over,
+      });
+    const { controllers, entries, text } = shown({
+      poolSlots: SLOTS,
+      actions: [
+        pool({ action: "server-made", reason: "Made a server for web-2.", alertOwner: false }),
+        pool({
+          time: "2026-12-04T20:20:00Z",
+          action: "refused-state",
+          reason: "The server of job-2 isn't deleted yet.",
+        }),
+      ],
+    });
+    expect(controllers[0]).not.toHaveProperty("openAlert");
+    expect(controllers[1]?.openAlert?.reason).toBe("The server of job-2 isn't deleted yet.");
+    expect(text).toContain("server-made  Made a server for web-2.");
+
+    const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
+    expect(await syncControllerActionsToAudit(deps, deployedPlan(), entries)).toBe(2);
+    expect(deps.audit.entries.map(({ action, decision }) => [action, decision])).toEqual([
+      ["pool:server-made", "allow"],
+      ["pool:refused-state", "deny"],
+    ]);
+  });
+});
+
 describe("controller alert action consistency across packages", () => {
   const extractAwkActions = (cmd: string): string[] => {
     const match = /act ~ \/\^\(([a-z0-9|-]+)\)\$\//.exec(cmd);
@@ -381,6 +622,11 @@ describe("controller alert action consistency across packages", () => {
     ]);
     expect(extractAwkActions(CHECK_COMMAND)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
     expect(Object.keys(CONTROLLER_ALERTS)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
+  });
+
+  it("reads every result a controller's script writes, and has words for each that waits", () => {
+    const waits = CONTROLLER_RUN_RESULTS.filter((result) => !["ok", "new"].includes(result));
+    expect(Object.keys(CONTROLLER_WAITS).sort()).toEqual([...waits].sort());
   });
 
   it("covers every evaluateCrashLoopRollback decision that sets alertOwner: true", () => {

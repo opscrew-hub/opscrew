@@ -143,7 +143,7 @@
     guide ends by hand. It ends that pause itself after the same checks as provision, or refuses
     before it creates or stores anything.
   - **Effort:** high.
-- [ ] T10015 A controller that doesn't run is seen (after T10014)
+- [x] T10015 A controller that doesn't run is seen (after T10014)
   - **Owns:** the controllers' scripts for the run line, `packages/agents/src/status/controllers.ts`,
     `packages/iac-templates/check/**`, their tests
   - **Accept:** point 3. `status` shows the last run, why it waited and a pause. A lasting refusal is
@@ -172,7 +172,7 @@
     and 13, DNS zones and Storage Boxes included. The OpenTofu pool root, its script, its
     passphrase and its own addresses (`infra/pool.ts`) are removed.
   - **Effort:** high.
-- [ ] T10019 The pool program (after T10018)
+- [x] T10019 The pool program (after T10018)
   - **Accept:** points 4 to 7 against a fake provider: a lost answer, a failed create, a failed
     delete, an outage, a wrong clock, every file on `app` lost, and a price that rose.
     Where started hours are billed whole, a slot gets no new server before the hour paid for its
