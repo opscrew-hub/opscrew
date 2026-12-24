@@ -915,7 +915,7 @@ describe.runIf(SH_AVAILABLE)("the release and the settings of created copies", (
       expect(pool.fleet.state).not.toHaveProperty("lastScaleAtMs");
       pool.has("unprepared-web-2", false);
       pool.has("broken-web-2", true, "The new version did not pass its health check.\n");
-      expect(pool.fleet.run(60)).toEqual([]);
+      expect(pool.fleet.run(60, 1)).toEqual([]);
       expect([pool.copies, pool.said]).toEqual([[], ["refused-state!"]]);
       expect(pool.fleet.actions[0]?.reason).toContain(
         "Starting copy web-2 failed: The new version did not pass its health check.",

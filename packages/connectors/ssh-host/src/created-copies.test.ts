@@ -343,6 +343,8 @@ describe.skipIf(!SH_OK)("for the scaling controller", () => {
     "says why a copy didn't start, and that another run is at work there",
     () => {
       const fleet = running({ "web-8": "app" });
+      fleet.server("web-8").restart();
+      fleet.run(["round"]);
       fleet.server("web-8").is("broken");
       expect(fleet.run(["start", "web-8"])).toEqual({
         status: CREATED_COPY_FAILED_EXIT,

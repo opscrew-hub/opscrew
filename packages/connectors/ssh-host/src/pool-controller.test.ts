@@ -534,10 +534,12 @@ describe("the step that installs it", () => {
       findings: [],
       steps: [poolControllerStep(undefined, { ...options, desired })],
     });
-    const [first] = POOL.slots;
+    const [first, ...rest] = POOL.slots;
     if (first === undefined) throw new Error("no slot");
     const dearer = { ...first, hourlyPrice: { ...first.hourlyPrice, amount: 0.0137 } };
-    expect(hostPlanHash(plan(POOL))).not.toBe(hostPlanHash(plan({ ...POOL, slots: [dearer] })));
+    expect(hostPlanHash(plan(POOL))).not.toBe(
+      hostPlanHash(plan({ ...POOL, slots: [dearer, ...rest] })),
+    );
     expect(step.params).toMatchObject({
       recipe: RECIPE,
       recipeSha256: sha256Hex(RECIPE),

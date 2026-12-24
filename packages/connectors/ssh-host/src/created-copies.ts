@@ -293,12 +293,13 @@ send_files() {
   if grep -q 'worker\\.db\\.env' "$SET_DIR/$SERVICE.compose.yaml" 2>/dev/null; then _s_names="$_s_names worker.db.env"; fi
   (files) | server 60 "put $WANT" >/dev/null
 }
-# Has it run them: keep, for a copy that runs, or start. WHY is OpsCrew's own words, or empty.
+# Has it run them: keep, for a copy that runs, or start. WHY is OpsCrew's own words, or empty. Ends
+# with 5 when keep found nothing that runs.
 use() {
   WHY="" _u=0
   _u_said=$(server "$(left)" "use $WANT $IMAGE $1" < /dev/null) || _u=$?
   case "$_u" in
-    0) if [ "$1" = keep ] && [ "\${_u_said#*'"action":"none"'}" != "$_u_said" ]; then return 0; fi
+    0) if [ "$1" = keep ] && [ "\${_u_said#*'"action":"none"'}" != "$_u_said" ]; then return 5; fi
       note "$BOOT" "$WANT" - ;;
     ${COPY_CONTROL_BUSY_EXIT} | 3) ;;
     ${CREATED_COPY_FAILED_EXIT})
@@ -388,6 +389,8 @@ in_use() {
     *) return 1 ;;
   esac
 }
+# It serves on, but no other copy starts on a server that an earlier first-boot file made.
+aged() { if [ "$BOOT" != "$SLOT_BOOT" ]; then case "$V" in current) V=old ;; stopped) V=gone ;; esac; fi; }
 LOOKED=""
 keep_row() {
   LOOKED="$LOOKED$NAME $ADDRESS $SERVICE $SLOT_BOOT $STATE $ID $WORD $V $WHY
@@ -403,8 +406,7 @@ look_all() {
       note "$BOOT" "$STAMP" -
       V=$RUNS
       if [ "$V" = running ]; then V=stale; if [ -n "$WANT" ] && [ "$STAMP" = "$WANT" ]; then V=current; fi; fi
-      # It serves on, but no other copy starts there.
-      if [ "$BOOT" != "$SLOT_BOOT" ]; then case "$V" in current) V=old ;; stopped) V=gone ;; esac; fi
+      aged
     else
       judge_silent
     fi
@@ -427,8 +429,8 @@ bring_one() {
   want
   if [ -z "$WANT" ]; then WHY="this server has no release for it."; return 0; fi
   if ! about; then WHY="its server stopped answering."; return 0; fi
-  if [ "$RUNS" != running ]; then V=$RUNS; return 0; fi
-  if [ "$STAMP" = "$WANT" ]; then V=current; return 0; fi
+  if [ "$RUNS" != running ]; then V=$RUNS; aged; return 0; fi
+  if [ "$STAMP" = "$WANT" ]; then V=current; aged; return 0; fi
   if waits; then V=busy; return 0; fi
   if [ "$HERE" != yes ] && ! send_image; then WHY="the image didn't get there."; return 0; fi
   if ! send_files; then WHY="its files didn't get there."; return 0; fi
@@ -437,7 +439,8 @@ bring_one() {
   _bo=0
   use keep || _bo=$?
   case "$_bo" in
-    0) V=current BROUGHT="$BROUGHT $NAME " ;;
+    0) V=current BROUGHT="$BROUGHT $NAME "; aged ;;
+    5) V=stopped; aged ;;
     ${COPY_CONTROL_BUSY_EXIT}) V=busy ;;
     3) WHY="its files didn't get there." ;;
     ${CREATED_COPY_FAILED_EXIT}) WHY=\${WHY:-"it didn't start."} ;;
