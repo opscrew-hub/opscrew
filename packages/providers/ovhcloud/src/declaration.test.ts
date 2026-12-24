@@ -12,6 +12,14 @@ describe("OVHcloud's declaration", () => {
       defaultImage: "Ubuntu 24.04",
       credentials: { envPrefixes: ["OVH"], redaction: [] },
       agentPolicy: { commands: ["ovhcloud", "openstack"], configDirs: [] },
+      controllerToken: {
+        envVars: [
+          "OPSCREW_CONTROLLER_OVH_CLIENT_ID",
+          "OPSCREW_CONTROLLER_OVH_CLIENT_SECRET",
+          "OPSCREW_CONTROLLER_OVH_PROJECT_ID",
+        ],
+        setup: expect.stringContaining("publicCloudProject:apiovh:* as its only action"),
+      },
       volume: {
         minGb: 10,
         maxGb: 12000,

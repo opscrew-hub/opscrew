@@ -67,7 +67,8 @@ class FakeOvhcloud {
     vps: ["vps:apiovh:reboot"],
   };
   pageSize = 100;
-  regions = ["GRA11"];
+  /** Whether the project may use OVHcloud's AI products. */
+  ai = true;
   flavors = [flavor("d2-4", "flavor-d2-4"), flavor("b3-8", "flavor-b3-8")];
   images: Item[] = [
     image("image-old", "Ubuntu 24.04", "2026-10-01T00:00:00Z"),
@@ -192,6 +193,7 @@ class FakeOvhcloud {
     if (project === "") return refusal(404, "Client::NotFound", "no such route");
     const right = `publicCloudProject:apiovh:${rest.startsWith("compute/instance") ? "instance/get" : "get"}`;
     if (!this.may(client, urn("publicCloudProject", project), right)) return denied(right);
+    if (rest === "ai/authorization") return json(200, { authorized: this.ai });
     if (rest === "reference/instance/flavor") return page(this.flavors);
     if (rest === "reference/instance/image") return page(this.images);
     const one = rest.match(/^(compute\/instance|securityGroup|sshKey)\/(.+)$/);
@@ -714,8 +716,11 @@ describe("delete", () => {
 
   it("deletes the pool's group with the last server, and may leave it", async () => {
     const ovh = new FakeOvhcloud();
-    const { id } = ovh.add("securityGroup", { targetSpec: { name: PREFIX } });
-    ovh.add("securityGroup", { targetSpec: { name: "default" } });
+    const { id } = ovh.add("securityGroup", {
+      targetSpec: { name: PREFIX },
+      resourceStatus: "READY",
+    });
+    ovh.add("securityGroup", { targetSpec: { name: "default" }, resourceStatus: "READY" });
     const { pool } = setup({
       ovh,
       faults: { [`DELETE /securityGroup/${id}`]: [refusal(409, "Client::Conflict")] },
@@ -915,6 +920,14 @@ describe("probe", () => {
     expect(await setup({ ovh }).pool.probe(PROVISIONING)).toEqual({ ok: true });
   });
 
+  it("asks for AI products only where the project may use them", async () => {
+    const { ovh } = withApp();
+    ovh.ai = false;
+    const list = `GET /v1/cloud/project/${POOL_PROJECT}/ai/app`;
+    const { pool } = setup({ ovh, faults: { [list]: [refusal(403, "Client::Forbidden")] } });
+    expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
+  });
+
   it("names the servers of another pool of this app apart", async () => {
     const { ovh } = withApp();
     const { id } = ovh.addServer("shop-prod-ffffffffffff-web-2");
@@ -950,6 +963,7 @@ describe("probe", () => {
     ["a kind isn't known any more", "GET /storage/block/volume", refusal(404, "Client::NotFound")],
     ["a refusal names no right", "GET /sshKey", refusal(403, "Client::Forbidden")],
     ["IAM lists nothing it can read", "GET /v2/iam/resource", json(200, {})],
+    ["IAM knows of no action", "GET /v2/iam/reference/action", json(200, [])],
     ["IAM refuses the check", CHECK, refusal(400, "Client::BadRequest")],
     ["IAM answers about nothing", CHECK, json(200, [])],
     [
