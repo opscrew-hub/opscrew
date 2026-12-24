@@ -452,6 +452,8 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     app: move.from.build === undefined ? unbuilt : { ...unbuilt, build: move.from.build },
     target: oldSideTarget(move),
     deploy: move.from.deploy,
+    // What the move left out of `tuning`, for the old server.
+    ...(move.from.tuning === undefined ? {} : { tuning: move.from.tuning }),
     // The old side's items run on from their start; the new side's, removed, end now (031 US4).
     // Without the old side's price the plan keeps the new side's lines, no longer billed.
     cost:

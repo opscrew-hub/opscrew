@@ -550,6 +550,7 @@ export {
   readableRecords,
   runnerOf,
   type StorageDevice,
+  type TuningFacts,
   tunnelOf,
   type UptimeReportFacts,
 } from "./facts";
@@ -943,6 +944,17 @@ export {
   tailscaleMeshFields,
   tailscaleMeshStepScripts,
 } from "./tailscale";
+export {
+  inspectTuning,
+  isTuningStep,
+  planTuning,
+  TUNING_DIR,
+  TUNING_SYSCTL_FILE,
+  TUNING_UNIT,
+  tuningDifferences,
+  tuningWishes,
+} from "./tuning";
+export { type DesiredTuning, HOST_TUNING, HOST_TUNING_KEYS } from "./tuning-settings";
 export {
   type AnyRunner,
   type ApplyOptions,

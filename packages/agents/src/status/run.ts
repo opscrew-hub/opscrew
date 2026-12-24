@@ -41,6 +41,7 @@ import { isCloudHost, managedDeployed } from "../shared/managed-cloud";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
+import { tuningStatusLines } from "../tuning";
 import { appProcessCheck, readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { deployShell } from "./certificates";
@@ -506,6 +507,7 @@ async function serverStatusReport(
       report.lines,
       termination.lines,
       crypt.lines,
+      tuningStatusLines(plan),
       gameMigration.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],

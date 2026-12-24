@@ -66,6 +66,15 @@ import {
 } from "../server-firewall";
 import { SSH_FIREWALL_RULES, SSH_FIREWALL_UNIT } from "../ssh-firewall";
 import {
+  parseTuning,
+  TUNING_DIR,
+  TUNING_MODULES_FILE,
+  TUNING_SYSCTL_FILE,
+  TUNING_UNIT_PATH,
+  tuningOutcome,
+} from "../tuning";
+import type { DesiredTuning } from "../tuning-settings";
+import {
   UPTIME_REPORT_CONFIG_DIR,
   UPTIME_REPORT_SCRIPT,
   UPTIME_REPORT_SERVICE_UNIT,
@@ -413,6 +422,19 @@ export class FakeHost implements RemoteExec {
   appFiles = new Map<string, Map<string, FakeFile>>();
   /** The kernel's live settings (`sysctl -n`), the distribution's default first. */
   sysctl = new Map<string, number>([["vm.max_map_count", 65530]]);
+  /** The live values of the settings OpsCrew tunes, a distribution's defaults (feature 106). */
+  tuned = new Map<string, string>([
+    ["vm.overcommit_memory", "0"],
+    ["vm.swappiness", "60"],
+    ["transparent-hugepages", "always"],
+    ["net.core.rmem_max", "212992"],
+    ["net.core.wmem_max", "212992"],
+    ["net.core.netdev_max_backlog", "1000"],
+    ["net.core.somaxconn", "4096"],
+    ["net.ipv4.tcp_max_syn_backlog", "512"],
+    ["net.core.default_qdisc", "fq_codel"],
+    ["net.ipv4.tcp_congestion_control", "cubic"],
+  ]);
   /** Docker networks by name (the edge's network). */
   networks = new Set<string>();
   /** The edge's kamal-proxy services, by app (a deploy registers its app). */
@@ -1155,6 +1177,7 @@ export class FakeHost implements RemoteExec {
         ...[...this.sysctlFile()].map(([key, value]) => `file ${key} ${value}`),
       ].join("\n"),
     );
+    add("tuning", this.tuningLines(root));
     // The records are root's only (/etc/opscrew is 0700): a login without root reads none.
     add("apps", root ? this.appRecordLines() : "");
     const record = this.files.get(RECORD_PATH);
@@ -1574,6 +1597,67 @@ export class FakeHost implements RemoteExec {
     });
   }
 
+  /** What the read-only part of `tuning.ts` prints of {@link tuned} and its files. */
+  private tuningLines(root: boolean): string {
+    const lines = [...this.tuned].map(([key, value]) => `live ${key} ${value}`);
+    for (const [path, text] of root ? this.files : []) {
+      const rows = text.split("\n").filter(Boolean);
+      if (path.startsWith(`${TUNING_DIR}/apps/`)) {
+        lines.push(...rows.map((row) => `app ${path.slice(TUNING_DIR.length + 6)} ${row}`));
+      } else if (path === `${TUNING_DIR}/state`) lines.push(...rows.map((row) => `state ${row}`));
+      else if (path === TUNING_SYSCTL_FILE) lines.push(`file sysctl ${sha256(text)}`);
+      else if (path === TUNING_MODULES_FILE) lines.push(`file modules ${sha256(text)}`);
+      else if (path === TUNING_UNIT_PATH) lines.push(`file unit ${sha256(text)}`, "enabled");
+    }
+    return [...lines, "done"].join("\n");
+  }
+
+  /** `tuning.*`, by the rules the real scripts are tested against (`tuning.test.ts`). */
+  private tuningScript(name: string, p: Record<string, string>): CommandResult {
+    const facts = parseTuning(this.tuningLines(true));
+    if (facts === undefined) throw new Error("fake host: no tuning facts");
+    const app = p.APP === "" ? null : (p.APP ?? null);
+    const wishes = (p.TUNING ?? "").split(" ").filter(Boolean);
+    const desired =
+      wishes.length === 0
+        ? undefined
+        : (Object.fromEntries(wishes.map((wish) => wish.split("="))) as DesiredTuning);
+    const { changes, texts } = tuningOutcome(facts, app, desired);
+    const files: [string, string | null][] = [
+      [`${TUNING_DIR}/state`, texts.state === "" ? null : texts.state],
+      [TUNING_SYSCTL_FILE, texts.sysctl],
+      [TUNING_MODULES_FILE, texts.modules],
+      [TUNING_UNIT_PATH, texts.unit],
+      ...(app === null
+        ? facts.apps.map((entry): [string, null] => [`${TUNING_DIR}/apps/${entry.app}`, null])
+        : [
+            [
+              `${TUNING_DIR}/apps/${app}`,
+              wishes.length === 0 ? null : `${wishes.join("\n").replaceAll("=", " ")}\n`,
+            ] as [string, string | null],
+          ]),
+    ];
+    const values = changes.flatMap(({ key, live, before = "", want = "", outcome }) => {
+      const value = outcome === "set" ? want : outcome === "back" && live !== "" ? before : live;
+      return value === live ? [] : [[key, value] as const];
+    });
+    if (!name.endsWith("apply")) {
+      const ok =
+        values.length === 0 &&
+        files.every(([path, text]) => (this.files.get(path) ?? null) === text);
+      return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+    }
+    for (const [key, value] of values) this.tuned.set(key, value);
+    for (const [path, text] of files) {
+      if (text === null) this.files.delete(path);
+      else this.files.set(path, text);
+    }
+    const left = changes.filter((change) => change.outcome === "left");
+    return result(
+      left.map((change) => `opscrew.note=${change.key} is ${change.live} now, so it stays.\n`).join(""),
+    );
+  }
+
   private verify(ok: boolean, params: Record<string, string>): CommandResult {
     return ok ? result() : fail(params.VERIFY_FAILED ?? "verify failed", 5);
   }
@@ -1643,6 +1727,8 @@ export class FakeHost implements RemoteExec {
         return result(this.sudo === "password" ? "sudo-password\n" : "none\n");
       case "inspect":
         return result(this.inspection(root));
+      case "tuning.inspect":
+        return result(`${this.tuningLines(root)}\n`);
       case "runners.inspect":
         return result(this.runnersInspection());
       case "record.read":
@@ -2353,6 +2439,10 @@ export class FakeHost implements RemoteExec {
         return result();
 
       // kernel settings
+      case "tuning.check":
+      case "tuning.apply":
+      case "tuning.verify":
+        return this.tuningScript(name, p);
       case "sysctl.check":
         return this.check(this.sysctlOk(p.SETTINGS ?? ""), {
           values: (p.SETTINGS ?? "")

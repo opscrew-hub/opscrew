@@ -11,6 +11,7 @@ import {
   StorageRootSchema,
 } from "./constants";
 import { canonicalIpv4Cidr, canonicalSshSource } from "./ip-parse";
+import { DesiredTuningSchema } from "./tuning-settings";
 
 /** Version of the host plan format (`HostPlan.schemaVersion`). */
 export const HOST_PLAN_SCHEMA_VERSION = 1;
@@ -937,6 +938,11 @@ export const DesiredHostSchema = z
      * them, keeping a value the server already has that is at least as high.
      */
     sysctl: z.partialRecord(z.enum(HOST_SYSCTL_KEYS), z.string().regex(/^\d{1,10}$/)).optional(),
+    /**
+     * The settings of the whole server the user accepted (`plan.tuning`, feature 106), by name:
+     * the `sysctl` step sets them. Absent: what the app asked for before is taken back.
+     */
+    tuning: DesiredTuningSchema.optional(),
     /**
      * The app's GitHub Actions runner (`runner: server`), installed by the `github-runner` step in
      * `/srv/runners/<app>` and run as deploy's systemd user service, or another Git platform's

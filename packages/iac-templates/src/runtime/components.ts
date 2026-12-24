@@ -13,8 +13,10 @@ import {
   postgresPooler,
   replicasOn,
   requireWebProcess,
+  serviceTuning,
   storageVolumeKey,
   storageVolumesOf,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import {
   checkServiceVersion,
@@ -436,13 +438,7 @@ export function renderServices(
         ? {}
         : { stop_grace_period: `${spec.stopGraceSeconds}s` }),
       ...memoryLimit(service.memoryMb),
-      ...(spec.ulimits === undefined
-        ? {}
-        : {
-            ulimits: {
-              nofile: { soft: spec.ulimits.nofile, hard: spec.ulimits.nofile },
-            },
-          }),
+      ...containerTuning(plan, service.name, spec.ulimits?.nofile),
       ...hardened({ internal: true }),
       ...(sysctl && spec.hostSettings !== undefined
         ? { depends_on: { [SYSCTL_SERVICE]: { condition: "service_completed_successfully" } } }
@@ -552,6 +548,7 @@ function poolerService(
       : { ports: addresses.map((address) => `${address}:${POOLER_PORT}:${POOLER_PORT}`) }),
     healthcheck: healthcheck(POOLER_HEALTHCHECK),
     ...memoryLimit(POOLER_MEMORY_MB),
+    ...containerTuning(plan, poolerName(service)),
     ...hardened({ noCapabilities: true, internal: true }),
   };
 }
@@ -696,6 +693,42 @@ export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { vol
  */
 export function appCapAdd(plan: DeployPlan): { cap_add?: string[] } {
   return plan.app.capAdd === undefined ? {} : { cap_add: [...plan.app.capAdd] };
+}
+
+/**
+ * The settings of the one container `name` from `plan.tuning` (106): the kernel's in its own
+ * network namespace, and its open files. The ports the app listens on inside its container are
+ * kept out of a widened range of outgoing ports. Nothing without them; `openFiles` is the
+ * service's own limit.
+ */
+export function containerTuning(
+  plan: DeployPlan,
+  name: string,
+  openFiles?: number,
+): { sysctls?: Record<string, string>; ulimits?: object } {
+  const { "open-files": files = openFiles, ...tuned } = serviceTuning(plan, name);
+  const range = tuned["net.ipv4.ip_local_port_range"];
+  const [low = 0, high = 0] = range?.split(" ").map(Number) ?? [];
+  const listens =
+    name === "app"
+      ? [
+          webProcessOf(plan)?.port ?? 0,
+          ...(plan.app.publicPorts ?? []).map((entry) => entry.containerPort ?? entry.port),
+        ].filter((port) => port >= low && port <= high && range !== undefined)
+      : [];
+  const sysctls = {
+    ...tuned,
+    ...(listens.length === 0
+      ? {}
+      : {
+          "net.ipv4.ip_local_reserved_ports": [...new Set(listens)].sort((a, b) => a - b).join(","),
+        }),
+  };
+  const nofile = files === undefined ? undefined : Number(files);
+  return {
+    ...(Object.keys(sysctls).length === 0 ? {} : { sysctls }),
+    ...(nofile === undefined ? {} : { ulimits: { nofile: { soft: nofile, hard: nofile } } }),
+  };
 }
 
 /** Where supercronic finds the crontab in the cron container. */
@@ -982,6 +1015,7 @@ export function renderProcesses(
       stop_grace_period: `${worker.stopGraceSeconds}s`,
       deploy: { replicas: worker.count },
       ...end(worker.memoryMb),
+      ...containerTuning(plan, worker.name),
     };
   }
   // Cron jobs run on the primary app server only — never duplicated across copy servers (033).

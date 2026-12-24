@@ -2853,6 +2853,10 @@
     "dataEncryption": {
       "description": "Set by design, not declared.",
       "not": {}
+    },
+    "tuning": {
+      "description": "Set by design, not declared.",
+      "not": {}
     }
   },
   "required": ["schemaVersion"],

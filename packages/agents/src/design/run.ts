@@ -3431,7 +3431,7 @@ async function unplacedSource(
   const workers = source.plan.processes.workers.map(
     ({ servers: _workerServers, ...worker }) => worker,
   );
-  const { scaling: _scaling, ...rest } = source.plan;
+  const { scaling: _scaling, tuning: _tuning, ...rest } = source.plan;
   return {
     ...source,
     plan: { ...rest, app, processes: { ...source.plan.processes, workers }, services },

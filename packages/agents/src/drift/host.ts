@@ -14,6 +14,7 @@ import {
   type HostPlan,
   type HostStep,
   type HostStepId,
+  isTuningStep,
   MIN_DOCKER_MAJOR,
   planHost,
   type RuntimeFileName,
@@ -21,6 +22,8 @@ import {
   SECRET_RUNTIME_FILES,
   SHARED_DIRS,
   TAILSCALE_INTERFACE,
+  tuningDifferences,
+  tuningWishes,
   tunnelDir,
   tunnelOf,
   UFW_SSH_COMMENT,
@@ -89,6 +92,7 @@ import {
   serviceContainers,
 } from "../status/components";
 import { type ComponentStatusOptions, readServerContainers } from "../status/run";
+import { TUNING_TITLE } from "../tuning";
 
 /** One way the user's own server differs from what OpsCrew set up. Never a secret or an address. */
 export interface HostDifference {
@@ -1167,6 +1171,14 @@ export function hostDifferences(
       gameMigrating &&
       (step.id === "game-agent" || step.id === "linuxgsm" || step.id === "game-migrate")
     ) {
+      continue;
+    }
+    if (isTuningStep(step)) {
+      if (facts.tuning === undefined || step.state === "blocked") continue;
+      for (const item of tuningDifferences(facts.tuning, app.name, tuningWishes(step))) {
+        const { detail, restored: restoredByProvision } = item;
+        out.push({ area: "sysctl", title: TUNING_TITLE, detail, restoredByProvision });
+      }
       continue;
     }
     const ufwSince = step.id === "ufw" ? ufwSinceSetup(facts, step) : [];

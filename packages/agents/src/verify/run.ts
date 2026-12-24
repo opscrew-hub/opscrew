@@ -60,6 +60,7 @@ import {
   readRenewalFailure,
   recordCertificateCheck,
 } from "../status/certificates";
+import { tuningChecks } from "../tuning";
 import {
   type CloudflareRanges,
   checkDeployRun,
@@ -465,6 +466,13 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     ...(await serverChecks(deps, plan, {
       ...(options.remote !== undefined ? { remote: options.remote } : {}),
       ...(options.network !== undefined ? { network: options.network } : {}),
+      flag,
+    })),
+  );
+  // The kernel settings of `tuning` (feature 106), on every server that has any.
+  checked.push(
+    ...(await tuningChecks(deps, plan, {
+      ...(options.remote !== undefined ? { remote: options.remote } : {}),
       flag,
     })),
   );

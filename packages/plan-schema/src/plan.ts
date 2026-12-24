@@ -100,6 +100,7 @@ import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { StorageServerSchema } from "./storage-server";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
+import { TuningSchema, tuningIssues } from "./tuning";
 
 /** Services that conflict with a self-hosted Postgres container. */
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
@@ -2979,6 +2980,8 @@ export const RetargetSchema = z.strictObject({
      * gives them their start back (031 US4).
      */
     running: z.array(CostItemSchema).optional(),
+    /** `tuning` before the move, which `--abort` gives back: what the old server needed stays there. */
+    tuning: TuningSchema.optional(),
   }),
   /** Last completed step. */
   step: z.enum(["started", "renamed", "created", "deployed", "migrated", "switched"]),
@@ -3540,6 +3543,11 @@ const DeployPlanFieldsSchema = z.strictObject({
        * for a build between releases). Information only: no comparison reads it.
        */
       generatedBy: z.string().min(1).optional(),
+      /**
+       * The servers that had settings of `tuning` at the last provision, by name: provision and
+       * drift then look there also when the plan no longer asks for any.
+       */
+      tuned: z.array(z.string().min(1)).optional(),
     })
     .prefault({}),
   retarget: RetargetSchema.optional(),
@@ -3554,6 +3562,12 @@ const DeployPlanFieldsSchema = z.strictObject({
    * rotate, and SecOps.
    */
   dataEncryption: DataEncryptionSchema.optional(),
+  /**
+   * The kernel settings and limits the user accepted for a server or one of its containers
+   * (feature 106, FR-10613). Provision's host plan applies a server's; the next deploy a
+   * container's. Taking one out puts back what was there before.
+   */
+  tuning: TuningSchema.optional(),
 });
 
 /** A parsed plan before its cross-field rules and its defaults that depend on other fields. */
@@ -3762,6 +3776,9 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkSnapshots(plan, ctx);
   checkEnvironmentProtection(plan, ctx);
   checkDataEncryption(plan, ctx);
+  for (const { path, message } of tuningIssues(plan)) {
+    ctx.addIssue({ code: "custom", path, message });
+  }
 });
 
 const SAFE_PROTECTION_HEALTH_PATH = /^\/[A-Za-z0-9._~/-]*$/;

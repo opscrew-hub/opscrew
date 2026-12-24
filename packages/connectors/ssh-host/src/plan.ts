@@ -225,6 +225,7 @@ import {
   TailscaleMeshParamsSchema,
   tailscaleMeshFields,
 } from "./tailscale";
+import { tuningStep, tuningUndoStep } from "./tuning";
 import {
   type AccessMode,
   type AnyRunner,
@@ -2610,6 +2611,8 @@ export function planHost(
   }
   const copyControl = buildCopyControlStep(d.app, d.copyControl, ctx.facts);
   found.push(...copyControl.findings);
+  const tuning = tuningStep(f.tuning, d.app, d.tuning);
+  found.push(...(tuning?.findings ?? []));
   const steps = [
     packageRepairStep(f),
     dockerStep(ctx),
@@ -2624,6 +2627,7 @@ export function planHost(
     fail2banStep(ctx),
     upgradesStep(ctx),
     sysctlStep(ctx),
+    tuning?.step,
     runtimeStep(ctx),
     appDirsStep(ctx),
     appRecordStep(ctx),
@@ -2914,6 +2918,8 @@ function secondAppPlan(
   const keys = [d.deploy.publicKey, ...(previous === undefined ? [] : [previous])];
   const recorded = recordedKeys(own);
   const runner = runnerStep(f, d.app, d.runner, "login");
+  const tuning = tuningStep(f.tuning, d.app, d.tuning);
+  found.push(...(tuning?.findings ?? []));
   const copyControl = buildCopyControlStep(d.app, d.copyControl, f, [first.app]);
   found.push(...copyControl.findings);
   const steps = [
@@ -2926,6 +2932,9 @@ function secondAppPlan(
     }),
     drillsFor(f.drills, d.app, d.drills, { image }),
     copyControl.step,
+    // The settings are the server's, but each app asks for them itself, so no other app's plan has
+    // to change for this one.
+    tuning?.step,
     runner === undefined ? undefined : ownedRunner(ctx, runner, d.repositoryUrl),
   ].filter((item): item is HostStep => item !== undefined);
   return setup(steps, found);
@@ -3219,6 +3228,9 @@ export function planTeardown(
   // The app's crash-loop controller, keeping actions.log.
   const crashLoop = crashLoopTeardownStep(f, app);
   if (crashLoop !== undefined) steps.push(crashLoop);
+  // What the app asked of the whole server, as far as no other app asks for it.
+  const tuning = tuningStep(f.tuning, app, undefined);
+  if (tuning !== undefined) steps.push(tuning.step);
   // The app's bounded autoscaling controller, keeping actions.log.
   const autoscale = autoscaleTeardownStep(f, app);
   if (autoscale !== undefined) steps.push(autoscale);
@@ -3533,6 +3545,9 @@ export function planUndo(
       ),
     );
   }
+  // Each app's teardown takes its tuning back; what is left goes here.
+  const tuning = tuningUndoStep(f.tuning);
+  if (tuning !== undefined) steps.push(tuning);
   const fail2ban = entry("fail2ban");
   if (fail2ban) {
     const removePackage = fail2ban.previous.installed === false && f.packages.fail2ban;

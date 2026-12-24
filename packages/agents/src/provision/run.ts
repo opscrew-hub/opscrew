@@ -54,6 +54,7 @@ import {
   readArtifact,
   rendersServerFirewall,
   snapshotOffsiteOf,
+  tunedServers,
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
 import { z } from "zod";
@@ -222,6 +223,7 @@ import {
   storageServerHostPlans,
   storageServerOf,
 } from "../storage-server/provision";
+import { tuneCreatedServers, withTuned } from "../tuning";
 import { checkAdditions } from "./additions";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
@@ -2811,6 +2813,14 @@ async function provisionFlow(
     appPending: false,
     planOnly: false,
   });
+  // 7d-1. The kernel settings of `tuning` on the servers OpsCrew created (106); a server of the
+  // user's got them in its own host plan. Which servers have any is written down first, so a run
+  // that stops here is taken back when the plan doesn't ask for them any more.
+  plan = withTuned(plan, [...new Set([...(plan.deployment.tuned ?? []), ...tunedServers(plan)])]);
+  await writePlanIfChanged(deps, persisted(plan));
+  const tuningPlans = await tuneCreatedServers(deps, { plan, services, phase, command });
+  plan = withTuned(plan);
+  await writePlanIfChanged(deps, persisted(plan));
   const ownReach: ServerReach[] = [];
   for (const run of extraOwn) ownReach.push(await extraOwnReach(deps, run));
   const serverReach = [...cloudReach, ...ownReach];
@@ -2825,6 +2835,7 @@ async function provisionFlow(
         });
   const serverPlans = [
     ...baseServerPlans,
+    ...tuningPlans,
     ...storageServerResult.outcomes,
     ...lbFilterPlans,
     ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: false })),
