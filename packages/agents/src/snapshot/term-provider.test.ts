@@ -208,7 +208,8 @@ describe("snapshot ids with a colon", () => {
     );
     expect(unknown.code).toBe("PHASE_PRECONDITION");
     expect(unknown.message).toBe("staging has no snapshot 42:missing. Nothing was changed.");
-    expect(world.servers.app?.commands).toEqual([]);
+    // It asks there only whether a benchmark is at work.
+    expect(world.servers.app?.commands).toEqual([expect.stringContaining("benchmark-")]);
     expect(world.handler.requests).toEqual([]);
     expect(provider.events).toEqual([]);
   });

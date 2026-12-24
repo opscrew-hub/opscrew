@@ -215,16 +215,22 @@ Some games write their settings file back while running or at shutdown. The plan
   - The catalog audit records such cases. The rule doesn't change for them.
 - **FR-8906:** A `read-write` field is refused when its own key (the pointer's last segment, never
   a section or parent name) has one of these name parts, split at punctuation and camelCase, or a
-  lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd`
-  (so `serverport` is caught, `hostname` is not). Such a field may still be granted `read`. ARK's
+  lowercase part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`,
+  `exe`, `dll`, `args` or `filename`, each in the singular or the plural (so `serverport` is caught,
+  `hostname` is not). Such a field may still be granted `read`. ARK's
   `/Script/ShooterGame.ShooterGameMode` section holds editable keys (lead, 2026-12-16).
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT` |
-  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
-  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
+  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` |
+  | Other services | `PROXY`, `DATABASE`, `CONNECTIONSTRING` |
+  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP`, `ADDON`, `MODULE` |
+  | Who the admins are | `ADMIN` as the last word, before a word for a list (`admin_ids`), or as a collection; not in the middle of a sentence (`only_admins_can_pause`) |
+
+  Ordinary words that only end alike stay editable (`support`, `ghosts`, `profile`); the code holds
+  their list.
 
   This name check backs up the owner's review of the plan. It is not the security boundary: a
   location field such as `level-name` passes it. Ports and addresses stay plan-bound (firewall,
@@ -495,7 +501,9 @@ fields out.
   `SessionName`, `SessionSettings`, `GameSession` (ARK's server name and player limit). `SessionId`,
   `SessionKey` and every other name stay refused. An INI section whose name ends in `GameSession` after
   the game's own name passes too (`/Script/Mordhau.MordhauGameSession`), since Unreal games name theirs
-  so; the keys in it are checked as everywhere.
+  so; the keys in it are checked as everywhere. The whole name part `BYPASS` doesn't count as `PASS`
+  either (Unturned's `Bypass_Buildable_Placement`); `lobbypass` and `Bypass_Password` stay refused, and
+  the parameters of dashboard controls keep the old rule.
 - **FR-8967 (declarations):** `game.writableConfigs` works for every native game. A plan that comes
   from Docker with `console: rcon` or `attach` becomes a native agent with `console: linuxgsm`; RCON
   stays only where native allows it (controls with a dialect).
@@ -533,10 +541,14 @@ description. A description adds labels, limits and help; it is never needed.
   - Hidden settings are left out and counted: a name shaped like a secret, or a value that FR-8922 would call `sensitive` or that looks
     like a random token.
   - Lists, blocks and values the format can't place are counted, not listed.
+  - A name without a value is only counted, because a stray word, a password too, looks the same. In the
+    terminal, `--show-empty` lists such names when the format is certain (something in the file is in a
+    block, or `--format` was given); names shaped like a secret stay hidden. The MCP tool gives only the
+    number (review of #578).
   - No value is shown, logged or kept, whatever its name. The file is held in memory only.
 - **FR-8983 (the grant):** `--allow <pointer>` (repeatable) or `--allow-all` writes the chosen settings by
   name into the app's `game.writableConfigs`, with their types. `--allow-all` takes every listed one,
-  ports and paths as `read`. There is no grant for a whole file: the next plan lists each setting,
+  ports and paths as `read`, and names without a value only together with `--show-empty`. There is no grant for a whole file: the next plan lists each setting,
   and the user approves it by its hash as before. A setting that a game's update adds needs a new grant.
 - **FR-8984 (limits without a description):** a string up to 256 bytes, a whole number and a number
   within what JavaScript keeps exactly. Whoever has better limits writes them into the entry.

@@ -1,6 +1,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, hasRemoteAppCopies } from "@opscrew/plan-schema";
+import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { setupGitHub } from "../provision/credentials";
@@ -66,6 +67,7 @@ export async function runMove(
     what: `move ${move.service} between servers`,
     environment: deps.paths.environment,
   });
+  await refuseBesideBenchmark(deps, plan, `move ${move.service} between servers`, { services });
   const [from, to] = [serverWords(move.from), serverWords(move.to)];
   const shell = (name: string) => moveShell(deps, plan, services, name);
   if (move.step === "switched") {

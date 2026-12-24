@@ -29,6 +29,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "aws/provision.ts": { planned: 1 },
   "azure/operations.ts": { elsewhere: 2 },
   "azure/provision.ts": { planned: 1 },
+  "benchmark/run.ts": { elsewhere: 1 },
   "check/host.ts": { planned: 1 },
   "check/pause.ts": { applying: 1 },
   "check/reports.ts": { planned: 1 },
