@@ -455,7 +455,7 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     const report = await runDrift(deps, { services });
     const note = report.notes?.find((line) => line.startsWith("Servers on demand"));
     expect(note).toMatch(
-      /^Servers on demand that the plan doesn't have any more may still exist at hetzner, and cost money: web-9 and job-9, at most .*21\.\d+ for a whole month\. `opscrew provision` deletes them\.$/,
+      /^Servers on demand that the plan doesn't have any more may still exist at hetzner, and cost money: web-9 and job-9, at most .*22\.32 for a whole month\. `opscrew provision` deletes them\.$/,
     );
     expect(renderDriftReport(report)).toContain(`Note: ${note}`);
 

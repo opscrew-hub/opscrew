@@ -153,7 +153,7 @@ describe("status while the app's server can't be read, with servers on demand (1
     const report = await silent(withCreatedCopies(deployed(testPlan({ deployed: true }))), true);
     const at = report.lines.findIndex((line) => line.startsWith("Servers on demand:"));
     expect(report.lines[at]).toMatch(
-      /^Servers on demand: app couldn't be read, so OpsCrew doesn't know which exist now\. This computer's record names web-9 and job-9 at hetzner, at most .*21\.\d+ for a whole month\.$/,
+      /^Servers on demand: app couldn't be read, so OpsCrew doesn't know which exist now\. This computer's record names web-9 and job-9 at hetzner, at most .*22\.32 for a whole month\.$/,
     );
     expect(report.lines[at + 1]).toMatch(
       /^ {2}Pool token isolation: OpsCrew could not check .*HTTP 503/,
