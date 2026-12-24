@@ -31,7 +31,7 @@ import { AUTOSCALE_SCRIPT } from "./autoscale";
 import { APPS_DIR } from "./constants";
 import { BOOT_ID_SH } from "./controller-run";
 import { CRASH_LOOP_SCRIPT } from "./crash-loop";
-import { POOL_SLOTS_FILE } from "./pool-controller";
+import { POOL_SLOTS_FILE } from "./pool-files";
 import { shellQuote } from "./shell";
 import { AppNameSchema, ServerNameSchema, ServiceNameSchema, Sha256Schema } from "./types";
 

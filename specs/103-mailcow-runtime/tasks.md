@@ -3,12 +3,12 @@
 ## Wave 1: plan and design
 
 - [x] **T10301 Research.** `research.md`
-- [ ] **T10302 Schema and policy.** `mailServer` in the plan and the declared app, provider facts,
+- [x] **T10302 Schema and policy.** `mailServer` in the plan and the declared app, provider facts,
   and the policy checks.
   - Owns: `packages/plan-schema/**`, `packages/providers/**`, `packages/secops/src/policies/**`
   - Accept: FR-10301, FR-10302, D1, D7, SC-10304
   - Effort: medium
-- [ ] **T10303 Design.** Sizing, refusals, prices and what the user is told about mail.
+- [x] **T10303 Design.** Sizing, refusals, prices and what the user is told about mail.
   - Owns: `packages/agents/src/design/**`, `packages/agents/src/interview/**`
   - Accept: FR-10302, FR-10303, FR-10309
   - Effort: high

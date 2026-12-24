@@ -171,8 +171,12 @@ export function networkFilterRuleSpecs(params: NetworkFilterParams): string[] {
 /**
  * The interface's script on the server, with its rules in it (its SHA-256 is what the step
  * checks). `--check` only says, by its exit code, whether the chain and the jump are in place.
+ * `more` are further rules of the chain, for a server the pool creates (`./created-boot`).
  */
-export function networkFilterScript(params: NetworkFilterParams): string {
+export function networkFilterScript(
+  params: NetworkFilterParams,
+  more: readonly string[] = [],
+): string {
   const iface = params.interface;
   return `#!/bin/sh
 # Managed by OpsCrew: on the private network ${iface}, only the app's servers and the devices
@@ -191,7 +195,7 @@ fail() {
 # a drop of every other new connection to ${params.address}.
 rules() {
   cat <<'OPSCREW_RULES'
-${networkFilterRuleSpecs(params).join("\n")}
+${[...networkFilterRuleSpecs(params), ...more].join("\n")}
 OPSCREW_RULES
 }
 # The chain holds exactly these rules, and DOCKER-USER jumps to it.

@@ -20,7 +20,7 @@
 
 ## Phase 4 — Workflows, Runners, Init & Docs
 - [x] T4307 Adapt `@opscrew/iac-templates` workflow renderer for `forgejo-actions` and `gitea-actions` (GitHub's template + documented differences only) with snapshot tests (`forgejo-gitea.test.ts`) while keeping GitHub snapshots byte-for-byte unchanged
-- [ ] T4308 Add `forgejo-runner` and `act_runner` systemd user units & stdin-token install scripts in `@opscrew/connector-ssh-host` with unit tests. **Not built (found 2026-12-23):** 102's T10205 and T10206 build it.
+- [x] T4308 Add `forgejo-runner` and `act_runner` systemd user units & stdin-token install scripts in `@opscrew/connector-ssh-host` with unit tests. Built by 102's T10205 and T10206 (#516).
 - [x] T4309 Add `opscrew init` remote & token verification tests for Forgejo (Codeberg + self-hosted) and Gitea (`gitea.com` + self-hosted) in `@opscrew/agents`
 - [x] T4310 Add user documentation `docs/guide/forgejo.md`, `docs/guide/gitea.md`, and update `docs/guide/runners.md`
 

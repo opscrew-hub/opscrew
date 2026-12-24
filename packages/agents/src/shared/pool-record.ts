@@ -251,12 +251,27 @@ export async function requireNoLeftPool(
   const flags = await commandFlags(root, environment, app);
   const names = record.servers.map((server) => server.name);
   const provision = `opscrew provision${flags}`;
+  const file = toPosixRelative(root, poolRecordFile(deps.paths));
+  if (record.emptied === true) {
+    // Here `provision` does nothing while `app` doesn't answer: only the user knows that it is gone.
+    const answers =
+      words.leftHint === undefined
+        ? `If the server app answers again, run \`${provision}\`: it makes sure that none is left. `
+        : "";
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${record.provider} listed none of the servers OpsCrew created on demand for ${plan.app.name} (${listText(names)}) when OpsCrew last looked, but the server app didn't answer, and the program on it may have made some again since. OpsCrew can't tell from here, so ${words.why}. Nothing was changed.`,
+      {
+        hint: `${answers}If app is gone for good, look in the provider's console: once the pool's project has no server, address or disk, delete ${file}. Then run \`${words.again}\` again.`,
+      },
+    );
+  }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${plan.app.name} may still run on servers OpsCrew created on demand (${listText(names)}), which the plan doesn't have any more and which aren't known to be deleted. OpsCrew can't reach them from here, so ${words.why}. Nothing was changed.`,
     {
       hint:
-        words.leftHint?.(provision, toPosixRelative(root, poolRecordFile(deps.paths))) ??
+        words.leftHint?.(provision, file) ??
         (words.again.startsWith("opscrew provision")
           ? `Run \`${provision}\` again: it deletes them at the provider first.`
           : `Run \`${provision}\`: it deletes them at the provider. Then run \`${words.again}\` again.`),

@@ -27,20 +27,15 @@ import {
   KEPT_START_SCRIPT,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
 import { evaluateAutoscaleDecision } from "../scaling";
 import { appMemoryLimits } from "../shared/memory";
 import { readPoolRecord } from "../shared/pool-record";
-import {
-  CONTROLLERS_MARK,
-  parseControllersOutput,
-  readApprovedControllerHashes,
-} from "../status/controllers";
+import { CONTROLLERS_MARK, parseControllersOutput } from "../status/controllers";
 import { controllerStatusLines } from "../status/controllers-report";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
-import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyAutoscaleController,
@@ -55,17 +50,6 @@ import {
   requireDeployWorkflowSupportsAutoscale,
   workerMonthlyCostsOf,
 } from "./autoscale";
-
-/** The install refuses servers on demand until T10008. */
-const accepted = vi.hoisted(() => ({ onDemand: false }));
-vi.mock("@opscrew/controllers", async (original) => {
-  const real = await original<typeof import("@opscrew/controllers")>();
-  return {
-    ...real,
-    controllerInstallIssues: (...args: Parameters<typeof real.controllerInstallIssues>) =>
-      accepted.onDemand ? [] : real.controllerInstallIssues(...args),
-  };
-});
 
 const PUB_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey opscrew-copy-control:shop";
 const PUB_KEY_SHA = copyControlPublicKeySha256(PUB_KEY);
@@ -243,10 +227,6 @@ describe("the worker recipe", () => {
 });
 
 describe("installing it", () => {
-  afterEach(() => {
-    accepted.onDemand = false;
-  });
-
   const install = async (
     plan: DeployPlan,
     workflow = `${ACTIVE_WORKERS_NOTICE_PREFIX}\n`,
@@ -307,32 +287,10 @@ describe("installing it", () => {
     return { plans, requests, inspected, deps, said: deps.reporter.text() };
   };
 
-  it("has a pool on record with its recipe's hash once it is approved (T10021)", async () => {
-    const plan = withCreatedCopies(
-      { ...testPlan(), cost: workersPlan().cost },
-      { worker: false, installed: true },
-    );
-    accepted.onDemand = true;
-    const { deps } = await install(plan, BOTH_NOTICES);
-    expect(await readPoolRecord(deps.paths)).toEqual({
-      ...POOL_RECORD,
-      servers: POOL_RECORD.servers.slice(0, 1),
-    });
-    const pool = desiredPoolOf(plan);
-    if (pool === undefined) throw new Error("no pool");
-    expect((await readApprovedControllerHashes(deps.paths)).pool).toBe(
-      sha256Hex(poolRecipeText(plan.app.name, "prod", pool)),
-    );
-
-    const declined = await install(plan, BOTH_NOTICES, { decline: "autoscaling controller" });
-    expect(await readPoolRecord(declined.deps.paths)).toBeUndefined();
-    accepted.onDemand = false;
-    const kept = await install(workersPlan());
-    expect(await readPoolRecord(kept.deps.paths)).toBeUndefined();
-  });
-
   it("inspects the worker's servers, limits the key there to the worker, and asks for one approval", async () => {
-    const { plans, requests, inspected } = await install(workersPlan());
+    const { plans, requests, inspected, deps } = await install(workersPlan());
+    // Only servers on demand are on record (T10021).
+    expect(await readPoolRecord(deps.paths)).toBeUndefined();
     expect(inspected).toEqual(["w-2"]);
     expect(plans.map((p) => p.steps.map((s) => s.id))).toEqual([["copy-control"], ["autoscale"]]);
     expect(plans[0]?.steps[0]?.params).toMatchObject({ workers: "mailer" });
@@ -790,7 +748,11 @@ describe("the most copies on demand can cost (100, T10017)", () => {
   it("starts every copy when the cap is exactly the most that design quotes", () => {
     const plan = withCreatedCopies(base, { worker: false });
     const { fullPoolMonthlyCost } = autoscalePricingOf(plan);
-    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    const { network, servers } = workersPlan();
+    const desired = desiredAutoscaleOf(
+      { ...plan, network, servers },
+      { copyKeySha256: PUB_KEY_SHA, pool: POOL },
+    );
     if (desired === undefined) throw new Error("no recipe");
     // As the program on the server reads it.
     const { policy, pricing } = JSON.parse(autoscaleRecipeText(plan.app.name, desired));
@@ -818,12 +780,18 @@ describe("the most copies on demand can cost (100, T10017)", () => {
   });
 });
 
+/** What the pool's servers start with; its text is `created-servers.test.ts`'s. */
+const POOL = { copyPublicKey: PUB_KEY, endpoints: { app: "203.0.113.10", "w-2": "203.0.113.11" } };
+
 describe("the servers on demand in what the install writes (100, T10019)", () => {
-  const plan = withCreatedCopies({ ...testPlan(), cost: workersPlan().cost }, { installed: true });
+  const { network, servers, cost } = workersPlan();
+  const { app, ...rest } = testPlan();
+  const base = { ...rest, app: { ...app, servers: ["w-2"] }, network, servers, cost };
+  const plan = withCreatedCopies(base, { installed: true });
   const price = (amount: number) => ({ amount, currency: "EUR" });
 
   it("are the plan's own, at its prices, with how the provider bills", () => {
-    expect(desiredPoolOf(plan)).toEqual({
+    expect(desiredPoolOf(plan, POOL)).toMatchObject({
       provider: "hetzner",
       location: "nbg1",
       startedHours: true,
@@ -833,15 +801,15 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
         { name: "job-9", serverType: "cx33", hourlyPrice: price(0.02) },
       ],
     });
-    expect(desiredPoolOf(plan, false)?.apiPrices).toBe(false);
-    expect(desiredPoolOf(workersPlan())).toBeUndefined();
+    expect(desiredPoolOf(plan, { ...POOL, apiPrices: false })?.apiPrices).toBe(false);
+    expect(desiredPoolOf(workersPlan(), POOL)).toBeUndefined();
   });
 
   it("have the addresses kept for them, before any of them exists", () => {
-    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA, pool: POOL });
     expect(desired).toMatchObject({
       poolMode: "on-demand",
-      pool: desiredPoolOf(plan),
+      pool: desiredPoolOf(plan, POOL),
       copies: [{ name: "web-9", address: "10.200.4.90", sshPort: 22 }],
       workers: { servers: [{ name: "job-9", address: "10.200.4.91", sshPort: 22 }] },
     });
@@ -851,12 +819,9 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
   });
 
   it("have a recipe of their own in the plan the user approves", () => {
-    const web = withCreatedCopies(
-      { ...testPlan(), cost: workersPlan().cost },
-      { worker: false, installed: true },
-    );
-    const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA });
-    const pool = desiredPoolOf(web);
+    const web = withCreatedCopies(base, { worker: false, installed: true });
+    const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA, pool: POOL });
+    const pool = desiredPoolOf(web, POOL);
     if (desired === undefined || pool === undefined) throw new Error("no pool");
     const { steps } = planAutoscale({ app: web.app.name, desired });
     expect(steps.find((step) => step.id === "pool")?.params?.recipeSha256).toBe(

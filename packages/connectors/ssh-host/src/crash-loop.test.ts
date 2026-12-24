@@ -1193,8 +1193,8 @@ describe.runIf(SH_AVAILABLE)("the mark every crash-loop run leaves (T10015)", ()
     ["canary", { canaryRunning: true }],
     ["paused", { files: { ".controllers/paused": "{}" } }],
     ["stopped", { stopped: true }],
-    // An app stopped on purpose is why it waits, whatever else holds it.
-    ["stopped", { stopped: true, files: { ".snapshots/.held": "" } }],
+    // A promotion marks the app as stopped too while it runs, so the hold is what it says.
+    ["held", { stopped: true, files: { ".snapshots/.held": "promotion db:1" } }],
   ] satisfies [string, FixtureRunOptions][])(
     "says %s when it waits for that",
     async (why, opts) => {

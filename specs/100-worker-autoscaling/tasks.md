@@ -189,7 +189,7 @@
     refused, as the pool's project can belong to another account than `HCLOUD_TOKEN`'s. A create
     that is refused, say for a size out of stock, waits longer before each next try.
   - **Effort:** xhigh.
-- [ ] T10020 A created copy (after T10019)
+- [x] T10020 A created copy (after T10019)
   - **Accept:** points 10 and 11. A deploy during a create, and a rotation, end with every copy on
     the right release and settings. From #533's review, each of these reaches created copies, or
     says why it needn't: `desiredAutoscaleOf`, `controlledCopies`, the edge's upstreams, a canary,

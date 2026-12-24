@@ -182,6 +182,7 @@ import {
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
 import {
+  type DeployPause,
   deployPauseOf,
   pinnedText,
   readableDeployPause,
@@ -250,6 +251,7 @@ import {
   requireNoUnknownServer,
   withCurrentAddress,
 } from "./created";
+import { withSlotKeys } from "./created-servers";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { deploySetupDependabot } from "./dependabot";
@@ -350,6 +352,7 @@ import {
   previewCreatedServers,
   removeCreatedServers,
   removeLeftPoolOfSilentApp,
+  requireNoRotationNeedsPool,
 } from "./pool-removal";
 import { bringsOriginTls, provisionPortainer } from "./portainer-flow";
 import { postgresExtensionsStep } from "./postgres-extensions";
@@ -765,12 +768,15 @@ async function provisionFlow(
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
+  /** What pauses the environment's deploys, once it is read below. */
+  let paused: DeployPause | undefined;
   /** Servers on demand that the plan doesn't have any more go (feature 100, T10021). */
   const leftPoolRemoval = (p: DeployPlan): PoolRemovalInput => ({
     plan: p,
     what: "left",
     command: rerun,
     phase,
+    paused,
     services,
   });
   // A server another environment's previews are set up on keeps public SSH, which GitHub's
@@ -1063,7 +1069,7 @@ async function provisionFlow(
   // A rollback pins the environment (ADR 0023): a move's deploy and window need its deploys, and
   // what this run merges deploys only once the pin ends. Only a move needs the variable read; the
   // note doesn't ask a token for a new permission.
-  const paused =
+  paused =
     github === undefined
       ? undefined
       : plan.move !== undefined
@@ -1100,6 +1106,9 @@ async function provisionFlow(
       command,
     });
   }
+  // Nor can servers on demand that left the plan go while a rotation needs their copies' settings: said
+  // now, not after half of the run.
+  if (options.planOnly !== true) await requireNoRotationNeedsPool(deps, leftPoolRemoval(plan));
   // The app's bucket at a provider: R2 needs the plan's Cloudflare account, and a Hetzner or
   // Spaces bucket is created with the user's key, so it is needed now (R2's comes after its bucket;
   // a bucket in Contabo's storage has the key Contabo made with it, read at 4b).
@@ -2505,7 +2514,8 @@ async function provisionFlow(
     approvals,
     setupFee,
   });
-  // With what later steps change in the plan, such as a mesh filter or a move they record.
+  // With what later steps change in the plan, such as a mesh filter, a move they record or the keys
+  // `app` makes for its servers on demand (100).
   const record = (otherApplied: boolean) => recordOf(otherApplied, plan);
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
@@ -2805,6 +2815,13 @@ async function provisionFlow(
     command,
     hadAutoscale,
     serverReach,
+    link: {
+      save: async (keys) => {
+        plan = withSlotKeys(plan, keys);
+        await writePlanIfChanged(deps, persisted(plan));
+      },
+      server: (linked, name) => serverForNetwork(deps, { ...serverPlansInput, plan: linked }, name),
+    },
   });
   if (autoscaleHosts.some((outcome) => outcome.approval !== undefined)) {
     for (const outcome of autoscaleHosts) {
