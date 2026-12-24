@@ -233,7 +233,7 @@ export function loadsOf(test: BenchmarkTest, cores: number): Load[] {
       return [
         {
           id: "run",
-          script: `cyclictest --policy=other --threads=1 --interval=1000 --duration=${test.runSeconds} --quiet --json=/dev/stdout`,
+          script: `cyclictest --policy=other --threads=1 --interval=1000 --duration=${test.runSeconds} --quiet --json="$W/wake.json" > /dev/null && cat "$W/wake.json"`,
           nice: true,
           limitSeconds: test.runSeconds + 15,
         },

@@ -192,6 +192,7 @@ function planOf(tests: Tests, change: Partial<BenchmarkPlan> = {}): BenchmarkPla
     kind: "benchmark",
     version: 1,
     server: {
+      id: null,
       name: "app",
       model: "GitHub",
       cores: 2,
@@ -199,7 +200,9 @@ function planOf(tests: Tests, change: Partial<BenchmarkPlan> = {}): BenchmarkPla
       arch: "amd64",
       virtualization: "kvm",
     },
-    after: null,
+    app: "shop",
+    environment: "prod",
+    slower: ["shop"],
     mode: "docker",
     tools: {
       image: DEBIAN,
@@ -236,7 +239,7 @@ function inventory(): Record<string, string[]> {
     networks: lines("docker network ls --no-trunc --format '{{.ID}} {{.Name}}'"),
     // Only units a run could have made: the machine's own timers come and go.
     units: lines(
-      "systemctl list-units --all --plain --no-legend | awk '{print $1}' | grep -i -e opscrew -e '^run-' || true",
+      "systemctl list-units --all --plain --no-legend | awk '{print $1}' | grep -i -e opscrew -e '^run-' | grep -v -e netns -e run-user || true",
     ),
     places: lines(
       "sudo -n find /etc /var/lib /srv /opt /run /tmp /root -maxdepth 1 | grep -v -e '/tmp/' -e 'systemd-private' || true",
@@ -255,7 +258,7 @@ function changedSince(marker: string): string[] {
     "^/tmp$",
     "^/srv$",
     "^/var/lib/(docker|containerd|containers|waagent|systemd|private|dhcp|logrotate|NetworkManager|chrony|apt/daily|update-notifier|ubuntu-advantage|snapd|cloud|walinuxagent|command-not-found|plocate|php|dpkg/lock|sudo)(/|$)",
-    "^/tmp/(opscrew-|vitest|node-|tsx-|clr-|runner|\\.)",
+    "^/tmp/(opscrew-|runc-process|vitest|node-|tsx-|clr-|runner|\\.)",
     marker,
   ];
   return must(
@@ -276,12 +279,7 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     for (const [name, list] of Object.entries(before)) expect(now[name], name).toEqual(list);
     expect(changedSince(marker)).toEqual([]);
   };
-  const start = async (
-    tests: Tests,
-    change: Partial<BenchmarkPlan> = {},
-    resultsSeconds = 600,
-    on = server,
-  ) => {
+  const start = async (tests: Tests, change: Partial<BenchmarkPlan> = {}, on = server) => {
     const plan = planOf(tests, change);
     const run = id();
     const result = await startBenchmark(on, {
@@ -289,7 +287,6 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       run,
       approvedHash: benchmarkPlanHash(plan),
       rootImage: BUSYBOX,
-      resultsSeconds,
     });
     return { run, result };
   };
@@ -308,7 +305,7 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
     while (!test()) {
       if (Date.now() > end) {
         throw new Error(
-          `${what} did not happen: ${sh("sudo -n sh -c 'tail -n 3 /var/lib/opscrew-benchmark/*/log; journalctl -u opscrew-benchmark -n 30 --no-pager'").out}`,
+          `${what} did not happen: ${sh("sudo -n sh -c 'tail -n 3 /run/opscrew-benchmark/*/log; journalctl -u opscrew-benchmark -n 30 --no-pager'").out}`,
         );
       }
       await pause(300);
@@ -426,15 +423,35 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
         test.id,
       ).toBe(true);
     }
-    // Already while its results wait, only the run's own folder is still there.
-    expect(sh("docker ps -aq --filter label=opscrew.benchmark").out).toBe("");
+    // While its report waits in memory, with its timer, nothing else is still there.
+    await until("the unit's end", () => !working());
     expect(sh("sudo -n flock -n /srv/apps/shop/.start.lock true").code).toBe(0);
-    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expect(existsSync("/var/lib/opscrew-benchmark")).toBe(false);
+    expect(must("systemctl list-units --all --plain --no-legend 'opscrew-*'")).toMatch(
+      new RegExp(`^opscrew-benchmark-report-${run}\\.timer\\s`),
+    );
+    expect(must(`stat -c %a /run/opscrew-benchmark/${run}`)).toBe("711");
+    // Another command can fetch it again, by the run's id, and the id works for one run.
+    expect((await readBenchmark(server, run, 1)).state).toBe("ended");
+    expect(
+      await startBenchmark(server, {
+        plan: planOf(CPU),
+        run,
+        approvedHash: benchmarkPlanHash(planOf(CPU)),
+      }),
+    ).toEqual({ started: false, refusal: { why: "used" } });
+    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
     expectAsBefore();
+    expect((await readBenchmark(server, run, 1)).state).toBe("gone");
     expect(await stopBenchmark(server)).toEqual({ found: false, clean: true });
   }, 900_000);
 
   it("goes on after a test that fails, and removes that too", async () => {
+    // From here on the tools' image is the server's own and has to stay, so Docker Hub isn't asked
+    // for it in every case.
+    must(`docker pull -q ${DEBIAN}`);
+    must(`touch ${marker}`);
+    before = inventory();
     const { run } = await start([...postgres("echo no >&2; exit 7"), ...CPU]);
     const events = await follow(run);
     expect(events.find((event) => event.event === "failed")).toMatchObject({
@@ -443,17 +460,22 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
       error: "no\n",
     });
     expect(events.some((event) => event.event === "result" && event.test === "cpu-one")).toBe(true);
-    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
     expectAsBefore();
   }, 600_000);
 
   it("removes itself when nobody comes back after the connection was cut", async () => {
-    // The connection drops while the results are read, and nobody asks again.
-    const { run } = await start([...CPU, ...postgres("pgbench -i -q -U app app")], {}, 15);
+    // The connection drops while the results are read, and nobody asks again for a while.
+    const { run } = await start([...CPU, ...postgres("pgbench -i -q -U app app")]);
     void readBenchmark(server, run, 1).catch(() => {});
     await pause(2000);
     server.current?.kill("SIGKILL");
     await until("the run's end", () => !working(), 400);
+    expect(existsSync("/var/lib/opscrew-benchmark")).toBe(false);
+    // The timer's own command, without the day's wait.
+    must(`sudo -n systemctl start opscrew-benchmark-report-${run}.service`);
+    await until("the report's end", () => !existsSync("/run/opscrew-benchmark"), 20);
+    sh(`sudo -n systemctl stop opscrew-benchmark-report-${run}.timer`);
     expectAsBefore();
   }, 600_000);
 
@@ -469,10 +491,16 @@ describe.skipIf(skipReason !== undefined)("a benchmark on a server", () => {
   }, 600_000);
 
   it("stops when asked, in the middle of a throwaway database", async () => {
-    await start(postgres("sleep 50"));
+    const { run } = await start(postgres("sleep 50"));
     await until("the database's load", () => runs("server"));
     await pause(4000);
-    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    // Asked for another run's id, it leaves this one alone.
+    expect(await stopBenchmark(server, { run: id() })).toMatchObject({ other: { run } });
+    expect(await stopBenchmark(server, { run })).toEqual({ found: true, clean: true });
+    const events = await follow(run);
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "asked" });
+    expect(events.at(-2)).toMatchObject({ event: "cleaned" });
+    await stopBenchmark(server, { forget: run });
     expectAsBefore();
   }, 600_000);
 
@@ -494,7 +522,7 @@ time.sleep(40)"`;
     expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "memory" });
     // Nothing starts after it.
     expect(events.some((event) => event.event === "begin" && event.test === "cpu-one")).toBe(false);
-    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
     expectAsBefore();
   }, 600_000);
 
@@ -503,7 +531,7 @@ time.sleep(40)"`;
     const { run } = await start(postgres(eat, "tools"));
     const events = await follow(run);
     expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "killed" });
-    expect(await stopBenchmark(server)).toMatchObject({ clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
     expectAsBefore();
   }, 600_000);
 
@@ -517,7 +545,7 @@ time.sleep(40)"`;
       why: "app",
       app: "shop",
     });
-    expect(await stopBenchmark(server)).toMatchObject({ clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toMatchObject({ clean: true });
     await until(
       "the app's health",
       () => sh("docker ps --filter health=healthy -q | wc -l").out.trim() === "2",
@@ -526,11 +554,17 @@ time.sleep(40)"`;
   }, 600_000);
 
   it("is removed when the runner is killed", async () => {
-    await start(postgres("sleep 50"));
+    const { run } = await start([...CPU, ...postgres("sleep 50")]);
     await until("the database", () => runs("server"));
     must("sudo -n systemctl kill -s KILL opscrew-benchmark");
     await until("the unit's end", () => !working());
-    // Nobody ran another command: systemd's own ExecStopPost removed it.
+    // Nobody ran another command: systemd's own ExecStopPost removed it, and ended the log.
+    expect(existsSync("/var/lib/opscrew-benchmark")).toBe(false);
+    const events = await follow(run);
+    expect(events.some((event) => event.event === "result")).toBe(true);
+    expect(events.find((event) => event.event === "stopped")).toMatchObject({ why: "interrupted" });
+    expect(events.at(-1)).toMatchObject({ event: "done" });
+    await stopBenchmark(server, { forget: run });
     expectAsBefore();
   }, 600_000);
 
@@ -554,7 +588,10 @@ time.sleep(40)"`;
     expect(next.result).toEqual({ started: true });
     expect(sh("docker ps -aq --filter label=opscrew.benchmark --filter name=server").out).toBe("");
     await follow(next.run);
-    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expect(await stopBenchmark(server, { forget: next.run })).toEqual({
+      found: false,
+      clean: true,
+    });
     expectAsBefore();
   }, 600_000);
 
@@ -581,12 +618,12 @@ time.sleep(40)"`;
 
   it("runs for a login that becomes root through Docker only", async () => {
     const deploy = new Server("bench-deploy");
-    const { run, result } = await start(CPU, {}, 600, deploy);
+    const { run, result } = await start(CPU, {}, deploy);
     expect(result).toEqual({ started: true });
     const events = await follow(run, deploy);
     expect(events.some((event) => event.event === "result")).toBe(true);
-    expect(await stopBenchmark(deploy, { rootImage: BUSYBOX })).toEqual({
-      found: true,
+    expect(await stopBenchmark(deploy, { rootImage: BUSYBOX, forget: run })).toEqual({
+      found: false,
       clean: true,
     });
     expectAsBefore();
@@ -604,7 +641,7 @@ time.sleep(40)"`;
     expect(
       events.filter((event) => ["failed", "skipped", "stopped", "left"].includes(event.event)),
     ).toEqual([]);
-    expect(await stopBenchmark(server)).toEqual({ found: true, clean: true });
+    expect(await stopBenchmark(server, { forget: run })).toEqual({ found: false, clean: true });
     expectAsBefore();
   }, 600_000);
 });

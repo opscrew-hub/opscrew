@@ -2,13 +2,15 @@
  * A benchmark's plan (feature 106, FR-10604): the server, every test with its duration and limits,
  * what it writes, the tools it brings and the apps that get slower meanwhile. It is approved by its
  * SHA-256 hash, and the script that runs on the server is made from it alone, so the hash covers
- * every command. The schema is the limit of what a run can do: an image is pinned by its digest, a
+ * every command. The plan holds no reading that changes by the minute, such as the free memory: the
+ * runner reads those again before each test, so an approval still holds in a later run on another
+ * computer. The schema is the limit of what a run can do: an image is pinned by its digest, a
  * container gets no folder of the server but the run's own, and only a loopback address can be
  * called.
  */
 import { canonicalJson, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
-import { BenchmarkRunIdSchema } from "./benchmark-look";
+import { ServerIdSchema } from "./benchmark-look";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { AppNameSchema, ServerNameSchema, ServiceNameSchema } from "./types";
 
@@ -169,6 +171,10 @@ export const BenchmarkTestSchema = z.discriminatedUnion("kind", [
     }),
     /** The most it can move at 1 Gbit/s, down and up together. */
     trafficMb: MegabytesSchema,
+    /** What the user agreed to, word for word, and who measures under which policy. */
+    provider: LineSchema,
+    privacyPolicy: z.url({ protocol: /^https$/ }),
+    consent: LineSchema,
   }),
 ]);
 export type BenchmarkTest = z.infer<typeof BenchmarkTestSchema>;
@@ -199,8 +205,12 @@ export const BenchmarkPlanSchema = z
   .strictObject({
     kind: z.literal("benchmark"),
     version: z.literal(1),
+    /** The app and the environment whose command it is; neither for a server without an app. */
+    app: AppNameSchema.nullable(),
+    environment: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     /** The server's name in the app's plan (`app`, or an extra server's), or the user's own. */
     server: z.strictObject({
+      id: ServerIdSchema.nullable(),
       name: ServerNameSchema,
       model: LineSchema,
       cores: z.number().int().positive(),
@@ -208,8 +218,6 @@ export const BenchmarkPlanSchema = z
       arch: z.enum(["amd64", "arm64"]),
       virtualization: LineSchema,
     }),
-    /** The last run on this server, so that an approved hash works for one run. */
-    after: BenchmarkRunIdSchema.nullable(),
     /** `docker`: every tool in a throwaway container; `host`: unpacked in the run's folder. */
     mode: z.enum(["docker", "host"]),
     tools: z.strictObject({
@@ -222,7 +230,12 @@ export const BenchmarkPlanSchema = z
     dataPath: z.enum(["/srv/data", "/srv/apps"]).optional(),
     /** OpsCrew's apps on the server: nothing deploys, restores or restarts them during the run. */
     apps: z.array(AppNameSchema),
-    /** The systemd units of game servers without a container, watched like a container's health. */
+    /** Everything on the server that gets slower meanwhile, by its name. */
+    slower: z.array(LineSchema),
+    /**
+     * The systemd units of game servers without a container: those that run are watched like a
+     * container's health.
+     */
     units: z.array(z.string().regex(/^opscrew-gamesrv-[a-z0-9-]+\.service$/)),
     limits: z.strictObject({
       /** The run stops below this much available memory. */

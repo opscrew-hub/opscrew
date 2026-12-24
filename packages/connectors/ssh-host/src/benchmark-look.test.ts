@@ -9,6 +9,7 @@ import {
 } from "./benchmark-look";
 
 const CLOUD: Record<string, [text: string, exit?: number]> = {
+  serverid: ["00112233445566778899aabbccddeeff"],
   cpuinfo: ["processor\t: 0\nmodel name\t: AMD EPYC-Rome Processor\nprocessor\t: 1\n"],
   lscpu: ["", 127],
   nproc: ["2"],
@@ -18,8 +19,8 @@ const CLOUD: Record<string, [text: string, exit?: number]> = {
     "MemTotal:        3911244 kB\nMemFree:          219312 kB\nMemAvailable:    2411088 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB",
   ],
   swaps: ["Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority"],
-  disk: ["/dev/sda1 30064771072"],
-  data: ["/dev/sda1 30064771072\n/srv/data"],
+  disk: ["/dev/sda1 30064771072 80000000000"],
+  data: ["/dev/sda1 30064771072 80000000000\n/srv/data"],
   loadavg: ["0.42 0.30 0.20 1/250 12345"],
   pressure: [
     "cpu some avg10=1.00 avg60=2.50 avg300=1.00 total=1\nmemory some avg10=0.00 avg60=0.10 avg300=0.00 total=1\nio some avg10=0.00 avg60=0.75 avg300=0.00 total=1",
@@ -43,6 +44,7 @@ const CLOUD: Record<string, [text: string, exit?: number]> = {
     ].join("\n"),
   ],
   apps: ["blog\nshop"],
+  games: ["opscrew-gamesrv-arena.service enabled enabled\nother.service enabled enabled"],
   runs: [""],
   unit: ["inactive", 3],
 };
@@ -56,6 +58,7 @@ function output(change: Record<string, [string, number?]> = {}): string {
 describe("the look", () => {
   it("reads a cloud server with two apps", () => {
     expect(parseBenchmarkLook(output())).toEqual({
+      serverId: "00112233445566778899aabbccddeeff",
       cpu: { model: "AMD EPYC-Rome Processor", cores: 2 },
       arch: "amd64",
       virtualization: "kvm",
@@ -66,7 +69,7 @@ describe("the look", () => {
         swapUsedBytes: 0,
         zram: false,
       },
-      disk: { freeBytes: 30064771072 },
+      disk: { totalBytes: 80000000000, freeBytes: 30064771072 },
       load: 0.42,
       pressure: { cpu: 2.5, memory: 0.1, io: 0.75 },
       stealPercent: 10,
@@ -93,6 +96,7 @@ describe("the look", () => {
         { image: "traefik:3", memoryBytes: 0 },
       ],
       apps: ["blog", "shop"],
+      games: ["opscrew-gamesrv-arena.service"],
       leftovers: [],
     });
   });
@@ -107,7 +111,9 @@ describe("the look", () => {
         virt: ["none", 1],
         meminfo: ["MemTotal: 1000 kB\nMemAvailable: 500 kB\nSwapTotal: 400 kB\nSwapFree: 100 kB"],
         swaps: ["Filename Type Size Used Priority\n/dev/zram0 partition 400 300 100"],
-        data: ["/dev/nvme1n1 5000\n/srv/data"],
+        data: ["/dev/nvme1n1 5000 9000\n/srv/data"],
+        // A machine without an id of its own.
+        serverid: ["", 1],
         // A kernel without pressure figures.
         pressure: ["", 1],
         conntrack: ["", 1],
@@ -118,8 +124,12 @@ describe("the look", () => {
       arch: "arm64",
       virtualization: "none",
       memory: { swapUsedBytes: 300 * 1024, zram: true },
-      disk: { freeBytes: 30064771072, data: { path: "/srv/data", freeBytes: 5000 } },
+      disk: {
+        freeBytes: 30064771072,
+        data: { path: "/srv/data", totalBytes: 9000, freeBytes: 5000 },
+      },
     });
+    expect(facts.serverId).toBeUndefined();
     expect(facts.pressure).toBeUndefined();
     expect(facts.network.conntrack).toBeUndefined();
   });
@@ -167,8 +177,14 @@ describe("the look", () => {
     const script = benchmarkLookScript();
     expect(script.replaceAll("2>/dev/null", "")).not.toMatch(/>\s*["/$]/);
     expect(script).not.toMatch(
-      /\b(rm|mv|cp|mkdir|touch|tee|chmod|sysctl -w|systemctl (?!is-active))\b/,
+      /\b(rm|mv|cp|mkdir|touch|tee|chmod|sysctl -w|systemctl (?!is-active|list-unit-files))\b/,
     );
+  });
+
+  it("never sends the machine's own id, only a hash of it", () => {
+    const script = benchmarkLookScript();
+    expect(script.match(/machine-id/g)).toHaveLength(2);
+    expect(script).toContain("cat /etc/machine-id; } | sha256sum");
   });
 
   it("says so when the server can't be read", async () => {

@@ -269,6 +269,7 @@ exec mongosh --quiet -u app -p "$S_PASSWORD" --authenticationDatabase admin mong
     "read.p50": delay("Middle delay of a read"),
     "read.p99": delay("Slowest 1 in 100 reads"),
     "range.rate": rate("Queries for about 20 documents, by one client"),
+    "range.p50": delay("Middle delay of such a query"),
     "range.p99": delay("Slowest 1 in 100 of those queries"),
     "write.rate": rate("Writes kept in the journal, by one client"),
     "write.p50": delay("Middle delay of a write"),
@@ -401,6 +402,7 @@ const oha = (prefix: string) => (output: string) => {
   ];
 };
 
+/** `oha` for ten seconds. In the pattern of a random address a dot is only a dot. */
 const ohaRun = (args: string, clients = 8): string =>
   `exec oha --no-tui --output-format json -z ${RUN_SECONDS}s -c ${clients} -t 10s ${args}`;
 
@@ -502,7 +504,7 @@ function search(
 const elastic = (kind: "opensearch" | "elasticsearch", user: string): ServiceBenchmark =>
   search(
     kind,
-    `-a "${user}:$S_PASSWORD" --rand-regex-url 'http://127\\.0\\.0\\.1:9200/bench/_search\\?q=body:${WORD_PATTERN}'`,
+    `-a "${user}:$S_PASSWORD" --rand-regex-url 'http://127.0.0.1:9200/bench/_search\\?q=body:${WORD_PATTERN}'`,
     { readySeconds: 180, seconds: 125 },
   );
 
@@ -551,7 +553,7 @@ const NEO4J: ServiceBenchmark = {
 };
 
 const GARAGE_BUCKET = "opscrew-benchmark";
-const garageUrl = `http://127\\.0\\.0\\.1:3900/${GARAGE_BUCKET}`;
+const garageUrl = `http://127.0.0.1:3900/${GARAGE_BUCKET}`;
 const garageCall = (args: string, clients: number): string =>
   ohaRun(`-a "$S_KEY_ID:$S_SECRET_KEY" --aws-sigv4 aws:amz:garage:s3 ${args}`, clients);
 /**
@@ -640,6 +642,12 @@ const CLICKHOUSE_ROWS = 2_000_000;
 const clickhouse = (tool: string, args: string): string =>
   `${tool} --host 127.0.0.1 --user app --password "$S_PASSWORD" --database app ${args}`;
 const CLICKHOUSE: ServiceBenchmark = {
+  // Its first start also runs a server for the setup; the real one is the container's own process.
+  ready: () => [
+    "sh",
+    "-c",
+    `tr '\\0' ' ' < /proc/1/cmdline | grep -q clickhouse-server && exec clickhouse-client --host 127.0.0.1 --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database "$CLICKHOUSE_DB" -q 'SELECT 1'`,
+  ],
   readySeconds: 120,
   steps: (service) => {
     const image = { image: serviceImageRef(service) };
@@ -709,18 +717,28 @@ const BROKER_FIGURES: ServiceBenchmark["figures"] = {
   "delay.p99": delay("Slowest 1 in 100 of them"),
 };
 
+/** One sender and one receiver on a queue that is kept on disk, as `PerfTest` runs them. */
+const perfTest = (args: string): string =>
+  `cd /perf_test && exec java -Xmx256m -jar perf-test.jar --uri "amqp://app:$S_PASSWORD@127.0.0.1:5672" -x 1 -y 1 -u bench -s 1024 -c 100 -q 200 -f persistent -z ${RUN_SECONDS} -i 5 ${args}`;
 const RABBITMQ: ServiceBenchmark = {
+  // Its own check makes the cookie file when the server didn't yet, and then the server can't read it.
+  ready: () => [
+    "sh",
+    "-c",
+    "[ -s /var/lib/rabbitmq/.erlang.cookie ] && exec rabbitmq-diagnostics -q check_port_connectivity",
+  ],
   readySeconds: 120,
   steps: () => [
-    measure(
-      "run",
-      { image: IMAGES.rabbitmqPerfTest.ref },
-      `cd /perf_test 2>/dev/null; ls; exec java -Xmx256m -jar perf-test.jar --uri "amqp://app:$S_PASSWORD@127.0.0.1:5672" -x 1 -y 1 -u bench -s 1024 -c 100 -q 200 -f persistent -z ${RUN_SECONDS} -i 5`,
-      { memoryMb: JVM_TOOLS_MB },
-    ),
+    measure("run", { image: IMAGES.rabbitmqPerfTest.ref }, perfTest(""), {
+      memoryMb: JVM_TOOLS_MB,
+    }),
+    // At full speed the delay only shows how long the queue is.
+    measure("delay", { image: IMAGES.rabbitmqPerfTest.ref }, perfTest("-r 500"), {
+      memoryMb: JVM_TOOLS_MB,
+    }),
   ],
-  seconds: 80,
-  writesMb: 1500,
+  seconds: 105,
+  writesMb: 2500,
   read: {
     run: (output) => [
       { figure: "in.rate", value: numberIn(output, /sending rate avg: ([\d.,]+) msg\/s/, "rate") },
@@ -729,31 +747,67 @@ const RABBITMQ: ServiceBenchmark = {
         value: numberIn(output, /receiving rate avg: ([\d.,]+) msg\/s/, "rate"),
       },
     ],
+    delay: (output) => {
+      // min/median/75th/95th/99th/max of the whole run, in microseconds.
+      const [, median = "", , , slowest = ""] =
+        /consumer latency min\/median\/75th\/95th\/99th\/max ([\d/]+) µs/
+          .exec(output)?.[1]
+          ?.split("/") ?? [];
+      return [
+        { figure: "delay.p50", value: numberIn(median, /^(\d+)$/, "delay") / 1000 },
+        { figure: "delay.p99", value: numberIn(slowest, /^(\d+)$/, "delay") / 1000 },
+      ];
+    },
   },
-  figures: BROKER_FIGURES,
+  figures: {
+    ...BROKER_FIGURES,
+    "delay.p50": delay("Middle delay from sender to receiver, at 500 messages a second"),
+  },
 };
 
 const nats = (args: string): string =>
   `nats --server "nats://$S_TOKEN@127.0.0.1:4222" bench ${args} --no-progress`;
+const natsRate = (output: string): number => numberIn(output, /stats: ([\d,]+) msgs\/sec/, "rate");
 const NATS: ServiceBenchmark = {
   readySeconds: 60,
   steps: () => [
     measure(
-      "run",
+      "in",
+      { image: IMAGES.natsBox.ref },
+      `export HOME=/tmp; cd /tmp; exec ${nats("js pub async bench.a --stream bench --create --purge --storage file --msgs 100000 --size 1KB")}`,
+    ),
+    measure(
+      "out",
+      { image: IMAGES.natsBox.ref },
+      `export HOME=/tmp; cd /tmp; exec ${nats("js consume --stream bench --msgs 100000")}`,
+    ),
+    measure(
+      "delay",
       { image: IMAGES.natsBox.ref },
       `export HOME=/tmp; cd /tmp
-${nats("js pub sync bench.a --stream bench --create --purge --storage file --msgs 5000 --size 1KB")} || exit 1
-${nats("js pub batch bench.a --stream bench --msgs 50000 --size 1KB")} || nats bench js pub --help
-${nats("js consume --stream bench --msgs 55000")} || nats bench js consume --help
-${nats("service serve bench.s")} & sleep 1
-${nats("service request bench.s --msgs 5000 --size 1KB")}; kill %1`,
-      { limitSeconds: 90 },
+${nats("service serve bench.s")} > /dev/null 2>&1 &
+sleep 1
+${nats("service request bench.s --msgs 20000 --size 1KB")}; code=$?
+kill $! 2>/dev/null
+exit $code`,
     ),
   ],
-  seconds: 60,
-  writesMb: 400,
-  read: { run: () => [] },
-  figures: BROKER_FIGURES,
+  seconds: 40,
+  writesMb: 600,
+  read: {
+    in: (output) => [{ figure: "in.rate", value: natsRate(output) }],
+    out: (output) => [{ figure: "out.rate", value: natsRate(output) }],
+    delay: (output) => [
+      { figure: "delay.p50", value: numberIn(output, /P50: ([\d.,]+)us/, "delay") / 1000 },
+      { figure: "delay.p99", value: numberIn(output, /P99: ([\d.,]+)us/, "delay") / 1000 },
+    ],
+  },
+  figures: {
+    ...BROKER_FIGURES,
+    "in.rate": rate("Messages of 1 KB kept in a stream"),
+    "out.rate": rate("Messages of 1 KB read from a stream"),
+    "delay.p50": delay("Middle delay of a request and its answer"),
+  },
 };
 
 const KAFKA_IMAGE = { image: IMAGES.kafka.ref };
@@ -830,12 +884,12 @@ export const SERVICE_BENCHMARKS: Readonly<Record<SelfHostedServiceKind, ServiceB
   elasticsearch: elastic("elasticsearch", "elastic"),
   meilisearch: search(
     "meilisearch",
-    `-H "Authorization: Bearer $S_MASTER_KEY" --rand-regex-url 'http://127\\.0\\.0\\.1:7700/indexes/bench/search\\?q=${WORD_PATTERN}'`,
+    `-H "Authorization: Bearer $S_MASTER_KEY" --rand-regex-url 'http://127.0.0.1:7700/indexes/bench/search\\?q=${WORD_PATTERN}'`,
     { readySeconds: 60, seconds: 70 },
   ),
   typesense: search(
     "typesense",
-    `-H "X-TYPESENSE-API-KEY: $S_API_KEY" --rand-regex-url 'http://127\\.0\\.0\\.1:8108/collections/bench/documents/search\\?query_by=body&q=${WORD_PATTERN}'`,
+    `-H "X-TYPESENSE-API-KEY: $S_API_KEY" --rand-regex-url 'http://127.0.0.1:8108/collections/bench/documents/search\\?query_by=body&q=${WORD_PATTERN}'`,
     { readySeconds: 90, seconds: 70 },
   ),
   clickhouse: CLICKHOUSE,

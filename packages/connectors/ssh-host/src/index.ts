@@ -52,7 +52,8 @@
  * request: a `join` plan of that one step, so the second app needs none of the first app's files.
  * The benchmark of a server (feature 106): `inspectBenchmark` reads its hardware and load, and
  * `startBenchmark` runs an approved `BenchmarkPlan` in a transient unit that brings its tools and
- * throwaway databases and removes every one of them however it ends; `readBenchmark` follows it and
+ * throwaway databases and removes every one of them however it ends, but for its report, which waits
+ * in memory to be fetched for a day at most; `readBenchmark` follows it and
  * `stopBenchmark` ends it. It is no host plan: it leaves nothing on the server.
  * See `specs/009-own-server/contracts/host-adapter.md`,
  * `specs/013-component-model/contracts/components.md`,
@@ -138,13 +139,16 @@ export {
 } from "./autoscale-pool";
 export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";
 export {
+  BENCHMARK_STOPS,
   type BenchmarkEvent,
   type BenchmarkReading,
   type BenchmarkRefusal,
   type BenchmarkRemoval,
   type BenchmarkStart,
   parseBenchmarkEvent,
+  type RunningBenchmark,
   readBenchmark,
+  runningBenchmark,
   startBenchmark,
   stopBenchmark,
 } from "./benchmark";
@@ -170,7 +174,7 @@ export {
   BenchmarkTestSchema,
   benchmarkPlanHash,
 } from "./benchmark-plan";
-export { packagesFor, renderBenchmarkScript, secretVariable } from "./benchmark-script";
+export { imagesOf, packagesFor, renderBenchmarkScript, secretVariable } from "./benchmark-script";
 export {
   CANARY_ACTIONS,
   type CanaryAction,

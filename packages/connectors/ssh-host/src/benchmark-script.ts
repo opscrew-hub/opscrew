@@ -9,7 +9,8 @@
  *   in trouble.
  * - `clean`: the unit's `ExecStopPost=`, so it runs however the runner ended: finished, failed,
  *   stopped, out of time or killed. It removes what carries the run's own label or is in the run's
- *   own lists, and nothing else.
+ *   own lists, and nothing else. It ends the log, which waits in /run to be fetched, and sets a
+ *   timer that removes it after a day.
  *
  * What the run brings is written to its list before it is brought, so an interrupted step is
  * removed too. An image that was on the server already is never in the list.
@@ -22,7 +23,7 @@ import {
   TEST_TOOLS,
   TOOL_ENVIRONMENT,
 } from "./benchmark-loads";
-import { BENCHMARK_DIR, BENCHMARK_LABEL } from "./benchmark-look";
+import { BENCHMARK_DIR, BENCHMARK_LABEL, BENCHMARK_REPORTS_DIR } from "./benchmark-look";
 import {
   BENCHMARK_PACKAGES,
   type BenchmarkPlan,
@@ -32,8 +33,11 @@ import {
 import { APPS_DIR } from "./constants";
 import { shellQuote as q } from "./shell";
 
-/** How long a finished run's results stay on the server for the CLI to fetch them. */
-export const RESULTS_WAIT_SECONDS = 600;
+/** How long a finished run's log waits on the server to be fetched, at most: a day. */
+export const REPORT_WAIT_SECONDS = 86_400;
+
+/** The timer that removes the log of `run` ("$RUN" in the scripts) after that time. */
+export const REPORT_UNIT_PREFIX = "opscrew-benchmark-report-";
 
 /** The name of a run's folder beside the apps' data, on a server that keeps it on its own disk. */
 export const DATA_FOLDER_PREFIX = ".opscrew-benchmark-";
@@ -112,7 +116,30 @@ function limits(memoryMb: string, cpus: string, oom: number, pids: number): stri
   return `--memory ${memoryMb}m --memory-swap ${memoryMb}m --cpus ${cpus} --cpu-shares 512 --pids-limit ${pids} --oom-score-adj ${oom} --security-opt no-new-privileges --restart no`;
 }
 
-const FUNCTIONS = `log() { printf '%s %s\\n' "$(date +%s)" "$*" >> "$DIR/log"; }
+const LOG_FUNCTION = `log() { printf '%s %s\\n' "$(date +%s)" "$*" >> "$REPORT/log"; }`;
+
+/**
+ * What the unit does at its end: it removes the run and ends its log. A runner that was killed
+ * wrote no last line, so this says it for it. The log of a run that never began goes at once.
+ */
+const CLEAN_MODE = `if [ "\${1:-}" = clean ]; then
+  left=cleaned
+  clean_folder "$RUN" || left=left
+  if [ ! -s "$REPORT/log" ] || grep -Eq '^[0-9]+ busy ' "$REPORT/log"; then
+    rm -rf -- "$REPORT"; rmdir -- "$REPORTS" 2>/dev/null
+    exit 0
+  fi
+  if [ "\${SERVICE_RESULT:-}" = timeout ]; then log "stopped time"
+  elif ! grep -Eq '^[0-9]+ (measured|stopped)( |$)' "$REPORT/log"; then log "stopped interrupted"; fi
+  log "$left"
+  systemd-run --quiet --collect --unit="${REPORT_UNIT_PREFIX}$RUN" --description="Removes the report of OpsCrew's benchmark" \\
+    --on-active=${REPORT_WAIT_SECONDS} /bin/sh -c 'rm -rf -- "$1"; rmdir -- "$2" 2>/dev/null; exit 0' sh "$REPORT" "$REPORTS" ||
+    { rm -rf -- "$REPORT"; rmdir -- "$REPORTS" 2>/dev/null; exit 0; }
+  log done
+  exit 0
+fi`;
+
+const FUNCTIONS = `
 encoded() { head -c 65536 "$1" | base64 | tr -d '\\n'; }
 steal() { read -r line < /proc/stat; log "steal $line"; }
 counters() {
@@ -140,7 +167,7 @@ apps_answer() {
       if [ "$SICK" -ge 2 ]; then end_run app "$bad"; return 1; fi
     else SICK=0; fi
   fi
-  for unit in $UNITS; do
+  for unit in $RUNNING_UNITS; do
     if ! systemctl is-active --quiet "$unit"; then end_run app "\${unit#opscrew-gamesrv-}"; return 1; fi
   done
 }
@@ -209,6 +236,15 @@ room() { # <MB>
   free=$(awk '$1 == "MemAvailable:" { print $2 }' /proc/meminfo)
   [ "$free" -ge $(($1 * 1024 + MIN_KB)) ]
 }
+kb_free() { df -P -k "$1" 2>/dev/null | awk 'NR==2 { print $4 }'; }
+# The same for the disk, with 1 GB for each image that isn't there yet.
+disk_room() { # <MB the test writes> <images...>
+  [ "$(kb_free "$WORK")" -ge $(($1 * 1024 + MIN_DISK_KB)) ] || return 1
+  shift
+  bring=$MIN_DISK_KB
+  for ref; do docker image inspect "$ref" > /dev/null 2>&1 || bring=$((bring + 1048576)); done
+  [ "$(kb_free "$DIR")" -ge "$bring" ]
+}
 image() { # <pinned image>: brings it unless it is there, and lists it first when it isn't
   if docker image inspect "$1" > /dev/null 2>&1; then return 0; fi
   printf '%s\\n' "$1" >> "$DIR/pulled"
@@ -274,7 +310,14 @@ function toolTest(test: BenchmarkTest, plan: BenchmarkPlan): string[] {
       `[ -n "$net" ] || { log "skipped ${test.id} container"; return 0; }`,
       "net=container:$net",
     );
-  } else lines.push("net=none");
+  } else {
+    if (test.kind === "game") {
+      lines.push(
+        `systemctl is-active --quiet ${q(`opscrew-gamesrv-${test.app}.service`)} || { log "skipped ${test.id} container"; return 0; }`,
+      );
+    }
+    lines.push("net=none");
+  }
   const loads = loadsOf(test, cores);
   // A game answers its own status query, so its limit is small; a memory test needs its block.
   const memoryMb = Math.max(64, test.memoryMb);
@@ -396,11 +439,7 @@ tar --no-same-owner -xzf "$T/ndt7/client.tgz" -C "$T/ndt7"`)}; then :; else log 
 }
 
 /** The runner of `plan` and its removal: one script with the modes `run` and `clean`. */
-export function renderBenchmarkScript(
-  plan: BenchmarkPlan,
-  run: string,
-  resultsSeconds = RESULTS_WAIT_SECONDS,
-): string {
+export function renderBenchmarkScript(plan: BenchmarkPlan, run: string): string {
   const { limits: stop, tests } = plan;
   const images = tests.map(imagesOf);
   const bodies = tests.map((test, n) =>
@@ -418,9 +457,12 @@ export function renderBenchmarkScript(
     const own = images[n] ?? [];
     const later = new Set(images.slice(n + 1).flat());
     return [
-      "ready=1",
+      `ready=1; why=image`,
+      // What was free when the plan was made may be gone by now.
+      ...(own.length === 0 ? [] : [`room ${test.memoryMb} || { ready=''; why=memory; }`]),
+      `[ -z "$ready" ] || disk_room ${[test.writesMb, ...own.map(q)].join(" ")} || { ready=''; why=disk; }`,
       ...own.map((ref) => `[ -z "$ready" ] || image ${q(ref)} || ready=''`),
-      `if [ -n "$ready" ]; then test_${n}; elif [ -z "$ENDING" ]; then log "skipped ${test.id} image"; fi`,
+      `if [ -n "$ready" ]; then test_${n}; elif [ -z "$ENDING" ]; then log "skipped ${test.id} $why"; fi`,
       ...own.filter((ref) => !later.has(ref)).map((ref) => `drop_image ${q(ref)}`),
       `finish ${test.id}`,
     ];
@@ -438,6 +480,8 @@ export PATH LC_ALL
 umask 022
 RUN=${run}
 DIR=${BENCHMARK_DIR}/${run}
+REPORTS=${BENCHMARK_REPORTS_DIR}
+REPORT=$REPORTS/${run}
 LABEL=${BENCHMARK_LABEL}
 MODE=${plan.mode}
 TOOLS_IMAGE=${q(plan.tools.image)}
@@ -449,10 +493,8 @@ MAX_PRESSURE=${stop.maxMemoryPressure}
 NL='
 '
 ${CLEAN_FUNCTIONS}
-if [ "\${1:-}" = clean ]; then
-  clean_folder "$RUN"
-  exit $?
-fi
+${LOG_FUNCTION}
+${CLEAN_MODE}
 ${FUNCTIONS}
 stop_server() { ENV_FILE=''; case "$1" in ${removals.filter(Boolean).join("\n")} *) ;; esac; }
 finish() { # <test>: a short pause, so that whoever reads the results doesn't disturb the next test
@@ -465,18 +507,17 @@ finished() {
   steal
   counters
   kill_containers
-  if clean_brought "$RUN"; then log cleaned; else log left; fi
-  log done
-  kill $LOCKS 2>/dev/null
-  # The results wait for whoever started the run; the unit's end removes them.
-  sleep ${resultsSeconds} &
-  wait $!
+  # Still under the apps' locks, so that no deploy starts to need an image that goes just now. The
+  # unit's end checks it again and removes the folder.
+  clean_brought "$RUN"
+  log measured
   exit 0
 }
-ENDING='' MISSING='' CAPS='' ENV_FILE='' LOCKS='' TOOLS_MODE=:ro PRESSED=0 SICK=0 TICK=0 KILLS=0
+ENDING='' MISSING='' CAPS='' ENV_FILE='' LOCKS='' TOOLS_MODE=:ro PRESSED=0 SICK=0 TICK=0 KILLS=0 RUNNING_UNITS=''
 trap 'end_run asked; exit 0' TERM INT HUP
-: > "$DIR/log"
-chmod 644 "$DIR/log"
+for unit in $UNITS; do
+  if systemctl is-active --quiet "$unit"; then RUNNING_UNITS="$RUNNING_UNITS $unit"; fi
+done
 while read -r key value; do
   if [ "$key" = oom_kill ]; then KILLS=$value; fi
 done < /proc/vmstat

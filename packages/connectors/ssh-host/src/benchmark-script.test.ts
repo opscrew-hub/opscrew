@@ -6,6 +6,8 @@ import {
   parseBenchmarkEvent,
   readBenchmark,
   readBenchmarkScript,
+  runningBenchmark,
+  runningBenchmarkScript,
   startBenchmark,
   startBenchmarkScript,
   stopBenchmark,
@@ -25,7 +27,11 @@ function fullPlan(change: Partial<BenchmarkPlan> = {}): BenchmarkPlan {
   return BenchmarkPlanSchema.parse({
     kind: "benchmark",
     version: 1,
+    app: "shop",
+    environment: "prod",
+    slower: ["shop"],
     server: {
+      id: "00112233445566778899aabbccddeeff",
       name: "app",
       model: "Test CPU",
       cores: 2,
@@ -33,7 +39,6 @@ function fullPlan(change: Partial<BenchmarkPlan> = {}): BenchmarkPlan {
       arch: "amd64",
       virtualization: "kvm",
     },
-    after: null,
     mode: "docker",
     tools: { image: image("debian:12"), packages: ["curl"], downloads: [], seconds: 40 },
     apps: ["shop"],
@@ -127,6 +132,9 @@ function fullPlan(change: Partial<BenchmarkPlan> = {}): BenchmarkPlan {
           version: "0.1.5",
         },
         trafficMb: 3000,
+        provider: "M-Lab",
+        privacyPolicy: "https://www.measurementlab.net/privacy/",
+        consent: "M-Lab publishes the result.",
       },
     ],
     ...change,
@@ -159,7 +167,8 @@ describe.skipIf(!BASH_AVAILABLE)("the scripts", () => {
     ["run with Docker", renderBenchmarkScript(fullPlan(), RUN)],
     ["run without Docker", renderBenchmarkScript(hostPlan(), RUN)],
     ["read", readBenchmarkScript(RUN, 1)],
-    ["stop", stopBenchmarkScript()],
+    ["running", runningBenchmarkScript()],
+    ["stop", stopBenchmarkScript({ run: RUN, forget: RUN })],
   ])("sh reads the %s script", (_name, script) => {
     const read = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
     expect(read.stderr).toBe("");
@@ -242,12 +251,12 @@ describe("the plan", () => {
     expect(parse({ ...plan, dataPath: "/srv/apps/shop" })).toBe(false);
   });
 
-  it("has a hash that changes with any test and with the run before", () => {
+  it("has a hash that changes with any test and with the server", () => {
     const plan = fullPlan();
     const hash = benchmarkPlanHash(plan);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     expect(benchmarkPlanHash(fullPlan())).toBe(hash);
-    expect(benchmarkPlanHash({ ...plan, after: "ba9876543210" })).not.toBe(hash);
+    expect(benchmarkPlanHash({ ...plan, server: { ...plan.server, id: null } })).not.toBe(hash);
     expect(benchmarkPlanHash({ ...plan, tests: plan.tests.slice(1) })).not.toBe(hash);
   });
 
@@ -318,6 +327,10 @@ describe("starting, reading and stopping", () => {
       started: false,
       refusal: { why: "busy", app: "shop" },
     });
+    await expect(startBenchmark(root("used\n", 77), input)).resolves.toEqual({
+      started: false,
+      refusal: { why: "used" },
+    });
     await expect(
       startBenchmark(root("", 3, "opscrew: This server has no systemd.\n"), input),
     ).rejects.toThrow("This server has no systemd.");
@@ -347,6 +360,10 @@ describe("starting, reading and stopping", () => {
     await expect(
       readBenchmark(root("@@log\n1766570009 done\n@@end\n"), RUN, 1),
     ).resolves.toMatchObject({ state: "ended" });
+    // The runner and the unit's end were both killed.
+    await expect(
+      readBenchmark(root("@@dead\n@@log\n1766570009 begin disk\n@@end\n"), RUN, 1),
+    ).resolves.toMatchObject({ state: "ended", next: 2 });
     await expect(readBenchmark(root("@@gone\n"), RUN, 1)).resolves.toMatchObject({ state: "gone" });
     await expect(readBenchmark(root("", 255), RUN, 1)).rejects.toThrow(/did not answer/);
   });
@@ -356,6 +373,9 @@ describe("starting, reading and stopping", () => {
     expect(read("stopped app shop")).toMatchObject({ event: "stopped", why: "app", app: "shop" });
     expect(read("stopped oddly")).toBeUndefined();
     expect(read("skipped web-shop tool oha")).toMatchObject({ why: "tool", what: "oha" });
+    expect(read("skipped web-shop disk")).toMatchObject({ why: "disk" });
+    expect(read("stopped interrupted")).toMatchObject({ why: "interrupted" });
+    expect(read("measured")).toMatchObject({ event: "measured" });
     expect(read("skipped web-shop memory")).toEqual({
       at: 1766570000,
       event: "skipped",
@@ -378,6 +398,22 @@ describe("starting, reading and stopping", () => {
       found: true,
       clean: false,
     });
+    await expect(
+      stopBenchmark(root("running ba9876543210 1766570300\nother\n"), { run: RUN }),
+    ).resolves.toEqual({
+      found: false,
+      clean: true,
+      other: { run: "ba9876543210", ends: 1766570300 },
+    });
     await expect(stopBenchmark(root("", 1))).rejects.toThrow(/could not check/);
+  });
+
+  it("tells other commands of a run at work, and nothing when the server can't say", async () => {
+    await expect(runningBenchmark(root("running 0123456789ab 1766570300\n"))).resolves.toEqual({
+      run: RUN,
+      ends: 1766570300,
+    });
+    await expect(runningBenchmark(root(""))).resolves.toBeUndefined();
+    await expect(runningBenchmark(root("running 0123456789ab 1\n", 255))).resolves.toBeUndefined();
   });
 });

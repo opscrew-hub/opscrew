@@ -14,6 +14,12 @@ import { asLogin, buildScript } from "./shell";
 /** Where a benchmark's own folders are: `<this>/<run id>`. It exists only while there is one. */
 export const BENCHMARK_DIR = "/var/lib/opscrew-benchmark";
 
+/**
+ * Where a run's log is, `<this>/<run id>/log`: in memory, so a restart clears it. The report of a
+ * run that ended waits there until it is fetched, for a day at most.
+ */
+export const BENCHMARK_REPORTS_DIR = "/run/opscrew-benchmark";
+
 /** The transient systemd unit a benchmark runs in; there is at most one on a server. */
 export const BENCHMARK_UNIT = "opscrew-benchmark";
 
@@ -38,6 +44,9 @@ export const BenchmarkContainerFactSchema = z.object({
 });
 export type BenchmarkContainerFact = z.infer<typeof BenchmarkContainerFactSchema>;
 
+/** A server's id in a benchmark's plan and report. */
+export const ServerIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
+
 /** What an earlier run left or the current one has. */
 export const BenchmarkRunFactSchema = z.object({
   id: BenchmarkRunIdSchema,
@@ -47,6 +56,11 @@ export const BenchmarkRunFactSchema = z.object({
 
 /** What the look found ({@link inspectBenchmark}). */
 export const BenchmarkFactsSchema = z.object({
+  /**
+   * The same for every app on the server and unlike any other server's: a keyed hash of
+   * `/etc/machine-id`, made on the server, which is confidential itself. None without that file.
+   */
+  serverId: ServerIdSchema.optional(),
   cpu: z.object({ model: z.string(), cores: z.number().int().positive() }),
   arch: z.enum(["amd64", "arm64"]).optional(),
   /** `systemd-detect-virt`'s word: `none` on bare metal, else `kvm`, `xen`, `lxc`, …. */
@@ -59,12 +73,19 @@ export const BenchmarkFactsSchema = z.object({
     zram: z.boolean(),
   }),
   /**
-   * The free space where a run keeps its files; `data`: the folder that holds the apps' data (never
+   * The disk where a run keeps its files; `data`: the folder that holds the apps' data (never
    * an app's own) and its free space, when it is on another file system.
    */
   disk: z.object({
+    totalBytes: z.number().int().nonnegative(),
     freeBytes: z.number().int().nonnegative(),
-    data: z.object({ path: z.string(), freeBytes: z.number().int().nonnegative() }).optional(),
+    data: z
+      .object({
+        path: z.string(),
+        totalBytes: z.number().int().nonnegative(),
+        freeBytes: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
   load: z.number().nonnegative(),
   /** Seconds of the last minute, in percent, that something waited; none on an older kernel. */
@@ -88,6 +109,8 @@ export const BenchmarkFactsSchema = z.object({
   containers: z.array(BenchmarkContainerFactSchema),
   /** The folders in {@link APPS_DIR}: the apps OpsCrew set up here. */
   apps: z.array(z.string()),
+  /** The systemd units of the games set up on the server itself, without a container. */
+  games: z.array(z.string()),
   /** The run at work now. */
   running: BenchmarkRunFactSchema.optional(),
   /** Runs that ended without removing what they brought, as after a power cut. */
@@ -122,12 +145,16 @@ export function benchmarkLookScript(): string {
   "$@" 2>/dev/null; code=$?
   echo; echo "@@opscrew-exit $code"
 }
-free_of() { df -P -B1 "$1" | awk 'NR==2 { print $1, $4 }'; }
+free_of() { df -P -B1 "$1" | awk 'NR==2 { print $1, $4, $2 }'; }
 free_of_data() {
   for d in "$DATA" "$APPS"; do
     if [ -d "$d" ]; then free_of "$d"; echo "$d"; return 0; fi
   done
   return 1
+}
+server_id() {
+  [ -s /etc/machine-id ] || return 1
+  { printf 'opscrew-benchmark-server:'; cat /etc/machine-id; } | sha256sum | cut -c 1-32
 }
 stat_twice() { head -n 1 /proc/stat; sleep 1; head -n 1 /proc/stat; }
 pressure() { for r in cpu memory io; do printf '%s ' "$r"; head -n 1 "/proc/pressure/$r" || return 1; done; }
@@ -143,6 +170,7 @@ runs() {
   done
   return 0
 }
+section serverid server_id
 section cpuinfo cat /proc/cpuinfo
 section lscpu lscpu
 section nproc nproc
@@ -163,6 +191,7 @@ section aptget command -v apt-get
 section docker docker info --format '{{.ServerVersion}}'
 section containers containers
 section apps folders "$APPS"
+section games systemctl list-unit-files --no-legend --type=service 'opscrew-gamesrv-*.service'
 section runs runs
 section unit systemctl is-active "$UNIT"`,
     { tolerant: true },
@@ -248,6 +277,7 @@ function container(line: string): BenchmarkContainerFact[] {
 }
 
 const APP_FOLDER = /^[a-z0-9][a-z0-9-]*$/;
+const GAME_UNIT = /^opscrew-gamesrv-[a-z0-9-]+\.service$/;
 
 /** Reads the look's output. Pure: tests feed it recorded output. */
 export function parseBenchmarkLook(output: string): BenchmarkFacts {
@@ -291,7 +321,9 @@ export function parseBenchmarkLook(output: string): BenchmarkFacts {
   });
   const newest = [...runs].sort((a, b) => (b.ends ?? 0) - (a.ends ?? 0))[0];
   const running = active ? newest : undefined;
+  const serverId = ServerIdSchema.safeParse(text("serverid"));
   return BenchmarkFactsSchema.parse({
+    ...(serverId.success ? { serverId: serverId.data } : {}),
     cpu: { model: model.trim(), cores: Math.max(1, Number(text("nproc")) || 1) },
     ...(machine === "x86_64" ? { arch: "amd64" } : machine === "aarch64" ? { arch: "arm64" } : {}),
     // It prints `none` and fails on bare metal.
@@ -304,9 +336,16 @@ export function parseBenchmarkLook(output: string): BenchmarkFacts {
       zram: /^\/dev\/zram\d/m.test(text("swaps")),
     },
     disk: {
+      totalBytes: Number(disk[2]) || 0,
       freeBytes: Number(disk[1]) || 0,
-      ...(data[0] && data[2] && data[0] !== disk[0]
-        ? { data: { path: data[2], freeBytes: Number(data[1]) || 0 } }
+      ...(data[0] && data[3] && data[0] !== disk[0]
+        ? {
+            data: {
+              path: data[3],
+              totalBytes: Number(data[2]) || 0,
+              freeBytes: Number(data[1]) || 0,
+            },
+          }
         : {}),
     },
     load: Number(text("loadavg").split(" ")[0]) || 0,
@@ -322,6 +361,9 @@ export function parseBenchmarkLook(output: string): BenchmarkFacts {
     aptGet: sections.get("aptget")?.exit === 0,
     containers: lines("containers").flatMap(container),
     apps: lines("apps").filter((name) => APP_FOLDER.test(name)),
+    games: lines("games")
+      .map((line) => line.split(/\s+/)[0] ?? "")
+      .filter((unit) => GAME_UNIT.test(unit)),
     ...(running === undefined ? {} : { running }),
     leftovers: runs.filter((run) => run !== running),
   });

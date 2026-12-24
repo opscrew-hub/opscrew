@@ -2,19 +2,20 @@
 /**
  * Runs a benchmark's approved plan on a server (feature 106): `startBenchmark` puts the runner in
  * a transient systemd unit, so nothing depends on the connection; `readBenchmark` follows its log
- * as the login itself; `stopBenchmark` ends it, or removes what an interrupted one left, and says
- * what it could not remove.
+ * as the login itself, also after the run ended; `stopBenchmark` ends it, or removes what an
+ * interrupted one left, and says what it could not remove; `runningBenchmark` tells other commands.
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { HOLD_FILE, holdTest, moveWaitingTest, OpsCrewError } from "@opscrew/core";
 import {
   BENCHMARK_DIR,
   BENCHMARK_LABEL,
+  BENCHMARK_REPORTS_DIR,
   BENCHMARK_UNIT,
   BenchmarkRunIdSchema,
 } from "./benchmark-look";
 import { type BenchmarkPlan, BenchmarkPlanSchema, benchmarkPlanHash } from "./benchmark-plan";
-import { CLEAN_FUNCTIONS, RESULTS_WAIT_SECONDS, renderBenchmarkScript } from "./benchmark-script";
+import { CLEAN_FUNCTIONS, REPORT_UNIT_PREFIX, renderBenchmarkScript } from "./benchmark-script";
 import { APPS_DIR } from "./constants";
 import { linesOf } from "./parse";
 import { readFailure, runAsRoot } from "./privilege";
@@ -48,6 +49,30 @@ const WORKING = `working() {
   return 1
 }`;
 
+const RUNNING = `running() {
+  for folder in "$BASE"/*/; do
+    [ -f "$folder/ends" ] || continue
+    echo "running $(basename "$folder") $(cat "$folder/ends" 2>/dev/null)"
+  done
+}
+# A run that removed everything already is over in a moment.
+settle() {
+  m=0
+  while working && [ -z "$(running)" ] && [ "$m" -lt 30 ]; do m=$((m + 1)); sleep 1; done
+}`;
+
+/** A benchmark at work: its run's id, and when it was planned to end, in seconds since 1970. */
+export interface RunningBenchmark {
+  run: string;
+  ends?: number;
+}
+
+function runningIn(line: string): RunningBenchmark | undefined {
+  const [, run, ends] = /^running ([0-9a-f]{12})(?: (\d+))?\s*$/.exec(line) ?? [];
+  if (run === undefined) return undefined;
+  return { run, ...(Number(ends) > 0 ? { ends: Number(ends) } : {}) };
+}
+
 /** The start: it refuses beside anything else, writes the runner and hands it to systemd. */
 export function startBenchmarkScript(plan: BenchmarkPlan, run: string): string {
   return buildScript(
@@ -55,6 +80,7 @@ export function startBenchmarkScript(plan: BenchmarkPlan, run: string): string {
     {
       UNIT: BENCHMARK_UNIT,
       RUN: BenchmarkRunIdSchema.parse(run),
+      REPORTS: BENCHMARK_REPORTS_DIR,
       APPS: plan.apps.join(" "),
       MODE: plan.mode,
       TOTAL: plan.totalSeconds,
@@ -64,6 +90,9 @@ export function startBenchmarkScript(plan: BenchmarkPlan, run: string): string {
 ${CLEAN_FUNCTIONS}
 ${CLEAN_EARLIER}
 ${WORKING}
+${RUNNING}
+REPORT=$REPORTS/$RUN
+drop_report() { rm -rf -- "$REPORT"; rmdir -- "$REPORTS" 2>/dev/null || true; }
 [ -d /run/systemd/system ] || fail "This server has no systemd, which a benchmark needs to end by itself when the connection drops. Nothing was changed."
 for tool in flock setpriv base64 timeout; do
   command -v "$tool" > /dev/null 2>&1 || fail "This server has no $tool command (from util-linux or coreutils), which a benchmark needs. Nothing was changed."
@@ -71,10 +100,9 @@ done
 if [ "$MODE" = docker ]; then
   docker info > /dev/null 2>&1 || fail "Docker doesn't answer on this server. Nothing was changed."
 fi
+settle
 if working; then
-  for folder in "$BASE"/*/; do
-    echo "running $(basename "$folder") $(cat "$folder/ends" 2>/dev/null)"
-  done
+  running
   exit 75
 fi
 for app in $APPS; do
@@ -82,6 +110,7 @@ for app in $APPS; do
   if ${holdTest("$dir")}; then echo "held $app $(head -n 1 "$dir/${HOLD_FILE}")"; exit 76; fi
   if ${moveWaitingTest("$dir")}; then echo "held $app move waiting"; exit 76; fi
 done
+if [ -e "$REPORT" ]; then echo used; exit 77; fi
 clean_earlier > /dev/null
 DIR=$BASE/$RUN
 made=''
@@ -93,15 +122,19 @@ if [ -n "$made" ]; then : > "$DIR/made-base"; fi
 ( umask 077; cat > "$DIR/run.sh" )
 [ -s "$DIR/run.sh" ] || { clean_folder "$RUN"; fail "The benchmark's script did not reach the server. Nothing was changed."; }
 printf '%s\\n' "$(($(date +%s) + TOTAL))" > "$DIR/ends"
+# Only a run's id is in the way of another login there, so the folder shows none.
+mkdir -m 0711 "$REPORTS" 2>/dev/null || true
+{ [ -d "$REPORTS" ] && [ ! -L "$REPORTS" ] && [ "$(stat -c %u "$REPORTS")" = 0 ] && mkdir -m 0711 "$REPORT" && : > "$REPORT/log" && chmod 644 "$REPORT/log"; } ||
+  { clean_folder "$RUN"; fail "OpsCrew could not make its folder $REPORT. Nothing was left on the server."; }
 systemd-run --quiet --collect --unit="$UNIT" --description="OpsCrew's benchmark, which removes itself" \\
-  -p KillMode=mixed -p RuntimeMaxSec="$((MAX + ${RESULTS_WAIT_SECONDS}))" -p TimeoutStopSec=${REMOVAL_SECONDS} \\
+  -p KillMode=mixed -p RuntimeMaxSec="$MAX" -p TimeoutStopSec=${REMOVAL_SECONDS} \\
   -p MemoryMax=${UNIT_MEMORY_MB}M -p TasksMax=1024 -p OOMScoreAdjust=800 \\
   -p "ExecStopPost=/bin/sh $DIR/run.sh clean" /bin/sh "$DIR/run.sh" run >&2 ||
-  { clean_folder "$RUN"; fail "systemd did not start the benchmark. Nothing was left on the server."; }
+  { clean_folder "$RUN"; drop_report; fail "systemd did not start the benchmark. Nothing was left on the server."; }
 n=0
 while [ "$n" -lt 100 ]; do
-  if [ -s "$DIR/log" ]; then
-    first=$(head -n 1 "$DIR/log")
+  if [ -s "$REPORT/log" ]; then
+    first=$(head -n 1 "$REPORT/log")
     case "$first" in *" busy "*) systemctl stop "$UNIT" > /dev/null 2>&1 || true ;; esac
     echo "$first"
     exit 0
@@ -117,11 +150,13 @@ echo started`,
 
 /** Something else is at work on the server, so the benchmark did not start. */
 export type BenchmarkRefusal =
-  | { why: "running"; run: string; ends?: number }
+  | { why: "running"; run?: string; ends?: number }
   /** `line` is what the app's hold says (`parseHold`). */
   | { why: "held"; app: string; line: string }
   /** A deploy, a snapshot or a timer has the app's lock. */
-  | { why: "busy"; app: string };
+  | { why: "busy"; app: string }
+  /** There was a run with this id already, and its report waits to be fetched. */
+  | { why: "used" };
 
 export type BenchmarkStart = { started: true } | { started: false; refusal: BenchmarkRefusal };
 
@@ -141,8 +176,6 @@ export async function startBenchmark(
     run: string;
     approvedHash: string;
     rootImage?: string;
-    /** How long the results of a finished run wait there to be read; ten minutes by default. */
-    resultsSeconds?: number;
   },
 ): Promise<BenchmarkStart> {
   const plan = BenchmarkPlanSchema.parse(input.plan);
@@ -154,23 +187,20 @@ export async function startBenchmark(
     );
   }
   const result = await runAsRoot(remote, startBenchmarkScript(plan, input.run), {
-    input: renderBenchmarkScript(plan, input.run, input.resultsSeconds),
+    input: renderBenchmarkScript(plan, input.run),
     timeoutMs: (REMOVAL_SECONDS + 60) * 1000,
     privilegeError: ROOT_ERROR,
     ...(input.rootImage === undefined ? {} : { rootImage: input.rootImage }),
   });
   const last = linesOf(result.stdout).at(-1) ?? "";
   if (result.exitCode === 75) {
-    const [, run = "", ends] = last.split(" ");
-    return {
-      started: false,
-      refusal: { why: "running", run, ...(Number(ends) > 0 ? { ends: Number(ends) } : {}) },
-    };
+    return { started: false, refusal: { why: "running", ...runningIn(last) } };
   }
   if (result.exitCode === 76) {
     const [, app = "", ...line] = last.split(" ");
     return { started: false, refusal: { why: "held", app, line: line.join(" ") } };
   }
+  if (result.exitCode === 77) return { started: false, refusal: { why: "used" } };
   if (result.exitCode !== 0 || last === "gone") {
     throw readFailure(
       result,
@@ -183,12 +213,25 @@ export async function startBenchmark(
   return { started: true };
 }
 
-const SKIPS = ["memory", "tool", "image", "container"] as const;
-const STOPS = ["memory", "pressure", "killed", "disk", "app", "asked", "folder"] as const;
+const SKIPS = ["memory", "disk", "tool", "image", "container"] as const;
+/** Why the runner's guard, or the unit's end, ended a run. */
+export const BENCHMARK_STOPS = [
+  "memory",
+  "pressure",
+  "killed",
+  "disk",
+  "app",
+  "asked",
+  "folder",
+  "time",
+  "interrupted",
+] as const;
 
 /** One line of a run's log. */
-export type BenchmarkEvent = { at: number } & (
-  | { event: "start" | "cleaned" | "left" | "done" }
+export type BenchmarkEvent = {
+  at: number;
+} /** `measured`: every test is through; `done`: the run is over and its log is whole. */ & (
+  | { event: "start" | "measured" | "cleaned" | "left" | "done" }
   | { event: "tools"; names: string[] }
   /** The first line of `/proc/stat` at the start and at the end. */
   | { event: "steal"; line: string }
@@ -197,12 +240,15 @@ export type BenchmarkEvent = { at: number } & (
   | { event: "busy"; app: string }
   | { event: "begin" | "end"; test: string }
   | { event: "ready"; test: string; seconds: number }
-  /** `memory`: too little is free by now; `tool` (`what`), `image`: it could not be brought. */
+  /**
+   * `memory`, `disk`: too little is free by now; `tool` (`what`), `image`: it could not be brought;
+   * `container`: the app doesn't run.
+   */
   | { event: "skipped"; test: string; why: (typeof SKIPS)[number]; what?: string }
   | { event: "result"; test: string; step: string; run: number; output: string }
   | { event: "failed"; test: string; step: string; run: number; code: number; error: string }
-  /** The runner's guard ended the run; `app` is whose answer stopped. */
-  | { event: "stopped"; why: (typeof STOPS)[number]; app?: string }
+  /** The run ended early; `app` is whose answer stopped. */
+  | { event: "stopped"; why: (typeof BENCHMARK_STOPS)[number]; app?: string }
 );
 
 const decoded = (text: string): string => Buffer.from(text, "base64").toString("utf8");
@@ -215,6 +261,7 @@ export function parseBenchmarkEvent(line: string): BenchmarkEvent | undefined {
   const [a = "", b = "", c = "", d = "", e = ""] = rest;
   switch (event) {
     case "start":
+    case "measured":
     case "cleaned":
     case "left":
     case "done":
@@ -242,7 +289,7 @@ export function parseBenchmarkEvent(line: string): BenchmarkEvent | undefined {
     case "failed":
       return { at, event, test: a, step: b, run: Number(c), code: Number(d), error: decoded(e) };
     case "stopped": {
-      const why = STOPS.find((known) => known === a);
+      const why = BENCHMARK_STOPS.find((known) => known === a);
       if (why === undefined) return undefined;
       return { at, event, why, ...(b === "" ? {} : { app: b }) };
     }
@@ -256,7 +303,7 @@ export interface BenchmarkReading {
   events: BenchmarkEvent[];
   /** The line to go on from. */
   next: number;
-  /** `ended`: everything is measured; `gone`: the server has nothing of the run any more. */
+  /** `ended`: the log is whole; `gone`: the server has nothing of the run any more. */
   state: "working" | "ended" | "gone";
 }
 
@@ -268,15 +315,20 @@ export function readBenchmarkScript(run: string, from: number): string {
   return buildScript(
     "benchmark-read",
     {
-      LOG: `${BENCHMARK_DIR}/${BenchmarkRunIdSchema.parse(run)}/log`,
+      LOG: `${BENCHMARK_REPORTS_DIR}/${BenchmarkRunIdSchema.parse(run)}/log`,
       FROM: from,
       WAIT: READ_WAIT_SECONDS,
+      UNIT: BENCHMARK_UNIT,
     },
-    `n=0
+    `${WORKING}
+n=0
+dead=''
 while [ "$n" -lt "$WAIT" ]; do
   if [ ! -f "$LOG" ]; then echo "@@gone"; exit 0; fi
   # Only at the end of a test, so that this login doesn't come in the middle of the next one.
   if tail -n "+$FROM" "$LOG" | grep -Eq '^[0-9]+ (end|done|stopped|tools)( |$)'; then break; fi
+  # Nothing of the run is at work and it wrote no last line: there comes no more.
+  if working; then dead=''; elif [ -n "$dead" ]; then echo "@@dead"; break; else dead=1; fi
   sleep 2
   n=$((n + 2))
 done
@@ -321,20 +373,61 @@ export async function readBenchmark(
   return {
     events,
     next: from + lines.length,
-    state: events.some((event) => event.event === "done") ? "ended" : "working",
+    state:
+      events.some((event) => event.event === "done") || /^@@dead$/m.test(result.stdout)
+        ? "ended"
+        : "working",
   };
 }
 
-/** Ends the run at work, if any, then removes what it or an earlier one left. */
-export function stopBenchmarkScript(): string {
+/** Says whether a benchmark is at work, as any login. It reads only. */
+export function runningBenchmarkScript(): string {
+  return buildScript(
+    "benchmark-running",
+    { UNIT: BENCHMARK_UNIT, BASE: BENCHMARK_DIR },
+    `${WORKING}
+${RUNNING}
+if working; then running; fi`,
+    { tolerant: true },
+  );
+}
+
+/**
+ * The benchmark at work on a server, for the commands that don't run beside one (FR-10608). None
+ * when the server can't say: the benchmark holds each app's own start lock as well, which every
+ * command takes on the server itself.
+ */
+export async function runningBenchmark(remote: RemoteExec): Promise<RunningBenchmark | undefined> {
+  const result = await remote
+    .run(asLogin(runningBenchmarkScript()), { timeoutMs: 20_000 })
+    .catch(() => undefined);
+  if (result === undefined || result.exitCode !== 0) return undefined;
+  return linesOf(result.stdout).flatMap((line) => runningIn(line) ?? [])[0];
+}
+
+/**
+ * Ends the run at work, if any, then removes what it or an earlier one left. With `run`, only a
+ * run with that id is ended; with `forget`, the report of that run goes too.
+ */
+export function stopBenchmarkScript(options: { run?: string; forget?: string } = {}): string {
+  const id = (run: string | undefined) =>
+    run === undefined ? "" : BenchmarkRunIdSchema.parse(run);
   return buildScript(
     "benchmark-stop",
-    { UNIT: BENCHMARK_UNIT },
+    {
+      UNIT: BENCHMARK_UNIT,
+      ONLY: id(options.run),
+      FORGET: id(options.forget),
+      REPORTS: BENCHMARK_REPORTS_DIR,
+    },
     `${CLEAN_FUNCTIONS}
 ${CLEAN_EARLIER}
 ${WORKING}
+${RUNNING}
 found=''
+settle
 if working; then
+  if [ -n "$ONLY" ] && ! own "$BASE/$ONLY" "$ONLY"; then running; echo other; exit 0; fi
   found=1
   # The unit's own end removes everything, and this waits for it.
   systemctl stop "$UNIT" > /dev/null 2>&1 || true
@@ -348,6 +441,16 @@ if [ -d "$BASE" ]; then echo "left folder"; fi
 if command -v docker > /dev/null 2>&1; then
   if [ -n "$(docker ps -aq --filter "label=${BENCHMARK_LABEL}" 2>/dev/null)" ]; then echo "left containers"; fi
 fi
+if [ -n "$FORGET" ]; then
+  systemctl stop "${REPORT_UNIT_PREFIX}$FORGET.timer" > /dev/null 2>&1 || true
+  rm -rf -- "$REPORTS/$FORGET" || echo "left report"
+fi
+# A run whose end was cut off set no timer for its report.
+for folder in "$REPORTS"/*/; do
+  [ -d "$folder" ] || continue
+  tail -n 1 "$folder/log" 2>/dev/null | grep -Eq '^[0-9]+ done$' || rm -rf -- "$folder"
+done
+rmdir -- "$REPORTS" 2>/dev/null || true
 if [ -n "$found" ]; then echo removed; else echo nothing; fi`,
   );
 }
@@ -356,30 +459,37 @@ if [ -n "$found" ]; then echo removed; else echo nothing; fi`,
 export interface BenchmarkRemoval {
   /** There was a run, or something an earlier one left. */
   found: boolean;
-  /** The server has nothing of a benchmark left. */
+  /** The server has nothing of a benchmark left, but for a report that waits to be fetched. */
   clean: boolean;
+  /** Another run than the one asked for is at work, so nothing was done. */
+  other?: RunningBenchmark;
 }
 
 /**
- * Ends the run at work and removes everything a benchmark brought to the server, whichever run did.
+ * Ends the run at work (only `run`, when given) and removes everything a benchmark brought to the
+ * server, whichever run did. The run's report waits there to be read; `forget` removes one that was.
  * @throws OpsCrewError `COMMAND_FAILED` when the server doesn't answer or can't do it.
  */
 export async function stopBenchmark(
   remote: RemoteExec,
-  options: { rootImage?: string } = {},
+  options: { rootImage?: string; run?: string; forget?: string } = {},
 ): Promise<BenchmarkRemoval> {
-  const result = await runAsRoot(remote, stopBenchmarkScript(), {
+  const result = await runAsRoot(remote, stopBenchmarkScript(options), {
     timeoutMs: (REMOVAL_SECONDS * 2 + 60) * 1000,
     privilegeError: ROOT_ERROR,
     ...(options.rootImage === undefined ? {} : { rootImage: options.rootImage }),
   });
   const lines = linesOf(result.stdout);
-  if (result.exitCode !== 0 || !/^(removed|nothing)$/.test(lines.at(-1) ?? "")) {
+  if (result.exitCode !== 0 || !/^(removed|nothing|other)$/.test(lines.at(-1) ?? "")) {
     throw readFailure(
       result,
       "OpsCrew could not check that the benchmark is gone from the server.",
       "Check that the server is on and reachable over SSH, then run `opscrew benchmark --stop`.",
     );
+  }
+  if (lines.at(-1) === "other") {
+    const other = lines.flatMap((line) => runningIn(line) ?? [])[0];
+    return { found: false, clean: true, ...(other === undefined ? {} : { other }) };
   }
   return {
     found: lines.at(-1) === "removed",

@@ -63,6 +63,7 @@ export function measuresServices(services: readonly BenchmarkedService[]): void 
         kind: "benchmark",
         version: 1,
         server: {
+          id: null,
           name: "app",
           model: "GitHub",
           cores: 2,
@@ -70,7 +71,9 @@ export function measuresServices(services: readonly BenchmarkedService[]): void 
           arch: process.arch === "arm64" ? "arm64" : "amd64",
           virtualization: "kvm",
         },
-        after: null,
+        app: null,
+        environment: "prod",
+        slower: [],
         mode: "docker",
         tools: {
           image: IMAGES.debianBookwormSlim.ref,
@@ -105,7 +108,10 @@ export function measuresServices(services: readonly BenchmarkedService[]): void 
         from = reading.next;
         going = reading.state === "working";
       }
-      expect(await stopBenchmark(thisMachine)).toEqual({ found: true, clean: true });
+      expect(await stopBenchmark(thisMachine, { forget: run })).toEqual({
+        found: false,
+        clean: true,
+      });
       const at = (event: string) => events.find((e) => e.event === event)?.at ?? 0;
       console.log(
         `${service.kind}: ${at("end") - at("begin")} s; ready after ${JSON.stringify(events.find((e) => e.event === "ready"))}`,
