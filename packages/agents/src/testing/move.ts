@@ -186,6 +186,10 @@ const REGISTRY = byProvider(({ terraform }) =>
     : `registry.opentofu.org/${terraform.provider.source.toLowerCase()}`,
 );
 
+/** True for the resource that is the server itself. */
+const isServer = (provider: CloudProvider, [type]: readonly [string, string]): boolean =>
+  type === SERVER_TYPE[provider];
+
 interface FakeConfig {
   modules: Map<ModuleName, CloudProvider>;
   moved?: [ModuleName, ModuleName];
@@ -296,6 +300,11 @@ export class FakeMoveEngine implements IacEngine {
   #refreshed = true;
   /** What an apply that stopped had made at `module.server` besides the server, with its provider. */
   strays: { provider: CloudProvider; resource: readonly [string, string] }[] = [];
+  /**
+   * The app's other servers that the root module no longer has: the state still holds each one's
+   * resources, so a plan deletes them, but not a server its provider deleted (`gone`).
+   */
+  extras: { name: string; provider: CloudProvider; gone: boolean }[] = [];
   /** True for a token of another account or project: a look at the provider finds none of it. */
   unseen = false;
   /** Fails a look at the provider (a refresh-only plan). */
@@ -456,6 +465,17 @@ export class FakeMoveEngine implements IacEngine {
         });
       }
     }
+    for (const { address, resource, extra } of this.#extraResources()) {
+      if (extra.gone && this.#refreshed && isServer(extra.provider, resource)) continue;
+      const c = { ...change("server", extra.provider, resource, "delete"), address };
+      effect.clears = true;
+      effect.changes.push(c);
+      details.push({
+        address,
+        type: c.type,
+        change: { actions: ["delete"], before: { id: resource[1], name: extra.name }, after: null },
+      });
+    }
     if (
       (config.dns !== undefined || config.dnsVariable !== undefined) &&
       this.state.dns !== undefined
@@ -505,6 +525,20 @@ export class FakeMoveEngine implements IacEngine {
         : {}),
     };
     return effect;
+  }
+
+  /** What the state holds of {@link extras}. */
+  #extraResources(file = this.stateFile) {
+    const forgotten = this.#forgotten(file);
+    return this.extras
+      .flatMap((extra) =>
+        RESOURCES[extra.provider].map((resource) => ({
+          address: `module.server_${extra.name}.${resource.join(".")}`,
+          resource,
+          extra,
+        })),
+      )
+      .filter(({ address }) => !forgotten.has(address));
   }
 
   #forgotten(file = this.stateFile): ReadonlySet<string> {
@@ -561,6 +595,12 @@ export class FakeMoveEngine implements IacEngine {
             : [];
         }),
     );
+    for (const { address, resource, extra } of this.#extraResources()) {
+      const unseen = this.unseen && resource[0] !== "terraform_data";
+      if (!unseen && !(extra.gone && isServer(extra.provider, resource))) continue;
+      const { type, name, provider } = change("server", extra.provider, resource, "delete");
+      drift.push({ address, type, name, provider, action: "delete" as const, attributes: [] });
+    }
     const content = `fake look ${++this.#counter} at ${dir}`;
     await writeFile(planFile, content);
     return {
@@ -699,6 +739,7 @@ export class FakeMoveEngine implements IacEngine {
     }
     for (const [m, provider] of effect.creates) this.create(m, provider);
     this.strays = [];
+    this.extras = [];
     if (effect.dnsTo !== undefined) this.state.dns = effect.dnsTo;
     this.#write(this.#forgotten());
     const config = await readConfig(dir);
@@ -728,7 +769,8 @@ export class FakeMoveEngine implements IacEngine {
         RESOURCES[provider].map(([type, name]) => `module.${m}.${type}.${name}`),
     );
     const strays = this.strays.map(({ resource: [type, name] }) => `module.server.${type}.${name}`);
-    return [...held, ...strays].filter((address) => !forgotten.has(address));
+    const extras = this.#extraResources(file).map(({ address }) => address);
+    return [...held, ...strays, ...extras].filter((address) => !forgotten.has(address));
   }
 
   readonly providerSchemas = noProviderSchemas;

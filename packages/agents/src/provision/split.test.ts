@@ -23,6 +23,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { recordStorageServer } from "../design/storage-server";
 import { allocateNetwork, type NetworkHostFacts } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { PortainerServices } from "../portainer";
@@ -41,6 +42,7 @@ import {
 } from "../shared/server-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { writeKnownHost } from "../shared/wait";
+import { linksPlan } from "../storage-server/__fixtures__/plans";
 import {
   createProject,
   createTestPhaseDeps,
@@ -2033,6 +2035,50 @@ describe.skipIf(!findExecutable("git"))("provision --server-lost <name> (105)", 
     const moved = await failure(giveUpExtraServer(s.deps, { name: "data", services: look(s) }));
     expect(moved.message).toContain("Server data ran db, with its data");
     expect(s.handler.requests).toEqual([]);
+  });
+
+  it.each([
+    ["in the plan", true],
+    ["taken out of it by hand", false],
+  ])("refuses a storage server, whose private files would be lost (%s)", async (_how, named) => {
+    const plan = linksPlan();
+    const { servers: _servers, network: _network, ...without } = plan;
+    const s = await setup({
+      plan: DeployPlanSchema.parse({
+        ...(named ? plan : without),
+        deployment: { lastApplyAt: DEPLOYED_AT },
+      }),
+      privateKeys: {},
+      engine: new FakeEngine(),
+      services: { own: { host: never } },
+    });
+    await updateServerAddresses(s.deps.paths, (current) => ({
+      ...current,
+      servers: { files: { ipv4: OWN_IPV4 } },
+      ownServers: {
+        files: {
+          host: OWN_IPV4,
+          port: 22,
+          user: "root",
+          agent: true,
+          hostKey: ED25519_FINGERPRINT,
+        },
+      },
+    }));
+    if (!named) {
+      await recordStorageServer(s.deps.paths, "files", { kind: "sftp-links", provider: "own" });
+    }
+    const error = await failure(giveUpExtraServer(s.deps, { name: "files", services: look(s) }));
+    expect(error.message).toContain("Server files is the app's storage server");
+    expect(error.message).toContain("private files");
+    expect(error.hint).toContain("under the same name");
+    expect(error.hint).toContain("remove ownServers.files from .opscrew/server.json");
+    expect(error.hint).toContain(
+      "`opscrew restore <id> --from offsite --key-file <file> --only files`",
+    );
+    expect(error.hint).toContain("`opscrew snapshot list`");
+    expect(s.handler.requests).toEqual([]);
+    expect((await readServerAddresses(s.deps.paths)).ownServers?.files).toBeDefined();
   });
 
   it("lists every place that still names it, with a standby's", async () => {

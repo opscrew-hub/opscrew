@@ -94,6 +94,14 @@ function dies(h: MoveHarness, own: RetargetServices = h.services, listed = false
 const planOf = (h: MoveHarness) => readArtifact("plan", h.paths.files.plan);
 const words = (h: MoveHarness) => h.handler.requests.filter(isServerLostRequest);
 
+const NEW_AT = NEW_SERVERS.digitalocean.ipv4;
+/** The app runs on the new side alone, on the data the window copied. */
+const servesOnCopy = (h: MoveHarness, db = "orders before the move") => {
+  expect(h.hosts.host(NEW_AT)).toMatchObject({ app: true, db });
+  expect(h.hosts.host(NEW_AT).marker).toBeUndefined();
+  expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+};
+
 /** A move that broke off right after `step`. */
 async function stoppedAfter(step: string): Promise<MoveHarness> {
   const h = await moveHarness();
@@ -199,6 +207,101 @@ describe.skipIf(!findExecutable("git"))("an ordinary move whose created server d
       "whose name is app",
     );
     expect((await caught(old.abort({ confirmOff: "app" }))).hint).toContain("--server-lost app");
+    expect(old.touched).toEqual([]);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("a complete copy whose old app never starts again", () => {
+  /** Both ways in: each goes back towards the old app, which can't start any more. */
+  const backWith = {
+    "an abort": async (h: MoveHarness) => caught(dies(h).abort({})),
+    "a switch that failed": async (h: MoveHarness) => {
+      // Its provider still has the server, which only stopped answering.
+      const old = dies(h, h.services, true);
+      const yes = h.handler.answer;
+      h.handler.answer = (request) => (request.kind === "iac-apply" ? false : yes(request));
+      const error = await caught(old.move({}));
+      h.handler.answer = yes;
+      return error;
+    },
+  };
+
+  it.each(Object.entries(backWith))(
+    "keeps the copy after %s, and goes on from it",
+    async (_what, back) => {
+      const h = await stoppedAfter("migrated");
+      const error = await back(h);
+      expect(error.message).toContain("Your app is offline until it runs again.");
+      expect(error.hint).toContain("`opscrew retarget --server-lost app`");
+      expect(error.hint).not.toContain("--abort --server-lost app");
+      const before = await planOf(h);
+
+      const old = dies(h);
+      const refused = await caught(old.abort());
+      expect(refused.message).toContain("The new side has all of the app's data already");
+      expect(refused.hint).toContain("`opscrew retarget --server-lost app`");
+      expect(refused.hint).not.toContain("--abort");
+      expect(await planOf(h)).toEqual(before);
+      expect(h.engine.state.servers.server?.id).toBe(NEW_SERVERS.digitalocean.id);
+      // Without the flag it says the same way on.
+      expect((await caught(old.move({}))).hint).toContain("`opscrew retarget --server-lost app`");
+      old.touched.length = 0;
+
+      expect(await old.move()).toMatchObject({ step: "switched", done: true });
+      expect(words(h)).toHaveLength(1);
+      expect(words(h)[0]?.details).toContain("written there after that copy");
+      servesOnCopy(h);
+      expect(h.engine.dnsServer()?.ipv4).toBe(NEW_AT);
+      expect(await old.finish()).toMatchObject({ step: "finished", done: true });
+      expect((await readServerAddresses(h.paths)).retarget).toBeUndefined();
+      expect(old.touched).toEqual([]);
+    },
+  );
+
+  it("goes on after a run that broke off while it started the app on the copy", async () => {
+    const h = await stoppedAfter("migrated");
+    await caught(dies(h).abort({}));
+    const old = dies(h);
+    crashOn(h, "start the app on its copied data");
+    await expect(old.move()).rejects.toThrow();
+    expect(await old.move()).toMatchObject({ step: "switched", done: true });
+    expect(words(h)).toHaveLength(1);
+    servesOnCopy(h);
+    expect(old.touched).toEqual([]);
+  });
+
+  it("is copied again when the old app did start, whatever broke off then", async () => {
+    const h = await stoppedAfter("migrated");
+    // The old app starts and takes an order, and the run ends before it can record that.
+    h.hosts.fail = (ip, op) => {
+      if (ip !== OLD_IPV4 || op !== "start app") return undefined;
+      Object.assign(h.hosts.host(ip), { app: true, db: "orders after the copy" });
+      return new Error("interrupted");
+    };
+    await caught(abortRetarget(h.deps, { services: h.services, confirm: h.confirm }));
+    // The new app was stopped first: never both.
+    expect(h.hosts.host(NEW_AT)).toMatchObject({ app: false, marker: "waiting" });
+    h.hosts.fail = undefined;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    servesOnCopy(h, "orders after the copy");
+  });
+
+  it("is not trusted once the old app ran again and another window began", async () => {
+    const h = await stoppedAfter("migrated");
+    h.hosts.fail = (ip, op) =>
+      ip === OLD_IPV4 && op === "start app"
+        ? { exitCode: 1, stdout: "", stderr: "docker is not running" }
+        : undefined;
+    await caught(abortRetarget(h.deps, { services: h.services, confirm: h.confirm }));
+    h.hosts.fail = undefined;
+    crashOn(h, "maintenance window");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    expect(await moveOnDisk(h)).toMatchObject({ step: "deployed" });
+    const old = dies(h);
+    const error = await caught(old.move());
+    expect(error.message).toContain("was not copied in full yet");
+    expect(error.hint).toContain("`opscrew retarget --abort --server-lost app`");
+    expect(await old.abort()).toMatchObject({ step: "aborted", done: true });
     expect(old.touched).toEqual([]);
   });
 });

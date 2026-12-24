@@ -124,9 +124,12 @@ describe("remakesLostServer", () => {
         changes: [{ ...(server as (typeof CREATES.changes)[0]), action: "replace" }],
       }),
     ).toBe(false);
-    // Never deployed, or nothing of the app was kept there.
-    expect(remakesLostServer(planWith({}), CREATES)).toBe(false);
+    // A plan from before OpsCrew recorded either, or whose deploy was never verified.
+    expect(remakesLostServer(planWith({}), CREATES)).toBe(true);
+    // Never applied, taken down since, or nothing of the app was kept there.
     expect(remakesLostServer(testPlan(), CREATES)).toBe(false);
+    const down = planWith({ ...DEPLOYED, destroyedAt: "2026-10-20T09:00:00.000Z" });
+    expect(remakesLostServer(down, CREATES)).toBe(false);
     expect(remakesLostServer({ ...deployed, services: [] }, CREATES)).toBe(false);
   });
 });
@@ -145,7 +148,7 @@ describe("lostServerNotes", () => {
       "",
     );
     expect(other).toContain("`opscrew restore <id> --from offsite --key-file <file>`");
-    expect(lostServerNotes(planWith({}), CREATES, "")).toEqual([]);
+    expect(lostServerNotes(testPlan(), CREATES, "")).toEqual([]);
   });
 });
 
@@ -252,8 +255,17 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
     },
   );
 
+  it("stops for a plan that doesn't say whether its first deploy ran", async () => {
+    const { deps, engine, services } = await setup(planWith({}));
+    const error = (await runProvision(deps, { services }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.message).toContain("The server shop ran on is gone");
+    expect(error.message).toContain("It can have held db");
+    expect(error.hint).toContain("`opscrew retarget --to hetzner --server-lost app`");
+    expect(engine.applied).toEqual([]);
+  });
+
   it("asks nothing more of an app that was never deployed", async () => {
-    const { deps, handler, engine, services } = await setup(planWith({}));
+    const { deps, handler, engine, services } = await setup(testPlan({ userSecret: false }));
     await runProvision(deps, { services });
     const asked = handler.requests.find((r) => r.kind === "iac-apply");
     expect(asked?.confirmPhrase).toBeUndefined();

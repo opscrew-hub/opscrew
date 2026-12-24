@@ -4,7 +4,7 @@
  * was cut off asks for no server that is gone. The plan can't name a pool until feature 100's T10008,
  * so the commands here find it on this computer's record, and the functions get plans with one.
  */
-import { findExecutable } from "@opscrew/core";
+import { canonicalJson, findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { poolServers } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -72,6 +72,10 @@ describe.skipIf(!git)("the servers on demand of a lost server", () => {
     const [first, ...more] = approvals(w);
     expect(more).toEqual([]);
     expect(first).toMatchObject({ allowDestroy: true, confirmPhrase: "app" });
+    // What is kept of the approval names the deletion too.
+    expect(first?.title).toBe(
+      "The app's server is lost: set shop up again without it, and delete its servers on demand",
+    );
     expect(first?.details).toContain("server web-9 (cx23, nbg1, id 1)");
     expect(first?.details).toContain("address of job-9 (id 12)");
     expect(first?.details).toMatch(/They cost money until they are deleted, at most .+ month\./);
@@ -216,6 +220,7 @@ describe.skipIf(!git)("a move that stopped at the servers on demand", () => {
       if (!token) delete w.services.serverPool;
       expect(await w.settle()).toMatchObject({ step: "switched", done: true });
       const [, second] = approvals(w);
+      expect(second?.title).toBe("The app's server is lost: set shop up again without it");
       expect(second?.details).not.toContain("OpsCrew deletes these");
       expect(second?.details).toContain("Typing app confirms");
       expect(w.pool.deleted).toHaveLength(length);
@@ -276,10 +281,13 @@ describe("a plan with a pool", () => {
     const pool = new FakeServerPool(createdServer("web-9", 1));
     const services = { serverPool: pool, sleep: async () => undefined };
     const planned = await planLostPool(deps, plan, { ...how, services });
-    const planHash = "e".repeat(64);
-    const run = () => caught(planned?.run(planHash, async () => "silent") ?? Promise.resolve());
+    const details = planned?.lines.join("\n") ?? "";
+    const bound = { details };
+    const hash = sha256Hex(canonicalJson(bound));
+    const approved = { kind: "remote-exec", hash, bound } as const;
+    const run = () => caught(planned?.run(approved, async () => "silent") ?? Promise.resolve());
     expect((await run()).code).toBe("PLAN_NOT_APPROVED");
-    await deps.approvals.request({ kind: "remote-exec", title: "A move", details: "", planHash });
+    await deps.approvals.request({ kind: "remote-exec", title: "A move", details, planHash: hash });
     expect((await run()).code).toBe("DESTROY_NOT_APPROVED");
     expect(pool.deleted).toEqual([]);
   });

@@ -14,6 +14,7 @@ import {
 } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { networked } from "../../network/__fixtures__/plans";
+import { giveUpExtraServer } from "../../provision/lost-extra";
 import { deploymentRenderContext } from "../../provision/render";
 import {
   ensureDeployKey,
@@ -53,6 +54,8 @@ import { DB_PASSWORD, NEW_IPV4 } from "./pairs";
 export const DATA_IPV4 = "203.0.113.20";
 /** Where the user's Portainer answers. */
 export const PORTAINER_AT = new URL(PORTAINER_URL);
+/** An extra server of the app that is lost too. */
+const WORKER_IPV4 = "203.0.113.40";
 const SINCE = "2026-10-13T11:00:00.000Z";
 const FENCED = "2026-10-13T11:00:05.000Z";
 
@@ -69,6 +72,11 @@ export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "inte
    * extra server `data` before, with the deploys paused as `opscrew db promote` leaves them.
    */
   db?: "lost" | "promoted";
+  /**
+   * OpsCrew also created the server `worker1` at Hetzner, and its provider deleted that one too. The
+   * user took it out of the plan already, as `opscrew provision --server-lost worker1` asks.
+   */
+  worker?: boolean;
   /** Changes the plan the app was deployed with. */
   change?: (plan: PlanWithoutNetwork) => PlanWithoutNetwork;
 }
@@ -135,7 +143,14 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   await updateServerAddresses(h.paths, (current) => ({
     ...current,
     deployment: address,
-    ...(promoted ? { servers: { data: { ipv4: DATA_IPV4 } } } : {}),
+    ...(promoted || options.worker === true
+      ? {
+          servers: {
+            ...(promoted ? { data: { ipv4: DATA_IPV4 } } : {}),
+            ...(options.worker === true ? { worker1: { ipv4: WORKER_IPV4 } } : {}),
+          },
+        }
+      : {}),
   }));
   if (from === "own") {
     await recordOwnServer(h.paths, {
@@ -190,6 +205,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   } else {
     h.engine.gone.add(created.id);
     await publishInfrastructure(h, plan);
+  }
+  if (options.worker === true) {
+    h.engine.extras = [{ name: "worker1", provider: "hetzner", gone: true }];
+    if (created === undefined) await publishInfrastructure(h, plan);
   }
   h.engine.stateFile = tfstateFile(h.paths);
   Object.assign(h.engine, {
@@ -380,6 +399,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     /** The lost server's host key, as its login's record has it. */
     oldHostKey: ED25519_FINGERPRINT,
     merge,
+    /** Runs `opscrew provision --server-lost worker1` with this world's services. */
+    giveUpWorker: (confirmOff?: string) =>
+      giveUpExtraServer(h.deps, { name: "worker1", services, confirmOff }),
     /** The options that start this world's move. */
     lose,
     /** Runs `opscrew retarget` with this world's services. */
