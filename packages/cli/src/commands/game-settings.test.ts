@@ -113,7 +113,8 @@ describe("opscrew game settings", () => {
     const file = "Config.txt";
     const shown = await run([file], options);
     expect(shown.out).toContain("Server/PvP");
-    expect(shown.out).toMatch(/2 names without a value.*--allow/);
+    expect(shown.out).toContain("2 names without a value not shown");
+    expect(shown.out).toContain("To grant a name without a value, add --allow");
     const json = await run([file, "--json"], options);
     expect(JSON.parse(json.out)).toMatchObject({ settings: [{}], withoutValue: 2 });
     const all = await run([file, "--allow-all", "--json"], options);
