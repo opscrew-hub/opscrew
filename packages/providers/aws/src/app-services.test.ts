@@ -43,6 +43,24 @@ function render(target: AwsTarget, appName = "shop") {
 }
 
 describe("the database and cache OpsCrew makes on AWS (#540)", () => {
+  it("makes the database with the disk asked for, at its price, and leaves the disk alone since", () => {
+    const { target } = design(["postgres"]);
+    const priced = (gb: number) =>
+      applyAwsOverrides(target, [`database.storageGb=${gb}`]).target.components.database;
+    expect(priced(20)?.monthlyCostUsd).toBe(target.components.database?.monthlyCostUsd);
+    expect(priced(120)?.monthlyCostUsd).toBeGreaterThan((priced(20)?.monthlyCostUsd ?? 0) + 11);
+    const larger = applyAwsOverrides(target, ["database.storageGb=64"]).target;
+    const file = render(larger)("database.tf") ?? "";
+    expect(file).toMatch(/allocated_storage\s+= 64\n/);
+    expect(file).toMatch(/ignore_changes = \[[^\]]*allocated_storage/);
+    expect(render(target)("database.tf")).toMatch(/allocated_storage\s+= 20\n/);
+    for (const gb of ["19", "20.5", "70000", "big"]) {
+      expect(() => applyAwsOverrides(target, [`database.storageGb=${gb}`])).toThrow(
+        /storageGb is .*whole number from 20 to 65536/,
+      );
+    }
+  });
+
   it.each([
     ["postgres", 5432],
     ["mysql", 3306],

@@ -3,7 +3,8 @@
  * design say it, and a database that takes the place of another gets its password. The clouds are
  * fakes.
  */
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { ManagedCloudConnector, ResourceChange } from "@opscrew/contracts";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -303,6 +304,36 @@ describe("a design that changes what is deployed (#540)", () => {
       expect(shown).toContain(`The app moves from ${from} to ${to}`);
     }
     expect((await run([`compute=${from}`])).shown).not.toContain("The app moves from");
+  });
+
+  it("gives a new database on AWS the disk asked for, and refuses another for one that is there", async () => {
+    const flag = "database.storageGb=64";
+    const { deps, plan } = await deployed("aws", { setFlags: [flag] });
+    const file = join(deps.paths.root, plan.infra.dir, "database.tf");
+    expect(await readFile(file, "utf8")).toMatch(/allocated_storage\s+= 64\n/);
+    const holds = (gb: number) =>
+      writeManagedState(deps, plan, {
+        resources: [
+          held(DATABASE.aws, {
+            engine: "postgres",
+            storage_encrypted: true,
+            allocated_storage: gb,
+          }),
+          held(SERVICE.aws),
+        ],
+      });
+    await holds(64);
+    await expect(runDesign(deps, { setFlags: ["database.storageGb=100"] })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/database.*disk of 64 GB/),
+      hint: expect.stringMatching(/RDS console.*later plans leave/s),
+    });
+    // The one it was made with stays a choice, whatever its user made of the disk since.
+    await holds(200);
+    expect((await runDesign(deps, {})).plan.target).toMatchObject({ choices: [flag] });
+    await runDesign(deps, { setFlags: ["database.storageGb=200"] });
+    // One of another kind is made anew, with the disk asked for.
+    await runDesign(deps, { setFlags: ["database.service=rds-mysql", "database.storageGb=30"] });
   });
 
   it("says that a server goes with its disk", async () => {
