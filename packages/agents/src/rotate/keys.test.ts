@@ -18,6 +18,7 @@ import { environmentPaths } from "../environments/paths";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { ensurePreviewKey } from "../previews/keys";
 import { inEnvironment } from "../promote/__fixtures__/world";
+import { createdServersOf } from "../provision/created-servers";
 import { ensureStatePassphrase } from "../shared/secret-files";
 import { updateServerAddresses } from "../shared/server-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
@@ -36,6 +37,7 @@ import {
   type TestPhaseDeps,
   testPlan,
 } from "../testing";
+import { withCreatedCopies } from "../testing/on-demand";
 import { type OwnHostPlanInput, rotateSshKey, type SshKeyGitHub, type SshKeyName } from "./keys";
 import { bareKey } from "./keys-files";
 import { addKeyScript, keyHolders, keyLine, removeKeyScript } from "./keys-servers";
@@ -407,6 +409,20 @@ describe("rotateSshKey: the deploy key", () => {
       expect(said).not.toContain(line);
     }
     expect(w.deps.redactor.redact(privateKey)).not.toContain(keyLines(privateKey)[0]);
+  });
+
+  it("has no created server to go to: only app's own key opens those (100, T10020)", async () => {
+    const w = await split();
+    const plan = withCreatedCopies(w.plan, { installed: true });
+    const holders = await keyHolders(w.deps, plan, "deploy-key");
+    expect(holders.map((holder) => holder.server)).toEqual(["app", "data"]);
+    const started = createdServersOf(plan, {
+      copyPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey app",
+      endpoints: { app: APP, data: DATA },
+    });
+    expect(started?.firstBoot).toContain("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey");
+    expect(started?.firstBoot.match(/ssh-ed25519 /g)).toHaveLength(1);
+    expect(started?.firstBoot).not.toContain(bareKey(w.old.publicKeyOpenSsh));
   });
 
   it("then replaces the provider's copy of the deploy key in its own approved plan", async () => {
