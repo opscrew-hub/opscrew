@@ -317,6 +317,8 @@ systemctl stop "$SERVICE_NAME" 2>/dev/null || true
 docker rm -f "opscrew-pool-$APP" >/dev/null 2>&1 || true
 rm -rf "$(dirname "$DROPIN_FILE")" "$TOKEN_DIR"
 rm -f "$POOL_RECIPE" "$ctrl/${controllerRunFile("pool")}" "$ctrl/pool.alerted" "$ctrl/pool.trouble" "$ctrl/${POOL_LOCK_FILE}"
+# What the created copies were kept up to date with; their servers' keys went with the credential.
+rm -rf "$ctrl/created" "$ctrl"/created.*
 # A paid hour that isn't over counts for a pool that comes back. \`remove 1\` stays, so that a scaling
 # controller that isn't replaced yet asks for nothing.
 if ! grep -q ' waiting ' "$SLOTS_FILE" 2>/dev/null; then rm -f "$SLOTS_FILE"; fi
