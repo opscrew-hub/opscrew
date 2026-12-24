@@ -636,6 +636,86 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     });
   });
 
+  describe("while the app is closed for maintenance (107)", () => {
+    const REFUSE = "shop exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s";
+    const NOTICE = "opscrew-closed: shop is closed for maintenance and stays closed";
+    const close = () => {
+      server({ ".env": OLD }, [OLD]);
+      mkdirSync(join(work, "routes"));
+      writeFileSync(join(work, "routes", "shop"), "shop-app-90:3000\n");
+      writeFileSync(appFile(".maintenance"), "{}\n");
+    };
+    /** kamal-proxy refuses requests again and the web stops, after everything else the script did. */
+    const expectStaysClosed = () => {
+      const calls = file("projects.log").split("\n");
+      const refused = calls.lastIndexOf(REFUSE);
+      expect(refused).toBeGreaterThan(-1);
+      expect(refused).toBeGreaterThan(
+        calls.findLastIndex((call) => call.includes("kamal-proxy deploy shop")),
+      );
+      expect(calls.lastIndexOf("shop stop app")).toBeGreaterThan(refused);
+      expect(file("projects.log")).not.toMatch(/kamal-proxy (pause|resume)/);
+      expect(read(".maintenance")).toBe("{}");
+    };
+
+    it.each([
+      ["rolling", rolling],
+      ["recreate", recreate],
+    ] as const)("a %s deploy checks the new version and stays closed", (_strategy, steps) => {
+      close();
+      const start = run(steps.start);
+      expect(start.status, start.output).toBe(0);
+      expect(start.output).toContain(NOTICE);
+      expect(start.output).toContain("Open it with `opscrew maintenance off`.");
+      expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);
+      expect(routed()).toBe(NEW);
+      // The run leaves out its check from outside, which would get the page.
+      expect(file("output")).toContain("closed=true");
+      expect(file("summary")).toContain(NOTICE);
+      expectStaysClosed();
+    });
+
+    it.each([
+      ["rolling", rolling],
+      ["recreate", recreate],
+    ] as const)(
+      "a %s deploy of an unhealthy version fails, and nothing opens",
+      (_strategy, steps) => {
+        close();
+        const start = run(steps.start, { UNHEALTHY: NEW });
+        expect(start.status).toBe(1);
+        expect(start.output).toContain("::error::The new version did not pass its health check");
+        expect(file("projects.log")).toMatch(/^shop stop app$/m);
+        expect(file("projects.log")).not.toMatch(/kamal-proxy (pause|resume)/);
+        expect(read(".maintenance")).toBe("{}");
+      },
+    );
+
+    it.each([
+      ["rolling", rolling],
+      ["recreate", recreate],
+    ] as const)("a %s rollback goes back a version and stays closed", (_strategy, steps) => {
+      close();
+      expect(run(steps.start).status).toBe(0);
+      resetCalls();
+      const rollback = run(steps.rollback);
+      expect(rollback.output).toContain("restored the previous version");
+      expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+      expectStaysClosed();
+    });
+
+    it("creates the workers and cron on the new version, and starts none", () => {
+      close();
+      uploaded(components);
+      const start = run(withWorkers.start);
+      expect(start.status, start.output).toBe(0);
+      const calls = file("projects.log").split("\n");
+      expect(calls).toContain("shop up --no-start --no-deps worker beat cron");
+      expect(calls.filter((call) => /^shop up -d .*\b(worker|beat|cron)\b/.test(call))).toEqual([]);
+      expectStaysClosed();
+    });
+  });
+
   describe("recreate", () => {
     const PAUSE =
       "shop exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s";

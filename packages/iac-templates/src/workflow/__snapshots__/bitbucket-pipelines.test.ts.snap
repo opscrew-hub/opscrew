@@ -610,7 +610,7 @@ pipelines:
                     case "\${PREVIOUS_IMAGE:-}" in
                       "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
                     esac
-                  - i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "https://shop.example.com/api/health"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for https://shop.example.com/api/health" >&2; exit 1; }; sleep 5; done
+                  - if ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'test -f /srv/apps/shop/.maintenance'; then echo 'The app is closed for maintenance and stays closed. The server checked the new version itself.'; else i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "https://shop.example.com/api/health"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for https://shop.example.com/api/health" >&2; exit 1; }; sleep 5; done; fi
                   - |-
                     if [ "$OUTCOME" = finished ]; then
                       DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
@@ -1748,7 +1748,7 @@ pipelines:
                     case "\${PREVIOUS_IMAGE:-}" in
                       "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
                     esac
-                  - i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "https://shop.example.com/api/health"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for https://shop.example.com/api/health" >&2; exit 1; }; sleep 5; done
+                  - if ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'test -f /srv/apps/shop/.maintenance'; then echo 'The app is closed for maintenance and stays closed. The server checked the new version itself.'; else i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "https://shop.example.com/api/health"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for https://shop.example.com/api/health" >&2; exit 1; }; sleep 5; done; fi
                   - |-
                     if [ "$OUTCOME" = finished ]; then
                       DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"
@@ -2886,7 +2886,7 @@ pipelines:
                     case "\${PREVIOUS_IMAGE:-}" in
                       "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"; fi ;;
                     esac
-                  - i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "https://shop.example.com/api/health"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for https://shop.example.com/api/health" >&2; exit 1; }; sleep 5; done
+                  - if ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'test -f /srv/apps/shop/.maintenance'; then echo 'The app is closed for maintenance and stays closed. The server checked the new version itself.'; else i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "https://shop.example.com/api/health"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for https://shop.example.com/api/health" >&2; exit 1; }; sleep 5; done; fi
                   - |-
                     if [ "$OUTCOME" = finished ]; then
                       DEPLOYED_COMMIT="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "docker image inspect --format '{{index .Config.Labels \\"dev.opscrew.commit\\"}}' '$APP_IMAGE'" 2> /dev/null || true)"

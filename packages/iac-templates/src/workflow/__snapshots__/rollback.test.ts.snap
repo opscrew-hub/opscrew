@@ -467,6 +467,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
+            if [ -f .maintenance ]; then _starts=", and the app stays closed for maintenance"; fi
             printf 'OpsCrew restores the snapshot %s: the app'\\''s requests wait, and the app stops until its data is back.\\n' "$_id" >&2
             if [ -z "$_held" ]; then
               trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
@@ -2019,6 +2020,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
+            if [ -f .maintenance ]; then _starts=", and the app stays closed for maintenance"; fi
             printf 'OpsCrew restores the snapshot %s: the app'\\''s requests wait, and the app stops until its data is back.\\n' "$_id" >&2
             if [ -z "$_held" ]; then
               trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
@@ -3624,6 +3626,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
+            if [ -f .maintenance ]; then _starts=", and the app stays closed for maintenance"; fi
             printf 'OpsCrew restores the snapshot %s: the app'\\''s requests wait, and the app stops until its data is back.\\n' "$_id" >&2
             if [ -z "$_held" ]; then
               if [ -n "$(docker compose ps -q app)" ]; then

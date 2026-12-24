@@ -33,6 +33,7 @@ import {
   startWorkerLines,
   stopLines,
 } from "./maintenance";
+import { unlessClosedPage } from "./pipeline-shell";
 
 const PAGE = "<!doctype html><title>Back soon</title><p>It's $5 \\ 100% `ok`</p>\n";
 const MARKER = closedMarkerLines({
@@ -241,6 +242,36 @@ class Server {
     });
   }
 }
+
+describe.skipIf(process.platform === "win32")("a pipeline's check from outside (107)", () => {
+  const url = "https://shop.example.com/up";
+  const check = (of: DeployPlan, answer: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-closed-check-"));
+    roots.push(dir);
+    writeFileSync(join(dir, "curl"), `#!/bin/sh\nprintf '%b' '${answer}'\n`);
+    chmodSync(join(dir, "curl"), 0o755);
+    const script = unlessClosedPage(of, url, "echo checked; false", " --resolve a:443:127.0.0.1");
+    return spawnSync("sh", ["-ec", script], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+    });
+  };
+
+  it("takes the page of a closed app for no failure, and checks any other answer", () => {
+    const closed = check(
+      plan,
+      "HTTP/2 503\\r\\nretry-after: 300\\r\\nx-opscrew-maintenance: on\\r\\n",
+    );
+    expect([closed.status, closed.stdout]).toEqual([0, expect.stringContaining("stays closed")]);
+    const down = check(plan, "HTTP/2 503\\r\\nserver: x\\r\\n");
+    expect([down.status, down.stdout]).toEqual([1, "checked\n"]);
+  });
+
+  it("is as it was for an app that can't close", () => {
+    const local = { ...plan, target: { provider: "localhost" } } as unknown as DeployPlan;
+    expect(unlessClosedPage(local, url, "curl it")).toBe("curl it");
+  });
+});
 
 describe("the servers opscrew maintenance closes (107)", () => {
   it("are the app's own first, where its proxy is, then those with copies and workers", () => {

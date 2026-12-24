@@ -1,7 +1,15 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
@@ -1537,6 +1545,24 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     approve();
     expect(run([HASH], {}, { plan }).status).toBe(0);
     expect(routedEnv()).toBe(envFiles("new")["app.env"]);
+  });
+
+  it("checks the app with the new values while it is closed for maintenance, and leaves it closed (107)", () => {
+    const plan = withSqlite(PLAN);
+    writeFileSync(at(".maintenance"), "{}\n");
+    approve();
+    const result = run([HASH], {}, { plan });
+    expect(result.status, result.output).toBe(0);
+    const calls = lines(`${work}/docker.log`);
+    const checked = calls.findIndex((call) => call.includes("kamal-proxy deploy shop"));
+    const refused = calls.findLastIndex((call) => call.includes("kamal-proxy stop shop"));
+    expect(checked).toBeGreaterThan(-1);
+    expect(refused).toBeGreaterThan(checked);
+    expect(calls.lastIndexOf("docker compose stop app")).toBeGreaterThan(refused);
+    // No request came in, and the worker has its new container, not started.
+    expect(calls.filter((call) => /kamal-proxy (pause|resume)/.test(call))).toEqual([]);
+    expect(calls).toContain("docker compose up --no-start --no-deps worker");
+    expect(existsSync(at(".maintenance"))).toBe(true);
   });
 
   it("checks that the workers keep running with the new values, as the deploy does", () => {

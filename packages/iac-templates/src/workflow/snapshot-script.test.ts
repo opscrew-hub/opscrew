@@ -901,6 +901,30 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(existsSync(`${work}/paused`)).toBe(false);
     });
 
+    it("leaves an app closed for maintenance closed, restored or not (107)", () => {
+      const id = taken();
+      writeFileSync(at(".maintenance"), "{}\n");
+      // As `opscrew maintenance on` left it: the web, workers and cron stopped, the data running.
+      for (const service of ["app", "worker"])
+        rmSync(`${work}/running/${service}`, { force: true });
+      approve(id);
+      const failed = snap(["restore", id], { RESTORE_FAIL: "kafka rows of before" });
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain(
+        ", and the app stays closed for maintenance: nothing changed.",
+      );
+      approve(id);
+      const restored = snap(["restore", id]);
+      expect(restored.status, restored.output).toBe(0);
+      for (const part of PARTS) expect(data(part)).toBe(`${part} rows of before`);
+      expect(callAt("docker compose start app")).toBe(-1);
+      expect(callAt("kamal-proxy pause")).toBe(-1);
+      expect(callAt("kamal-proxy resume")).toBe(-1);
+      expect(running("app")).toBe(false);
+      expect(running("worker")).toBe(false);
+      expect(existsSync(at(".maintenance"))).toBe(true);
+    });
+
     it("starts no app on data it could not put back", () => {
       const id = taken();
       approve(id);

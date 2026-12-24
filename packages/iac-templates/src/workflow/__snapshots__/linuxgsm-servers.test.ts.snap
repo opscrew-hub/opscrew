@@ -5,7 +5,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra s
 .github/workflows/opscrew-deploy.yml sha256:500c3e2f030425dee3cdf815bf556da5ec57ab9ac1f5c75f84a1ad37f2358968
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:321def4ae3482cd1a0d3f614ee9833fa3401a05d49aba4051e7a783b6bf4958b
+opscrew/deploy-steps/deploy-upload.sh sha256:a02f051bc5529c92b4f0a63bdb17422b554b8dd0d182d7f8074028195cbbdd91
 opscrew/deploy-steps/deploy-start.sh sha256:f9b111fac7e1a3245017080adc3f7a94dc6d4c5f99e9dda80a9976a576c11548
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:e0d780c7febefb42b783b89a4cfa59c22ea452d235bb88d839a48598854f29bf
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
@@ -16,7 +16,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra s
 .github/workflows/opscrew-deploy.yml sha256:f8e223e93ba69b98d327893513e9f4fd174db8f36b84bc2a8eaa469181581a73
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:5d0dfd7e38197f43e4c913d92b3575ba1d90e9e4ec7cf8a2bf7815bb0853c4c1
+opscrew/deploy-steps/deploy-upload.sh sha256:9dcbb5d83acbc716175bf7d5395084ca375b2df1ed5a06dfec35850f2049cd3f
 opscrew/deploy-steps/deploy-start.sh sha256:6bfcd8e76430ceb2d879e140d04dc2e77bf1d147b6bbe2745dc944a7afe9e99b
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:e851f3ece5aff08a8d1b0180708356e7e1b822755c5ae8d807611faf30a733a9
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
@@ -24,7 +24,7 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:7176a0cb1ad9276a586eb533ba27f4fc7b9bf3773e59312a30d5f934bd4cff8c"
+.forgejo/workflows/opscrew-deploy.yml sha256:662ced344a34cc3945b81badcbd58b80e02a9ac1470752ab635192c65d23b9f6"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
@@ -32,7 +32,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra s
 .github/workflows/opscrew-deploy.yml sha256:92788066a782e4a891739aa038750cf4327dfc970de8c020e980353b678ea281
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:5d0dfd7e38197f43e4c913d92b3575ba1d90e9e4ec7cf8a2bf7815bb0853c4c1
+opscrew/deploy-steps/deploy-upload.sh sha256:9dcbb5d83acbc716175bf7d5395084ca375b2df1ed5a06dfec35850f2049cd3f
 opscrew/deploy-steps/deploy-start.sh sha256:6bfcd8e76430ceb2d879e140d04dc2e77bf1d147b6bbe2745dc944a7afe9e99b
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:e851f3ece5aff08a8d1b0180708356e7e1b822755c5ae8d807611faf30a733a9
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
