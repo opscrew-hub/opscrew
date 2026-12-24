@@ -962,7 +962,7 @@ describe("the game-server agent's config-edit", () => {
       "[S]\nName=old\nX={\nOther=1\n}\n",
       "[S]\n; {\nName=old\n",
       "[S]\nX={ // }\nName=old\n",
-    ])("leaves %j, whose lines continue, as it is", async (text) => {
+    ])("applies the value rules of .ini files to %j", async (text) => {
       const reply = await send(text, "new");
       expect(reply.ok).toBe(false);
       expect(reply.error).toContain("has continued lines");

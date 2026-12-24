@@ -311,7 +311,7 @@ SessionName=My server
 Quoted="My server"
 
 [ServerSettings]
-ServerPassword=${fakeSecret("generic-password", "joined")}
+MaxPlayers=70
 `;
       for (const key of ["SessionName", "Quoted", "New"]) {
         const field = { ...fields[1], pointer: `/SessionSettings/${key}` } as GameConfigField;
