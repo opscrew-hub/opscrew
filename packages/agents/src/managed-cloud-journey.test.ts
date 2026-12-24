@@ -962,9 +962,53 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     cloud.runningVariables = async () => undefined;
     const { message, hint } = await stopOf(provision({ planOnly: true }));
     expect(message).toMatch(/ECS service.*AWS has none in eu-central-1.*Nothing was changed/s);
-    expect(hint).toMatch(/state rm aws_ecs_service\.app/);
+    // What was set on a service that is gone is gone with it, unless the store has it.
+    expect(hint).toMatch(/set there is gone.*SENTRY_DSN.*in this terminal.*state rm/s);
+    // The engine OpsCrew found, which may not be on the PATH.
+    expect(hint).toContain("`/usr/bin/tofu state rm aws_ecs_service.app`");
     expect(engine.planned).toEqual([]);
   });
+
+  it.each(["ecs-fargate", "cloud-run"] as const)(
+    "are gone with a service that left the state on %s, and the approval says so",
+    async (runs) => {
+      const { deps, engine, provision, env } = await from0217(runs, {});
+      await runDesign(deps, {});
+      Object.assign(env, { APP_SECRET });
+      engine.resources = engine.resources.filter((address) => !/service\.app$/.test(address));
+      await provision();
+      expect(approvalOf(deps)).toMatch(
+        /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s,
+      );
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      requests.length = 0;
+      Object.assign(env, { APP_SECRET: "a-new-one" });
+      await provision();
+      expect(approvalOf(deps)).toMatch(/writes APP_SECRET/);
+      expect(approvalOf(deps)).not.toMatch(/state has no service/);
+    },
+  );
+
+  it.each(["ecs-fargate", "cloud-run"] as const)(
+    "that the code doesn't read aren't required of an app with its own database on %s",
+    async (runs) => {
+      const { deps, store, provision } = await from0217(
+        runs,
+        { DB_HOST: "db.example.com" },
+        {
+          facts: appFacts(["DB_HOST"], [["postgres", "pg"]]),
+          appServices: { database: { engine: "postgres" } },
+          env: {},
+        },
+      );
+      const { plan } = await runDesign(deps, {});
+      expect(plan.app.env.map(({ name }) => name)).toContain("DATABASE_URL");
+      await provision();
+      expect([...store.values]).toEqual([["DB_HOST", "db.example.com"]]);
+      expect(approvalOf(deps)).toMatch(/DB_HOST stays as it is/);
+      expect(deps.reporter.text()).not.toMatch(/DATABASE_URL/);
+    },
+  );
 
   it("stop provision when the cloud refuses to show them, and nothing was changed", async () => {
     const { cloud, engine, provision } = await from0217("cloud-run", {}, reads("SENTRY_DSN"));
