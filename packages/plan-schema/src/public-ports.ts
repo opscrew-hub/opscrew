@@ -12,6 +12,7 @@ import {
   onOneServer,
   PortSchema,
 } from "./enums";
+import { webProcessOf } from "./health-check";
 import { MAIL_SERVER_PORTS } from "./mail-server";
 import { AppNameSchema } from "./names";
 import { targetName } from "./placement";
@@ -197,6 +198,36 @@ export const SharedPortsSchema = z
       seen.add(key);
     }
   });
+
+/**
+ * Which addresses may reach the web ports (80 and 443) of a server whose first app has no website,
+ * while other apps' websites run there (`target.sharedWeb`, spec 108 FR-10804): `cloudflare` when
+ * those are behind Cloudflare's proxy. Absent: every address. Written by the first app's design
+ * from the other apps' records.
+ */
+export const SharedWebSchema = z.enum(["cloudflare"]);
+export type SharedWeb = z.output<typeof SharedWebSchema>;
+
+/**
+ * `target.sharedWeb` is only for an app without a website: one that serves the web decides with its
+ * own `dns.proxied` (spec 108 D1). Called from `DeployPlanObjectSchema`; a mail server refuses it
+ * in `checkMailServer`.
+ */
+export function checkSharedWeb(
+  plan: {
+    readonly app: { readonly port?: number | undefined };
+    readonly target: { readonly sharedWeb?: SharedWeb | undefined };
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (plan.target.sharedWeb === undefined || webProcessOf(plan) === undefined) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["target", "sharedWeb"],
+    message:
+      "is only for an app without a website: this app serves the web, so its own dns.proxied decides which addresses reach ports 80 and 443; remove target.sharedWeb",
+  });
+}
 
 /** What {@link serverPublicPortsOf} and {@link checkSharedPorts} read of a plan. */
 interface ServerPortsPlanFields {

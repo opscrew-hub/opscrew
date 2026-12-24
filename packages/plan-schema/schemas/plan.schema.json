@@ -660,6 +660,10 @@
                 "required": ["app", "port", "protocol"],
                 "additionalProperties": false
               }
+            },
+            "sharedWeb": {
+              "type": "string",
+              "enum": ["cloudflare"]
             }
           },
           "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -7075,6 +7079,10 @@
                         "required": ["app", "port", "protocol"],
                         "additionalProperties": false
                       }
+                    },
+                    "sharedWeb": {
+                      "type": "string",
+                      "enum": ["cloudflare"]
                     }
                   },
                   "required": ["provider", "mode", "location", "serverType", "backups"],

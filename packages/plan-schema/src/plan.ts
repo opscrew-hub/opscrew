@@ -266,6 +266,12 @@ export const CloudTargetSchema = z.strictObject({
    * declared.
    */
   sharedPorts: SharedPortsSchema.optional(),
+  /**
+   * With no website of this app's own: which addresses may reach the web ports for the other apps'
+   * websites on this server (spec 108 FR-10804). Written by design from their records; never
+   * declared.
+   */
+  sharedWeb: SharedWebSchema.optional(),
 });
 
 export { AppNameSchema, EnvironmentNameSchema };
@@ -400,12 +406,14 @@ export const OwnTargetSchema = z
 
 /**
  * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge` and `caddyMemoryMb`,
- * as it serves no web traffic, and without `sharedPorts`, as no other app runs on it.
+ * as it serves no web traffic, and without `sharedPorts` and `sharedWeb`, as no other app runs on
+ * it.
  */
 const ExtraCloudTargetSchema = CloudTargetSchema.omit({
   edge: true,
   caddyMemoryMb: true,
   sharedPorts: true,
+  sharedWeb: true,
 });
 
 /**
@@ -3729,6 +3737,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
   checkSharedPorts(plan, ctx);
+  checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {

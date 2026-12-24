@@ -233,6 +233,8 @@ export {
   type SharedPort,
   SharedPortSchema,
   SharedPortsSchema,
+  type SharedWeb,
+  SharedWebSchema,
   serverPublicPortsOf,
 } from "./public-ports";
 export {

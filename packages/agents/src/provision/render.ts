@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import { exists, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   additionsPath,
@@ -17,6 +18,7 @@ import {
   renderServerCompose,
   renderStorage,
   renderTunnelConnectorCompose,
+  sharesWebFromCloudflare,
   tunnelMode,
   usesTunnel,
 } from "@opscrew/iac-templates";
@@ -108,6 +110,43 @@ export function siteContext(
   };
 }
 
+/** Cloudflare's IP ranges, as its API answers them. */
+type WebRanges = NonNullable<CloudflareSetup["ipRanges"]>;
+
+/**
+ * Cloudflare's current IP ranges for a server whose first app has no website while the other apps'
+ * are behind Cloudflare's proxy (`target.sharedWeb`, spec 108); `undefined` for any other plan. An
+ * app without a website has no zone, so they are read from Cloudflare's public endpoint (no token).
+ * @throws OpsCrewError `PROVIDER_ERROR` when they can't be read: the web ports never open to every
+ * address instead.
+ */
+async function sharedWebRanges(
+  deps: Pick<PhaseDeps, "fetch" | "version">,
+  plan: DeployPlan,
+): Promise<WebRanges | undefined> {
+  if (!sharesWebFromCloudflare(plan)) return undefined;
+  const unreadable = (cause?: unknown) =>
+    new OpsCrewError(
+      "PROVIDER_ERROR",
+      "OpsCrew could not read Cloudflare's IP ranges, which the server's firewall needs so that only Cloudflare can reach the other apps' websites there (target.sharedWeb). Nothing was changed.",
+      {
+        hint: "Check this computer's internet connection (OpsCrew reads https://api.cloudflare.com/client/v4/ips, which needs no token), then run the command again. OpsCrew never opens the web ports to every address instead.",
+        ...(cause !== undefined ? { cause } : {}),
+      },
+    );
+  let ranges: WebRanges;
+  try {
+    ranges = await new CloudflareClient({
+      fetch: deps.fetch,
+      version: deps.version,
+    }).getIpRanges();
+  } catch (error) {
+    throw unreadable(error);
+  }
+  if (ranges.ipv4.length === 0 || ranges.ipv6.length === 0) throw unreadable();
+  return ranges;
+}
+
 /**
  * The secret-free render context provision uses (shared with the read-only preview). The rendered
  * files are committed, so it carries the server's address (`input.server`, from
@@ -155,6 +194,8 @@ export async function deploymentRenderContext(
     hadGameAgent?: boolean;
     /** Ordered cutover stage for managed provider load balancers (058 Wave A). */
     loadBalancerStage?: RuntimeContext["loadBalancerStage"];
+    /** This computer's records alone: Cloudflare isn't asked, and no infrastructure is rendered. */
+    recordsOnly?: boolean;
   },
 ): Promise<RuntimeContext> {
   const { requirements, cloudflare, own, edge } = input;
@@ -173,8 +214,11 @@ export async function deploymentRenderContext(
     (input.plan.gameServer?.agent?.enabled === false ||
       (input.hadGameAgent ??
         (await committedHasGameAgent(deps.paths.root, input.plan, deps.runner))));
+  const ranges =
+    cloudflare?.ipRanges ??
+    (input.recordsOnly === true ? undefined : await sharedWebRanges(deps, input.plan));
   return {
-    ...siteContext(edge, cloudflare?.ipRanges),
+    ...siteContext(edge, ranges),
     opscrewVersion: deps.version,
     github: { owner: input.github.owner, repo: input.github.repo },
     deploySshPublicKey: input.deployPublicKey,
@@ -443,6 +487,8 @@ export async function recordedRenderContext(
     createDeployKey?: boolean;
     /** What OpsCrew can't do when the deploy key it only reads is missing (`cannot render …`). */
     cannot?: string;
+    /** Also render the infrastructure, whose firewall may need Cloudflare's public ranges. */
+    infrastructure?: boolean;
   },
 ): Promise<{
   context: RuntimeContext;
@@ -486,6 +532,7 @@ export async function recordedRenderContext(
     edge,
     ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
     ...(serverAgent !== undefined ? { serverAgent } : {}),
+    recordsOnly: input.infrastructure !== true,
   });
   return { context, values, serverAgent };
 }
@@ -512,6 +559,7 @@ export async function deploymentPreviewContext(
   const { context, values, serverAgent } = await recordedRenderContext(deps, plan, {
     github,
     cloudflare,
+    infrastructure: true,
     ...(options.createDeployKey !== undefined ? { createDeployKey: options.createDeployKey } : {}),
     agentGitHub: async () => {
       const api = options.services?.github;

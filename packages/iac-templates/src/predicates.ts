@@ -24,11 +24,21 @@ export function thirdPartyEdgeId(plan: DeployPlan): string | undefined {
 }
 
 /**
+ * True when the server's web ports serve other apps' websites behind Cloudflare's proxy, as this
+ * app has none (`target.sharedWeb: cloudflare`, spec 108).
+ */
+export function sharesWebFromCloudflare(plan: Pick<DeployPlan, "target">): boolean {
+  return "sharedWeb" in plan.target && plan.target.sharedWeb === "cloudflare";
+}
+
+/**
  * True when web traffic may reach the server only through Cloudflare: a proxied Cloudflare domain
  * (with no separate `dns.edge`), or a preview environment's proxied wildcard, with
- * `security.httpAllowedFrom: edge`.
+ * `security.httpAllowedFrom: edge`; or the other apps' websites there are behind it
+ * ({@link sharesWebFromCloudflare}).
  */
 export function webOnlyFromCloudflare(plan: DeployPlan): boolean {
+  if (sharesWebFromCloudflare(plan)) return true;
   return activeEdgeProvider(plan) === "cloudflare" && plan.security.httpAllowedFrom === "edge";
 }
 
