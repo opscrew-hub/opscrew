@@ -565,6 +565,31 @@ esac`,
     }
   });
 
+  it("reads the services of the app's own stack only, and of none (#580)", async () => {
+    const h = new ShellHarness();
+    try {
+      h.stub(
+        "docker",
+        `case "$1 $2" in
+  "service ls") cat "$S/ids" ;;
+  "service inspect") printf '{"name":"opscrew-shop_db","env":["A=1"]}\\n' ;;
+esac`,
+      );
+      h.write("/state/ids", "id1\nid2\n");
+      const services = await swarmServiceEnv(shellRemote(h), "opscrew-shop");
+      expect(services.get("opscrew-shop_db")?.get("A")).toBe("1");
+      const [list, inspect] = h.calls();
+      expect(list).toContain("label=com.docker.stack.namespace=opscrew-shop");
+      expect(inspect).toMatch(/ id1 id2$/);
+      h.clearCalls();
+      h.write("/state/ids", "");
+      expect((await swarmServiceEnv(shellRemote(h), "opscrew-shop")).size).toBe(0);
+      expect(h.calls()).toHaveLength(1);
+    } finally {
+      h.dispose();
+    }
+  });
+
   it("changes nothing on another Swarm, or once the server is no longer a manager", async () => {
     for (const swarm of [
       "active true otherclusterid000000000000",

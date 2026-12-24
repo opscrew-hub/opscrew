@@ -31,6 +31,7 @@ import {
   ownPlan,
   ownRunner,
   PUBLIC_CHANGES,
+  projectRunner,
   publicOutputs,
   ScriptedApprovalHandler,
   type TestPhaseDeps,
@@ -487,6 +488,7 @@ describe.skipIf(!findExecutable("git"))("provision of an EC2 server's app (#580)
       const github = new FakeGitHub();
       const { deps, engine, services } = await managedCloudProject("aws", {
         root: project.root,
+        runner: projectRunner(),
         setFlags: ["compute.service=ec2-compose"],
         deployed: false,
         env: { GITHUB_TOKEN: fakeSecret("github-token") },
