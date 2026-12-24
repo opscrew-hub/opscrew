@@ -519,9 +519,14 @@ describe.skipIf(!findExecutable("git"))(
       });
 
       it("lets the first app's own later website join them behind the proxy (FR-10809)", async () => {
-        wentOn(await provisionWith(proxiedPlan(), rendered(), { records: [proxied] }));
         const helper: AppRecord = { ...direct, app: "helper", hostnames: [], web: false };
-        wentOn(await provisionWith(proxiedPlan(), rendered(), { records: [helper] }));
+        for (const records of [[proxied], [helper]]) {
+          const t = await provisionWith(proxiedPlan(), rendered(), { records });
+          // Past the look at the server: what stops it next is this test's missing token.
+          expect(t.server.inspections).toHaveLength(1);
+          expect(t.error?.code).toBe("CREDENTIALS_MISSING");
+          expect(t.error?.message).toContain("CLOUDFLARE_API_TOKEN");
+        }
       });
 
       it("plans no switch of the reverse proxy that another app's site runs", async () => {

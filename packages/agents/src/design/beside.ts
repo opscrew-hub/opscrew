@@ -130,7 +130,11 @@ async function firstOwnWebsite(
       `OpsCrew couldn't read which reverse proxy the server runs for ${app}, which this app's website shares: check that target.edge in opscrew/plan.yaml names it before \`opscrew provision\`.`,
     );
   } else if ("edge" in designed.target && running !== edgeProxy(designed)) {
-    designed = { ...designed, target: { ...designed.target, edge: running } };
+    // Caddy's memory limit goes with Caddy.
+    const { caddyMemoryMb, ...target } = designed.target;
+    const caddy = running === "caddy" && caddyMemoryMb !== undefined ? { caddyMemoryMb } : {};
+    const shared = { ...target, ...caddy, edge: running } as DeployPlan["target"];
+    designed = { ...designed, target: shared };
     lines.push(
       `Its reverse proxy is ${EDGE_PROXIES[running].label} (target.edge), which the server runs for ${app} already.`,
     );

@@ -126,6 +126,7 @@ describe("the first app's design beside other apps' websites (108)", () => {
     expect(behind.plan.app.port).toBe(3000);
     expect(behind.plan.dns).toMatchObject({ domain: "shop.example.com", proxied: true });
     expect(behind.plan.target).toMatchObject({ edge: "nginx" });
+    expect(behind.plan.target).not.toHaveProperty("caddyMemoryMb");
     expect(behind.plan.target).not.toHaveProperty("sharedWeb");
     expect(behind.lines.join("\n")).toContain('which the server runs for "blog" already');
 
