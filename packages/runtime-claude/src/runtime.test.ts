@@ -1212,7 +1212,7 @@ describe("ClaudeAgentRuntime ungated tool calls", () => {
     ]);
     const result = await runtime.runPhase(request({ phase: "adapt", profile: "edit-repo" }));
     // The phase stopped right after the ungated call; nothing later ran.
-    expect(outcomes.map((o) => o.tool)).toEqual(["Bash"]);
+    expect(outcomes.filter((o) => o.executed).map((o) => o.tool)).toEqual(["Bash"]);
     expect(outcomes[0]?.post).toMatchObject({ continue: false });
     expect(result.ok).toBe(false);
     expect(result.stopReason).toBe("error");
@@ -1283,6 +1283,64 @@ describe("ClaudeAgentRuntime ungated tool calls", () => {
 });
 
 describe("ClaudeAgentRuntime hook timeouts", () => {
+  it("holds a result back when masking it takes too long", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer: unknown;
+      const runtime = new ClaudeAgentRuntime({
+        policy: { evaluate: () => ({ decision: "allow" }) },
+        audit: {
+          append: (entry) =>
+            entry.kind === "tool-call" ? new Promise<void>(() => {}) : Promise.resolve(),
+        },
+        redact: (text) => text,
+        env: { ANTHROPIC_API_KEY: "test" },
+        sdkTools: { createSdkMcpServer, tool },
+        queryFn: ({ options = {} }) =>
+          (async function* () {
+            const pending = options.hooks?.PostToolUse?.[0]?.hooks[0];
+            const call = {
+              session_id: SESSION,
+              transcript_path: "",
+              cwd: ROOT,
+              tool_name: "Grep",
+              tool_input: { pattern: "x" },
+              tool_use_id: "t1",
+            };
+            const { signal } = new AbortController();
+            await options.hooks?.PreToolUse?.[0]?.hooks[0]?.(
+              { ...call, hook_event_name: "PreToolUse" },
+              "t1",
+              { signal },
+            );
+            const response = { mode: "content", content: "found", numFiles: 1 };
+            answer = await pending?.(
+              { ...call, hook_event_name: "PostToolUse", tool_response: response },
+              "t1",
+              { signal },
+            );
+            yield success();
+          })(),
+      });
+      const phase = runtime.runPhase(request({ phase: "adapt", profile: "edit-repo" }));
+      await vi.advanceTimersByTimeAsync(61_000);
+      const result = await phase;
+      expect(answer).toMatchObject({
+        continue: false,
+        hookSpecificOutput: {
+          updatedToolOutput: {
+            mode: "content",
+            content: "OpsCrew could not mask this result, so it is not shown.",
+            numFiles: 1,
+          },
+        },
+      });
+      expect(result.error).toMatch(/could not mask/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops the phase when the hook that masks a result is cancelled", async () => {
     for (const when of ["before", "during"] as const) {
       const cancelled = new AbortController();
@@ -1340,8 +1398,8 @@ describe("ClaudeAgentRuntime hook timeouts", () => {
     await runtime.runPhase(request());
     const hooks = onlyCall(calls).hooks;
     expect(hooks?.PreToolUse?.[0]?.timeout).toBe(30 * 60);
-    expect(hooks?.PostToolUse?.[0]?.timeout).toBe(60);
-    expect(hooks?.PostToolUseFailure?.[0]?.timeout).toBe(60);
+    expect(hooks?.PostToolUse?.[0]?.timeout).toBe(600);
+    expect(hooks?.PostToolUseFailure?.[0]?.timeout).toBe(600);
   });
 
   it("denies the call when the gate's hook is cancelled while waiting for approval", async () => {

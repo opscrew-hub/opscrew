@@ -133,6 +133,7 @@ async function receives(
     /** The phase may end with an error: only what ran matters. */
     mayStop?: boolean;
     redact?: (text: string) => string;
+    signal?: AbortSignal;
   } = {},
 ) {
   const bodies: string[] = [];
@@ -182,6 +183,7 @@ async function receives(
       systemPrompt: "You prepare the app.",
       prompt: options.prompt ?? "Prepare the app.",
       projectRoot: root,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     if (options.mayStop !== true) {
       expect(result.error).toBeUndefined();
@@ -273,6 +275,36 @@ describe("what the model receives from Claude Code", { timeout: 60_000 }, () => 
     const { leaked, results } = await receives([bash], { redact: throws });
     expect(leaked).toEqual([]);
     expect(results[0]).toContain("OpsCrew could not mask this result, so it is not shown");
+  });
+
+  it("gets no result as it is when the phase is cancelled during a call", async () => {
+    const read: Call = ["Read", { file_path: path.join(root, "app.txt") }];
+    const grep: Call = ["Grep", { pattern: "token", path: root, output_mode: "content" }];
+    const { redact } = new Redactor();
+    for (const turn of [read, grep, [read, grep]] as Turn[]) {
+      for (const when of ["in the call", "while its result is masked"]) {
+        const cancel = new AbortController();
+        const { leaked, error } = await receives([turn], {
+          mayStop: true,
+          signal: cancel.signal,
+          ...(when === "in the call"
+            ? {
+                decision: () => {
+                  setTimeout(() => cancel.abort(), 5);
+                  return { decision: "allow" };
+                },
+              }
+            : {
+                redact: (text) => {
+                  if (text.includes(TOKEN)) cancel.abort();
+                  return redact(text);
+                },
+              }),
+        });
+        expect(leaked).toEqual([]);
+        expect(error).toMatch(/cancelled/);
+      }
+    }
   });
 
   it("gets files only through tool calls", async () => {

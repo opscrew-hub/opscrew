@@ -128,14 +128,23 @@ const CREDENTIAL_HINT =
  */
 export const PRE_TOOL_USE_TIMEOUT_SECONDS = 30 * 60;
 
-/** Seconds for the post-tool hooks: redacting one tool result and one audit append. */
-export const POST_TOOL_USE_TIMEOUT_SECONDS = 60;
+/**
+ * Seconds the SDK waits for the post-tool hooks, after which it goes on with the result as it is:
+ * far more than {@link POST_TOOL_USE_LIMIT_SECONDS}, after which OpsCrew holds the result back.
+ */
+export const POST_TOOL_USE_TIMEOUT_SECONDS = 10 * 60;
+
+/** Seconds for redacting one tool result and one audit append. */
+const POST_TOOL_USE_LIMIT_SECONDS = 60;
 
 const UNMASKED_ERROR =
   "OpsCrew stopped because it could not mask what a tool returned, so the agent does not get it. Run the command again; if it stops at the same place, report it with `opscrew bug-report`.";
 
 /** The largest file masked as a whole for a read of a part of it. */
 const MAX_WHOLE_READ_BYTES = 2 * 1024 * 1024;
+
+/** How long a hook's answer may take to Claude Code, which runs on this computer. */
+const ANSWER_DELIVERY_MS = 100;
 
 const UNGATED_ERROR =
   "OpsCrew stopped because a tool ran without passing its safety gate. This usually means " +
@@ -237,6 +246,10 @@ class PhaseRun<T> {
   #refused = false;
   /** Why the phase was stopped: a tool ran without its gate, or a result could not be masked. */
   #stopped: string | undefined;
+  /** Set once the phase is to end early: no further call is allowed. */
+  #ending = false;
+  /** The calls that run, by tool-use id, whose masked result Claude Code does not have yet. */
+  readonly #open = new Set<string>();
   #controller: AbortController | undefined;
   /** Active `ANTHROPIC_IDENTITY_TOKEN_FILE` path for this phase; never readable by agent tools. */
   #tokenFilePath: string | undefined;
@@ -255,7 +268,7 @@ class PhaseRun<T> {
     const { request } = this;
     const controller = new AbortController();
     this.#controller = controller;
-    const onAbort = () => controller.abort();
+    const onAbort = () => this.#end();
     if (this.#isAborted()) return this.#finish(this.#aborted());
     request.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -331,7 +344,7 @@ class PhaseRun<T> {
         for await (const message of stream) {
           if (message.type === "result") result = message;
           else this.#observe(message);
-          if (this.#stopped !== undefined) break;
+          if (this.#ending && this.#open.size === 0) break;
         }
       } catch (error) {
         failure =
@@ -350,6 +363,7 @@ class PhaseRun<T> {
       return this.#finish({ ...this.#empty(), stopReason: "error", error: this.#stopped });
     }
     if (failure !== undefined) return this.#finish(failure);
+    if (this.#ending) return this.#finish(this.#aborted());
     if (result === undefined) {
       return this.#finish(
         this.#isAborted()
@@ -462,6 +476,7 @@ class PhaseRun<T> {
     ...signals: Array<AbortSignal | undefined>
   ): Promise<ToolExecResult> {
     const decided = toolUseId === undefined ? undefined : this.#gates.get(toolUseId);
+    if (this.#ending) return { ok: false, output: "The phase is ending." };
     const own =
       decided?.tool === "Bash" && decided.used !== true && sameCommand(decided.input, input);
     if (own) decided.used = true;
@@ -499,6 +514,8 @@ class PhaseRun<T> {
     const gate = this.#gates.has(id ?? "")
       ? await this.#denyRepeatedId(tool, input.tool_input)
       : await this.#gate(tool, input.tool_input, id, signal);
+    // Bash masks its own result.
+    if (gate.allowed && id !== undefined && tool !== "Bash") this.#open.add(id);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -526,36 +543,69 @@ class PhaseRun<T> {
   };
 
   /**
-   * After a call: the audit line and the masked result. When that fails, is cancelled or takes
-   * longer than the SDK waits, the phase stops, so no result goes on as it is.
+   * After a call: the audit line and the masked result. When masking fails or the phase is ending,
+   * Claude Code gets {@link withheld} in its place and stops, so no result goes on as it is.
    */
   readonly #postToolUse: HookCallback = async (input, _id, { signal }): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") {
       return {};
     }
-    if (signal.aborted) return this.#stop(UNMASKED_ERROR);
+    const id = input.tool_use_id;
+    this.#open.add(id);
     const deadline = performance.now() + POST_TOOL_USE_TIMEOUT_SECONDS * 1000;
+    // Claude Code waits for the answer no longer, so only ending it at once keeps the result back.
     const onAbort = () => {
-      this.#stop(UNMASKED_ERROR);
+      if (!this.#ending) this.#stopped = UNMASKED_ERROR;
+      this.#ending = true;
+      this.#controller?.abort();
     };
+    if (signal.aborted) onAbort();
     signal.addEventListener("abort", onAbort, { once: true });
+    let output: HookJSONOutput | undefined;
+    let limit: NodeJS.Timeout | undefined;
     try {
-      const output = await this.#afterTool(input);
-      return signal.aborted || performance.now() >= deadline ? this.#stop(UNMASKED_ERROR) : output;
+      const tooSlow = new Promise<never>((_resolve, reject) => {
+        limit = setTimeout(
+          () => reject(new Error("Masking took too long.")),
+          POST_TOOL_USE_LIMIT_SECONDS * 1000,
+        );
+      });
+      output = await Promise.race([this.#afterTool(input), tooSlow]);
+      if (performance.now() >= deadline) onAbort();
     } catch {
-      return this.#stop(UNMASKED_ERROR);
+      this.#stopped ??= UNMASKED_ERROR;
+      this.#end();
     } finally {
+      clearTimeout(limit);
       signal.removeEventListener("abort", onAbort);
+      setTimeout(() => this.#close(id), ANSWER_DELIVERY_MS);
     }
+    if (output !== undefined && !this.#ending) return output;
+    return {
+      continue: false,
+      stopReason: this.#stopped ?? "The phase was cancelled.",
+      ...(input.hook_event_name === "PostToolUse" && {
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          updatedToolOutput: withheld(input.tool_response),
+        },
+      }),
+    };
   };
 
-  /** Stops the agent, unless it was stopped already; the phase then fails with `error`. */
-  #stop(error: string): HookJSONOutput {
-    if (this.#controller?.signal.aborted !== true) {
-      this.#stopped ??= error;
-      this.#controller?.abort();
-    }
-    return { continue: false, stopReason: this.#stopped ?? error };
+  /**
+   * Ends the phase early. Claude Code sends the result of a call it is ended in the middle of once
+   * more as it is, so it is ended only when it has the masked result of each call that runs.
+   */
+  #end(): void {
+    this.#ending = true;
+    if (this.#open.size === 0) this.#controller?.abort();
+  }
+
+  /** The call `id` is over. */
+  #close(id: string): void {
+    this.#open.delete(id);
+    if (this.#ending) this.#end();
   }
 
   async #afterTool(
@@ -567,7 +617,10 @@ class PhaseRun<T> {
     const gate = decided?.tool === tool ? await decided.gate : undefined;
     const failed = input.hook_event_name === "PostToolUseFailure";
     const target = describeInput(tool, input.tool_input);
-    if (gate?.allowed !== true) return this.#stopUngated(tool, target, gate);
+    if (gate?.allowed !== true) {
+      await this.#stopUngated(tool, target, gate);
+      return {};
+    }
     // The call ended, so its decision is used up.
     this.#gates.delete(input.tool_use_id);
     try {
@@ -602,16 +655,17 @@ class PhaseRun<T> {
 
   /**
    * A tool ran although no gate decision allowed it (the SDK skipped the PreToolUse hook, or ran
-   * the call after the gate denied it or timed out). Audits it, stops the agent and makes the
-   * phase fail with `UNGATED_ERROR`.
+   * the call after the gate denied it or timed out). Audits it and makes the phase stop with
+   * `UNGATED_ERROR`.
    */
   async #stopUngated(
     tool: string,
     target: string | undefined,
     gate: Gate | undefined,
-  ): Promise<HookJSONOutput> {
-    if (this.#stopped !== undefined) return { continue: false, stopReason: this.#stopped };
+  ): Promise<void> {
+    if (this.#stopped !== undefined) return;
     this.#stopped = UNGATED_ERROR;
+    this.#ending = true;
     try {
       await this.options.audit.append({
         kind: "tool-call",
@@ -630,8 +684,7 @@ class PhaseRun<T> {
       tool,
       message: `${tool} ran without passing the safety gate; stopping.`,
     });
-    this.#controller?.abort();
-    return { continue: false, stopReason: UNGATED_ERROR };
+    this.#end();
   }
 
   /**
@@ -705,6 +758,7 @@ class PhaseRun<T> {
   }
 
   async #decide(tool: string, input: unknown): Promise<Gate> {
+    if (this.#ending) return { allowed: false, decision: "deny", reason: "The phase is ending." };
     const { request } = this;
     // The policy allows StructuredOutput in every profile (it has no side effects); only this
     // runtime knows whether the phase asked for a structured result at all.
@@ -822,6 +876,13 @@ class PhaseRun<T> {
   #observe(message: SDKMessage): void {
     if ("session_id" in message && typeof message.session_id === "string") {
       this.#sessionId ??= message.session_id;
+    }
+    if (message.type === "user" && Array.isArray(message.message.content)) {
+      // Also a call that failed before it ran, which no hook follows.
+      for (const block of message.message.content) {
+        if (block.type === "tool_result") this.#close(block.tool_use_id);
+      }
+      return;
     }
     if (message.type === "assistant") {
       const texts: string[] = [];
@@ -1164,6 +1225,24 @@ function referencesOidcArtifacts(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/** The names of a result's fields that say which kind of result it is. */
+const KIND_FIELDS = new Set(["type", "mode"]);
+
+/**
+ * A tool's result with {@link UNMASKED_RESULT} in place of each text. It keeps its form, since Claude
+ * Code sends the original in place of a result whose form is not the tool's.
+ */
+function withheld(value: unknown, key = ""): unknown {
+  if (typeof value === "string") {
+    return KIND_FIELDS.has(key) && /^[a-z_/-]{1,24}$/.test(value) ? value : UNMASKED_RESULT;
+  }
+  if (Array.isArray(value)) return value.map((item) => withheld(item));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, item]) => [name, withheld(item, name)]),
+  );
 }
 
 /** Whether `a` has the lists, fields and kinds of values `b` has. */
