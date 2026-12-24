@@ -18,7 +18,9 @@ import {
 import type { PhaseDeps } from "../context";
 import { environmentPaths } from "../environments/paths";
 import { REGISTRY_TOKEN_VAR } from "../provision/portainer";
+import type { ProvisionServices } from "../provision/types";
 import { ghcrPackage, githubClientFromToken, githubCoordinates, requireGitRepo } from "../shared";
+import { releaseText, runningRelease } from "../shared/running-release";
 import { runningImage } from "./plan";
 import { appFolder } from "./services";
 
@@ -42,6 +44,8 @@ export type LocalImage =
       environment: string;
       /** True when it is built for another CPU, so Docker emulates it. */
       emulated: boolean;
+      /** True when nobody could check that the environment still runs its labelled image (#557). */
+      unread?: true;
     }
   | {
       source: "local-build";
@@ -193,6 +197,37 @@ export function emulationNote(
 }
 
 /**
+ * The image `environment` (`plan`) runs, where its label names `label`: that one, or the image its
+ * server runs after its crash-loop rollback (#557). When the server can't be asked, or can't tell
+ * (a deploy or a rollback there didn't finish), the label's image with a warning: a wrong release
+ * here changes only this computer.
+ */
+async function imageItRuns(
+  deps: PhaseDeps,
+  environment: string,
+  plan: DeployPlan,
+  ghcr: LocalRegistry,
+  label: string,
+  services: Pick<ProvisionServices, "remote">,
+): Promise<{ digest: string; unread?: true }> {
+  const paths = environmentPaths(deps.paths, environment);
+  const release = await runningRelease({ ...deps, paths }, plan, services, {
+    label,
+    repository: ghcr.image,
+  });
+  if (release.state === "labelled") return { digest: label };
+  const text = releaseText(environment, label, release);
+  if (release.state === "other") {
+    deps.reporter.info(`${text}, so OpsCrew takes that one.`);
+    return { digest: release.digest };
+  }
+  deps.reporter.warn(
+    `${text}. OpsCrew takes the image its last healthy deploy labelled opscrew-${environment}${release.state === "unread" ? ", which its crash-loop rollback may have gone back from" : ""}.`,
+  );
+  return { digest: label, unread: true };
+}
+
+/**
  * The image an environment that builds its own image ({@link buildsOwnImage}) starts from before
  * its first labelled image, said with what replaces it: the GHCR image it already runs (a deploy
  * whose labelling failed), else a local build when this computer builds the app's image as GitHub
@@ -202,10 +237,11 @@ export function emulationNote(
  * @throws OpsCrewError `PHASE_PRECONDITION` when there is neither.
  */
 async function firstImage(
-  deps: Pick<PhaseDeps, "paths" | "reporter">,
+  deps: PhaseDeps,
   plan: DeployPlan,
   ghcr: LocalRegistry,
   arch: "amd64" | "arm64" | undefined,
+  services: Pick<ProvisionServices, "remote">,
 ): Promise<LocalImage | undefined> {
   const name = deps.paths.environment;
   const none = `${name} has no image of its own on GitHub Container Registry yet (opscrew-${name})`;
@@ -245,24 +281,40 @@ async function firstImage(
   }
   const prod = await builtElsewhere(deps.paths, "prod");
   const emulated = prod !== undefined && prod.arch !== arch;
-  deps.reporter.info(
-    `${none}, so OpsCrew starts it from the image prod runs (opscrew-prod). ${replaced}`,
-  );
+  const runs =
+    prod === undefined
+      ? { digest }
+      : await imageItRuns(deps, "prod", prod.plan, ghcr, digest, services);
+  const which =
+    runs.digest !== digest
+      ? "the image prod runs"
+      : runs.unread
+        ? "the image labelled opscrew-prod"
+        : "the image prod runs (opscrew-prod)";
+  deps.reporter.info(`${none}, so OpsCrew starts it from ${which}. ${replaced}`);
   if (emulated) deps.reporter.info(emulationNote(arch, "prod's", prod.arch));
-  return { source: "registry", ref: `${ghcr.image}@${digest}`, environment: "prod", emulated };
+  return {
+    source: "registry",
+    ref: `${ghcr.image}@${runs.digest}`,
+    environment: "prod",
+    emulated,
+    ...(runs.unread ? { unread: true } : {}),
+  };
 }
 
 /**
  * The image the plan runs on this computer: `local-build`, built at the deploy; `registry`, the
  * digest GHCR has for the `opscrew-<env>` label of the environment whose image this one runs (or
- * this one's own when it is the source), emulated when that is built for another CPU. An
+ * this one's own when it is the source), or the image that environment's server runs after its
+ * crash-loop rollback ({@link imageItRuns}), emulated when that is built for another CPU. An
  * environment that builds its own image starts from {@link firstImage} until GHCR has its own.
  * @throws OpsCrewError `PHASE_PRECONDITION` when GHCR has no such image.
  */
 export async function resolveLocalImage(
-  deps: Pick<PhaseDeps, "paths" | "reporter">,
+  deps: PhaseDeps,
   plan: DeployPlan,
   registry: () => Promise<LocalRegistry>,
+  services: Pick<ProvisionServices, "remote"> = {},
 ): Promise<LocalImage> {
   if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
     return { source: "local-build", ...localBuild(plan) };
@@ -274,7 +326,7 @@ export async function resolveLocalImage(
   const digest = await ghcr.taggedDigest(label);
   const arch = plan.target.provider === "localhost" ? plan.target.arch : undefined;
   if (digest === undefined && buildsOwnImage(plan)) {
-    const first = await firstImage(deps, plan, ghcr, arch);
+    const first = await firstImage(deps, plan, ghcr, arch, services);
     if (first !== undefined) return first;
   }
   if (digest === undefined) {
@@ -291,10 +343,15 @@ export async function resolveLocalImage(
       },
     );
   }
+  const runs =
+    source === undefined
+      ? { digest }
+      : await imageItRuns(deps, environment, source.plan, ghcr, digest, services);
   return {
     source: "registry",
-    ref: `${ghcr.image}@${digest}`,
+    ref: `${ghcr.image}@${runs.digest}`,
     environment,
     emulated: source !== undefined && source.arch !== arch,
+    ...(runs.unread ? { unread: true } : {}),
   };
 }

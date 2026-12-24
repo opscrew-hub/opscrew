@@ -41,6 +41,11 @@ Docker Swarm in Portainer.
   new server without the old one: with its promoted database, from an off-server copy, or empty by
   the user's word. It also takes out a lost extra server, which fails every deploy today.
   [specs/105-lost-server/](105-lost-server/).
+- **`106` Benchmark a server for its job, and tune it**
+  ([#566](https://github.com/opscrew-hub/opscrew/issues/566), 0.2.18; the founder, 2026-12-24). A read-only
+  look, then only the tests that fit what the server is for, a report that feeds `advise` and the
+  choice of size, and nothing left behind. Kernel, network and CPU tuning per job goes through an
+  approved host plan that can be undone. [specs/106-benchmarks/](106-benchmarks/).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting

@@ -13,6 +13,7 @@ import { followsBranch } from "../environments/branches";
 import type { GitHubSetup } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import {
+  accessTokenPauseHash,
   clearDeployPause,
   deployPauseOf,
   pauseForWindow,
@@ -144,8 +145,10 @@ export async function requireNoOtherPause(
   if (pause.reason === "rotation") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The deploys of ${key} are paused since ${pause.since} for ${await rotationWindowText(deps, flags, pause.hash, pause.restore)}, so this rotation can't begin. Nothing was changed.`,
-      { hint: `Finish or undo that rotation first, then run \`${again}\` again.` },
+      `The deploys of ${key} are paused since ${pause.since} for ${await rotationWindowText(deps, plan, flags, pause.hash, pause.restore)}, so this rotation can't begin. Nothing was changed.`,
+      {
+        hint: `${pause.hash === accessTokenPauseHash(deps.paths.environment, plan.app.name) ? "Finish" : "Finish or undo"} that rotation first, then run \`${again}\` again.`,
+      },
     );
   }
   if (pause.reason === "move") {

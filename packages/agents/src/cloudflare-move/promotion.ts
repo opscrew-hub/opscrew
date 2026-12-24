@@ -13,12 +13,7 @@ import { checkEnvironmentKey } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
-import {
-  accessTokenPauseHash,
-  deployPauseOf,
-  readableDeployPause,
-  rotationWindowText,
-} from "../shared/deploy-pause";
+import { deployPauseOf, readableDeployPause, rotationWindowText } from "../shared/deploy-pause";
 import {
   ABORT_COMMAND,
   appCommand,
@@ -75,13 +70,9 @@ async function maintenancePause(
   let window: string;
   if (pause.reason === "postgres-rebuild") {
     window = `PostgreSQL maintenance: \`opscrew provision${flags}\` ends it`;
-  } else if (
-    pause.hash === accessTokenPauseHash(environment.environment, environment.plan.app.name)
-  ) {
-    window = `the Cloudflare Access token's rotation: \`opscrew rotate access-token${flags}\` ends it`;
   } else {
     const deps = environmentDeps(session, environment);
-    window = await rotationWindowText(deps, flags, pause.hash, pause.restore);
+    window = await rotationWindowText(deps, environment.plan, flags, pause.hash, pause.restore);
   }
   const paused = `The deploys of ${checkEnvironmentKey(environment.plan)} are paused since ${pause.since} for ${window}`;
   if (pause.reason !== "rotation" || pause.restore === undefined) return { paused };

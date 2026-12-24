@@ -196,6 +196,9 @@ describe("check-key", () => {
     const line = checkKeyLine(check, REPOSITORY, undefined, true);
     expect(line).not.toBe(checkKeyLine(check, REPOSITORY));
     expect(line.split('"')).toHaveLength(3);
+    // Only there is a promotion's marker no stop: the other command is the one that servers have.
+    expect(line).toContain("promotion-");
+    expect(checkKeyLine(check, REPOSITORY)).not.toContain("promotion");
     for (const root of [undefined, "/mnt/files"]) {
       const [plain, standby] = [false, true].map((on) => checkKeyLine(check, REPOSITORY, root, on));
       expect(new RegExp(CHECK_KEY_LINE_RE).test(standby as string)).toBe(true);

@@ -5,7 +5,7 @@
  */
 import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { AwsProvisionResult } from "./aws/provision";
 import { storeEc2ComposeDeploySecrets } from "./aws/server";
@@ -18,6 +18,7 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "./testing/managed-cloud";
+import { writeAppValues } from "./values/record";
 
 const HOST = "203.0.113.10";
 const APP_SECRET = "the-users-own-value";
@@ -186,6 +187,110 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
     });
     expect(engine.planned).toEqual([]);
     expect(passwords).toEqual([]);
+  });
+
+  describe("whose database is the user's own", () => {
+    const OWN = "postgresql://me@db.example.com/shop";
+    const before = { instance_public_ip: HOST };
+    /** As OpsCrew 0.2.17 left it: with its record, and no address of the plan's database. */
+    const earlier = async (record: Record<string, string> | undefined, env = {}) => {
+      const made = await project(host, { env: { APP_SECRET, ...env } });
+      const { deps, engine } = made;
+      await writeManagedState(deps, await made.readPlan());
+      engine.outputs = before;
+      if (record !== undefined) {
+        await writeAppValues(deps, { app: { env: [] } }, { app: record, build: {} });
+      }
+      return made;
+    };
+    const approval = (deps: { approvalHandler: unknown }) =>
+      (deps.approvalHandler as ScriptedApprovalHandler).requests
+        .filter(({ kind }) => kind === "iac-apply")
+        .map(({ details = "" }) => details)
+        .join();
+
+    it("keeps it, and the approval names it", async () => {
+      const { deps, engine, passwords, settings, provision } = await earlier({
+        APP_SECRET,
+        DATABASE_URL: OWN,
+      });
+      await provision();
+      expect(settings()).toContain(OWN);
+      expect(passwords).toEqual([]);
+      expect(approval(deps)).toMatch(/DATABASE_URL stays as it is/);
+      // Nothing was the app's Redis, so it gets the plan's cache, and the approval says so.
+      expect(approval(deps)).toMatch(/gives the next deploy REDIS_URL/);
+      // The plan's database is made now, and this computer has no password for it.
+      engine.outputs = OUTPUTS;
+      await provision();
+      expect(settings()).toContain(OWN);
+    });
+
+    it("doesn't replace it from a computer without the record", async () => {
+      const { engine, provision } = await earlier(undefined);
+      await expect(provision()).rejects.toMatchObject({
+        message: expect.stringMatching(/can't tell.*DATABASE_URL.*Nothing was changed/s),
+        hint: expect.stringContaining("opscrew secrets restore"),
+      });
+      expect(engine.planned).toEqual([]);
+    });
+
+    it("keeps the one that computer's terminal names", async () => {
+      const { settings, provision } = await earlier(undefined, {
+        DATABASE_URL: OWN,
+        REDIS_URL: "redis://queue.example.com",
+      });
+      await provision();
+      expect(settings()).toContain(OWN);
+      expect(settings()).toContain("redis://queue.example.com");
+    });
+
+    it("keeps what that terminal named in a run that only planned", async () => {
+      const { deps, settings, provision } = await earlier(undefined, {
+        DATABASE_URL: OWN,
+        REDIS_URL: "redis://queue.example.com",
+      });
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).not.toContain("example.com");
+      const { DATABASE_URL: _url, REDIS_URL: _redis, ...env } = deps.env;
+      Object.assign(deps, { env });
+      await provision();
+      expect(settings()).toContain(OWN);
+      expect(settings()).toContain("redis://queue.example.com");
+    });
+
+    it("gives no new password to it", async () => {
+      const { deps, engine, provision, readPlan } = await earlier({
+        APP_SECRET,
+        DATABASE_URL: OWN,
+      });
+      await provision();
+      engine.outputs = OUTPUTS;
+      await expect(
+        rotateCloudAppSecrets(deps, await readPlan(), ["database"], { engine }),
+      ).rejects.toMatchObject({ message: expect.stringContaining("of your own") });
+    });
+  });
+
+  it("moves to the plan's cache only with an approval", async () => {
+    const { deps, engine, settings, provision, readPlan } = await project(host);
+    const plan = await readPlan();
+    await writeAppValues(deps, plan, {
+      app: { REDIS_URL: "redis://queue.example.com" },
+      build: {},
+    });
+    await provision();
+    expect(settings()).toContain("redis://queue.example.com");
+    const target = plan.target as { components: Record<string, { config: object }> };
+    const cache = { ...target.components.cache, config: { connect: true } };
+    const components = { ...target.components, cache };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      target: { ...target, components },
+    } as unknown as DeployPlan);
+    await provision();
+    expect(engine.applied).toBe(2);
+    expect(settings()).toContain("rediss://cache.internal:6379");
   });
 
   it("rotates the password: the next provision sets it, and gives it to the deploy", async () => {

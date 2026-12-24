@@ -19,7 +19,7 @@ import {
   RESTORED_IMAGE_FILE,
   ROLLBACK_INPUTS,
 } from "@opscrew/iac-templates";
-import { APP_SERVER } from "@opscrew/plan-schema";
+import { APP_SERVER, ghcrImageFor } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { isDataEncrypted, requireUnlocked } from "../crypt";
 import { workflowBranch } from "../environments/branches";
@@ -49,6 +49,7 @@ import {
   noDeployJob,
 } from "../shared/deploy-run";
 import { codeOf } from "../shared/errors";
+import { runningRelease } from "../shared/running-release";
 import { serverShell } from "../status/servers";
 import {
   APPROVAL_SECONDS,
@@ -147,6 +148,7 @@ async function rotationRefusal(
   pause: Extract<DeployPause, { reason: "rotation" }>,
 ): Promise<OpsCrewError> {
   return rotationPauseRefusal(run.deps, {
+    plan: run.plan,
     environment: run.environment,
     pause,
     flags: run.flags,
@@ -693,10 +695,23 @@ async function dispatchRollback(
 export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> {
   const { deps, options, plan, environment, command, services } = run;
   const github = await rollbackRepository(deps, services);
-  const ctx: VersionsContext = { image: appImageOf(deps, plan, github), plan, paths: deps.paths };
+  const image = appImageOf(deps, plan, github);
+  const ctx: VersionsContext = {
+    image,
+    plan,
+    paths: deps.paths,
+    runs: (label) =>
+      runningRelease(deps, plan, services.remote === undefined ? {} : { remote: services.remote }, {
+        label,
+        repository: ghcrImageFor(`${image.owner}/${image.repo}`, image.key),
+      }),
+  };
   if (options.list === true) {
     deps.reporter.step(`Reading ${environment}'s versions in GitHub Container Registry`);
     const list = await listVersions(deps, ctx);
+    for (const note of [list.release, list.skipped]) {
+      if (note !== undefined) deps.reporter.warn(note);
+    }
     const paused = await deployPauseOf(github, plan);
     return {
       kind: "list",
@@ -805,12 +820,19 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
 
   // 6. The approval, bound to the rollback's hash. It says whether GitHub also asks a reviewer.
   const targetPlanHash = sha256Hex(canonicalJson(plan));
+  // Only `--to` names such a version: the default passes over it.
+  const tookBack = list.tookBack?.includes(target.digest) === true;
+  // Passing over this one too could leave no way back.
+  const keptRestarting = list.keptRestarting?.includes(target.digest) === true;
   const hash = imageRollbackHash({
     environment: checkEnvironmentKey(plan),
     current: runningDigest,
     target: target.digest,
     targetPlanHash,
     ...(database.binding !== undefined ? { database: database.binding } : {}),
+    ...(list.checked !== undefined ? { release: list.checked } : {}),
+    ...(tookBack ? { tookBack } : {}),
+    ...(keptRestarting ? { keptRestarting } : {}),
   });
   const nowText = current !== undefined ? versionText(current) : shortDigest(runningDigest);
   const url = plan.deployment.url;
@@ -820,7 +842,17 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
       title: `Roll ${environment} back to ${target.commit.slice(0, 7)} (${shortDigest(target.digest)})`,
       details: [
         `Now: ${nowText}`,
+        ...(list.release !== undefined ? [`  ${list.release}`] : []),
+        ...(options.to === undefined && list.skipped !== undefined ? [`  ${list.skipped}`] : []),
         `Back to: ${versionText(target)}`,
+        ...(tookBack
+          ? [`  ${environment}'s crash-loop rollback took that release back before`]
+          : []),
+        ...(keptRestarting
+          ? [
+              `  That release kept restarting there before, and ${environment}'s crash-loop rollback could not go back from it`,
+            ]
+          : []),
         `Image: ${target.image}, built by ${target.runUrl}`,
         ...database.lines,
         ...added,

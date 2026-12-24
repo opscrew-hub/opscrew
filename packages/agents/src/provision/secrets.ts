@@ -17,7 +17,9 @@ import {
 } from "@opscrew/core";
 import {
   CHECK_SECRETS,
+  CREATED_ENV_SECRETS,
   copyServerEnvSecrets,
+  createdEnvFiles,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -47,6 +49,7 @@ import {
   environmentsOf,
   isHostingTarget,
   isServerlessProvider,
+  poolServers,
   postgresExtensions,
   postgresLogins,
   postgresPooler,
@@ -93,7 +96,8 @@ import type { ProvisionServices } from "./types";
  * passwords, the self-hosted monitoring's values, and a rotation's (feature 025): the generation of
  * each value (the two-computer guard's) and the values of earlier generations (an unfinished
  * rotation's values are in a file of their own), a WordPress site's first admin (083, T8312), and
- * whether the app has the address of its cloud's cache (#540).
+ * the hosts of its cloud's database and cache it is connected to, and an unfinished update of an
+ * earlier OpsCrew's server (#540).
  */
 const KEPT_VALUES = [
   "originTls",
@@ -109,7 +113,8 @@ const KEPT_VALUES = [
   "generations",
   "history",
   "wordpressAdmin",
-  "managedCache",
+  "managedHosts",
+  "earlierServer",
 ] as const;
 
 /** The self-hosted monitoring's values this computer keeps for an environment. */
@@ -504,7 +509,7 @@ function dbEnvText(
  * (`OPSCREW_WORKER_DB_ENV`), the off-server copy's env file
  * (`OFFSITE_ENV_SECRET`) while `snapshots.offsite` is on (turning it off deletes it as stale),
  * a native game's RCON password (`GAME_RCON_PASSWORD_SECRET`) while its agent has RCON,
- * each extra server's
+ * the env files of the copies on other servers ({@link copyEnvSecrets}), each extra server's
  * address and known hosts and, on a server the user owns, the tunnel's service token. In the user's
  * Portainer: the build values and the webhook's.
  * On a server-less target: those its workflow reads (`deploySecretNamesFor`: on Cloudflare the
@@ -536,6 +541,7 @@ export function deploySecretNames(plan: DeployPlan): string[] {
             ...appCopyServers(plan).flatMap((server) =>
               Object.values(copyServerEnvSecrets(server)),
             ),
+            ...createdEnvFiles(plan).map((file) => file.secret),
             ...(plan.target.provider === "own" ? Object.values(TUNNEL_DEPLOY_SECRETS) : []),
           ];
   return [...new Set(names.map((name) => deploySecretName(plan, name)))];
@@ -1078,6 +1084,38 @@ export interface ServerReach {
 }
 
 /**
+ * The deploy secrets with the settings of the app's copies on other servers, by unprefixed name:
+ * one of each for every server of `servers[]` that runs one, where a service can be on the same
+ * server (033), and one of each for all the servers a pool creates (100), which reach every service
+ * at the same private address.
+ */
+export function copyEnvSecrets(
+  plan: DeployPlan,
+  environment: Pick<AppEnvironment, "values">,
+): Record<string, string> {
+  const { services } = environment.values;
+  const secrets: Record<string, string> = {};
+  for (const server of appCopyServers(plan)) {
+    const names = copyServerEnvSecrets(server);
+    secrets[names.appEnv] = copyServerAppEnv(plan, environment, server);
+    const workers =
+      hasWorkerDbEnv(plan) && processServices(plan, server).length > 0
+        ? workerDbEnvFile(plan, services, server)
+        : undefined;
+    if (workers !== undefined) secrets[names.workerDbEnv] = workers;
+  }
+  const [created] = poolServers(plan);
+  for (const { secret } of created === undefined ? [] : createdEnvFiles(plan)) {
+    const text =
+      secret === CREATED_ENV_SECRETS.appEnv
+        ? copyServerAppEnv(plan, environment, created?.name ?? "")
+        : workerDbEnvFile(plan, services, created?.name);
+    if (text !== undefined) secrets[secret] = text;
+  }
+  return secrets;
+}
+
+/**
  * The GitHub Actions secrets the deploy workflow reads, with one per running service
  * ({@link serviceEnvSecrets}) and, with a PostgreSQL's own logins, the release's env file
  * ({@link releaseDbEnvFile}, `OPSCREW_RELEASE_DB_ENV`), and beside its pooler the workers'
@@ -1109,19 +1147,6 @@ export function deploySecrets(input: {
   const rconVariable = nativeRconVariable(input.plan);
   const rconPassword =
     rconVariable === undefined ? undefined : input.environment.values.app[rconVariable];
-  const copyEnvs = Object.fromEntries(
-    appCopyServers(input.plan).flatMap((server) => {
-      const secrets = copyServerEnvSecrets(server);
-      const copyWorkerDb =
-        hasWorkerDbEnv(input.plan) && processServices(input.plan, server).length > 0
-          ? workerDbEnvFile(input.plan, input.environment.values.services, server)
-          : undefined;
-      return [
-        [secrets.appEnv, copyServerAppEnv(input.plan, input.environment, server)],
-        ...(copyWorkerDb === undefined ? [] : [[secrets.workerDbEnv, copyWorkerDb]]),
-      ];
-    }),
-  );
   return {
     [DEPLOY_SECRETS.host]: input.host,
     [DEPLOY_SECRETS.sshKey]: input.privateKey,
@@ -1138,7 +1163,7 @@ export function deploySecrets(input: {
     [DEPLOY_SECRETS.appEnv]: input.environment.appEnv,
     ...(release === undefined ? {} : { [RELEASE_DB_ENV.secret]: release }),
     ...(workers === undefined ? {} : { [WORKER_DB_ENV.secret]: workers }),
-    ...copyEnvs,
+    ...copyEnvSecrets(input.plan, input.environment),
     ...serviceEnvSecrets(input.plan, input.environment),
     [DEPLOY_SECRETS.buildEnv]: input.environment.buildEnv,
     [DEPLOY_SECRETS.buildSecrets]: input.environment.buildSecrets,

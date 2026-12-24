@@ -13,7 +13,10 @@ import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { vpsConnector } from "../providers";
 import { backupsOnOrderPage } from "./backups";
+import { roundCents } from "./round-cents";
 import { designWording } from "./wording";
+
+export { roundCents };
 
 /** Fixed approximate exchange rate used for budget comparisons: 1 EUR = 1.10 USD. */
 export const USD_PER_EUR = 1.1;
@@ -31,11 +34,6 @@ const DEFAULT_BACKUP_PERCENT = 20;
 /** An extra server's `priceSource` when its price was converted from another currency. */
 export function convertedNote(monthly: Money): string {
   return `${formatMoney(monthly)} converted at 1 EUR = ${USD_PER_EUR.toFixed(2)} USD`;
-}
-
-/** Rounds to cents. */
-export function roundCents(amount: number): number {
-  return Math.round((amount + Number.EPSILON) * 100) / 100;
 }
 
 /** `money`'s amount in `to`, not rounded. */

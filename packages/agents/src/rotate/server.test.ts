@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
 import {
+  CREATED_ENV_SECRETS,
   DEPLOY_PAUSED_VARIABLE,
   RELEASE_DB_ENV,
   serviceSecrets,
@@ -20,12 +21,13 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
-import { serviceEnvFiles } from "../provision/secrets";
+import { copyEnvSecrets, serviceEnvFiles } from "../provision/secrets";
 import type { GitHubApi } from "../provision/types";
 import { copyPath } from "../secrets/files";
 import { updateServerAddresses } from "../shared";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
+import { writePoolRecord } from "../shared/pool-record";
 import {
   DATA_IPV4,
   everythingShown,
@@ -41,12 +43,18 @@ import {
   testKeyMaker,
   testKeyPair,
 } from "../testing";
+import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
 import { rotateGrant } from "./network-grant";
-import { rotationContext } from "./plan";
+import { rotationContext, serviceSteps } from "./plan";
 import { credentialsRecordFile, recordRotation } from "./record";
-import { type RotateServicesOptions, rotateDeviceLogin, rotateServices } from "./server";
+import {
+  type RotateServicesOptions,
+  rotateDeviceLogin,
+  rotateOnServer,
+  rotateServices,
+} from "./server";
 import { type PendingRotation, pendingRotationFile } from "./values-pending";
 
 const NOW = new Date("2026-11-08T10:00:00.000Z");
@@ -63,6 +71,10 @@ const WRAPPED =
 const unquote = (quoted: string) => quoted.slice(1, -1).replaceAll("'\\''", "'");
 
 const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
+
+/** How a rotation asks the app's server for its created copies: it holds the app meanwhile. */
+const BRING =
+  "if [ ! -f /usr/local/lib/opscrew/created-copies.sh ]; then exit 0; fi; OPSCREW_CREATED_HELD=1 sh /usr/local/lib/opscrew/created-copies.sh shop-staging bring-all 900 out-first";
 
 /** One run of `rotate.sh` a fake server got. */
 interface ScriptRun {
@@ -87,6 +99,12 @@ class FakeServer {
   readonly starts = new Map<string, { entrypoint: unknown; cmd: unknown }>();
   /** The app's settings, on the app's server. */
   appEnv: string | undefined;
+  /** On the app's server, the settings of the copies on created servers, by file name (100). */
+  readonly createdEnv = new Map<string, string>();
+  /** The same settings elsewhere in the app's folder: what a rotation kept, the last upload (path). */
+  readonly otherCreatedEnv = new Map<string, string>();
+  /** What the program that brings those copies to them says. */
+  brings: CommandResult | Error = ok("The copy on web-9 runs this release now.\n");
   /** The next run of an action fails this way. */
   readonly fail = new Map<string, { exitCode: number; stderr: string }>();
   private script = "";
@@ -121,6 +139,30 @@ class FakeServer {
       });
       return ok(`${lines.join("\n")}\n`);
     }
+    const sets = /^for d in ([^;]+); do if \[ -f "\$d\/image" \]; then cat "\$d\/app\.env"/.exec(
+      command,
+    );
+    if (sets?.[1] !== undefined) {
+      return ok(this.firstCreated(sets[1].split(" ").map((dir) => `${dir}/app.env`)));
+    }
+    const several =
+      /^for f in ([^;]+); do if \[ -f "\$f" \]; then cat "\$f"; exit 0; fi; done; exit 4$/.exec(
+        command,
+      );
+    if (several?.[1] !== undefined) {
+      const text = this.firstCreated(several[1].split(" "));
+      return text === undefined ? { exitCode: 4, stdout: "", stderr: "" } : ok(text);
+    }
+    const created = /cat \.controllers\/created\/(\S+)$/.exec(command)?.[1];
+    if (created !== undefined) {
+      const text = this.createdEnv.get(created);
+      return text === undefined ? { exitCode: 4, stdout: "", stderr: "" } : ok(text);
+    }
+    if (command === BRING) {
+      this.log.push(`${this.name} brings the created copies`);
+      if (this.brings instanceof Error) throw this.brings;
+      return this.brings;
+    }
     if (command.includes("cat app.env")) {
       return this.appEnv === undefined ? { exitCode: 4, stdout: "", stderr: "" } : ok(this.appEnv);
     }
@@ -136,6 +178,17 @@ class FakeServer {
     const run = /^sh \.rotate\/rotate\.sh (.+)$/.exec(command);
     if (run?.[1] !== undefined) return this.rotate(run[1].split(" "), input);
     throw new Error(`unexpected command: ${command}`);
+  }
+
+  /** The first of `paths` that is there. */
+  private firstCreated(paths: readonly string[]): string | undefined {
+    return paths
+      .map((path) =>
+        path.startsWith(".controllers/created/")
+          ? this.createdEnv.get(path.slice(".controllers/created/".length))
+          : this.otherCreatedEnv.get(path),
+      )
+      .find((text) => text !== undefined);
   }
 
   private rotate(args: string[], input: string): CommandResult {
@@ -1165,24 +1218,248 @@ describe("rotateDeviceLogin: a device's own login to Valkey", () => {
   });
 });
 
-describe("with copies on servers created on demand (100, T10017)", () => {
-  it("refuses a new rotation before anything changes", async () => {
+// Only the app's server reaches those copies (100, T10020): its `rotate.sh` gives them the new
+// settings there, and its program brings each to them.
+describe("with copies on servers created on demand (100, T10020)", () => {
+  const { appEnv, workerDbEnv } = CREATED_ENV_SECRETS;
+  const SET = ".controllers/created";
+
+  /** `plan` deployed with those copies, and their settings with some values. */
+  async function onDemand(base: DeployPlan, options?: Parameters<typeof withCreatedCopies>[1]) {
+    const w = await world(base);
+    const plan = withCreatedCopies(w.plan, options);
+    const settings = async (values: Generated) =>
+      copyEnvSecrets(plan, await assembleAppEnv({ plan, previous: values, dotenvText: w.dotenv }));
+    const old = await settings(w.old);
+    w.servers.app.createdEnv.set("app.env", old[appEnv] as string);
+    const run = (names: readonly string[], o: { undo?: boolean } = {}) =>
+      rotateServices(w.deps, plan, names, { ...serversOf(w), ...o });
+    return { w, plan, old, settings, run };
+  }
+
+  it("gives them the new values once app has them, and drops the old ones after that", async () => {
+    const { w, settings, old, run } = await onDemand(splitStagingPlan());
+    const result = await run(["db"]);
+
+    expect(w.log.filter((line) => !line.startsWith("github secret"))).toEqual([
+      "github pause",
+      "data begin",
+      "app begin",
+      "app brings the created copies",
+      "app finish",
+      "data finish",
+      "github resume",
+    ]);
+    const fresh = await settings(await generated(w));
+    expect(fresh[appEnv]).not.toBe(old[appEnv]);
+    expect(secret(w, "POOL_APP_ENV")).toBe(fresh[appEnv]);
+    expect(w.github.secrets.has("/OPSCREW_STAGING_POOL_WORKER_DB_ENV")).toBe(false);
+    const input = readInput(w.servers.app.runs[0] as ScriptRun, ["app.env", `${SET}/app.env`]);
+    expect(input.files[`${SET}/app.env`]).toBe(fresh[appEnv]);
+
+    const [request] = w.handler.requests.filter((r) => r.kind === "remote-exec");
+    expect(request?.planHash).toBe(result.hash);
+    expect(request?.details).toContain("OPSCREW_STAGING_POOL_APP_ENV");
+    expect(request?.details).toContain(
+      "On the servers created on demand (web-9 and job-9), through the app's server: each copy there started again with the new env files, one after the other. One that can't be reached doesn't stop the rotation: it gets no requests, and the app's server deletes it once it was silent for 3 minutes, or for 30 when there are others made on demand and none of them answers either.",
+    );
+    expectNoValue(w, [w.old.dbPassword as string, (await generated(w)).dbPassword as string]);
+  });
+
+  it("gives their workers PostgreSQL's own new password beside its pooler", async () => {
+    const base = splitStagingPlan();
+    const pooled = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map((s) =>
+        s.name === "db" ? { ...s, options: { logins: "separate", pooler: "pgbouncer" } } : s,
+      ),
+    });
+    const { w, settings, old, run } = await onDemand(pooled);
+    w.servers.app.createdEnv.set("worker.db.env", old[workerDbEnv] as string);
+    await run(["db"]);
+    const fresh = await settings(await generated(w));
+    expect(fresh[workerDbEnv]).not.toBe(old[workerDbEnv]);
+    expect(secret(w, "POOL_WORKER_DB_ENV")).toBe(fresh[workerDbEnv]);
+    const files = ["app.env", "worker.db.env", `${SET}/app.env`, `${SET}/worker.db.env`];
+    const input = readInput(w.servers.app.runs[0] as ScriptRun, files);
+    expect(input.files[`${SET}/app.env`]).toBe(fresh[appEnv]);
+    expect(input.files[`${SET}/worker.db.env`]).toBe(fresh[workerDbEnv]);
+  });
+
+  it("finishes without a server that doesn't answer, and says which one and what it may still hold", async () => {
+    const { w, run } = await onDemand(splitStagingPlan());
+    w.servers.app.brings = {
+      exitCode: 1,
+      stdout:
+        "warning: The server web-9 doesn't answer, and it isn't on this release. app deletes it once it was silent for 3 minutes, or for 30 when there are others made on demand and none of them answers either. It gets no requests.\nThe worker mailer on job-9 runs this release now.\n",
+      stderr: "",
+    };
+    await run(["db"]);
+    expect(await pending(w)).toBeUndefined();
+    expect(w.log.slice(-3)).toEqual(["app finish", "data finish", "github resume"]);
+    const said = w.deps.reporter.text();
+    expect(said).toContain("The server web-9 doesn't answer, and it isn't on this release.");
+    expect(said).toContain(
+      "Until the app's server updates or deletes it, such a server may hold the old values, which no longer work.",
+    );
+  });
+
+  it("goes on when the app's server doesn't say what became of them", async () => {
+    for (const brings of [
+      { exitCode: 255, stdout: "", stderr: "" },
+      new Error("connection reset"),
+    ]) {
+      const { w, run } = await onDemand(splitStagingPlan());
+      w.servers.app.brings = brings;
+      await run(["db"]);
+      expect(await pending(w)).toBeUndefined();
+      expect(w.deps.reporter.text()).toContain(
+        "OpsCrew doesn't know whether each copy on a created server runs on the new settings: the app's server didn't say. It looks at them again every minute, and a copy it can't update gets no requests or new jobs.",
+      );
+    }
+  });
+
+  it("puts their old values back with --undo, once every service has them again", async () => {
+    const { w, old, run } = await onDemand(splitStagingPlan());
+    w.servers.app.fail.set("begin", { exitCode: 1, stderr: "The rotation stopped at step 5." });
+    await failure(run(["db"]));
+    expect(w.log).not.toContain("app brings the created copies");
+    w.log.length = 0;
+    await run(["db"], { undo: true });
+    expect(w.log.filter((line) => !line.startsWith("github secret"))).toEqual([
+      "github pause",
+      "app undo",
+      "data undo",
+      "app brings the created copies",
+      "github resume",
+    ]);
+    expect(secret(w, "POOL_APP_ENV")).toBe(old[appEnv]);
+  });
+
+  it("changes nothing while a pool that left the plan is half way through its removal", async () => {
+    const w = await world(splitStagingPlan());
+    await writePoolRecord(w.deps.paths, poolRecordFor(w.plan));
+    expect(await failure(rotateServices(w.deps, w.plan, ["db"], serversOf(w)))).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("copies there would keep the old values. Nothing was"),
+      hint: expect.stringMatching(/^Run `opscrew provision.*it deletes them.*rotate.* again\.$/),
+    });
+    expect(w.log).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
+    expect(await pending(w)).toBeUndefined();
+  });
+
+  // `rotate.sh` moves the set in two steps, and copes with a cut between them: so must this computer.
+  it.each([
+    ["the one rotate.sh kept, after a cut while it moved the new one in", ".rotate/created"],
+    ["the last upload's, after a removal elsewhere before rotate.sh kept one", "created"],
+  ])("goes on without the set that goes to the copies, by %s", async (_what, dir) => {
+    for (const undo of [false, true]) {
+      const { w, old, settings, run } = await onDemand(splitStagingPlan());
+      w.servers.app.fail.set("begin", { exitCode: 1, stderr: "The rotation stopped at step 4." });
+      await failure(run(["db"]));
+      const began = (await pending(w)) as PendingRotation;
+      w.servers.app.createdEnv.clear();
+      w.servers.app.otherCreatedEnv.set(`${dir}/app.env`, old[appEnv] as string);
+      await run(["db"], { undo });
+      expect(await pending(w)).toBeUndefined();
+      expect(w.log.at(-1)).toBe("github resume");
+      const now = undo ? old : await settings(await generated(w));
+      expect(now[appEnv]?.includes(began.services.db?.password?.new as string)).toBe(!undo);
+      expect(secret(w, "POOL_APP_ENV")).toBe(now[appEnv]);
+    }
+  });
+
+  it("does so for a device's own login and the app's own secrets too", async () => {
     const w = await world(grantedPlan());
-    const error = await rotateServices(w.deps, withCreatedCopies(w.plan), ["db"], {
-      github: { api: w.github as unknown as GitHubApi, owner: "acme", repo: "shop" },
-      remote: () => {
-        throw new Error("connected");
-      },
-    }).catch((e: unknown) => e);
+    const login = randomBytes(16).toString("hex");
+    await recordGeneratedEntries(w.deps, "grants", { "laptop/cache": login });
+    const plan = withCreatedCopies(w.plan, { worker: false });
+    const env = await assembleAppEnv({ plan, previous: w.old, dotenvText: w.dotenv });
+    const settings = copyEnvSecrets(plan, env)[appEnv] as string;
+    const cut = () => {
+      w.servers.app.createdEnv.clear();
+      w.servers.app.otherCreatedEnv.set(".rotate/created/app.env", settings);
+    };
+    const both = [
+      (undo: boolean) =>
+        rotateGrant(w.deps, plan, "laptop", "cache", { servers: { ...serversOf(w), undo } }),
+      (undo: boolean) =>
+        rotateServices(w.deps, plan, ["app:SESSION_SECRET"], { ...serversOf(w), undo }),
+    ];
+    for (const rotate of both) {
+      for (const undo of [true, false]) {
+        w.servers.app.state = "none";
+        w.servers.app.createdEnv.set("app.env", settings);
+        for (const action of ["rotate", "begin"]) {
+          w.servers.app.fail.set(action, { exitCode: 1, stderr: "It stopped at step 4." });
+        }
+        await failure(rotate(false));
+        w.servers.app.fail.clear();
+        expect(await pending(w)).toMatchObject({ step: "started" });
+        cut();
+        await rotate(undo);
+        expect(await pending(w)).toBeUndefined();
+        if (undo) expect(secret(w, "POOL_APP_ENV")).toBe(settings);
+      }
+    }
+  });
+
+  it("changes nothing before a deploy gave them their settings", async () => {
+    const { w, run } = await onDemand(splitStagingPlan());
+    w.servers.app.createdEnv.clear();
+    // What an earlier rotation or an upload left says nothing of what the copies run with now.
+    for (const dir of [".rotate/created", "created"]) {
+      w.servers.app.otherCreatedEnv.set(`${dir}/app.env`, "OLD=1\n");
+    }
+    const error = await failure(run(["db"]));
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringContaining(
-        "it does not rotate db: copies there would keep the old values. Nothing was changed.",
-      ),
-      hint: expect.stringContaining("then run `opscrew rotate db"),
+      message:
+        "The app's server has no .controllers/created/app.env in the app's folder (each deploy writes it), so OpsCrew can't give the app its new values. Nothing was changed.",
     });
     expect(w.handler.requests).toEqual([]);
     expect(await pending(w)).toBeUndefined();
+  });
+
+  it("follows a whole-server restore of app, whose snapshot may be from before those copies", async () => {
+    for (const [had, moved] of [
+      [true, false],
+      [true, true],
+      [false, false],
+    ]) {
+      const { w, plan, old } = await onDemand(splitStagingPlan());
+      if (!had || moved) w.servers.app.createdEnv.clear();
+      // Its own rotation was cut off while it moved the set.
+      if (moved)
+        w.servers.app.otherCreatedEnv.set(".rotate/created/app.env", old[appEnv] as string);
+      const cache = plan.services.filter((s) => s.name === "cache");
+      const pair = { old: w.old.services.cache?.password as string, new: hex() };
+      await rotateOnServer(
+        w.deps,
+        plan,
+        {
+          server: APP_SERVER,
+          steps: serviceSteps(plan, cache),
+          values: { names: ["cache"], services: { cache: { password: pair } } },
+          hash: sha256("restore"),
+          again: "opscrew restore",
+          appEnv: w.servers.app.appEnv,
+        },
+        { remote: serversOf(w).remote },
+      );
+      const [run] = w.servers.app.runs as [ScriptRun];
+      if (had) {
+        expect(w.log).toEqual(["app begin", "app brings the created copies", "app finish"]);
+        const files = ["app.env", "cache.env", `${SET}/app.env`];
+        expect(readInput(run, files).files[`${SET}/app.env`]).toBe(
+          (old[appEnv] as string).replaceAll(pair.old, pair.new),
+        );
+      } else {
+        expect(w.log).toEqual(["app begin", "app finish"]);
+        expect(run.script).not.toContain(SET);
+      }
+    }
   });
 
   it("rotates a device's own login, which no created copy has", async () => {
@@ -1190,8 +1467,12 @@ describe("with copies on servers created on demand (100, T10017)", () => {
     const old = randomBytes(16).toString("hex");
     await recordGeneratedEntries(w.deps, "grants", { "laptop/cache": old });
     const plan = withCreatedCopies(w.plan, { worker: false });
+    const env = await assembleAppEnv({ plan, previous: w.old, dotenvText: w.dotenv });
+    const settings = copyEnvSecrets(plan, env)[appEnv] as string;
+    w.servers.app.createdEnv.set("app.env", settings);
     const result = await rotateGrant(w.deps, plan, "laptop", "cache", { servers: serversOf(w) });
     expect(result.connection?.password).toMatch(/^[A-Za-z0-9]{32}$/);
+    expect(secret(w, "POOL_APP_ENV")).toBe(settings);
     expect(await pending(w)).toBeUndefined();
   });
 });

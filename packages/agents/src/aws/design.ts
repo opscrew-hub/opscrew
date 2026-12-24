@@ -389,6 +389,7 @@ export async function runAwsDesign(
     services: managedAppServices(plugin, finalTarget),
     facts,
     deployed,
+    sha2: true,
     set: "RDS reads it from a parameter group, which a running database takes only at a restart. For connections without TLS, attach a parameter group with rds.force_ssl (PostgreSQL) or require_secure_transport (MySQL) set to 0 to the database in the AWS console, and restart it when it suits you. Leave database.requireTls out of opscrew design.",
   });
   finalTarget = tls.target;

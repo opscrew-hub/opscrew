@@ -85,7 +85,7 @@ export function stopGraceSecondsOf(plan: DeployPlan): number {
 }
 
 /** Octane's `--server` for each runtime that runs Laravel Octane. */
-const OCTANE_SERVERS: Partial<Record<SizedPhpRuntime, string>> = {
+export const OCTANE_SERVERS: Partial<Record<SizedPhpRuntime, string>> = {
   "frankenphp-octane": "frankenphp",
   swoole: "swoole",
   roadrunner: "roadrunner",

@@ -149,7 +149,7 @@ interface WorkflowCheck {
  */
 export async function requireApplied(
   deps: PhaseDeps,
-  input: WorkflowCheck & { paths: ProjectPaths; services: PromoteServices },
+  input: WorkflowCheck & { paths: ProjectPaths; services: Pick<PromoteServices, "drift"> },
 ): Promise<string> {
   const { target, command } = input;
   const what = input.what ?? "promotion";
@@ -258,6 +258,7 @@ export async function requireNotPaused(
   }
   if (pause.reason === "rotation") {
     throw await rotationPauseRefusal(deps, {
+      plan,
       environment: target,
       pause,
       flags: ` --env ${target}`,

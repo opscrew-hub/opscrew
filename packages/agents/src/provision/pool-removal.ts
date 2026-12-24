@@ -6,21 +6,40 @@
  * The program on `app` deletes them. When `app` is lost, or was made anew without the program, OpsCrew
  * does it from this computer (`pool-from-here.ts`). Either way this computer's record stays until the
  * provider's list was empty.
+ *
+ * What goes from `app` with them are the settings of their copies too, which a credential rotation that
+ * has begun, and its undo, still read. So nothing goes there while one is unfinished, unless the whole
+ * app goes ({@link requireNoRotation}).
  */
 import {
   applyHostPlan,
   HostApplyError,
   hasPoolProgram,
   inspectAutoscale,
+  POOL_EMPTIED_TEXT,
+  POOL_ROTATION_TEXT,
   planPoolRemoval,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, PhaseName, RemoteExec, UserFacingError } from "@opscrew/contracts";
-import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
+import type {
+  ApprovalRecord,
+  PhaseName,
+  RemoteExec,
+  Reporter,
+  UserFacingError,
+} from "@opscrew/contracts";
+import {
+  errorText,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  toPosixRelative,
+} from "@opscrew/core";
+import { checkEnvironmentKey, IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, onOneServer, poolServers } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { ADDON_ROTATION_HASH, readPendingRotation, rotateCommand } from "../rotate/values-pending";
 import {
   approveAndApplyHostPlan,
   approveHostPlan,
@@ -29,6 +48,11 @@ import {
   hasDeployment,
   PlanRefusedError,
 } from "../shared";
+import {
+  accessTokenPauseHash,
+  type DeployPause,
+  rotationPauseRefusal,
+} from "../shared/deploy-pause";
 import {
   leftPool,
   type PoolRecord,
@@ -48,8 +72,10 @@ import {
   forgetPool,
   hasPoolToken,
   type PoolFromHereInput,
+  type PoolMore,
   planAppGone,
   planPoolDeletion,
+  poolMore,
   poolQuestion,
   readPoolHost,
   readPoolList,
@@ -77,6 +103,8 @@ export interface PoolRemovalInput {
   appGoesNext?: boolean | undefined;
   /** With `--plan-only`: what OpsCrew couldn't look at or show is kept here for the run's result. */
   notChecked?: string[] | undefined;
+  /** What pauses the environment's deploys, as GitHub says it: another computer's rotation does. */
+  paused?: DeployPause | undefined;
   services?:
     | (Pick<ProvisionServices, "remote" | "serverPool" | "sleep"> & {
         own?: { host?: Partial<HostAdapterApi> | undefined } | undefined;
@@ -95,8 +123,17 @@ export interface PoolApproval {
 
 /** How a pool goes. */
 type Removal =
-  /** The program on `app` deletes the servers, or only its credential is left there. */
-  | { by: "app"; step: HostPlanStep; known: PoolRecord | undefined; names: string[] }
+  /**
+   * The program on `app` deletes the servers, or only files are left there. `ends`: nothing of the pool
+   * is left after it, so this computer forgets it.
+   */
+  | {
+      by: "app";
+      step: HostPlanStep;
+      known: PoolRecord | undefined;
+      names: string[];
+      ends: boolean;
+    }
   | { by: "here"; input: PoolFromHereInput }
   /**
    * Its list was empty before; the user gives their word on it ({@link planAppGone}). `blocked`: why
@@ -148,6 +185,108 @@ export async function createdServersLine(
   return `Servers on demand at ${record.provider}, deleted first, with an approval of their own: those of ${listText(names)} that exist now.`;
 }
 
+/** {@link requireNoRotation}'s stop: a credential rotation that has begun still needs the pool. */
+class RotationNeedsPoolError extends OpsCrewError {
+  constructor(message: string, hint: string) {
+    super("PHASE_PRECONDITION", message, { hint });
+    this.name = "RotationNeedsPoolError";
+  }
+}
+
+/** The rotation this computer began and hasn't finished, of values that the app's servers hold. */
+async function begunHere(deps: Pick<PhaseDeps, "paths" | "redactor">) {
+  const pending = await readPendingRotation(deps);
+  return pending === undefined ||
+    pending.step === "planned" ||
+    pending.target !== undefined ||
+    pending.hash === ADDON_ROTATION_HASH
+    ? undefined
+    : pending;
+}
+
+/** The pause of a rotation that changes the app's settings; the Access token's doesn't. */
+function pausedByRotation(deps: Pick<PhaseDeps, "paths">, { plan, paused }: PoolRemovalInput) {
+  return paused?.reason === "rotation" &&
+    paused.hash !== accessTokenPauseHash(deps.paths.environment, plan.app.name)
+    ? paused
+    : undefined;
+}
+
+/**
+ * Refuses to take what `app` has of the pool while a credential rotation has begun: this computer's,
+ * another one's that pauses the deploys, or one that holds the app (`held`, as `app` says). `rotate`
+ * and its `--undo` read the copies' settings there, and couldn't go on without them.
+ * @throws RotationNeedsPoolError saying how to finish or undo it.
+ */
+async function requireNoRotation(
+  deps: PhaseDeps,
+  input: PoolRemovalInput,
+  held: boolean,
+): Promise<void> {
+  const { plan, command } = input;
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const why = `taking ${plan.app.name}'s servers on demand away now would delete settings that the rotation still needs, so OpsCrew took none of them away.`;
+  const pending = await begunHere(deps);
+  if (pending !== undefined) {
+    const rotate = rotateCommand(pending.names, flags);
+    const undo =
+      pending.step === "switched" ? "" : `, or put the old values back with \`${rotate} --undo\``;
+    throw new RotationNeedsPoolError(
+      `The rotation of ${listText(pending.names)} in ${environment} is unfinished, and ${why}`,
+      `Put opscrew/ back as it was when the rotation began, then finish it with \`${rotate}\`${undo}. After that, with scaling.pool out of ${toPosixRelative(root, deps.paths.files.plan)}, run \`${command}\`.`,
+    );
+  }
+  const pause = pausedByRotation(deps, input);
+  if (pause !== undefined) {
+    const refusal = await rotationPauseRefusal(deps, {
+      plan,
+      environment: checkEnvironmentKey(plan),
+      pause,
+      flags,
+      why: `and ${why}`,
+      command,
+    });
+    throw new RotationNeedsPoolError(refusal.message, refusal.hint ?? "");
+  }
+  if (held) {
+    throw new RotationNeedsPoolError(
+      `A ${POOL_ROTATION_TEXT} of ${plan.app.name}, begun on another computer, is unfinished on the server app, and ${why}`,
+      `Finish it with \`opscrew rotate\` and its services there, or put the old values back with \`--undo\` there. Then run \`${command}\` again.`,
+    );
+  }
+}
+
+const QUIET: Reporter = {
+  step: () => undefined,
+  info: () => undefined,
+  success: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
+
+/**
+ * Stops a command before it changes anything when it would take a pool away that a credential rotation
+ * still needs ({@link requireNoRotation}). It asks `app` only when this computer has a pool on record
+ * that left the plan, or knows of a rotation. Whatever else keeps OpsCrew from looking is left to
+ * {@link removeCreatedServers}.
+ */
+export async function requireNoRotationNeedsPool(
+  deps: PhaseDeps,
+  input: PoolRemovalInput,
+): Promise<void> {
+  const rotates =
+    (await begunHere(deps)) !== undefined || pausedByRotation(deps, input) !== undefined;
+  const known = await readPoolRecord(deps.paths);
+  const leaves = known !== undefined && (await leftPool(deps, input.plan)) !== undefined;
+  if (!leaves && (!rotates || known !== undefined)) return;
+  try {
+    await planRemoval({ ...deps, reporter: QUIET }, { ...input, notChecked: undefined });
+  } catch (error) {
+    if (error instanceof RotationNeedsPoolError || !isUserFacingError(error)) throw error;
+  }
+}
+
 /** How the pool that goes, goes; undefined when there is none. Changes nothing. */
 async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Removal | undefined> {
   const { plan, what, services = {} } = input;
@@ -190,7 +329,13 @@ async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Re
   const scales =
     plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined;
   const token = /^pool_token:(yes|unknown)$/m.test(answer) && (what === "everything" || !scales);
-  return program || token ? planOnApp(deps, input, remote, undefined, program) : undefined;
+  const more = poolMore(answer);
+  // The copies' settings, which a deploy that started before a removal puts there again. With the whole
+  // app its folder goes.
+  const left = more.left && what === "left" && plan.scaling?.pool === undefined;
+  return program || token || left
+    ? planOnApp(deps, input, remote, undefined, program, { ...more, left })
+    : undefined;
 }
 
 /**
@@ -223,15 +368,23 @@ async function planKnownRemoval(
     await requireNoneListed(deps, here, error);
     return { by: "user", input: here, why: errorText(error), blocked: error };
   }
-  if (host.state === "program") return planOnApp(deps, input, host.remote, known, true);
+  if (host.state === "program") {
+    return planOnApp(deps, input, host.remote, known, true, host.more);
+  }
   if (host.state !== "silent") {
     const removed = host.state === "no-program" && host.emptied;
     if (removed || known.emptied === true) {
-      if (!hasPoolToken(deps, here)) {
-        // The removal on `app` saw the list empty and took the program away. Else that one was still there.
-        return removed ? { by: "record" } : { by: "user", input: here };
+      const token = hasPoolToken(deps, here);
+      // The removal on `app` saw the list empty and took the program away. Else that one was still there.
+      if (!token && !removed) return { by: "user", input: here };
+      if (!token || (await readPoolList(deps, here, true)).resources.length === 0) {
+        // One that was cut off left something there, which goes before the record does.
+        const rest =
+          host.state === "no-program" && host.more.left
+            ? await planOnApp(deps, input, host.remote, known, false, host.more)
+            : undefined;
+        return rest ?? { by: "record" };
       }
-      if ((await readPoolList(deps, here, true)).resources.length === 0) return { by: "record" };
     }
   } else if (known.emptied === true) {
     // `app` comes back before anything is installed over the pool: that ends it.
@@ -257,13 +410,17 @@ function laterLook(deps: Pick<PhaseDeps, "reporter">, plan: DeployPlan): undefin
   return undefined;
 }
 
-/** The host plan with which `app` deletes the servers, its program and its credential. */
+/**
+ * The host plan with which `app` deletes the servers, its program and its credential, or without the
+ * program what is left there.
+ */
 async function planOnApp(
   deps: PhaseDeps,
   input: PoolRemovalInput,
   remote: RemoteExec,
   known: PoolRecord | undefined,
   program: boolean,
+  more: PoolMore,
 ): Promise<Removal | undefined> {
   const { plan, what, command, scriptCommand, phase, services = {} } = input;
   const app = plan.app.name;
@@ -301,8 +458,11 @@ async function planOnApp(
     const { provider, location, slots } = recipe;
     if (!poolLeavesPlan({ provider, location, names: slots }, plan)) return undefined;
   }
-  const hostPlan = planPoolRemoval({ app, facts });
+  const hostPlan = planPoolRemoval({ app, facts, wholeApp: what === "everything" });
   if (hostPlan === undefined) return undefined;
+  // An unused credential is no rotation's.
+  if (what === "left" && (program || more.left))
+    await requireNoRotation(deps, input, more.rotation);
   const names = [
     ...new Set([...(known?.servers.map((server) => server.name) ?? []), ...(recipe?.slots ?? [])]),
   ];
@@ -332,14 +492,21 @@ async function planOnApp(
           confirmPhrase: autoscaleConfirmPhrase(plan),
           applying: `Deleting ${app}'s servers on demand; this can take some minutes`,
         }
-      : {
-          title: `Delete the unused controller token of "${app}"`,
-          planOf: "the unused controller token",
-          upToDate: `"${app}" has no unused controller token.`,
-          applying: `Deleting the unused controller token of "${app}"`,
-        }),
+      : more.left
+        ? {
+            title: `Remove what is left on app of ${app}'s servers on demand`,
+            planOf: "what is left of the servers on demand",
+            upToDate: `Nothing is left on app of ${app}'s servers on demand.`,
+            applying: `Removing what is left on app of ${app}'s servers on demand`,
+          }
+        : {
+            title: `Delete the unused controller token of "${app}"`,
+            planOf: "the unused controller token",
+            upToDate: `"${app}" has no unused controller token.`,
+            applying: `Deleting the unused controller token of "${app}"`,
+          }),
   };
-  return { by: "app", step, known, names };
+  return { by: "app", step, known, names, ends: program || known !== undefined };
 }
 
 /**
@@ -419,31 +586,41 @@ export async function previewCreatedServers(
 async function removeOnApp(
   deps: PhaseDeps,
   { command, plan, what }: PoolRemovalInput,
-  { step, known, names }: Extract<Removal, { by: "app" }>,
+  { step, known, names, ends }: Extract<Removal, { by: "app" }>,
 ): Promise<ApprovalRecord[]> {
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   try {
     const outcome = await approveAndApplyHostPlan(deps, step);
     // Only an empty list lets the step finish.
-    if (outcome.applied && step.allowDestroy === true) await forgetPool(deps);
+    if (outcome.applied && ends) await forgetPool(deps);
     return outcome.approval === undefined ? [] : [outcome.approval];
   } catch (error) {
     if (!(error instanceof HostApplyError)) throw error;
+    const again = `Run \`${command}\` again: it goes on with what is left.`;
+    const emptied = step.allowDestroy !== true || error.message.includes(POOL_EMPTIED_TEXT);
+    // It began while the step ran. The provider's reason may name one too, so not in that case.
+    const rotates =
+      error.message.includes(POOL_ROTATION_TEXT) && !error.message.includes("aren't all gone");
+    if (emptied && !rotates) {
+      throw new OpsCrewError("COMMAND_FAILED", error.message, { hint: again, cause: error });
+    }
     const listed = /aren't all gone: ([a-z0-9, -]+)\./.exec(error.message)?.[1]?.split(", ");
-    const left = listed ?? names;
+    const left = emptied ? [] : (listed ?? names);
     const cost = poolCostText(known, left);
     const rotate = `\`opscrew rotate controller-token${flags}\``;
     // `rotate` takes the pool from this computer's record or from the plan.
     const elsewhere =
       known === undefined && (what === "left" || plan.scaling?.pool === undefined)
-        ? `, on the computer that set the pool up: ${rotate}. This computer has no record of the pool, so here that command works only once you put scaling.pool back in opscrew/plan.yaml as it was; take it out again afterwards.`
+        ? `, on the computer that set the pool up: ${rotate}. This computer has no record of the pool, so here that command works only once you put scaling.pool back in ${toPosixRelative(root, deps.paths.files.plan)} as it was; take it out again afterwards.`
         : `: ${rotate}.`;
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `${error.message}${left.length === 0 ? "" : ` ${listText(left)} may still cost money${cost}.`}`,
       {
-        hint: `Run \`${command}\` again: it goes on with what is left. If the provider refuses the pool's token, put a new one on app first${elsewhere}`,
+        hint: rotates
+          ? `Finish the rotation on the computer where it began (\`opscrew rotate\` and its services), or put the old values back with \`--undo\` there. Then run \`${command}\` again.`
+          : `${again} If the provider refuses the pool's token, put a new one on app first${elsewhere}`,
         cause: error,
       },
     );
@@ -471,6 +648,8 @@ export async function deletePoolOfLostServer(
     removal = await planKnownRemoval(deps, input, known);
   } catch (look) {
     if (!isUserFacingError(look)) throw look;
+    // Its program is there, as below, and the next run says what else is in the way.
+    if (look instanceof RotationNeedsPoolError) throw error;
     throw new OpsCrewError("COMMAND_FAILED", `${error.message} ${look.message}`, {
       hint: [error.hint, look.hint].filter((hint) => hint !== undefined).join(" "),
       cause: error,

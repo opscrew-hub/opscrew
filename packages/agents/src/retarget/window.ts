@@ -745,6 +745,7 @@ export async function maintenanceWindow(
   const paused = await deployPauseOf(session.github, plan);
   if (paused?.reason === "rotation") {
     throw await rotationPauseRefusal(deps, {
+      plan,
       environment: checkEnvironmentKey(plan),
       pause: paused,
       flags,

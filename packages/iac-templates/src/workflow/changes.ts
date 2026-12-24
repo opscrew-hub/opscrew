@@ -147,6 +147,11 @@ function checkScript(
     ...image.map((rule) => `i${rule.exclude ? "-" : "+"} ${rule.re}`),
     ...deploy.map((rule) => `d+ ${rule.re}`),
   ];
+  // The label stays where it was when the server's crash-loop rollback goes back from it (#557).
+  const runs =
+    plan.scaling?.crashLoopRollback === undefined
+      ? "This environment runs the version built from"
+      : "The last healthy deploy here was built from";
   const locale = matchesOneCharacter(image)
     ? [
         "# Docker's ? and [^...] match one character: awk needs a UTF-8 locale for that. Without one",
@@ -227,7 +232,7 @@ function checkScript(
     "{",
     "  echo '### Nothing to deploy'",
     "  echo",
-    '  printf \'This environment runs the version built from `%s`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n\' "$RUNNING" "$count"',
+    `  printf '${runs} \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"`,
     '  if [ "$count" -gt 0 ]; then',
     "    echo",
     "    echo '```'",

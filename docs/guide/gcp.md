@@ -52,11 +52,15 @@ opscrew design --option gcp-balanced --set compute.minInstances=2 --set database
 
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
-brings its own compute. An app that is deployed also stays in its region, where its network and data
-are, until you give `--set region=<region>`: that makes everything anew there and copies no data. It
-stays on its compute too, with its sizes, until you give `--set compute=<compute>` or another
-`--option`: design says which compute it would pick now. Moving deletes the service that runs, with
-its address, once you approve that plan.
+brings its own compute. An app that is deployed also stays on its compute, with its sizes, until you
+give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
+Moving deletes the service that runs, with its address, once you approve that plan.
+
+**A deployed app stays in its region and its Google Cloud project,** where its network and data are.
+OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>` and
+`--set pins.projectId=<project id>`, and `provision` stops before anything else, also with
+`--plan-only`, when the plan names another place than the state on this computer does. To start anew
+elsewhere, copy the data out yourself and run `npx opscrew destroy` first.
 
 Supported compute kinds: `cloud-run` (default) and `compute-engine` (one server with Docker Compose:
 `e2-small`, or `e2-micro`, `e2-medium` or `e2-standard-2` with `--set compute.machineType=<type>`; its
@@ -73,7 +77,8 @@ version that starts and then answers with errors takes over. On Compute Engine t
 app's health route (`app.healthPath`) for up to 4 minutes. Three answers in a row without an error
 (a status below 500) and without a restart make the new version stay. Otherwise the deploy puts the
 earlier one back, and what the new one logged is on the server, in `/opt/opscrew/failed.log`. What the
-new version changed in the database stays changed.
+new version changed in the database stays changed. After OpsCrew 0.2.17 or older, the version that is
+put back doesn't have a variable you added by hand to the server's `compose.yml`.
 
 **On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
 (Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values
@@ -95,7 +100,11 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
   without it, only from the app's private network. `design` and the approval say which one
   it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it for new
-  connections, without a restart.
+  connections, without a restart. A database that OpsCrew 0.2.17 or older made takes only connections
+  with TLS until you set it to `false`.
+- **A MySQL database runs 8.0**, whose new users
+  [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
+  SQL: every driver does that without TLS too.
 - **Whose certificate it is, the app doesn't check:** Cloud SQL's certificate authority isn't one that
   drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache has no password and no TLS**, because Google's sign-in and certificates there need a
@@ -103,10 +112,13 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
 - **New password:** `npx opscrew rotate database`, then start a deploy at once.
 - **Your own database or cache instead:** remove `components.database` or `components.cache` from
   `opscrew/plan.yaml` and give the app its address in its variable.
-- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
-  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
-  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
-  copied.
+- **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
+  `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays,
+  and the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`)
+  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied.
+  `database.connect=false` takes that choice back. On a Compute Engine server that OpsCrew 0.2.17 or
+  older made, OpsCrew can't see where the variable points, so `provision` stops before it plans
+  anything and asks you to name it.
 - **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
   before the app itself.
 
@@ -142,8 +154,36 @@ too: the running version still names the deleted secret, and a new instance of i
 Manager: the running app needs them until the next deploy, and another app may read them. Delete them
 after that deploy. Its cache could only be used with Google's own sign-in, so `provision` makes a new
 one that any Redis client can use, and leaves the old one (its name starts with `valkey-`) in your
-project, where it **still costs**: delete it in the console after the deploy. On a Compute Engine
-server, give the values again.
+project, where it **still costs**: delete it in the console after the deploy.
+
+**Variables you set outside OpsCrew** (in the console, with `gcloud`, on the server) go with the next
+deploy, which sets only what is in `opscrew/plan.yaml` and in Secret Manager.
+
+On Cloud Run, each `provision` compares the running app's variables with those and names what differs,
+never a value:
+
+- **In the plan, with no value in Secret Manager:** `provision` copies the value there.
+- **In the plan, with another value in Secret Manager:** Secret Manager's stays, and the next deploy
+  puts it back. The approval names the variable, and says how to use the value on the service
+  instead: for a secret of yours, set the variable to it in your terminal and run
+  `npx opscrew provision` again.
+- **One that OpsCrew sets itself,** such as Laravel's `APP_ENV` or `LOG_CHANNEL`: the next deploy sets
+  OpsCrew's value, and the approval names the variable. To keep yours, put `source: user` and
+  `secret: true` on it under `app.env`: `provision` then copies the value to Secret Manager.
+- **Not in the plan:** `provision` stops and names it. Run `npx opscrew design`, which lists what the
+  app's code reads, or add it to `app.env` yourself. If the app needs it no longer, remove it from the
+  service. One that OpsCrew set or stored for an earlier plan doesn't stop it: the approval says that
+  the next deploy removes it.
+
+For this, the account you sign in with needs `run.services.get`, `secretmanager.versions.get` and
+`secretmanager.versions.access`. When Google Cloud refuses one, `provision` stops, names it, and has
+changed nothing.
+
+On a server:
+
+- **A Compute Engine server that OpsCrew 0.2.17 or older made:** OpsCrew can't read
+  `/opt/opscrew/compose.yml` there, and the next deploy replaces it. `provision` stops until the plan
+  lists what the code reads, and asks for the values again.
 
 ## 4. Guardrails & security checks
 

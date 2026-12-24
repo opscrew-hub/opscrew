@@ -39,14 +39,9 @@ import {
   type HostPlanStep,
   hostPlanFile,
 } from "../shared/host-plan";
+import { readServerRelease } from "../shared/running-release";
 import { deployShell } from "../status/certificates";
-import {
-  CONTROLLERS_MARK,
-  controllersCommand,
-  parseControllersOutput,
-} from "../status/controllers";
 import { deploysOnTheirOwn } from "../status/deploys";
-import { sections } from "../status/resources";
 import type { RollbackResult } from "./index";
 import {
   isRestOfResume,
@@ -89,13 +84,8 @@ async function readPauseRecord(
   run: RollbackRun,
   remote: RemoteExec,
 ): Promise<Rearm["part"]["record"]> {
-  const image = `echo '${CONTROLLERS_MARK}image'; sed -n 's/^APP_IMAGE=//p' .env 2>/dev/null | head -n 1`;
-  const { exitCode, stdout } = await remote.run(`${controllersCommand(run.plan)}; ${image}`, {
-    timeoutMs: 15_000,
-  });
-  if (exitCode !== 0) return null;
-  const { controllers } = parseControllersOutput(stdout, { nowMs: 0 });
-  const found = controllers.find((item) => item.controller === "crash-loop");
+  const read = await readServerRelease(run.plan, remote);
+  const found = read?.crashLoop;
   if (found === undefined || (found.paused && found.pause?.pausedAt === undefined)) return null;
   const { pause } = found;
   const record = {
@@ -107,7 +97,7 @@ async function readPauseRecord(
     lastRollbackAt: found.lastRollbackAt,
     rolledBack: found.rolledBackReleases,
     recipe: found.installedRecipeHash,
-    image: sections(stdout, CONTROLLERS_MARK).get("image")?.[0],
+    image: read?.image,
   };
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
 }
@@ -272,6 +262,7 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
   }
   if (pause?.reason === "rotation") {
     throw await rotationPauseRefusal(deps, {
+      plan,
       environment,
       pause,
       flags,

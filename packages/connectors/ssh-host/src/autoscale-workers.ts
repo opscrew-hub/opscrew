@@ -12,7 +12,13 @@
  *   a later one sees the worker stopped. Nothing waits in between, and nothing else changes for
  *   that worker until then.
  */
-import { POOL_WORKER_ACT, POOL_WORKER_LOOK } from "./autoscale-on-demand";
+import {
+  POOL_WORKER_ACT,
+  POOL_WORKER_LOOK,
+  POOL_WORKER_REPLACE,
+  POOL_WORKER_START,
+  READ_CLOCK_FN,
+} from "./autoscale-on-demand";
 import { REFUSAL_REPEAT_SEC } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import type { DesiredWorkerScaling } from "./types";
@@ -137,8 +143,11 @@ export const WORKER_SERVERS_AWK = `
   s && /^        "sshPort": / { print name " " addr " " val($0) }
 `;
 
-/** Before the lock: the recipe's workers, then one bounded reading each. */
-export function workersBeforeLock(): string {
+/**
+ * Before the lock: the recipe's workers, then one bounded reading each. With `pool` the clock's
+ * function is there already (`POOL_ROUND`).
+ */
+export function workersBeforeLock(pool: boolean): string {
   return `# Workers that scale on their queue (feature 100). Their bounds, from the verified recipe.
 WORKERS_DIR="$CTRL_DIR/active-workers"
 if [ -L "$WORKERS_DIR" ] || [ -L "$APP_DIR/.env" ]; then
@@ -161,15 +170,7 @@ fi
 [ -n "$READING_GAP_SEC" ] || READING_GAP_SEC=540
 WORKER_NAMES=$(printf '%s\\n' "$WORKERS_TABLE" | cut -d ' ' -f 1)
 
-read_clock() {
-  NOW_PAIR=$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')
-  NOW_ISO=\${NOW_PAIR% *}
-  NOW_SEC=\${NOW_PAIR#* }
-  case "$NOW_SEC" in ''|*[!0-9]*) echo "autoscale: date -u +%s failed" >&2; exit 2 ;; esac
-  NOW_MS="\${NOW_SEC}000"
-}
-
-# The recipe's bounds of worker $1.
+${pool ? "" : `${READ_CLOCK_FN}\n`}# The recipe's bounds of worker $1.
 load_worker() {
   set -- $(printf '%s\\n' "$WORKERS_TABLE" | TARGET="$1" awk '$1 == ENVIRON["TARGET"] { print; exit }')
   W=$1 W_MIN=$2 W_MAX=$3 W_COOLDOWN=$4 W_ALLOW=$5 W_HIGH=$6 W_LOW=$7 W_TIMEOUT=$8 W_GRACE=$9
@@ -448,7 +449,7 @@ ${pool ? POOL_WORKER_LOOK : WORKER_LOOK}
     # A copy that runs and isn't listed is one of the worker's; its server must know too, for deploys.
     # Without a list yet that is each one: a server may still have it as stopped from an earlier recipe.
     for _ow_s in $(printf '%s' "$_ow_up" | tr ',' ' '); do
-      if [ "$_ow_s" != app ] && ! in_csv "$_ow_s" "$_ow_listed"; then
+      if ${pool ? '[ "$POOL" != yes ] && ' : ""}[ "$_ow_s" != app ] && ! in_csv "$_ow_s" "$_ow_listed"; then
         worker_ssh "$_ow_s" "worker-start $W" >/dev/null 2>&1 || UNTOLD="$UNTOLD $W:$_ow_s"
       fi
     done
@@ -588,10 +589,10 @@ ${pool ? '  if [ "$1" != app ] && ! pool_claim "$1"; then S_REFUSED=$_d_was; ret
   if [ "$1" = app ]; then
     docker compose -p "$APP" -f "$APP_DIR/compose.yaml" up -d --no-deps --pull never "$W" </dev/null >/dev/null 2>&1 9>&- || { refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; }
   else
-    _sw_code=0
-    worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
-    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then busy_server; back_worker; S_REFUSED=$_d_was; return 0; fi
-    if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed."; return 0; fi
+    _sw_code=0${pool ? ' _sw_said=""' : ""}
+${pool ? POOL_WORKER_START : ""}    worker_ssh "$1" "worker-start $W" >/dev/null 2>&1 || _sw_code=$?
+${pool ? "    fi\n" : ""}    if [ "$_sw_code" = ${COPY_CONTROL_BUSY_EXIT} ]; then busy_server; back_worker; S_REFUSED=$_d_was; return 0; fi
+    if [ "$_sw_code" != 0 ]; then refuse_worker "Starting worker \\"$W\\" on $1 failed${pool ? "${_sw_said:+: $_sw_said}" : ""}."; return 0; fi
   fi
   sleep 5
   if ! worker_on "$W" "$1" || [ "$UP" -eq 0 ]; then
@@ -608,7 +609,12 @@ ${pool ? '  if [ "$1" != app ] && ! pool_claim "$1"; then S_REFUSED=$_d_was; ret
 }
 
 stop_worker() { # server, reason
-  if [ "$W_ALLOW" != true ] || ! in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") - 1 )) -lt "$W_MIN" ]; then
+${
+  pool
+    ? `  # One that is replaced goes also when the recipe keeps that many: the queue asks for another.
+  if ! in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || { [ "$REPLACING" = no ] && { [ "$W_ALLOW" != true ] || [ $(( $(count_csv "$S_ACTIVE") - 1 )) -lt "$W_MIN" ]; }; }; then`
+    : `  if [ "$W_ALLOW" != true ] || ! in_csv "$1" "$S_ACTIVE" || [ -n "$S_DRAIN" ] || [ $(( $(count_csv "$S_ACTIVE") - 1 )) -lt "$W_MIN" ]; then`
+}
     refuse_worker "Decision asked to stop a copy of worker \\"$W\\" outside the approved recipe."
     return 0
   fi
@@ -642,7 +648,7 @@ ${
   pool
     ? `# A server of worker $W that no copy uses may still be there.
 server_left() { case "$WORKER_LEFT" in *" $W "*) return 0 ;; *) return 1 ;; esac; }
-`
+${POOL_WORKER_REPLACE}`
     : ""
 }# What was refused may be so still: a stop is pending, no reading came, or the queue asks for a copy.
 still_due() {

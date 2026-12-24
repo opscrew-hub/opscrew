@@ -11,6 +11,7 @@ import {
   rotationWindowText,
 } from "@opscrew/agents";
 import { isPlanHash, OpsCrewError } from "@opscrew/core";
+import { readArtifact } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { Command } from "commander";
 import { FlagConfirmation } from "../approval";
@@ -407,7 +408,13 @@ export function register(program: Command, ctx: CliContext): void {
       if (result.kind === "list") {
         const rotation =
           result.paused?.reason === "rotation"
-            ? await rotationWindowText(deps, flag, result.paused.hash, result.paused.restore)
+            ? await rotationWindowText(
+                deps,
+                await readArtifact("plan", deps.paths.files.plan),
+                flag,
+                result.paused.hash,
+                result.paused.restore,
+              )
             : undefined;
         printList(ctx, name, flag, result, rotation);
         return;

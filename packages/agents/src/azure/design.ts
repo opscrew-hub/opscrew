@@ -457,11 +457,13 @@ export async function runAzureDesign(
   }
   // Always there, so that a plan without it is known as one from before.
   finalTarget = { ...finalTarget, ...choices };
-  // Azure takes a change of it while the database runs, without a restart.
+  // Azure takes a change of it while the database runs, without a restart. Its MySQL is 8.4, whose
+  // new logins sign in with `caching_sha2_password`.
   const tls = withDatabaseTls(finalTarget, {
     services: managedAppServices(plugin, finalTarget),
     facts,
     deployed,
+    sha2: true,
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);

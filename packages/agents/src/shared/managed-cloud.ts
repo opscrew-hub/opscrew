@@ -449,6 +449,28 @@ export async function previousOutputs(
 }
 
 /**
+ * What `read` gives, which comes before any change: an error of the cloud's then says so, with its
+ * own way out.
+ */
+export async function beforeChanges<T>(
+  deps: Pick<PhaseDeps, "redactor">,
+  read: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof OpsCrewError) throw error;
+    const said = error instanceof Error ? error.message : String(error);
+    const text = deps.redactor.redact(said).replace(/\.$/, "");
+    const { hint } = error as { hint?: unknown };
+    throw new OpsCrewError("PHASE_PRECONDITION", `${text}. Nothing was changed.`, {
+      ...(typeof hint === "string" ? { hint } : {}),
+      cause: error,
+    });
+  }
+}
+
+/**
  * The addresses in the app's local `terraform.tfstate`; `undefined` without one (none yet, or a
  * remote backend).
  */

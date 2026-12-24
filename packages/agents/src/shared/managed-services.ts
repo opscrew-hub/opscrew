@@ -154,6 +154,23 @@ export function databaseTakesTls(engine: "postgres" | "mysql", facts: DriverFact
 }
 
 /**
+ * What the app's MySQL driver needs to sign in with `caching_sha2_password`, MySQL's own since 8.4,
+ * if it can't by itself. The others OpsCrew detects use TLS when the server has it, or ask the
+ * server for the key that hides the password.
+ */
+export function mysqlSignInNote(facts: DriverFacts): string | undefined {
+  const drivers = databaseDrivers("mysql", facts);
+  // Node's: Ruby's gem is `mysql2`.
+  if (drivers.includes("mysql") && !drivers.includes("mysql2")) {
+    return "The app's MySQL driver, `mysql`, can't sign in to MySQL 8.4 at all: it doesn't know caching_sha2_password. Use `mysql2` in the app instead, whose API is mostly the same.";
+  }
+  const python = drivers.filter((name) => name === "pymysql" || name === "aiomysql");
+  if (python.length === 0) return undefined;
+  const one = python[0] === "pymysql" ? "PyMySQL" : "aiomysql";
+  return `${one} signs in to MySQL 8.4 without TLS only with the \`cryptography\` package: add it to the app's requirements if it isn't there.`;
+}
+
+/**
  * What a PostgreSQL or MySQL address asks of the app's driver so that it encrypts, without checking
  * the clouds' own certificate authorities: node-postgres reads `sslmode=require` as a check, so it
  * gets `no-verify`, which Prisma takes as well (its engine reads a mode it doesn't know as

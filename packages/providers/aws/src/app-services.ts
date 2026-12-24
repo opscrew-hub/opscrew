@@ -88,7 +88,7 @@ export function requireAwsAppServices(target: AwsTarget): void {
       "INVALID_INPUT",
       `An app on ${target.compute} can't reach the database or cache OpsCrew makes, which are private in the app's own network.`,
       {
-        hint: "Run `opscrew design --set compute.service=ec2-compose` (one server) or `--set compute.service=ecs-fargate`.",
+        hint: "Run `opscrew design --set compute.service=ec2-compose` (one server) or `--set compute.service=ecs-fargate`. For an app that is deployed, the plan then deletes the service that runs now, with its address, once you approve it.",
       },
     );
   }

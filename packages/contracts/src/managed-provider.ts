@@ -179,6 +179,27 @@ export interface ManagedCloudConnectorDeps {
   readonly warn?: (message: string) => void;
 }
 
+/** Where an app runs at its cloud now, which may be another compute than its plan's. */
+export interface ManagedRunningApp {
+  readonly region: string;
+  readonly appName: string;
+  readonly environment: string;
+  /** The compute that runs it, as the provider's design names it (`cloud-run`). */
+  readonly computeKind?: string;
+  /** Its workers, where each is a service of its own. */
+  readonly workers?: readonly string[];
+}
+
+/** One variable the running app has on its compute, compared with what OpsCrew has for it. */
+export interface ManagedRunningVariable {
+  readonly name: string;
+  /**
+   * `only-there`: OpsCrew neither sets nor stores one. `differs`: OpsCrew sets or stores another
+   * value. `stored`: the store has the same value. `former`: a value OpsCrew set for an earlier plan.
+   */
+  readonly state: "only-there" | "differs" | "stored" | "former";
+}
+
 /**
  * Typed cloud API adapter created by a managed-cloud plugin.
  * Read-only methods run freely; mutating methods are called ONLY by core after plan-hash approval.
@@ -251,16 +272,29 @@ export interface ManagedCloudConnector {
     readonly names: readonly string[];
   }): Promise<readonly string[]>;
   /**
-   * The values of `names` that the running app still reads from where an earlier OpsCrew kept them,
-   * each registered with the redactor, for a provider that keeps them elsewhere now. Read-only.
-   * Optional.
+   * The values of `names` that the running app has on its compute itself, or still reads from where
+   * an earlier OpsCrew kept them, each registered with the redactor: the store has none of them.
+   * Read-only. Optional.
    */
-  earlierSecrets?(input: {
-    readonly region: string;
-    readonly appName: string;
-    readonly environment: string;
-    readonly names: readonly string[];
-  }): Promise<readonly { readonly name: string; readonly value: string }[]>;
+  earlierSecrets?(
+    input: ManagedRunningApp & { readonly names: readonly string[] },
+  ): Promise<readonly { readonly name: string; readonly value: string }[]>;
+  /**
+   * The variables the running app has on its compute, whoever set them, compared here with what
+   * OpsCrew sets and stores: names, never a value. Without an empty one, one with the value of
+   * `settings`, and one that reads its value from where OpsCrew keeps it. `undefined` when the
+   * cloud has no such app there, which is never "nothing set". Read-only. Optional.
+   */
+  runningVariables?(
+    input: ManagedRunningApp & {
+      /** What OpsCrew sets itself now, as plain values. */
+      readonly settings: Readonly<Record<string, string>>;
+      /** The values OpsCrew sets for other plans, by name. */
+      readonly former: Readonly<Record<string, readonly string[]>>;
+      /** The one secret with all of the app's values (a JSON object), where the design has one. */
+      readonly bundle?: string;
+    },
+  ): Promise<readonly ManagedRunningVariable[] | undefined>;
   /**
    * Sets the password of the database's user and waits until the cloud has it; the same call again
    * changes nothing. A cloud that changes this password on its own stops doing so. Called only

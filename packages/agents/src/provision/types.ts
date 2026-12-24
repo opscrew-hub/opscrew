@@ -111,6 +111,8 @@ export type GitHubApi = Pick<
   | "setRepoVariable"
   | "deleteRepoVariable"
   | "includedMinutes"
+  // The image the environment's `opscrew-<env>` label names, before a values-only rollout (#557).
+  | "taggedDigest"
 > & {
   /** Used only to verify the rollout workflow and exact committed runtime before a PostgreSQL cutover. */
   fileText?: GitHubClient["fileText"];

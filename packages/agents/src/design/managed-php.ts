@@ -7,7 +7,7 @@
  */
 import { listText, OpsCrewError } from "@opscrew/core";
 import { detectPhpNeeds } from "@opscrew/detect";
-import { phpRuntimeEnvironment, phpRuntimeOf } from "@opscrew/iac-templates";
+import { OCTANE_SERVERS, phpRuntimeEnvironment, phpRuntimeOf } from "@opscrew/iac-templates";
 import {
   type AppBuild,
   type AwsComputeKind,
@@ -19,7 +19,7 @@ import {
   type ProjectFacts,
 } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
-import { fixedProductionValue } from "../shared/app-env";
+import { FRAMEWORK_ENV, fixedProductionValue } from "../shared/app-env";
 import { appBuildOf, chooseBuilder } from "./builder";
 import {
   designPhpBuild,
@@ -513,6 +513,27 @@ export function managedAppEnv(plan: DeployPlan): Record<string, string> {
     );
   }
   return env;
+}
+
+/**
+ * Every value OpsCrew sets as a plain setting for some plan, by name: one of them on a running app
+ * whose plan doesn't set it may be of an earlier plan.
+ */
+export function formerAppEnv(plan: Pick<DeployPlan, "dns">): Record<string, string[]> {
+  const { domain } = plan.dns;
+  const values: Record<string, string[]> = {
+    OCTANE_SERVER: Object.values(OCTANE_SERVERS),
+    OCTANE_HTTPS: ["true"],
+    ...(domain === undefined ? {} : { DEFAULT_URI: [`https://${domain}`] }),
+    // Symfony's.
+    APP_ENV: ["prod"],
+  };
+  for (const { fixed } of Object.values(FRAMEWORK_ENV)) {
+    for (const [name, value] of Object.entries(fixed)) {
+      values[name] = [...(values[name] ?? []), value];
+    }
+  }
+  return values;
 }
 
 /**

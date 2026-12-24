@@ -115,7 +115,7 @@ export interface AzureProvisionResult {
 /** Where the app's values go. */
 const STORE = "Azure Key Vault";
 
-/** The cache of OpsCrew 0.2.17 in the infrastructure's state. */
+/** The cache of OpsCrew 0.2.17 in the infrastructure's state, whose outputs said nothing of it. */
 const EARLIER_CACHE = "azurerm_managed_redis.app";
 
 /** Where the app's values go: `connector` writes them. */
@@ -257,15 +257,21 @@ export async function runAzureProvision(
         })
       : connector;
   const before = await previousOutputs(options.engine, infraDir, deps.env);
-  // 0.2.17's infrastructure said nothing of the cache it made.
-  const cacheMade =
-    managedAddresses(before).cache !== undefined ||
-    (await stateAddresses(options.engine, infraDir, deps.env))?.includes(EARLIER_CACHE) === true;
+  const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
+  /** `outputs`, with where the cache of 0.2.17 is while the state has it. */
+  const withCache = (outputs: Record<string, unknown>) =>
+    held.includes(EARLIER_CACHE) && managedAddresses(outputs).cache === undefined
+      ? {
+          ...outputs,
+          cache_host: `amr-${plan.app.name}-${deps.paths.environment}.${target.region}.redis.azure.net`,
+          cache_port: 10_000,
+        }
+      : outputs;
   const values = await gatherManagedValues(deps, {
     plan,
     plugin,
     connector: vaultOf(before),
-    cacheMade,
+    outputs: withCache(before),
     region: target.region,
     appUrl: ({ app_fqdn: host }) =>
       typeof host === "string" && host !== "" ? `https://${host}` : undefined,
@@ -435,7 +441,7 @@ export async function runAzureProvision(
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, earlier, STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

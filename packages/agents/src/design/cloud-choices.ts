@@ -15,6 +15,12 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { managedDeployed } from "../shared/managed-cloud";
+import {
+  type ManagedPlace,
+  managedPlace,
+  NO_MOVE,
+  refuseOtherPlace,
+} from "../shared/managed-place";
 
 type CloudTarget = AwsTarget | AzureTarget | GcpTarget;
 type ApplyOverrides = NonNullable<ManagedCloudProviderDefinition["applyOverrides"]>;
@@ -97,6 +103,10 @@ function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined
   return { left: orText(left), target: { ...target, components } as CloudTarget };
 }
 
+/** What moving a deployed app to another compute does. */
+const DELETES =
+  "once you approve that plan, it deletes the service that runs now, with its address";
+
 export interface CloudChoices {
   /** What `plugin.applyOverrides` made of the target; absent when nothing was chosen. */
   readonly overridden?: ReturnType<ApplyOverrides>;
@@ -110,9 +120,10 @@ export interface CloudChoices {
 
 /**
  * Applies this design's `setFlags` to `target`, after the choices of the earlier plan they don't
- * change. A deployed app also stays in its region until `--set region=<region>` moves it, and on
- * its compute until `--set compute=<compute>` or another preset does.
- * @throws OpsCrewError `INVALID_INPUT` when a kept choice no longer fits, naming where it is.
+ * change. A deployed app also stays in its region, and its account or project, and on its compute
+ * until `--set compute=<compute>` or another preset moves it.
+ * @throws OpsCrewError `INVALID_INPUT` when a kept choice no longer fits, naming where it is, and
+ * `PHASE_PRECONDITION` for another region or project of a deployed app.
  */
 export async function applyCloudChoices(
   deps: Pick<PhaseDeps, "paths">,
@@ -138,6 +149,32 @@ export async function applyCloudChoices(
     earlier !== undefined && previous !== undefined && (await managedDeployed(deps.paths, previous))
       ? earlier
       : undefined;
+  // By the state, whatever the plan says since: an earlier design changed it for a deployed app.
+  const place: ManagedPlace =
+    deployed === undefined || previous === undefined
+      ? {}
+      : { region: deployed.region, ...(await managedPlace(deps.paths, previous)) };
+  const fixed = [
+    { kind: "region", paths: ["region", "pins.region"], runs: place.region },
+    { kind: "account", paths: ["pins.projectId"], runs: place.account },
+  ] as const;
+  const elsewhere = (flag: string) =>
+    fixed.find(
+      ({ paths, runs }) =>
+        runs !== undefined &&
+        (paths as readonly string[]).includes(pathOf(flag)) &&
+        chosenIn(flag) !== runs,
+    );
+  for (const flag of setFlags) {
+    const other = elsewhere(flag);
+    if (other?.runs === undefined || previous === undefined) continue;
+    refuseOtherPlace(deps, previous, {
+      kind: other.kind,
+      runs: other.runs,
+      now: chosenIn(flag),
+      names: "`--set` names",
+    });
+  }
   const given = new Set(setFlags.map(pathOf));
   if (given.has("region")) given.add("pins.region");
   // Another service for a component: what was chosen for the old one says nothing about it.
@@ -168,7 +205,15 @@ export async function applyCloudChoices(
       target.components[head] !== undefined
     );
   };
-  const listed = earlier === undefined ? [] : choicesOf(earlier).filter(stands);
+  const all = earlier === undefined ? [] : choicesOf(earlier).filter(stands);
+  const listed = all.flatMap((flag) => {
+    const other = elsewhere(flag);
+    return other === undefined
+      ? [flag]
+      : other.kind === "region"
+        ? []
+        : [`${pathOf(flag)}=${other.runs}`];
+  });
   const known = (path: string) => given.has(path) || listed.some((one) => pathOf(one) === path);
   const kept =
     deployed === undefined || deployed.choices !== undefined || otherPreset
@@ -181,13 +226,13 @@ export async function applyCloudChoices(
     );
   }
   if (
-    deployed !== undefined &&
-    deployed.region !== target.region &&
+    place.region !== undefined &&
+    place.region !== target.region &&
     ![...given, ...kept.map(pathOf)].includes("region")
   ) {
-    kept.unshift(`region=${deployed.region}`);
+    kept.unshift(`region=${place.region}`);
     lines.push(
-      `The app stays in ${deployed.region}, where its network and data are. \`--set region=${target.region}\` moves it: everything is made anew there, and its data isn't copied.`,
+      `The app stays in ${place.region}, where its network and data are. ${NO_MOVE.region}.`,
     );
   }
   // The compute an app runs on, with its settings: no choice of the user's, so the plan lists none.
@@ -208,9 +253,14 @@ export async function applyCloudChoices(
     }
   } else if (stays.length > 0) {
     lines.push(
-      `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: once you approve that plan, it deletes the service that runs now, with its address.`,
+      `The app stays on ${deployed?.compute}, where it runs. \`--set compute=${target.compute}\` moves it there: ${DELETES}.`,
     );
   }
+  /** The compute the design moves a deployed app to, if any. */
+  const moves = (to: string) => {
+    if (deployed === undefined || to === deployed.compute) return;
+    lines.push(`The app moves from ${deployed.compute} to ${to}: ${DELETES}.`);
+  };
   // The design's option says the preset.
   const choices = [...kept, ...setFlags].filter((flag) => !/^(pins\.|preset$)/.test(pathOf(flag)));
   const result = {
@@ -219,9 +269,14 @@ export async function applyCloudChoices(
     ...(deployed === undefined ? {} : { deployed }),
   };
   const flags = [...stays, ...kept, ...setFlags];
-  if (flags.length === 0) return result;
+  if (flags.length === 0) {
+    moves(target.compute);
+    return result;
+  }
   try {
-    return { ...result, overridden: input.applyOverrides({ target, setFlags: flags }) };
+    const overridden = input.applyOverrides({ target, setFlags: flags });
+    moves((overridden.target as CloudTarget).compute);
+    return { ...result, overridden };
   } catch (error) {
     const without = stays.length === 0 ? undefined : withoutUnreached(target, deployed);
     if (without !== undefined) {
@@ -235,10 +290,23 @@ export async function applyCloudChoices(
         // The first error says what doesn't fit.
       }
     }
-    if (kept.length === 0) throw error;
-    const own = isUserFacingError(error) && error.hint !== undefined ? `${error.hint} ` : "";
+    const own = isUserFacingError(error) && error.hint !== undefined ? [error.hint] : [];
+    const hint = [
+      ...own,
+      ...(deployed !== undefined &&
+      [errorText(error), ...own].some((text) => /--set compute(?:\.service)?=/.test(text)) &&
+      !own.some((text) => text.includes("with its address"))
+        ? [`The app runs on ${deployed.compute}, and another compute moves it: ${DELETES}.`]
+        : []),
+      ...(kept.length === 0
+        ? []
+        : [
+            `The earlier design's choices still count: ${listText(kept)}. Give another value with --set, or remove one from target.pins or target.choices in opscrew/plan.yaml, then run opscrew design again.`,
+          ]),
+    ];
+    if (hint.length === own.length) throw error;
     throw new OpsCrewError("INVALID_INPUT", errorText(error), {
-      hint: `${own}The earlier design's choices still count: ${listText(kept)}. Give another value with --set, or remove one from target.pins or target.choices in opscrew/plan.yaml, then run opscrew design again.`,
+      hint: hint.join(" "),
       cause: error,
     });
   }

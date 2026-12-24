@@ -491,6 +491,79 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
     await expect(denied.storedSecrets?.({ ...app, names: ["A"] })).rejects.toThrow(/HTTP 403/);
   });
 
+  it("says which permission is missing, and where to add it", async () => {
+    const refusal = (message: string) =>
+      connect(() => ({ status: 403, body: { error: { status: "PERMISSION_DENIED", message } } }));
+    const where = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
+    const denied = refusal("Permission 'run.services.get' denied on resource");
+    await expect(denied.connector.runningVariables?.(where)).rejects.toMatchObject({
+      message: expect.stringMatching(/HTTP 403/),
+      hint: expect.stringMatching(/run\.services\.get.*IAM.*acme-123/),
+    });
+    const off = refusal(
+      "Cloud Run Admin API has not been used in project 1 before or it is disabled",
+    );
+    await expect(off.connector.runningVariables?.(where)).rejects.not.toMatchObject({
+      hint: expect.stringContaining("run.services.get"),
+    });
+  });
+
+  it("reads what the user set on the service, and says the names of the rest", async () => {
+    // As `gcloud run services update --update-env-vars` and the console leave it.
+    const env = [
+      { name: "DATABASE_URL", value: PASSWORD },
+      { name: "MAIL_KEY", value: "not-asked-for" },
+      { name: "EMPTY", value: "" },
+      { name: "MINE", valueSource: { secretKeyRef: { secret: "mine", version: "latest" } } },
+      {
+        name: "KEY",
+        valueSource: { secretKeyRef: { secret: "opscrew_shop_prod_KEY", version: "latest" } },
+      },
+    ];
+    const stored: Record<string, string> = {
+      opscrew_shop_prod_MAIL_KEY: "another-one",
+      opscrew_shop_prod_MINE: "of-mine",
+      mine: "of-mine",
+    };
+    const { connector, literals } = connect((_method, url) => {
+      if (url.includes("run.googleapis.com"))
+        return { body: { template: { containers: [{ env }] } } };
+      const value = stored[/secrets\/([^/]+)\//.exec(url)?.[1] ?? ""];
+      if (value === undefined) return { status: 404 };
+      return url.endsWith(":access")
+        ? { body: { payload: { data: Buffer.from(value).toString("base64") } } }
+        : { body: { state: "ENABLED" } };
+    });
+    expect(await connector.earlierSecrets?.({ ...app, names: ["EMPTY", "DATABASE_URL"] })).toEqual([
+      { name: "DATABASE_URL", value: PASSWORD },
+    ]);
+    expect(literals).toContain(PASSWORD);
+    const running = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
+    // Neither an empty one, nor one that reads where OpsCrew keeps it now.
+    expect(await connector.runningVariables?.(running)).toEqual([
+      { name: "DATABASE_URL", state: "only-there" },
+      { name: "MAIL_KEY", state: "differs" },
+      { name: "MINE", state: "stored" },
+    ]);
+    expect(literals).toEqual(expect.arrayContaining(["another-one", "not-asked-for"]));
+    const settings = { MAIL_KEY: "not-asked-for", MINE: "x" };
+    const former = { DATABASE_URL: ["a", PASSWORD] };
+    expect(await connector.runningVariables?.({ ...running, settings, former })).toEqual([
+      { name: "DATABASE_URL", state: "former" },
+      { name: "MINE", state: "differs" },
+    ]);
+    // The state says that it runs: the wrong region or project, say.
+    const none = connect(() => ({ status: 404 })).connector;
+    expect(await none.runningVariables?.(running)).toBeUndefined();
+  });
+
+  it("makes a server only after what tells it from an earlier OpsCrew's", () => {
+    const { target } = design(["postgres"]);
+    expect(render(onServer(target))("compute.tf")).toContain(
+      "depends_on = [google_project_iam_member.deploy_reads_project]",
+    );
+  });
+
   it("reads what the running app still has under an earlier name, and hides it", async () => {
     const ref = (name: string, secret: string) => ({
       name,
@@ -512,6 +585,7 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
     );
     const names = ["PLAIN", "DATABASE_URL", "KEY", "EMPTY"];
     expect(await connector.earlierSecrets?.({ ...app, names })).toEqual([
+      { name: "PLAIN", value: "x" },
       { name: "DATABASE_URL", value: PASSWORD },
     ]);
     expect(literals).toContain(PASSWORD);

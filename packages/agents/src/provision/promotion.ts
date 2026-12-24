@@ -43,7 +43,12 @@ import { commandFlags } from "../environments/choice";
 import { moveShell } from "../move/shells";
 import { primaryServer } from "../replica/bootstrap";
 import { PROMOTE_COMMAND } from "../replica/commands";
-import { keptServiceSecrets, serverSwitches, withEnvChanges } from "../replica/env-switches";
+import {
+  createdSwitch,
+  keptServiceSecrets,
+  serverSwitches,
+  withEnvChanges,
+} from "../replica/env-switches";
 import { type PromotePause, pauseByHand } from "../replica/left-over";
 import { promotionOnBranch, promotionRecorded } from "../replica/stay-paused";
 import { assertValuesCurrent } from "../rotate/record";
@@ -83,6 +88,7 @@ import {
 } from "./publish";
 import { recordedRenderContext } from "./render";
 import {
+  copyEnvSecrets,
   deploySecretPlace,
   placeText,
   releaseDbEnvFile,
@@ -340,6 +346,7 @@ function unknownSettings(run: Run, names: readonly string[]): OpsCrewError {
 async function changedSecrets(run: Run): Promise<SecretChange> {
   const { deps, plan, before, github } = run;
   const switches = await serverSwitches(deps, before, plan);
+  const created = await createdSwitch(deps, before, plan);
   const passwords = await keptServiceSecrets(deps, plan);
   const files = switches.flatMap(({ server, files }) =>
     files.map(({ file, changes }) => ({ server, file, changes })),
@@ -418,8 +425,16 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
           ),
         };
   };
-  const set = files.flatMap(({ server, file, changes }): ChangedSecret[] => {
-    const { name, value } = secretOf(server, file);
+  // The copies on servers created on demand (100) have one of each together.
+  const copies =
+    created.length === 0
+      ? {}
+      : copyEnvSecrets(plan, { values: { app, build: {}, services: passwords } });
+  const changed = [
+    ...files.map(({ server, file, changes }) => ({ ...secretOf(server, file), changes })),
+    ...created.map(({ secret, changes }) => ({ name: secret, value: copies[secret], changes })),
+  ];
+  const set = changed.flatMap(({ name, value, changes }): ChangedSecret[] => {
     if (value === undefined) return [];
     deps.redactor.addLiteral(value, "deploy-secret");
     return [{ place: deploySecretPlace(plan, name), value, names: [...changes.keys()] }];

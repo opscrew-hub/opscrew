@@ -108,7 +108,10 @@ export async function rotateCloudAppSecrets(
   const flags = await commandFlags(root, environment, app);
   const database = names.length === 1 && names[0] === CLOUD_DATABASE;
   const keepsOld = options.undo !== true && options.dropPrevious !== true;
-  if (isCloudHost(plan) && database && keepsOld) return rotateHostDatabase(deps, plan);
+  if (isCloudHost(plan) && database && keepsOld) {
+    const { engine } = options;
+    return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
+  }
   if (isCloudHost(plan)) {
     throw notOnManagedCloud(
       plan,
