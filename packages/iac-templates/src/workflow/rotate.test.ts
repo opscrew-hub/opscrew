@@ -2216,7 +2216,7 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
             image: IMAGE,
             memoryMb: 128,
             envFrom: ["DB_SECRET"],
-          } as NonNullable<DeployPlan["companions"]>[number],
+          } as unknown as NonNullable<DeployPlan["companions"]>[number],
         ],
       };
       gameHost(["app.env", "db.env"]);

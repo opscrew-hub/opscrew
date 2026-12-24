@@ -825,7 +825,8 @@ describe("while OpsCrew holds a game with services on other servers (093)", () =
     expect(s.execute).not.toHaveBeenCalled();
     expect(new Set(paths)).toEqual(new Set([".snapshots/.held"]));
     expect(await socket.ask("stop")).toMatchObject({ ok: true });
-    expect(await socket.ask("status")).toMatchObject({ ok: true });
+    s.execute.mockResolvedValueOnce({ code: 3, stdout: "inactive\n" });
+    expect(await socket.ask("status")).toMatchObject({ ok: true, status: "exited" });
     // A hold that stops no start, then none.
     for (const free of ["encryption 1", undefined]) {
       hold = free;
