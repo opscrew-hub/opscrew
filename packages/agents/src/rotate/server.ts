@@ -12,7 +12,9 @@ import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
   appDir,
+  CREATED_DIR,
   CREATED_SET,
+  CREATED_SET_KEPT,
   copyServerEnvSecrets,
   createdSetEnvFiles,
   DEPLOY_PAUSED_VARIABLE,
@@ -377,7 +379,8 @@ async function requireCurrentStarts(
 }
 
 /**
- * The app's settings (`file` in its folder) on a server, as the deploy wrote them; never shown.
+ * The app's settings (`file` in its folder, or else the first of `others` that is there) on a server, as
+ * the deploy wrote them; never shown.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server has none (no deploy finished there).
  */
 async function readAppEnv(
@@ -387,10 +390,13 @@ async function readAppEnv(
   again: string,
   flags: string,
   file = "app.env",
+  others: readonly string[] = [],
 ): Promise<string> {
-  const result = await host.run(`[ -f ${file} ] || exit ${NO_APP_ENV}; cat ${file}`, {
-    timeoutMs: READ_TIMEOUT_MS,
-  });
+  const read =
+    others.length === 0
+      ? `[ -f ${file} ] || exit ${NO_APP_ENV}; cat ${file}`
+      : `for f in ${[file, ...others].join(" ")}; do if [ -f "$f" ]; then cat "$f"; exit 0; fi; done; exit ${NO_APP_ENV}`;
+  const result = await host.run(read, { timeoutMs: READ_TIMEOUT_MS });
   if (result.exitCode === NO_APP_ENV) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -712,6 +718,12 @@ async function envFilesWith(
 
 /** The created copies' settings on the app's server. */
 const CREATED_APP_ENV = `${CREATED_SET}/app.env`;
+/**
+ * Where else they are once a rotation has begun: as `rotate.sh` kept them, when it was cut off while it
+ * moved the new ones in; then as the last deploy uploaded them, when they went before it kept any. Each
+ * has the old or the new values, which is all that a rotation that goes on, or its undo, changes.
+ */
+const CREATED_APP_ENV_BEGUN = [`${CREATED_SET_KEPT}/app.env`, `${CREATED_DIR}/app.env`];
 
 /**
  * The same for the created copies, by their names in the app's folder on the app's server: one set
@@ -794,9 +806,11 @@ export async function rotateOnServer(
   const host = await rotateHost(deps, plan, server, options);
   let createdAppEnv: string | undefined;
   if (app && poolServers(plan).length > 0) {
-    const read = await host.run(`if [ -f ${CREATED_SET}/image ]; then cat ${CREATED_APP_ENV}; fi`, {
-      timeoutMs: READ_TIMEOUT_MS,
-    });
+    // The one `rotate.sh` kept: an earlier run of this was cut off while it moved the new one in.
+    const read = await host.run(
+      `for d in ${CREATED_SET} ${CREATED_SET_KEPT}; do if [ -f "$d/image" ]; then cat "$d/app.env"; exit; fi; done`,
+      { timeoutMs: READ_TIMEOUT_MS },
+    );
     if (read.exitCode !== 0) {
       throw hostFailure(deps, host, read, `read the created copies' settings (${CREATED_APP_ENV})`);
     }
@@ -1059,6 +1073,7 @@ async function runRotation(
           again,
           flags,
           CREATED_APP_ENV,
+          begun ? CREATED_APP_ENV_BEGUN : [],
         );
   const appFilesWith = async (side: "old" | "new") => ({
     ...(await envFilesWith(deps, plan, values, appEnv, side)),

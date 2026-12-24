@@ -88,8 +88,11 @@ const FINISHED = `${ROTATE_DIR}/finished`;
 /** The app's env file in its folder on the app's server, as the deploy writes it. */
 const APP_ENV = "app.env";
 
-/** {@link CREATED_SET} as it was before the rotation, whole: `.previous` for that folder. */
-const SET_KEPT = `${ROTATE_DIR}/created`;
+/**
+ * {@link CREATED_SET} as it was before the rotation, whole: `.previous` for that folder. While the
+ * rotation is unfinished it says what that folder held, also after a cut while a new one was moved in.
+ */
+export const CREATED_SET_KEPT = `${ROTATE_DIR}/created`;
 
 /** The plan as far as the names of its env files need it. */
 type EnvFilePlan = Pick<DeployPlan, "services"> &
@@ -398,7 +401,7 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * 1. deploys held ({@link RESTORE_HELD}, saying `rotation <hash>`), which the deploy refuses to run
  *    with;
  * 2. the current env files kept as `.previous` in {@link ROTATE_DIR}, and {@link CREATED_SET} with
- *    the created copies' as {@link SET_KEPT};
+ *    the created copies' as {@link CREATED_SET_KEPT};
  * 3. per step, `begin` in the service's container; a `restart` step's env file written, OpsCrew's
  *    agent created again where it runs ({@link reloadAgent}), and its service created again instead;
  * 4. the env files written (owner-only; the created copies' within their folder, which `app` then
@@ -450,17 +453,17 @@ export function renderRotateScript(
     setFiles.length === 0
       ? []
       : [
-          `rm -rf ${SET_KEPT}.new ${SET_KEPT}.out`,
-          `cp -R ${SET_KEPT} ${SET_KEPT}.new`,
+          `rm -rf ${CREATED_SET_KEPT}.new ${CREATED_SET_KEPT}.out`,
+          `cp -R ${CREATED_SET_KEPT} ${CREATED_SET_KEPT}.new`,
           ...(values === "old"
             ? []
             : setFiles.map(
                 (file) =>
-                  `printf '%s' "$rot_env_${number.get(file)}" | base64 -d > ${SET_KEPT}.new${file.slice(CREATED_SET.length)}`,
+                  `printf '%s' "$rot_env_${number.get(file)}" | base64 -d > ${CREATED_SET_KEPT}.new${file.slice(CREATED_SET.length)}`,
               )),
-          `if [ -d ${CREATED_SET} ]; then mv ${CREATED_SET} ${SET_KEPT}.out; fi`,
-          `mv ${SET_KEPT}.new ${CREATED_SET}`,
-          `rm -rf ${SET_KEPT}.out`,
+          `if [ -d ${CREATED_SET} ]; then mv ${CREATED_SET} ${CREATED_SET_KEPT}.out; fi`,
+          `mv ${CREATED_SET_KEPT}.new ${CREATED_SET}`,
+          `rm -rf ${CREATED_SET_KEPT}.out`,
           ...setFiles.map((file) => {
             const uploaded = `${CREATED_DIR}${file.slice(CREATED_SET.length)}`;
             return `if [ -f ${uploaded} ]; then cat ${file} > ${uploaded}; fi`;
@@ -488,7 +491,7 @@ export function renderRotateScript(
         ...files.map((file) => `cp ${file} ${previous(file)}`),
         ...(setFiles.length === 0
           ? []
-          : [`rm -rf ${SET_KEPT}`, `cp -R ${CREATED_SET} ${SET_KEPT}`]),
+          : [`rm -rf ${CREATED_SET_KEPT}`, `cp -R ${CREATED_SET} ${CREATED_SET_KEPT}`]),
       ],
     },
   ];
@@ -766,7 +769,7 @@ export function renderRotateScript(
     `rot_step=6; rot_what=${shellQuote("releasing the app's deploys")}`,
     `printf '%s\\n' "$rot_hash" > ${FINISHED}`,
     // The set before the last deploy has the old values too, and a finished rotation has no undo.
-    ...(setFiles.length === 0 ? [] : [`rm -rf ${SET_KEPT} ${CREATED_SET_PREVIOUS}`]),
+    ...(setFiles.length === 0 ? [] : [`rm -rf ${CREATED_SET_KEPT} ${CREATED_SET_PREVIOUS}`]),
     `rm -f ${STATE} ${files.map(previous).join(" ")}`,
     unhold,
     'rot_what=""',
@@ -1039,7 +1042,7 @@ export function renderRotateScript(
       ]),
     ),
     `  rot_what=${shellQuote("releasing the app's deploys")}`,
-    ...(setFiles.length === 0 ? [] : [`  rm -rf ${SET_KEPT}`]),
+    ...(setFiles.length === 0 ? [] : [`  rm -rf ${CREATED_SET_KEPT}`]),
     `  ${unhold}`,
     `  rm -f ${files.map(previous).join(" ")} ${STATE}`,
     '  rot_what=""',
