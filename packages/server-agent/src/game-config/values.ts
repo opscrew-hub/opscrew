@@ -87,7 +87,7 @@ const HARMLESS_SESSION = new RegExp(`(^|[/.])(?:${HARMLESS_SESSIONS.join("|")})$
 /**
  * True when `name` is secret-shaped: the rule of `@opscrew/plan-schema`'s `isSecretGameConfigKey`
  * (a secret word anywhere, or a name part, split at punctuation and camelCase, that is a secret
- * token or ends in `PASS` or `PW`; {@link HARMLESS_SESSIONS} are not).
+ * token or ends in `PASS` or `PW`; {@link HARMLESS_SESSIONS} and the part `BYPASS` are not).
  */
 export function isSecretConfigName(name: string): boolean {
   const lower = name.toLowerCase();
@@ -99,7 +99,12 @@ export function isSecretConfigName(name: string): boolean {
     .split(/[^A-Za-z0-9]+/)
     .filter((part) => part.length > 0)
     .map((part) => part.toUpperCase())
-    .some((part) => SECRET_KEY_TOKENS.has(part) || part.endsWith("PASS") || part.endsWith("PW"));
+    .some(
+      (part) =>
+        SECRET_KEY_TOKENS.has(part) ||
+        (part.endsWith("PASS") && part !== "BYPASS") ||
+        part.endsWith("PW"),
+    );
 }
 
 /**

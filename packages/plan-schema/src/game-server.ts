@@ -751,7 +751,8 @@ export const SECRET_GAME_CONFIG_KEY_SUBSTRINGS: readonly string[] = SECRET_KEY_S
  * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`,
  * `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`,
  * `CERT`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`, or any name part ending in `PASS` or `PW`).
- * The names of {@link HARMLESS_SESSION_NAMES} are not.
+ * The names of {@link HARMLESS_SESSION_NAMES} are not, nor is the name part `BYPASS`, as in
+ * `Bypass_Buildable_Placement`. Only a whole part counts: `lobbypass` is a password.
  */
 export function isSecretGameConfigKey(key: string): boolean {
   return holdsSecretWord(withoutHarmlessSession(key));
@@ -761,8 +762,16 @@ function holdsSecretWord(name: string): boolean {
   const lower = name.toLowerCase();
   if (SECRET_KEY_SUBSTRINGS.some((sub) => lower.includes(sub))) return true;
   return keyTokens(name).some(
-    (token) => SECRET_KEY_TOKENS.has(token) || token.endsWith("PASS") || token.endsWith("PW"),
+    (token) =>
+      SECRET_KEY_TOKENS.has(token) ||
+      (token.endsWith("PASS") && token !== "BYPASS") ||
+      token.endsWith("PW"),
   );
+}
+
+/** The same for a control's parameter, which is no setting of a game, so `bypass` counts too. */
+export function isSecretGameControlParam(name: string): boolean {
+  return isSecretGameConfigKey(name) || keyTokens(name).includes("BYPASS");
 }
 
 /**
@@ -2821,7 +2830,7 @@ export const GameControlSchema = z
             "must be a name such as durationSeconds: a lowercase letter, then up to 31 letters and digits",
           )
           .refine(
-            (name) => !isSecretGameConfigKey(name),
+            (name) => !isSecretGameControlParam(name),
             "looks like a secret or credential, and a control never takes one; rename the parameter",
           ),
         GameControlParamSchema,
