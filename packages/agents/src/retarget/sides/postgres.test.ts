@@ -8,7 +8,7 @@ import {
   parseTar,
 } from "@opscrew/connector-docker/testing";
 import type { DockerTransport } from "@opscrew/contracts";
-import { errorMessage } from "@opscrew/core";
+import { errorMessage, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES, loginsLoad } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
@@ -183,7 +183,13 @@ function fakeSide(project: string) {
     carrier: volumeCarrier(client, IMAGES.busybox.ref),
     close: async () => {},
   };
-  const db: MovePostgres = { app: APP, project, service: "db", password: PASSWORD };
+  const db: MovePostgres = {
+    app: APP,
+    project,
+    service: "db",
+    password: PASSWORD,
+    redact: new Redactor().redact,
+  };
   return { fake, docker, db, uploads, ran, restored, database };
 }
 
@@ -385,6 +391,16 @@ describe("Postgres in a move", () => {
     expect(text).not.toContain(PASSWORD);
     expect(text).not.toContain("Failing row");
     expect(old.fake.containers.size).toBe(0);
+  });
+
+  it("masks a secret at the cut of Postgres's message before shortening it", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(287)} ${secret} end`;
+    const old = fakeSide("example-app");
+    old.database.stderr = text;
+    const error = await dumpPostgres(old.docker, old.db).catch((caught: unknown) => caught);
+    expect(errorMessage(error)).toContain("[REDACTED");
+    expect(errorMessage(error)).not.toContain("ghp_");
   });
 
   it("removes a one-off container that holds the password file when the archive PUT or the wait fails", async () => {

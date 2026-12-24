@@ -37,7 +37,7 @@ import {
 import { requireNoOtherHold } from "../snapshot/other-hold";
 import { reloginOn, restoreOn } from "../snapshot/restore";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
-import { bucketAbout, copyToServer, offsiteNoun } from "../snapshot/restore-offsite";
+import { bucketAbout, copyToServer, hideIdentity, offsiteNoun } from "../snapshot/restore-offsite";
 import type { SnapshotRun } from "../snapshot/run";
 import { SERVER_SNAPSHOTS } from "../snapshot/store";
 import {
@@ -482,6 +482,7 @@ async function approvedCopy(ctx: Restoring, before: RestoreRecord | undefined, i
   const { deps, plan, services } = session;
   const { empty } = moveOf(session);
   const identity = session.identity ?? "";
+  hideIdentity(run, identity);
   deps.reporter.step(`Reading the copy ${id} in the off-server ${offsiteNoun(plan)}`);
   if (snapshotOffsiteOf(plan) === undefined) {
     throw refused(

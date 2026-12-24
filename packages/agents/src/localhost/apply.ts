@@ -8,7 +8,7 @@
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import { OpsCrewError, type Redactor, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import {
   initStepsFor,
   type LocalhostSite,
@@ -47,9 +47,13 @@ const SCRIPT_TIMEOUT_MS = 30 * 60_000;
 /** The health check's tries after the switch, 3 seconds apart. */
 const HEALTH_TRIES = 10;
 
-/** The last lines of a script's output, without GitHub Actions' `::error::` markers. */
-function outputTail(result: { stdout: string; stderr: string }): string {
-  const lines = `${result.stdout}\n${result.stderr}`
+/** The last lines of a script's redacted output, without GitHub Actions' `::error::` markers. */
+function outputTail(
+  redactor: Pick<Redactor, "redact">,
+  result: { stdout: string; stderr: string },
+): string {
+  const lines = redactor
+    .redact(`${result.stdout}\n${result.stderr}`)
     .split(/\r?\n/)
     .map((line) => line.replace(/^::(?:error|warning|notice)::/, "").trimEnd())
     .filter((line) => line !== "");
@@ -90,7 +94,7 @@ async function buildImage(
     throw new OpsCrewError(
       "COMMAND_FAILED",
       deps.redactor.redact(
-        `Docker could not build the app's image from ${dockerfile} on this computer. Nothing of the running stack was changed:\n${outputTail(result)}`,
+        `Docker could not build the app's image from ${dockerfile} on this computer. Nothing of the running stack was changed:\n${outputTail(deps.redactor, result)}`,
       ),
       {
         hint: "Fix the build error above (it is the same build GitHub Actions runs), then run `opscrew provision` again.",
@@ -355,7 +359,7 @@ export async function heldByRotation(
  * check fails, the rollback script puts the version that ran back. Returns how it ended.
  */
 export async function switchTo(
-  deps: Pick<PhaseDeps, "paths">,
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
   input: {
     exec: RemoteExec;
     local: ReturnType<typeof computer>;
@@ -399,7 +403,7 @@ export async function switchTo(
   );
   return {
     healthy: false,
-    ...(start.exitCode !== 0 ? { startFailed: outputTail(start) } : {}),
+    ...(start.exitCode !== 0 ? { startFailed: outputTail(deps.redactor, start) } : {}),
     back: back.stdout.trim().split(/\r?\n/).pop(),
   };
 }

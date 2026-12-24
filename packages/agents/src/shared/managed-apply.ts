@@ -4,7 +4,7 @@
  * checks it here before anything follows the apply (secrets, DNS records, success messages).
  */
 import type { IacApplyResult } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, redactOutput } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
 
 export interface ManagedApplyOutcome {
@@ -57,7 +57,7 @@ export async function requireManagedApplySucceeded(
     );
   }
 
-  const log = lastLines(deps.redactor.redact(result.log));
+  const log = lastLines(redactOutput(result.log, deps.redactor.redact));
   if (operation === "destroy") {
     const head = `Destroying the ${provider} deployment ${appName} failed part-way. Some of its resources may already be deleted while others remain and are still billed.`;
     throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {

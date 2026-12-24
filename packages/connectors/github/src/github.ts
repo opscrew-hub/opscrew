@@ -300,6 +300,8 @@ export interface WorkflowRun {
   htmlUrl: string;
   headSha: string;
   createdAt: string;
+  /** When GitHub last changed the run (when it says, as it does): for a completed one, its end. */
+  updatedAt?: string;
   /** 1 for the first attempt, then one more for each re-run (when GitHub says, as it does). */
   attempt?: number;
   /** The head commit's message and time, when GitHub gives them. */
@@ -372,6 +374,7 @@ const RunSchema = z.looseObject({
   html_url: z.string(),
   head_sha: z.string(),
   created_at: z.string(),
+  updated_at: z.string().optional(),
   run_attempt: z.number().int().positive().optional(),
   head_commit: HeadCommitSchema,
 });
@@ -717,6 +720,7 @@ function toWorkflowRun(run: z.infer<typeof RunSchema>): WorkflowRun {
     htmlUrl: run.html_url,
     headSha: run.head_sha,
     createdAt: run.created_at,
+    ...(run.updated_at !== undefined ? { updatedAt: run.updated_at } : {}),
     ...(run.run_attempt !== undefined ? { attempt: run.run_attempt } : {}),
     ...headCommitOf(run.head_commit),
   };
@@ -1257,8 +1261,11 @@ export class GitHubClient {
     return `${prefix}/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
   }
 
-  /** The commit the branch points to, or `undefined` when GitHub has no such branch. */
-  async #branchHead(owner: string, repo: string, branch: string): Promise<string | undefined> {
+  /**
+   * The commit the branch points to, or `undefined` when GitHub has no such branch (read-only;
+   * Contents: read).
+   */
+  async branchHead(owner: string, repo: string, branch: string): Promise<string | undefined> {
     const what = `check whether the branch ${branch} exists`;
     const ref = await this.#request(
       "GET",
@@ -1303,7 +1310,7 @@ export class GitHubClient {
         `The branch ${branch} already exists in ${owner}/${repo}, so OpsCrew did not create it again.`,
         { hint: `OpsCrew creates ${branch} only when it is missing; it never overwrites it.` },
       );
-    if ((await this.#branchHead(owner, repo, branch)) !== undefined) throw exists();
+    if ((await this.branchHead(owner, repo, branch)) !== undefined) throw exists();
     const what = `create the branch ${branch}`;
     const commit = await this.#orphanCommit(input, what);
     const created = await this.#request("POST", `/repos/${owner}/${repo}/git/refs`, what, {
@@ -1312,7 +1319,7 @@ export class GitHubClient {
     });
     if (created.status === 422) {
       // Someone created it meanwhile, or GitHub refused to (a ruleset may forbid it).
-      if ((await this.#branchHead(owner, repo, branch)) !== undefined) throw exists();
+      if ((await this.branchHead(owner, repo, branch)) !== undefined) throw exists();
       throw refusedRef(created.json, `create the branch ${branch}`, branch, owner, repo);
     }
     return { commit };
@@ -1336,7 +1343,7 @@ export class GitHubClient {
         `The branch ${branch} does not exist in ${owner}/${repo}, so OpsCrew has nothing to replace.`,
         { hint: `Create ${branch} instead; OpsCrew replaces only a branch that exists.` },
       );
-    const previous = await this.#branchHead(owner, repo, branch);
+    const previous = await this.branchHead(owner, repo, branch);
     if (previous === undefined) throw missing();
     const what = `replace the branch ${branch}`;
     const commit = await this.#orphanCommit(input, what);
@@ -1348,7 +1355,7 @@ export class GitHubClient {
     );
     if (updated.status === 422) {
       // Gone meanwhile, or still there and GitHub refused the forced update.
-      if ((await this.#branchHead(owner, repo, branch)) === undefined) throw missing();
+      if ((await this.branchHead(owner, repo, branch)) === undefined) throw missing();
       throw refusedRef(updated.json, `force-update the branch ${branch}`, branch, owner, repo);
     }
     return { commit, previous };
@@ -1365,7 +1372,7 @@ export class GitHubClient {
         "Deleting a branch needs a repository and a branch name.",
       );
     }
-    if ((await this.#branchHead(owner, repo, branch)) === undefined) return "absent";
+    if ((await this.branchHead(owner, repo, branch)) === undefined) return "absent";
     const deleted = await this.#request(
       "DELETE",
       `/repos/${owner}/${repo}/git/${GitHubClient.#refPath("refs", branch)}`,
@@ -1374,7 +1381,7 @@ export class GitHubClient {
     );
     if (deleted.status !== 422) return "deleted";
     // Gone meanwhile, or still there and GitHub refused to delete it.
-    if ((await this.#branchHead(owner, repo, branch)) === undefined) return "absent";
+    if ((await this.branchHead(owner, repo, branch)) === undefined) return "absent";
     throw refusedRef(deleted.json, `delete the branch ${branch}`, branch, owner, repo);
   }
 
@@ -1396,7 +1403,7 @@ export class GitHubClient {
         "Reading a branch needs a repository, a branch name and one file name at the root.",
       );
     }
-    const head = await this.#branchHead(owner, repo, branch);
+    const head = await this.branchHead(owner, repo, branch);
     if (head === undefined) return false;
     const base = `/repos/${owner}/${repo}/git`;
     const what = `read the branch ${branch}`;

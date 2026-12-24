@@ -1,3 +1,4 @@
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 // Types only: the SDK itself is loaded on the first phase (`loadClaudeAgentSdk`).
 import type {
@@ -6,6 +7,8 @@ import type {
   HookJSONOutput,
   Options,
   PermissionResult,
+  PostToolUseFailureHookInput,
+  PostToolUseHookInput,
   SDKMessage,
   SDKResultError,
   SDKResultMessage,
@@ -15,6 +18,7 @@ import {
   type ApprovalRequest,
   type AuditLog,
   BUILTIN_TOOLS,
+  type CommandRunner,
   type FetchLike,
   type PhaseName,
   type PhaseRequest,
@@ -25,21 +29,36 @@ import {
   type ToolPolicy,
 } from "@opscrew/contracts";
 import {
+  canonicalJson,
   errorMessage,
   errorText,
+  executeBuiltinTool,
   isRecord,
   modelOutputMismatch,
+  NodeCommandRunner,
   PROFILE_TOOLS,
+  placeholderProblem,
   redactDeep,
+  redactKeyLinesIn,
+  redactOutput,
   resolveAnthropicOidcConfig,
   type SecretRegistrar,
   STRUCTURED_OUTPUT_TOOL,
   sanitizeAgentEnv,
+  type ToolExecResult,
+  UNMASKED_RESULT,
   validateOidcBaseUrl,
 } from "@opscrew/core";
 import { z } from "zod";
+import { BASH_ENV, BASH_SERVER, BASH_TOOL, type BashServerSdk, bashServer } from "./bash-tool";
 import { type AnthropicOidcTokenFileHandle, startAnthropicOidcTokenFile } from "./oidc";
-import { type ClaudeAgentSdkOptions, loadClaudeAgentSdk } from "./sdk";
+import {
+  CLAUDE_AGENT_SDK,
+  CLAUDE_AGENT_SDK_VERSION,
+  type ClaudeAgentSdkOptions,
+  type ClaudeSdk,
+  loadClaudeAgentSdk,
+} from "./sdk";
 
 /** The subset of the SDK's `query()` the runtime uses; `typeof query` satisfies it. */
 export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
@@ -50,6 +69,8 @@ interface RuntimeOptions {
   audit: AuditLog;
   /** Applied to prompts, streamed events, tool results and final text (normally `Redactor.redact`). */
   redact: (text: string) => string;
+  /** {@link redact} that keeps a text's lines (normally `lineRedactor(redactor)`). */
+  redactLines?: (text: string) => string;
   /** Asked when the policy returns `ask`. Without it, such calls are denied. */
   approvals?: { request(request: ApprovalRequest): Promise<{ approved: boolean }> };
   costLedger?: {
@@ -63,16 +84,18 @@ interface RuntimeOptions {
   fetch?: FetchLike;
   /** Registers freshly minted OIDC tokens with the caller's redactor. */
   onSecret?: SecretRegistrar;
+  /** Runs the agent's shell commands. Default: `NodeCommandRunner`. */
+  runner?: CommandRunner;
   /** Refresh interval (ms) for `ANTHROPIC_IDENTITY_TOKEN_FILE` (defaults to 2 minutes). */
   refreshIntervalMs?: number;
 }
 
 /**
  * The runtime's options, with how it reaches the SDK: `sdk` finds (or installs) it on the first
- * phase, `queryFn` replaces it in tests.
+ * phase; `queryFn` (and `sdkTools`, for a phase with `Bash`) replaces it in tests.
  */
 export type ClaudeAgentRuntimeOptions = RuntimeOptions &
-  ({ sdk: ClaudeAgentSdkOptions } | { queryFn: QueryFn });
+  ({ sdk: ClaudeAgentSdkOptions } | { queryFn: QueryFn; sdkTools?: BashServerSdk });
 
 /** SDK tools OpsCrew agents never get, disallowed explicitly as defence in depth. */
 const ALWAYS_DISALLOWED = [
@@ -83,6 +106,8 @@ const ALWAYS_DISALLOWED = [
   "Task",
   "Agent",
   "KillShell",
+  // Claude Code's own Bash is replaced by OpsCrew's (`bashServer`).
+  "Bash",
   "Skill",
   "SlashCommand",
   "ExitPlanMode",
@@ -103,8 +128,26 @@ const CREDENTIAL_HINT =
  */
 export const PRE_TOOL_USE_TIMEOUT_SECONDS = 30 * 60;
 
-/** Seconds for the post-tool hooks: redacting one tool result and one audit append. */
-export const POST_TOOL_USE_TIMEOUT_SECONDS = 60;
+/**
+ * Seconds the SDK waits for the post-tool hooks: far more than {@link POST_TOOL_USE_LIMIT_SECONDS},
+ * so OpsCrew always answers first.
+ */
+export const POST_TOOL_USE_TIMEOUT_SECONDS = 10 * 60;
+
+/** Seconds for redacting one tool result and one audit append. */
+const POST_TOOL_USE_LIMIT_SECONDS = 60;
+
+const UNMASKED_ERROR =
+  "OpsCrew stopped because it could not mask what a tool returned, so the agent does not get it. Run the command again; if it stops at the same place, report it with `opscrew bug-report`.";
+
+/** The largest file masked as a whole for a read of a part of it. */
+const MAX_WHOLE_READ_BYTES = 2 * 1024 * 1024;
+
+/** How long a phase that ends waits for Claude Code's report of a result it was given. */
+const REPORT_WAIT_MS = 10_000;
+
+/** How long a phase that ends waits for a call that does not return. */
+const CALL_WAIT_MS = 30_000;
 
 const UNGATED_ERROR =
   "OpsCrew stopped because a tool ran without passing its safety gate. This usually means " +
@@ -118,6 +161,15 @@ type Gate =
   | { allowed: true; decision: "allow" | "approved" }
   | { allowed: false; decision: "deny" | "refused"; reason: string };
 
+/** The gate's decision on one call, with the call it is for. */
+interface Decided {
+  readonly tool: string;
+  readonly input: unknown;
+  readonly gate: Promise<Gate>;
+  /** Set once OpsCrew's Bash ran it. */
+  used?: true;
+}
+
 /**
  * `AgentRuntime` backed by the Claude Agent SDK (FR-010). Every tool call passes through the tool
  * policy once, in a pre-tool-use hook that nothing auto-approves around (the permission callback
@@ -128,7 +180,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
   readonly id = "claude-agent-sdk";
   readonly #options: ClaudeAgentRuntimeOptions;
   readonly #defaultModel: string;
-  #query: Promise<QueryFn> | undefined;
+  #sdk: Promise<ClaudeSdk> | undefined;
 
   constructor(options: ClaudeAgentRuntimeOptions) {
     this.#options = options;
@@ -165,7 +217,7 @@ export class ClaudeAgentRuntime implements AgentRuntime {
   async runPhase<T>(request: PhaseRequest<T>): Promise<PhaseResult<T>> {
     return new PhaseRun(
       this.#options,
-      () => this.#loadQuery(),
+      () => this.#loadSdk(),
       this.#defaultModel,
       this.#env(),
       request,
@@ -176,26 +228,38 @@ export class ClaudeAgentRuntime implements AgentRuntime {
     return this.#options.env ?? process.env;
   }
 
-  /** The SDK's `query`, loaded once per runtime (an install the user refused is not asked again). */
-  #loadQuery(): Promise<QueryFn> {
+  /** The SDK, loaded once per runtime (an install the user refused is not asked again). */
+  #loadSdk(): Promise<ClaudeSdk> {
     const options = this.#options;
-    this.#query ??=
+    this.#sdk ??=
       "queryFn" in options
-        ? Promise.resolve(options.queryFn)
+        ? Promise.resolve({ query: options.queryFn, ...options.sdkTools })
         : loadClaudeAgentSdk(options.sdk, this.#env());
-    return this.#query;
+    return this.#sdk;
   }
 }
 
 /** State and behaviour for one `runPhase` call. */
 class PhaseRun<T> {
-  readonly #gates = new Map<string, Promise<Gate>>();
+  /** The decisions on the calls in progress and on the denied ones, by tool-use id. */
+  readonly #gates = new Map<string, Decided>();
   #sessionId: string | undefined;
   #model: string | undefined;
   #lastText = "";
   #refused = false;
-  /** Set when a tool ran without an allowing gate decision; the phase is stopped. */
-  #ungated = false;
+  /** Why the phase was stopped: a tool ran without its gate, or a result could not be masked. */
+  #stopped: string | undefined;
+  /** Set once the phase is to end early: no further call is allowed. */
+  #ending = false;
+  /**
+   * The calls Claude Code did not report the result of yet, by tool-use id: running, or returned,
+   * its result masked now or given to Claude Code.
+   */
+  readonly #open = new Map<string, "running" | "returned">();
+  /** The timers of {@link REPORT_WAIT_MS}, by tool-use id. */
+  readonly #reports = new Map<string, NodeJS.Timeout>();
+  /** The timer of {@link CALL_WAIT_MS}. */
+  #callWait: NodeJS.Timeout | undefined;
   #controller: AbortController | undefined;
   /** Active `ANTHROPIC_IDENTITY_TOKEN_FILE` path for this phase; never readable by agent tools. */
   #tokenFilePath: string | undefined;
@@ -204,7 +268,7 @@ class PhaseRun<T> {
 
   constructor(
     private readonly options: ClaudeAgentRuntimeOptions,
-    private readonly loadQuery: () => Promise<QueryFn>,
+    private readonly loadSdk: () => Promise<ClaudeSdk>,
     private readonly defaultModel: string,
     private readonly env: Record<string, string | undefined>,
     private readonly request: PhaseRequest<T>,
@@ -214,7 +278,7 @@ class PhaseRun<T> {
     const { request } = this;
     const controller = new AbortController();
     this.#controller = controller;
-    const onAbort = () => controller.abort();
+    const onAbort = () => this.#end();
     if (this.#isAborted()) return this.#finish(this.#aborted());
     request.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -271,9 +335,9 @@ class PhaseRun<T> {
     let result: SDKResultMessage | undefined;
     let failure: PhaseResult<T> | undefined;
     try {
-      let query: QueryFn;
+      let sdk: ClaudeSdk;
       try {
-        query = await this.loadQuery();
+        sdk = await this.loadSdk();
       } catch (error) {
         return this.#finish(
           this.#failed(
@@ -283,32 +347,35 @@ class PhaseRun<T> {
       }
 
       try {
-        const stream = query({
+        const stream = sdk.query({
           prompt: this.#redact(request.prompt),
-          options: this.buildOptions(controller, effectiveEnv),
+          options: this.buildOptions(controller, sdk, effectiveEnv),
         });
         for await (const message of stream) {
           if (message.type === "result") result = message;
           else this.#observe(message);
-          if (this.#ungated) break;
+          if (this.#ending && this.#open.size === 0) break;
         }
       } catch (error) {
         failure =
-          this.#ungated || this.#isAborted() || isAbortError(error)
+          this.#stopped !== undefined || this.#isAborted() || isAbortError(error)
             ? this.#aborted()
             : this.#failed(`The Claude agent failed: ${errorMessage(error)}`);
       }
     } finally {
       request.signal?.removeEventListener("abort", onAbort);
+      clearTimeout(this.#callWait);
+      for (const timer of this.#reports.values()) clearTimeout(timer);
       await tokenFile?.stop();
       this.#tokenFilePath = undefined;
       this.#cacheDirPath = undefined;
     }
 
-    if (this.#ungated) {
-      return this.#finish({ ...this.#empty(), stopReason: "error", error: UNGATED_ERROR });
+    if (this.#stopped !== undefined) {
+      return this.#finish({ ...this.#empty(), stopReason: "error", error: this.#stopped });
     }
     if (failure !== undefined) return this.#finish(failure);
+    if (this.#ending) return this.#finish(this.#aborted());
     if (result === undefined) {
       return this.#finish(
         this.#isAborted()
@@ -328,6 +395,7 @@ class PhaseRun<T> {
   /** The SDK options for this request. Exposed for tests through the injected `queryFn`. */
   buildOptions(
     controller: AbortController,
+    sdk: Partial<BashServerSdk>,
     env: Record<string, string | undefined> = this.env,
   ): Options {
     const { request } = this;
@@ -335,6 +403,7 @@ class PhaseRun<T> {
     const builtins = profileTools.filter(
       (name) => request.builtinTools === undefined || request.builtinTools.includes(name),
     );
+    const native = builtins.filter((name) => name !== "Bash");
     const systemPrompt = this.#redact(request.systemPrompt);
 
     // One gate (constitution I): the PreToolUse hook (no matcher) decides every call, built-in
@@ -351,9 +420,9 @@ class PhaseRun<T> {
         request.profile === "edit-repo"
           ? { type: "preset", preset: "claude_code", append: systemPrompt }
           : systemPrompt,
-      tools: [...builtins],
+      tools: native,
       disallowedTools: [
-        ...BUILTIN_TOOLS.filter((name) => !builtins.includes(name)),
+        ...BUILTIN_TOOLS.filter((name) => name !== "Bash" && !native.includes(name)),
         ...ALWAYS_DISALLOWED,
       ],
       permissionMode: "default",
@@ -367,8 +436,28 @@ class PhaseRun<T> {
       },
       settingSources: [],
       strictMcpConfig: true,
-      env: sanitizeAgentEnv(env),
+      // Files reach the model only through tool calls.
+      env: {
+        ...sanitizeAgentEnv(env),
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+        ...(builtins.includes("Bash") ? BASH_ENV : {}),
+      },
     };
+    if (builtins.includes("Bash")) {
+      const { createSdkMcpServer, tool } = sdk;
+      if (createSdkMcpServer === undefined || tool === undefined) {
+        throw new Error(
+          `the Claude Agent SDK installed here is not the version OpsCrew needs, ${CLAUDE_AGENT_SDK_VERSION}, so it cannot hold OpsCrew's Bash tool. Run \`npm install ${CLAUDE_AGENT_SDK}@${CLAUDE_AGENT_SDK_VERSION}\` where it is installed (add -g for a global install), then run OpsCrew again`,
+        );
+      }
+      options.mcpServers = {
+        [BASH_SERVER]: bashServer({ createSdkMcpServer, tool }, (input, id, signal) =>
+          this.#runBash(input, id, env, signal, controller.signal),
+        ),
+      };
+      // A call of `Bash` by its usual name reaches OpsCrew's.
+      options.toolAliases = { Bash: BASH_TOOL };
+    }
     if (request.maxTurns !== undefined) options.maxTurns = request.maxTurns;
     if (request.maxBudgetUsd !== undefined) options.maxBudgetUsd = request.maxBudgetUsd;
     if (request.effort !== undefined) options.effort = request.effort;
@@ -388,6 +477,43 @@ class PhaseRun<T> {
   // Tool gating
   // -------------------------------------------------------------------------------------------
 
+  /**
+   * Runs a `Bash` call the gate allowed, once: the same command with the same time limit. Any other
+   * call is refused and stops the phase.
+   */
+  async #runBash(
+    input: Record<string, unknown>,
+    toolUseId: string | undefined,
+    env: Record<string, string | undefined>,
+    ...signals: Array<AbortSignal | undefined>
+  ): Promise<ToolExecResult> {
+    const decided = toolUseId === undefined ? undefined : this.#gates.get(toolUseId);
+    if (this.#ending) return { ok: false, output: "The phase is ending." };
+    const own =
+      decided?.tool === "Bash" && decided.used !== true && sameCommand(decided.input, input);
+    if (own) decided.used = true;
+    const gate = own ? await decided.gate : undefined;
+    if (gate?.allowed !== true) {
+      await this.#stopUngated("Bash", describeInput("Bash", input), gate);
+      return { ok: false, output: UNGATED_ERROR };
+    }
+    const redact = (text: string) => this.#redact(text);
+    const result = await executeBuiltinTool("Bash", input, {
+      projectRoot: this.request.projectRoot,
+      env,
+      runner: this.options.runner ?? new NodeCommandRunner(),
+      signal: AbortSignal.any(signals.filter((signal) => signal !== undefined)),
+      redact,
+    });
+    try {
+      const output: unknown = redact(result.output);
+      if (typeof output === "string") return { ok: result.ok, output };
+    } catch {
+      // The result is not shown then.
+    }
+    return { ok: false, output: UNMASKED_RESULT };
+  }
+
   readonly #preToolUse: HookCallback = async (
     input,
     toolUseId,
@@ -395,12 +521,13 @@ class PhaseRun<T> {
   ): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
     this.#sessionId ??= input.session_id;
-    const gate = await this.#gate(
-      input.tool_name,
-      input.tool_input,
-      input.tool_use_id ?? toolUseId,
-      signal,
-    );
+    const tool = toolName(input.tool_name);
+    const id = input.tool_use_id ?? toolUseId;
+    const gate = this.#gates.has(id ?? "")
+      ? await this.#denyRepeatedId(tool, input.tool_input)
+      : await this.#gate(tool, input.tool_input, id, signal);
+    // Bash masks its own result.
+    if (gate.allowed && id !== undefined && tool !== "Bash") this.#open.set(id, "running");
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -412,58 +539,159 @@ class PhaseRun<T> {
     };
   };
 
-  readonly #canUseTool: CanUseTool = async (toolName, input, { toolUseID }) => {
-    const gate = await this.#gate(toolName, input, toolUseID);
+  readonly #canUseTool: CanUseTool = async (name, input, { toolUseID }) => {
+    const tool = toolName(name);
+    const decided = this.#gates.get(toolUseID);
+    const same =
+      decided === undefined ||
+      (decided.tool === tool && canonicalJson(decided.input) === canonicalJson(input));
+    const gate = same
+      ? await this.#gate(tool, input, toolUseID)
+      : await this.#denyRepeatedId(tool, input);
     const decision: PermissionResult = gate.allowed
       ? { behavior: "allow", updatedInput: input }
       : { behavior: "deny", message: gate.reason };
     return decision;
   };
 
-  readonly #postToolUse: HookCallback = async (input): Promise<HookJSONOutput> => {
+  /**
+   * After a call: the audit line and the masked result. When masking fails or the phase is ending,
+   * Claude Code gets {@link withheld} in its place and stops.
+   */
+  readonly #postToolUse: HookCallback = async (input, _id, { signal }): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") {
       return {};
     }
+    const id = input.tool_use_id;
+    this.#open.set(id, "returned");
+    const deadline = performance.now() + POST_TOOL_USE_TIMEOUT_SECONDS * 1000;
+    // Nobody waits for the answer any more: the phase ends at once.
+    const onAbort = () => {
+      if (!this.#ending) this.#stopped = UNMASKED_ERROR;
+      this.#ending = true;
+      this.#controller?.abort();
+    };
+    if (signal.aborted) onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    let output: HookJSONOutput | undefined;
+    let limit: NodeJS.Timeout | undefined;
+    try {
+      const tooSlow = new Promise<never>((_resolve, reject) => {
+        limit = setTimeout(
+          () => reject(new Error("Masking took too long.")),
+          POST_TOOL_USE_LIMIT_SECONDS * 1000,
+        );
+      });
+      output = await Promise.race([this.#afterTool(input), tooSlow]);
+      if (performance.now() >= deadline) onAbort();
+    } catch {
+      this.#stopped ??= UNMASKED_ERROR;
+      this.#end();
+    } finally {
+      clearTimeout(limit);
+      signal.removeEventListener("abort", onAbort);
+      // A fallback: the phase normally closes the call at Claude Code's own report.
+      clearTimeout(this.#reports.get(id));
+      this.#reports.set(
+        id,
+        setTimeout(() => this.#close(id), REPORT_WAIT_MS),
+      );
+    }
+    if (output !== undefined && !this.#ending) return output;
+    return {
+      continue: false,
+      stopReason: this.#stopped ?? "The phase was cancelled.",
+      ...(input.hook_event_name === "PostToolUse" && {
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          updatedToolOutput: withheld(input.tool_response),
+        },
+      }),
+    };
+  };
+
+  /**
+   * Ends the phase early, once Claude Code reported the result of every open call. A call that does
+   * not return within {@link CALL_WAIT_MS} is waited for no longer.
+   */
+  #end(): void {
+    this.#ending = true;
+    if (this.#open.size === 0) {
+      this.#controller?.abort();
+      return;
+    }
+    this.#callWait ??= setTimeout(() => {
+      for (const [id, state] of this.#open) if (state === "running") this.#open.delete(id);
+      this.#end();
+    }, CALL_WAIT_MS);
+  }
+
+  /** The call `id` is over. */
+  #close(id: string): void {
+    clearTimeout(this.#reports.get(id));
+    this.#reports.delete(id);
+    this.#open.delete(id);
+    if (this.#ending) this.#end();
+  }
+
+  async #afterTool(
+    input: PostToolUseHookInput | PostToolUseFailureHookInput,
+  ): Promise<HookJSONOutput> {
     this.#sessionId ??= input.session_id;
-    const gate = await this.#gates.get(input.tool_use_id);
+    const tool = toolName(input.tool_name);
+    const decided = this.#gates.get(input.tool_use_id);
+    const gate = decided?.tool === tool ? await decided.gate : undefined;
     const failed = input.hook_event_name === "PostToolUseFailure";
-    const target = describeInput(input.tool_name, input.tool_input);
-    if (gate?.allowed !== true) return this.#stopUngated(input.tool_name, target, gate);
+    const target = describeInput(tool, input.tool_input);
+    if (gate?.allowed !== true) {
+      await this.#stopUngated(tool, target, gate);
+      return {};
+    }
+    // The call ended, so its decision is used up.
+    this.#gates.delete(input.tool_use_id);
     try {
       await this.options.audit.append({
         kind: "tool-call",
         actor: "agent",
-        ...this.#toolFields(input.tool_name, target),
+        ...this.#toolFields(tool, target),
         decision: gate.decision,
-        ...(failed ? { detail: this.#redact(`failed: ${input.error}`) } : {}),
+        ...(failed
+          ? { detail: redactOutput(`failed: ${input.error}`, (text) => this.#redact(text)) }
+          : {}),
       });
     } catch {
       // The call already ran; a failed audit write must not break the agent loop.
     }
     this.#emit({
       kind: "tool-result",
-      tool: input.tool_name,
-      message: failed ? `${input.tool_name} failed` : `${input.tool_name} finished`,
+      tool,
+      message: failed ? `${tool} failed` : `${tool} finished`,
     });
     if (input.hook_event_name !== "PostToolUse") return {};
     // Constitution IV: whatever a tool returned (a file read, a grep hit, command output) reaches
     // the model only after redaction, so a hard-coded key in the repository is never sent on.
-    const redacted = redactDeep(input.tool_response, (text) => this.#redact(text));
+    // A part of a file or of a command's output can start inside a key.
+    const redacted =
+      (await this.#maskedRead(tool, input.tool_response)) ??
+      redactParts(input.tool_response, (text) => this.#redact(text));
     if (redacted === input.tool_response) return {};
+    if (!sameShape(redacted, input.tool_response)) throw new Error("The masked result is broken.");
     return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: redacted } };
-  };
+  }
 
   /**
    * A tool ran although no gate decision allowed it (the SDK skipped the PreToolUse hook, or ran
-   * the call after the gate denied it or timed out). Audits it, stops the agent and makes the
-   * phase fail with `UNGATED_ERROR`.
+   * the call after the gate denied it or timed out). Audits it and makes the phase stop with
+   * `UNGATED_ERROR`.
    */
   async #stopUngated(
     tool: string,
     target: string | undefined,
     gate: Gate | undefined,
-  ): Promise<HookJSONOutput> {
-    this.#ungated = true;
+  ): Promise<void> {
+    if (this.#stopped !== undefined) return;
+    this.#stopped = UNGATED_ERROR;
+    this.#ending = true;
     try {
       await this.options.audit.append({
         kind: "tool-call",
@@ -482,8 +710,19 @@ class PhaseRun<T> {
       tool,
       message: `${tool} ran without passing the safety gate; stopping.`,
     });
-    this.#controller?.abort();
-    return { continue: false, stopReason: UNGATED_ERROR };
+    this.#end();
+  }
+
+  /**
+   * Denies a call whose id another call has that did not end yet or was denied: a decision is for
+   * one call only. The other call keeps its own.
+   */
+  #denyRepeatedId(tool: string, input: unknown): Promise<Gate> {
+    const reason =
+      "This tool call has the same id as another one, so OpsCrew denied it. Make one call at a time.";
+    return this.#deny(tool, describeInput(tool, input), "deny", reason).catch(
+      (): Gate => ({ allowed: false, decision: "deny", reason }),
+    );
   }
 
   /** Policy decision for one tool call, computed once per tool-use id (hook and callback share it). */
@@ -495,7 +734,7 @@ class PhaseRun<T> {
   ): Promise<Gate> {
     if (toolUseId !== undefined) {
       const known = this.#gates.get(toolUseId);
-      if (known !== undefined) return known;
+      if (known !== undefined) return known.gate;
     }
     const decided = this.#decide(tool, input).catch(
       (): Gate => ({
@@ -516,7 +755,7 @@ class PhaseRun<T> {
             decided,
             this.#onCancel(signal, () => settled, tool, describeInput(tool, input)),
           ]);
-    if (toolUseId !== undefined) this.#gates.set(toolUseId, pending);
+    if (toolUseId !== undefined) this.#gates.set(toolUseId, { tool, input, gate: pending });
     return pending;
   }
 
@@ -545,6 +784,7 @@ class PhaseRun<T> {
   }
 
   async #decide(tool: string, input: unknown): Promise<Gate> {
+    if (this.#ending) return { allowed: false, decision: "deny", reason: "The phase is ending." };
     const { request } = this;
     // The policy allows StructuredOutput in every profile (it has no side effects); only this
     // runtime knows whether the phase asked for a structured result at all.
@@ -576,12 +816,14 @@ class PhaseRun<T> {
       projectRoot: request.projectRoot,
     });
 
+    if (decision.decision === "deny") {
+      return this.#deny(tool, target, "deny", decision.reason);
+    }
+    const problem = await placeholderProblem(tool, input, () => this.#currentFile(input));
+    if (problem !== undefined) return this.#deny(tool, target, "deny", problem);
     if (decision.decision === "allow") {
       this.#emit({ kind: "tool-call", tool, message: target ? `${tool}: ${target}` : tool });
       return { allowed: true, decision: "allow" };
-    }
-    if (decision.decision === "deny") {
-      return this.#deny(tool, target, "deny", decision.reason);
     }
 
     const approvals = this.options.approvals;
@@ -660,6 +902,13 @@ class PhaseRun<T> {
   #observe(message: SDKMessage): void {
     if ("session_id" in message && typeof message.session_id === "string") {
       this.#sessionId ??= message.session_id;
+    }
+    if (message.type === "user" && Array.isArray(message.message.content)) {
+      // Also a call that failed before it ran, which no hook follows.
+      for (const block of message.message.content) {
+        if (block.type === "tool_result") this.#close(block.tool_use_id);
+      }
+      return;
     }
     if (message.type === "assistant") {
       const texts: string[] = [];
@@ -802,6 +1051,51 @@ class PhaseRun<T> {
     }
   }
 
+  /**
+   * The response of a `Read`, its part of the file taken from the whole file once masked, so a part
+   * that starts inside a key is masked and the lines keep their numbers. `undefined` for any other
+   * response, and when the file is over {@link MAX_WHOLE_READ_BYTES} or no longer the same.
+   */
+  async #maskedRead(tool: string, response: unknown): Promise<unknown> {
+    if (tool !== "Read" || !isRecord(response) || !isRecord(response.file)) return undefined;
+    const { filePath, content, startLine } = response.file;
+    if (typeof filePath !== "string" || typeof content !== "string" || content === "") {
+      return undefined;
+    }
+    let text: string;
+    try {
+      const file = path.resolve(this.request.projectRoot, filePath);
+      if ((await stat(file)).size > MAX_WHOLE_READ_BYTES) return undefined;
+      text = (await readFile(file, "utf8")).replace(/^\uFEFF/, "");
+    } catch {
+      return undefined;
+    }
+    const from = typeof startLine === "number" && startLine > 0 ? startLine - 1 : 0;
+    const part = (whole: string) =>
+      whole
+        .split(/\r?\n/)
+        .slice(from, from + content.split("\n").length)
+        .join("\n");
+    if (part(text) !== content.replace(/\r\n/g, "\n")) return undefined;
+    const redact = (value: string) => this.#redact(value);
+    const masked = part((this.options.redactLines ?? redact)(text));
+    const own =
+      part(text) === masked
+        ? response
+        : { ...response, file: { ...response.file, content: masked } };
+    return redactDeep(own, redact);
+  }
+
+  /** The content of the file a tool call names, or `undefined` without one. */
+  async #currentFile(input: unknown): Promise<string | undefined> {
+    if (!isRecord(input) || typeof input.file_path !== "string") return undefined;
+    try {
+      return await readFile(path.resolve(this.request.projectRoot, input.file_path), "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
   #redact(text: string): string {
     return this.options.redact(text);
   }
@@ -863,6 +1157,20 @@ function actionsFileContent(tool: string, input: unknown, root: string): string 
     return input.edits.map((edit) => (isRecord(edit) ? text(edit.new_string) : "")).join("\n---\n");
   }
   return undefined;
+}
+
+/** Whether two `Bash` inputs run the same: only these arguments reach the tool. */
+function sameCommand(decided: unknown, input: Record<string, unknown>): boolean {
+  return (
+    isRecord(decided) &&
+    decided.command === input.command &&
+    decided.timeout_ms === input.timeout_ms
+  );
+}
+
+/** The tool's name in the policy, approvals, audit and events: OpsCrew's own Bash is `Bash`. */
+function toolName(name: string): string {
+  return name === BASH_TOOL ? "Bash" : name;
 }
 
 /** Shortens text for audit targets. Callers redact first, so a cut can never split a secret. */
@@ -943,4 +1251,53 @@ function referencesOidcArtifacts(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/** The names of a result's fields that say which kind of result it is. */
+const KIND_FIELDS = new Set(["type", "mode"]);
+
+/**
+ * A tool's result with {@link UNMASKED_RESULT} in place of each text, in the form the tool's
+ * results have.
+ */
+function withheld(value: unknown, key = ""): unknown {
+  if (typeof value === "string") {
+    return KIND_FIELDS.has(key) && /^[a-z_/-]{1,24}$/.test(value) ? value : UNMASKED_RESULT;
+  }
+  if (Array.isArray(value)) return value.map((item) => withheld(item));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, item]) => [name, withheld(item, name)]),
+  );
+}
+
+/** Whether `a` has the lists, fields and kinds of values `b` has. */
+function sameShape(a: unknown, b: unknown): boolean {
+  if (Array.isArray(b)) {
+    return Array.isArray(a) && a.length === b.length && b.every((item, i) => sameShape(a[i], item));
+  }
+  if (!isRecord(b)) return typeof a === typeof b && (a === null) === (b === null);
+  if (!isRecord(a)) return false;
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every((key) => sameShape(a[key], b[key]));
+}
+
+/**
+ * `value` with every string in it redacted, and the lines of a key whose first line is not there
+ * masked: in each string, and across a list of strings (a patch's lines). Returns `value` itself when
+ * nothing changed.
+ */
+function redactParts(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === "string") return redactOutput(value, redact);
+  if (Array.isArray(value)) {
+    const items = value.every((item) => typeof item === "string")
+      ? redactKeyLinesIn(value.map(redact))
+      : value.map((item) => redactParts(item, redact));
+    return items.every((item, i) => item === value[i]) ? value : items;
+  }
+  if (!isRecord(value)) return value;
+  const entries = Object.entries(value).map(([key, item]) => [key, redactParts(item, redact)]);
+  return entries.every(([key, item]) => item === value[key as string])
+    ? value
+    : Object.fromEntries(entries);
 }

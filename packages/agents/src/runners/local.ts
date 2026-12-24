@@ -16,6 +16,7 @@ import {
   errorMessage,
   isSecretEnvName,
   OpsCrewError,
+  redactOutput,
   sanitizeAgentEnv,
   sha256Hex,
 } from "@opscrew/core";
@@ -178,8 +179,8 @@ const startProcess: StartRunnerProcess = (command, args, options) => {
 
 /** The last line of a command's output, redacted, for an error. */
 function lastLine(deps: Pick<PhaseDeps, "redactor">, result: CommandResult): string {
-  const lines = `${result.stdout}\n${result.stderr}`.trim().split("\n");
-  return deps.redactor.redact(lines.at(-1)?.trim() || `exit code ${result.exitCode}`);
+  const said = redactOutput(`${result.stdout}\n${result.stderr}`, deps.redactor.redact);
+  return said.trim().split("\n").at(-1)?.trim() || `exit code ${result.exitCode}`;
 }
 
 /**

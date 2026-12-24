@@ -301,6 +301,7 @@ export async function postgresOn(
     project: composeProject(side, plan),
     service,
     password,
+    redact: deps.redactor.redact,
     ...(owner !== undefined ? { ownerPassword: owner } : {}),
     ...(dbService !== undefined ? { image: serviceImageRef(dbService) } : {}),
     ...(dbService !== undefined && postgresExtensions(dbService).length > 0

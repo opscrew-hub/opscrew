@@ -130,13 +130,13 @@ export async function dataHosts(
   return hosts;
 }
 
-/** The last lines `snapshot.sh` wrote on stderr, redacted: its messages never quote data. */
+/** The last lines of what `snapshot.sh` wrote on stderr, redacted: its messages never quote data. */
 export function scriptSaid(result: CommandResult, redact: (text: string) => string): string {
-  const lines = result.stderr
+  const lines = redact(result.stderr)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  return redact(lines.slice(-3).join(" ")).slice(0, 600);
+  return lines.slice(-3).join(" ").slice(0, 600);
 }
 
 /**

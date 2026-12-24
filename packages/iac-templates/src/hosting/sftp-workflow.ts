@@ -4,6 +4,7 @@ import { cleanRepoPath, type DeployPlan, isHostingTarget } from "@opscrew/plan-s
 import { wrongTarget } from "../providers";
 import { shellQuote } from "../runtime/services";
 import type { RenderContext, RenderedFile } from "../types";
+import { deployJobName } from "../workflow/deploy-job";
 import { unpaused } from "../workflow/pause";
 import {
   deployBranchIf,
@@ -392,7 +393,7 @@ export function renderSftpWorkflow(
   const environment = githubEnvironment(plan);
   const deploy = job({
     id: "deploy",
-    name: `Upload the release over SFTP and switch ${domain} to it`,
+    name: deployJobName(plan),
     needs: "build",
     if: deployBranchIf(plan, unpaused(plan)),
     ...(environment === undefined ? {} : { environment }),

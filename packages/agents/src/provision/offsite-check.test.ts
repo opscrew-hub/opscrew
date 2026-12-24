@@ -189,6 +189,20 @@ describe("the off-server copy's write check", () => {
     }
   });
 
+  it("masks rclone's output before it takes the last line of it", async () => {
+    const lines = PEM.split("\n").slice(2, 5);
+    const fake = docker(() => ({
+      exitCode: 1,
+      stderr: `2026/11/14 03:00:00 ERROR : Failed to touch: ${lines.join("\nERROR : ")}`,
+    }));
+    const error = await check(await deps(), withOffsite(S3), fake, S3_VALUES).catch(
+      (caught: Error) => caught,
+    );
+    const { message } = error as Error;
+    expect(message).toContain("[REDACTED:");
+    for (const line of lines) expect(message).not.toContain(line);
+  });
+
   it("names the bucket or the key when the user's own bucket refuses", async () => {
     const plan = withOffsite(S3);
     const refusal = async (stderr: string) => {

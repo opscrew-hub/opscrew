@@ -19,6 +19,8 @@ import {
   builtinToolSchemas,
   executeBuiltinTool,
   gateAndRunBuiltinTool,
+  lineRedactor,
+  Redactor,
   resolveBashCommand,
   resolveGitBashWindows,
   type ToolExecResult,
@@ -664,6 +666,27 @@ describe("gateAndRunBuiltinTool", () => {
     expect(h.policyCalls[1]?.input).toEqual({});
   });
 
+  it("shows nothing of a result it could not mask", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "notes.txt"), `token ${SECRET}\n`);
+    const failing = (text: string) => {
+      if (text.includes(SECRET)) throw new Error(`could not mask ${text}`);
+      return text;
+    };
+    const input = JSON.stringify({ file_path: "notes.txt" });
+    for (const redactLines of [undefined, failing, (text: string) => text]) {
+      const h = harness(
+        root,
+        { decision: "allow" },
+        { redact: failing, ...(redactLines === undefined ? {} : { redactLines }) },
+      );
+      const result = await gateAndRunBuiltinTool("Read", input, h.gate);
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain("OpsCrew could not mask this result, so it is not shown");
+      expect(JSON.stringify([result, h.audit, h.events])).not.toContain(SECRET);
+    }
+  });
+
   it("audits a failed tool run with its redacted, shortened output", async () => {
     const root = await makeTempProject();
     const h = harness(root, { decision: "allow" });
@@ -684,6 +707,25 @@ describe("gateAndRunBuiltinTool", () => {
     expect(entry?.detail).not.toContain(SECRET);
     expect(entry?.detail?.endsWith("…")).toBe(true);
     expect(h.events.at(-1)).toEqual({ kind: "tool-result", tool: "Bash", message: "Bash failed" });
+  });
+
+  it("redacts a secret at the cut of the output and of the audit's detail before shortening", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "allow" });
+    h.runner.next = {
+      exitCode: 1,
+      stdout: "",
+      // One token across the audit's 300 characters, one across the output's 64,000.
+      stderr: `${"-".repeat(270)}${SECRET}${"-".repeat(63_675)}${SECRET} ${"-".repeat(100)}`,
+      timedOut: false,
+    };
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: "ls" }, h.gate);
+
+    expect(result.output).toContain("more characters truncated");
+    expect(result.output).not.toContain("ghp_");
+    expect(h.audit[0]?.detail).toContain("[REDACTED]");
+    expect(h.audit[0]?.detail).not.toContain("ghp_");
   });
 
   it("denies what the policy denies: audited, reported, and the tool never runs", async () => {
@@ -878,5 +920,115 @@ describe("gateAndRunBuiltinTool", () => {
     expect(ran.ok).toBe(true);
     expect(refused).toEqual({ ok: false, output: "Tool call denied: No." });
     expect(denied.runner.calls).toHaveLength(0);
+  });
+
+  describe("a key in a part of a file or of a command's output", () => {
+    const key = fakeSecret("private-key-pem", "window").split("\n");
+    const body = key.slice(1, -1);
+    const enabledTools = new Set(["Read", "Grep", "Bash"]);
+    const real = () => {
+      const redactor = new Redactor();
+      return { redact: redactor.redact, redactLines: lineRedactor(redactor), enabledTools };
+    };
+    const leaked = (output: string) => body.filter((line) => output.includes(line));
+
+    it("reads a window inside the key with every line masked and numbered right", async () => {
+      const root = await makeTempProject();
+      await writeFile(path.join(root, "app.txt"), ["one", ...key, "after", "last"].join("\n"));
+      const h = harness(root, { decision: "allow" }, real());
+      const read = async (offset: number, limit: number) =>
+        (
+          await gateAndRunBuiltinTool("Read", { file_path: "app.txt", offset, limit }, h.gate)
+        ).output.split("\n");
+      const mark = "[REDACTED:pem-private-key]";
+      expect((await read(5, 2)).slice(0, 2)).toEqual([`5\t${mark}`, `6\t${mark}`]);
+      const tail = key.length + 1;
+      expect(await read(tail, 10)).toEqual([
+        `${tail}\t${mark}`,
+        `${tail + 1}\tafter`,
+        `${tail + 2}\tlast`,
+      ]);
+      const all = await read(1, 100);
+      expect(all).toHaveLength(key.length + 3);
+      expect(leaked(all.join("\n"))).toEqual([]);
+    });
+
+    it("reads a window inside a registered value with several lines", async () => {
+      const root = await makeTempProject();
+      await writeFile(path.join(root, "a.txt"), "top\nfirst part\nsecond part\nend");
+      const redactor = new Redactor();
+      redactor.addLiteral("first part\nsecond part", "MY_VALUE");
+      const h = harness(
+        root,
+        { decision: "allow" },
+        { redact: redactor.redact, redactLines: lineRedactor(redactor) },
+      );
+      const result = await gateAndRunBuiltinTool("Read", { file_path: "a.txt", offset: 3 }, h.gate);
+      expect(result.output).toBe("3\t[REDACTED:MY_VALUE]\n4\tend");
+    });
+
+    it("finds a line of the key and shows it masked, at its own number", async () => {
+      const root = await makeTempProject();
+      await writeFile(path.join(root, "app.txt"), ["one", ...key, "after"].join("\n"));
+      const h = harness(root, { decision: "allow" }, real());
+      const pattern = `^${(body[3] as string).slice(0, 8).replace(/[+/]/g, "\\$&")}|after`;
+      const result = await gateAndRunBuiltinTool("Grep", { pattern }, h.gate);
+      expect(result.output).toBe(
+        `app.txt:6:[REDACTED:pem-private-key]\napp.txt:${key.length + 2}:after`,
+      );
+    });
+
+    it("masks a diff's hunk and a tail that start inside the key, also when the command fails", async () => {
+      const root = await makeTempProject();
+      const h = harness(root, { decision: "allow" }, real());
+      const hunk = ["@@ -4,3 +4,3 @@", ` ${body[4]}`, `-${body[5]}`, `+${body[6]}`].join("\n");
+      const tail = [...key.slice(-3), "after"].join("\n");
+      for (const exitCode of [0, 1]) {
+        h.runner.next = {
+          exitCode,
+          stdout: `${hunk}\n${tail}`,
+          stderr: body[8] as string,
+          timedOut: false,
+        };
+        const result = await gateAndRunBuiltinTool("Bash", { command: "git diff" }, h.gate);
+        expect(leaked(result.output)).toEqual([]);
+        expect(result.output).toContain("@@ -4,3 +4,3 @@");
+        expect(result.output).toContain("\nafter");
+      }
+      expect(leaked(JSON.stringify(h.audit))).toEqual([]);
+    });
+  });
+
+  it("writes no placeholder the file does not hold already", async () => {
+    const root = await makeTempProject();
+    const file = path.join(root, "app.txt");
+    const mark = "[REDACTED:github-token]";
+    const before = `one\ntoken here\nexample ${mark}\n`;
+    await writeFile(file, before);
+    const run = (tool: "Edit" | "Write", input: Record<string, unknown>) =>
+      executeBuiltinTool(
+        tool,
+        { file_path: "app.txt", ...input },
+        ctxFor(root, new RecordingRunner()),
+      );
+    const refused = [
+      await run("Write", { content: `two\ntoken ${mark}\nexample ${mark}\n` }),
+      await run("Edit", { old_string: "token here", new_string: `token ${mark}` }),
+      await executeBuiltinTool(
+        "Write",
+        { file_path: "new.txt", content: mark },
+        ctxFor(root, new RecordingRunner()),
+      ),
+    ];
+    for (const result of refused) {
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(mark);
+      expect(result.output).toContain("Edit");
+    }
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect((await run("Write", { content: `two\nexample ${mark}\n` })).ok).toBe(true);
+    expect(
+      (await run("Edit", { old_string: `example ${mark}`, new_string: `an ${mark}` })).ok,
+    ).toBe(true);
   });
 });

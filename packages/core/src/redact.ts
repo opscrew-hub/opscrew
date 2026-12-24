@@ -16,7 +16,7 @@ export interface RedactionRule {
 
 const PLACEHOLDER_PREFIX = "[REDACTED:";
 /** A placeholder an earlier step or rule left, such as `[REDACTED:google-api-key]`. */
-const PLACEHOLDER = /\[REDACTED:[^\]]*\]/g;
+const PLACEHOLDER = /\[REDACTED:[^\][]*\]/g;
 const LABELLED_FORBIDDEN = /[.(){}$<>]/;
 
 /** Shannon entropy of `value` in bits per character. */
@@ -135,10 +135,10 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   {
     // Yarn's login for a registry (`npmAuthIdent: "name:password"`), which no other rule's words
     // name. In quotes it ends at the one that closes it, else with the line; it may start on the
-    // next line.
+    // next line. Backslashes before a quote are read once, from the first of them.
     id: "npm-auth-ident",
     pattern:
-      /npmAuthIdent(?:\\*["'])?[ \t]*[:=][ \t]*(?:[|>][-+\d]*[ \t]*)?(?:\r?\n[ \t]+)?(?:\\*["'])?((?<=["'])(?:(?!\\*["'][ \t]*(?:[,}\]\\#"']|$))[^\r\n])+|(?<!["'])[^\s"'][^\r\n]*)/gm,
+      /npmAuthIdent(?:\\*["'])?[ \t]*[:=][ \t]*(?:[|>][-+\d]*[ \t]*)?(?:\r?\n[ \t]+)?(?:\\*["'])?((?<=["'])(?:(?!(?<!\\)\\*["'][ \t]*(?:[,}\]\\#"']|$))[^\r\n])+|(?<!["'])[^\s"'][^\r\n]*)/gm,
     group: 1,
     validate: (secret) => !isPlaceholder(secret) && !/^\$\{\w+(?::?-)?\}$/.test(secret),
   },
@@ -248,10 +248,11 @@ export interface RedactorOptions {
 /**
  * Masks secrets in text: registered literal values first (longest first), then pattern rules,
  * then registered names (whole names only). `redact`, `redactSecrets` and `redactDeep` are bound
- * and can be passed around as plain functions.
+ * and can be passed around as plain functions. `rules` and `literalsByLength` are for
+ * `lineRedactor`, which masks line by line.
  */
 export class Redactor {
-  private readonly rules: CompiledRule[];
+  readonly rules: readonly CompiledRule[];
   private readonly literals = new Map<string, string>();
   private sortedLiterals: Array<[string, string]> | undefined;
   /** Registered names, lower-cased, with their placeholder. */
@@ -333,7 +334,7 @@ export class Redactor {
     return this.namePattern ?? undefined;
   }
 
-  private literalsByLength(): Array<[string, string]> {
+  literalsByLength(): Array<[string, string]> {
     this.sortedLiterals ??= [...this.literals].sort(([a], [b]) => b.length - a.length);
     return this.sortedLiterals;
   }

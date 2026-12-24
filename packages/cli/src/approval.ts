@@ -8,7 +8,11 @@ import {
   isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
   isPublishRequest,
+<<<<<<< HEAD
   isServerLostRequest,
+=======
+  isResumeRequest,
+>>>>>>> origin/main
   isServerRebootRequest,
 } from "@opscrew/agents";
 import type {
@@ -251,7 +255,8 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       !isServerRebootRequest(request) &&
       !isCryptUnlockRequest(request) &&
       !isAppControlRequest(request) &&
-      !isPublishRequest(request)
+      !isPublishRequest(request) &&
+      !isResumeRequest(request)
     ) {
       // No --approve hash grants this kind, so the reason offers only the terminal.
       return `"${request.title}" needs a human approval and this run is not interactive. Run the command in an interactive terminal to review and approve it.`;

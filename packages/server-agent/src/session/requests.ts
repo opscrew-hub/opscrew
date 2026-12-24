@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION,
 } from "../protocol";
 import type { Clock } from "./io";
+import { LineMasks } from "./line-masks";
 import type { Outbox } from "./send";
 
 type LogsRequest = Extract<DashboardMessage, { type: "logs" }>;
@@ -76,6 +77,7 @@ export interface RequestDeps {
    * one can't be read: the request then answers `unavailable` and reads nothing.
    */
   refresh(): Promise<void>;
+  redact(text: string): string;
   /** A capped line's text without the end where the cap could have cut a value to mask. */
   withoutSplitValue(text: string): string;
 }
@@ -158,8 +160,15 @@ export class Requests {
     const stopTimer = request.follow
       ? clock.after(FOLLOW_MS, () => this.stop(running, "limit"))
       : () => {};
-    /** Sends `line` once the outbox has room, so a slow dashboard holds lines back at Docker. */
-    const emit = async (line: LogLine): Promise<void> => {
+    const masksFor = () =>
+      new LineMasks((line) =>
+        this.deps.redact(line.capped ? this.deps.withoutSplitValue(line.text) : line.text),
+      );
+    /**
+     * Sends `line`, masked by its container's `masks` unless it already is, once the outbox has
+     * room, so a slow dashboard holds lines back at Docker.
+     */
+    const emit = async (line: LogLine, masks?: LineMasks): Promise<void> => {
       await outbox.room();
       if (signal.aborted) return;
       if (limiter.take(line.ts, clock.now())) {
@@ -170,8 +179,10 @@ export class Requests {
           service,
           ts: line.ts,
           stream: line.stream,
-          line: line.capped ? this.deps.withoutSplitValue(line.text) : line.text,
+          line: masks === undefined ? line.text : masks.next(line),
         });
+      } else {
+        masks?.skip(line);
       }
       const count = limiter.due(clock.now());
       if (count > 0) outbox.push({ v, type: "dropped", id, count });
@@ -194,17 +205,21 @@ export class Requests {
             ),
           ),
         );
-        for (const line of mergeTail(tails, tail)) {
+        const masks = containers.map(masksFor);
+        const masked = tails.map((lines, i) => masks[i]?.tail(lines) ?? []);
+        for (const line of mergeTail(masked, tail)) {
           if (signal.aborted) break;
           await emit(line);
         }
-        return { readAt, containers, tails };
+        return { readAt, containers, tails, masks };
       });
       if (read !== undefined && request.follow && !signal.aborted) {
         const from = Math.max(since ?? 0, Math.floor(read.readAt / 1000) - 1);
         await Promise.all(
           read.containers.map((container, i) =>
-            this.follow(container, read.tails[i]?.at(-1), from, signal, emit),
+            this.follow(container, read.tails[i]?.at(-1), from, signal, (line) =>
+              emit(line, read.masks[i]),
+            ),
           ),
         );
       }

@@ -1,4 +1,5 @@
 import { OpsCrewError, Redactor } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { LINODE_API_URL, LinodeClient, readLinodeToken } from "./client";
 
@@ -178,5 +179,22 @@ describe("LinodeClient", () => {
     expect((error as OpsCrewError).code).toBe("CREDENTIALS_INVALID");
     expect((error as OpsCrewError).message).not.toContain(TEST_TOKEN);
     expect((error as OpsCrewError).hint).toContain("LINODE_TOKEN");
+  });
+});
+
+describe("LinodeClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(187)} ${secret} end`;
+    const client = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: async () => new Response(text, { status: 401 }),
+      redactor: new Redactor(),
+      sleep: async () => {},
+    });
+    const error = await client.listTypes().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });

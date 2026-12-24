@@ -1376,7 +1376,7 @@ export async function startMove(
     await promotionToEnd(session, "Nothing was changed.");
     // Any other pause would stop the first deploy, once the new side is made. OpsCrew sets up a
     // Portainer's stacks itself, and starts no workflow in the rest of that move either.
-    await requireNoOtherPause(session.github, plan, {
+    await requireNoOtherPause(deps, session.github, plan, {
       branch: workflowBranch(plan, session.github.defaultBranch),
       what: "the move",
       workflow: fresh.kind !== "portainer",

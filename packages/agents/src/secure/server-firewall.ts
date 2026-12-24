@@ -5,7 +5,7 @@
  */
 import { canonicalSshSource } from "@opscrew/connector-ssh-host";
 import type { CheckResult, CommandResult } from "@opscrew/contracts";
-import { listText } from "@opscrew/core";
+import { listText, Redactor, redactOutput } from "@opscrew/core";
 import {
   IMAGES,
   SERVER_FIREWALL_TABLE,
@@ -144,7 +144,8 @@ export function serverFirewallCheck(
             `The server has no firewall of OpsCrew's (no nftables table ${SERVER_FIREWALL_TABLE}), and ${provider.name} has no cloud firewall, so nothing filters its ports.`,
           );
         }
-        const reason = said.trim().split("\n")[0]?.slice(0, 200) ?? "";
+        const masked = redactOutput(said, new Redactor().redact);
+        const reason = masked.trim().split("\n")[0]?.slice(0, 200) ?? "";
         return check("fail", `OpsCrew could not read the server's firewall: ${reason}`);
       }
       if (plannedWeb === undefined) {

@@ -186,6 +186,27 @@ describe("promote on Cloudflare's hosting", () => {
     );
   });
 
+  it("takes no run whose deploy job was skipped for a deploy", async () => {
+    const world = await siteWorld();
+    world.github.skippedRuns.add(777);
+    const error = await failure(promote(world.deps, { target: "prod", services: world.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      `prod's deploy run skipped its deploy job (${DEPLOY_RUN_URL}), so the site was not deployed.`,
+    );
+    expect(world.deps.reporter.text()).not.toContain("now runs the build");
+  });
+
+  it("can't tell of a run whose deploy job has no conclusion", async () => {
+    const world = await siteWorld();
+    world.github.deployJobs = [null];
+    const services = { ...world.services, sleep: async () => {} };
+    const error = await failure(promote(world.deps, { target: "prod", services }));
+    expect(error.message).toContain(
+      "how its deploy job ended: OpsCrew doesn't count the site as deployed.",
+    );
+  });
+
   it("binds the promotion's hash to each of its parts", () => {
     const parts = {
       target: "prod",
@@ -536,6 +557,21 @@ describe("promote on GitHub Pages", () => {
       expect(error.message).toBe(message);
     }
     expect(world.github.reruns).toEqual([800]);
+  });
+
+  it("looks at the re-run's own publish job, not the first attempt's", async () => {
+    const world = await siteWorld({ pages: true });
+    world.github.pages.set("opscrew-deploy.yml", [
+      { runId: 900, attempt: 1, startedAt: "2026-10-23T10:00:00Z", headSha: "f".repeat(40) },
+      { runId: 800, attempt: 1, startedAt: "2026-10-22T10:00:00Z", headSha: "e".repeat(40) },
+    ]);
+    world.github.rerunSkipped = true;
+    const error = await failure(
+      promote(world.deps, { target: "prod", version: "800", services: world.services }),
+    );
+    expect(error.message).toContain("skipped its deploy job");
+    expect(world.github.jobReads.at(-1)).toBe(800);
+    expect(world.github.attemptReads.at(-1)).toBe(2);
   });
 
   it("follows the re-run only once GitHub shows it, never the earlier attempt's result", async () => {

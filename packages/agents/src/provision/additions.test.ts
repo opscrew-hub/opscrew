@@ -260,6 +260,30 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's own additi
     expect(steps[download + 1]).toBe("Checking your additions with OpenLiteSpeed (Docker)");
   });
 
+  it.each([
+    ["whole", 0],
+    ["without its first line", 1],
+  ])(
+    "redacts Docker's answer before it takes the last lines, a private key over several lines too: %s",
+    async (_name, from) => {
+      const key = fakeSecret("private-key-pem", "cut").split("\n").slice(from).join("\n");
+      const ref = IMAGES.openlitespeed.ref;
+      const s = await project({
+        plan: openLiteSpeed(),
+        docker: (args) =>
+          args[0] === "image"
+            ? missing(ref)
+            : args[0] === "pull"
+              ? { exitCode: 1, stdout: "", stderr: `bad key:\n${key}\nstopped` }
+              : ok(args[0] === "version" ? "29.1.3\n" : ""),
+      });
+      await write(s, OPENLITESPEED, OPENLITESPEED_ADDITIONS);
+      const error = await refusedBefore(s);
+      expect(error.message).toContain("[REDACTED:p");
+      for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
+    },
+  );
+
   it("says when Docker could not download the proxy's image, never that the proxy refused", async () => {
     const ref = IMAGES.openlitespeed.ref;
     let pull: CommandResult = {

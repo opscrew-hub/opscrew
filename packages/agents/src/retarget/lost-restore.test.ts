@@ -4,13 +4,13 @@
  * what the world's `starts` says. SC-10502: each row of the plan's table of failures runs the
  * command again.
  */
-import { rm } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import { generateAgeIdentity } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { BUILT_IMAGE } from "../testing";
-import { caught, crashOn } from "./__fixtures__/assert";
+import { caught, crashAfter, crashOn } from "./__fixtures__/assert";
 import { abort, broken, expectUntouched, finish, planOf, snapshot } from "./__fixtures__/lost";
 import {
   type CopiesWorld,
@@ -449,12 +449,16 @@ describe.skipIf(!SH_AVAILABLE)("a run that breaks off, and the next one (SC-1050
     expectBack(w, "other rows");
   });
 
-  it("is undone by --abort, which leaves the bucket alone", async () => {
+  it("before the server is made: --abort undoes it, and leaves the bucket alone", async () => {
     const w = await world();
-    await w.begin();
+    crashAfter(w, "renamed");
+    await broken(w, w.lose);
     const objects = [...w.bucket.objects.keys()];
     expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
     expect([...w.bucket.objects.keys()]).toEqual(objects);
+    expect((await planOf(w)).target).toEqual(w.plan.target);
+    // Nothing of it is left for a move started later.
+    await expect(access(`${w.paths.stateDir}/retarget-restore.json`)).rejects.toThrow();
     expect(w.touched).toEqual([]);
   });
 });
@@ -505,6 +509,7 @@ describe.skipIf(!SH_AVAILABLE)("another source, until the data is back", () => {
 
   it("is one part empty, and the rest from the same copy", async () => {
     const w = await stuck({ change: withFiles });
+    await w.machine.write(`restore-${NEWEST}.exit`, "0\n");
     await w.go({ empty: ["db"] });
     expectBack(w, "empty");
     expect(w.files.get("files")).toBe(`files of ${NEWEST}`);

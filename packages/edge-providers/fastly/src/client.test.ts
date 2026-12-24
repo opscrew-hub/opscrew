@@ -152,3 +152,19 @@ describe("fastlyClient", () => {
     expect((err as OpsCrewError).message).not.toContain(TEST_KEY_PEM);
   });
 });
+
+describe("fastlyClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(187)} ${secret} end`;
+    const client = fastlyClient({
+      apiKey: API_KEY,
+      redactor: new Redactor(),
+      fetch: (async () => new Response(text, { status: 500 })) as unknown as FetchLike,
+    });
+    const error = await client.getActiveVersion("svc-1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+});

@@ -1,5 +1,6 @@
 import type { FetchLike, ProviderRedactor } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
   NETCUP_API_URL,
@@ -284,5 +285,22 @@ describe("NetcupClient OIDC auth, token rotation, userId resolution, and tasks",
         timeoutMs: 100,
       }),
     ).rejects.toThrow(/did not finish reapplying firewall/i);
+  });
+});
+
+describe("NetcupClient: a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(227)} ${secret} end`;
+    const client = new NetcupClient({
+      credentials: { refreshToken: "offline-refresh-token-value" },
+      redactor: new Redactor(),
+      fetch: async () => new Response(text, { status: 400 }),
+      sleep: async () => {},
+    });
+    const error = await client.getUserId().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
   });
 });

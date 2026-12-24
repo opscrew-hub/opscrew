@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { CommandResult, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
   LYNIS_TIMEOUT_MS,
@@ -10,7 +11,7 @@ import {
   runLynis,
 } from "./lynis";
 import { DEEP_NOISE, markNoise } from "./noise";
-import { localDockerProblem } from "./shared";
+import { lastLine, localDockerProblem } from "./shared";
 import {
   parseSshAudit,
   parseSshAuditPolicy,
@@ -657,6 +658,13 @@ describe("testssl.sh", () => {
       }),
     ]);
     expect(slow.version).toBe("3.2");
+  });
+});
+
+describe("lastLine", () => {
+  it("is taken from the output once it is masked", () => {
+    const stderr = fakeSecret("private-key-pem", "deep").split("\n").slice(2, 5).join("\n");
+    expect(lastLine({ exitCode: 1, stdout: "", stderr })).toBe("[REDACTED:private-key-line]");
   });
 });
 
