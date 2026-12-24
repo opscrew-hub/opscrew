@@ -587,7 +587,7 @@ description. A description adds labels, limits and help; it is never needed.
   from its next lines, as the game reads it, is refused with its number. When the top-level
   block a `read-write` setting stands directly in is missing, or the file is missing or empty, the agent adds
   that block with the setting, under the bounds of a missing INI section (ADR 0043, the founder, 2026-12-24).
-  A missing deeper block is refused.
+  A missing deeper block in a file that exists is refused; a new file holds the blocks of its granted settings.
 - The agent's hello announces all four, so older agents are never asked for them.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
