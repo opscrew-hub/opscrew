@@ -75,6 +75,23 @@ async function askApp(
 /** How long `app` may take for all of them, with the one it was at when its own limit came. */
 const BRING_TIMEOUT_MS = (CREATED_STEP_SECONDS + 300) * 1000;
 
+/** What holds the app while its created copies are brought along: a promotion's hold has the stopped marker too. */
+export type CreatedCopiesHold = "rotation" | "promotion";
+
+const bringVerb = (plan: { readonly app: { readonly name: string } }, hold: CreatedCopiesHold) => ({
+  command: `${plan.app.name} bring-all ${CREATED_STEP_SECONDS} out-first`,
+  env: `OPSCREW_CREATED_HELD=${hold === "promotion" ? "runs" : "1"}`,
+});
+
+/** The command {@link bringCreatedCopies} runs on `app`, as an approval shows it. */
+export function bringCommand(
+  plan: { readonly app: { readonly name: string } },
+  hold: CreatedCopiesHold,
+): string {
+  const { command, env } = bringVerb(plan, hold);
+  return `${env} sh ${CREATED_COPIES_PROGRAM} ${command}`;
+}
+
 /**
  * Has `app`, through `run` (its app folder's owner), bring each copy on a created server to the
  * release and the settings it runs now, while this command holds the app: the copies whose settings
@@ -86,6 +103,7 @@ export async function bringCreatedCopies(
   deps: Pick<PhaseDeps, "reporter" | "redactor">,
   plan: AppCopyFields & { readonly app: { readonly name: string } },
   run: RunOnApp,
+  hold: CreatedCopiesHold = "rotation",
 ): Promise<boolean> {
   const created = createdCopies(plan);
   if (created.length === 0) return true;
@@ -93,9 +111,8 @@ export async function bringCreatedCopies(
     `Bringing the copies on created servers (${listText(created.map((copy) => copy.server))}) to them`,
   );
   const { exitCode, warnings } = await askApp(run, {
-    command: `${plan.app.name} bring-all ${CREATED_STEP_SECONDS} out-first`,
+    ...bringVerb(plan, hold),
     timeoutMs: BRING_TIMEOUT_MS,
-    env: "OPSCREW_CREATED_HELD=1",
   });
   for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
   if (exitCode === 0) return warnings.length === 0;

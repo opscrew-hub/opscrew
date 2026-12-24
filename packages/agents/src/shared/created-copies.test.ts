@@ -10,9 +10,6 @@ import {
   runningCopies,
   stoppedCopiesNote,
 } from "../move/copies";
-import { switchWorld } from "../replica/__fixtures__/switch";
-import { PROMOTE_COMMAND } from "../replica/commands";
-import { promoteReplica } from "../replica/promote";
 import { databaseStep } from "../rollback/database";
 import { snapshotWorld, splitStagingPlan } from "../snapshot/__fixtures__/world";
 import { restoreSnapshot } from "../snapshot/restore";
@@ -41,15 +38,6 @@ beforeEach(() => {
 
 const caught = (promise: Promise<unknown>) => promise.catch((error: unknown) => error);
 
-/** The refusal of a command, `why` it stops and `again`. */
-const refusal = (why: string, again: string) => ({
-  code: "PHASE_PRECONDITION",
-  message: expect.stringContaining(
-    `on servers OpsCrew creates on demand (web-9 and job-9). OpsCrew can't reach those servers yet, so ${why}`,
-  ),
-  hint: expect.stringContaining(`then run \`${again}\` again. Put them back afterwards.`),
-});
-
 describe("requireNoCreatedCopies", () => {
   it("names the servers, what to take out of the plan and the command to run again", async () => {
     const deps = await createTestPhaseDeps();
@@ -76,19 +64,6 @@ describe("createdCopiesLine", () => {
 });
 
 describe("the commands that change every copy", () => {
-  it("promote refuses before anything changes", async () => {
-    const w = await switchWorld();
-    onDemand();
-    expect(await caught(promoteReplica(w.deps, { services: w.services }))).toMatchObject(
-      refusal(
-        "it does not promote db: copies there would keep using the old primary",
-        PROMOTE_COMMAND,
-      ),
-    );
-    expect(w.log).toEqual([]);
-    expect(w.handler.requests).toEqual([]);
-  });
-
   it("restore counts them among the app's copies", async () => {
     const world = await snapshotWorld(splitStagingPlan());
     onDemand();
@@ -163,6 +138,22 @@ describe("a move", () => {
       message: expect.stringContaining("shop also runs on server web-9 and server job-9, and"),
       hint: expect.stringContaining("each worker's servers, scaling.pool, scaling.autoscale and"),
     });
+  });
+
+  it("says what to do instead when the app's own server is gone, which provision needs", async () => {
+    const w = await moveWorld({ step: "started" });
+    const words = { what: "a move", again: "opscrew retarget" };
+    const lost =
+      "If the app's own server is gone for good, leave out `opscrew provision` and the deploy, which need it: commit the changed plan and merge it yourself, and delete web-9 and job-9 in your provider's console";
+    expect(
+      await caught(requireNoCopiesElsewhere(w.deps, withCreatedCopies(w.plan), words)),
+    ).toMatchObject({ hint: expect.stringContaining(lost) });
+    // A move that runs is undone first, and needs that server for it.
+    const abort = { command: "opscrew retarget --abort", restart: "opscrew retarget" };
+    const running = await caught(
+      requireNoCopiesElsewhere(w.deps, withCreatedCopies(w.plan), { ...words, abort }),
+    );
+    expect((running as { hint?: string }).hint).not.toContain("gone for good");
   });
 
   it("stops at its window for copies added since, before it connects", async () => {

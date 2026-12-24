@@ -7,8 +7,12 @@
  * server that runs them restarted on env files that name the new primary, the health route
  * checked, and `opscrew/plan.yaml` rewritten (plan 20.). A failed step stops the run, saying what
  * was done and the command that goes on from there; the plan file changes only at the end.
+ *
+ * Copies on servers created on demand (100) only `app` reaches: it gets their new settings with its
+ * own and brings each copy to them. When `app` itself is gone nothing can, so those servers are taken
+ * off the app's private network instead. Neither ever stops a promotion.
  */
-import { readAppControl, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
+import { dropNetworkPeers, readAppControl, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
 import {
   canonicalJson,
   durationText,
@@ -23,11 +27,14 @@ import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
   edgeProxy,
+  IMAGES,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  createdCopies,
   type DeployPlan,
   DeployPlanSchema,
+  networkInterface,
   poolerName,
   postgresPooler,
   type ReplicaRecord,
@@ -40,17 +47,12 @@ import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
 import { failureDetail, reloadAgent, writeMask } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
+import { createdServerPeers, withoutSlotKeys } from "../provision/created-servers";
 import { setupGitHub } from "../provision/credentials";
 import { appReadyTimeoutMs, serverOps, waitAppReady } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import { planFile } from "../runners/words";
-import {
-  hasDeployment,
-  requireGitRepo,
-  requireNoCreatedCopies,
-  serverWords,
-  writePlanIfChanged,
-} from "../shared";
+import { hasDeployment, requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
 import {
   HeldByOtherError,
   type Holder,
@@ -59,6 +61,7 @@ import {
   stoppedBy,
   takeHold,
 } from "../shared/app-hold";
+import { bringCommand, bringCreatedCopies } from "../shared/created-copies";
 import {
   type DeployPause,
   deployPauseOf,
@@ -85,7 +88,7 @@ import {
   type ServerCommand,
   shownCommand,
 } from "./commands";
-import { serverSwitches, withEnvChanges } from "./env-switches";
+import { createdSwitch, type EnvFileChange, serverSwitches, withEnvChanges } from "./env-switches";
 import {
   endLeftPromotion,
   endPause,
@@ -156,6 +159,11 @@ function cloudflareMoveNote(plan: DeployPlan, appServerDown: boolean, flags: str
       ? `${move.zone} is moving to another Cloudflare account, and that move and \`opscrew retarget\` wait for each other. Before the zone's switch, run \`${run} --abort\` first, then \`opscrew retarget\`. Once the switch has begun, the move needs the app's own server to finish: get that server running again.`
       : `${move.zone} is moving to another Cloudflare account. Until that move ends, \`opscrew provision${flags}\` publishes only this promotion: its files, the deploy secrets it changes, then the deploys go on. The move's switch and its finish wait for that.`,
   ];
+}
+
+/** Files with the variables that change in each, as the approval and the audit log name them. */
+function changedNames(files: readonly EnvFileChange[]): string {
+  return files.map(({ file, changes }) => `${file} (${[...changes.keys()].join(", ")})`).join(", ");
 }
 
 /** The command that recreates `services` in the app's folder, never starting what they depend on. */
@@ -253,7 +261,10 @@ function lagLine(
  *   fence and no other run went on meanwhile, and left for the next run after it; `fence` on the old primary; `promote` (not again when an earlier run did it) and
  *   `proveWrite` on the standby; the pooler beside it restarted; on every server that runs the app
  *   the env files rewritten from the rendering of the promoted plan and the app's processes
- *   recreated, those the autoscaler has stopped without starting them; the health route checked; `opscrew/plan.yaml` rewritten (plan 20.).
+ *   recreated, those the autoscaler has stopped without starting them; the copies on servers
+ *   created on demand brought along by the app's own server, or, when that one is gone, their
+ *   servers taken off the private network right after the fence; the health route checked;
+ *   `opscrew/plan.yaml` rewritten (plan 20.).
  *
  * What a run left that was stopped before the fence ({@link leftPromotion}) can end without a
  * promotion: when the plan is not approved, a second approval asks for that alone.
@@ -281,10 +292,6 @@ export async function promoteReplica(
   const from = primaryServer(service);
   const to = service.replica.server;
   const [oldWords, newWords] = [serverWords(from), serverWords(to)];
-  await requireNoCreatedCopies(deps, plan, {
-    why: `it does not promote ${db}: copies there would keep using the old primary`,
-    again,
-  });
   if (!hasDeployment(plan) || record === undefined || record.fencedAt !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -304,6 +311,8 @@ export async function promoteReplica(
   const at = deps.clock.now().toISOString();
   let after = promotedPlan(plan, service, record, at);
   const switches = await serverSwitches(deps, plan, after);
+  const created = createdCopies(plan).map((copy) => copy.server);
+  const createdFiles = await createdSwitch(deps, plan, after);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   /** The pause there now, a promotion's; another operation's stops this run. */
   const promotionPause = async (said = "") => {
@@ -329,6 +338,15 @@ export async function promoteReplica(
   // pointed at the new primary only where it runs elsewhere, and it needs a server again.
   const appServerDown = from === APP_SERVER && !probe.reachable;
   const reached = appServerDown ? switches.filter((s) => s.server !== APP_SERVER) : switches;
+  // Only the app's own server brings created copies along, and only it made their servers' keys: with
+  // it gone they reach no database any more, with the settings they have.
+  const slotKeys = (plan.scaling?.pool?.slots ?? []).flatMap((slot) => slot.publicKey ?? []);
+  const peers = appServerDown && slotKeys.length > 0 ? createdServerPeers(plan) : [];
+  const cutOff = (plan.network?.members ?? []).filter(
+    ({ name }) => name !== APP_SERVER && peers.includes(name),
+  );
+  const createdFollow = !appServerDown && createdFiles.length > 0;
+  if (appServerDown) after = withoutSlotKeys(after);
   const commands = {
     fence: fence({ ...target, pooler: postgresPooler(service) }),
     promote: promote(target),
@@ -363,6 +381,27 @@ export async function promoteReplica(
         : { idle: recreateCommand(plan, scalable(plan, server, restart)) }),
     })),
     hold: held,
+    ...(createdFollow
+      ? {
+          created: {
+            servers: created,
+            files: createdFiles.map(({ file, uploaded, changes }) => ({
+              file,
+              uploaded,
+              names: [...changes.keys()],
+            })),
+            bring: bringCommand(plan, "promotion"),
+          },
+        }
+      : {}),
+    ...(appServerDown && created.length > 0
+      ? {
+          created: {
+            servers: created,
+            offNetwork: cutOff.map((member) => `${member.name} ${networkInterface(member)}`),
+          },
+        }
+      : {}),
     ...(appServerDown
       ? { appServer: "unreachable" }
       : { marker: STOPPED_MARKER, whenStopped: "--no-start" }),
@@ -442,7 +481,7 @@ export async function promoteReplica(
           `  ${commands.pooler}`,
         ]),
     ...reached.flatMap(({ server, files, restart }) => [
-      `On ${serverWords(server)}, as deploy: ${files.map(({ file, changes }) => `${file} (${[...changes.keys()].join(", ")})`).join(", ")} get ${db}'s address on ${newWords}, then the app's processes are created again on them:`,
+      `On ${serverWords(server)}, as deploy: ${changedNames(files)} get ${db}'s address on ${newWords}, then the app's processes are created again on them:`,
       `  ${restartCommand(plan, restart)}`,
       ...(scalable(plan, server, restart).length === 0
         ? []
@@ -451,6 +490,18 @@ export async function promoteReplica(
             `  ${recreateCommand(plan, scalable(plan, server, restart))}`,
           ]),
     ]),
+    ...(createdFollow
+      ? [
+          `The copies on servers created on demand (${listText(created)}) follow the app's server. There, as deploy: ${changedNames(createdFiles)} get ${db}'s address too, and so do the files the last deploy uploaded (${listText(createdFiles.map(({ uploaded }) => uploaded))}). Then it brings each copy that runs to them, up to 15 minutes in all, and a web copy gets no requests until it has them:`,
+          `  ${bringCommand(plan, "promotion")}`,
+          "One that can't be reached doesn't stop the promotion: it gets no requests, and the app's server deletes it once it was silent for 3 minutes.",
+        ]
+      : []),
+    ...(appServerDown && created.length > 0
+      ? [
+          `Only the app's server can update the copies on servers created on demand (${listText(created)}), so they stay as they are.${cutOff.length === 0 ? "" : ` Before ${db} is promoted, OpsCrew takes their servers off the app's private network on ${listText(cutOff.map(({ name }) => serverWords(name)))}, as root, so nothing there reaches the app's data any more; a server that doesn't answer doesn't stop the promotion.`} Their servers may still run and cost money: delete them in your provider's console. They hold no data.`,
+        ]
+      : []),
     appServerDown
       ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}).`
       : web === undefined
@@ -706,6 +757,24 @@ export async function promoteReplica(
       await audit(`fence the old primary ${db}`, from, "unreachable: confirmed off by the user");
     }
     done.push(`${db} on ${oldWords} stopped for good`);
+    for (const member of cutOff) {
+      const words = serverWords(member.name);
+      deps.reporter.step(
+        `Taking the servers created on demand off the private network on ${words}`,
+      );
+      try {
+        await dropNetworkPeers(
+          (await shell(member.name)).remote,
+          { interface: networkInterface(member), publicKeys: slotKeys },
+          { rootImage: IMAGES.caddy.ref },
+        );
+        await audit("take the servers created on demand off the private network", member.name);
+      } catch (error) {
+        deps.reporter.warn(
+          `${failureReason(error)}. Until the next \`opscrew provision${flags}\` with ${words} up, a server created on demand that still runs may reach what runs there: delete ${listText(created)} in your provider's console.`,
+        );
+      }
+    }
     if (!promoted) {
       deps.reporter.step(`Promoting the standby of ${db} on ${newWords}`);
       await auditedStep(deps, standby, commands.promote, {
@@ -745,6 +814,20 @@ export async function promoteReplica(
         files.map(({ file, changes }) => `${file}: ${[...changes.keys()].join(", ")}`).join("; "),
       );
       if (server === APP_SERVER) {
+        // Both the set they follow now and the upload the next deploy replaces: whatever brings them
+        // along from here on gives them these.
+        for (const { file, uploaded, changes } of createdFiles) {
+          for (const each of [file, uploaded]) {
+            await rewrite(deps, at, plan, each, changes, { optional: true });
+          }
+        }
+        if (createdFiles.length > 0) {
+          await audit(
+            `point the copies on created servers at ${db} on ${to}`,
+            server,
+            changedNames(createdFiles),
+          );
+        }
         await writeMask(at, plan, deps.redactor);
         await reloadAgent(deps, at, plan);
       }
@@ -772,6 +855,21 @@ export async function promoteReplica(
       }
       done.push(`the app on ${serverWords(server)} pointed at ${db} on ${newWords}`);
     }
+    // An app the user had stopped has none that runs: the load brings new ones once it is started.
+    if (createdFollow && !stoppedByUser) {
+      const app = await shell(APP_SERVER);
+      const all = await bringCreatedCopies(
+        deps,
+        plan,
+        (command, options) => app.remote.run(command, options),
+        "promotion",
+      );
+      await audit(
+        `bring the copies on created servers to ${db} on ${to}`,
+        APP_SERVER,
+        all ? undefined : "not all of them",
+      );
+    }
     if (!appServerDown && !appStays) {
       deps.reporter.step(
         web === undefined
@@ -792,6 +890,7 @@ export async function promoteReplica(
     // Never older than the pause, or provision would not see that this fence is what it waits for.
     if (Date.parse(pausedSince) > Date.parse(at)) {
       after = promotedPlan(plan, service, record, pausedSince);
+      if (appServerDown) after = withoutSlotKeys(after);
     }
     // Before the plan is written: run again after that, the command would refuse. The app's own
     // server last, so its controllers start nothing on a copy that is still held.
@@ -827,6 +926,11 @@ export async function promoteReplica(
     deps.reporter.info(
       `First commit the rewritten ${planFile(plan)} and merge it into the branch the deploys of ${key} read. They stay paused, so that deploys nothing, and the move ends the pause before its first deploy.`,
     );
+    if (created.length > 0) {
+      deps.reporter.warn(
+        `Servers OpsCrew created on demand (${listText(created)}) may still run and cost money, and the server that deleted them is gone. Look for them in your provider's console and delete them: they hold no data.`,
+      );
+    }
   } else {
     deps.reporter.success(
       `${db} runs on ${newWords} now${answers ? ", and the app answers there" : ""}. Its old primary on ${oldWords} is stopped for good.`,
@@ -844,16 +948,29 @@ export async function promoteReplica(
   return after;
 }
 
-/** Rewrites `file` in the app's folder on `shell`'s server with `changes`, owner-only, in one step. */
+/** What {@link rewrite}'s read ends with for a file that isn't there. */
+const NO_FILE = 4;
+
+/**
+ * Rewrites `file` in the app's folder on `shell`'s server with `changes`, owner-only, in one step.
+ * An `optional` one that isn't there stays so: no deploy wrote it yet.
+ */
 async function rewrite(
   deps: Pick<PhaseDeps, "redactor">,
   shell: MoveShell,
   plan: DeployPlan,
   file: string,
   changes: Map<string, [string, string]>,
+  options: { optional?: boolean } = {},
 ): Promise<void> {
   const path = `${appDir(plan)}/${file}`;
-  const read = await shell.remote.run(`cat ${path}`, { timeoutMs: 60_000 });
+  const read = await shell.remote.run(
+    options.optional === true
+      ? `if [ -f ${path} ]; then cat ${path}; else exit ${NO_FILE}; fi`
+      : `cat ${path}`,
+    { timeoutMs: 60_000 },
+  );
+  if (options.optional === true && read.exitCode === NO_FILE) return;
   if (read.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",

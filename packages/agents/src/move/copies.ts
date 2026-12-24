@@ -14,6 +14,7 @@ import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
 import {
   appCopies,
+  appCopyServers,
   createdCopies,
   type DeployPlan,
   ghcrImageFor,
@@ -92,15 +93,21 @@ export async function requireNoCopiesElsewhere(
   if (!hasRemoteAppCopies(plan)) return;
   const { flags, file } = await placeOf(deps);
   const { abort } = words;
-  const created = createdCopies(plan).length === 0 ? "" : ", scaling.pool";
-  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers${created}, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  const created = createdCopies(plan);
+  const pool = created.length === 0 ? "" : ", scaling.pool";
+  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers${pool}, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  // Only the app's own server knows and deletes its created servers, and provision needs it.
+  const lost =
+    created.length === 0 || appCopyServers(plan).length > 0
+      ? ""
+      : ` If the app's own server is gone for good, leave out \`opscrew provision\` and the deploy, which need it: commit the changed plan and merge it yourself, and delete ${listText(created.map((copy) => copy.server))} in your provider's console where they still exist. They hold no data.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${plan.app.name} also runs on ${listText(copyWords(plan))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
     {
       hint:
         abort === undefined
-          ? `S${scaleBack}`
+          ? `S${scaleBack}${lost}`
           : `Run \`${abort.command}\` first (\`opscrew provision${flags}\` waits for the move in progress), then s${scaleBack}`,
     },
   );

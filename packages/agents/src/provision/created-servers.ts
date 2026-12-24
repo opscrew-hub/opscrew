@@ -116,6 +116,14 @@ export function withSlotKeys(plan: DeployPlan, keys: Readonly<Record<string, str
   return changed ? { ...plan, scaling: { ...plan.scaling, pool: { ...pool, slots } } } : plan;
 }
 
+/** `plan` without the pool's servers' keys: those that have them are off the app's network for good. */
+export function withoutSlotKeys(plan: DeployPlan): DeployPlan {
+  const pool = plan.scaling?.pool;
+  if (pool === undefined) return plan;
+  const slots = pool.slots.map(({ publicKey: _given, ...slot }) => slot);
+  return { ...plan, scaling: { ...plan.scaling, pool: { ...pool, slots } } };
+}
+
 /**
  * Stops unless `app` has a private network key for every server the pool may create.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
