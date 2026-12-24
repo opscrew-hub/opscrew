@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { CheckResult, CommandResult } from "@opscrew/contracts";
-import { errorMessage } from "@opscrew/core";
+import { errorMessage, Redactor, redactOutput } from "@opscrew/core";
 import {
   DEEP_TOOL_NAME,
   type DeepPins,
@@ -45,11 +45,12 @@ export async function runLocalContainer(
   return result;
 }
 
-/** The last non-empty line of a command's output (stderr first), without terminal colours. */
+/** The last non-empty line of a command's output (stderr first), masked, without terminal colours. */
 export function lastLine(result: CommandResult): string {
   for (const text of [result.stderr, result.stdout]) {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI colour codes.
-    const lines = text.replace(/\u001b\[[0-9;]*m/g, "").split(/\r?\n/);
+    const plain = text.replace(/\u001b\[[0-9;]*m/g, "");
+    const lines = redactOutput(plain, new Redactor().redact).split(/\r?\n/);
     const line = lines.map((l) => l.trim()).findLast((l) => l !== "");
     if (line !== undefined) return line;
   }

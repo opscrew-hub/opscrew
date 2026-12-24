@@ -36,7 +36,7 @@ import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
-import type { DispatchRepository } from "../shared/deploy-run";
+import { type DispatchRepository, followDeploy } from "../shared/deploy-run";
 import { continued } from "../shared/errors";
 import {
   type AppValues,
@@ -47,7 +47,7 @@ import {
   isAppName,
   newAppValues,
 } from "./app-values";
-import { type DeployReads, followDeploy, requireDeploysGo } from "./deploys";
+import { type DeployReads, requireDeploysGo } from "./deploys";
 import { undoHash } from "./plan";
 import { assertValuesCurrent } from "./record";
 import { completePendingRotation } from "./values";

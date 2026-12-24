@@ -405,3 +405,19 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
     );
   });
 });
+
+describe("a secret at the cut of an error text", () => {
+  it("is masked before the text is shortened", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    const text = `${"-".repeat(187)} ${secret} end`;
+    const client = forgejoDefinition.createConnector({
+      token: fakeSecret("forgejo-token", "cut"),
+      host: "codeberg.org",
+      fetch: async () => new Response(text, { status: 500 }),
+    }).client;
+    const error = await client?.whoAmI().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("[REDACTED");
+    expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+});

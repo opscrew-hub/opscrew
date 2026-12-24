@@ -401,7 +401,15 @@ async function serverPointAtB(
   if (set.length === 0) return nothingLeft(false);
   const hash = changeHash(session, environment, set);
   const applied = await readApplied(environment);
-  const done = applied?.sha256 === hash && applied.deployed === true;
+  // A deploy that ran before doesn't count while the server's settings name A's bucket: a restore of
+  // the server since then put them back.
+  const restored =
+    moveBuckets(environment.plan).some((bucket) => bucket.root === "storage") &&
+    !onSide &&
+    !serverMissingAppEnv;
+  const settled = (now: Applied | undefined) =>
+    now?.sha256 === hash && now.deployed === true && !restored;
+  const done = settled(applied);
   // No deploy runs when none ever ran on the server.
   const inputs = done || serverMissingAppEnv ? {} : await deployInputs(session, environment);
   const name = environment.environment;
@@ -417,7 +425,8 @@ async function serverPointAtB(
   return {
     done,
     // When no deploy has ever run on the server yet, there is no running app to stop for a window.
-    pointing: onSide || serverMissingAppEnv,
+    // Once one ran on B's values, B's bucket is the newer one, whatever a restore put back.
+    pointing: onSide || serverMissingAppEnv || applied?.deployed === true,
     ...(applied?.sha256 === hash ? {} : { asks: { hash, details: `${title}\n${details}` } }),
     approve: async () => {
       if ((await readApplied(environment))?.sha256 === hash) return;
@@ -460,8 +469,7 @@ async function serverPointAtB(
       );
     },
     deploy: async () => {
-      const now = await readApplied(environment);
-      if (now?.sha256 === hash && now.deployed === true) return;
+      if (settled(await readApplied(environment))) return;
       if (serverMissingAppEnv) {
         deps.reporter.info(
           `No ${appDir(environment.plan)}/app.env exists on ${serverWords(environment.plan)} yet (no deploy has run there), so OpsCrew skipped triggering a deploy; your first deploy will write the new account's settings.`,

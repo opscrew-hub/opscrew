@@ -401,12 +401,13 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       `${at} doesn't say what time it is, and the clock of app may be wrong, so no server is deleted when its paid hour ends. One that failed or that you remove still is.`,
     );
   }
-  if (wanted === undefined && allServers.length > 0) {
+  // An address or a disk without its server costs money too.
+  if (wanted === undefined && resources.length > 0) {
     refuse(
       "wanted",
       said?.remove === true
-        ? "App restarted while its servers on demand were being taken away, so none is deleted now. Run `npx opscrew provision`, or `npx opscrew destroy` when the whole app goes, again: it goes on with them."
-        : "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted. Look at `npx opscrew status`: it says why the controller doesn't run.",
+        ? "App restarted while its servers on demand were being taken away, so none is deleted now, and what exists of them costs money. Run `npx opscrew provision`, or `npx opscrew destroy` when the whole app goes, again: it goes on with them."
+        : "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted, and what exists of them costs money. Look at `npx opscrew status`: it says why the controller doesn't run.",
     );
   }
 
@@ -599,6 +600,14 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       else mark(slot, "deleting");
       continue;
     }
+    if (left && wanted === undefined) {
+      // Its delete goes on once the controller says what it uses. Until then it is as unfinished as before.
+      result.still.push(`delete:${name}`);
+      if (before?.state === "deleting") {
+        if (slot.fails > 0) result.still.push(`create:${name}`);
+        continue;
+      }
+    }
     if (left && wanted !== undefined && own === undefined) {
       // Its server was deleted at the provider, and nothing here will ever need its name again.
       refuse(
@@ -607,7 +616,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       );
     }
     if (before !== undefined && HAS_SERVER.includes(before.state)) {
-      if (before.state === "deleting") {
+      if (before.state === "deleting" && !left) {
         result.notes.push({ action: "server-deleted", reason: `Deleted the server of ${name}.` });
       }
       // Only a server that this program deleted is gone at once: a list of another project is empty too.

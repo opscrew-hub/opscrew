@@ -85,6 +85,7 @@ describe.skipIf(reason !== undefined)("Postgres in a move against the local Dock
       project: `opscrew-test-${run}-${name}`,
       service: "db",
       password: passwords[i] ?? "",
+      redact: (text) => text,
     }),
   ) as [MovePostgres, MovePostgres];
   const container = (db: MovePostgres) => `${db.project}-db-1`;

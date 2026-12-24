@@ -1048,3 +1048,25 @@ describe("registerEnvSecrets", () => {
     expect(r.redact("dnssrv_cli_not-a-uuid_1234")).toBe("dnssrv_cli_not-a-uuid_1234");
   });
 });
+
+describe("the rules' speed", () => {
+  it("takes well under a second on a long line made of one rule's parts", () => {
+    const many = (text: string) => text.repeat(Math.ceil(200_000 / text.length));
+    for (const line of [
+      `npmAuthIdent: "${many("\\")}x`,
+      `npmAuthIdent: "${many('" ')}`,
+      `token=${many("[REDACTED:")}`,
+      many("token"),
+      `token${many(" ")}`,
+      `a://${many("a:")}`,
+      many("-----BEGIN "),
+      many("PuTTY-User-Key-File-1:"),
+      many("eyJaaaaaaa.eyJaaaaaa."),
+      `_auth${many("\\")}`,
+    ]) {
+      const start = performance.now();
+      new Redactor().redact(line);
+      expect(performance.now() - start).toBeLessThan(1_500);
+    }
+  });
+});

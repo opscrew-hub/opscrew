@@ -49,6 +49,37 @@ function redactValue(value, maxLen) {
 }`;
 
 /**
+ * The masking of a private key a game's console holds over several lines, written into both
+ * agents: a full line by its length (PEM 64, OpenSSH 70, older tools 76), and the lines after a
+ * full or a first one by what came before them. The lines are redacted already; one stays one.
+ */
+export const GAME_KEY_LINES = String.raw`
+const KEY_LINE = /(?<=^|[^\w+/]|\\n|\x1b\[[\d;]*m)(?<!sha384-)(?:[A-Za-z0-9+/=]{76}|[A-Za-z0-9+/=]{70}|[A-Za-z0-9+/=]{64})(?![\w+/=])/g;
+const KEY_LAST = /(?<=^|[^\w+/]|\x1b\[[\d;]*m)(?<!sha384-|\x1b\[[\d;]{0,20})[A-Za-z0-9+/]{1,75}={0,2}(?=(?:["',;\s\]}]|\x1b\[[\d;]*m)*$)/;
+function maskKeyLines(lines) {
+  const mixed = (run) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[\d=]/.test(run);
+  let near = 0;
+  return lines.map((line) => {
+    let key = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(line);
+    let shown = line.replace(KEY_LINE, (run) => {
+      if (!mixed(run)) return run;
+      key = true;
+      return "[REDACTED]";
+    });
+    if (!key && near > 0) {
+      shown = line.replace(KEY_LAST, (run) => {
+        if (near === 4 ? /^(?:[A-Z]?[a-z]+|[A-Z]+|\d+)$/.test(run) : !mixed(run)) return run;
+        key = run.length >= 40;
+        near = 0;
+        return "[REDACTED]";
+      });
+    }
+    near = key ? 4 : line.includes("-----END ") ? 0 : near - 1;
+    return shown;
+  });
+}`;
+
+/**
  * Script source of the shared config-edit checks, written into both agents.
  *
  * The path rule keeps files that a shell, tmux or the system reads out of the grants: LinuxGSM
@@ -958,7 +989,7 @@ const RATE_LIMIT_MAX_REQUESTS = 60;
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   /(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
-  /((?:PASSWORD|PASS|PW|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|WEBHOOK|DSN|COOKIE|SESSION|SALT)[A-Z0-9_.-]*\\s*[:=]\\s*)([^\\s"']+)/gi,
+  /((?:PASSWORD|PASS|PW|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|WEBHOOK|DSN|COOKIE|SESSION|SALT)[A-Z0-9_.-]{0,256}\\s*[:=]\\s*)([^\\s"']+)/gi,
 ];
 
 function loadBounds() {
@@ -987,6 +1018,7 @@ const secretValues = new Set();
 if (AGENT_TOKEN.length >= 8) secretValues.add(AGENT_TOKEN);
 
 ${GAME_REDACTOR.slice(1)}
+${GAME_KEY_LINES}
 
 function redact(value) {
   return typeof value === "string"
@@ -1077,20 +1109,25 @@ function demuxDockerLogs(buf) {
   if ((streamType === 1 || streamType === 2) && buf[1] === 0 && buf[2] === 0 && buf[3] === 0) {
     const parts = [];
     let offset = 0;
-    let total = 0;
-    while (offset + 8 <= buf.length && total < MAX_CONSOLE_OUTPUT_BYTES) {
+    while (offset + 8 <= buf.length) {
       const size = buf.readUInt32BE(offset + 4);
       offset += 8;
       if (size === 0) continue;
-      const end = Math.min(offset + size, buf.length);
-      const slice = buf.subarray(offset, end);
-      parts.push(slice.subarray(0, Math.max(0, MAX_CONSOLE_OUTPUT_BYTES - total)));
-      total += slice.length;
+      // A frame the answer's own limit cut is left out: the cut could split a secret.
+      if (offset + size > buf.length) break;
+      parts.push(buf.subarray(offset, offset + size));
       offset += size;
     }
     if (parts.length > 0) return Buffer.concat(parts).toString("utf8");
   }
-  return buf.subarray(0, MAX_CONSOLE_OUTPUT_BYTES).toString("utf8");
+  return buf.toString("utf8");
+}
+
+/** Lines cut to the console limit: redacted ones only, or the cut could split a secret. */
+function capLines(lines) {
+  const bytes = Buffer.from(lines.join("\\n"));
+  if (bytes.length <= MAX_CONSOLE_OUTPUT_BYTES) return lines;
+  return bytes.subarray(0, MAX_CONSOLE_OUTPUT_BYTES).toString("utf8").split("\\n");
 }
 
 async function refreshSecretsFromContainer() {
@@ -1445,11 +1482,15 @@ ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok"
         return { ok: false, requestId, status: res.status, error: "Could not read game container logs." };
       }
       const rawText = demuxDockerLogs(res.body);
-      const lines = rawText
-        .split(/\\r?\\n/)
-        .filter((line, idx, arr) => idx < arr.length - 1 || line.length > 0)
-        .slice(-tail)
-        .map((line) => redactString(line));
+      const lines = capLines(
+        maskKeyLines(
+          rawText
+            .split(/\\r?\\n/)
+            .filter((line, idx, arr) => idx < arr.length - 1 || line.length > 0)
+            .slice(-tail)
+            .map((line) => redactString(line)),
+        ),
+      );
       appendAudit({ requestId, action, lines: lines.length, outcome: "ok" });
       return { ok: true, requestId, lines };
     }

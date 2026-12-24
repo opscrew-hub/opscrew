@@ -445,7 +445,7 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
       pool.lose("pool.slots");
       pool.fleet.write("apps/shop/.controllers/pool.run", `${T0} new ${T0}\n`);
       pool.fleet.run(30);
-      expect([pool.said, pool.mark]).toEqual([[], "busy"]);
+      expect([pool.said, pool.mark]).toEqual([[], "unlisted"]);
       pool.fleet.write("apps/shop/.controllers/pool.run", `${T0 + 60} refused ${T0 + 60}\n`);
       pool.fleet.run(90);
       expect([pool.said, pool.mark]).toEqual([["refused-state"], "refused"]);
@@ -622,7 +622,7 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
       const before = pool.file("pool.wanted");
       pool.restart();
       expect(pool.asked(() => expect(pool.fleet.run(0)).toEqual([]))).toEqual([]);
-      expect([pool.said, pool.mark, pool.file("pool.wanted")]).toEqual([[], "busy", before]);
+      expect([pool.said, pool.mark, pool.file("pool.wanted")]).toEqual([[], "unlisted", before]);
       pool.slots({ "web-2": "ready 12", "web-3": "ready 13" });
       expect(pool.fleet.run(60)).toEqual(["start web-3", "curl", "edge upstreams"]);
       expect(pool.wanted).toEqual(["web-2 used", "web-3 used"]);
@@ -880,6 +880,23 @@ describe.runIf(SH_AVAILABLE)("workers' copies on servers made on demand", () => 
       pool.fleet.write("apps/shop/.controllers/active-workers/mailer", "app\nw-2\n");
       expect(pool.fleet.run(0)).toEqual([]);
       expect(pool.wanted.toSorted()).toEqual(["w-2 used", "web-2 used"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "goes on without a word when the plan drops every worker",
+    async () => {
+      const pool = await Pool.create(web(true));
+      pool.fleet.run(0);
+      expect(pool.fleet.state.workers).toHaveLength(2);
+      // What provision puts there then. The controller's state file stays as it was.
+      pool.fleet.write("apps/shop/.controllers/autoscale.json", autoscaleRecipeText("shop", web()));
+      for (const at of [60, 120]) {
+        expect(pool.fleet.run(at)).toEqual([]);
+        expect([pool.said, pool.mark]).toEqual([[], "ok"]);
+        expect(pool.fleet.state).not.toHaveProperty("workers");
+      }
     },
     SLOW,
   );

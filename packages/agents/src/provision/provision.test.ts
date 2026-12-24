@@ -1309,7 +1309,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         host,
         run: (command, options) => {
           const text = `${command}\n${options?.input ?? ""}`;
-          const ofPool = /pool_program:|# opscrew-host: (privilege|autoscale\.inspect|pool\.)/;
+          const ofPool = /pool_program:|# opscrew-host: (privilege|autoscale\.inspect|record\.|pool\.)/;
           return (ofPool.test(text) ? poolRemote : readyRemote)(host).run(command, options);
         },
       });

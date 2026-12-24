@@ -690,8 +690,9 @@ class Engine implements IacEngine {
     timeoutMs: number = COMMAND_TIMEOUT_MS,
     subject?: string,
   ): OpsCrewError {
-    const output = this.redactor.redact(
-      tail(result.stderr.trim() !== "" ? result.stderr : result.stdout),
+    // Redacted before the end is taken, so no part of a secret is left.
+    const output = tail(
+      this.redactor.redact(result.stderr.trim() !== "" ? result.stderr : result.stdout),
     );
     const what = result.timedOut
       ? `timed out after ${durationText(timeoutMs)}`

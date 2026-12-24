@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FAKE_ACCOUNT_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { ApprovalRequest } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -137,7 +138,7 @@ async function siteWorld(
     const text = github.variables.get(DEPLOY_PAUSED_VARIABLE);
     return text === undefined ? undefined : JSON.parse(text);
   };
-  return { deps, handler, github, zone, events, plan, run, serving, paused };
+  return { deps, handler, github: api, zone, events, plan, run, serving, paused };
 }
 
 describe("opscrew rollback on Cloudflare's hosting", () => {
@@ -433,6 +434,43 @@ describe("opscrew rollback on Cloudflare's hosting", () => {
     );
   });
 
+  it.each([
+    ["the activation got no answer", "POST", { status: 502, body: "" }],
+    ["the read after it failed", "GET", { status: 403, body: { success: false, errors: [] } }],
+  ] as const)("keeps the pause when %s: the version may run", async (_case, method, reply) => {
+    const world = await siteWorld();
+    const path = `/accounts/${FAKE_ACCOUNT_ID}/workers/scripts/example-app/deployments`;
+    // The pause is set just before the activation, so the next read is the one that confirms it.
+    const pause = world.github.setRepoVariable;
+    world.github.setRepoVariable = async (...args) => {
+      await pause(...args);
+      world.zone.faults.push({ match: `${method} ${path}`, reply });
+    };
+    const error = await failure(world.run());
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain(
+      `prod's deploys stay paused, pinned to ${BEFORE}: \`${COMMAND} --resume\` ends the pause.`,
+    );
+    expect(error.hint).toBe(
+      `\`${COMMAND} --list\` shows the version that runs. If it isn't ${BEFORE}, run \`${COMMAND} --to ${BEFORE}\` again.`,
+    );
+    expect(world.paused()?.["example-app/prod"]).toMatchObject({ image: BEFORE });
+  });
+
+  it("puts the pause back when Cloudflare clearly refuses the activation", async () => {
+    const world = await siteWorld();
+    world.zone.faults.push({
+      match: `POST /accounts/${FAKE_ACCOUNT_ID}/workers/scripts/example-app/deployments`,
+      reply: {
+        status: 400,
+        body: { success: false, errors: [{ code: 10021, message: "invalid deployment" }] },
+      },
+    });
+    const error = await failure(world.run());
+    expect(error.message).toMatch(/OpsCrew put prod's deploy pause back as it was\.$/);
+    expect(world.paused()).toBeUndefined();
+  });
+
   it("with --allow-old-secrets binds them to the hash and activates the version anyway", async () => {
     const world = await siteWorld();
     const before = world.zone.workers.get("example-app")?.versions.find((v) => v.id === BEFORE);
@@ -625,8 +663,8 @@ describe("opscrew rollback on GitHub Pages", () => {
     const second = await world.run();
     expect(second).toMatchObject({ target: { version: "800" }, from: { version: "1100" } });
     expect(world.github.reruns).toEqual([800, 800]);
-    // The rollback's own walk only: the re-run reads no run's jobs again.
-    expect(world.github.jobReads).toEqual([1100, 1000, 800]);
+    // The rollback's own walk only, then the re-run's publish job.
+    expect(world.github.jobReads).toEqual([1100, 1000, 800, 800]);
   });
 
   it("while paused, re-runs the push's skipped run --to names, and refuses the pinned one, which serves the site", async () => {
@@ -743,6 +781,44 @@ describe("opscrew rollback on GitHub Pages", () => {
     expect(error.code).toBe("COMMAND_FAILED");
     expect(error.message).toMatch(/OpsCrew put prod's deploy pause back as it was\.$/);
     expect(world.events).toEqual(["approve:promote", "pause", "sleep", "rerun", "unpause"]);
+    expect(world.paused()).toBeUndefined();
+  });
+
+  it.each<[string, (github: FakeRollbackGitHub) => void]>([
+    ["the wait for the re-run lost GitHub", (g) => (g.waitError = new Error("socket hang up"))],
+    ["its deploy job can't be read", (g) => (g.jobsError = new Error("socket hang up"))],
+    ["its deploy job has no conclusion", (g) => (g.deployJobs = [null])],
+    ["GitHub doesn't show the re-run", (g) => (g.staleReads = Number.POSITIVE_INFINITY)],
+    [
+      "GitHub's answer to the re-run was lost",
+      () => {
+        throw new OpsCrewError("PROVIDER_ERROR", "Could not reach GitHub to re-run it.");
+      },
+    ],
+  ])("keeps the pause when %s, and says what ends it", async (_case, lose) => {
+    const world = await siteWorld({ pages: true });
+    const rerun = world.github.rerunWorkflowRun;
+    world.github.rerunWorkflowRun = async (...args) => {
+      await rerun(...args);
+      lose(world.github);
+    };
+    const error = await failure(world.run());
+    expect(error.message).toMatch(
+      /prod's deploys stay paused, pinned to 800: `opscrew rollback --env prod --resume` ends the pause\.$/,
+    );
+    expect(error.hint).toContain("https://github.com/acme/shop/actions/runs/800");
+    expect(world.events).not.toContain("unpause");
+    expect(world.paused()?.["example-app/prod"]).toMatchObject({ image: "800" });
+  });
+
+  it("puts the pause back when GitHub refuses the re-run", async () => {
+    const world = await siteWorld({ pages: true });
+    world.github.rerunWorkflowRun = async () => {
+      throw new OpsCrewError("PHASE_PRECONDITION", "GitHub can no longer re-run workflow run 800.");
+    };
+    const error = await failure(world.run());
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toMatch(/OpsCrew put prod's deploy pause back as it was\.$/);
     expect(world.paused()).toBeUndefined();
   });
 

@@ -276,6 +276,8 @@ export interface ApprovedHostPlan {
   hash: string;
   changes: readonly HostStep[];
   approval?: ApprovalRecord;
+  /** The hash `approval` is bound to when it covers more than this plan, whose own hash it binds. */
+  approvedAs?: string;
 }
 
 /**
@@ -354,7 +356,7 @@ export async function applyApprovedHostPlan(
   const { hash, changes, approval } = approved;
   if (approval === undefined) return { plan, hash, applied: false, steps: [] };
   const allowDestroy = step.allowDestroy === true;
-  await deps.approvals.assertApprovedHostPlan(hash, { allowDestroy });
+  await deps.approvals.assertApprovedHostPlan(approved.approvedAs ?? hash, { allowDestroy });
   const secrets = await step.secrets(changes);
   if (step.applying !== undefined) deps.reporter.step(step.applying);
   const changeIds = changes.map((item) => item.id);

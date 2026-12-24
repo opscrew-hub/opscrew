@@ -110,7 +110,8 @@ export function bunnyClient(deps: BunnyClientDeps): BunnyClient {
       );
     }
     if (!response.ok) {
-      const detail = redactor.redact((await response.text()).slice(0, 200));
+      // Redacted before the cut, so a cut can never split a secret.
+      const detail = redactor.redact(await response.text()).slice(0, 200);
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `Bunny.net API ${method} ${path} answered HTTP ${response.status}${detail ? `: ${detail}` : ""}.`,

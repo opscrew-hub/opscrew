@@ -249,7 +249,7 @@ describe("opscrew promote on Cloudflare's hosting", () => {
       fileSha: async () => blob,
       getEnvironment: async () => undefined,
       runArtifacts: async () => [{ name: SITE_ARTIFACT, expired: false }],
-      runAttemptJobs: unused,
+      runAttemptJobs: async () => [{ name: "Deploy to Cloudflare", conclusion: "success" }],
       dispatchWorkflow: async () => ({ runId: 900, url: runUrl }),
       waitForWorkflowRun: async () => ({
         id: 900,
@@ -348,7 +348,7 @@ describe("opscrew promote on Cloudflare's hosting", () => {
       fileSha: async () => blob,
       getEnvironment: async () => undefined,
       runArtifacts: async () => [{ name: SITE_ARTIFACT, expired: false }],
-      runAttemptJobs: unused,
+      runAttemptJobs: async () => [{ name: "Deploy to Cloudflare", conclusion: "success" }],
       dispatchWorkflow: async () => ({ runId: 901, url: runUrl }),
       waitForWorkflowRun: async () => ({
         id: 901,

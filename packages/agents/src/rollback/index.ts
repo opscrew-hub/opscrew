@@ -28,6 +28,7 @@ export { pinnedText, promoteWindowText, rotationWindowText } from "../shared/dep
 export type { DatabaseOffer } from "./database";
 export type { QueueQuestion } from "./queues";
 export { DATABASE_CHOICES } from "./record";
+export { isResumeRequest } from "./resume";
 export type {
   DatabaseChoice,
   DatabaseQuestion,
@@ -61,10 +62,10 @@ export async function rollback(deps: PhaseDeps, options: RollbackOptions): Promi
 
 /**
  * The GitHub and GHCR calls a rollback needs: the versions' (a `GitHubClient` or a test fake), and
- * the pause variable's writes.
+ * the pause variable's writes and the branch `--resume --deploy` deploys.
  */
 export type RollbackGitHubApi = VersionsGitHubApi &
-  Pick<GitHubClient, "setRepoVariable" | "deleteRepoVariable">;
+  Pick<GitHubClient, "setRepoVariable" | "deleteRepoVariable" | "branchHead">;
 
 /**
  * Collaborators that talk to the outside world. Each defaults to the real implementation built
@@ -101,8 +102,8 @@ export interface RollbackOptions {
   /** `--deploy`, with `resume`: also deploys the branch's latest commit now. */
   deploy?: boolean;
   /**
-   * `--approve <hash>`: the rollback hash the user reviewed. The rollback stops before asking when
-   * its hash is now another one.
+   * `--approve <hash>`: the hash of the rollback, or with `resume` of the resume, the user reviewed.
+   * It stops before asking when its hash is now another one.
    */
   approveHash?: string;
   /** `--allow-old-secrets <names>`, on Cloudflare's hosting only, as `promote --version`. */

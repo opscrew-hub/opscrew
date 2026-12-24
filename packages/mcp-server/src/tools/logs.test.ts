@@ -20,7 +20,7 @@ import {
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { MAX_LOG_BYTES, MAX_LOG_LINES, registerLogsTool } from "./logs";
 
@@ -156,6 +156,27 @@ describe("opscrew_logs", () => {
     const { text, result } = await call([line(1, `calling GitHub with ${token}`)]);
     expect(text).toContain("calling GitHub with ");
     expect(JSON.stringify(result)).not.toContain(token);
+  });
+
+  it("returns nothing of an answer it could not mask", async () => {
+    const token = fakeSecret("github-pat", "mcp-unmasked");
+    const { matchAll } = String.prototype;
+    const failing = vi.spyOn(String.prototype, "matchAll").mockImplementation(function (
+      this: string,
+      pattern: RegExp,
+    ) {
+      if (this.includes("aB3/")) throw new Error("could not mask it");
+      return matchAll.call(this, pattern) as RegExpStringIterator<RegExpExecArray>;
+    });
+    try {
+      const { result } = await call([line(1, `key ${"aB3/".repeat(16)} ${token}`)]);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain("could not mask it");
+      expect(JSON.stringify(result)).not.toContain(token);
+      expect(JSON.stringify(result)).not.toContain("aB3/");
+    } finally {
+      failing.mockRestore();
+    }
   });
 
   it("a large tail with a few lines is not truncated", async () => {
