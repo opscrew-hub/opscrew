@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { OpsCrewError } from "@opscrew/core";
 import { agentReload, CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
   ADDON_MEMORY_DEFAULTS,
@@ -844,6 +845,28 @@ describe("runMove", () => {
         expect(w.github.variables.get(CHECK_PAUSED_VARIABLE)).toBeUndefined();
       },
     );
+
+    it("goes back without starting it when it was closed during the window", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      const run = app.run.bind(app);
+      app.run = async (command, options) => {
+        const result = await run(command, options);
+        if (command.includes("docker compose stop app")) app.closed = true;
+        return result;
+      };
+      const error = (await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+        (e: unknown) => e,
+      )) as OpsCrewError;
+      expect(error.message).toContain("The maintenance window failed");
+      expect(error.message).toContain("still closed for maintenance");
+      expect(error.message).not.toContain("runs again");
+      expect(error.hint).toContain("opscrew maintenance off");
+      expect(app.running.has("app")).toBe(false);
+      expect(app.running.has("db")).toBe(true);
+      expect(app.env).toBe(w.env.before);
+      expect((await planOnDisk(w)).move?.step).toBe("deployed");
+    });
   });
 
   it("only says what is left once switched", async () => {
