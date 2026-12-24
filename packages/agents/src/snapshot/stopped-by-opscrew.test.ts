@@ -232,7 +232,7 @@ describe.skipIf(!SH_AVAILABLE).each(Object.keys(WHO) as Who[])(
       expect(s.of("app").state).not.toBe("running");
       expect(said(s, from).includes(START)).toBe(ended);
       if (ended) return;
-      expect(said(s, from)).toContain(`opscrew restore ${FIRST} --env staging --only db`);
+      expect(said(s, from)).toContain(`opscrew restore ${FIRST} --only db`);
       expect(said(s, from)).toContain("a snapshot of the same service from before that one");
       expect(said(s, from).includes("the app starts once all of it is back")).toBe(ours);
 
