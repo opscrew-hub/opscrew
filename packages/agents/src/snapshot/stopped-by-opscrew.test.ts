@@ -16,6 +16,7 @@ import { type PortainerWorld, portainerWorld, RESTORED, STOPPED } from "./__fixt
 import { SH_AVAILABLE } from "./__fixtures__/server";
 import { RUNNING, type ServiceEntry, stagingPlan } from "./__fixtures__/world";
 import { deleteSnapshot } from "./delete";
+import { stackGuarded } from "./portainer";
 import { restoreSnapshot } from "./restore";
 import { takeSnapshot } from "./take";
 
@@ -208,6 +209,7 @@ function guarded(s: Setup, image = IMAGE): void {
   play.file = [
     "services:",
     "  snapshot: { restart: 'no', command: 'if [ -f /snapshots/.restored ]' }",
+    "  stamp: { restart: 'no' }",
     ...["db", "kafka", "app", "caddy"].map((name) => `  ${name}: { restart: unless-stopped }`),
   ].join("\n");
   play.start = () => {
@@ -232,7 +234,9 @@ function guarded(s: Setup, image = IMAGE): void {
       const service = each.labels["com.docker.compose.service"] ?? "";
       if (service !== "app") make(each, service, "running", "2026-10-12T00:00:00Z");
     }
-    for (const service of ["app", "caddy"]) make({ ...app, image }, service, "created");
+    for (const service of ["app", "caddy", "stamp"]) {
+      make({ ...app, image }, service, "created");
+    }
     make({ ...app, image: IMAGES.busybox.ref }, "snapshot", "exited", "2026-10-12T00:00:00Z");
     stack.status = 4;
     throw new OpsCrewError("PROVIDER_ERROR", 'service "snapshot" didn\'t complete successfully');
@@ -478,6 +482,31 @@ describe.skipIf(!SH_AVAILABLE)("the mark that keeps every version off partly cha
   });
 });
 
+describe("the stack's own check, which reads the mark", () => {
+  const file = "command: if [ -f /snapshots/.restored ]; then exit 1; fi";
+  const client = (name: string, text: string | Error) =>
+    ({
+      listStacks: async () => [{ id: 7, name }],
+      getStackFile: async () => {
+        if (text instanceof Error) throw text;
+        return text;
+      },
+    }) as unknown as PortainerClient;
+
+  it("counts only when the app's own stack, as deployed, has it", async () => {
+    expect(await stackGuarded(client(STACK, file), plan(), STACK)).toBe(true);
+    expect(await stackGuarded(client(STACK, "services: {}"), plan(), STACK)).toBe(false);
+    expect(await stackGuarded(client("other", file), plan(), STACK)).toBe(false);
+    expect(await stackGuarded(client(STACK, new Error("down")), plan(), STACK)).toBe(false);
+  });
+
+  it("never counts on a Swarm, whose services don't wait for each other", async () => {
+    const { target, ...rest } = plan();
+    const swarm = { ...rest, target: { ...target, swarm: true } } as DeployPlan;
+    expect(await stackGuarded(client(STACK, file), swarm, STACK)).toBe(false);
+  });
+});
+
 describe.skipIf(!SH_AVAILABLE)("opscrew start of a stopped stack on partly changed data", () => {
   it("brings the databases up, not the app, and the restore it names then starts the app", async () => {
     const s = await stuck("OpsCrew");
@@ -509,6 +538,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew start of a stopped stack on partly chang
     expect(s.of("app").state).toBe("running");
     expect(s.of("caddy").state).toBe("running");
     expect(s.of("snapshot").state).toBe("exited");
+    expect(s.of("stamp").state).toBe("created");
     expect(marked(s.world)).toBeUndefined();
   });
 
