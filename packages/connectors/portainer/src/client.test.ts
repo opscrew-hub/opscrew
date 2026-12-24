@@ -668,6 +668,20 @@ describe("container reads", () => {
     expect(sleeps).toEqual([200]);
   });
 
+  it("gives a stack's start and stop ten minutes: Portainer answers once Compose is done", async () => {
+    const fake = fakePortainer({ stacks: [stack(1)] });
+    const timeouts: Record<string, number> = {};
+    const client = portainerClient(endpoint, fake.tokens.admin, {
+      request: (init) => {
+        timeouts[init.path.split("?")[0]?.split("/").at(-1) ?? ""] = init.timeoutMs;
+        return fake.request(init);
+      },
+    });
+    // What Portainer answers doesn't matter here.
+    await Promise.allSettled([client.stopStack(1, 3), client.startStack(1, 3)]);
+    expect(timeouts).toEqual({ stop: 600_000, start: 600_000 });
+  });
+
   it("refuses an exec with plain words: a stopped container, a standard user's token", async () => {
     const stopped = setup({ containers: [{ ...app, running: false }] });
     await expect(

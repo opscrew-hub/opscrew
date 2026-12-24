@@ -529,11 +529,13 @@ export function portainerClient(
     path: string,
     body: unknown,
     action: string,
+    timeoutMs?: number,
   ): Promise<StackDetails> =>
     (await call({
       method,
       path,
       body,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       schema: stackSchema,
       action,
       access: STACK_ACCESS,
@@ -1155,6 +1157,7 @@ export function portainerClient(
         `/api/stacks/${id(stackId)}/start?endpointId=${id(environmentId)}`,
         undefined,
         "start the stack",
+        STACK_RUN_TIMEOUT_MS,
       );
     },
     async stopStack(stackId, environmentId) {
@@ -1162,6 +1165,7 @@ export function portainerClient(
         method: "POST",
         path: `/api/stacks/${id(stackId)}/stop?endpointId=${id(environmentId)}`,
         action: "stop the stack",
+        timeoutMs: STACK_RUN_TIMEOUT_MS,
         access: STACK_ACCESS,
       });
     },
@@ -1206,6 +1210,12 @@ const EXEC_READS = 5;
 const EXEC_READ_PAUSE_MS = 200;
 /** How long a command run in a container may take, as on this computer. */
 const EXEC_TIMEOUT_MS = 2 * 60_000;
+/**
+ * How long Portainer may take to start or stop a stack: it answers only once Compose is done, which
+ * waits for each container to stop (its grace period), or for the databases to be healthy and their
+ * snapshot before the release.
+ */
+const STACK_RUN_TIMEOUT_MS = 10 * 60_000;
 
 /** Path segment for an id: a positive integer, never text from elsewhere. */
 function id(value: number): number {
