@@ -127,6 +127,21 @@ const SUBNETS = {
   },
 } as const;
 
+/**
+ * What Azure uses inside a Container Apps environment, so its subnet can't have any of it.
+ * https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#subnet-address-range-restrictions
+ */
+const CONTAINER_APPS_RANGES = [
+  "169.254.0.0/16",
+  "172.30.0.0/16",
+  "172.31.0.0/16",
+  "192.0.2.0/24",
+  "100.100.0.0/17",
+  "100.100.128.0/19",
+  "100.100.160.0/19",
+  "100.100.192.0/19",
+];
+
 const RANGE = /^(?:\d{1,3}\.){3}\d{1,3}\/(?:1\d|2\d)$/;
 
 /** The range the plan gives a subnet: its own only in a network that was there before the app. */
@@ -331,7 +346,11 @@ const hasPrivateEndpoints = (target: AzureTarget) =>
  * What a plan checks of a network that was there before the app: a subnet's range outside it, or
  * over another's, is refused before the approval, not in the middle of an apply.
  */
-function renderNetworkCheck(subnets: readonly (keyof typeof SUBNETS)[], names: readonly string[]) {
+function renderNetworkCheck(
+  subnets: readonly (keyof typeof SUBNETS)[],
+  names: readonly string[],
+  containerApps: boolean,
+) {
   const same = (a: string, b: string, length: string) =>
     `cidrhost("${"$"}{split("/", ${a})[0]}/${"$"}{${length}}", 0) == cidrhost("${"$"}{split("/", ${b})[0]}/${"$"}{${length}}", 0)`;
   const settings = subnets.map(
@@ -339,6 +358,16 @@ function renderNetworkCheck(subnets: readonly (keyof typeof SUBNETS)[], names: r
   );
   const width = Math.max(...settings.map(([setting]) => setting.length));
   const length = (range: string) => `tonumber(split("/", ${range})[1])`;
+  const app = `var.${SUBNETS.app.variable}`;
+  const refused = `network.${SUBNETS.app.setting} (${"$"}{${app}})`;
+  const forContainerApps = containerApps
+    ? `
+    [
+      for range in [${CONTAINER_APPS_RANGES.map(hclString).join(", ")}] : "${refused} overlaps ${"$"}{range}, which Azure keeps for Container Apps"
+      if ${same(app, "range", `min(${length(app)}, ${length("range")})`)}
+    ],
+    ${length(app)} <= 27 ? [] : ["${refused} is too small: Container Apps needs a /27 or larger"],`
+    : "";
   return `
 data "azurerm_subnet" "others" {
   for_each = setsubtract(data.azurerm_virtual_network.existing.subnets, [${names.map(hclString).join(", ")}])
@@ -369,7 +398,7 @@ ${settings.map(([setting, variable]) => `    ${setting.padEnd(width)} = var.${va
         "${"$"}{setting} (${"$"}{own}) overlaps ${"$"}{taken.by} (${"$"}{taken.range})"
         if ${same("own", "taken.range", `min(${length("own")}, ${length("taken.range")})`)}
       ]
-    ]),
+    ]),${forContainerApps}
   )
 }
 `;
@@ -390,7 +419,13 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
     (one) => one === "app" || (one === "db" ? needsPrivateDbSubnet : privateEndpoints),
   );
   const networkCheck =
-    existingVnetId === undefined ? "" : renderNetworkCheck(subnets, subnets.map(subnetName));
+    existingVnetId === undefined
+      ? ""
+      : renderNetworkCheck(
+          subnets,
+          subnets.map(subnetName),
+          ctx.target.compute === "container-apps",
+        );
   const refusal =
     existingVnetId === undefined
       ? ""
@@ -420,6 +455,13 @@ function renderNetworkTf(ctx: RenderAzureHclContext): string {
 data "azurerm_virtual_network" "existing" {
   name                = local.vnet_name
   resource_group_name = local.vnet_rg_name
+
+  lifecycle {
+    precondition {
+      condition     = lower(local.existing_vnet_parts[2]) == lower(data.azurerm_client_config.current.subscription_id)
+      error_message = "The network ${"$"}{local.vnet_name} is in the Azure subscription ${"$"}{local.existing_vnet_parts[2]}, and OpsCrew works in ${"$"}{data.azurerm_client_config.current.subscription_id}. Run opscrew provision with AZURE_SUBSCRIPTION_ID set to the network's subscription, or run opscrew design again with --set pins.existingVnetId=<id> of a network in this one. Nothing was changed."
+    }
+  }
 }
 
 locals {
@@ -498,6 +540,11 @@ resource "azurerm_subnet" "db" {
   resource_group_name  = local.active_vnet_rg
   virtual_network_name = local.active_vnet_name
   address_prefixes     = [var.db_subnet_cidr]
+
+  # Azure adds this one itself, for the server's backups: without it here, every plan would undo it.
+  service_endpoint {
+    service = "Microsoft.Storage"
+  }
 
   delegation {
     name = "db-delegation"
@@ -673,6 +720,10 @@ resource "azurerm_linux_web_app" "app" {
   https_only                = true
   virtual_network_subnet_id = azurerm_subnet.app.id
 
+  # Nobody signs in to it with a password: a deploy has its own identity.
+  ftp_publish_basic_authentication_enabled       = false
+  webdeploy_publish_basic_authentication_enabled = false
+
   # Who reads the secrets that the app's settings refer to.
   key_vault_reference_identity_id = azurerm_user_assigned_identity.runtime.id
 
@@ -782,6 +833,12 @@ resource "azurerm_linux_virtual_machine" "app" {
     sku       = "server"
     version   = "latest"
   }
+
+  # Azure turns these on by itself where they are a subscription's default, and a server keeps what
+  # it was made with: undoing them would make it again.
+  lifecycle {
+    ignore_changes = [secure_boot_enabled, vtpm_enabled]
+  }
 }
 
 locals {
@@ -837,6 +894,7 @@ resource "azurerm_container_app" "app" {
   container_app_environment_id = azurerm_container_app_environment.app.id
   resource_group_name          = azurerm_resource_group.app.name
   revision_mode                = "Single"
+  max_inactive_revisions       = 100
   workload_profile_name        = "Consumption"
 
   identity {
@@ -1008,9 +1066,15 @@ ${
     ? `
   high_availability {
     mode = "ZoneRedundant"
-  }`
+  }
+`
     : ""
-}${privateDeps}}
+}
+  # Azure picks the zone, and refuses to take a server out of it again.
+  lifecycle {
+    ignore_changes = [${zoneRedundant ? "zone, high_availability[0].standby_availability_zone" : "zone"}]
+  }
+${privateDeps}}
 
 resource "azurerm_postgresql_flexible_server_active_directory_administrator" "runtime" {
   server_name         = azurerm_postgresql_flexible_server.app.name
