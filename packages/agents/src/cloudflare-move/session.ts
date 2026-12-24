@@ -8,7 +8,7 @@ import {
   cloudflareConnector,
 } from "@opscrew/connector-cloudflare";
 import { errorMessage, OpsCrewError } from "@opscrew/core";
-import type { CloudflareMove, DeployPlan } from "@opscrew/plan-schema";
+import { type CloudflareMove, type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { resolveAccount } from "../domain/common";
 import { commandFlags } from "../environments/choice";
@@ -20,9 +20,10 @@ import {
   readOwnServer,
   requireGitRepo,
 } from "../shared";
+import { managedDeployed, refuseOnCloud } from "../shared/managed-cloud";
 import { firstAppFolderNeeded } from "../shares/reference";
 import { requireNoGameMigrationInEnvs, requireNoPreviews, requireNoRetarget } from "./checks";
-import { readMoveRecords, recordedMove } from "./record";
+import { type MoveRecordPlan, readMoveRecords, recordedMove } from "./record";
 import { A_TOKEN_VAR, B_TOKEN_VAR, bug, MOVE_COMMAND, refusal } from "./texts";
 import type {
   MoveAccount,
@@ -327,6 +328,22 @@ async function requireFirstAppFolder(
 }
 
 /**
+ * Stops for an environment whose app AWS, Azure or Google Cloud runs behind Cloudflare: the records
+ * its infrastructure points at the app are not among what the move carries over.
+ */
+async function requireNoCloud(all: readonly MoveRecordPlan[]): Promise<void> {
+  for (const { plan, paths } of all) {
+    if (!isManagedCloudTarget(plan.target) || plan.dns.provider !== "cloudflare") continue;
+    if (!(await managedDeployed(paths, plan))) continue;
+    refuseOnCloud(
+      plan,
+      "move the Cloudflare zone of an app",
+      "Move the zone with its records to the other account in the Cloudflare dashboard, or keep it where it is. Then give `opscrew provision` a token of the account that holds it.",
+    );
+  }
+}
+
+/**
  * Opens the move's session, checking before any change: the app's environments read (previews, a
  * retarget and a shared server known only by the server's facts refused), both tokens set and
  * working (registered with the redactor before any call), the zone (the recorded move's, else
@@ -345,6 +362,7 @@ export async function openMoveSession(
   const { command } = options;
   const paths = deps.paths;
   const all = await readMoveRecords(paths);
+  await requireNoCloud(all);
   await requireNoPreviews(paths);
   await requireNoRetarget(paths, all);
   await requireFirstAppFolder(all, command);

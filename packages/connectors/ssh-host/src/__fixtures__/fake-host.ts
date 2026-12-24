@@ -440,6 +440,12 @@ export class FakeHost implements RemoteExec {
     "172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown",
     "192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.20 metric 100",
   ];
+  /** `uname -r`, `uname -v` and /proc/version_signature: Ubuntu 24.04's own kernel by default. */
+  kernel = [
+    "6.8.0-90-generic",
+    "#91-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 18 14:14:30 UTC 2025",
+    "Ubuntu 6.8.0-90.91-generic 6.8.12",
+  ];
   /** The `flags` of /proc/cpuinfo (x86 only; AVX by default). */
   cpuFlags = "fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov sse sse2 ssse3 sse4_1 sse4_2 avx avx2";
   portainerAdmin = false;
@@ -956,6 +962,7 @@ export class FakeHost implements RemoteExec {
     add("nproc", "2");
     const x86 = this.arch === "amd64";
     add("cpu-flags", x86 ? `flags\t\t: ${this.cpuFlags}` : "", x86 ? 0 : 1);
+    add("kernel", this.kernel.join("\n"));
     add(
       "free",
       [

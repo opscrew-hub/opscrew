@@ -53,7 +53,8 @@ export async function loadAzurePlugin(
 
 export function resolveAzureConnector(
   plugin: ManagedCloudProviderDefinition,
-  deps: Pick<PhaseDeps, "fetch" | "env" | "redactor" | "clock">,
+  deps: Pick<PhaseDeps, "fetch" | "env" | "redactor" | "clock"> &
+    Partial<Pick<PhaseDeps, "reporter">>,
   options: AzurePluginOptions & {
     readonly envOverrides?: Readonly<Record<string, string | undefined>>;
   } = {},
@@ -64,6 +65,7 @@ export function resolveAzureConnector(
     env: options.envOverrides === undefined ? deps.env : { ...deps.env, ...options.envOverrides },
     redactor: deps.redactor,
     now: () => deps.clock.now(),
+    warn: (message) => deps.reporter?.warn(deps.redactor.redact(message)),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   });
 }

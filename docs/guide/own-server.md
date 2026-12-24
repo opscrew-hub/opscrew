@@ -202,6 +202,8 @@ It names what it found and what you can do when:
   apps would reach visitors in different ways (see
   [Several apps on one server](#several-apps-on-one-server));
 - the app runs [MongoDB](https://www.mongodb.com/) and the server's x86 CPU lacks AVX, which MongoDB needs;
+- the app runs MongoDB and the server's Linux kernel is one MongoDB doesn't start on, 6.19.0 to 7.0.13
+  (see [Settings for small servers](databases.md#settings-for-small-servers));
 - [encryption at rest](encryption-at-rest.md#swap) is turned on and the server has active
   unencrypted swap (turn swap off or switch to `zram`, or explicitly accept it with
   `unencryptedSwap: accepted` and type `<app>-swap`).

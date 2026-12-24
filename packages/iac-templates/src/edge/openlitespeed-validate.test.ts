@@ -135,9 +135,9 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
 
   beforeAll(() => {
     work = mkdtempSync(join(tmpdir(), "opscrew-openlitespeed-edge-"));
+    // Docker picks a free subnet; the network is made again with it, because a container gets an
+    // address of its own choice (`--ip`) only on a network whose subnet was given.
     expect(docker(["network", "create", id]).status).toBe(0);
-    // Cloudflare's ranges: the last quarter of the network's first 256 addresses, which Docker gives
-    // none of the test's other containers (it counts up from the start).
     const subnet = docker([
       "network",
       "inspect",
@@ -145,6 +145,11 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       "--format",
       "{{(index .IPAM.Config 0).Subnet}}",
     ]).stdout.trim();
+    expect(docker(["network", "rm", id]).status).toBe(0);
+    const network = docker(["network", "create", "--subnet", subnet, id]);
+    expect(network.status, network.stderr).toBe(0);
+    // Cloudflare's ranges: the last quarter of the network's first 256 addresses, which Docker gives
+    // none of the test's other containers (it counts up from the start).
     const base = subnet.slice(0, subnet.lastIndexOf("."));
     cloudflare = `${base}.200`;
     const origin = placeholder("shop.example.com");
@@ -255,7 +260,7 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
   }, 900_000);
 
   afterAll(() => {
-    docker(["rm", "-f", id, `${id}-app`]);
+    docker(["rm", "-f", "-v", id, `${id}-app`]);
     docker(["network", "rm", id]);
     if (work) rmSync(work, { recursive: true, force: true });
   }, 180_000);
@@ -331,6 +336,7 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     const forwarded = (ip?: string) => {
       const headers = "-H 'CF-Connecting-IP: 203.0.113.5' -H 'X-Forwarded-For: 198.51.100.7'";
       const run = curl(`${https("blog.example.com", headers)} > /dev/null && cat /tmp/body`, ip);
+      expect(run.status, run.stderr).toBe(0);
       const sent = JSON.parse(run.stdout) as { headers: Record<string, string> };
       return sent.headers["x-forwarded-for"];
     };
@@ -427,7 +433,13 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       "x-litespeed-cache:",
     );
     expect(docker(["exec", id, "sh", "-c", openlitespeedCachePurge("blog")]).status).toBe(0);
-    expect(cache()).toBe("x-litespeed-cache: miss");
+    // Each worker process may still hold the kept answer in memory for a moment, so the first
+    // request after a purge is not always the one that asks the app again. Without a purge none
+    // would for a minute.
+    const deadline = Date.now() + 15_000;
+    let answer = cache();
+    while (!answer.endsWith("miss") && Date.now() < deadline) answer = cache();
+    expect(answer).toBe("x-litespeed-cache: miss");
   }, 180_000);
 
   it("after a switch, empties the app's cache and restarts gracefully under the edge's lock, and only says so on a refusal", () => {
@@ -462,19 +474,20 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     expect(done.status, done.stderr).toBe(0);
     expect(done.stdout).toContain("finished");
     expect(done.stdout).not.toContain("::error::");
-    expect(cache()).toBe("x-litespeed-cache: miss");
-    // A graceful restart: a new main process, whose pid file is empty for a moment.
+    // A graceful restart: a new main process, whose pid file is empty for a moment, and the old
+    // one gone, whose workers may answer from memory until then.
     const restarted = docker(
       [
         "exec",
         id,
         "sh",
         "-c",
-        `for i in $(seq 1 20); do p="$(cat /tmp/lshttpd/lshttpd.pid 2> /dev/null)"; if [ -n "$p" ] && [ "$p" != ${before} ]; then exit 0; fi; sleep 1; done; exit 1`,
+        `for i in $(seq 1 20); do p="$(cat /tmp/lshttpd/lshttpd.pid 2> /dev/null)"; if [ -n "$p" ] && [ "$p" != ${before} ] && [ ! -d /proc/${before} ]; then exit 0; fi; sleep 1; done; exit 1`,
       ],
       60_000,
     );
     expect(restarted.status).toBe(0);
+    expect(cache()).toBe("x-litespeed-cache: miss");
     // A configuration the check refuses: the error says so, the script goes on, the site serves.
     const vhconf = join(work, "sites/blog.vhconf");
     const good = (openlitespeedSite(BLOG)["blog.vhconf"] ?? []).join("\n");
@@ -509,7 +522,10 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       expect(reloaded.status, reloaded.stderr).toBe(0);
       expect(reloaded.stderr).not.toContain("unknown server variable");
 
-      const fresh = curl(https("blog.example.com")).stdout.toLowerCase();
+      // The reload only signals the main process: until the new one listens, the old one answers.
+      const fresh = curl(
+        `for i in $(seq 1 20); do ${https("blog.example.com")} > /tmp/head; if grep -qi '^set-cookie:' /tmp/head; then break; fi; sleep 1; done; cat /tmp/head`,
+      ).stdout.toLowerCase();
       expect(fresh).toMatch(/^http\/2 200/);
       expect(fresh).toMatch(
         /\nset-cookie: kamal-rollout=\d+-\d+;httponly;samesite=lax;secure; path=\/\r?\n/,

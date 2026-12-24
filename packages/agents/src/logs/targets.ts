@@ -38,7 +38,7 @@ import {
 /** The fakes `logs` takes in tests. */
 export type LogServices = Pick<
   ProvisionServices,
-  "remote" | "own" | "portainer" | "sleep" | "cloudflare" | "sharedCloudflare"
+  "remote" | "own" | "portainer" | "sleep" | "cloudflare" | "sharedCloudflare" | "engine"
 >;
 
 /** The containers of one part of the app: their Compose project and service. */

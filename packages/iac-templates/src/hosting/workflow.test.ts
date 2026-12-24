@@ -246,7 +246,9 @@ vi.setConfig({ testTimeout: 120_000 });
 /** Which of the tools the scripts need are missing. */
 const missing = ["bash", "git", "openssl", "tar"].filter((tool) => {
   try {
-    return spawnSync(tool, ["--version"], { encoding: "utf8" }).status !== 0;
+    // OpenSSL 3.0 (Ubuntu 24.04's) knows `version` only and fails on `--version`.
+    const version = tool === "openssl" ? "version" : "--version";
+    return spawnSync(tool, [version], { encoding: "utf8" }).status !== 0;
   } catch {
     return true;
   }

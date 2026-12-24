@@ -66,6 +66,7 @@ import {
   waitForDeploys,
 } from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
+import { refuseDatabaseOnCloud } from "../shared/managed-cloud";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import {
   primaryServer,
@@ -270,6 +271,7 @@ export async function promoteReplica(
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
   refuseMailReplica(plan, "opscrew db promote");
+  refuseDatabaseOnCloud(plan, "promote a database's standby");
   const key = checkEnvironmentKey(plan);
   const service = chooseReplica(plan, options.db);
   const db = service.name;

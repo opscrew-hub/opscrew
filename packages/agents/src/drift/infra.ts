@@ -5,12 +5,13 @@ import { exists, OpsCrewError, readTextIfExists, toPosixRelative } from "@opscre
 import { engineLabel } from "@opscrew/iac-engine";
 import { runtimeDir, storageRootDir } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { z } from "zod";
+import type { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { providerBucket, storageEngineEnv, storageStateFile } from "../provision/storage";
 import { type ProjectEngine, projectEngine, type StorageLogin } from "../shared";
 import { trackedFiles } from "../shared/github";
+import { StateFileSchema } from "../shared/infra-state";
 import {
   type AttributesByType,
   LIFECYCLE_IGNORED,
@@ -20,13 +21,6 @@ import {
   withoutIgnored,
 } from "./schema";
 import type { DriftOptions, DriftReport } from "./types";
-
-/** Just enough of a state file to tell empty, plain and OpenTofu-encrypted state apart. */
-const StateFileSchema = z.looseObject({
-  resources: z.array(z.unknown()).optional(),
-  encrypted_data: z.string().optional(),
-  encryption_version: z.string().optional(),
-});
 
 export type StateKind = "plain" | "encrypted" | "unknown";
 
@@ -68,20 +62,6 @@ export async function inspectState(deps: PhaseDeps, statePath: string): Promise<
     );
   }
   return "plain";
-}
-
-/** True when the state file is missing, blank or holds no resources (OpenTofu-encrypted is not). */
-export async function stateHoldsNothing(statePath: string): Promise<boolean> {
-  const text = await readTextIfExists(statePath);
-  if (text === undefined || text.trim() === "") return true;
-  try {
-    const parsed = StateFileSchema.safeParse(JSON.parse(text));
-    return (
-      parsed.success && parsed.data.resources !== undefined && parsed.data.resources.length === 0
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -142,7 +122,8 @@ export async function compareInfrastructure(
     plan: DeployPlan;
     engine: IacEngine;
     engineEnv: Record<string, string | undefined>;
-    statePath: string;
+    /** The root's state file; absent: the root keeps its state beside its files (a managed cloud's). */
+    statePath?: string;
     mirrored: AttributesByType;
     changedFiles: readonly string[];
     /** The root module (default: `plan.infra.dir`; the bucket's is `opscrew/infra/storage`). */
@@ -170,7 +151,10 @@ export async function compareInfrastructure(
     deps.reporter.step(
       `Initialising ${engineLabel(engine.info.name)} in ${toPosixRelative(deps.paths.root, dir)}`,
     );
-    await engine.init(dir, { env: engineEnv, backendConfig: { path: statePath } });
+    await engine.init(dir, {
+      env: engineEnv,
+      ...(statePath === undefined ? {} : { backendConfig: { path: statePath } }),
+    });
     await input.prepare?.(readOutputs);
     deps.reporter.step("Reading the live infrastructure (nothing is changed)");
     const refreshed = await engine.plan(dir, refreshFile, { env: engineEnv, refreshOnly: true });

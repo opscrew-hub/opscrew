@@ -7,16 +7,15 @@
 import { type ContainerLogLine, sinceAfter } from "@opscrew/connector-portainer";
 import { MAILCOW_DIR } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import { type DeployPlan, isManagedCloudTarget, isServerlessProvider } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
-import { runAwsLogs } from "../aws";
-import { runAzureLogs } from "../azure";
 import type { PhaseDeps } from "../context";
-import { runGcpLogs } from "../gcp";
 import { hostingLogs } from "../hosting/logs";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { refuseMailServer } from "../shared/mail-server";
+import { isCloudHost } from "../shared/managed-cloud";
 import { hasExtraServers } from "../shared/servers";
+import { cloudLogs } from "./cloud";
 import { cloudflareLogs } from "./cloudflare";
 import { parseSince } from "./commands";
 import { readFailedLogs } from "./failed";
@@ -87,6 +86,8 @@ function firstLine(
  * - **A server-rendered app on Cloudflare:** the Worker's requests from Workers Logs, and its live
  *   tail when following (`cloudflareLogs`).
  * - **GitHub Pages and a static site on Cloudflare:** no request logs; the last deploy runs.
+ * - **AWS, Azure and Google Cloud:** the cloud's log store (`cloudLogs`); on an EC2 host of ours
+ *   (`ec2-compose`), Docker as on a server.
  * - **A hosting account:** the agent's last lines, through the panel's files (`hostingLogs`).
  *
  * With `failed`, the lines the deploy kept of the last failed copy instead (`readFailedLogs`).
@@ -117,50 +118,9 @@ export async function readLogs(
   if (plan.target.provider === "hosting") {
     return hostingLogs(deps, plan, { ...options, tail });
   }
-  if (plan.target.provider === "aws") {
-    const awsLogs = await runAwsLogs(deps, { plan, limit: tail });
-    const lines = awsLogs.lines.map((line) => ({
-      time: line.timestamp,
-      service: line.stream,
-      stream: "stdout" as const,
-      text: line.message,
-    }));
-    return {
-      first: `CloudWatch Logs (${awsLogs.logGroup}): ${lines.length} line(s)`,
-      async *[Symbol.asyncIterator]() {
-        for (const line of lines) yield line;
-      },
-    };
-  }
-  if (plan.target.provider === "azure") {
-    const azureLogs = await runAzureLogs(deps, { plan, limit: tail });
-    const lines = azureLogs.lines.map((line) => ({
-      time: line.timestamp,
-      service: line.stream,
-      stream: "stdout" as const,
-      text: line.message,
-    }));
-    return {
-      first: `Azure Log Analytics (${azureLogs.workspaceId}): ${lines.length} line(s)`,
-      async *[Symbol.asyncIterator]() {
-        for (const line of lines) yield line;
-      },
-    };
-  }
-  if (plan.target.provider === "gcp") {
-    const gcpLogs = await runGcpLogs(deps, { plan, limit: tail });
-    const lines = gcpLogs.lines.map((line) => ({
-      time: line.timestamp,
-      service: line.stream,
-      stream: "stdout" as const,
-      text: line.message,
-    }));
-    return {
-      first: `Google Cloud Logging (${gcpLogs.serviceName}): ${lines.length} line(s)`,
-      async *[Symbol.asyncIterator]() {
-        for (const line of lines) yield line;
-      },
-    };
+  // An EC2 host of ours keeps its logs in Docker, like any server.
+  if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) {
+    return cloudLogs(deps, plan, { ...options, tail });
   }
   if (options.failed === true) {
     return readFailedLogs(deps, plan, options);

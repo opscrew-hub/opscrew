@@ -31,6 +31,7 @@ import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
 
 const PRESETS: readonly GcpPreset[] = ["lean", "balanced", "production-ha"];
@@ -43,6 +44,8 @@ export interface RunGcpDesignOptions extends GcpPluginOptions {
   readonly requirements?: Requirements;
   readonly declared?: DeclaredApp;
   readonly branch?: string;
+  /** A new environment's settings (`opscrew env add`); a later design keeps the plan's own. */
+  readonly environment?: NewEnvironment;
   readonly appName?: string;
 }
 
@@ -238,6 +241,11 @@ export async function runGcpDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
+  // The project its resources are in stays, as another one would replace them all.
+  const own = previous?.target.provider === "gcp" ? previous.target.pins.projectId : undefined;
+  if (own !== undefined && finalTarget.pins.projectId === undefined) {
+    finalTarget = { ...finalTarget, pins: { ...finalTarget.pins, projectId: own } };
+  }
   const php = managedPhpNotes({
     cloud: "gcp",
     compute: finalTarget.compute,
@@ -276,8 +284,7 @@ export async function runGcpDesign(
 
   const finalCost = buildGcpCostEstimate(finalTarget, nowIso);
   const envName = deps.paths.environment;
-  const baseName = sanitizeAppName(options.appName ?? facts.name);
-  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
+  const planned = planApp(deps.paths, sanitizeAppName(options.appName ?? facts.name), previous);
   const domain = requirements.domain?.trim();
   const dnsProvider =
     domain !== undefined &&
@@ -292,7 +299,7 @@ export async function runGcpDesign(
     createdAt: nowIso,
     updatedAt: nowIso,
     app: {
-      name: appName,
+      ...planned,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
       env: managedSymfonyEnv({
@@ -305,6 +312,7 @@ export async function runGcpDesign(
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
+    ...planEnvironment(envName, options.environment ?? previous?.environment),
     target: finalTarget,
     designOption: `gcp-${chosenPreset}`,
     processes: { workers: [], cron: [] },
@@ -326,7 +334,7 @@ export async function runGcpDesign(
       provider: "github-actions",
       workflowPath: workflowPathFor(deps.paths.app, envName),
       registry: "ghcr",
-      branch: options.branch ?? "main",
+      branch: options.branch ?? previous?.cicd.branch ?? "main",
       deployTags: {
         enabled: deployTagsMode !== "off",
         release: deployTagsMode === "tag-and-release",

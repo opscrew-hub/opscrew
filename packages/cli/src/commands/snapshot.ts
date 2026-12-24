@@ -108,7 +108,9 @@ function downtimeHint(ctx: CliContext, flags: TakeFlags): (error: unknown) => st
     !ctx.isInteractive &&
     flags.allowDowntime !== true &&
     isUserFacingError(error) &&
-    error.code === "APPROVAL_REFUSED"
+    error.code === "APPROVAL_REFUSED" &&
+    // Not a cloud's backup, which stops nothing: a terminal approves that one.
+    error.message.startsWith("Nothing was stopped.")
       ? "This run is not interactive: add --allow-downtime to approve the stop the summary names."
       : undefined;
 }
@@ -143,7 +145,8 @@ async function take(ctx: CliContext, flags: TakeFlags): Promise<void> {
     ...(services === undefined ? {} : { services }),
   });
   printNextSteps(ctx, [
-    `\`opscrew snapshot list${flag}\` lists it; \`opscrew restore ${taken.id}${flag}\` puts its data back, after you type the app's name.`,
+    taken.next ??
+      `\`opscrew snapshot list${flag}\` lists it; \`opscrew restore ${taken.id}${flag}\` puts its data back, after you type the app's name.`,
   ]);
 }
 
