@@ -143,8 +143,11 @@ const UNMASKED_ERROR =
 /** The largest file masked as a whole for a read of a part of it. */
 const MAX_WHOLE_READ_BYTES = 2 * 1024 * 1024;
 
-/** How long a hook's answer may take to Claude Code, which runs on this computer. */
-const ANSWER_DELIVERY_MS = 100;
+/** How long a phase that ends waits for Claude Code's report of a result it was given. */
+const REPORT_WAIT_MS = 10_000;
+
+/** How long a phase that ends waits for a call that does not return. */
+const CALL_WAIT_MS = 30_000;
 
 const UNGATED_ERROR =
   "OpsCrew stopped because a tool ran without passing its safety gate. This usually means " +
@@ -248,8 +251,15 @@ class PhaseRun<T> {
   #stopped: string | undefined;
   /** Set once the phase is to end early: no further call is allowed. */
   #ending = false;
-  /** The calls that run, by tool-use id, whose masked result Claude Code does not have yet. */
-  readonly #open = new Set<string>();
+  /**
+   * The calls Claude Code did not report the result of yet, by tool-use id: running, or returned,
+   * its result masked now or given to Claude Code.
+   */
+  readonly #open = new Map<string, "running" | "returned">();
+  /** The timers of {@link REPORT_WAIT_MS}, by tool-use id. */
+  readonly #reports = new Map<string, NodeJS.Timeout>();
+  /** The timer of {@link CALL_WAIT_MS}. */
+  #callWait: NodeJS.Timeout | undefined;
   #controller: AbortController | undefined;
   /** Active `ANTHROPIC_IDENTITY_TOKEN_FILE` path for this phase; never readable by agent tools. */
   #tokenFilePath: string | undefined;
@@ -354,6 +364,8 @@ class PhaseRun<T> {
       }
     } finally {
       request.signal?.removeEventListener("abort", onAbort);
+      clearTimeout(this.#callWait);
+      for (const timer of this.#reports.values()) clearTimeout(timer);
       await tokenFile?.stop();
       this.#tokenFilePath = undefined;
       this.#cacheDirPath = undefined;
@@ -515,7 +527,7 @@ class PhaseRun<T> {
       ? await this.#denyRepeatedId(tool, input.tool_input)
       : await this.#gate(tool, input.tool_input, id, signal);
     // Bash masks its own result.
-    if (gate.allowed && id !== undefined && tool !== "Bash") this.#open.add(id);
+    if (gate.allowed && id !== undefined && tool !== "Bash") this.#open.set(id, "running");
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -551,7 +563,7 @@ class PhaseRun<T> {
       return {};
     }
     const id = input.tool_use_id;
-    this.#open.add(id);
+    this.#open.set(id, "returned");
     const deadline = performance.now() + POST_TOOL_USE_TIMEOUT_SECONDS * 1000;
     // Nobody waits for the answer any more: the phase ends at once.
     const onAbort = () => {
@@ -578,7 +590,12 @@ class PhaseRun<T> {
     } finally {
       clearTimeout(limit);
       signal.removeEventListener("abort", onAbort);
-      setTimeout(() => this.#close(id), ANSWER_DELIVERY_MS);
+      // A fallback: the phase normally closes the call at Claude Code's own report.
+      clearTimeout(this.#reports.get(id));
+      this.#reports.set(
+        id,
+        setTimeout(() => this.#close(id), REPORT_WAIT_MS),
+      );
     }
     if (output !== undefined && !this.#ending) return output;
     return {
@@ -594,15 +611,25 @@ class PhaseRun<T> {
   };
 
   /**
-   * Ends the phase early, once every call that runs has its masked result.
+   * Ends the phase early, once Claude Code reported the result of every open call. A call that does
+   * not return within {@link CALL_WAIT_MS} is waited for no longer.
    */
   #end(): void {
     this.#ending = true;
-    if (this.#open.size === 0) this.#controller?.abort();
+    if (this.#open.size === 0) {
+      this.#controller?.abort();
+      return;
+    }
+    this.#callWait ??= setTimeout(() => {
+      for (const [id, state] of this.#open) if (state === "running") this.#open.delete(id);
+      this.#end();
+    }, CALL_WAIT_MS);
   }
 
   /** The call `id` is over. */
   #close(id: string): void {
+    clearTimeout(this.#reports.get(id));
+    this.#reports.delete(id);
     this.#open.delete(id);
     if (this.#ending) this.#end();
   }
