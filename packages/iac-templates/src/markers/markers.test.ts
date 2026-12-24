@@ -211,7 +211,7 @@ describe("classifyCopy", () => {
 describe("TEMPLATE_REVISIONS", () => {
   it("lists every template at its current revision", () => {
     expect(TEMPLATE_REVISIONS).toEqual({
-      "gha-deploy": 12,
+      "gha-deploy": 13,
       "gha-preview": 1,
       "gha-check": 2,
       "gha-outside-check": 1,
