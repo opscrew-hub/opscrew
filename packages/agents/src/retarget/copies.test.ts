@@ -289,7 +289,7 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with copies on other s
           "opscrew/plan.yaml no longer lists server web-2, but OpsCrew has not taken shop off there yet: what still runs there would keep writing while the data is copied, and those writes would be lost. Nothing was changed.",
         hint: expect.stringMatching(
           kind === "own"
-            ? /^Run `opscrew provision`: .+ again\. If server web-2 no longer exists, .+ under ownServers /
+            ? /^Run `opscrew provision`: .+ again\. If server web-2 no longer exists, .+ `opscrew provision --server-lost web-2` /
             : /^Run `opscrew provision`: it takes the app off server web-2\. Then run `opscrew retarget --to digitalocean` again\.$/,
         ),
       });

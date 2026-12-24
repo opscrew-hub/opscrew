@@ -247,6 +247,9 @@ export async function shadowEngineEnv(
     ...rest,
     CLOUDFLARE_API_TOKEN: session.deps.env[side === "a" ? A_TOKEN_VAR : B_TOKEN_VAR]?.trim(),
     ...(dataDir === undefined ? {} : { TF_DATA_DIR: dataDir }),
+    // The state still has the server: an engine that looked for a lost one would plan to make it
+    // again. That is `opscrew retarget`'s, so the move's plans go by the state alone.
+    ...(environment.lost === true ? { TF_CLI_ARGS_plan: "-refresh=false" } : {}),
   };
 }
 

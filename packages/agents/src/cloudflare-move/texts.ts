@@ -6,6 +6,7 @@ import type { AuditInput, PhaseName } from "@opscrew/contracts";
 import { type ErrorCode, OpsCrewError } from "@opscrew/core";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
+import { LOST_FLAG } from "../retarget/lost-refusals";
 import type { MoveEnvironment, MoveSession } from "./types";
 
 /** Prepare (`--to <account>`), or continue it. */
@@ -46,6 +47,13 @@ export function moveAudit(
   entry: Pick<AuditInput, "kind" | "action" | "target" | "decision" | "detail">,
 ): Promise<void> {
   return deps.audit.append({ ...entry, actor: "opscrew", phase: MOVE_PHASE });
+}
+
+/** After a failure to reach the app's server during `command`: the way on when it is lost. */
+export function lostWay(command: string): string {
+  const flag = command.includes(LOST_FLAG) ? "" : ` ${LOST_FLAG}`;
+  const run = `${command === MOVE_COMMAND ? ABORT_COMMAND : command}${flag}`;
+  return `If that server is gone for good, run \`${run}\`: it asks whether the server still exists, and goes on without it.`;
 }
 
 /** `shop (prod)`. */

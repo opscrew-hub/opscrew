@@ -86,40 +86,11 @@ export function appEnv(
   ].join("\n");
 }
 
-/**
- * The cloud server with both buckets on R2, prepared, after the switch: its server's `app.env` on
- * A's bucket (`cat` answers it; a successful deploy writes GitHub's; `onCommand` sees every other
- * command first), B's record and origin certificate taken already, the recovery copy's age key
- * known.
- */
-export async function serverPointWorld() {
-  const w = await finishWorld("cloud", { buckets: true, step: "prepared" });
-  const { a, b } = bucketKeys(w.deps.env);
-  const server = {
-    appEnv: appEnv(a.storage, w.old.id),
-    /** The image the last deploy wrote to `.env`, by digest; none before a deploy. */
-    image: "",
-    onCommand: (_command: string) => {},
-  };
-  const inner = w.session.services.remote as (host: string) => RemoteExec;
-  w.session.services.remote = (host) => ({
-    host,
-    run: async (command, options): Promise<CommandResult> => {
-      if (command === "cat /srv/apps/shop/app.env") {
-        return { exitCode: 0, stdout: server.appEnv, stderr: "" };
-      }
-      if (command.includes("printf 'image=%s")) {
-        return { exitCode: 0, stdout: `image=${server.image}\nmarker=none\n`, stderr: "" };
-      }
-      server.onCommand(command);
-      return inner(host).run(command, options);
-    },
-  });
-  w.github.deploy = () => {
-    server.appEnv = w.github.secrets.get("OPSCREW_APP_ENV") ?? "";
-  };
+/** The origin certificate of B for the app, taken already: B's record is the app's, with its values. */
+export async function withOriginCertificate(
+  w: Pick<Awaited<ReturnType<typeof finishWorld>>, "environment" | "bZone">,
+): Promise<void> {
   const { paths } = w.environment;
-  await writeFile(join(paths.stateDir, "recovery.json"), '{"recipients":["age1recipient"]}\n');
   const host = `shop.${ZONE}`;
   await writeFile(
     paths.files.cloudflareRecord,
@@ -158,6 +129,43 @@ export async function serverPointWorld() {
       },
     }),
   );
+}
+
+/**
+ * The cloud server with both buckets on R2, prepared, after the switch: its server's `app.env` on
+ * A's bucket (`cat` answers it; a successful deploy writes GitHub's; `onCommand` sees every other
+ * command first), B's record and origin certificate taken already, the recovery copy's age key
+ * known.
+ */
+export async function serverPointWorld() {
+  const w = await finishWorld("cloud", { buckets: true, step: "prepared" });
+  const { a, b } = bucketKeys(w.deps.env);
+  const server = {
+    appEnv: appEnv(a.storage, w.old.id),
+    /** The image the last deploy wrote to `.env`, by digest; none before a deploy. */
+    image: "",
+    onCommand: (_command: string) => {},
+  };
+  const inner = w.session.services.remote as (host: string) => RemoteExec;
+  w.session.services.remote = (host) => ({
+    host,
+    run: async (command, options): Promise<CommandResult> => {
+      if (command === "cat /srv/apps/shop/app.env") {
+        return { exitCode: 0, stdout: server.appEnv, stderr: "" };
+      }
+      if (command.includes("printf 'image=%s")) {
+        return { exitCode: 0, stdout: `image=${server.image}\nmarker=none\n`, stderr: "" };
+      }
+      server.onCommand(command);
+      return inner(host).run(command, options);
+    },
+  });
+  w.github.deploy = () => {
+    server.appEnv = w.github.secrets.get("OPSCREW_APP_ENV") ?? "";
+  };
+  const { paths } = w.environment;
+  await writeFile(join(paths.stateDir, "recovery.json"), '{"recipients":["age1recipient"]}\n');
+  await withOriginCertificate(w);
   const secrets = [
     ...Object.values(a).flatMap((one) => [one.accessKeyId, one.secretAccessKey]),
     ...Object.values(b).flatMap((one) => [one.accessKeyId, one.secretAccessKey]),

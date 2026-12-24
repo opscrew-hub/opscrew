@@ -17,20 +17,29 @@ import { costFor } from "../design";
 import { withLoadBalancerCost } from "../design/scaling";
 import { forgetHostKeys } from "../destroy/deletion";
 import type { DestroyPreview } from "../destroy/types";
+import { commandFlags } from "../environments/choice";
 import { providerProfile, vpsConnector } from "../providers";
 import { previousBucketKeyFile } from "../provision/storage";
 import {
   abortedCost,
   pollUntil,
+  readServerAddresses,
   restoreOldConnection,
   type ServerAddress,
   stopBilling,
 } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
+import { forgetNewSide, newSideOnRecord } from "./both-lost";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
+import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
+import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import { oldSideTarget, previousTarget } from "./layouts";
+import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
+import { abortLeftovers } from "./lost-provider";
+import { forgetRestoreRecord } from "./lost-source";
+import { putStateBack } from "./lost-state";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -108,16 +117,20 @@ async function previousCost(
  * stacks and volumes in their Portainer. Never the user's server, Portainer or its environment
  * (SC-2304). The typed name commits to the abort, so `retarget.abort` is recorded as soon as it is
  * confirmed, before the side changes anything; without a `confirm` hook nothing is confirmed, so
- * nothing is deleted. Where the provider cancelled a cloud server at the end of its term,
+ * nothing is deleted. `beforeRemoval` runs right after that record. Where the provider cancelled a cloud server at the end of its term,
  * `onCancelled` receives when its contract ends. Returns a script's stop.
  */
 export async function removeNewSide(
   session: MoveSession,
-  options: Pick<AbortRetargetOptions, "confirm"> & Pick<MoveSideOptions, "onCancelled">,
+  options: Pick<AbortRetargetOptions, "confirm"> &
+    Pick<MoveSideOptions, "onCancelled"> & { beforeRemoval?: () => Promise<void> },
 ): Promise<RetargetResult | undefined> {
   const confirm = async (preview: DestroyPreview) => {
     const confirmed = (await options.confirm?.(preview)) === true;
-    if (confirmed) await recordAbort(session);
+    if (confirmed) {
+      await recordAbort(session);
+      await options.beforeRemoval?.();
+    }
     return confirmed;
   };
   const side = moveSide(
@@ -199,7 +212,7 @@ async function pointDnsBack(
     ],
   };
   const prepared = await prepareInfraPlan(session, input);
-  if (prepared.kind === "pending") return pendingStop(session, prepared.planHash, flags);
+  if (prepared.kind === "pending") return pendingStop(session, prepared, flags);
   if (prepared.kind === "unchanged") return undefined;
   await recordAbort(session);
   const applied = await applyInfraPlan(session, input, prepared.planHash);
@@ -236,9 +249,10 @@ async function renameBack(
     notes: [
       `This only renames ${old} from module.server_previous back to module.server in OpsCrew's infrastructure state. Nothing changes in your cloud.`,
     ],
+    costDelta: null,
   };
   const prepared = await prepareInfraPlan(session, input);
-  if (prepared.kind === "pending") return pendingStop(session, prepared.planHash, flags);
+  if (prepared.kind === "pending") return pendingStop(session, prepared, flags);
   if (prepared.kind === "ready") {
     await recordAbort(session);
     const applied = await applyInfraPlan(session, input, prepared.planHash);
@@ -343,6 +357,19 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   const to = session.plan.target;
   // Both buckets' keys when the move takes the bucket along, before anything is changed.
   const keys = await movingBucketKeys(session);
+  const cloudLost = isLostMove(session) && isCloudProvider(from.provider);
+  // The new side is gone as well: nothing asks it, and only what is left around it goes.
+  const bothLost = session.gaveUp?.both === true;
+  // The deploy secrets may point to the new side from the deploy step on. They go back before it is
+  // removed: a push deploys to the old side then, and never puts the app on the new one again,
+  // wherever the abort stops. Every run stores them until that step is on record.
+  let secretsBack = stepBefore(move.step, "created");
+  const pointSecretsBack = async () => {
+    if (secretsBack) return;
+    await recordAbort(session);
+    await needsOldSide(session, () => storeDeploySecrets(session, "old"));
+    secretsBack = true;
+  };
   // When the new server's contract ends, where its provider cancels it at the end of its term.
   let cancelled: readonly string[] = [];
 
@@ -355,11 +382,23 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
       const networkStop = await undoMoveNetwork(session, () => recordAbort(session));
       if (networkStop !== undefined) return networkStop;
     }
-    const dnsStop = await pointDnsBack(session, flags);
-    if (dnsStop !== undefined) return dnsStop;
-    if (move.step !== "started") {
+    // Once the state forgot the new server, a plan of the move's root would make it again; the
+    // records were pointed back before that.
+    if ((!bothLost && move.abort === undefined) || (await newSideOnRecord(session))) {
+      const dnsStop = await pointDnsBack(session, flags);
+      if (dnsStop !== undefined) return dnsStop;
+    }
+    // With a created server lost, only what an apply that stopped part way made is left to remove.
+    const anythingLeft = async () => {
+      if (cloudLost) return abortLeftovers(session);
+      if (!bothLost) return true;
+      await recordAbort(session);
+      return forgetNewSide(session);
+    };
+    if (move.step !== "started" && (await anythingLeft())) {
       const stop = await removeNewSide(session, {
         ...options,
+        beforeRemoval: pointSecretsBack,
         onCancelled: (lines) => {
           cancelled = lines;
         },
@@ -370,24 +409,21 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     await recordAbortStep(session, "new-removed", "the new side is removed");
   }
 
-  // 1b. The new bucket of a move that takes the bucket along, after its own typed name (its plan
+  // 2. The deploy secrets, when nothing of the new side was left to remove.
+  if (abortProgress(session) < ABORT_PROGRESS["secrets-restored"]) {
+    await pointSecretsBack();
+    await recordAbortStep(session, "secrets-restored", "the deploy secrets point to the old side");
+  }
+
+  // 2b. The new bucket of a move that takes the bucket along, after its own typed name (its plan
   // finds nothing to delete once it is gone).
   if (keys !== undefined) {
     const bucketStop = await removeNewBucket(session, keys, () => recordAbort(session));
     if (bucketStop !== undefined) return bucketStop;
   }
 
-  // 2. The deploy secrets (they may point to the new side from the deploy step on).
-  if (abortProgress(session) < ABORT_PROGRESS["secrets-restored"]) {
-    if (!stepBefore(move.step, "created")) {
-      await recordAbort(session);
-      await storeDeploySecrets(session, "old");
-    }
-    await recordAbortStep(session, "secrets-restored", "the deploy secrets point to the old side");
-  }
-
   // 3. A cloud old server's rename back to `module.server`.
-  if (isCloudProvider(from.provider)) {
+  if (isCloudProvider(from.provider) && !cloudLost) {
     const stop = await renameBack(session, flags);
     if (stop !== undefined) return stop;
   }
@@ -401,6 +437,10 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   // original files; the deploy files too when the move changed them (asked while the old side's
   // login is still set aside).
   const filesMoved = await deployFilesChanged(session);
+  if (isLostMove(session) && (await inPlace(session))) {
+    // The machine set up anew there keeps its key to itself: the lost server's is in its record.
+    await forgetHostKeys(deps, [(await readServerAddresses(deps.paths)).own?.host]);
+  }
   await restoreOldConnection(deps.paths, { from: from.provider, to: to.provider });
   const cost = await oldCost(session);
   const removedAt = deps.clock.now().toISOString();
@@ -424,7 +464,15 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     // The old app server's member of the private network is `app` again.
     ...(rest.network !== undefined ? { network: networkBeforeMove(session.plan) } : {}),
   };
-  await writeFinalFiles(session, restored, layoutOf(session, "both"), "infra");
+  // Nothing was created, so OpsCrew's state has the lost server again.
+  if (cloudLost) await putStateBack(session);
+  // A lost server was never renamed, so the layout of its module alone is the plan's own.
+  await writeFinalFiles(
+    session,
+    restored,
+    layoutOf(session, cloudLost ? "finish" : "both"),
+    "infra",
+  );
   if (keys !== undefined) await writeStorageFiles(session, restored);
   const oldAddress = session.servers.from;
   await endMoveKey(deps, move, "aborted");
@@ -434,6 +482,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   await rm(previousBucketKeyFile(deps.paths), { force: true });
   await endMoveServers(deps, oldAddress);
   const place = placeWords(from);
+  await forgetRestoreRecord(deps);
   await deps.state.markPhase("retarget", "skipped", `move to ${placeWords(to)} aborted`);
   await auditStep(session, "aborted", `the deployment stays on ${from.provider}`);
   // The scheduled check watches the app again, when the maintenance window paused it.
@@ -442,7 +491,12 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     phase: "retarget",
   });
 
-  await reportAborted(session, oldAddress);
+  const lost = move.lost !== undefined || session.gaveUp !== undefined;
+  if (lost) {
+    deps.reporter.success(
+      `The move is undone: opscrew/plan.yaml and this computer's records name ${sideWords(from, "old")} again. Nothing on it was changed, and ${app} is offline until that server runs again or you move it.`,
+    );
+  } else await reportAborted(session, oldAddress);
   // Deploy files the move merged for the new side go back to the old side's.
   const files = filesMoved ? await restoreDeployFiles(session, restored) : undefined;
   return {
@@ -450,9 +504,13 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
     done: true,
     next: [
       ...(files === undefined
-        ? [`${app} stays on ${place}; pushes to ${restored.cicd.branch} deploy there again.`]
+        ? lost
+          ? []
+          : [`${app} stays on ${place}; pushes to ${restored.cicd.branch} deploy there again.`]
         : [files]),
-      `To move later, run \`${RUN_COMMAND} --to ${to.provider}\` again.`,
+      lost
+        ? `To set it up elsewhere, run \`${RUN_COMMAND} --to <target> --server-lost ${LOST_NAME}\`.`
+        : `To move later, run \`${RUN_COMMAND} --to ${to.provider}\` again.`,
       // The cancelled new server, billed until its contract ends.
       ...cancelled,
     ],
@@ -494,7 +552,9 @@ async function restoreDeployFiles(
  * points the deploy secrets back to the old side; renames an old cloud server back with a
  * moves-only plan; puts the old side's connection back; restores the plan's target and cost, the
  * original files, and forgets the new host key. Each step is recorded in `retarget.abort.step`,
- * so an interrupted abort continues.
+ * so an interrupted abort continues. With `options.serverLost` an old side that died before the
+ * data's copy is given up first, and nothing asks it any more (`gave-up.ts`); after the copy only
+ * when the new side is gone as well (`both-lost.ts`).
  */
 export async function abortRetarget(
   deps: PhaseDeps,
@@ -505,6 +565,10 @@ export async function abortRetarget(
   if (move === undefined) throw noMove("abort");
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const gone = givesUp(await byItsData(deps, move), "abort", options, flags);
+  if (move.step === "switched" && move.lost !== undefined) throw noWayBack(flags);
   if (move.step === "switched") {
     const from = move.from.target;
     throw new OpsCrewError(
@@ -519,14 +583,15 @@ export async function abortRetarget(
     const services = options.services ?? {};
     // Users first: the old app runs again before anything else is checked (no provider token
     // needed; the infrastructure state names the servers when the local record is gone).
-    if (move.oldAppStoppedAt !== undefined) {
+    if (move.oldAppStoppedAt !== undefined && !gone) {
       const base = await moveBase(deps, plan, {
         command: ABORT_COMMAND,
         services,
         ...(options.engine !== undefined ? { engine: options.engine } : {}),
       });
-      if (stepBefore(move.step, "migrated")) await recoverInterruptedWindow(base);
-      else await restartOldApp(base);
+      await needsOldSide(base, () =>
+        stepBefore(move.step, "migrated") ? recoverInterruptedWindow(base) : restartOldApp(base),
+      );
       plan = base.plan;
     }
     const session = await openSession(deps, plan, {
@@ -538,9 +603,13 @@ export async function abortRetarget(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (gone) await giveUpOldSide(session, "abort", options, gone === "both");
+    // A server that is lost (105) has nothing to go back to once the new side exists.
+    await requireLostAbort(session);
     // A copy before the window that was killed may have left its database dumps on the old side,
     // which stays (an interrupted window's were removed above).
     if (
+      !gone &&
       move.step === "deployed" &&
       move.abort === undefined &&
       move.oldAppStoppedAt === undefined

@@ -62,6 +62,13 @@ const windowOps = (h: MoveHarness, host: string, op: string) => {
     .filter((e) => e.type === "remote" && e.host === host && e.op === op).length;
 };
 
+/** How a run puts the app back on the old server: it is held on the new one first. */
+const backOnOld = (n: string) => [
+  `${n} stop app`,
+  `${n} mark waiting`,
+  `${OLD_IPV4} start db`,
+  `${OLD_IPV4} start app`,
+];
 const fail = (stderr = "boom"): CommandResult => ({ exitCode: 1, stdout: "", stderr });
 
 function windowStarted(h: MoveHarness): boolean {
@@ -183,7 +190,13 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(await readServerAddresses(h.paths)).toEqual({
       schemaVersion: 1,
       deployment: fresh,
-      retarget: { from: { ipv4: OLD_IPV4, ipv6: OLD_IPV6 }, next: fresh },
+      retarget: {
+        from: { ipv4: OLD_IPV4, ipv6: OLD_IPV6 },
+        next: fresh,
+        // This computer ran the window, and its copy is whole.
+        window: plan.retarget?.oldAppStoppedAt,
+        copied: plan.retarget?.oldAppStoppedAt,
+      },
     });
     const committed = await readFile(h.paths.files.plan, "utf8");
     for (const ip of [OLD_IPV4, OLD_IPV6, n, h.newServer.ipv6]) {
@@ -343,8 +356,9 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     const result = await run(h);
     expect(result).toMatchObject({ step: "switched", done: true });
     const lines = trail(h.events);
-    // The old side's services and app start first; the leftover dump volumes go.
-    expect(lines.slice(0, 2)).toEqual([`${OLD_IPV4} start db`, `${OLD_IPV4} start app`]);
+    // The app never runs on both: the new side's waits again, then the old side starts. The leftover
+    // dump volumes go.
+    expect(lines.slice(0, 4)).toEqual(backOnOld(n));
     expect(lines).toContain("approve remote-exec");
     expect(ops(h, OLD_IPV4, "dump")).toBe(1);
     expect(h.reporter.text()).toContain("stopped during the maintenance window");
@@ -717,7 +731,7 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     h.hosts.fail = undefined;
     h.events.length = 0;
     await run(h);
-    expect(trail(h.events).slice(0, 2)).toEqual([`${OLD_IPV4} start db`, `${OLD_IPV4} start app`]);
+    expect(trail(h.events).slice(0, 4)).toEqual(backOnOld(h.newServer.ipv4));
   });
 
   it("stops before the window when the DNS switch plan would create a record", async () => {
@@ -917,7 +931,7 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     h.events.length = 0;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
     const lines = trail(h.events);
-    expect(lines.slice(0, 2)).toEqual([`${OLD_IPV4} start db`, `${OLD_IPV4} start app`]);
+    expect(lines.slice(0, 4)).toEqual(backOnOld(h.newServer.ipv4));
     expect(lines).toContain(`${OLD_IPV4} dump`);
   });
 

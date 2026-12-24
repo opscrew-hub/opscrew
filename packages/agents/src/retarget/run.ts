@@ -23,15 +23,35 @@ import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { byItsData } from "./copied";
+import { dnssrvMove } from "./dnssrv";
+import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
+import {
+  inPlace,
+  isLostMove,
+  lookAtOldSide,
+  refuseUnsupportedLost,
+  requireConfirmOff,
+} from "./lost";
+import { requireNoPostgresRebuild } from "./lost-leftovers";
+import { LOST_NAME } from "./lost-refusals";
+import { changeSources, requireRestoreOptions } from "./lost-restore";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
 import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
-import { completeSwitch, switchStep } from "./switch";
-import { ABORT_COMMAND, abortWords, FINISH_ABORT_HINT, MOVE_WHAT, RUN_COMMAND } from "./texts";
+import { completeSwitch, manualRecords, switchStep } from "./switch";
+import {
+  ABORT_COMMAND,
+  abortWords,
+  FINISH_ABORT_HINT,
+  MOVE_WHAT,
+  managedDns,
+  RUN_COMMAND,
+} from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
-import { recoverInterruptedWindow, stepBefore } from "./window";
+import { recoverInterruptedWindow, startOnWholeCopy, stepBefore } from "./window";
 
 /** Opens the run for a move that is already recorded in `opscrew/plan.yaml`. */
 async function continueMove(
@@ -57,6 +77,11 @@ async function continueMove(
       },
     );
   }
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  // The old side of a move that began with it died since: with the data copied the move goes on.
+  const gone = givesUp(await byItsData(deps, move), "run", options, flags);
+  requireRestoreOptions(options, move.lost !== undefined);
   if (options.option !== undefined) {
     deps.reporter.warn(
       `--option only applies when a move starts; the move to ${to} continues with the server it chose.`,
@@ -70,7 +95,8 @@ async function continueMove(
       : []),
     ...(options.hostKey !== undefined ? ["--host-key"] : []),
     ...(options.portainerAddress !== undefined ? ["--portainer-address"] : []),
-    ...(options.empty !== undefined ? ["--empty"] : []),
+    // A move off a lost server may still take its data from elsewhere (`changeSources`).
+    ...(options.empty !== undefined && move.lost === undefined ? ["--empty"] : []),
   ];
   if (startOnly.length > 0) {
     deps.reporter.warn(
@@ -87,27 +113,26 @@ async function continueMove(
   // only needs the deploy key (and the infrastructure state when the local record is gone; the
   // Portainer token for the user's Portainer), so a missing cloud token cannot keep it offline.
   let current = plan;
-  if (move.oldAppStoppedAt !== undefined && stepBefore(move.step, "migrated")) {
+  if (!gone && move.oldAppStoppedAt !== undefined && stepBefore(move.step, "migrated")) {
     const base = await moveBase(deps, plan, {
       command: RUN_COMMAND,
       services,
       ...(options.engine !== undefined ? { engine: options.engine } : {}),
     });
-    await recoverInterruptedWindow(base);
+    await needsOldSide(base, () => recoverInterruptedWindow(base));
     current = base.plan;
   }
-  const { root, environment, app } = deps.paths;
-  const flags = await commandFlags(root, environment, app);
   // The app serves on the old side, with nothing of a window left: the move goes no further while
   // the app has copies on other servers (100, decision 11), and an abort undoes it.
-  if (stepBefore(move.step, "migrated")) {
+  // A lost old side (105) serves nothing, so copies elsewhere have nothing left to write to there.
+  if (move.lost === undefined && !gone && stepBefore(move.step, "migrated")) {
     await requireNoCopiesElsewhere(deps, current, {
       what: MOVE_WHAT,
       again: `${RUN_COMMAND}${flags}`,
       abort: abortWords(plan, flags),
       ending: `OpsCrew takes the move no further, and the app keeps running on ${sideWords(move.from.target, "old")}.`,
     });
-  } else if (move.step === "migrated") {
+  } else if (move.lost === undefined && move.step === "migrated" && !gone) {
     // Copied by a version without that refusal, with the app stopped: refusing would only keep it
     // offline. The switch still asks, and an abort goes back to the old side's data.
     const lost = lostWritesNote(current, sideWords(current.target, "new"));
@@ -117,13 +142,39 @@ async function continueMove(
       );
     }
   }
-  return openSession(deps, current, {
+  const session = await openSession(deps, current, {
     command: RUN_COMMAND,
     providers: cloudProviders({ plan }),
     services,
     ...(options.engine !== undefined ? { engine: options.engine } : {}),
     ...(options.approvePlanHash !== undefined ? { approvePlanHash: options.approvePlanHash } : {}),
   });
+  if (options.confirmOff !== undefined) session.confirmedOff = true;
+  if (options.identity !== undefined) session.identity = options.identity;
+  if (gone) {
+    await giveUpOldSide(session, "run", options);
+    // The way back to the old side had stopped the new app and held it for another copy.
+    if (stepBefore(moveOf(session).step, "migrated")) await startOnWholeCopy(session);
+  }
+  await lookAtOldSide(session);
+  await changeSources(session, options, flags);
+  return session;
+}
+
+/**
+ * With the old side lost the app is offline until its records change: without managed DNS the user
+ * gets the new address as soon as OpsCrew has it, unless it is the old one.
+ */
+async function sayNewAddress(session: MoveSession): Promise<void> {
+  const { plan, servers, deps } = session;
+  if (!isLostMove(session) || servers.next === undefined) return;
+  if (managedDns(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
+  deps.reporter.info(
+    [
+      ...manualRecords(plan, servers.next),
+      "You can change them now: the app answers there once OpsCrew has deployed it.",
+    ].join("\n"),
+  );
 }
 
 /** Runs the steps from the last completed one until the move switched or a step stops. */
@@ -137,6 +188,7 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
         break;
       case "renamed":
         stop = await prepareStep(session, options);
+        if (stop === undefined) await sayNewAddress(session);
         break;
       case "created":
         stop = await deployStep(session, options);
@@ -195,6 +247,21 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (options.confirmOff !== undefined && plan.retarget === undefined) {
+    requireConfirmOff(options.confirmOff, options.serverLost !== undefined);
+  }
+  if (plan.retarget === undefined) requireRestoreOptions(options, options.serverLost !== undefined);
+  // Before the refusals below, whose way on needs the server that is gone.
+  const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
+  if (startsLost && options.serverLost !== undefined) {
+    // Its staged files are why the plan names a PostgreSQL this version can't move.
+    if (options.serverLost === LOST_NAME) await requireNoPostgresRebuild(deps, plan);
+    refuseUnsupportedLost(
+      plan,
+      options.serverLost,
+      await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    );
+  }
   if (hasGameMigration(plan)) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     requireNoGameMigration(plan, `opscrew retarget${flags}`, { flags });
@@ -227,7 +294,7 @@ export async function runRetarget(
     );
   }
   // Never while the app's zone moves to another Cloudflare account.
-  requireNoCloudflareMove(plan);
+  requireNoCloudflareMove(plan, { lost: options.serverLost !== undefined });
   const name = deps.paths.environment;
   if (plan.environment?.previews !== undefined) {
     throw new OpsCrewError(
@@ -243,7 +310,7 @@ export async function runRetarget(
   refuseEncryptedMove(plan, { what: "retarget this environment", environment: name, flags });
   const again = `opscrew retarget${flags}`;
   // Before any connection or change; a move in progress refuses once its old side serves again.
-  if (plan.retarget === undefined) {
+  if (plan.retarget === undefined && !startsLost) {
     const words = {
       what: MOVE_WHAT,
       again: `${RUN_COMMAND} --to ${options.to ?? "<target>"}${flags}`,
@@ -266,7 +333,7 @@ export async function runRetarget(
     // Nor while apps from other repositories share the server a move starts from (FR-3012), looked
     // at once its address is known (from the state when this computer's record lacks it). Without
     // the deploy key here the move stops on that first, as it can't start without it.
-    if (plan.retarget === undefined && (await exists(deps.paths.files.deployKey))) {
+    if (plan.retarget === undefined && !startsLost && (await exists(deps.paths.files.deployKey))) {
       const services = options.services ?? {};
       if (isCloudTarget(plan.target)) {
         await serverAddress(deps, plan, { engine: services.engine, preference: options.engine });
