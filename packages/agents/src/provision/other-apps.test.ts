@@ -524,8 +524,10 @@ describe.skipIf(!findExecutable("git"))(
           const t = await provisionWith(proxiedPlan(), rendered(), { records });
           // Past the look at the server: what stops it next is this test's missing token.
           expect(t.server.inspections).toHaveLength(1);
-          expect(t.error?.code).toBe("CREDENTIALS_MISSING");
-          expect(t.error?.message).toContain("CLOUDFLARE_API_TOKEN");
+          expect(t.error).toMatchObject({
+            code: "CREDENTIALS_MISSING",
+            message: expect.stringContaining("CLOUDFLARE_API_TOKEN"),
+          });
         }
       });
 
