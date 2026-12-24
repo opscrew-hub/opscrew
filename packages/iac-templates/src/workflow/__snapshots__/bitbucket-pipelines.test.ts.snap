@@ -430,8 +430,8 @@ pipelines:
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                       (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                      trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                      docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
                       parts=""
                       case "$database" in
@@ -442,11 +442,11 @@ pipelines:
                         snapshot_take "$running" release "$running" $parts || snap=$?
                         if [ "$snap" -eq 1 ]; then
                           printf '::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again, or keep the database as it is.\\n' "$APPS_DIR"/shop
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         if [ "$snap" -eq 2 ]; then
                           echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.'
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         saved="$running"
                       fi
@@ -464,7 +464,7 @@ pipelines:
                       if [ "$failed" -ne 0 ]; then
                         if snapshot_restore "$saved" $parts; then
                           printf '::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again.\\n' "$what" "$APPS_DIR"/shop
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         printf '::error::%s failed, and putting the database back as it was before the rollback failed too, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/.snapshots/%s: the rollback step tries once more to restore it. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command).\\n' "$what" "$APPS_DIR"/shop "$saved" "$APPS_DIR"/shop
                         exit 1
@@ -484,6 +484,7 @@ pipelines:
                         keep_failed app "$new" health
                         echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                         docker rm -f "$new" > /dev/null
+                        if [ -f .maintenance ]; then docker compose stop app; fi
                         exit 1
                       fi
                       _switch_mode=rolling
@@ -503,8 +504,8 @@ pipelines:
                         install_edge
                         _edge_installed=1
                       fi
-                      trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                      docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
@@ -513,12 +514,13 @@ pipelines:
                         keep_failed app "$new" health
                         echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                         docker rm -f "$new" > /dev/null
+                        if [ -f .maintenance ]; then docker compose stop app; fi
                         exit 1
                       fi
                       if [ -z "$_edge_installed" ]; then
                         install_edge
                       fi
-                      docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
                       edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
                     fi
                     _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
@@ -574,6 +576,11 @@ pipelines:
                       if [ "$_prune_failed" -ne 0 ]; then
                         echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
                       fi
+                    fi
+                    if [ -f .maintenance ]; then
+                      docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                      docker compose stop app
+                      echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
                     fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
@@ -936,8 +943,8 @@ pipelines:
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                 (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
                 parts=""
                 case "$database" in
@@ -948,11 +955,11 @@ pipelines:
                   snapshot_take "$running" release "$running" $parts || snap=$?
                   if [ "$snap" -eq 1 ]; then
                     printf '::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again, or keep the database as it is.\\n' "$APPS_DIR"/shop
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   if [ "$snap" -eq 2 ]; then
                     echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.'
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   saved="$running"
                 fi
@@ -970,7 +977,7 @@ pipelines:
                 if [ "$failed" -ne 0 ]; then
                   if snapshot_restore "$saved" $parts; then
                     printf '::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again.\\n' "$what" "$APPS_DIR"/shop
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   printf '::error::%s failed, and putting the database back as it was before the rollback failed too, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/.snapshots/%s: the rollback step tries once more to restore it. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command).\\n' "$what" "$APPS_DIR"/shop "$saved" "$APPS_DIR"/shop
                   exit 1
@@ -990,6 +997,7 @@ pipelines:
                   keep_failed app "$new" health
                   echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                   docker rm -f "$new" > /dev/null
+                  if [ -f .maintenance ]; then docker compose stop app; fi
                   exit 1
                 fi
                 _switch_mode=rolling
@@ -1009,8 +1017,8 @@ pipelines:
                   install_edge
                   _edge_installed=1
                 fi
-                trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
@@ -1019,12 +1027,13 @@ pipelines:
                   keep_failed app "$new" health
                   echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                   docker rm -f "$new" > /dev/null
+                  if [ -f .maintenance ]; then docker compose stop app; fi
                   exit 1
                 fi
                 if [ -z "$_edge_installed" ]; then
                   install_edge
                 fi
-                docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
                 edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
               fi
               _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
@@ -1080,6 +1089,11 @@ pipelines:
                 if [ "$_prune_failed" -ne 0 ]; then
                   echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
                 fi
+              fi
+              if [ -f .maintenance ]; then
+                docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                docker compose stop app
+                echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
@@ -1554,8 +1568,8 @@ pipelines:
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                       (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                      trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                      docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
                       parts=""
                       case "$database" in
@@ -1566,11 +1580,11 @@ pipelines:
                         snapshot_take "$running" release "$running" $parts || snap=$?
                         if [ "$snap" -eq 1 ]; then
                           printf '::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again, or keep the database as it is.\\n' "$APPS_DIR"/shop
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         if [ "$snap" -eq 2 ]; then
                           echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.'
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         saved="$running"
                       fi
@@ -1588,7 +1602,7 @@ pipelines:
                       if [ "$failed" -ne 0 ]; then
                         if snapshot_restore "$saved" $parts; then
                           printf '::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again.\\n' "$what" "$APPS_DIR"/shop
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         printf '::error::%s failed, and putting the database back as it was before the rollback failed too, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/.snapshots/%s: the rollback step tries once more to restore it. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command).\\n' "$what" "$APPS_DIR"/shop "$saved" "$APPS_DIR"/shop
                         exit 1
@@ -1608,6 +1622,7 @@ pipelines:
                         keep_failed app "$new" health
                         echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                         docker rm -f "$new" > /dev/null
+                        if [ -f .maintenance ]; then docker compose stop app; fi
                         exit 1
                       fi
                       _switch_mode=rolling
@@ -1627,8 +1642,8 @@ pipelines:
                         install_edge
                         _edge_installed=1
                       fi
-                      trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                      docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
@@ -1637,12 +1652,13 @@ pipelines:
                         keep_failed app "$new" health
                         echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                         docker rm -f "$new" > /dev/null
+                        if [ -f .maintenance ]; then docker compose stop app; fi
                         exit 1
                       fi
                       if [ -z "$_edge_installed" ]; then
                         install_edge
                       fi
-                      docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
                       edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
                     fi
                     _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
@@ -1698,6 +1714,11 @@ pipelines:
                       if [ "$_prune_failed" -ne 0 ]; then
                         echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
                       fi
+                    fi
+                    if [ -f .maintenance ]; then
+                      docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                      docker compose stop app
+                      echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
                     fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
@@ -2060,8 +2081,8 @@ pipelines:
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                 (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
                 parts=""
                 case "$database" in
@@ -2072,11 +2093,11 @@ pipelines:
                   snapshot_take "$running" release "$running" $parts || snap=$?
                   if [ "$snap" -eq 1 ]; then
                     printf '::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again, or keep the database as it is.\\n' "$APPS_DIR"/shop
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   if [ "$snap" -eq 2 ]; then
                     echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.'
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   saved="$running"
                 fi
@@ -2094,7 +2115,7 @@ pipelines:
                 if [ "$failed" -ne 0 ]; then
                   if snapshot_restore "$saved" $parts; then
                     printf '::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again.\\n' "$what" "$APPS_DIR"/shop
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   printf '::error::%s failed, and putting the database back as it was before the rollback failed too, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/.snapshots/%s: the rollback step tries once more to restore it. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command).\\n' "$what" "$APPS_DIR"/shop "$saved" "$APPS_DIR"/shop
                   exit 1
@@ -2114,6 +2135,7 @@ pipelines:
                   keep_failed app "$new" health
                   echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                   docker rm -f "$new" > /dev/null
+                  if [ -f .maintenance ]; then docker compose stop app; fi
                   exit 1
                 fi
                 _switch_mode=rolling
@@ -2133,8 +2155,8 @@ pipelines:
                   install_edge
                   _edge_installed=1
                 fi
-                trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
@@ -2143,12 +2165,13 @@ pipelines:
                   keep_failed app "$new" health
                   echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                   docker rm -f "$new" > /dev/null
+                  if [ -f .maintenance ]; then docker compose stop app; fi
                   exit 1
                 fi
                 if [ -z "$_edge_installed" ]; then
                   install_edge
                 fi
-                docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
                 edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
               fi
               _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
@@ -2204,6 +2227,11 @@ pipelines:
                 if [ "$_prune_failed" -ne 0 ]; then
                   echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
                 fi
+              fi
+              if [ -f .maintenance ]; then
+                docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                docker compose stop app
+                echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
@@ -2678,8 +2706,8 @@ pipelines:
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                       (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                      trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                      docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
                       parts=""
                       case "$database" in
@@ -2690,11 +2718,11 @@ pipelines:
                         snapshot_take "$running" release "$running" $parts || snap=$?
                         if [ "$snap" -eq 1 ]; then
                           printf '::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again, or keep the database as it is.\\n' "$APPS_DIR"/shop
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         if [ "$snap" -eq 2 ]; then
                           echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.'
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         saved="$running"
                       fi
@@ -2712,7 +2740,7 @@ pipelines:
                       if [ "$failed" -ne 0 ]; then
                         if snapshot_restore "$saved" $parts; then
                           printf '::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again.\\n' "$what" "$APPS_DIR"/shop
-                          rm -f .database.changed; docker compose start app; exit 1
+                          rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                         fi
                         printf '::error::%s failed, and putting the database back as it was before the rollback failed too, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/.snapshots/%s: the rollback step tries once more to restore it. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command).\\n' "$what" "$APPS_DIR"/shop "$saved" "$APPS_DIR"/shop
                         exit 1
@@ -2732,6 +2760,7 @@ pipelines:
                         keep_failed app "$new" health
                         echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                         docker rm -f "$new" > /dev/null
+                        if [ -f .maintenance ]; then docker compose stop app; fi
                         exit 1
                       fi
                       _switch_mode=rolling
@@ -2751,8 +2780,8 @@ pipelines:
                         install_edge
                         _edge_installed=1
                       fi
-                      trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                      docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
@@ -2761,12 +2790,13 @@ pipelines:
                         keep_failed app "$new" health
                         echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                         docker rm -f "$new" > /dev/null
+                        if [ -f .maintenance ]; then docker compose stop app; fi
                         exit 1
                       fi
                       if [ -z "$_edge_installed" ]; then
                         install_edge
                       fi
-                      docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+                      if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
                       edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
                     fi
                     _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
@@ -2822,6 +2852,11 @@ pipelines:
                       if [ "$_prune_failed" -ne 0 ]; then
                         echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
                       fi
+                    fi
+                    if [ -f .maintenance ]; then
+                      docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                      docker compose stop app
+                      echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
                     fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
@@ -3184,8 +3219,8 @@ pipelines:
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                 (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
                 parts=""
                 case "$database" in
@@ -3196,11 +3231,11 @@ pipelines:
                   snapshot_take "$running" release "$running" $parts || snap=$?
                   if [ "$snap" -eq 1 ]; then
                     printf '::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again, or keep the database as it is.\\n' "$APPS_DIR"/shop
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   if [ "$snap" -eq 2 ]; then
                     echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.'
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   saved="$running"
                 fi
@@ -3218,7 +3253,7 @@ pipelines:
                 if [ "$failed" -ne 0 ]; then
                   if snapshot_restore "$saved" $parts; then
                     printf '::error::%s failed, so OpsCrew put the database back as it was before the rollback, and the running version starts again: the rollback changed nothing. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix the cause and run opscrew rollback again.\\n' "$what" "$APPS_DIR"/shop
-                    rm -f .database.changed; docker compose start app; exit 1
+                    rm -f .database.changed; if [ -f .maintenance ]; then :; else docker compose start app; fi; exit 1
                   fi
                   printf '::error::%s failed, and putting the database back as it was before the rollback failed too, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/.snapshots/%s: the rollback step tries once more to restore it. The output of the dumps and restores stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command).\\n' "$what" "$APPS_DIR"/shop "$saved" "$APPS_DIR"/shop
                   exit 1
@@ -3238,6 +3273,7 @@ pipelines:
                   keep_failed app "$new" health
                   echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. It received no traffic: the previous version keeps serving. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                   docker rm -f "$new" > /dev/null
+                  if [ -f .maintenance ]; then docker compose stop app; fi
                   exit 1
                 fi
                 _switch_mode=rolling
@@ -3257,8 +3293,8 @@ pipelines:
                   install_edge
                   _edge_installed=1
                 fi
-                trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
-                docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
@@ -3267,12 +3303,13 @@ pipelines:
                   keep_failed app "$new" health
                   echo '::error::The new version did not pass its health check (GET /api/health on port 3000) within 60 seconds, so OpsCrew removed it. Its last lines are kept on the server: \`opscrew logs --failed\`. Check that the app listens on port 3000 (app.port in opscrew/plan.yaml, passed to the app as PORT) and answers /api/health. It was built from Dockerfile; to let OpsCrew choose a builder, run opscrew design, opscrew adapt and opscrew provision.'
                   docker rm -f "$new" > /dev/null
+                  if [ -f .maintenance ]; then docker compose stop app; fi
                   exit 1
                 fi
                 if [ -z "$_edge_installed" ]; then
                   install_edge
                 fi
-                docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+                if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
                 edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
               fi
               _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
@@ -3328,6 +3365,11 @@ pipelines:
                 if [ "$_prune_failed" -ne 0 ]; then
                   echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
                 fi
+              fi
+              if [ -f .maintenance ]; then
+                docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                docker compose stop app
+                echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF

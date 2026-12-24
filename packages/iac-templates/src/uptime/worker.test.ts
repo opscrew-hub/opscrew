@@ -154,7 +154,7 @@ class World {
   readonly fetched: { hostname: string; init: RequestInit }[] = [];
   readonly posts: Post[] = [];
   /** The webhook's answer, or the error its fetch throws. */
-  webhookStatus: Answer = 200;
+  webhookStatus: number | Error = 200;
   now = START;
   secrets: Record<string, string> = {
     [SECRET]: JSON.stringify({ url: WEBHOOK, report: reportHex }),

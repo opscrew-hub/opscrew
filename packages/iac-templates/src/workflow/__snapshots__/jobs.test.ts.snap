@@ -545,7 +545,7 @@ jobs:
           exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-start.sh"
       - id: health
         name: Check that the app is healthy
-        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'
+        if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true' && steps.start.outputs.closed != 'true'
         env:
           URL: https://shop.example.com/api/health
         run: |
@@ -683,8 +683,8 @@ jobs:
             APP_IMAGE="$before"
             export APP_IMAGE
             {
-              trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true' EXIT
-              docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               docker compose stop app
               if [ "$changed" = 1 ]; then
                 if [ -z "$saved" ]; then
@@ -700,8 +700,8 @@ jobs:
               restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
-              trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true' EXIT
-              docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
+              trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi' EXIT
+              if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
               printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
               docker compose up -d --no-deps --remove-orphans app
               new="$(docker compose ps -aq app)"
@@ -709,9 +709,15 @@ jobs:
               if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
                 echo '::error::The previous version did not pass its health check either.'
                 docker rm -f "$new" > /dev/null
+                if [ -f .maintenance ]; then docker compose stop app; fi
                 exit 1
               fi
-              docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
+              if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null; fi
+              if [ -f .maintenance ]; then
+                docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+                docker compose stop app
+                echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
+              fi
             } >&2
             if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
             rm -f .env.previous .processes.previous .start.switched
@@ -743,6 +749,7 @@ jobs:
             if ! docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null; then
               echo '::error::The previous version did not pass its health check either.'
               docker rm -f "$new" > /dev/null
+              if [ -f .maintenance ]; then docker compose stop app; fi
               exit 1
             fi
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
@@ -750,6 +757,11 @@ jobs:
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
             done
+            if [ -f .maintenance ]; then
+              docker compose exec -T app-proxy kamal-proxy stop shop --drain-timeout 30s < /dev/null > /dev/null 2>&1 || true
+              docker compose stop app
+              echo 'opscrew-closed: shop is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`opscrew maintenance off\`.'
+            fi
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous .start.switched

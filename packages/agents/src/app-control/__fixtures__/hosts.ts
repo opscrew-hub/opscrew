@@ -81,7 +81,7 @@ function maintain(state: FakeServerState, command: string, input: string | undef
       named.includes(c.service) ? { ...c, state: to } : c,
     );
   };
-  const started = /^docker compose up -d --no-deps ([a-z0-9 -]+)$/m.exec(command)?.[1];
+  const started = /^docker compose up -d --no-deps ([a-z0-9][a-z0-9 -]*)$/m.exec(command)?.[1];
   const stopped = /^docker compose stop ([a-z0-9 -]+)$/m.exec(command)?.[1];
   if (started !== undefined) set(started, "running");
   else if (stopped !== undefined) set(stopped, "exited");
