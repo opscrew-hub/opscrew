@@ -30,7 +30,7 @@ import {
 } from "@opscrew/plan-schema";
 import { setsUpByHostPlan } from "@opscrew/providers";
 import type { CheckSettings } from "../check/settings";
-import { lockedSentenceForPlan } from "../crypt/sentence";
+import { lockedSentenceForPlan, rebuiltDatabaseSentence } from "../crypt/sentence";
 import { roundCents } from "./cost";
 import { type VolumeOffer, volumeOfferOf } from "./storage-server";
 
@@ -133,11 +133,14 @@ export interface DataEncryptionCheckInput {
   move?: Move | undefined;
   swap?: readonly SwapDeviceFact[] | undefined;
   unencryptedSwap?: "accepted" | undefined;
+  /** Databases rebuilt into a folder of their own (`deployment.postgresDataGenerations`). */
+  postgresDataGenerations?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
  * Refuses unsupported encryption-at-rest configurations before `plan.yaml` changes (FR-8104,
- * Plan design 1 & C2–C4): target, preview environment, non-GitHub CI platform, data off `app`,
+ * Plan design 1 & C2–C4): target, preview environment, non-GitHub CI platform, data off `app`, a
+ * database rebuilt into a folder of its own,
  * and own server with active unencrypted swap (unless `unencryptedSwap: accepted`).
  * @throws OpsCrewError `INVALID_INPUT` naming the exact reason and the way round.
  */
@@ -195,6 +198,11 @@ export function requireDataEncryptionSupported(input: DataEncryptionCheckInput):
         hint: `Run \`${setCmd}\` so the deploy and scheduled unlock share a GitHub environment for \`OPSCREW_DATA_KEY\`, or turn encryption off: ${disableHint}`,
       },
     );
+  }
+
+  const rebuilt = rebuiltDatabaseSentence(input.postgresDataGenerations);
+  if (rebuilt !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", rebuilt, { hint: disableHint });
   }
 
   const storageServer = input.servers?.find((s) => s.storage !== undefined);

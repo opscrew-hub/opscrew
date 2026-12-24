@@ -1339,6 +1339,9 @@ describe.skipIf(!findExecutable("git"))("the off-server copy in the user's Porta
     expect(s.deps.reporter.text()).toContain(
       "The stack plan for your Portainer follows once the recovery copy's age key exists",
     );
+    expect(result.later?.join("\n")).toContain(
+      "The stack plan for your Portainer follows once the recovery copy's age key exists",
+    );
     expect(s.fake.mutations()).toEqual([]);
   });
 

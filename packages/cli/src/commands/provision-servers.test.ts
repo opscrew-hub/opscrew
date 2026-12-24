@@ -386,6 +386,40 @@ describe("opscrew provision --plan-only with several servers", () => {
     expect(ctx.output).not.toContain(hashes[2]);
     expect(ctx.output).toContain(`opscrew provision --approve ${hashes[0]} --approve ${hashes[1]}`);
   });
+
+  it("names the plans only a message named before: the uptime report's, the records' and the logins'", async () => {
+    const { ctx, root } = await setup(switchedPlan());
+    const paths = resolveProjectPaths(root, { env: ctx.env });
+    const [logins, records, report] = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+    await mkdir(paths.files.plansDir, { recursive: true });
+    await writeFile(
+      path.join(paths.files.plansDir, `host-${report}.json`),
+      JSON.stringify({ steps: [{ state: "change" }] }),
+    );
+    await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
+      applied: false,
+      outputs: {},
+      postgresLoginsPlanHash: logins,
+      dnsRecordsPlanHash: records,
+      uptimeReportPlanHash: report,
+    }));
+    expect(ctx.output).not.toContain("Nothing to apply");
+    for (const hash of [logins, records, report]) {
+      expect(ctx.output).toContain(`--approve ${hash}`);
+    }
+  });
+
+  it("doesn't say that everything matches when a plan can't be made or checked yet", async () => {
+    const { ctx } = await setup(switchedPlan());
+    const later = "The private network's host plans follow once every server exists.";
+    await runInfraCommand(ctx, "provision", { planOnly: true }, async () => ({
+      applied: false,
+      outputs: {},
+      later: [later],
+    }));
+    expect(ctx.output).toContain(later);
+    expect(ctx.output).not.toContain("already match");
+  });
 });
 
 describe("opscrew provision --approve <hash> --confirm <app> in a script", () => {

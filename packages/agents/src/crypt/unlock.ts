@@ -35,6 +35,7 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { type DataEncryptionKey, readDataKey, registerDataKey } from "../provision/data-encryption";
 import type { ProvisionServices } from "../provision/types";
 import { refuseOnCloud } from "../shared/managed-cloud";
+import { hasDeployment } from "../shared/server-address";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
 import { serverShell } from "../status/servers";
 import {
@@ -268,27 +269,33 @@ export async function unlockData(
     "unlock an app's data",
     "There is nothing to unlock: the cloud encrypts the disks and databases it runs with keys it keeps, and opens them itself after a restart.",
   );
-  if (!isDataEncrypted(plan)) {
-    throw new OpsCrewError(
+  const notEnabled = () =>
+    new OpsCrewError(
       "PHASE_PRECONDITION",
       `Encryption at rest is not enabled for ${environment}. ${NOTHING_CHANGED}`,
       {
         hint: "Enable `dataEncryption` in `opscrew/plan.yaml` (or run `opscrew design --encrypt-data`) and run `opscrew provision` first.",
       },
     );
-  }
+  // While encryption is being turned off the plan has none any more, and the server still does:
+  // the data can only be moved out of an open volume.
+  const enabled = isDataEncrypted(plan);
+  if (!enabled && !hasDeployment(plan)) throw notEnabled();
   const services = options.services ?? {};
   const { remote } = await serverShell(
     deps,
     plan,
     APP_SERVER,
     services.remote === undefined ? {} : { remote: services.remote },
-  );
+  ).catch((error: unknown) => {
+    throw enabled ? error : notEnabled();
+  });
 
   let facts: CryptFacts;
   try {
     facts = await readCryptFacts(remote, plan.app.name);
   } catch (error) {
+    if (!enabled) throw notEnabled();
     if (error instanceof OpsCrewError) throw error;
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -297,6 +304,8 @@ export async function unlockData(
       ),
     );
   }
+
+  if (!enabled && !facts.backingPresent) throw notEnabled();
 
   const stopped = await readStopped(remote, plan.app.name);
   // Under a promotion's marker the app runs on; its hold says whether anything is started.

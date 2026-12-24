@@ -452,7 +452,28 @@ describe("previewCreatedServers", () => {
     expect(await previewCreatedServers(w.deps, w.input(PLAN))).toBeUndefined();
     expect(w.deps.reporter.text()).toMatch(/go first, and OpsCrew can't show that plan now.*503/);
     const none = await world({ record: null, app: NO_PROGRAM });
-    expect(await previewCreatedServers(none.deps, none.input(PLAN))).toBeUndefined();
+    const notChecked: string[] = [];
+    const nothing = { ...none.input(PLAN), notChecked };
+    expect(await previewCreatedServers(none.deps, nothing)).toBeUndefined();
+    expect(notChecked).toEqual([]);
+  });
+
+  it("names a look that couldn't be made in notChecked, and warns", async () => {
+    const silent = { app: NO_ANSWER };
+    const unread = { facts: `pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}` };
+    for (const [options, named, warned] of [
+      [silent, /couldn't be asked/, /couldn't ask the server app of shop/],
+      [unread, /couldn't be read/, /couldn't read which servers.*may still exist and cost money/],
+    ] as const) {
+      const w = await world({ record: null, ...options });
+      const notChecked: string[] = [];
+      const input = { ...w.input(PLAN), notChecked };
+      expect(await previewCreatedServers(w.deps, input)).toBeUndefined();
+      expect(notChecked).toEqual([expect.stringMatching(named)]);
+      expect(notChecked[0]).toContain("may still cost money");
+      expect(w.deps.reporter.text()).toMatch(warned);
+      expect([w.applied, w.handler.requests]).toEqual([[], []]);
+    }
   });
 });
 

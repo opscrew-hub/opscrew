@@ -263,6 +263,19 @@ describe("design/data-encryption (081, T8113)", () => {
     ).not.toThrow();
   });
 
+  it("refuses a database whose data moved to a folder of its own (#536)", () => {
+    const input = { provider: "hetzner", services: [] };
+    expect(() =>
+      requireDataEncryptionSupported({ ...input, postgresDataGenerations: {} }),
+    ).not.toThrow();
+    expect(() =>
+      requireDataEncryptionSupported({
+        ...input,
+        postgresDataGenerations: { db: "0123456789abcdef" },
+      }),
+    ).toThrow(/"db".*rebuilt/);
+  });
+
   it("produces design summary lines with the shared locked-after-reboot sentence", () => {
     const lines = dataEncryptionSummaryLines(
       {

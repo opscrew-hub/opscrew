@@ -116,6 +116,7 @@ export {
   CRYPT_FILE_DIR,
   CRYPT_LOG,
   CRYPT_MARKER_FILE,
+  CRYPT_MOVE_FILE,
   CRYPT_TMPFILES_LINE,
   cryptDrillDir,
   cryptMountPoint,

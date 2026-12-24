@@ -127,6 +127,7 @@ describe("the one hold", () => {
     ],
     snapshotsBytes: 0,
     composeYaml: "services: {}\n",
+    snapshotScript: "",
   };
   const canary = (action: "set" | "promote") => {
     const [step] = planCanaryRollout({

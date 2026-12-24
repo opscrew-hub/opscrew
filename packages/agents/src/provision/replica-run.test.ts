@@ -151,7 +151,11 @@ async function setup() {
 describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL standby", () => {
   it("with --plan-only shows the cap it computes and doesn't write it into opscrew/plan.yaml", async () => {
     const s = await setup();
-    await runProvision(s.deps, { services: s.services, planOnly: true });
+    const result = await runProvision(s.deps, { services: s.services, planOnly: true });
+    // The standby's copy has approvals of its own later: the run doesn't pass for a finished one.
+    expect(result.later).toContain(
+      "The standby of db still has to be copied or removed, which has approvals of its own.",
+    );
 
     const db = (await readArtifact("plan", s.deps.paths.files.plan)).services.find(
       (service) => service.name === "db",

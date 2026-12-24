@@ -36,7 +36,6 @@ import {
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
-import type { HostChangeResult } from "../shared/tunnel-connections";
 import { requireNoOtherApps } from "../shares/guard";
 import {
   cloudTunnelConnector,
@@ -478,7 +477,7 @@ export async function cloudConnectorRemoval(
     planOnly: boolean;
     shown: (hash: string) => void;
   },
-): Promise<HostChangeResult> {
+): Promise<HostPlanOutcome> {
   const { plan, services } = input;
   const remote = await deployRemote(deps, plan, services);
   const enabled = plan.portainer?.enabled === true;

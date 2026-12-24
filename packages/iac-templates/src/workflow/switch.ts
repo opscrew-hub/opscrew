@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 
-import { APP_MARKERS, HOLD_FILE, holdTest, NOT_DEPLOYED_REASONS } from "@opscrew/core";
+import { APP_MARKERS, HOLD_FILE, NOT_DEPLOYED_REASONS } from "@opscrew/core";
 import {
   APP_SERVER,
   appCopyServers,
@@ -1370,7 +1370,9 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
  * the app (`snapshot.sh hold` leaves it and `resume` removes it), as its data may be partly
  * restored; `rotation <hash>` while a credential rotation does ({@link ROTATION_HOLDER},
  * `rotate.sh`), as its services may have new values the app does not use yet; `promotion <time>`
- * while `opscrew db promote` switches the app to its database's standby.
+ * while `opscrew db promote` switches the app to its database's standby; `encryption <time>` after
+ * the data was moved into its encrypted volume, until the encrypted plan's first deploy
+ * ({@link heldTest}).
  */
 export const RESTORE_HELD = HOLD_FILE;
 
@@ -1381,8 +1383,26 @@ export const ROTATION_HOLDER = "rotation";
  * The sh line that prints, while {@link RESTORE_HELD} is in the app's folder `dir`, `held` and what
  * it says: `held` for a restore, `held rotation <hash>` for a rotation ({@link heldSaid} reads it).
  */
-export function heldProbe(dir: string): string {
-  return `if [ -f ${dir}/${RESTORE_HELD} ]; then echo held $(cat ${dir}/${RESTORE_HELD}); fi`;
+export function heldProbe(plan: DeployPlan, dir: string): string {
+  const file = `${dir}/${RESTORE_HELD}`;
+  return `if ${heldTest(plan, file)}; then echo held $(cat ${file}); fi`;
+}
+
+/**
+ * The sh test that `file` ({@link RESTORE_HELD}) holds the app for a script of `plan`. The hold a
+ * move into the encrypted volume leaves is for plans without encryption, whose deploy would start
+ * the app empty: an encrypted plan's scripts go on, and its first deploy ends it
+ * ({@link endEncryptionHold}).
+ */
+function heldTest(plan: DeployPlan, file: string): string {
+  if (plan.dataEncryption === undefined) return `[ -f ${file} ]`;
+  return `[ -f ${file} ] && ! grep -q "^encryption " ${file}`;
+}
+
+/** The sh line at the end of an encrypted plan's deploy that ends that hold; none without encryption. */
+export function endEncryptionHold(plan: DeployPlan): string[] {
+  if (plan.dataEncryption === undefined) return [];
+  return [`if grep -q "^encryption " ${RESTORE_HELD} 2> /dev/null; then rm -f ${RESTORE_HELD}; fi`];
 }
 
 /**
@@ -1399,7 +1419,7 @@ export function heldSaid(plan: DeployPlan, variable: string, prefix: string): st
   if (!holdsData(plan)) {
     return byMove === "" ? byRotation : `case "$${variable}" in ${byMove}*) ${byRotation} ;; esac`;
   }
-  return `case "$${variable}" in "${ROTATION_HELD}"*) ${byRotation} ;; ${promotionSaid(plan, prefix, "")}${byMove}*) ${said(restore)} ;; esac`;
+  return `case "$${variable}" in "${ROTATION_HELD}"*) ${byRotation} ;; ${promotionSaid(plan, prefix, "")}${byMove}${encryptionSaid(plan, prefix, "")}*) ${said(restore)} ;; esac`;
 }
 
 /** The start of {@link heldProbe}'s line while a rotation holds the app, before its plan's hash. */
@@ -1425,6 +1445,19 @@ function moveSaid(plan: DeployPlan, prefix: string, end: string): string {
   return `"held move "*) ${said(`${prefix}${why}`)}${end} ;; `;
 }
 
+/**
+ * {@link promotionSaid} for the hold a move into the encrypted volume leaves until the encrypted
+ * plan is deployed. Empty for a plan without encryption, whose scripts stay as they are.
+ */
+function encryptionSaid(plan: DeployPlan, prefix: string, end: string): string {
+  if (plan.dataEncryption === undefined) return "";
+  const why =
+    "the app's data was moved into its encrypted volume, and no version that knows it was deployed yet: merge the pull request that turns encryption on first, or run its deploy again, then try again.";
+  // The hold below the volume's mount point, which shows only while that is locked.
+  const locked = `the app's encrypted data is locked: unlock it with ${opscrew(plan, "unlock")}, then try again.`;
+  return `"held encryption locked") ${said(`${prefix}${locked}`)}${end} ;; "held encryption "*) ${said(`${prefix}${why}`)}${end} ;; `;
+}
+
 /** What a rotation's hold says, its `%s` the plan's hash. */
 function rotationHolds(plan: DeployPlan): string {
   return `a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with ${opscrew(plan, "rotate")}, or put the old values back with ${opscrew(plan, "rotate --undo")}, then try again.`;
@@ -1444,7 +1477,7 @@ export function rotationHeldFunction(plan: DeployPlan): string[] {
   return [
     "snapshot_rotation_held() {",
     `  _holder="held $(cat ${RESTORE_HELD} 2> /dev/null || true)"`,
-    `  case "$_holder" in "${ROTATION_HELD}"*) ${said(`%s${rotationHolds(plan)}`)} "$1" "\${_holder#${ROTATION_HELD}}" >&2; return 0 ;; ${promotionSaid(plan, "%s", ' "$1" >&2; return 0')}${moveSaid(plan, "%s", ' "$1" >&2; return 0')}esac`,
+    `  case "$_holder" in "${ROTATION_HELD}"*) ${said(`%s${rotationHolds(plan)}`)} "$1" "\${_holder#${ROTATION_HELD}}" >&2; return 0 ;; ${promotionSaid(plan, "%s", ' "$1" >&2; return 0')}${moveSaid(plan, "%s", ' "$1" >&2; return 0')}${encryptionSaid(plan, "%s", ' "$1" >&2; return 0')}esac`,
     "  return 1",
     "}",
   ];
@@ -1475,8 +1508,8 @@ function heldRefusal(
   const end = say === undefined ? "exit 1" : `${say}; exit 1`;
   return [
     outcome === undefined
-      ? `if ${holdTest()}; then ${heldStop(plan, HELD_STOP, end)}; fi`
-      : `if ${holdTest()}; then echo ${outcome} $(cat ${RESTORE_HELD}); exit 0; fi`,
+      ? `if ${heldTest(plan, RESTORE_HELD)}; then ${heldStop(plan, HELD_STOP, end)}; fi`
+      : `if ${heldTest(plan, RESTORE_HELD)}; then echo ${outcome} $(cat ${RESTORE_HELD}); exit 0; fi`,
   ];
 }
 
@@ -2894,43 +2927,64 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
   ];
 }
 
+/** Where one part of an encrypted app's data is, and where it was before encryption was on. */
+export interface CryptDataPlace {
+  /** The folder in the opened volume. */
+  encrypted: string;
+  /** The folder (an absolute path) or the Docker volume that held it without encryption. */
+  plain: string;
+}
+
+/**
+ * Every folder inside `/srv/crypt/<app>` the app's containers mount, with where its data was before
+ * encryption was turned on. Empty when `plan.dataEncryption` is absent.
+ */
+export function cryptDataPlaces(plan: DeployPlan): CryptDataPlace[] {
+  if (plan.dataEncryption === undefined) return [];
+  const unencrypted: DeployPlan = { ...plan, dataEncryption: undefined };
+  const places = new Map<string, CryptDataPlace>();
+  const add = (encrypted: string, plain: string) => places.set(encrypted, { encrypted, plain });
+  const addVolume = (volume: string) =>
+    add(cryptVolumeDevice(plan.app.name, volume), `${plan.app.name}_${volume}`);
+  for (const service of servicesRunningOn(plan, APP_SERVER)) {
+    const spec = serviceSpec(service.kind);
+    const entries = dataDirs(spec);
+    if (spec.namedVolume) {
+      for (const [name] of entries) {
+        addVolume(`${service.name}_${name}`);
+      }
+    } else {
+      const base = serverDataFolder(plan, service.name);
+      const plain = serverDataFolder(unencrypted, service.name);
+      if (typeof spec.dataDir === "string") {
+        add(base, plain);
+      } else {
+        for (const [name] of entries) {
+          add(`${base}/${name}`, `${plain}/${name}`);
+        }
+      }
+    }
+  }
+  if (plan.storage?.sqlite !== undefined) addVolume(SQLITE_VOLUME);
+  if (plan.storage?.files !== undefined) addVolume(FILES_VOLUME);
+  for (const volume of storageVolumesOf(plan)) {
+    addVolume(storageVolumeKey(volume.name));
+  }
+  for (const companion of companionsOf(plan)) {
+    for (const mount of companion.volumes ?? []) {
+      addVolume(storageVolumeKey(mount.volume));
+    }
+  }
+  return [...places.values()];
+}
+
 /**
  * Host directories inside `/srv/crypt/<app>` that must exist before `docker compose up` on an
  * encrypted environment (since binds use `create_host_path: false` and named volumes use
  * `driver: local` with `o: bind`). Empty when `plan.dataEncryption` is absent.
  */
 function cryptHostDirs(plan: DeployPlan): string[] {
-  if (plan.dataEncryption === undefined) return [];
-  const dirs = new Set<string>();
-  for (const service of servicesRunningOn(plan, APP_SERVER)) {
-    const spec = serviceSpec(service.kind);
-    const entries = dataDirs(spec);
-    if (spec.namedVolume) {
-      for (const [name] of entries) {
-        dirs.add(cryptVolumeDevice(plan.app.name, `${service.name}_${name}`));
-      }
-    } else {
-      const base = serverDataFolder(plan, service.name);
-      if (typeof spec.dataDir === "string") {
-        dirs.add(base);
-      } else {
-        for (const [name] of entries) {
-          dirs.add(`${base}/${name}`);
-        }
-      }
-    }
-  }
-  if (plan.storage?.sqlite !== undefined) dirs.add(cryptVolumeDevice(plan.app.name, SQLITE_VOLUME));
-  if (plan.storage?.files !== undefined) dirs.add(cryptVolumeDevice(plan.app.name, FILES_VOLUME));
-  for (const volume of storageVolumesOf(plan)) {
-    dirs.add(cryptVolumeDevice(plan.app.name, storageVolumeKey(volume.name)));
-  }
-  for (const companion of companionsOf(plan)) {
-    for (const mount of companion.volumes ?? []) {
-      dirs.add(cryptVolumeDevice(plan.app.name, storageVolumeKey(mount.volume)));
-    }
-  }
-  return [...dirs];
+  return cryptDataPlaces(plan).map(({ encrypted }) => encrypted);
 }
 
 /**
@@ -3235,6 +3289,7 @@ export function switchCommands(
         ]
       : []),
     ...activeWorkersNotice(plan),
+    ...(o.preview === true ? [] : endEncryptionHold(plan)),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];

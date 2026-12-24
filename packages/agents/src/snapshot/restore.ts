@@ -35,7 +35,7 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { requireUnlockedHost } from "../crypt";
+import { requireNoUnfinishedMove, requireUnlockedHost } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -206,11 +206,9 @@ async function restoreOnHosts(
   const hosts = await dataHosts(run);
   const servers = [...hosts.keys()];
   const app = hosts.get(APP_SERVER) ?? (await serverHost(run, APP_SERVER));
-  await requireUnlockedHost(plan, app, {
-    what: "restore a snapshot",
-    environment,
-    flags,
-  });
+  const guarded = { what: "restore a snapshot", environment, flags };
+  await requireUnlockedHost(plan, app, guarded);
+  await requireNoUnfinishedMove(plan, app, guarded);
   await requireNoOtherHold(run, app);
   await requireNoFinishingCopies(run, app);
   const partsOf = (server: string): SnapshotPart[] =>

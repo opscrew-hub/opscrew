@@ -229,11 +229,19 @@ export interface HostPlanStep {
   shown?: (hash: string) => void;
 }
 
+/** An approval that needs a name typed: the words to type, and whether the plan deletes something. */
+export interface TypedApproval {
+  phrase: string;
+  deletes: boolean;
+}
+
 /** Outcome of {@link approveAndApplyHostPlan}: the plan, its hash and the steps applied. */
 export interface HostPlanOutcome extends HostChangeResult {
   plan: HostPlan;
   /** Ids of the steps the adapter applied (none with `planOnly` or nothing to change). */
   steps: readonly string[];
+  /** With `planOnly`: what the user types to approve the plan, when it needs that. */
+  typed?: TypedApproval;
   /** The apps whose runner was removed while GitHub kept its registration (`ApplyResult`). */
   stillRegistered?: readonly string[];
   /** The scaled workers a `copy-control` step's key line no longer allows (`ApplyResult`). */
@@ -276,6 +284,8 @@ export interface ApprovedHostPlan {
   hash: string;
   changes: readonly HostStep[];
   approval?: ApprovalRecord;
+  /** With `planOnly`: what approving it needs typed. */
+  typed?: TypedApproval;
   /** The hash `approval` is bound to when it covers more than this plan, whose own hash it binds. */
   approvedAs?: string;
 }
@@ -301,12 +311,16 @@ export async function approveHostPlan(
     deps.reporter.success(step.upToDate);
     return { hash, changes };
   }
-  if (step.planOnly === true) {
-    deps.reporter.info(`Saved the host plan (hash ${hash}); nothing on ${server} was changed.`);
-    return { hash, changes };
-  }
   const allowDestroy = step.allowDestroy === true;
   const phrase = step.confirmPhrase ?? (allowDestroy ? plan.app : undefined);
+  if (step.planOnly === true) {
+    deps.reporter.info(`Saved the host plan (hash ${hash}); nothing on ${server} was changed.`);
+    return {
+      hash,
+      changes,
+      ...(phrase === undefined ? {} : { typed: { phrase, deletes: allowDestroy } }),
+    };
+  }
   const approval = await deps.approvals.request({
     kind: "host-apply",
     title: step.title,
@@ -353,8 +367,10 @@ export async function applyApprovedHostPlan(
   approved: ApprovedHostPlan,
 ): Promise<HostPlanOutcome> {
   const { plan } = step;
-  const { hash, changes, approval } = approved;
-  if (approval === undefined) return { plan, hash, applied: false, steps: [] };
+  const { hash, changes, approval, typed } = approved;
+  if (approval === undefined) {
+    return { plan, hash, applied: false, steps: [], ...(typed === undefined ? {} : { typed }) };
+  }
   const allowDestroy = step.allowDestroy === true;
   await deps.approvals.assertApprovedHostPlan(approved.approvedAs ?? hash, { allowDestroy });
   const secrets = await step.secrets(changes);

@@ -5,6 +5,9 @@ export const REPLACEABLE_TOKENS = ["repository", "registry"] as const;
 /** One value of `--replace-token`. */
 export type ReplaceableToken = (typeof REPLACEABLE_TOKENS)[number];
 
+/** How each sentence starts that says why Portainer's stack plan comes later (`later`). */
+export const STACK_FOLLOWS = "The stack plan for your Portainer follows";
+
 /**
  * Why the stack plan of the user's Portainer comes only after a `--plan-only` run's plans are
  * applied, as the end of "The stack plan for your Portainer follows once …", or undefined when it

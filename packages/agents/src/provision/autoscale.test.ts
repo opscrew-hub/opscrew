@@ -458,6 +458,61 @@ describe("autoscale controller provision approval, isolation, and design disclos
     expect(await recorded()).toBe(hash);
   });
 
+  it("reads the controller's key with planOnly, never makes it, and shows its plans once it is there", async () => {
+    const plan = autoscalePlan();
+    const project = await createProject();
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: Deploy\n${KEPT_START_SCRIPT}\necho "${ACTIVE_COPIES_NOTICE_PREFIX}web-2"\n`,
+      "utf8",
+    );
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ root: project.root, approvalHandler: handler });
+    const ran: string[] = [];
+    let key = "";
+    const remote: RemoteExec = {
+      host: "10.200.4.1",
+      run: async (command, options) => {
+        ran.push(`${command}\n${options?.input ?? ""}`);
+        return { stdout: command.includes(".pub") ? key : "", stderr: "", exitCode: 0 };
+      },
+    };
+    const show = async () => {
+      const later: string[] = [];
+      const outcomes = await applyAutoscaleController(deps, {
+        plan,
+        planOnly: true,
+        later,
+        services: {},
+        phase: "provision",
+        command: "opscrew provision",
+        serverReach: [{ name: "web-2", host: "10.200.4.2", knownHosts: HOST_KEY_LINE }],
+        host: {
+          appRemote: async () => remote,
+          copyRemote: async () => remote,
+          inspectApp: async () => cleanCtx(),
+          inspectCopy: async () => cleanCtx(),
+          apply: async () => {
+            throw new Error("a plan-only run applies nothing");
+          },
+        },
+      });
+      return { later, steps: outcomes.flatMap((outcome) => outcome.plan.steps.map((s) => s.id)) };
+    };
+
+    const missing = await show();
+    expect(missing.steps).toEqual([]);
+    expect(missing.later.join()).toContain(
+      "The autoscaling controller's host plans follow once its SSH key is on the app's server",
+    );
+    key = `${PUB_KEY}\n`;
+    expect(await show()).toEqual({ later: [], steps: ["copy-control", "autoscale"] });
+    expect(ran.filter((text) => /ssh-keygen|opscrew-host: \S*apply/.test(text))).toEqual([]);
+    expect(handler.requests).toEqual([]);
+  });
+
   it("deletes a pool's token that no program uses, as 0.2.17 could write it (100, T10021)", async () => {
     const project = await createProject();
     const handler = new ScriptedApprovalHandler(() => true);

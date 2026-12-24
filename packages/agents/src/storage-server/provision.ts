@@ -35,6 +35,7 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { recordStorageServer, storageManualDnsLine } from "../design/storage-server";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
+import { follows } from "../provision/plan-steps";
 import type { ServerReach } from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
 import type { ProvisionServices, SavedPlan } from "../provision/types";
@@ -339,6 +340,8 @@ export interface StorageServerHostPlansInput {
   planOnly: boolean;
   command: string;
   phase: Extract<PhaseName, "provision" | "dns" | "retarget">;
+  /** With `planOnly`: told why a plan can't be shown yet (`ProvisionResult.later`). */
+  later?: string[];
   /** Injectable inspection functions for tests (default ssh-host's). */
   inspectDataVolume?: typeof inspectDataVolume;
   inspectStorageServer?: typeof inspectStorageServer;
@@ -390,7 +393,9 @@ export async function storageServerHostPlans(
   if (server === undefined) return { outcomes: [], keysWritten: false };
 
   if (input.planOnly && !(await storageServerReady(deps, server, input))) {
-    deps.reporter.info(
+    follows(
+      deps,
+      input.later,
       "The storage server's host plans follow once every server exists and the volume's device path is known: they need the server's address, the volume's device path and what it runs. Applying the plans above shows them and asks for their approval.",
     );
     return { outcomes: [], keysWritten: false };

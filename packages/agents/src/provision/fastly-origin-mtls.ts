@@ -30,6 +30,8 @@ export async function syncOriginMtls(
     command: string;
     planOnly?: boolean;
     fetch?: FetchLike;
+    /** Told the hash of a plan that changes something, before it is shown. */
+    shown?: (hash: string) => Promise<void>;
   },
 ): Promise<{ plan: EdgeOriginMtlsPlan; applied: boolean; activatedVersion?: number }> {
   if (!usesOriginMtls(plan)) {
@@ -69,6 +71,7 @@ export async function syncOriginMtls(
   if (planned.action === "noop") {
     return { plan: planned, applied: false };
   }
+  await input.shown?.(planned.hash);
   if (input.planOnly === true) {
     deps.reporter.info(
       `${planned.summary}\nPlan hash: ${planned.hash}\nIn a script, approve it with --approve ${planned.hash}.`,

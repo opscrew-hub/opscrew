@@ -51,6 +51,7 @@ import {
 } from "../testing/created-servers";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
+import { pendingPlans } from "./pending-plans";
 import { findSavedPlan } from "./plan-apply";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { deploymentRenderContext, previewDeploymentFiles } from "./render";
@@ -1370,9 +1371,18 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     it("are named by --plan-only, with a hash that isn't taken for the infrastructure's", async () => {
       const s = await leftBehind([]);
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
-      expect(planned.poolApproval).toMatchObject({ confirm: "shop-prod" });
+      const hash = planned.poolPlanHash as string;
+      expect(planned.typedNames?.[hash]).toEqual({ phrase: "shop-prod", deletes: true });
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      const hints = { host: "", stack: "", local: "" };
+      expect(await pendingPlans(s.deps.paths, plan, planned, hints)).toContainEqual({
+        field: "poolPlanHash",
+        label: "deletion of the servers on demand",
+        hash,
+        confirm: ["shop-prod"],
+        deletes: true,
+      });
       expect([s.pool.deleted, s.asked()]).toEqual([[], undefined]);
-      const hash = planned.poolApproval?.hash as string;
       await runProvision(s.deps, { services: s.services, approveHashes: [hash] });
       expect(s.asked()?.planHash).toBe(hash);
       expect(s.pool.deleted).toEqual(["web-9"]);

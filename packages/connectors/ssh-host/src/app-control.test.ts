@@ -502,8 +502,9 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
         err.message.includes("nothing else was changed on this server"),
     );
 
-    // Remove .held, pass wrong fingerprint -> exit 77.
-    rmSync(join(env.appDir, ".snapshots", ".held"));
+    // The app's own encryption stops deploys only, so its hold may stay: pass wrong fingerprint
+    // -> exit 77.
+    writeFileSync(join(env.appDir, ".snapshots", ".held"), "encryption 1\n", "utf8");
     await expect(
       applyAppControl(env.remote, {
         app: "shop",
