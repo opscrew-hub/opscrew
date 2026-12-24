@@ -48,6 +48,7 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { idleServices, scaledWorkerNames } from "../app-control/plan";
+import { ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { commandFlags } from "../environments/choice";
@@ -661,7 +662,9 @@ export async function promoteReplica(
         stopped: server === APP_SERVER,
       });
     } catch (error) {
-      if (error instanceof HeldByOtherError) holds.delete(server);
+      if (error instanceof HeldByOtherError || error instanceof ServerBusyError) {
+        holds.delete(server);
+      }
       throw error;
     }
     holds.set(server, taken);
