@@ -663,10 +663,10 @@ This part is built, and applies once on-demand servers can be turned on.
   can't be brought along: the workflow run shows a warning, that copy gets no requests or new jobs,
   and `app` tries again every minute.
 - **A server that stops answering** gets no requests. If it wasn't on the current release and settings,
-  `app` gives it up after 3 minutes and deletes it, with whatever job it was doing. When no other
-  server of the app answers either, the private network of `app` itself may be what is down, so it
-  waits 30 minutes. A computer of yours on that network that is off doesn't count. While the private
-  network is off on `app`, no server is given up.
+  `app` gives it up after 3 minutes and deletes it, with whatever job it was doing. That goes for the
+  only server made on demand too. When there are several and none of them answers, the private network
+  of `app` itself may be what is down, so it waits 30 minutes. A computer of yours on that network
+  that is off doesn't count. While the private network is off on `app`, no server is given up.
 - **`npx opscrew rotate`** gives created copies a new password or secret before the old one stops
   working. After `rotate network` the load brings new servers in place of the old ones. `rotate
   deploy-key` has nothing to change on them.

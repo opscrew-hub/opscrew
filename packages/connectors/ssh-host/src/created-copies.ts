@@ -62,7 +62,7 @@ const STOP_WAIT_SEC = 60;
 const RETRY_SEC = 300;
 
 /** When `app` gives a silent server up, as the end of a sentence for the user. */
-export const CREATED_GIVEN_UP_TEXT = `once it was silent for ${SILENT_SEC / 60} minutes, or for ${ALONE_SEC / 60} when no other server answers either`;
+export const CREATED_GIVEN_UP_TEXT = `once it was silent for ${SILENT_SEC / 60} minutes, or for ${ALONE_SEC / 60} when there are others made on demand and none of them answers either`;
 /** What `stop-all` says of a copy that hasn't stopped yet, after its service and its server's name. */
 export const CREATED_ENDING_TEXT = "still finishes what it was doing";
 
