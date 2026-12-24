@@ -199,7 +199,7 @@ export async function runningCopies(
   // A move refuses such a plan before it starts, so this is one changed since.
   if (createdCopies(plan).length > 0) {
     await requireNoCreatedCopies(deps, plan, {
-      why: "it can't tell whether a copy there would keep writing while the data is copied",
+      why: "OpsCrew can't tell whether a copy there would keep writing while the data is copied",
       again: words.again,
       hint: (file) =>
         `No move starts with such copies, so they are in the plan since. Take ${ON_DEMAND_FIELDS} out of ${file} again. If \`opscrew provision\` already ran with them, check in the provider's console that none of their servers is left. Then run \`${words.again}\` again.`,

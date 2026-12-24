@@ -159,7 +159,9 @@ describe("a move", () => {
     expect(
       await caught(runningCopies(w.deps, withCreatedCopies(w.plan), w.services, words)),
     ).toMatchObject({
-      message: expect.stringContaining("it can't tell whether a copy there would keep writing"),
+      message: expect.stringContaining(
+        "OpsCrew can't tell whether a copy there would keep writing",
+      ),
       hint: expect.stringContaining("No move starts with such copies"),
     });
     expect(w.servers.data.calls).toEqual([]);
