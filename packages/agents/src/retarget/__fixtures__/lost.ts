@@ -1,7 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import type { ApprovalRequest, AppServer, CommandResult } from "@opscrew/contracts";
+import { FAKE_ACCOUNT_ID, FAKE_ZONE_ID } from "@opscrew/connector-cloudflare/testing";
 import { tfstateFile } from "@opscrew/core";
-import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { DEPLOY_PAUSED_VARIABLE, renderDeployment } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -12,12 +13,15 @@ import {
 } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { networked } from "../../network/__fixtures__/plans";
+import { deploymentRenderContext } from "../../provision/render";
 import {
+  ensureDeployKey,
   readServerAddresses,
   recordOwnServer,
   recordPortainerConnection,
   type ServerAddress,
   updateServerAddresses,
+  writeRenderedFiles,
 } from "../../shared";
 import { recordGeneratedEntries } from "../../shared/app-secrets";
 import {
@@ -181,6 +185,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     if (h.engine.state.dns !== undefined) h.engine.state.dns = OLD_IPV4;
   } else {
     h.engine.gone.add(created.id);
+    await publishInfrastructure(h, plan);
   }
   h.engine.stateFile = tfstateFile(h.paths);
   Object.assign(h.engine, {
@@ -387,6 +392,34 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     requests: (kind: ApprovalRequest["kind"]) =>
       h.handler.requests.filter((request) => request.kind === kind),
   };
+}
+
+/** The app's root module, as `opscrew provision` wrote it here and its pull request merged it. */
+async function publishInfrastructure(
+  h: Awaited<ReturnType<typeof moveHarness>>,
+  plan: DeployPlan,
+): Promise<void> {
+  const zoneName = DOMAIN.split(".").slice(-2).join(".");
+  const cloudflare =
+    plan.dns.provider === "cloudflare"
+      ? { zoneId: FAKE_ZONE_ID, zoneName, accountId: FAKE_ACCOUNT_ID }
+      : undefined;
+  const rendered =
+    cloudflare === undefined ? plan : { ...plan, dns: { ...plan.dns, zone: zoneName } };
+  const files = renderDeployment(
+    rendered,
+    await deploymentRenderContext(h.deps, {
+      plan: rendered,
+      requirements: undefined,
+      github: { owner: "acme", repo: "shop" },
+      deployPublicKey: (await ensureDeployKey(h.deps.paths, h.deps.redactor)).publicKeyOpenSsh,
+      cloudflare,
+    }),
+  ).filter((file) => file.kind === "infra");
+  await writeRenderedFiles(h.root, files, { version: h.deps.version });
+  await h.git(h.root, "add", ...files.map((file) => file.path));
+  await h.git(h.root, "commit", "-q", "-m", "the app's infrastructure");
+  await h.git(h.root, "push", "-q", h.bare, "HEAD:refs/heads/main");
 }
 
 export type LostWorld = Awaited<ReturnType<typeof lostWorld>>;

@@ -21,6 +21,7 @@ import { isCloudProvider, type Retarget } from "@opscrew/plan-schema";
 import { commandFlags } from "../environments/choice";
 import { lostWritesNote } from "../move/copies";
 import { readServerAddresses, serverOfProvider, updateServerAddresses } from "../shared";
+import { codeOf } from "../shared/errors";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { oldSideTarget } from "./layouts";
 import { comesBackText, giveUpAnswer, notLost, requireConfirmOff, rotationText } from "./lost";
@@ -263,7 +264,7 @@ export async function needsOldSide<T>(
       move.lost === undefined
         ? `If ${old} is gone for good, run \`${giveUpCommand(move)}${flags}\`: it asks whether it still exists, and goes on without it.`
         : `Or switch that server off, which counts as gone, and run \`${FINISH_COMMAND}${flags}\` again: OpsCrew then only forgets it.`;
-    throw new OpsCrewError(error.code, error.message, {
+    throw new OpsCrewError(codeOf(error), error.message, {
       hint: `${error.hint === undefined ? "" : `${error.hint} `}${way}`,
       cause: error,
     });

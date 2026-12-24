@@ -682,9 +682,8 @@ describe.skipIf(!SH_AVAILABLE)("the version the new server starts with", () => {
       environmentPaths(w.paths, "staging").files.plan,
       inEnvironment(w.plan, "staging"),
     );
-    for (const of of ["a", "b"]) {
-      w.github.registry.build(digest(of), { runId: 501, commit: "1".repeat(40) });
-    }
+    w.github.registry.build(digest("a"), { runId: 501, commit: "1".repeat(40) });
+    w.github.registry.build(digest("b"), { runId: 502, commit: "2".repeat(40) });
     w.put(NEWEST, { version: digest("b") });
     await writePromotion(w.paths, promoted(at));
     w.handler.answer = () => false;
