@@ -138,6 +138,8 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
       "approve iac-apply",
       "apply updates=2",
       `${n} start caddy`,
+      // Already gone here: it goes at the end of every switch, however the move came to it.
+      `${n} remove marker`,
     ]);
     // No push deploy ran during the first copy or the window: they were paused, and resumed
     // after each; no workflow ran inside the window.
@@ -1085,9 +1087,12 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(stopAt).toBeGreaterThan(switchAt);
     expect((await move(h))?.oldAppStoppedAt).toBeDefined();
     expect(h.github.secrets.has("OPSCREW_SERVICE_DB_ENV")).toBe(false);
-    // FR-3027: nothing to copy keeps today's flow: no marker, one deploy, the app checked there.
+    // FR-3027: nothing to copy: nothing waits, one deploy, the app checked there. The marker only
+    // says that a move is under way, until the switch is settled (#509).
     const n = h.newServer.ipv4;
     expect(lines.some((line) => line.endsWith("waiting"))).toBe(false);
+    expect(lines.indexOf(`${n} mark copied`)).toBeLessThan(lines.indexOf("dispatch main"));
+    expect(lines.indexOf(`${n} remove marker`)).toBeGreaterThan(switchAt);
     expect(h.github.runs).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
     expect(ops(h, n, "health")).toBeGreaterThan(0);
     expect(ops(h, n, "services up?")).toBe(0);
@@ -1249,7 +1254,11 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
 
     const mark = h.events.length;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(trail(h.events.slice(mark))).toEqual([`${n} start caddy`, `${OLD_IPV4} stop app`]);
+    expect(trail(h.events.slice(mark))).toEqual([
+      `${n} start caddy`,
+      `${OLD_IPV4} stop app`,
+      `${n} remove marker`,
+    ]);
     expect(h.hosts.host(OLD_IPV4).app).toBe(false);
     expect(h.hosts.host(n)).toMatchObject({ app: true, caddy: true });
     // The record is rebuilt: both servers, and the new one receives the traffic.
@@ -1282,7 +1291,11 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
 
     const mark = h.events.length;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(trail(h.events.slice(mark))).toEqual([`${n} start caddy`, `${OLD_IPV4} stop app`]);
+    expect(trail(h.events.slice(mark))).toEqual([
+      `${n} start caddy`,
+      `${OLD_IPV4} stop app`,
+      `${n} remove marker`,
+    ]);
     expect(h.hosts.host(OLD_IPV4).app).toBe(false);
     expect(h.hosts.host(n)).toMatchObject({ app: true, caddy: true });
     const fresh = { ipv4: n, ipv6: h.newServer.ipv6 };
