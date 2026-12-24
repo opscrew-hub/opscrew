@@ -40,6 +40,8 @@ const TEXT_FORMATS: ReadonlySet<GameConfigFormat> = new Set([
   "keyvalue",
   "cvars",
   "xml",
+  "unturned",
+  "miniyaml",
 ]);
 /** The formats with their own true and false, where a boolean takes no spellings. */
 const OWN_BOOLEANS: ReadonlySet<GameConfigFormat> = new Set(["json", "toml", "lua"]);
@@ -104,6 +106,8 @@ export function listGameConfig(
     if (only === "kept") return { state: "unplaced", pointer, tokens };
     const base = { pointer, access: "read" } as const;
     const text: GameConfigField = { ...base, type: "string", maxLength: ANY.maxLength };
+    // Its type isn't in the file, and both games read a value as text first.
+    if (only === "unset") return { state: "listed", pointer, tokens, field: text, writable: true };
     let field: GameConfigField = text;
     let [read] = adapter.read(doc, [text]);
     if (read?.state === "set" && TEXT_FORMATS.has(adapter.id)) {

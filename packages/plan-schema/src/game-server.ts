@@ -521,6 +521,8 @@ export const GAME_CONFIG_FORMATS = [
   "sii",
   "toml",
   "lua",
+  "unturned",
+  "miniyaml",
 ] as const;
 
 export type GameConfigFormat = (typeof GAME_CONFIG_FORMATS)[number];
@@ -543,6 +545,8 @@ export const GAME_CONFIG_FORMAT_EXTENSIONS: Readonly<Record<GameConfigFormat, re
     sii: [".sii", ".cfg"],
     toml: [".toml"],
     lua: [".lua", ".cfg"],
+    unturned: [".txt"],
+    miniyaml: [".yaml"],
   };
 
 /**
@@ -570,11 +574,17 @@ export const GAME_CONFIG_BOOLEAN_TEXT_ISSUE =
   "is not for json, toml and lua files, which have their own true and false; remove text";
 
 /** The formats whose names a game, or its engine, matches without regard to letter case. */
-const CASELESS_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["ini", "cvars", "armacfg", "sii"]);
+const CASELESS_FORMATS: ReadonlySet<GameConfigFormat> = new Set([
+  "ini",
+  "cvars",
+  "armacfg",
+  "sii",
+  "unturned",
+]);
 
 /**
  * A pointer's tokens as the overlap checks compare them: in lower case for `ini`, `cvars`,
- * `armacfg` and `sii`, whose names match without regard to case. Read by the plan's schema and
+ * `armacfg`, `sii` and `unturned`, whose names match without regard to case. Read by the plan's schema and
  * SecOps.
  */
 export function comparedGameConfigTokens(
@@ -1076,8 +1086,10 @@ function pointerDepthIssue(
     case "lua":
     case "armacfg":
     case "xml":
+    case "unturned":
+    case "miniyaml":
       return tokens.length > GAME_CONFIG_LIMITS.pointerTokens
-        ? `names ${tokens.length} nested ${format === "json" ? "members" : "names"}, over the ${GAME_CONFIG_LIMITS.pointerTokens} ${format === "armacfg" ? "an" : "a"} ${format} pointer may name; drop this field`
+        ? `names ${tokens.length} nested ${format === "json" ? "members" : "names"}, over the ${GAME_CONFIG_LIMITS.pointerTokens} ${/^[au]/.test(format) ? "an" : "a"} ${format} pointer may name; drop this field`
         : undefined;
     case "ini":
       return tokens.length > 3
@@ -1177,7 +1189,15 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
       return nameIssue(tokens, IDENTIFIER, format, "letters, digits and _");
     case "sii":
       return nameIssue(tokens, SII_NAME, format, "letters, digits, _ and .");
+    case "miniyaml":
+      return nameIssue(
+        tokens,
+        /^[^\s:#](?:[^:#]*[^\s:#])?$/,
+        format,
+        "no :, no # and no space at an end",
+      );
     case "toml":
+    case "unturned":
       return undefined;
   }
 }
@@ -1188,7 +1208,7 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
  * and the agents rely on it.
  * - every pointer: at most 256 characters of printable ASCII, without `"` or `\`, starting with
  *   `/`, with valid escapes and no empty token;
- * - its depth: `json`, `yaml`, `toml`, `lua`, `armacfg` and `xml` 1 to 8 tokens; `ini` `/<key>`,
+ * - its depth: `json`, `yaml`, `toml`, `lua`, `armacfg`, `xml`, `unturned` and `miniyaml` 1 to 8 tokens; `ini` `/<key>`,
  *   `/<section>/<key>` or, for one member of a packed value, `/<section>/<key>/<member>`; `sii`
  *   `/<class>/<name>` or `/<name>`; `properties`, `keyvalue` and `cvars` exactly one name;
  * - its names: ones a file of the format can hold as one value, so no array element, no Unreal list

@@ -5377,7 +5377,9 @@
                           "armacfg",
                           "sii",
                           "toml",
-                          "lua"
+                          "lua",
+                          "unturned",
+                          "miniyaml"
                         ]
                       },
                       "fields": {
@@ -6051,7 +6053,9 @@
                                   "armacfg",
                                   "sii",
                                   "toml",
-                                  "lua"
+                                  "lua",
+                                  "unturned",
+                                  "miniyaml"
                                 ]
                               },
                               "fields": {

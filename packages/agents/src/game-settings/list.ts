@@ -51,6 +51,13 @@ export const isGameSettingsIssue = (
   result: GameSettingsList | GameSettingsIssue,
 ): result is GameSettingsIssue => "code" in result;
 
+/**
+ * The formats of one game each. They read almost any text (an indented YAML file, say), so without
+ * `--format` one counts only when no other format reads the file and its names look like a game's.
+ */
+const OWN_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["unturned", "miniyaml"]);
+const OWN_POINTER = /^(?:\/[A-Za-z0-9_]+)+$/;
+
 /** The formats whose extensions fit `path`. */
 export function gameConfigFormatsOf(path: string): GameConfigFormat[] {
   const lower = path.toLowerCase();
@@ -196,8 +203,19 @@ export function listGameSettings(options: {
       lists.push({ list, reading });
     }
   }
-  const some = lists.filter(({ list }) => list.settings.length > 0);
-  const [first, ...others] = some.length > 0 ? some : lists;
+  const places = ({ list }: (typeof lists)[number]) => list.settings.length > 0;
+  const isOwn = ({ list }: (typeof lists)[number]) => OWN_FORMATS.has(list.format);
+  const general = lists.some((one) => !isOwn(one) && places(one));
+  const counted = lists.filter(
+    (one) =>
+      format !== undefined ||
+      !isOwn(one) ||
+      (!general &&
+        places(one) &&
+        one.list.settings.every(({ pointer }) => OWN_POINTER.test(pointer))),
+  );
+  const some = counted.filter(places);
+  const [first, ...others] = some.length > 0 ? some : counted;
   if (first === undefined) {
     // The format that read furthest is the likeliest one.
     const [closest] = refusals.sort((a, b) => (b.refusal.line ?? 0) - (a.refusal.line ?? 0));

@@ -26,6 +26,7 @@ import {
   type SpanSpot,
   spanAdapter,
   trimmed,
+  Unplaced,
 } from "./spans";
 
 /** A scalar's place, from its key's `:` to its last character, so it is never empty. */
@@ -63,13 +64,6 @@ interface Row {
   /** The offsets of its text, without the white space around it. */
   readonly start: number;
   readonly end: number;
-}
-
-/** Why a scan stops: something at `offset` it can't place. */
-class Unplaced extends Error {
-  constructor(readonly offset: number) {
-    super("unplaced");
-  }
 }
 
 /** The deepest nesting read; no game's file comes near it. */
@@ -134,12 +128,7 @@ const NUMBER = /^(?:0|-?[1-9][0-9]*|-?(?:0|[1-9][0-9]*)\.[0-9]+)$/;
 function scan(text: string): YamlScan | ConfigRefusal {
   const bad = NOT_YAML.exec(text);
   if (bad !== null) return refuseAt(text, bad.index);
-  try {
-    return new Reader(text).document();
-  } catch (error) {
-    if (error instanceof Unplaced) return refuseAt(text, error.offset);
-    throw error;
-  }
+  return new Reader(text).document();
 }
 
 /** Reads one document, row by row. Every method leaves {@link next} at the first row after it. */

@@ -10,7 +10,6 @@
  * on one is `invalid`.
  */
 import {
-  type ConfigRefusal,
   type GameConfigAdapter,
   type GameConfigField,
   ItemList,
@@ -20,16 +19,16 @@ import {
 import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
-  eolOf,
   type Insertion,
+  lineAfter,
   type Mark,
   type NewFile,
-  refuseAt,
   type Scan,
   type SpanDoc,
   type SpanSpot,
   spanAdapter,
   trimmed,
+  Unplaced,
 } from "./spans";
 
 type DialectId = "armacfg" | "sii" | "lua" | "toml";
@@ -79,13 +78,6 @@ interface Dialect {
   readonly added: (name: string, encoded: string, inBlock: boolean) => string | undefined;
   /** How a new file's blocks look; absent for a dialect whose files need more (spec FR-8988). */
   readonly newFile?: Pick<NewFile, "indent" | "open" | "close">;
-}
-
-/** Why a scan stops: something at `offset` that isn't in the dialect. */
-class Unplaced extends Error {
-  constructor(readonly offset: number) {
-    super("unplaced");
-  }
 }
 
 const MAX_DEPTH = 64;
@@ -831,28 +823,18 @@ function addTo(text: string, dialect: Dialect, block: Block, name: string, inBlo
   if (after === undefined || dialect.added(name, "", inBlock) === undefined) return undefined;
   const { start, end } = after;
   const indent = /^[ \t]*/.exec(text.slice(start, end))?.[0] ?? "";
-  return (encoded: string): Insertion => {
-    const line = `${indent}${dialect.added(name, encoded, inBlock)}`;
-    const lf = text.indexOf("\n", end);
-    return lf === -1
-      ? { at: text.length, text: `${eolOf(text)}${line}` }
-      : { at: lf + 1, text: `${line}${eolOf(text)}` };
-  };
+  return (encoded: string): Insertion =>
+    lineAfter(text, end, `${indent}${dialect.added(name, encoded, inBlock)}`);
 }
 
 function assignmentsAdapter(id: DialectId): GameConfigAdapter<SpanDoc<AssignmentScan>> {
   const dialect = DIALECTS[id];
   const keyOf = (name: string) => (dialect.caseless ? name.toLowerCase() : name);
 
-  function scan(text: string): AssignmentScan | ConfigRefusal {
+  function scan(text: string): AssignmentScan {
     const reader = new Reader(text, dialect);
-    try {
-      const root = dialect.document(reader);
-      return { marks: reader.marks, root };
-    } catch (error) {
-      if (error instanceof Unplaced) return refuseAt(text, error.offset);
-      throw error;
-    }
+    const root = dialect.document(reader);
+    return { marks: reader.marks, root };
   }
 
   function locate(text: string, { root }: AssignmentScan, pointer: string): SpanSpot<Value> {

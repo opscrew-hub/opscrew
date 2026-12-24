@@ -6,6 +6,7 @@
 import type { Node } from "jsonc-parser";
 import type { GameConfigFormat, ParsedConfig } from "./adapter";
 import { type AssignmentScan, type Block, isBlock } from "./assignments";
+import type { TreeEntry, TreeScan } from "./blocks";
 import type { CvarScan } from "./cvars";
 import { type IniDoc, SECTION } from "./ini";
 import type { JsonConfig } from "./json";
@@ -22,9 +23,10 @@ export interface OutlinedValue {
   readonly tokens: readonly string[];
   /**
    * `kept` for what no pointer reads as one value: a list, a value the format keeps whole, or a
-   * name the file has more than once. `fixed` for a value that can be read but not written.
+   * name the file has more than once. `fixed` for a value that can be read but not written, and
+   * `unset` for a name whose value the file leaves to the game.
    */
-  readonly only?: "kept" | "fixed";
+  readonly only?: "kept" | "fixed" | "unset";
 }
 
 const kept = (...tokens: string[]): OutlinedValue => ({ tokens, only: "kept" });
@@ -190,6 +192,21 @@ function* blockValues(block: Block, path: readonly string[]): Generator<Outlined
   }
 }
 
+function* treeValues({ block }: TreeEntry, path: readonly string[]): Generator<OutlinedValue> {
+  for (const [entry, ...more] of block?.values() ?? []) {
+    if (entry === undefined) continue;
+    const tokens = [...path, entry.name];
+    const { value, slot, block: nested } = entry;
+    if (more.length > 0 || (value ?? slot ?? nested) === undefined) {
+      yield kept(...tokens);
+      continue;
+    }
+    if (value !== undefined) yield { tokens };
+    else if (nested === undefined) yield { tokens, only: "unset" };
+    if (nested !== undefined) yield* treeValues(entry, tokens);
+  }
+}
+
 const OUTLINES: Record<GameConfigFormat, (doc: never) => Iterable<OutlinedValue>> = {
   json: ({ root }: JsonConfig) => (root.type === "object" ? jsonValues(root, []) : [kept()]),
   ini: iniValues,
@@ -202,6 +219,8 @@ const OUTLINES: Record<GameConfigFormat, (doc: never) => Iterable<OutlinedValue>
   sii: ({ scan }: SpanDoc<AssignmentScan>) => blockValues(scan.root, []),
   toml: ({ scan }: SpanDoc<AssignmentScan>) => blockValues(scan.root, []),
   lua: ({ scan }: SpanDoc<AssignmentScan>) => blockValues(scan.root, []),
+  unturned: ({ scan }: SpanDoc<TreeScan>) => treeValues(scan.root, []),
+  miniyaml: ({ scan }: SpanDoc<TreeScan>) => treeValues(scan.root, []),
 };
 
 /** Every value of a parsed file, each name once, in the file's order. */

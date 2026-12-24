@@ -32,6 +32,7 @@ import {
   type RefusalCode,
 } from "./adapter";
 import { armacfgAdapter, luaAdapter, siiAdapter, tomlAdapter } from "./assignments";
+import { miniyamlAdapter, unturnedAdapter } from "./blocks";
 import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { jsonAdapter } from "./json";
@@ -667,6 +668,8 @@ export const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>>
   sii: siiAdapter,
   toml: tomlAdapter,
   lua: luaAdapter,
+  unturned: unturnedAdapter,
+  miniyaml: miniyamlAdapter,
 };
 
 export interface GameConfigEditorOptions {

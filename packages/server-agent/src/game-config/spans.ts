@@ -104,6 +104,13 @@ export interface NewFile {
   readonly close?: string;
 }
 
+/** Thrown by a scan at an `offset` that isn't in its format: the file is refused with that line. */
+export class Unplaced extends Error {
+  constructor(readonly offset: number) {
+    super("unplaced");
+  }
+}
+
 const UNSUPPORTED: ConfigRefusal = { code: "unsupported-content" };
 
 /** An `unsupported-content` refusal at the line of `offset`. */
@@ -131,10 +138,23 @@ export function appendedLine(text: string, line: string): Insertion {
   return { at: text.length, text: ended ? `${line}${eol}` : `${eol}${line}` };
 }
 
-/** The offsets of `text` from `start` to `end` without the spaces, tabs and line ends around it. */
-export function trimmed(text: string, start: number, end: number): { start: number; end: number } {
-  // Not JavaScript's `trim`, which also takes a no-break space that a game reads as text.
-  const blank = (at: number) => " \t\r\n".includes(text[at] ?? "x");
+/** Text that adds `line` after the line that ends at `end`. */
+export function lineAfter(text: string, end: number, line: string): Insertion {
+  const lf = text.indexOf("\n", end);
+  return lf === -1
+    ? { at: text.length, text: `${eolOf(text)}${line}` }
+    : { at: lf + 1, text: `${line}${eolOf(text)}` };
+}
+
+/** The offsets of `text` from `start` to `end` without the `blanks` around it. */
+export function trimmed(
+  text: string,
+  start: number,
+  end: number,
+  // Not what JavaScript's `trim` takes: a no-break space is text to most games.
+  blanks = " \t\r\n",
+): { start: number; end: number } {
+  const blank = (at: number) => blanks.includes(text[at] ?? "x");
   let from = start;
   let to = end;
   while (from < to && blank(from)) from++;
@@ -233,6 +253,7 @@ export function spanAdapter<S extends Scan, V extends Mark>(
       return format.scan(text);
     } catch (error) {
       if (error instanceof TooManyItems) return { code: "too-large" };
+      if (error instanceof Unplaced) return refuseAt(text, error.offset);
       throw error;
     }
   }

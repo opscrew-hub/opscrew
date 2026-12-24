@@ -46,6 +46,8 @@ const typedConfigSchema = z.strictObject({
     "sii",
     "toml",
     "lua",
+    "unturned",
+    "miniyaml",
   ]),
   fields: z
     .array(

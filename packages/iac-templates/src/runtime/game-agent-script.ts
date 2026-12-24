@@ -256,9 +256,21 @@ export const GAME_CONFIG_CAPABILITY = {
     sii: 1,
     toml: 1,
     lua: 1,
+    unturned: 1,
+    miniyaml: 1,
   } satisfies Record<GameConfigFormat, number>,
   readPointers: GAME_CONFIG_LIMITS.fieldsPerRequest,
-  newFiles: ["ini", "properties", "keyvalue", "cvars", "yaml", "armacfg", "toml"],
+  newFiles: [
+    "ini",
+    "properties",
+    "keyvalue",
+    "cvars",
+    "yaml",
+    "armacfg",
+    "toml",
+    "unturned",
+    "miniyaml",
+  ],
 } as const;
 
 /** Typed mode's modules: the fragment loads Node's built-ins with `require`. */
