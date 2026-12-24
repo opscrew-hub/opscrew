@@ -180,11 +180,15 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
       version: "0.2.14",
     });
     const key = fakeSecret("private-key-pem", "replace").split("\n");
-    const path = "opscrew/check/check.mjs";
+    const path = ".github/workflows/opscrew-outside-check.yml";
     await mkdir(dirname(join(project.root, path)), { recursive: true });
     await writeFile(join(project.root, path), `${[...key, "old last line"].join("\n")}\n`);
     const content = `${[...key, "new last line"].join("\n")}\n`;
-    await approveAndWriteRenderedFiles(deps, project.root, [{ path, kind: "runtime", content }]);
+    const id = "gha-outside-check";
+    const template = { id, revision: TEMPLATE_REVISIONS[id] } as const;
+    await approveAndWriteRenderedFiles(deps, project.root, [
+      { path, kind: "workflow", content, template },
+    ]);
     const asked = handler.requests.find((req) => req.title.startsWith("Replace "));
     expect(asked?.details).toContain("+new last line");
     expect(asked?.details).toContain("[REDACTED:");

@@ -44,37 +44,34 @@ export function bashServer(
   ) => Promise<ToolExecResult>,
 ): McpSdkServerConfigWithInstance {
   const description = builtinToolSchemas(["Bash"])[0]?.description ?? "";
+  const bash = sdk.tool(
+    "Bash",
+    description,
+    {
+      command: z.string().describe("Shell command to run (use \\n for newlines)."),
+      timeout_ms: z
+        .number()
+        .int()
+        .optional()
+        .describe("Optional timeout in milliseconds (default 120000, at most 300000)."),
+    },
+    async (args, extra) => {
+      const { _meta: meta, signal } = isRecord(extra) ? extra : {};
+      const id = isRecord(meta) ? meta["claudecode/toolUseId"] : undefined;
+      const result = await run(
+        args,
+        typeof id === "string" ? id : undefined,
+        signal instanceof AbortSignal ? signal : undefined,
+      );
+      return { content: [{ type: "text", text: result.output }], isError: !result.ok };
+    },
+  );
+  // Longer results reach the agent as a preview only.
+  bash._meta = { "anthropic/maxResultSizeChars": MAX_RESULT_CHARS };
   return sdk.createSdkMcpServer({
     name: BASH_SERVER,
     alwaysLoad: true,
     timeout: CALL_TIMEOUT_MS,
-    tools: [
-      {
-        ...sdk.tool(
-          "Bash",
-          description,
-          {
-            command: z.string().describe("Shell command to run (use \\n for newlines)."),
-            timeout_ms: z
-              .number()
-              .int()
-              .optional()
-              .describe("Optional timeout in milliseconds (default 120000, at most 300000)."),
-          },
-          async (args, extra) => {
-            const { _meta: meta, signal } = isRecord(extra) ? extra : {};
-            const id = isRecord(meta) ? meta["claudecode/toolUseId"] : undefined;
-            const result = await run(
-              args,
-              typeof id === "string" ? id : undefined,
-              signal instanceof AbortSignal ? signal : undefined,
-            );
-            return { content: [{ type: "text", text: result.output }], isError: !result.ok };
-          },
-        ),
-        // Longer results reach the agent as a preview only.
-        _meta: { "anthropic/maxResultSizeChars": MAX_RESULT_CHARS },
-      },
-    ],
+    tools: [bash],
   });
 }
