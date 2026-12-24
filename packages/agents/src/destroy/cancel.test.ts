@@ -431,7 +431,7 @@ function splitAt(app: CloudProvider): DeployPlan {
 }
 
 const CANCELLED_DATA =
-  "Server data: the DigitalOcean Droplet shop-data is cancelled, billed to the end of its term with the PostgreSQL database on it; OpsCrew takes no snapshot of it.";
+  "Server data: the DigitalOcean Droplet shop-data is cancelled, billed to the end of its term with the PostgreSQL database on it and any snapshots of it there; OpsCrew takes no snapshot of it.";
 const ENDED_DATA = `The DigitalOcean Droplet shop-data is cancelled: its contract ends on 11 December 2026, and DigitalOcean bills it until then. Its disk goes then; until then you can start it again in ${CONSOLE}.`;
 
 describe.skipIf(!findExecutable("git"))(

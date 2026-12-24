@@ -821,6 +821,62 @@ describe("native LinuxGSM action agent (#381)", () => {
   });
 });
 
+describe("while OpsCrew holds a game with services on other servers (093)", () => {
+  const plan = DeployPlanSchema.parse({
+    ...noWebProcessPlan({ provider: "own" }),
+    gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+  });
+  const remote = {
+    ...plan,
+    services: [{ kind: "postgres", name: "db", enabled: true, server: "data" }],
+  } as unknown as DeployPlan;
+  const actions = ["status", "start", "stop", "restart", "game-update"];
+  let create: typeof createAgent;
+  beforeAll(async () => {
+    const script = renderNativeGameAgentScript(remote);
+    const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
+    const file = join(dir, "held.mjs");
+    writeFileSync(file, `${script.slice(0, main)}export { createAgent };\n`);
+    ({ createAgent: create } = await import(pathToFileURL(file).href));
+  });
+
+  it("refuses to start, restart or update the game, and still stops it and says its state", async () => {
+    let hold: string | undefined = "restore";
+    const paths: string[] = [];
+    const s = setup(actions, {
+      create: (input) =>
+        create({
+          ...input,
+          readHold: (path: string) => {
+            paths.push(path);
+            return hold;
+          },
+        }),
+    });
+    const socket = s.open();
+    for (const action of ["start", "restart", "game-update"]) {
+      const reply = await socket.ask(action);
+      expect(reply, action).toMatchObject({ ok: false });
+      expect(String(reply?.error)).toContain("OpsCrew holds the game while it restores");
+    }
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(new Set(paths)).toEqual(new Set([".snapshots/.held"]));
+    expect(await socket.ask("stop")).toMatchObject({ ok: true });
+    s.execute.mockResolvedValueOnce({ code: 3, stdout: "inactive\n" });
+    expect(await socket.ask("status")).toMatchObject({ ok: true, status: "exited" });
+    // A hold that stops no start, then none.
+    for (const free of ["encryption 1", undefined]) {
+      hold = free;
+      expect(await socket.ask("start"), String(free)).toMatchObject({ ok: true });
+    }
+  });
+
+  it("renders nothing of it for a game without such services", () => {
+    expect(renderNativeGameAgentScript(plan)).toBe(renderNativeGameAgentScript());
+    expect(renderNativeGameAgentScript()).not.toContain(".snapshots");
+  });
+});
+
 describe("console-stream with a key over several lines", () => {
   it("masks each of its lines, also when the lines asked for start inside it", async () => {
     const s = setup();

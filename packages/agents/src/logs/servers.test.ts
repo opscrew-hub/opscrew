@@ -1,5 +1,7 @@
 import type { RemoteExec } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import { GAME_UNIT, nativeWorld } from "../status/__fixtures__/native";
 import { DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { FakeDocker } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
@@ -108,5 +110,73 @@ describe("readLogs of an app on two servers", () => {
       code: "COMMAND_FAILED",
       message: "Server data did not answer over SSH, so OpsCrew could not read the app's logs.",
     });
+  });
+});
+
+describe("readLogs of a native game with its database on another server (093)", () => {
+  /** The game's journal on the game host, and Docker on server data with a second game's `db`. */
+  async function native() {
+    const w = await nativeWorld();
+    const secret = fakeSecret("cloudflare-token");
+    w.deps.redactor.addLiteral(secret, "app-env");
+    const line = (text: string) => ({
+      time: "2026-10-30T11:01:00.000000001Z",
+      stream: "stderr" as const,
+      text,
+    });
+    const data = new FakeDocker([
+      {
+        name: "shop-db-1",
+        project: "shop",
+        service: "db",
+        lines: [line(`LOG:  login with ${secret}`)],
+      },
+      {
+        name: "survival-db-1",
+        project: "survival",
+        service: "db",
+        lines: [line("the other game's")],
+      },
+    ]);
+    const journal: string[] = [];
+    const remote = (host: string): RemoteExec =>
+      host === DATA_HOST
+        ? data.remote(host)
+        : {
+            host,
+            run: async (command) => {
+              journal.push(command);
+              return {
+                exitCode: 0,
+                stdout: `2026-10-30T11:00:00.000000+0000 vps armarserver[42]: joined with ${secret}\n`,
+                stderr: "",
+              };
+            },
+          };
+    return { ...w, data, journal, secret, services: { remote } };
+  }
+
+  it("reads the game's journal on the game host with no service named", async () => {
+    const n = await native();
+    const read = await readLogs(n.deps, n.plan, { tail: 20, services: n.services });
+    expect(read.first).toContain(GAME_UNIT);
+    const lines = await collect(read);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.text).toContain("joined with");
+    expect(lines[0]?.text).not.toContain(n.secret);
+    expect(n.journal).toEqual(["sudo -n /usr/local/libexec/opscrew-linuxgsm-journal-shop -n 20"]);
+    expect(n.data.commands).toEqual([]);
+  });
+
+  it("reads --service db from server data, only this game's", async () => {
+    const n = await native();
+    const read = await readLogs(n.deps, n.plan, { service: "db", services: n.services });
+    expect(read.first).toContain("These lines are from server data.");
+    const lines = await collect(read);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.text).toContain("LOG:  login with");
+    expect(lines[0]?.text).not.toContain(n.secret);
+    expect(n.journal).toEqual([]);
+    expect(n.data.commands.some((c) => c.includes("survival"))).toBe(false);
   });
 });

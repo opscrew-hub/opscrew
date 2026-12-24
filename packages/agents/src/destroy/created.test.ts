@@ -14,6 +14,8 @@ import { type CloudProvider, readArtifact, writeArtifact } from "@opscrew/plan-s
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import { createdPlan } from "../design/created";
+import { splitPlan } from "../network/__fixtures__/plans";
+import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { runProvision } from "../provision/run";
 import { serverRunnerName } from "../runners";
 import { readCreatedServer, readOwnServer, recordCreatedServer } from "../shared/server-record";
@@ -40,7 +42,7 @@ import {
   publicOutputs,
   ScriptedApprovalHandler,
 } from "../testing";
-import { previewsRemovalIntro } from "./own";
+import { createdDataLoss, previewsRemovalIntro } from "./own";
 import { runDestroy } from "./run";
 import { confirmsRemovalByEmail, destroyConfirmPrompt } from "./texts";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
@@ -390,6 +392,40 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
       `It also creates the ${NOUN} the app runs on, on ${displayName}, which \`opscrew destroy\` deletes`,
     );
     expect(body).not.toContain("never creates, reinstalls or deletes your server");
+  });
+});
+
+describe("what deleting a created server says with the user's own server data beside it (093)", () => {
+  const vm = {
+    noun: "VM",
+    on: "your host",
+    it: "the VM shop",
+    released: false,
+    fate: "deletes it",
+    stays: "The rest stays.",
+  };
+  const MARIADB = "the MariaDB database";
+  const native = nativeServersPlan({ host: "own", game: "mcserver" }).plan;
+
+  it("never names the database on data as going with the created server", () => {
+    const said = createdDataLoss(native, vm, false);
+    expect(said).toContain("Deleting the VM also deletes everything on it: everything the app");
+    expect(said).not.toContain(MARIADB);
+  });
+
+  it("names it on server data, with its snapshots there, once --delete-data deletes it too", () => {
+    const said = createdDataLoss(native, vm, true);
+    const [here = "", there = ""] = said.split("With `--delete-data`");
+    expect(here).not.toContain(MARIADB);
+    expect(there).toContain(`${MARIADB} on server data with any snapshots of it there`);
+  });
+
+  it("keeps each service of a Docker app with its own server", () => {
+    const plan = splitPlan({ data: "own" });
+    const said = createdDataLoss(plan, vm, true);
+    const [here = "", there = ""] = said.split("With `--delete-data`");
+    expect(here).not.toContain("the PostgreSQL database");
+    expect(there).toContain("the PostgreSQL database on server data");
   });
 });
 

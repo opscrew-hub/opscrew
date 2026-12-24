@@ -238,8 +238,8 @@
     Hetzner comes after the release (the founder, 2026-12-23): its steps and cost are in the pull
     request, and `docs/e2e-coverage.md` says "Not tested live". Until then the rehearsal (point 14)
     proves on each user's own account that a server can be made and deleted. From #552's review: the
-    install refuses when the pool's project already has servers with this app's labels that neither
-    this computer's record nor `app`'s knows. Two projects with the same app name and environment
+    install refuses when the pool's project already has servers with this app's labels but not the
+    pool's own id (`plan.md`, point 13). Two projects with the same app name and environment
     would otherwise delete each other's.
     - From T10020 (#560): `provision` asks for the pool's credential (`planPoolCredential`) before
       its step and passes `controllerTokenProbed`; a pool in a preview environment is refused; and a

@@ -555,14 +555,21 @@ description. A description adds labels, limits and help; it is never needed.
   `fileMissing: true`, with a revision for "no file". A patch against that revision creates the file, with
   only the settings of the patch, in the format's plainest form and the owner and mode the game's own files
   have. The folder must exist, reached without links and owned by the game's user; else `missing-folder`. A
-  file that appears meanwhile answers `stale-revision`. `json`, `xml` and `lua`, which need a structure
+  file that appears meanwhile answers `stale-revision`. `json`, `xml`, `lua` and `sii`, which need a structure
   around a setting, are refused with `missing-file` as before. A rollback removes the created file, while it
   is still what the agent wrote.
-- **FR-8989 (`unturned`, extension `.txt`):** `Name Value` lines and blocks `Name { … }`, also with the brace on
-  its own line, and `//` comments. A pointer is 1 to 8 names. A name without a value reads as `missing`, and a
-  patch adds the value on its line. Lists in `[ ]` are kept and can't be granted.
+- **FR-8989 (`unturned`, extension `.txt`):** `Name Value` lines, and blocks whose `{` stands alone on the line
+  right after the name, as the game's own parser reads them. A pointer is 1 to 8 names. A name without a value reads as
+  `missing`, and a patch adds the value on its line. Lists in `[ ]` are kept and can't be granted.
+  - Names match in any letter case, and one repeated in any case is `ambiguous`.
+  - `//` is a comment only at the start of a line or after a value in double quotes. `\n`, `\t` and `\\` are
+    escapes in unquoted values too.
+  - Refused with the line number: `Name {` on one line, a blank or comment line between a name and its brace, and
+    a `\` that joins the next line.
 - **FR-8990 (`miniyaml`, extension `.yaml`):** OpenRA's own format: `Name: Value` lines nested by tabs or by
-  four spaces, with `#` comments. A pointer is 1 to 8 names. A name repeated in its block is `ambiguous`.
+  four spaces, with `#` comments anywhere on a line unless written `\#`; `\ ` guards a space at either end of a value. A
+  pointer is 1 to 8 names. A name repeated in its block is `ambiguous`. A blank or comment line that cuts a block off
+  from its next lines, as the game reads it, is refused with its number. A setting whose block is missing is refused.
 - The agent's hello announces all four, so older agents are never asked for them.
 - **SC-8912:** for one real file's shape of each format, `--allow-all` gives a plan that passes its checks,
   and every granted setting reads and patches through both agents.
