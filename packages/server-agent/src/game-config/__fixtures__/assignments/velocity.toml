@@ -1,0 +1,35 @@
+# Made for OpsCrew's tests, in the shape of velocity.toml.
+config-version = "2.7"
+
+# What should be the MOTD?
+motd = "<#09add3>A Velocity Server"
+
+show-max-players = 500
+online-mode = true
+player-info-forwarding-mode = "NONE"
+forwarding-secret-file = "forwarding.secret"
+announce-forge = false
+ping-passthrough = "DISABLED"
+
+[servers]
+lobby = "127.0.0.1:30066"
+try = [
+    "lobby", # first ]
+    "it's # not a comment",
+]
+
+[forced-hosts]
+"lobby.example.com" = [ "lobby" ]
+
+[advanced]
+compression-threshold = 256
+login-ratelimit = 3000
+ratio = 1.5
+kick.message = 'Bye'
+started = 2026-01-02 10:20:30Z
+
+[query]
+enabled = false
+map = """
+Velocity
+"""

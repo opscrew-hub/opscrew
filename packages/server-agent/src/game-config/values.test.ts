@@ -1,5 +1,6 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import {
+  HARMLESS_SESSION_NAMES,
   isSecretGameConfigKey,
   SECRET_GAME_CONFIG_KEY_SUBSTRINGS,
   SECRET_GAME_CONFIG_KEY_TOKENS,
@@ -9,6 +10,7 @@ import type { FieldRead, GameConfigField } from "./adapter";
 import {
   checkNewValue,
   checkRead,
+  HARMLESS_SESSIONS,
   isSecretConfigName,
   isSensitiveText,
   SECRET_KEY_SUBSTRINGS,
@@ -54,6 +56,15 @@ const set = (field: GameConfigField, value: string | number | boolean): FieldRea
 });
 
 describe("isSecretConfigName", () => {
+  it("checks a megabyte of any letters quickly", () => {
+    for (const unit of ["A", "a", "Aa", "aA", "AAAa", "A1", "_"]) {
+      const text = unit.repeat(Math.floor(2 ** 20 / unit.length));
+      const start = performance.now();
+      expect(isSecretConfigName(text), unit).toBe(false);
+      expect(performance.now() - start, unit).toBeLessThan(3000);
+    }
+  });
+
   it("matches the names the plan's schema refuses as secret-shaped", () => {
     for (const name of [
       "AdminPassword",
@@ -62,7 +73,9 @@ describe("isSecretConfigName", () => {
       "passwordAdmin",
       "api_key",
       "RCON_PASS",
-      "SessionName",
+      "SessionToken",
+      "SessionId",
+      "Engine.GameSessionKey",
       "authToken",
       "privatekey",
     ]) {
@@ -71,7 +84,11 @@ describe("isSecretConfigName", () => {
   });
 
   it("leaves ordinary names alone", () => {
-    for (const name of ["ServerName", "Difficulty", "monkey", "MaxPlayers", "hostname", "motd"]) {
+    for (const name of [
+      ...["ServerName", "Difficulty", "monkey", "MaxPlayers", "hostname", "motd"],
+      // ARK's, exactly as it writes them (FR-8966).
+      ...["/Script/Engine.GameSession", "SessionSettings", "SessionName"],
+    ]) {
       expect(isSecretConfigName(name), name).toBe(false);
     }
   });
@@ -93,6 +110,7 @@ describe("isSecretConfigName", () => {
       ...["PIN", "OTP", "HASH", "PASSPHRASE", "BEARER", "JWT", "SSH", "LICENSE", "SIGNATURE"],
       ...["ServerName", "MaxPlayers", "Difficulty", "monkey", "keyboard", "passage", "compass"],
       ...["Passive", "pawn", "Bypass", "hostname", "motd", "level-name", "Port", "Pwr", "Keys2"],
+      ...HARMLESS_SESSION_NAMES,
     ];
     const variants = words.flatMap((word) => [
       word,
@@ -107,7 +125,19 @@ describe("isSecretConfigName", () => {
       `My${capital(word)}Name`,
       `${word.toLowerCase()}-2`,
     ]);
-    for (const name of variants) {
+    const sessions = HARMLESS_SESSION_NAMES.flatMap((name) => [
+      `/Script/Engine.${name}`,
+      `Secret.${name}`,
+      `Session/${name}`,
+      `My${name}`,
+      `/Script/Mordhau.Mordhau${name}`,
+      `${name}Key`,
+      `Engine.${name}Id`,
+      `${name}s`,
+      `${name}.Id`,
+    ]);
+    expect(HARMLESS_SESSIONS).toEqual(HARMLESS_SESSION_NAMES);
+    for (const name of [...variants, ...sessions]) {
       expect(isSecretConfigName(name), name).toBe(isSecretGameConfigKey(name));
     }
   });
@@ -252,7 +282,7 @@ describe("checkNewValue", () => {
   });
 
   it("refuses a control character or a line break as invalid-value", () => {
-    for (const text of ["a\u0000b", "a\nb", "a\rb", "a\tb", "a\u007fb", "a\u2028b"]) {
+    for (const text of ["a\u0000b", "a\nb", "a\rb", "a\tb", "a\u007fb", "a\u2028b", "a\ud800b"]) {
       expect(checkNewValue(str(), text, CHECKS), JSON.stringify(text)).toBe("invalid-value");
     }
   });

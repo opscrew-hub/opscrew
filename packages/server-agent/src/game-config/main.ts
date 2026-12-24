@@ -4,17 +4,24 @@
  * sets one global, `OpsCrewGameConfig`, and reaches Node's built-ins through `require`, which an
  * ESM host gives it with `createRequire(import.meta.url)`.
  */
-import { createGameConfigEditor, isTypedConfigRequest, nodeConfigFiles } from "./edit";
+import {
+  createGameConfigEditor,
+  isHomeConfigPath,
+  isTypedConfigRequest,
+  nodeConfigFiles,
+} from "./edit";
 
 /** What the fragment gives its host. */
 interface OpsCrewGameConfig {
   readonly createGameConfigEditor: typeof createGameConfigEditor;
+  readonly isHomeConfigPath: typeof isHomeConfigPath;
   readonly isTypedConfigRequest: typeof isTypedConfigRequest;
   readonly nodeConfigFiles: typeof nodeConfigFiles;
 }
 
 const api: OpsCrewGameConfig = Object.freeze({
   createGameConfigEditor,
+  isHomeConfigPath,
   isTypedConfigRequest,
   nodeConfigFiles,
 });

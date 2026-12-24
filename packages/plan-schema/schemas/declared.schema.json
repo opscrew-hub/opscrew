@@ -2077,9 +2077,25 @@
                             "type": "string",
                             "minLength": 1
                           },
+                          "root": {
+                            "type": "string",
+                            "enum": ["data", "home"]
+                          },
                           "format": {
                             "type": "string",
-                            "enum": ["json", "ini", "properties", "keyvalue"]
+                            "enum": [
+                              "json",
+                              "ini",
+                              "properties",
+                              "keyvalue",
+                              "cvars",
+                              "xml",
+                              "yaml",
+                              "armacfg",
+                              "sii",
+                              "toml",
+                              "lua"
+                            ]
                           },
                           "fields": {
                             "minItems": 1,
@@ -2487,9 +2503,25 @@
                     "type": "string",
                     "minLength": 1
                   },
+                  "root": {
+                    "type": "string",
+                    "enum": ["data", "home"]
+                  },
                   "format": {
                     "type": "string",
-                    "enum": ["json", "ini", "properties", "keyvalue"]
+                    "enum": [
+                      "json",
+                      "ini",
+                      "properties",
+                      "keyvalue",
+                      "cvars",
+                      "xml",
+                      "yaml",
+                      "armacfg",
+                      "sii",
+                      "toml",
+                      "lua"
+                    ]
                   },
                   "fields": {
                     "minItems": 1,

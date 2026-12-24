@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<serversettings
+  name="Secret Submarine"
+  password="{{FAKE:generic-password:barotrauma}}"
+  port="27015"
+  maxplayers="10"
+  AutoRestart="False"
+  BotSpawnMode="Normal"
+  AllowedRandomMissionTypes="Random,Salvage"
+  CampaignSettings="">
+  <PublicOwner />
+</serversettings>
