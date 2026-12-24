@@ -14,7 +14,7 @@ The tests, one at a time:
 - PostgreSQL (db): 95 s, 512 MB of memory, writes up to 2.4 GB
 - CPU, one core again at the end: 21 s, 64 MB of memory
 
-shop stays online, but answers more slowly meanwhile. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start. Until then automatic scaling, the rollback after a crash loop and scheduled restore drills pause.
+shop stays online, but answers more slowly meanwhile, and so does whatever else runs on the server. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start. Until then automatic scaling, the rollback after a crash loop and scheduled restore drills pause.
 No test touches an app's database, cache, files or volumes. Each service is measured in a throwaway copy of the same image, with made-up data and the same memory limit. Of what runs there it calls only an app's own health address.
 It stops by itself when less than 200 MB of memory or 2 GB of disk is free, when programs wait for memory, when the kernel ends another program for lack of memory, or when an app that was healthy stops answering. Ctrl+C stops it too.
 It brings ca-certificates, curl, fio, openssl, python3, sysbench and oha, and images the server doesn't have yet. Nothing is installed, and everything it brought is removed at the end, also after a failure or a stop.

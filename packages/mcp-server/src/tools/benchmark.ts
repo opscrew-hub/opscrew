@@ -98,7 +98,7 @@ export function registerBenchmarkTool(
           const { report } =
             (await resumeBenchmark(phase, run)) ??
             (await runBenchmark(phase, await offerBenchmark(phase, run), run));
-          const text = reportText(report);
+          const text = reportText(report, flag);
           const data = { report, approvals: dialogs.decisions };
           // As the terminal exits 1, a run cut short is an error with its report beside it.
           if (report.outcome !== "completed") {

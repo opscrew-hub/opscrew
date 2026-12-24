@@ -64,7 +64,7 @@ export function planText(file: BenchmarkPlanFile, plan: BenchmarkPlan): string {
     "",
     others.length === 0
       ? "No app of OpsCrew's runs there. Whatever else runs on the server answers more slowly meanwhile."
-      : `${listText(others)} ${others.length === 1 ? "stays" : "stay"} online, but ${others.length === 1 ? "answers" : "answer"} more slowly meanwhile. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start. Until then automatic scaling, the rollback after a crash loop and scheduled restore drills pause.`,
+      : `${listText(others)} ${others.length === 1 ? "stays" : "stay"} online, but ${others.length === 1 ? "answers" : "answer"} more slowly meanwhile, and so does whatever else runs on the server. A deploy waits until the benchmark ends; a restore, a rotation or a move refuses to start. Until then automatic scaling, the rollback after a crash loop and scheduled restore drills pause.`,
     ...(plan.app === null || plan.apps.includes(plan.app) || plan.slower.includes(plan.app)
       ? []
       : [
@@ -108,7 +108,7 @@ export function stealText(percent: number | null): string {
 }
 
 /** The report for the terminal. */
-export function reportText(report: BenchmarkReport): string {
+export function reportText(report: BenchmarkReport, flags: string): string {
   const { outcome, reason, figures, skipped, cleanup } = report;
   const lines = [
     `Benchmark of ${report.server === "app" ? "the app's server" : report.server}, ${formatUtc(report.startedAt)} (run ${report.runId})`,
@@ -146,7 +146,7 @@ export function reportText(report: BenchmarkReport): string {
     "",
     cleanup.complete
       ? "Everything the benchmark brought to the server is removed."
-      : `Still on the server: ${listText(cleanup.left)}. \`opscrew benchmark --stop${report.server === "app" ? "" : ` --server-name ${report.server}`}${report.environment === "prod" ? "" : ` --env ${report.environment}`}\` tries again to remove it.`,
+      : `Still on the server: ${listText(cleanup.left)}. \`opscrew benchmark --stop${report.server === "app" ? "" : ` --server-name ${report.server}`}${flags}\` tries again to remove it.`,
   );
   return lines.join("\n");
 }

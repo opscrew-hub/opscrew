@@ -137,12 +137,17 @@ function errorDocument(ctx: CliContext, error: unknown): object {
 }
 
 /** Prints a report. A run that did not complete ends with exit code 1, a fetched report doesn't. */
-function printReport(ctx: CliContext, json: boolean, { report, details }: BenchmarkResult): void {
+function printReport(
+  ctx: CliContext,
+  json: boolean,
+  { report, details }: BenchmarkResult,
+  flags: string,
+): void {
   if (json) {
     printJson(ctx, report);
     return;
   }
-  ctx.stdout(`\n${reportText(report)}\n`);
+  ctx.stdout(`\n${reportText(report, flags)}\n`);
   // The tools' own words, only here: they may name what a report must not.
   for (const detail of details) ctx.reporter.warn(detail);
 }
@@ -180,7 +185,7 @@ export async function measureAfterInterview(
       ...(options.internet ? { internet: true } : {}),
       ...(services === undefined ? {} : { services }),
     });
-    printReport(ctx, false, result);
+    printReport(ctx, false, result, options.flag);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     const hint = error.hint === undefined ? "" : ` ${error.hint}`;
@@ -252,7 +257,7 @@ async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
     return;
   }
   if (fetched !== undefined) {
-    printReport(ctx, json, await fetchBenchmark(deps, fetched, options));
+    printReport(ctx, json, await fetchBenchmark(deps, fetched, options), flag);
     return;
   }
   if (flags.stop !== undefined) {
@@ -306,7 +311,7 @@ async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
   }
 
   const result = await measure(ctx, deps, options);
-  printReport(ctx, json, result);
+  printReport(ctx, json, result, flag);
   if (result.report.outcome !== "completed") throw new CliExit(REFUSED_EXIT_CODE);
 }
 
