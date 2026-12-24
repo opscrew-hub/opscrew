@@ -307,7 +307,7 @@ describe("promote", () => {
     const unknown = await failure(promote(world.deps, { target: "prod", services }));
     expect(unknown.code).toBe("PHASE_PRECONDITION");
     expect(unknown.message).toBe(
-      `prod's deploy run succeeded (${DEPLOY_RUN_URL}), but GitHub doesn't say yet how its deploy job ended: OpsCrew did not record the image as running.`,
+      `prod's deploy run succeeded (${DEPLOY_RUN_URL}), but GitHub doesn't say yet how its deploy job ended: OpsCrew doesn't record the image as running.`,
     );
     expect(world.github.jobReads).toHaveLength(4);
     expect(sleeps).toBe(3);
@@ -316,7 +316,7 @@ describe("promote", () => {
     world.github.deployJobs = [undefined];
     const missing = await failure(promote(world.deps, { target: "prod", services }));
     expect(missing.message).toContain(
-      "so OpsCrew can't tell whether it deployed: OpsCrew did not record the image as running.",
+      "so OpsCrew can't tell whether it deployed: OpsCrew doesn't record the image as running.",
     );
     expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
 

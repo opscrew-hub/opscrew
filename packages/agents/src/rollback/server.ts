@@ -39,10 +39,12 @@ import {
   waitForDeploys,
 } from "../shared/deploy-pause";
 import {
+  auditFailedJob,
   auditFinishedRun,
+  deployJobResult,
   deployRunFailure,
   followDeploy,
-  notDeployed,
+  noDeployJob,
 } from "../shared/deploy-run";
 import { codeOf } from "../shared/errors";
 import { serverShell } from "../status/servers";
@@ -58,6 +60,7 @@ import {
 import type { RollbackResult } from "./index";
 import {
   finishPortainerRestore,
+  offerPortainerRestore,
   PutBackFailedError,
   readMark,
   undoPortainerRestore,
@@ -264,7 +267,9 @@ async function recordRollback(
  * The environment's pending rollback, whose run was left waiting for a reviewer: recorded once
  * that run succeeded (the result, with no new dispatch), reported again while it has not finished
  * (`waiting`), and forgotten when it failed or was cancelled, with the pause entry it replaced put
- * back, so a new rollback goes ahead (`undefined`, as without one).
+ * back, so a new rollback goes ahead (`undefined`, as without one). A run that has no deploy job
+ * says neither: it is forgotten, the pause and the data left as they are.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a run that has no deploy job, naming each way on.
  */
 async function checkPending(
   run: RollbackRun,
@@ -289,7 +294,17 @@ async function checkPending(
     paused: true,
     how: "image",
   } as const;
-  if (last.status !== "completed") {
+  // Read first: when GitHub doesn't say, this record stays and the next rollback asks again.
+  const job =
+    last.status === "completed" && last.conclusion === "success"
+      ? await deployJobResult(
+          github,
+          plan,
+          { runId: last.id, attempt: last.attempt },
+          run.services.sleep,
+        )
+      : undefined;
+  if (last.status !== "completed" || last.conclusion === null || job?.job === "unfinished") {
     deps.reporter.warn(
       last.status === "waiting"
         ? stillWaiting(run, last.htmlUrl, shortText(target))
@@ -297,15 +312,18 @@ async function checkPending(
     );
     return { ...result, status: "waiting" };
   }
-  // Read first: when GitHub doesn't say, this record stays and the next rollback asks again.
-  const not =
-    last.conclusion === "success"
-      ? await notDeployed(github, plan, { runId: last.id, attempt: last.attempt })
-      : { conclusion: last.conclusion ?? "no result" };
   await auditFinishedRun(deps, last);
+  if (job?.job === "failed") await auditFailedJob(deps, last, job.conclusion);
   const { database } = pending;
+  if (job?.job === "missing") {
+    throw await forgetUntold(
+      run,
+      pending,
+      noDeployJob(plan, `${environment}'s ${which}`, last.htmlUrl),
+    );
+  }
   // The pending file goes only once what it holds is put back or recorded.
-  if (not !== undefined) {
+  if (job?.job !== "deployed") {
     const changesData = database !== undefined && database.choice !== "keep";
     let data = changesData ? ` ${DATABASE_FAILED}` : "";
     if (pending.saved !== undefined) {
@@ -333,7 +351,7 @@ async function checkPending(
     await restoreDeployPause(deps, github, plan, pending.pauseBefore ?? undefined);
     await clearPendingPromotion(deps.paths, PENDING_ROLLBACK_FILE);
     deps.reporter.warn(
-      `${environment}'s ${which} did not succeed (${not.conclusion}): ${last.htmlUrl}.${data} OpsCrew put ${environment}'s deploy pause back as it was, and goes on with a new rollback.`,
+      `${environment}'s ${which} did not succeed (${job?.conclusion ?? last.conclusion}): ${last.htmlUrl}.${data} OpsCrew put ${environment}'s deploy pause back as it was, and goes on with a new rollback.`,
     );
     return undefined;
   }
@@ -355,6 +373,43 @@ async function checkPending(
   );
   deps.reporter.info(pausedText(run));
   return { ...result, status: "deployed", ...(database !== undefined ? { database } : {}) };
+}
+
+/**
+ * Forgets the pending rollback of a run that has no deploy job (`said`), which no later read finds
+ * either: while its record stays, neither `--resume` nor another rollback goes ahead. The pause
+ * and, in the user's Portainer, the restored data stay, since the earlier version may run.
+ * Returns the error that says so, with the way on for each case.
+ */
+async function forgetUntold(
+  run: RollbackRun,
+  pending: PendingRollback,
+  said: string,
+): Promise<OpsCrewError> {
+  const { deps, environment, command, flags } = run;
+  const { saved, database } = pending;
+  if (saved !== undefined) await offerPortainerRestore(run, saved, pending.digest);
+  else if (database !== undefined && database.choice !== "keep") {
+    await clearApproval(run, () => removeDatabaseApproval(run));
+  }
+  await clearPendingPromotion(deps.paths, PENDING_ROLLBACK_FILE);
+  const version = shortText({ digest: pending.digest, commit: pending.commit });
+  const keep = `${command} --to ${pending.digest} --database keep`;
+  const marked = saved !== undefined || pending.unmark === true;
+  const isIt = marked
+    ? `run \`${keep}\`: it records the rollback and removes the mark from the data`
+    : `the rollback is done: \`${command} --resume\` ends the pause once the fix is pushed`;
+  const isNot =
+    saved !== undefined
+      ? `run \`opscrew restore ${saved}${flags}\`: it puts back the data from before the rollback`
+      : `run \`${marked ? keep : command}\` again`;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${said}. OpsCrew forgot it without recording a rollback, and ${environment}'s deploys stay paused, pinned to ${version}.${saved === undefined ? "" : ` The data in your Portainer stays restored for ${version}; the copy from just before is the snapshot ${saved}.`}`,
+    {
+      hint: `\`opscrew status${flags}\` shows what runs. If it is ${version}, ${isIt}. If it isn't, ${isNot}.`,
+    },
+  );
 }
 
 /**
@@ -513,6 +568,7 @@ async function dispatchRollback(
       detail: `${workflowFile} on ${branch} with ${target.digest}, a rollback (hash ${input.hash})`,
       waits: `${environment} still runs the version it ran`,
       unknown: "OpsCrew doesn't record the rollback",
+      sleep: run.services.sleep,
     });
     return { ...done, ...(expires !== undefined ? { expires } : {}) };
   } catch (error) {
@@ -532,7 +588,7 @@ async function dispatchRollback(
       await restoreDeployPause(deps, github, plan, input.pauseBefore);
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `The rollback of ${environment} did not succeed (${failure.conclusion ?? "no result"}): ${failure.runUrl}. When the earlier version fails its checks, the automatic switch back returns ${environment} to the version it ran, ${input.from}.${data} OpsCrew put ${environment}'s deploy pause back as it was.`,
+        `The rollback of ${environment} did not succeed (${failure.conclusion}): ${failure.runUrl}. When the earlier version fails its checks, the automatic switch back returns ${environment} to the version it ran, ${input.from}.${data} OpsCrew put ${environment}'s deploy pause back as it was.`,
         {
           hint: `Open the run to see which job failed; \`opscrew logs --failed${flags}\` shows the earlier version's last lines when it failed its health check. Then roll back to another version (\`${command} --list\`), or deploy a fix forward.`,
         },

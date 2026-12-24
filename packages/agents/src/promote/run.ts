@@ -19,7 +19,14 @@ import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { shellWord } from "../shared/apply-command";
-import { auditFinishedRun, followDeploy, NOT_RECORDED, notDeployed } from "../shared/deploy-run";
+import {
+  auditFailedJob,
+  auditFinishedRun,
+  deployJobResult,
+  followDeploy,
+  NOT_RECORDED,
+  noDeployJob,
+} from "../shared/deploy-run";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import {
@@ -59,7 +66,7 @@ import {
   requireNotPaused,
 } from "./shared";
 import { guardText, promoteSite, reviewedEnvironment } from "./site";
-import type { PromoteOptions, PromoteResult } from "./types";
+import type { PromoteOptions, PromoteResult, PromoteServices } from "./types";
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
@@ -145,7 +152,12 @@ async function checkPending(
   paths: ProjectPaths,
   image: AppImage,
   plan: DeployPlan,
-  run: { target: string; command: string; services: string[] },
+  run: {
+    target: string;
+    command: string;
+    services: string[];
+    sleep: PromoteServices["sleep"];
+  },
 ): Promise<PromoteResult | undefined> {
   const pending = await readPendingPromotion(paths);
   if (pending === undefined) return undefined;
@@ -153,7 +165,17 @@ async function checkPending(
   const { digest, source } = pending;
   deps.reporter.step(`Checking ${target}'s deploy run that waited for a reviewer`);
   const last = await image.github.getWorkflowRun(image.owner, image.repo, pending.runId);
-  if (last.status !== "completed") {
+  // Read before the pending file goes: when GitHub doesn't say, the next run asks again.
+  const result =
+    last.status === "completed" && last.conclusion === "success"
+      ? await deployJobResult(
+          { api: image.github, owner: image.owner, repo: image.repo },
+          plan,
+          { runId: last.id, attempt: last.attempt },
+          run.sleep,
+        )
+      : undefined;
+  if (last.status !== "completed" || last.conclusion === null || result?.job === "unfinished") {
     deps.reporter.warn(
       last.status === "waiting"
         ? stillWaiting(target, last.htmlUrl, command)
@@ -161,20 +183,17 @@ async function checkPending(
     );
     return { status: "waiting", digest, runUrl: last.htmlUrl };
   }
-  // Read before the pending file goes: when GitHub doesn't say, the next run asks again.
-  const not =
-    last.conclusion === "success"
-      ? await notDeployed({ api: image.github, owner: image.owner, repo: image.repo }, plan, {
-          runId: last.id,
-          attempt: last.attempt,
-        })
-      : { conclusion: last.conclusion ?? "no result" };
   await auditFinishedRun(deps, last);
+  if (result?.job === "failed") await auditFailedJob(deps, last, result.conclusion);
   await clearPendingPromotion(paths, PENDING_PROMOTION_FILE);
-  if (not !== undefined) {
-    deps.reporter.warn(
-      `${target}'s deploy run that waited for a reviewer did not succeed (${not.conclusion}): ${last.htmlUrl}. OpsCrew forgot it and goes on with a new promotion.`,
-    );
+  if (result?.job !== "deployed") {
+    const waited = `${target}'s deploy run that waited for a reviewer`;
+    // No later read finds a job the run doesn't have, so this record goes too.
+    const why =
+      result?.job === "missing"
+        ? noDeployJob(plan, waited, last.htmlUrl)
+        : `${waited} did not succeed (${result?.conclusion ?? last.conclusion}): ${last.htmlUrl}`;
+    deps.reporter.warn(`${why}. OpsCrew forgot it and goes on with a new promotion.`);
     return undefined;
   }
   await writePromotion(paths, {
@@ -373,6 +392,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     target,
     command,
     services: serviceNames(plan),
+    sleep: services.sleep,
   });
   if (followed !== undefined) return followed;
   await requireNotPaused({ ...deps, paths: targetPaths }, github, plan, target, command);
@@ -497,6 +517,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
       : "the image's provenance",
     waits: "OpsCrew did not record the image as running",
     unknown: "OpsCrew doesn't record the image as running",
+    sleep: services.sleep,
     next: `Then run \`${command}\` again.`,
   });
   if (run.status === "waiting") {

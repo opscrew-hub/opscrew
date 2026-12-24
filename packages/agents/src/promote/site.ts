@@ -274,6 +274,7 @@ async function followRun(
       waits: "the site was not deployed",
       unknown: "OpsCrew doesn't count the site as deployed",
       next: `Then run \`${command}\` again.`,
+      sleep: run.services.sleep,
     },
   );
   return { status: "deployed", runUrl: done.htmlUrl };

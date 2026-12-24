@@ -3,7 +3,7 @@
  * step 5, shared with `opscrew rollback` and its `--resume --deploy`.
  */
 import type { GitHubClient } from "@opscrew/connector-github";
-import { type ErrorCode, OpsCrewError } from "@opscrew/core";
+import { type ErrorCode, OpsCrewError, realSleep } from "@opscrew/core";
 import { deployJobName } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -43,13 +43,13 @@ type FinishedRun = Awaited<ReturnType<DispatchRepository["api"]["waitForWorkflow
 
 /**
  * What a {@link dispatchAndFollow} or {@link followDeploy} that threw tells of the run ({@link deployRunFailure}): GitHub
- * definitely refused the dispatch, so none started (`refused`); the run ended without success
- * or without its deploy job (`failed`, with its conclusion and link); or the run may have started,
- * or deployed (`unknown`).
+ * definitely refused the dispatch, so none started (`refused`); the run or its deploy job ended
+ * without success (`failed`, with its conclusion and link); or the run may have started, or
+ * deployed (`unknown`), also when GitHub doesn't say how it or its deploy job ended.
  */
 export type DeployRunFailure =
   | { kind: "refused" }
-  | { kind: "failed"; conclusion: string | null; runUrl: string; runId: number }
+  | { kind: "failed"; conclusion: string; runUrl: string; runId: number }
   /** `runId` once GitHub accepted the dispatch and named its run. */
   | { kind: "unknown"; runId?: number };
 
@@ -204,10 +204,18 @@ export async function dispatchAndFollow(
       input.verifies !== undefined
         ? ` Its verify job checks ${input.verifies} before the deploy job runs.`
         : "";
+    if (run.conclusion === null) {
+      throw new DeployRunError(
+        { kind: "unknown", runId: run.id },
+        "PHASE_PRECONDITION",
+        `${target}'s deploy run ended (${run.htmlUrl}), but GitHub doesn't say yet how. ${NOT_RECORDED}`,
+        `Open the run to see it; if it failed, fix what it says, then run \`${command}\` again.`,
+      );
+    }
     throw new DeployRunError(
       { kind: "failed", conclusion: run.conclusion, runUrl: run.htmlUrl, runId: run.id },
       "COMMAND_FAILED",
-      `${target}'s deploy run did not succeed (${run.conclusion ?? "no result"}): ${run.htmlUrl}.${verifies} ${NOT_RECORDED}`,
+      `${target}'s deploy run did not succeed (${run.conclusion}): ${run.htmlUrl}.${verifies} ${NOT_RECORDED}`,
       `Open the run to see which job failed, fix what it says, then run \`${command}\` again.`,
     );
   }
@@ -216,6 +224,9 @@ export async function dispatchAndFollow(
 
 /** The attempt of a run whose attempt GitHub didn't say. */
 const FIRST_ATTEMPT = 1;
+/** How often a deploy job without a conclusion is read, and the time between two reads. */
+const JOB_READS = 4;
+const JOB_READ_MS = 5_000;
 
 /** The repository, with the GitHub call that says how a run's jobs ended. */
 interface JobsRepository {
@@ -225,87 +236,140 @@ interface JobsRepository {
 }
 
 /**
- * Why the successful run `run` of `plan`'s deploy workflow is no deploy: its deploy job was skipped
- * (the deploys were paused), didn't succeed, or isn't there. `undefined` when that job succeeded.
- * The attempt that ended counts, not the first.
+ * How the deploy job of a successful run ended: it deployed, or it didn't (`failed`: skipped since
+ * the deploys were paused, or ended another way). `unfinished` and `missing` say neither: GitHub
+ * gives it no conclusion yet, or the run has no such job.
  */
-export async function notDeployed(
+export type DeployJobResult =
+  | { job: "deployed" }
+  | { job: "unfinished" }
+  | { job: "missing" }
+  | { job: "failed"; ended: string; conclusion: string };
+
+/**
+ * How the deploy job of the successful run `run` of `plan`'s deploy workflow ended, in the attempt
+ * that ended, not the first. One without a conclusion is read a few times.
+ */
+export async function deployJobResult(
   github: JobsRepository,
   plan: DeployPlan,
   run: { runId: number; attempt?: number | undefined },
-): Promise<
-  { job: "skipped" | "missing" | "ended"; ended: string; conclusion: string } | undefined
-> {
+  sleep: (ms: number) => Promise<void> = realSleep,
+): Promise<DeployJobResult> {
   const { owner, repo } = github;
-  const jobs = await github.api.runAttemptJobs(
-    owner,
-    repo,
-    run.runId,
-    run.attempt ?? FIRST_ATTEMPT,
-  );
-  const job = jobs.find((one) => one.name === deployJobName(plan));
-  if (job === undefined) return { job: "missing", ended: "no result", conclusion: "no deploy job" };
-  if (job.conclusion === "success") return undefined;
-  const ended = job.conclusion ?? "no result";
-  if (ended === "skipped") return { job: "skipped", ended, conclusion: "deploy job skipped" };
-  return { job: "ended", ended, conclusion: `deploy job: ${ended}` };
+  for (let read = 1; ; read++) {
+    const jobs = await github.api.runAttemptJobs(
+      owner,
+      repo,
+      run.runId,
+      run.attempt ?? FIRST_ATTEMPT,
+    );
+    const job = jobs.find((one) => one.name === deployJobName(plan));
+    if (job === undefined) return { job: "missing" };
+    const ended = job.conclusion;
+    if (ended === "success") return { job: "deployed" };
+    if (ended !== null) {
+      const conclusion = ended === "skipped" ? "deploy job skipped" : `deploy job: ${ended}`;
+      return { job: "failed", ended, conclusion };
+    }
+    if (read === JOB_READS) return { job: "unfinished" };
+    await sleep(JOB_READ_MS);
+  }
+}
+
+/** Audits as refused the deploy job of a run that GitHub calls a success but that didn't deploy. */
+export async function auditFailedJob(
+  deps: Pick<PhaseDeps, "audit">,
+  run: { id: number; htmlUrl: string },
+  conclusion: string,
+): Promise<void> {
+  await deps.audit.append({
+    kind: "provider-call",
+    actor: "opscrew",
+    action: "deploy workflow",
+    target: run.htmlUrl,
+    decision: "refused",
+    detail: `workflow run ${run.id}: ${conclusion}`,
+  });
+}
+
+/** That the run named `run` (its link `url`) has no deploy job, so nothing says whether it deployed. */
+export function noDeployJob(plan: DeployPlan, run: string, url: string): string {
+  return `${run} has no job "${deployJobName(plan)}" (${url}), so OpsCrew can't tell whether it deployed`;
 }
 
 /** What {@link requireDeployed} says of a run. */
 export interface DeployedTexts extends Pick<DispatchInput, "workflowFile" | "ref" | "target"> {
   /** Ends the message after "so": what isn't true, and what still works. */
   waits: string;
-  /** The same while the jobs can't be read, after "Until it can,"; `waits` by default. */
+  /** The same while OpsCrew can't tell whether the run deployed; `waits` by default. */
   unknown?: string;
   /** Ends the hint. */
   next?: string;
+  /** The wait between two reads of a deploy job without a conclusion. */
+  sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
 /**
  * Takes a run that succeeded for a deploy only when its deploy job did: GitHub counts a run whose
  * deploy job a pause skipped as a success too.
  * @throws OpsCrewError `PHASE_PRECONDITION` for a run that didn't deploy (`failed` to
- * {@link deployRunFailure}), and GitHub's when its jobs can't be read (`unknown`).
+ * {@link deployRunFailure}, audited) and for one that doesn't say (`unknown`), and GitHub's when
+ * its jobs can't be read (`unknown`).
  */
 export async function requireDeployed(
-  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "paths" | "redactor">,
   plan: DeployPlan,
   github: JobsRepository,
   run: { runId: number; runUrl: string; attempt?: number | undefined },
   texts: DeployedTexts,
 ): Promise<void> {
   const { target, waits } = texts;
+  const unknown = texts.unknown ?? waits;
   const { runId, runUrl } = run;
   const next = texts.next === undefined ? "" : ` ${texts.next}`;
-  const not = await notDeployed(github, plan, run).catch((error: unknown) => {
+  const result = await deployJobResult(github, plan, run, texts.sleep).catch((error: unknown) => {
     throw new DeployRunError(
       { kind: "unknown", runId },
       codeOf(error),
       deps.redactor.redact(
-        `${target}'s deploy run succeeded (${runUrl}), but OpsCrew could not read whether its deploy job ran: ${reasonOf(error)}. Until it can, ${texts.unknown ?? waits}.`,
+        `${target}'s deploy run succeeded (${runUrl}), but OpsCrew could not read whether its deploy job ran: ${reasonOf(error)}. Until it can, ${unknown}.`,
       ),
       `${hintOf(error)}Open the run to see it.${next}`,
       error,
     );
   });
-  if (not === undefined) return;
-  const { root, environment, app } = deps.paths;
-  const [message, hint] = {
-    missing: [
-      `${target}'s deploy run (${runUrl}) has no job "${deployJobName(plan)}", so OpsCrew can't tell whether it deployed, and ${waits}.`,
-      `${texts.workflowFile} on ${texts.ref} isn't as OpsCrew writes it: run \`opscrew provision${await commandFlags(root, environment, app)}\` and merge its pull request.`,
-    ],
-    skipped: [
-      `${target}'s deploy run skipped its deploy job (${runUrl}), so ${waits}.`,
-      "The deploys were most likely paused when it ran: the run's summary says why, and what ends the pause. End it first.",
-    ],
-    ended: [
-      `The deploy job of ${target}'s deploy run (${runUrl}) ended with ${not.ended}, so ${waits}.`,
-      "Open the run to see what stopped that job, and fix what it says.",
-    ],
-  }[not.job] as [string, string];
+  if (result.job === "deployed") return;
+  if (result.job === "missing") {
+    const { root, environment, app } = deps.paths;
+    throw new DeployRunError(
+      { kind: "unknown", runId },
+      "PHASE_PRECONDITION",
+      `${noDeployJob(plan, `${target}'s deploy run`, runUrl)}: ${unknown}.`,
+      `${texts.workflowFile} on ${texts.ref} isn't as OpsCrew writes it: run \`opscrew provision${await commandFlags(root, environment, app)}\` and merge its pull request.${next}`,
+    );
+  }
+  if (result.job === "unfinished") {
+    throw new DeployRunError(
+      { kind: "unknown", runId },
+      "PHASE_PRECONDITION",
+      `${target}'s deploy run succeeded (${runUrl}), but GitHub doesn't say yet how its deploy job ended: ${unknown}.`,
+      `Open the run to see it.${next}`,
+    );
+  }
+  await auditFailedJob(deps, { id: runId, htmlUrl: runUrl }, result.conclusion);
+  const [message, hint] =
+    result.ended === "skipped"
+      ? [
+          `${target}'s deploy run skipped its deploy job (${runUrl}), so ${waits}.`,
+          "The deploys were most likely paused when it ran: the run's summary says why, and what ends the pause. End it first.",
+        ]
+      : [
+          `The deploy job of ${target}'s deploy run (${runUrl}) ended with ${result.ended}, so ${waits}.`,
+          "Open the run to see what stopped that job, and fix what it says.",
+        ];
   throw new DeployRunError(
-    { kind: "failed", conclusion: not.conclusion, runUrl, runId },
+    { kind: "failed", conclusion: result.conclusion, runUrl, runId },
     "PHASE_PRECONDITION",
     message,
     `${hint}${next}`,
