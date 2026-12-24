@@ -538,7 +538,7 @@ keep_script() {
   to_disk
   mv -f "$SCRIPT.crypt-new" "$SCRIPT_BACKUP"
 }
-# As a deploy uploads it: its owner is the app folder's, the deploy user.
+# As a deploy uploads it.
 put_script() {
   if [ -z "$_SCRIPT_B64" ]; then
     rm -f "$SCRIPT"
@@ -546,7 +546,7 @@ put_script() {
   fi
   printf '%s' "$_SCRIPT_B64" | base64 -d > "$SCRIPT.crypt-new" || return 1
   [ "$(sha256sum "$SCRIPT.crypt-new" | cut -d ' ' -f 1)" = "$SCRIPT_SHA256" ] || return 1
-  chmod 0600 "$SCRIPT.crypt-new" && chown "$(stat -c %u:%g "$APP_DIR")" "$SCRIPT.crypt-new" || return 1
+  chmod 0600 "$SCRIPT.crypt-new" && own "$SCRIPT.crypt-new" || return 1
   to_disk
   mv -f "$SCRIPT.crypt-new" "$SCRIPT"
 }
@@ -602,6 +602,9 @@ release_app() {
   done
 }
 
+# After a move in, the new file stays root's on purpose: an older version's upload, which may have
+# passed its checks before the hold was there, then stops at it, and can't put back the folders the
+# app has no data in any more. The encrypted plan's upload takes the file over first.
 switched=no
 switch_compose() {
   rm -f "$BACKUP" || return 1
@@ -723,7 +726,12 @@ trap '' HUP PIPE
 
 # No deploy, start or unlock touches the app until the move is done.
 mkdir -p "$APP_DIR" "\${LOCK_FILE%/*}"
+# What root writes in the app's folder, its deploy user has to be able to replace: a deploy does.
+own() {
+  chown -h "$(stat -c %u:%g "$APP_DIR")" "$1"
+}
 exec 7>"$APP_DIR/.start.lock"
+own "$APP_DIR/.start.lock" || true
 flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
 exec 8>"$LOCK_FILE"
 flock -w 120 8 || fail "Could not acquire $LOCK_FILE within 120 seconds."
@@ -763,6 +771,16 @@ fi
 
 need_switch=no
 if [ "$SIDE" != "$TO" ] && { [ "$DIRECTION" = out ] || [ "$todo" != ' ' ]; }; then need_switch=yes; fi
+# Only a deploy brings the files that the new compose.yaml mounts from the app's folder. Docker would
+# make an empty folder of root's in the place of each, which no deploy can replace.
+if [ "$need_switch" = yes ]; then
+  for _file in $(printf '%s' "$_COMPOSE_B64" | base64 -d | sed -n 's|^ *- "{0,1}./([^:" ]*):.*|\1|p' | sort -u); do
+    if [ ! -e "$APP_DIR/$_file" ] && ! grep -qF "./$_file:" "$APP_DIR/compose.yaml" 2>/dev/null; then
+      if [ "$DIRECTION" = in ]; then _now=off _then=on; else _now=on _then=off; fi
+      fail "The new version of the app mounts $_file from its folder on the server, which only a deploy brings, so nothing was changed. Turn encryption $_now in the plan and deploy it once with this version, then turn encryption $_then again."
+    fi
+  done
+fi
 
 # 1. What an interrupted move left: a copy that isn't the app's data goes, an older one only once
 # the app is healthy on the other.
@@ -938,6 +956,10 @@ if real_folder "$SNAP" && holds_data "$SNAP"; then
 elif [ ! -L "$SNAP" ]; then
   mkdir -p "$VSNAP" "$SNAP" && link_snapshots && settle_snapshots || fail "$snapshots_left"
 fi
+# The hold is in there, and the encrypted deploy ends it.
+own "$VSNAP" || fail "$snapshots_left"
+# Once more: an older version's upload that began before the hold may have put its own back.
+put_script || fail "The app runs on its encrypted data, but OpsCrew could not write its snapshot.sh. Run the command again."
 rm -f "$MOVE_FILE"
 fstrim -v / >/dev/null 2>&1 || true`,
   );
@@ -1006,7 +1028,7 @@ if [ "$m_dir $m_phase" != "out switched" ]; then
   if [ "$m_dir" = out ]; then KEYS=$(moved_keys); fi
   mark switched || fail "The app runs on its data on the server's disk, but OpsCrew could not write $MOVE_FILE. Run the command again: it finishes the move."
 fi
-put_script || fail "The app runs on its data on the server's disk, but OpsCrew could not write its snapshot.sh. Run the command again."
+put_script && { [ ! -f "$APP_DIR/compose.yaml" ] || own "$APP_DIR/compose.yaml"; } || fail "The app runs on its data on the server's disk, but OpsCrew could not write its snapshot.sh and give compose.yaml back to the deploy user. Run the command again."
 rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new" "$SCRIPT_BACKUP" "$SCRIPT.crypt-new"
 release_app || fail "The app runs on its data on the server's disk, but OpsCrew could not end the hold that waits for the encrypted deploy. Run the command again."
 
@@ -1031,6 +1053,7 @@ if [ "$opened" = yes ]; then
   fi
   to_disk
 fi
+if real_folder "$SNAP"; then own "$SNAP" || fail "$snapshots_left"; fi
 
 # 5. The encrypted volume, last what tells the next run that it isn't gone yet.
 not_down="The app runs on its data on the server's disk, but the encrypted volume isn't removed yet"
