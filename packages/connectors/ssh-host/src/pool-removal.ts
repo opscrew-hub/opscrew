@@ -21,6 +21,7 @@ import {
   POOL_CONTROLLER_PROGRAM,
   POOL_CONTROLLER_SCRIPT,
   POOL_FREE_FN,
+  POOL_GONE_FILE,
   POOL_LOCK_FILE,
   POOL_NAMES_SED,
   POOL_SERVICE_UNIT,
@@ -40,6 +41,11 @@ import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep }
 const EMPTY_WITHIN_SEC = 600;
 /** The longest it waits for a worker's copy to end its job. */
 const JOB_WITHIN_SEC = 600;
+/** What it adds to that, for a copy to stop. */
+const STOP_GRACE_SEC = 30;
+/** The longest a command to a copy takes, and how many copies a pool can have. */
+const COPY_CALL_SEC = 30;
+const MOST_COPIES = 50;
 
 const SHARED_FILES = [
   POOL_CONTROLLER_SCRIPT,
@@ -185,7 +191,7 @@ stop_created() {
   done
   # A worker ends its job within its grace period.
   if [ "$_sc_longest" -gt ${JOB_WITHIN_SEC} ]; then _sc_longest=${JOB_WITHIN_SEC}; fi
-  _sc_until=$(( $(date -u +%s) + _sc_longest + 30 ))
+  _sc_until=$(( $(date -u +%s) + _sc_longest + ${STOP_GRACE_SEC} ))
   while [ -n "$_sc_wait" ]; do
     _sc_left=''
     for _sc_one in $_sc_wait; do
@@ -244,10 +250,15 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       `${FAIL_FN}${RESTORE_SCALED_FN}${POOL_FREE_FN}${STOP_CREATED_FN}use_recipe "$APP"
 [ ! -L "$ctrl" ] || fail "$ctrl must not be a symlink."
 timer_was=stopped
-if systemctl is-active --quiet "$SCALING_TIMER" 2>/dev/null; then timer_was=active; fi
+# Enabled and stopped: an earlier run of this step was cut before it started it again.
+if systemctl is-active --quiet "$SCALING_TIMER" 2>/dev/null || systemctl is-enabled --quiet "$SCALING_TIMER" 2>/dev/null; then timer_was=active; fi
 scale_again() { if [ "$timer_was" = active ]; then systemctl start "$SCALING_TIMER" 2>/dev/null || true; fi; }
-has_server() { # a slot that has, or may have, a server
-  awk -v name="$1" '$1 == name && $2 != "none" && $2 != "waiting" && $2 != "asked" { found = 1 } END { exit !found }' "$SLOTS_FILE" 2>/dev/null
+has_server() { # a slot that has, or may have, a server: only a whole record says that it hasn't
+  if awk -v name="$1" '
+    NR == 1 { if ($0 !~ /^slots 1 [0-9]+$/) bad = 1; next }
+    $0 == "end" { whole = 1; next }
+    $1 == name && $2 != "none" && $2 != "waiting" && $2 != "asked" { bad = 1 }
+    END { exit (bad || !whole) }' "$SLOTS_FILE" 2>/dev/null; then return 1; fi
 }
 if [ ! -e "$DROPIN_FILE" ]; then
   # Without its program nothing here can look at the provider or delete anything.
@@ -282,7 +293,13 @@ else
     if [ "$(date -u +%s)" -ge "$until" ]; then break; fi
     sleep 10
   done
-  if [ "$empty" = no ]; then
+  if [ "$empty" = yes ]; then
+    # A computer that didn't see this reads it here, once the program and the token are gone.
+    tmp=$(mktemp "$ctrl/.gone.XXXXXX")
+    echo gone > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$ctrl/${POOL_GONE_FILE}"
+  else
     scale_again
     left=$(awk 'NR > 1 && $0 != "end" && $2 != "none" && $2 != "waiting" { printf "%s%s", sep, $1; sep = ", " }' "$SLOTS_FILE" 2>/dev/null) || left=''
     why=$(sed -n 's/^[0-9]* [^ ]* [^ ]* //p' "$ctrl/pool.trouble" 2>/dev/null | head -n 2 | tr '\\n' ' ') || why=''
@@ -290,7 +307,9 @@ else
     if [ -z "$why" ]; then
       why=$(grep '"controller":"pool"' "$ctrl/actions.log" 2>/dev/null | tail -n 1 | sed -n '/"alertOwner":true/s/^.*"reason":"\\(.*\\)","holder":.*$/\\1/p') || why=''
     fi
-    fail "The servers on demand aren't all gone\${left:+: $left}. \${why:+$why }Their program and credential stay on app, and it goes on deleting them every minute"
+    why=\${why%.}
+    # The provider's reason comes last: a long message is cut at its end.
+    fail "The servers on demand aren't all gone\${left:+: $left}. Their program and credential stay on app, and it goes on deleting them every minute\${why:+. $why}"
   fi
 fi
 systemctl disable --now --quiet "$TIMER_NAME" 2>/dev/null || true
@@ -323,8 +342,17 @@ if systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then fail "$TIMER_NAME
 if [ "$SHARED" = yes ]; then for f in $SHARED_FILES; do [ ! -e "$f" ] || fail "$f still exists." 5; done; fi`,
     ),
     doing: `deleting ${app}'s servers on demand`,
-    // The drain, the longest job, the wait for an empty list and one last run of the program.
-    timeoutMs: (240 + 120 + JOB_WITHIN_SEC + EMPTY_WITHIN_SEC + 900) * 1000,
+    // The drain, a stop and a last look per copy, the longest job, the wait for an empty list and one
+    // last run of the program.
+    timeoutMs:
+      (240 +
+        120 +
+        2 * MOST_COPIES * COPY_CALL_SEC +
+        JOB_WITHIN_SEC +
+        STOP_GRACE_SEC +
+        EMPTY_WITHIN_SEC +
+        900) *
+      1000,
   };
 }
 

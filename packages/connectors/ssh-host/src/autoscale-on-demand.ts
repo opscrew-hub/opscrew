@@ -173,7 +173,7 @@ if [ "$POOL" = yes ]; then
     exit 2
   fi
   if [ "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" = "remove 1" ]; then
-    append_action "refused-state" "The servers on demand are being taken away, so nothing scales." "" false "$EXPECTED_RECIPE_SHA"
+    # The pool goes: that is approved and no trouble, so it isn't said, and no copy starts.
     exit 0
   fi
   if ! read_slots; then

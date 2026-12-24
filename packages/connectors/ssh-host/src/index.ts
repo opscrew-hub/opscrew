@@ -734,6 +734,7 @@ export {
 } from "./plan";
 export {
   POOL_CONTROLLER_VERSION,
+  POOL_GONE_FILE,
   POOL_SLOTS_FILE,
   POOL_WANTED_FILE,
   poolControllerStep,

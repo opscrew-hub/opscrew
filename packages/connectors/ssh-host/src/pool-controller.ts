@@ -41,6 +41,8 @@ export const POOL_TIMER_UNIT = "/etc/systemd/system/opscrew-pool@.timer";
 /** In `.controllers`: what the scaling controller wants, and what this program says of each slot. */
 export const POOL_WANTED_FILE = "pool.wanted";
 export const POOL_SLOTS_FILE = "pool.slots";
+/** There once a removal saw the provider's list empty, until a pool is installed again. */
+export const POOL_GONE_FILE = "pool.gone";
 /** The program's own lock. */
 export const POOL_LOCK_FILE = "pool.lock";
 
@@ -623,6 +625,7 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
 fi
 # The pool comes back: an earlier removal asks for nothing any more.
 if [ -f "$WANTED_FILE" ] && [ ! -L "$WANTED_FILE" ] && [ "$(head -n 1 "$WANTED_FILE")" = "remove 1" ]; then rm -f "$WANTED_FILE"; fi
+rm -f "$CTRL_DIR/${POOL_GONE_FILE}"
 first=yes
 if [ -e "$DROPIN_FILE" ]; then first=no; fi
 # Each file's text comes on stdin, in this order.
