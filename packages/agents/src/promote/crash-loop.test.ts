@@ -1,14 +1,15 @@
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
 import { recordServerAddress } from "../shared";
 import {
   CRASH_REASON,
   CrashLoopServer,
+  STUCK_REASON,
   withCrashLoop,
 } from "../shared/__fixtures__/crash-loop-server";
+import { recordApprovedControllerHash } from "../status/controllers";
 import { SERVER_IPV4 } from "../testing";
 import {
   commitOf,
@@ -146,13 +147,153 @@ describe("promote from a source with a crash-loop rollback (#557)", () => {
     expect(w.handler.requests[0]?.title).toBe("Roll prod back to its previous image");
   });
 
-  it("refuses while the server's image differs from the label for another reason", async () => {
-    const w = await world();
-    w.server.image = `ghcr.io/acme/shop@${BEFORE}`;
-    const error = await failure(w.run());
-    expect(error.message).toBe(
-      `staging's server runs ${BEFORE}, and the label opscrew-staging names ${STAGING_IMAGE}, so the label doesn't say what staging runs. Nothing was deployed.`,
-    );
+  describe("while the server has an image that never passed its deploy", () => {
+    /** Neither a plain promotion nor that image's digest goes through, and no hint offers it. */
+    async function refusesBoth(w: Awaited<ReturnType<typeof world>>, says: string) {
+      for (const digest of [undefined, BEFORE]) {
+        const error = await failure(w.run(digest === undefined ? {} : { digest }));
+        expect(error.message).toContain(says);
+        expect(error.hint).not.toContain(BEFORE);
+      }
+      await w.untouched();
+    }
+
+    it("refuses it while its deploy runs or after it failed", async () => {
+      const w = await world();
+      w.server.start(BEFORE);
+      await refusesBoth(w, "no record that its deploy finished");
+    });
+
+    it("refuses it on staging's first deploy, with no label yet", async () => {
+      const w = await world();
+      w.github.tags.delete("opscrew-staging");
+      w.server.start(BEFORE);
+      w.server.release = undefined;
+      const error = await failure(w.run({ digest: BEFORE }));
+      expect(error.message).toContain(BEFORE);
+      expect(error.hint).not.toContain(BEFORE);
+      await w.untouched();
+    });
+
+    it("refuses it once it runs there but nothing labelled it: its last checks may still run", async () => {
+      const w = await world();
+      w.server.finish(BEFORE);
+      await refusesBoth(w, "has not labelled it");
+    });
+
+    it("offers nothing while a fix is deployed after the server went back", async () => {
+      const w = await world();
+      w.server.goBack(STAGING_IMAGE, digestOf("older"));
+      w.server.resume();
+      w.server.start(BEFORE);
+      await refusesBoth(w, "no record that its deploy finished");
+    });
+
+    it("refuses the release it went back from while that one is deployed again", async () => {
+      const w = await world();
+      w.server.goBack(STAGING_IMAGE, BEFORE);
+      w.server.resume();
+      w.server.start(STAGING_IMAGE);
+      const error = await failure(w.run({ digest: STAGING_IMAGE }));
+      expect(error.message).toContain("no record that its deploy finished");
+      await w.untouched();
+    });
+
+    it("can't tell when the login can't read the server's record", async () => {
+      const w = await world();
+      w.server.start(BEFORE);
+      w.server.release = "unreadable";
+      expect((await failure(w.run())).message).toContain("OpsCrew couldn't ask staging's server");
+    });
+
+    it("still promotes the label from a server an older OpsCrew deployed to, saying so", async () => {
+      const w = await world();
+      w.server.release = undefined;
+      await w.run();
+      expect(w.handler.requests[0]?.title).toBe("Deploy the image staging runs to prod");
+
+      const other = await world();
+      other.server.start(BEFORE);
+      other.server.release = undefined;
+      expect((await failure(other.run({ digest: BEFORE }))).hint).not.toContain(BEFORE);
+      await other.run();
+      expect(other.github.dispatches[0]?.inputs).toMatchObject({ digest: STAGING_IMAGE });
+      const [request] = other.handler.requests as [ApprovalRequest];
+      expect(request.title).toBe("Deploy the image labelled opscrew-staging to prod");
+      expect(request.details).toContain("has no record of any finished deploy");
+    });
+  });
+
+  describe("when the release that runs crashed there", () => {
+    async function again() {
+      const w = await world();
+      w.server.goBack(STAGING_IMAGE, BEFORE);
+      w.server.resume();
+      w.server.finish(STAGING_IMAGE);
+      return w;
+    }
+
+    it("refuses a plain promotion of a release that was taken back and deployed again", async () => {
+      const w = await again();
+      const error = await failure(w.run());
+      expect(error.message).toContain(
+        `staging's crash-loop rollback went back from ${STAGING_IMAGE}`,
+      );
+      expect(error.hint).toContain(`--digest ${STAGING_IMAGE}`);
+      await w.untouched();
+    });
+
+    it("deploys it with --digest, and the approval and its hash say it", async () => {
+      const w = await again();
+      await w.run({ digest: STAGING_IMAGE });
+      const [request] = w.handler.requests as [ApprovalRequest];
+      expect(request.details).toContain(`crash-loop rollback went back from ${STAGING_IMAGE}`);
+
+      const plain = await world({ approve: () => false });
+      await failure(plain.run());
+      const approveHash = plain.handler.requests[0]?.planHash as string;
+      expect(request.planHash).not.toBe(approveHash);
+    });
+
+    it("does the same for one that crashes while the controller can't go back", async () => {
+      const w = await world();
+      w.server.stuck(STAGING_IMAGE);
+      const error = await failure(w.run());
+      expect(error.message).toContain("kept restarting");
+      expect(error.message).toContain(STUCK_REASON.slice(0, -1));
+      await w.untouched();
+      await w.run({ digest: STAGING_IMAGE });
+      expect(w.handler.requests[0]?.details).toContain("kept restarting");
+    });
+
+    it("doesn't offer the release it went back to when that one crashes too", async () => {
+      const w = await world();
+      w.server.goBack(STAGING_IMAGE, BEFORE);
+      w.server.stuck(BEFORE);
+      expect((await failure(w.run())).hint).not.toContain(BEFORE);
+      await w.run({ digest: BEFORE });
+      expect(w.handler.requests[0]?.details).toContain("kept restarting");
+    });
+
+    it("says it when prod goes back to a release staging took back", async () => {
+      const w = await world();
+      w.github.tags.set("opscrew-prod-previous", STAGING_IMAGE);
+      w.server.goBack(STAGING_IMAGE, BEFORE);
+      await w.run({ digest: STAGING_IMAGE });
+      const [request] = w.handler.requests as [ApprovalRequest];
+      expect(request.title).toBe("Roll prod back to its previous image");
+      expect(request.details).toContain(
+        `staging's crash-loop rollback went back from ${STAGING_IMAGE}`,
+      );
+    });
+  });
+
+  it("still asks the server while this computer has the approved recipe of a rollback the plan turned off", async () => {
+    const w = await world({ staging: (plan) => plan });
+    const paths = environmentPaths(w.deps.paths, "staging");
+    await recordApprovedControllerHash(paths, "crash-loop", "a".repeat(64));
+    w.server.goBack(STAGING_IMAGE, BEFORE);
+    expect((await failure(w.run())).message).toContain("crash-loop rollback went back from");
     await w.untouched();
   });
 
@@ -238,15 +379,5 @@ describe("promote from a source with a crash-loop rollback (#557)", () => {
     expect(w.handler.requests[0]?.details).toContain(
       "  the image staging runs (labelled opscrew-staging)",
     );
-  });
-
-  it("makes none for a source in the user's Portainer or on this computer either", async () => {
-    const { portainerPlan } = await import("../testing");
-    const w = await world({
-      staging: (plan) => DeployPlanSchema.parse({ ...plan, target: portainerPlan().target }),
-    });
-    // The target's parts differ then; what counts is that the server was never asked.
-    await w.run().catch(() => undefined);
-    expect(w.server.commands).toEqual([]);
   });
 });

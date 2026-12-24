@@ -2038,6 +2038,52 @@ describe("rollback after an automatic crash-loop rollback (#557)", () => {
     expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: b.digest });
   });
 
+  it("skips a release that crashed before, and says so", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, a: w, b: x, c: healthy } = await prodWorld({ plan });
+    const crash = world.deploy("d", 4);
+    world.label("prod", crash);
+    world.label("prod", healthy, true);
+    const server = new CrashLoopServer(x.digest);
+    world.services.remote = server.remote;
+    server.goBack(x.digest, w.digest);
+    server.goBack(crash.digest, healthy.digest);
+    await world.run();
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: w.digest });
+    expect(world.handler.requests[0]?.details).toContain(
+      `skips ${x.digest.slice(0, 19)}, which prod's crash-loop rollback took back`,
+    );
+  });
+
+  it("goes to the labelled release from a newer one that never passed its deploy", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, a, b, c } = await prodWorld({ plan });
+    world.label("prod", b);
+    world.label("prod", a, true);
+    const server = new CrashLoopServer(b.digest);
+    world.services.remote = server.remote;
+    server.start(c.digest);
+    expect(marks(await world.run({ list: true }))).toEqual([["running"], ["previous"], []]);
+    await world.run();
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: b.digest });
+    expect(world.handler.requests[0]?.details).toContain("no record that its deploy finished");
+  });
+
+  it("doesn't count an approval given while nobody could ask the server", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, c } = await prodWorld({ plan });
+    const server = new CrashLoopServer(c.digest);
+    world.services.remote = server.remote;
+    server.exitCode = 255;
+    await world.run();
+    const unread = world.handler.requests[0]?.planHash as string;
+    server.exitCode = 0;
+    const again = await prodWorld({ plan });
+    again.world.services.remote = server.remote;
+    const error = await failure(again.world.run({ approveHash: unread }));
+    expect(error.code).toBe("PLAN_NOT_APPROVED");
+  });
+
   it("asks no server without the controller", async () => {
     const { world, c } = await prodWorld({ plan: withoutSnapshots(prodPlan()) });
     const server = new CrashLoopServer(c.digest);

@@ -227,12 +227,39 @@ describe("the shared parts follow the image (FR-1539)", () => {
     server.goBack(DEV_IMAGE, digestOf("older"));
     const kept = await design("staging", { ...labelsOf(world), remote: server.remote });
     expect(names(kept.plan)).toEqual(["db", "cache"]);
-    expect(kept.warnings.join("\n")).toContain("staging does not run dev's image yet");
+    expect(kept.warnings.join("\n")).toContain("staging's crash-loop rollback went back from");
 
     server.exitCode = 255;
     const unread = await design("staging", { ...labelsOf(world), remote: server.remote });
     expect(names(unread.plan)).toEqual(["db", "cache"]);
     expect(unread.warnings.join("\n")).toContain("OpsCrew cannot tell whether staging runs");
+  });
+
+  it("keeps it after the source's rollback, and after both went back to one release (#557)", async () => {
+    for (const both of [false, true]) {
+      const { world, design } = await promotionFirst({
+        dev: DB_ONLY,
+        staging: WITH_CACHE,
+        prod: WITH_CACHE,
+      });
+      world.github.tags.set("opscrew-staging", DEV_IMAGE);
+      const servers = new Map<string, CrashLoopServer>();
+      for (const [name, ipv4] of [
+        ["dev", SERVER_IPV4],
+        ["staging", "203.0.113.99"],
+      ] as const) {
+        const paths = environmentPaths(world.deps.paths, name);
+        await world.writePlan(name, withCrashLoop(await readArtifact("plan", paths.files.plan)));
+        await recordServerAddress(paths, { ipv4 });
+        const server = new CrashLoopServer(DEV_IMAGE);
+        if (both || name === "dev") server.goBack(DEV_IMAGE, digestOf("older"));
+        servers.set(ipv4, server);
+      }
+      const remote = (host: string) => (servers.get(host) as CrashLoopServer).remote(host);
+      const kept = await design("staging", { ...labelsOf(world), remote });
+      expect(names(kept.plan)).toEqual(["db", "cache"]);
+      expect(kept.warnings.join("\n")).toContain("crash-loop rollback went back from");
+    }
   });
 
   describe("keeps the service when it cannot tell which image the environment runs", () => {

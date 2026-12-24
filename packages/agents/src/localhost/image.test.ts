@@ -256,8 +256,7 @@ describe("a localhost environment without the local runner (unchanged)", () => {
 describe("another environment whose crash-loop rollback took its release back (#557)", () => {
   /** dev on this computer runs prod's image; prod's controller went back to `EARLIER`. */
   const EARLIER = `sha256:${"e".repeat(64)}`;
-  async function crashed() {
-    const plan = localPlan({ environment: "dev", image: "registry" });
+  async function crashed(plan = localPlan({ environment: "dev", image: "registry" })) {
     const computer = new FakeComputer();
     const { deps } = await localProject(plan, computer, {
       environment: "dev",
@@ -284,6 +283,28 @@ describe("another environment whose crash-loop rollback took its release back (#
     server.exitCode = 255;
     expect(await resolve()).toMatchObject({ ref: `ghcr.io/acme/shop@${labelled}` });
     expect(deps.reporter.text()).toContain("couldn't ask prod's server");
+  });
+
+  it("starts an environment that builds its own image from the one prod's server runs", async () => {
+    const { deps, server, labelled, resolve } = await crashed(
+      devPlan(LOCAL_RUNNER, { railpack: true }),
+    );
+    server.goBack(labelled, EARLIER);
+    expect(await resolve()).toMatchObject({
+      ref: `ghcr.io/acme/shop@${EARLIER}`,
+      environment: "prod",
+    });
+    expect(deps.reporter.text()).toContain("so OpsCrew starts it from the image prod runs. The");
+    server.exitCode = 255;
+    expect(await resolve()).toMatchObject({ ref: `ghcr.io/acme/shop@${labelled}`, unread: true });
+    expect(deps.reporter.text()).toContain("starts it from the image labelled opscrew-prod.");
+  });
+
+  it("takes the labelled one while another is being deployed there, and says so", async () => {
+    const { deps, server, labelled, resolve } = await crashed();
+    server.start(EARLIER);
+    expect(await resolve()).toMatchObject({ ref: `ghcr.io/acme/shop@${labelled}`, unread: true });
+    expect(deps.reporter.text()).toContain("no record that its deploy finished");
   });
 });
 

@@ -663,6 +663,27 @@ describe("componentStatusReport with the deploys", () => {
     expect(report.lines).toContain("Deploys (read from the server and GitHub now):");
   });
 
+  it("never verified, and the server can't be asked: the labels' versions, and that (#557)", async () => {
+    const { deps, github } = await serverWorld();
+    github.tags.set("opscrew-prod", RUNNING);
+    github.tags.set("opscrew-prod-previous", BEFORE);
+    const services = { remote: shell("", 255).remote, deploys: github };
+    const noLogin = await createTestPhaseDeps({ runner: gitRunner(), clock: { now: () => NOW } });
+    for (const [on, given] of [
+      [deps, services],
+      [noLogin, { deploys: github }],
+    ] as const) {
+      const report = await componentStatusReport(on, withCrashLoop(testPlan({ deployed: true })), {
+        services: given,
+      });
+      expect(report.deploys?.running?.digest).toBe(RUNNING);
+      expect(report.lines).toContain("Deploys (read from GitHub now):");
+      expect(report.lines.join("\n")).toContain(
+        "These are the versions its last healthy deploys labelled: OpsCrew could not ask the server",
+      );
+    }
+  });
+
   it("an Access token's pause names its command, with no --undo", async () => {
     const { deps, github } = await serverWorld();
     const plan = testPlan({ deployed: true });
