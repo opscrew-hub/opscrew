@@ -501,10 +501,13 @@ until then the old one keeps running.
   whether the installed recipe hash matches your locally approved hash, when the controller last
   ran and why it waited, and recent actions from `.controllers/actions.log`. A refusal that lasts is
   recorded there when it starts and then once an hour. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
-  surface through your scheduled check or uptime report path. While several last, the scheduled check's
-  issue shows one of them (a crash loop first, then the servers on demand, then scaling), and the next
-  one when that is over; `npx opscrew status` shows each controller's newest one. The uptime report
-  says each one once, and again when it comes back.
+  reach you on the path `observability.check.runner` names:
+  - **GitHub's scheduled check (`actions`)** keeps one issue. While several alerts last, it shows one of
+    them (a crash loop first, then the servers on demand, then scaling), and the next one when that is
+    over. It also says when a controller doesn't run.
+  - **Cloudflare's uptime report (`cloudflare`)** posts each alert once to your webhook, the servers on
+    demand's too, and again when it comes back. It doesn't check whether the controllers run.
+  - **`npx opscrew status`** shows each controller's newest alert, and whether it runs, on both paths.
 - **When an alert closes:** a later run closes it once nothing is wrong and no scaling is due, for web
   copies and [workers](#workers-that-scale-on-their-queue) alike. After a copy that failed to start,
   that is when the next attempt works or the load (a worker's queue) has dropped. While a copy that
