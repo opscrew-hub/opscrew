@@ -3,8 +3,8 @@
  * systemd, not in Compose, so `snapshot.sh hold` doesn't stop it: `opscrew restore` stops its unit
  * before the restore and starts it once the data is back, only when it ran, under the restore's own
  * approval, through the way the login already becomes root on that server. While the data may be
- * partly changed the game stays stopped, and the hold says {@link GAME_RAN}, so the restore that
- * puts the data back starts it again.
+ * partly changed the game stays stopped, and the hold says that it ran, so the restore that puts
+ * the last of that data back starts it again.
  */
 import {
   type HostPrivilege,
@@ -14,17 +14,14 @@ import {
   setNativeGame,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { errorMessage, HOLD_FILE, OpsCrewError } from "@opscrew/core";
+import { errorMessage, HOLD_FILE, OpsCrewError, parseHold } from "@opscrew/core";
 import { IMAGES, linuxGsmService, START_LOCK } from "@opscrew/iac-templates";
 import { APP_SERVER, linuxGsmOf } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { loginShell } from "../shared/servers";
-import { hostFailure, READ_TIMEOUT_MS, type ScriptHost } from "./hosts";
+import type { ScriptHost } from "./hosts";
 import { readHold } from "./other-hold";
 import type { SnapshotRun } from "./run";
-
-/** What the restore's hold says when OpsCrew stopped the game for it: a restore's hold still. */
-const GAME_RAN = "restore";
 
 /** The game of a restore, as read before the approval. */
 export interface NativeGame {
@@ -71,7 +68,8 @@ export async function nativeGameOf(
     stop: nativeGameCommand(name, "stop", root),
     start: nativeGameCommand(name, "start", root),
   };
-  const ran = (await readHold(run, app)) === GAME_RAN;
+  const hold = parseHold((await readHold(run, app)) ?? "");
+  const ran = hold.by === "restore" && hold.game === true;
   if (privilege === "none" || privilege === "sudo-password") {
     if (state === "running") {
       throw new OpsCrewError(
@@ -93,19 +91,41 @@ export async function nativeGameOf(
   };
 }
 
-/** What the approval says of the game. */
-export function nativeGameLines(game: NativeGame): string[] {
+/**
+ * Refuses before a restore onto a replacement server (a rebuilt PostgreSQL's), whose deployment is
+ * still to come, while the game runs there. OpsCrew never brings a game there itself: the rebuild
+ * needs the app's container, which a native game doesn't have. A plan changed by hand could.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export function requireGameStopped(game: NativeGame | undefined): void {
+  if (game?.plan !== "restart") return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The game runs on the replacement server, and it must be stopped while its data is restored there. ${NOTHING_CHANGED}`,
+    { hint: `Stop it there with \`${game.commands.stop}\`, then run the restore again.` },
+  );
+}
+
+/** What the approval says of the game; `left` when an earlier restore's data stays unfinished. */
+export function nativeGameLines(game: NativeGame, left: boolean): string[] {
   const { unit, plan, commands } = game;
   const partly =
     "If the restore fails and the data may be partly changed, the game stays stopped until that data is put back, and OpsCrew says how.";
-  const said = {
+  const stays = {
+    restart: `The game stops: OpsCrew stops ${unit} before the restore, which disconnects its players. It stays stopped afterwards.`,
+    start: `The game (${unit}) is stopped since an earlier restore that didn't finish, and stays stopped.`,
+    leave: `The game (${unit}) is stopped, and stays stopped.`,
+  }[plan];
+  const starts = {
     restart: `The game stops: OpsCrew stops ${unit} before the restore, which disconnects its players, and starts it again once the data is back. It is down while the current data is copied and the snapshot is restored: usually a few minutes, longer for a large database. ${partly}`,
     start: `The game (${unit}) is stopped since an earlier restore that didn't finish. OpsCrew starts it again once the data is back. ${partly}`,
     leave: `The game (${unit}) is stopped, and OpsCrew leaves it stopped: start it after the restore with \`${commands.start}\` on its server.`,
   }[plan];
   return [
-    said,
-    "Until the restore ends, a deploy that starts stops with an error and changes nothing: run it again afterwards.",
+    left ? stays : starts,
+    left
+      ? "Deploys stay held too."
+      : "Until the restore ends, a deploy that starts stops with an error and changes nothing: run it again afterwards.",
     "OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
   ];
 }
@@ -140,25 +160,16 @@ async function setGame(run: SnapshotRun, game: NativeGame, action: "stop" | "sta
 }
 
 /**
- * Stops the game under the restore's hold as the approval said, and records in that hold that it
- * ran. Returns whether the restore starts it at its end.
+ * Stops the game under the restore's hold as the approval said, after `note` recorded in that hold
+ * that it ran. Returns whether the restore starts it at its end.
  * @throws OpsCrewError when it changed since the approval or did not stop (then started again):
  * no data was changed yet.
  */
 export async function stopNativeGame(
   run: SnapshotRun,
-  app: ScriptHost,
   game: NativeGame,
+  note: () => Promise<void>,
 ): Promise<boolean> {
-  const note = async () => {
-    const noted = await app.run(
-      `umask 077 && printf '%s\\n' ${GAME_RAN} > ${HOLD_FILE}`,
-      READ_TIMEOUT_MS,
-    );
-    if (noted.exitCode !== 0) throw hostFailure(run, app, noted, "note that the game ran");
-  };
-  // First: `snapshot.sh hold` emptied what the unfinished restore's hold said.
-  if (game.plan === "start") await note();
   const state = await readNativeGame(game.remote, run.plan.app.name);
   if (state === "changing" || state === "updating") throw busy(game.unit, state);
   if (state === "running" && game.plan !== "restart") {
@@ -211,8 +222,8 @@ function locked(lines: string): string {
   return `umask 077; mkdir -p .snapshots; exec 7> ${START_LOCK}; if ! flock -w 60 7; then echo "A deploy or another change of the app is running there." >&2; exit 1; fi; ${lines}`;
 }
 
-/** The hold's text, for a `case` whose first branch is a restore's own hold (or none). */
-const HOLDER = `case "$(cat ${HOLD_FILE} 2> /dev/null || true)" in "" | ${GAME_RAN})`;
+/** What the hold's first line says, for a `case` whose first branch is a restore's own (or none). */
+const HOLDER = `case "$(head -n 1 ${HOLD_FILE} 2> /dev/null || true)" in "" | restore)`;
 
 /**
  * What holds and releases the deploys of a native game's host without `snapshot.sh`: a restore's

@@ -381,8 +381,7 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
     held = "restore";
   } else if (heldLine.startsWith("held ")) {
     const rest = heldLine.slice("held ".length).trim();
-    const { by } = parseHold(rest);
-    held = by === "restore" || by === "unknown" ? by : rest;
+    held = rest === "" ? "restore" : parseHold(rest).by === "unknown" ? "unknown" : rest;
   }
 
   const activeHead = sections.ACTIVE_COPIES[0]?.trim() ?? "absent";

@@ -32,16 +32,16 @@ export function refuseOtherHold(text: string | undefined, flags: string): void {
   });
 }
 
-/** What {@link HOLD_FILE} says on `app`, or `undefined` when nothing holds the app. */
+/** Everything {@link HOLD_FILE} says on `app`, or `undefined` when nothing holds the app. */
 export async function readHold(run: SnapshotRun, app: ScriptHost): Promise<string | undefined> {
   const read = await app.run(
-    `if ${holdTest()}; then echo "held $(head -n 1 ${HOLD_FILE})"; fi`,
+    `if ${holdTest()}; then echo "held $(cat ${HOLD_FILE})"; fi`,
     READ_TIMEOUT_MS,
   );
   if (read.exitCode !== 0 || read.timedOut === true) {
     throw hostFailure(run, app, read, "see whether something else holds the app");
   }
-  return /^held ?(.*)$/m.exec(read.stdout)?.[1];
+  return /^held ?([\s\S]*)$/m.exec(read.stdout)?.[1]?.trim();
 }
 
 /** {@link refuseOtherHold} on what the app's server (`app`), or this computer, says now. */

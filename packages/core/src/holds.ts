@@ -162,9 +162,30 @@ app_waits() {
 `;
 }
 
-/** Who holds an app: what the first line of {@link HOLD_FILE} says. */
+/**
+ * A service whose data an unfinished `opscrew restore` may have left partly changed. `at` is, by
+ * `mark`:
+ * - `copy`: the id of the snapshot that restore took just before it changed the data;
+ * - `began`: when that restore began, its copy not known (it was cut off, or the server was silent);
+ * - `found`: when OpsCrew first saw a hold that names no service, as versions before this one wrote.
+ */
+export interface UnfinishedService {
+  server: string;
+  service: string;
+  mark: "copy" | "began" | "found";
+  /** `20261107T120000Z`, for `copy` the snapshot's id. */
+  at: string;
+}
+
+/** Who holds an app: what {@link HOLD_FILE} says. */
 export type AppHold =
-  | { by: "restore" }
+  | {
+      by: "restore";
+      /** The services whose data must still go back; absent when the hold names none. */
+      unfinished?: UnfinishedService[];
+      /** The restore stopped a running native game, which starts once all of them are back. */
+      game?: true;
+    }
   | { by: "rotation" | "move" | "promotion" | "encryption"; id: string }
   /** Something this version of OpsCrew doesn't know. */
   | { by: "unknown" };
@@ -195,10 +216,84 @@ export const LOCKED_HOLD_ID = "locked";
 /** What each holder's id may hold: a plan's hash, a run's id or a time. */
 const HOLD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-/** The hold that `text`, the contents of {@link HOLD_FILE}, says. An empty file is a restore's. */
+/** The character between a service and {@link UnfinishedService.at} in {@link HOLD_FILE}, by mark. */
+const MARKS = { copy: "=", began: "@", found: "+" } as const;
+
+/** One unfinished service in {@link HOLD_FILE}: `<server>:<service>=<copy>`, no shell word special. */
+const UNFINISHED = /^([a-z][a-z0-9-]*):([A-Za-z0-9][A-Za-z0-9._-]*)([=@+])([0-9A-Za-z]{1,64})$/;
+
+/**
+ * What {@link HOLD_FILE} says while a restore holds the app: `restore` on the first line, which is
+ * all that other scripts read, then `game` and each unfinished service, one a line.
+ */
+export function restoreHoldText(
+  unfinished: readonly UnfinishedService[],
+  o: { game?: boolean } = {},
+): string {
+  const lines = unfinished.map(
+    ({ server, service, mark, at }) => `${server}:${service}${MARKS[mark]}${at}`,
+  );
+  if (!lines.every((line) => UNFINISHED.test(line))) {
+    throw new Error("A restore's hold names a service in a form no script could read back");
+  }
+  return ["restore", ...(o.game === true ? ["game"] : []), ...lines, ""].join("\n");
+}
+
+/** The words after `restore` in {@link HOLD_FILE}; a word cut short or unknown is left out. */
+function restoreHold(words: readonly string[]): AppHold {
+  const unfinished = words.flatMap((word): UnfinishedService[] => {
+    const [, server = "", service = "", sign, at = ""] = UNFINISHED.exec(word) ?? [];
+    if (sign === undefined) return [];
+    const mark = sign === MARKS.copy ? "copy" : sign === MARKS.began ? "began" : "found";
+    return [{ server, service, mark, at }];
+  });
+  return {
+    by: "restore",
+    ...(unfinished.length === 0 ? {} : { unfinished }),
+    ...(words.includes("game") ? { game: true as const } : {}),
+  };
+}
+
+/** `20261107T120000Z` as `2026-11-07 12:00 UTC`. */
+function timeWords(at: string): string {
+  return at.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)\d\dZ$/, "$1-$2-$3 $4:$5 UTC");
+}
+
+/**
+ * How each of `unfinished` goes back, one text for the services of a server with the same copy:
+ * `on server data, \`opscrew restore 20261107T120000Z\` (db)`. `flags` and `extra` follow the id
+ * in the command, `where` names a server.
+ */
+export function unfinishedCommands(
+  unfinished: readonly UnfinishedService[],
+  o: { flags?: string; extra?: string; where?: (server: string) => string } = {},
+): string[] {
+  const { flags = "", extra = "" } = o;
+  const where =
+    o.where ?? ((server) => `on ${server === "app" ? "the app's server" : `server ${server}`}`);
+  const groups = new Map<string, UnfinishedService[]>();
+  for (const each of unfinished) {
+    const key = `${each.server} ${each.mark === "copy" ? "=" : "<"} ${each.at}`;
+    groups.set(key, [...(groups.get(key) ?? []), each]);
+  }
+  return [...groups.values()].map((group) => {
+    const { server, mark, at } = group[0] as UnfinishedService;
+    const names = group.map((each) => each.service).join(", ");
+    return mark === "copy"
+      ? `${where(server)}, \`opscrew restore ${at}${flags}${extra}\` (${names})`
+      : `${where(server)}, a snapshot of ${names} from before ${timeWords(at)} (\`opscrew snapshot list${flags}\` shows them, then \`opscrew restore <id>${flags}${extra}\`)`;
+  });
+}
+
+/**
+ * The hold that `text`, the contents of {@link HOLD_FILE}, says. An empty file is a restore's that
+ * names no service, and so is a bare `restore`.
+ */
 export function parseHold(text: string): AppHold {
   const line = text.trim();
-  if (line === "" || line === "restore") return { by: "restore" };
+  if (line === "") return { by: "restore" };
+  const words = line.split(/\s+/);
+  if (words[0] === "restore") return restoreHold(words.slice(1));
   const [by = "", id = "", ...rest] = line.split(" ");
   if (
     (by === "rotation" || by === "move" || by === "promotion" || by === "encryption") &&
@@ -267,7 +362,7 @@ export function describeHold(hold: AppHold, flags = ""): { who: string; end: str
     case "restore":
       return {
         who: "A restore",
-        end: `Finish it with \`opscrew restore <id>${flags}\`, or run \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead), then try again.`,
+        end: `${hold.unfinished === undefined ? `Finish it with \`opscrew restore <id>${flags}\`, or run` : `Its data still has to go back: ${unfinishedCommands(hold.unfinished, { flags }).join("; ")}. Or, once you know that the data is whole, run`} \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead), then try again.`,
       };
     case "rotation":
       return {

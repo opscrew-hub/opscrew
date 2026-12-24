@@ -3,7 +3,14 @@
  * the user's Portainer (024 plan.md 6., FR-2404): which parts go back, the version check, the
  * stop-only services' images, and the destroy-grade approval bound to the snapshot's hash.
  */
-import { canonicalJson, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  canonicalJson,
+  listText,
+  OpsCrewError,
+  restoreHoldText,
+  sha256Hex,
+  type UnfinishedService,
+} from "@opscrew/core";
 import { type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -243,13 +250,15 @@ export interface RestoreApproval {
   relogins?: readonly Relogin[];
   /** A native LinuxGSM game (093), which the restore stops and starts again. */
   game?: NativeGame;
+  /** What an earlier restore left unfinished that this one doesn't put back, and its words. */
+  left?: { services: readonly UnfinishedService[]; text: string };
 }
 
 /**
  * The SHA-256 the restore's approval is bound to: the environment, the snapshot's id, the services
  * put back on each machine, each machine's `about.json` bytes, where the copy comes from, and each
- * restored service rotated since with the generations it goes from and to (no value), and what the
- * restore does with a native game's unit.
+ * restored service rotated since with the generations it goes from and to (no value), what the
+ * restore does with a native game's unit, and the services an earlier restore leaves unfinished.
  */
 export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
   return sha256Hex(
@@ -277,6 +286,11 @@ export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
       ...(input.game === undefined
         ? {}
         : { game: { unit: input.game.unit, plan: input.game.plan } }),
+      ...(input.left === undefined
+        ? {}
+        : {
+            unfinished: restoreHoldText(input.left.services.map((each) => ({ ...each, at: "0" }))),
+          }),
     }),
   );
 }
@@ -339,10 +353,11 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
             : "This approval transfers the selected encrypted backup. After transfer, a separate approval names the archive checksum before its data is restored.",
         ]
       : input.game !== undefined
-        ? nativeGameLines(input.game)
+        ? nativeGameLines(input.game, input.left !== undefined)
         : [
             "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
           ]),
+    ...(input.left === undefined ? [] : [input.left.text]),
     ...(holders.length > 1
       ? [
           "If the restore fails on one machine, OpsCrew puts back what it restored on the others too, under this approval.",
