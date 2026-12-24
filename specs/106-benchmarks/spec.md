@@ -67,8 +67,7 @@ database, and end in figures without a meaning.
   that was healthy stops answering. What was measured until then is reported.
 - **FR-10607:** Everything the run brought is removed: containers, volumes, images it pulled, tools and
   files. That also holds when a test fails, the connection drops or the user presses Ctrl+C. After a
-  power cut the next OpsCrew command that reads the server says what is left, and `benchmark` removes
-  it. Nothing that was there before is removed, also when it has the same name.
+  power cut `advise` and `benchmark` say what is left, and `benchmark` removes it. Nothing that was there before is removed, also when it has the same name.
 - **FR-10608:** It never runs beside a deploy, a restore, a rotation, a move or another benchmark, and
   each of those refuses while it runs, saying when it ends.
 
