@@ -20,6 +20,7 @@ import type {
   UserScale,
 } from "@opscrew/plan-schema";
 import { DATABASE_KINDS, MAIL_SERVER_NEEDS, serviceOf } from "@opscrew/plan-schema";
+import type { BenchmarkReport } from "../benchmark/report";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
 import { AGENT_TOTAL_MEMORY_MB } from "../provision/agent";
 import { appMemoryMb, type MemoryLimit, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
@@ -125,6 +126,27 @@ export function containersText(sizing: Pick<Sizing, "components">): string {
     ...(processes.cron.some((job) => job.enabled) ? ["its cron jobs"] : []),
     ...names,
   ]);
+}
+
+/** The figures of a benchmark a server's size is judged by, and what follows each number. */
+const SIZE_FIGURES: Record<string, string> = {
+  "cpu-one.rate": "rounds of a fixed calculation a second on one core",
+  "cpu-all.rate": "on all cores",
+  "disk.random-read": "random reads a second from the disk",
+  "disk.synced-write": "writes a second that wait until the disk has them",
+};
+
+/** What `report` measured on the server, in a sentence for the option that proposes it (106). */
+export function benchmarkText(report: BenchmarkReport): string {
+  const said = Object.entries(SIZE_FIGURES).flatMap(([id, words]) => {
+    const figure = report.figures.find((one) => one.id === id);
+    return figure === undefined
+      ? []
+      : [`${Math.round(figure.value).toLocaleString("en-US")} ${words}`];
+  });
+  return `Its benchmark of ${report.startedAt.slice(0, 10)} (run ${report.runId}) ${
+    said.length === 0 ? "didn't measure its CPU or disk" : `measured ${listText(said)}`
+  }.`;
 }
 
 /** How the server runs {@link containersText}: `running the app with Docker Compose behind Caddy`. */

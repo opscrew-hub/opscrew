@@ -4,8 +4,18 @@ import path from "node:path";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { inEnvironment } from "../advise/__fixtures__/environment";
+import { recordOwnServer } from "../shared/server-record";
 import { snapshotWorld, splitStagingPlan } from "../snapshot/__fixtures__/world";
-import { BENCHMARK_START, BenchmarkTestServer, SERVER_IPV4, testPlan } from "../testing";
+import {
+  BENCHMARK_START,
+  BenchmarkTestServer,
+  createTestPhaseDeps,
+  ED25519_FINGERPRINT,
+  OWN_IPV4,
+  ownRunner,
+  SERVER_IPV4,
+  testPlan,
+} from "../testing";
 import { ServerBusyError } from "./refusal";
 import {
   type BenchmarkOptions,
@@ -239,6 +249,24 @@ describe("a benchmark", () => {
     await expect(run({ previous: { ...previous, serverId: "f".repeat(32) } })).rejects.toThrow(
       /is of another server/,
     );
+  });
+});
+
+describe("the user's own server", () => {
+  it("needs a login that becomes root, before anything is asked", async () => {
+    const deps = await createTestPhaseDeps({ runner: ownRunner(), clock });
+    await recordOwnServer(deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "me",
+      agent: true,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    const offer = (login: "docker" | "sudo" | "root") =>
+      offerBenchmark(deps, { services: { remote: new BenchmarkTestServer(login).remote } });
+    await expect(offer("docker")).rejects.toThrow(/can't run sudo without a password/);
+    expect((await offer("sudo")).file.tests.length).toBeGreaterThan(0);
+    expect((await offer("root")).file.tests.length).toBeGreaterThan(0);
   });
 });
 

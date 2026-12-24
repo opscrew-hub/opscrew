@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ProposalSchema, recordServerAddress } from "@opscrew/agents";
 import {
+  BenchmarkTestServer,
+  benchmarkReport,
   figuresOutput,
   figuresRemote,
   makeRequirements,
@@ -39,7 +41,7 @@ afterEach(async () => {
  * A deployed Hetzner cx23 without backups, important data in the interview; its server answers
  * the figures command and fails every other command with ssh's message naming its address.
  */
-async function deployedProject(plan?: DeployPlan) {
+async function deployedProject(plan?: DeployPlan, benchmark?: BenchmarkTestServer) {
   const env = { OPSCREW_HOME: path.join(dir, "home"), GITHUB_TOKEN };
   const paths = resolveProjectPaths(dir, { env });
   const base = testPlan({ deployed: true, userSecret: false });
@@ -62,7 +64,18 @@ async function deployedProject(plan?: DeployPlan) {
   await mkdir(path.dirname(paths.files.deployKey), { recursive: true });
   await writeFile(paths.files.deployKey, "placeholder for the deploy key file\n");
   // 92% of 4 GB in use, the web process well under its limit.
-  const remote = figuresRemote(figuresOutput("shop", { memory: 0.92 }));
+  const figures = figuresRemote(figuresOutput("shop", { memory: 0.92 }));
+  const remote: typeof figures = (host) => {
+    const other = figures(host);
+    return {
+      host,
+      run: (command, options) =>
+        benchmark !== undefined &&
+        /opscrew-host: (benchmark-look|privilege)/.test(`${command}${options?.input ?? ""}`)
+          ? benchmark.remote(host).run(command, options)
+          : other.run(command, options),
+    };
+  };
   // GitHub: no alert, the token expires in 3 days, and the pull requests fail with an answer that
   // quotes the token (it reaches the output only through the error's message, redacted).
   const github = fakeFetch(
@@ -151,6 +164,29 @@ describe("opscrew advise", () => {
     expect(report.checked).toContain("the plan");
     expect(report.suggestMonitoring).toBe(true);
     expectNoLeak(ctx.output + ctx.errors);
+  });
+
+  it("--benchmark uses a report made elsewhere, of this server only (feature 106)", async () => {
+    const server = new BenchmarkTestServer();
+    const { ctx } = await deployedProject(undefined, server);
+    const file = path.join(dir, "report.json");
+    const report = benchmarkReport({ "disk.synced-write": 42 }, { cliVersion: "0.0.1" });
+    await writeFile(file, JSON.stringify(report));
+    expect(await main(argv("advise", "--benchmark", "report.json"), ctx), ctx.errors).toBe(0);
+    expect(ctx.output).toContain("size.app.slow-disk");
+    expect(ctx.output).toContain("42 per second");
+    expectNoLeak(ctx.output + ctx.errors);
+
+    const refused = async (text: string) => {
+      const next = (await deployedProject(undefined, server)).ctx;
+      await writeFile(file, text);
+      expect(await main(argv("advise", "--benchmark", "report.json"), next)).not.toBe(0);
+      return next.errors;
+    };
+    expect(await refused(JSON.stringify({ ...report, serverId: "f".repeat(32) }))).toContain(
+      "of none of this app's servers as they are now",
+    );
+    expect(await refused("{}")).toContain("report");
   });
 
   it("--apply writes a plan proposal into the plan and says to run provision", async () => {

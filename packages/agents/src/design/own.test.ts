@@ -9,11 +9,13 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { writeBenchmarkStore } from "../benchmark/store";
 import { recordOwnServerAnswers } from "../interview";
 import { type OwnServerFacts, ownServerConnector } from "../providers";
 import { recordOwnServer } from "../shared";
 import {
   autoBuild,
+  benchmarkReport,
   createTestPhaseDeps,
   euCatalog,
   makeFacts,
@@ -416,6 +418,30 @@ const answers = (reachable: boolean, serve: "tunnel" | "proxy" | "dns-only" = "t
 });
 
 describe("runDesign for a server the user owns", () => {
+  it("names a benchmark's figures of the last year while the server is the same (feature 106)", async () => {
+    const facts: OwnServerFacts = { ...BIG, arch: "amd64", vcpus: 2, memoryGb: 3.7 };
+    const report = benchmarkReport(
+      { "cpu-one.rate": 1234.4, "disk.synced-write": 87, "wake.worst": 40 },
+      { startedAt: "2026-10-01T08:00:00.000Z" },
+    );
+    const summaryWith = async (reports: (typeof report)[]) => {
+      const deps = await setup(ownRequirements());
+      await recordOwnServerAnswers(deps.paths, answers(true));
+      if (reports.length > 0) await writeBenchmarkStore(deps.paths, { internet: [], reports });
+      return (await runDesign(deps, { ownServer: { facts } })).chosen.summary;
+    };
+    const plain = await summaryWith([]);
+    expect(plain).not.toContain("benchmark");
+    const measured = await summaryWith([report]);
+    expect(measured).toContain(
+      "Its benchmark of 2026-10-01 (run 0123456789ab) measured 1,234 rounds of a fixed calculation a second on one core and 87 writes a second that wait until the disk has them.",
+    );
+    // Another machine's report, or an extra server's, changes nothing.
+    const hardware = { ...report.hardware, cores: 8 };
+    expect(await summaryWith([{ ...report, hardware }])).toBe(plain);
+    expect(await summaryWith([{ ...report, server: "data" }])).toBe(plain);
+  });
+
   it("writes an own-server plan from the inspected facts and the interview's answers", async () => {
     const deps = await setup(ownRequirements());
     await recordOwnServerAnswers(deps.paths, answers(true));

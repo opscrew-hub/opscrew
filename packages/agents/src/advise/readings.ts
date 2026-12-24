@@ -8,7 +8,7 @@ import { type CloudflareClient, cloudflareConnector } from "@opscrew/connector-c
 import type { GitHubClient } from "@opscrew/connector-github";
 import { readCanaryStatus } from "@opscrew/connector-ssh-host";
 import type { CheckResult, UserFacingError } from "@opscrew/contracts";
-import { errorText, isUserFacingError, listText } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import { CHECK_LABEL } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -23,6 +23,10 @@ import {
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import { couldNotRun, runHostChecks } from "@opscrew/secops";
+import { knownReport } from "../benchmark/known";
+import { benchmarkServer, readBenchmarkFacts } from "../benchmark/look";
+import type { BenchmarkReport } from "../benchmark/report";
+import { readBenchmarkStore } from "../benchmark/store";
 import type { PhaseDeps } from "../context";
 import { extraCatalogs } from "../design/run";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -44,6 +48,7 @@ import {
   hasDeployment,
   lastHostSetup,
   lastServerSetup,
+  serverWords,
 } from "../shared";
 import { appServers } from "../shared/servers";
 import { otherAppsOnServer } from "../shares/guard";
@@ -84,6 +89,8 @@ export interface ReadingsOptions {
   resolveTxt?: TxtResolver;
   /** Whether OpsCrew can create servers on demand (default: `ON_DEMAND_BUILT`). */
   onDemand?: boolean;
+  /** `--benchmark`: a report fetched elsewhere, beside those kept on this computer. */
+  benchmark?: BenchmarkReport;
 }
 
 /** One source's lines for the report: what was read, and what couldn't be, with why. */
@@ -758,6 +765,60 @@ async function readEmailDns(
 }
 
 /**
+ * Each server's benchmark of the last year, kept on this computer or given with `--benchmark`,
+ * while the server is the one it measured: only a server with such a report is looked at.
+ * @throws OpsCrewError `INVALID_INPUT` when the report given is of none of the servers.
+ */
+async function readBenchmarks(
+  deps: PhaseDeps,
+  names: readonly string[],
+  options: ReadingsOptions,
+): Promise<Lines & { benchmarks: Record<string, BenchmarkReport> }> {
+  const { benchmark: given, services } = options;
+  const { reports } = await readBenchmarkStore(deps.paths);
+  const benchmarks: Record<string, BenchmarkReport> = {};
+  const lines: Lines = { checked: [], notRead: [] };
+  for (const name of names) {
+    const known = [
+      ...reports.filter((report) => report.server === name),
+      ...(given === undefined ? [] : [given]),
+    ];
+    if (known.length === 0) continue;
+    const what = `the benchmark of ${serverWords(name)}`;
+    const { value: facts, notRead } = await attempt(deps, what, async () =>
+      readBenchmarkFacts(deps, await benchmarkServer(deps, name, services)),
+    );
+    lines.notRead.push(...notRead);
+    if (facts?.serverId === undefined) continue;
+    const report = knownReport(
+      known,
+      {
+        serverId: facts.serverId,
+        cpu: facts.cpu.model,
+        cores: facts.cpu.cores,
+        memoryMb: facts.memory.totalBytes / 1024 ** 2,
+      },
+      deps.clock.now(),
+    );
+    if (report === undefined) continue;
+    benchmarks[name] = report;
+    lines.checked.push(`${what} of ${report.startedAt.slice(0, 10)}`);
+  }
+  if (
+    given !== undefined &&
+    lines.notRead.length === 0 &&
+    !Object.values(benchmarks).some((report) => report.runId === given.runId)
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The report given with --benchmark is of none of this app's servers as they are now, or it is more than a year old.",
+      { hint: "Leave --benchmark out, or run `opscrew benchmark` for a new report." },
+    );
+  }
+  return { ...lines, benchmarks };
+}
+
+/**
  * Everything advise's rules read about `plan`'s environment, read-only: per server its figures now
  * (as `status` reads them) and its 14 days from the self-hosted stack, `secure`'s host checks, the
  * plan (each server OpsCrew created as provision last rendered it), the interview's answers, the
@@ -806,6 +867,7 @@ export async function readAdvice(
     emailDns,
     autoscaler,
     canary,
+    benchmarks,
   ] = await Promise.all([
     priceLists(deps, deployedPlan, requirements.value),
     Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
@@ -820,6 +882,7 @@ export async function readAdvice(
     readEmailDns(deps, deployedPlan, options.resolveTxt),
     readScaling(deps, plan, services, flags),
     readCanary(deps, plan, services, flags),
+    readBenchmarks(deps, names, options),
   ]);
   const read: Lines[] = [
     requirements,
@@ -835,6 +898,7 @@ export async function readAdvice(
     emailDns,
     autoscaler,
     canary,
+    benchmarks,
   ];
   const readings: Readings = {
     at: at.toISOString(),
@@ -872,6 +936,9 @@ export async function readAdvice(
     ...(replicas.replicas.length === 0 ? {} : { replicas: replicas.replicas }),
     ...(autoscaler.value === undefined ? {} : { autoscaler: autoscaler.value }),
     ...(canary.value === undefined ? {} : { canary: canary.value }),
+    ...(Object.keys(benchmarks.benchmarks).length === 0
+      ? {}
+      : { benchmarks: benchmarks.benchmarks }),
     ...(onDemand ? { onDemand } : {}),
     notRead: read.flatMap((r) => r.notRead),
     flags,

@@ -11,6 +11,7 @@ import {
   type BenchmarkRemoval,
   BenchmarkRunIdSchema,
   benchmarkPlanHash,
+  probePrivilege,
   REPORT_WAIT_SECONDS,
   readBenchmark,
   runningBenchmark,
@@ -135,6 +136,7 @@ export async function offerBenchmark(
   }
   const server = await benchmarkServer(deps, options.server, options.services);
   requireNoMove(server.plan);
+  await requireRoot(server);
   const facts = await readBenchmarkFacts(deps, server);
   if (facts.running !== undefined) {
     const { id, ends } = facts.running;
@@ -170,6 +172,18 @@ export async function offerBenchmark(
     reportWaitsSeconds: REPORT_WAIT_SECONDS,
   });
   return { server, choice, file, text: planText(file, choice.plan) };
+}
+
+/** Refuses a login that can't become root, before the user approves a run that couldn't start. */
+async function requireRoot(server: BenchmarkServer): Promise<void> {
+  const privilege = await probePrivilege(server.remote);
+  if (privilege === "root" || privilege === "sudo") return;
+  if (privilege === "docker" && server.rootImage !== undefined) return;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    "OpsCrew's login on the server is not root and can't run sudo without a password, which a benchmark needs: its runner limits what the tests may use, and removes them.",
+    "Give the login passwordless sudo, or name root (or a user that has it) in `opscrew interview`.",
+  );
 }
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

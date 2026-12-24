@@ -509,6 +509,8 @@ export interface ProvisionResult {
   hostPlanHash?: string;
   /** A server the user owns: true when this run applied host changes. */
   hostApplied?: boolean;
+  /** This run created the app's server, or was the first to set up the user's own. */
+  newServer?: boolean;
   /**
    * With `--plan-only`, leaving home: the host plan that removes the address updater while it still
    * has to run, and the deletion of the updater's records, which needs the app's name typed.

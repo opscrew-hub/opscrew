@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import type { BenchmarkPlan, BenchmarkTest } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { RunNoteSchema } from "../benchmark/report";
+import { type BenchmarkReport, BenchmarkReportSchema, RunNoteSchema } from "../benchmark/report";
 
 type Steps = Record<string, string>;
 const RECORDED: Record<string, Steps> & { service: Record<string, Steps> } = JSON.parse(
@@ -205,4 +205,57 @@ export class BenchmarkTestServer {
     if (forget !== "") this.logs.delete(forget);
     return lines.join("\n");
   }
+}
+
+/** A report of {@link BenchmarkTestServer}'s hardware with these figures (value, or low to high). */
+export function benchmarkReport(
+  figures: Record<string, number | [number, number, number]>,
+  overrides: Partial<BenchmarkReport> = {},
+): BenchmarkReport {
+  const at = new Date(BENCHMARK_START * 1000).toISOString();
+  return BenchmarkReportSchema.parse({
+    kind: "opscrew-benchmark-report",
+    schemaVersion: 1,
+    cliVersion: "0.0.0-test",
+    runId: "0123456789ab",
+    app: "shop",
+    environment: "prod",
+    serverId: LOOK.serverid,
+    server: "app",
+    hardware: {
+      cpu: "AMD EPYC-Rome Processor",
+      cores: 2,
+      memoryMb: 3819,
+      arch: "amd64",
+      virtualization: "kvm",
+    },
+    planHash: "0".repeat(64),
+    startedAt: at,
+    endedAt: at,
+    outcome: "completed",
+    reason: null,
+    figures: Object.entries(figures).map(([id, given]) => {
+      const [low, value, high] = typeof given === "number" ? [given, given, given] : given;
+      return {
+        id,
+        test: id.split(".")[0],
+        title: `Test: ${id}`,
+        value,
+        unit: "per second",
+        higherIsBetter: true,
+        low,
+        high,
+        runs: 3,
+        meaning: "What it means.",
+        verdict: null,
+        comparableWith: "0123456789abcdef",
+      };
+    }),
+    skipped: [],
+    stealPercent: 0,
+    udpErrors: 0,
+    internet: { measured: false, message: "Not measured." },
+    cleanup: { complete: true, left: [] },
+    ...overrides,
+  });
 }

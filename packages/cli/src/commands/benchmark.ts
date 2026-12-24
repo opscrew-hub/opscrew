@@ -4,6 +4,7 @@ import {
   BENCHMARK_FILE_VERSION,
   BENCHMARK_JOBS,
   type BenchmarkOptions,
+  type BenchmarkReport,
   type BenchmarkResult,
   benchmarkServer,
   describeFacts,
@@ -12,6 +13,7 @@ import {
   INTERNET_TERMS,
   INTERNET_TESTS_A_DAY,
   offerBenchmark,
+  type PhaseDeps,
   parseJobs,
   parseReport,
   parseRunId,
@@ -104,16 +106,19 @@ function checkFlags(flags: BenchmarkFlags, hashes: readonly string[]): void {
   }
 }
 
-/** The report given with `--previous`. */
-async function previousReport(ctx: CliContext, file: string | undefined) {
-  if (file === undefined) return {};
+/** The report in `file`, given with `flag` (`--previous`, advise's `--benchmark`). */
+export async function readReportFile(
+  ctx: CliContext,
+  file: string,
+  flag: string,
+): Promise<BenchmarkReport> {
   const text = await readFile(path.resolve(ctx.cwd, file), "utf8").catch((cause: unknown) => {
     throw new OpsCrewError("INVALID_INPUT", `OpsCrew can't read ${file}.`, {
-      hint: "Give --previous the file of an earlier report, as `opscrew benchmark --json` printed it.",
+      hint: `Give ${flag} the file of a report, as \`opscrew benchmark --json\` printed it.`,
       cause,
     });
   });
-  return { previous: parseReport(text) };
+  return parseReport(text);
 }
 
 /** The error as a script or the hosted dashboard reads it. */
@@ -142,6 +147,49 @@ function printReport(ctx: CliContext, json: boolean, { report, details }: Benchm
   for (const detail of details) ctx.reporter.warn(detail);
 }
 
+/** Follows a run of this computer that was cut off, else plans one, asks and runs it. */
+async function measure(
+  ctx: CliContext,
+  deps: PhaseDeps,
+  options: BenchmarkOptions,
+): Promise<BenchmarkResult> {
+  const stop = stopSignal(ctx);
+  try {
+    const running: BenchmarkOptions = { ...options, signal: stop.signal };
+    return (
+      (await resumeBenchmark(deps, running)) ??
+      (await runBenchmark(deps, await offerBenchmark(deps, running), running))
+    );
+  } finally {
+    stop.release();
+  }
+}
+
+/**
+ * The interview's offer (FR-10617): measures the user's own server once they answered yes. The
+ * interview is through by then, so nothing here fails it: a refusal or an error is a warning.
+ */
+export async function measureAfterInterview(
+  ctx: CliContext,
+  deps: PhaseDeps,
+  options: { internet: boolean; flag: string },
+): Promise<void> {
+  const services = servicesOf(ctx).benchmark;
+  try {
+    const result = await measure(ctx, deps, {
+      ...(options.internet ? { internet: true } : {}),
+      ...(services === undefined ? {} : { services }),
+    });
+    printReport(ctx, false, result);
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    const hint = error.hint === undefined ? "" : ` ${error.hint}`;
+    ctx.reporter.warn(
+      `The server was not measured: ${error.message}${hint} Your answers are saved; \`opscrew benchmark${options.flag}\` measures it at any time.`,
+    );
+  }
+}
+
 async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
   const json = flags.json === true;
   const hashes = checkApproveFlags("benchmark", flags, "opscrew benchmark --plan-only");
@@ -168,7 +216,9 @@ async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
     ...(flags.for === undefined ? {} : { jobs: parseJobs(flags.for) }),
     ...(flags.internet === true ? { internet: true } : {}),
     ...(flags.runId === undefined ? {} : { runId: parseRunId(flags.runId) }),
-    ...(await previousReport(ctx, flags.previous)),
+    ...(flags.previous === undefined
+      ? {}
+      : { previous: await readReportFile(ctx, flags.previous, "--previous") }),
   };
   const fetched = flags.fetch === undefined ? undefined : parseRunId(flags.fetch);
   const stopped = typeof flags.stop === "string" ? parseRunId(flags.stop) : undefined;
@@ -253,15 +303,7 @@ async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
     return;
   }
 
-  const stop = stopSignal(ctx);
-  let result: BenchmarkResult | undefined;
-  try {
-    const running: BenchmarkOptions = { ...options, signal: stop.signal };
-    result = await resumeBenchmark(deps, running);
-    result ??= await runBenchmark(deps, await offerBenchmark(deps, running), running);
-  } finally {
-    stop.release();
-  }
+  const result = await measure(ctx, deps, options);
   printReport(ctx, json, result);
   if (result.report.outcome !== "completed") throw new CliExit(REFUSED_EXIT_CODE);
 }
