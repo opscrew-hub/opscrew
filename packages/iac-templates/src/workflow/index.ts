@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash, Compose and GitHub Actions syntax, not JavaScript templates.
 
-import { NOT_DEPLOYED_REASONS, OpsCrewError } from "@opscrew/core";
+import { closedTest, NOT_DEPLOYED_REASONS, OpsCrewError } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
@@ -171,10 +171,10 @@ import {
   appEnvWrite,
   appFolder,
   appHoldCommands,
-  CLOSED_MARKER_PREFIX,
   CLOSED_NOTICE_PREFIX,
   CONTROLLERS_DIR,
   canaryRollbackCommands,
+  closedMarkerRead,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
   copyServerSwitchCommands,
@@ -1043,23 +1043,9 @@ function startStep(
           ...(said ? [`      ${inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move))}`] : []),
           "    fi",
           ...(canClose(plan)
-            ? hasRemoteAppCopies(plan)
-              ? [
-                  `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then`,
-                  '      echo "closed=true" >> "$GITHUB_OUTPUT"',
-                  `      sed -n ${shellQuote(`s/^${CLOSED_MARKER_PREFIX}/closed_marker=/p`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_OUTPUT"`,
-                  // The page, for the web copies behind a load balancer ({@link copyClosedPage}).
-                  ...(balancedCopies(plan).length === 0
-                    ? []
-                    : [
-                        `      ${reach.sh} -s > "$RUNNER_TEMP/${CLOSED_PAGE_TEMP}" <<'REMOTE'`,
-                        ...remote(closedPageRead(plan)),
-                      ]),
-                  "    fi",
-                ]
-              : [
-                  `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then echo "closed=true" >> "$GITHUB_OUTPUT"; fi`,
-                ]
+            ? [
+                `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then echo "closed=true" >> "$GITHUB_OUTPUT"; fi`,
+              ]
             : []),
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
@@ -2240,7 +2226,8 @@ function scaledCopyWorkers(plan: DeployPlan): boolean {
   return appCopyServers(plan).some((name) => scaledWorkers(plan, name).length > 0);
 }
 
-/** The job's temp file with a closed app's page (107), between its start step and its copies' steps. */
+/** The temp files with what a copy's step read on the app's server: all of it, and a closed app's page. */
+const CLOSED_TEMP = "opscrew-closed.out";
 const CLOSED_PAGE_TEMP = "opscrew-closed.html";
 
 /** The servers with a web copy behind a provider's load balancer, where visitors come in directly. */
@@ -2248,11 +2235,45 @@ function balancedCopies(plan: DeployPlan): readonly string[] {
   return usesManagedLoadBalancer(plan) ? (plan.app.servers ?? []) : [];
 }
 
-/** The script that prints a closed app's page as the app's server has it, or nothing. */
-function closedPageRead(plan: DeployPlan): string[] {
+/**
+ * The start of a copy's step in an app that can be closed (107): right before it changes the copy, it
+ * asks the app's server whether `opscrew maintenance on` keeps the app closed, for `$COPY_MARKER`
+ * (`closedLikeApp`) and the page of a web copy behind a load balancer. Not the start step's answer:
+ * `opscrew maintenance off` may have opened every server since. A server that can't be asked fails the
+ * step, so the deploy rolls back, and nothing is guessed. `$HOST` is the copy's from there on.
+ */
+function askWhetherClosed(plan: DeployPlan, name: string, reach: Reach): string[] {
+  const page = balancedCopies(plan).includes(name)
+    ? [
+        `  cat ${closedPagePath()} 2> /dev/null || cat "$EDGE_DIR"/sites/${closedPageName(plan.app.name)} 2> /dev/null || true`,
+      ]
+    : [];
+  const temp = (file: string) => `"$RUNNER_TEMP/${file}"`;
   return [
-    ...SCRIPT_ROOTS,
-    `cat ${appFolder(plan)}/${closedPagePath()} 2> /dev/null || cat "$EDGE_DIR"/sites/${closedPageName(plan.app.name)} 2> /dev/null || true`,
+    ...reach.prelude,
+    "    asked=0",
+    `    ${reach.sh} -s > ${temp(CLOSED_TEMP)} <<'REMOTE' || asked=$?`,
+    ...remote([
+      ...SCRIPT_ROOTS,
+      `cd ${appFolder(plan)} || exit 1`,
+      `if ${closedTest()}; then`,
+      `  marker="$(${closedMarkerRead()} 2> /dev/null || true)"`,
+      `  echo "\${marker:-unread}"`,
+      ...page,
+      "else",
+      "  echo open",
+      "fi",
+    ]),
+    `    COPY_MARKER="$(head -n 1 ${temp(CLOSED_TEMP)})"`,
+    '    if (( asked )) || [[ -z "$COPY_MARKER" ]]; then',
+    `      echo ${shellQuote(`::error::OpsCrew could not ask the app's server whether the app is closed for maintenance, so it changed nothing on the server ${name}. Check that the app's server is on and answers over SSH, then run this deploy again.`)}`,
+    "      exit 1",
+    "    fi",
+    '    if [[ ! "$COPY_MARKER" =~ ^[A-Za-z0-9:/-]+$ ]]; then COPY_MARKER=unread; fi',
+    ...(page.length === 0
+      ? []
+      : [`    tail -n +2 ${temp(CLOSED_TEMP)} > ${temp(CLOSED_PAGE_TEMP)}`]),
+    '    HOST="$COPY_HOST"',
   ];
 }
 
@@ -2262,7 +2283,7 @@ function copyClosedPage(plan: DeployPlan): string[] {
   const temp = `"$RUNNER_TEMP/${CLOSED_PAGE_TEMP}"`;
   const put = `if [ -s ${page} ]; then exit 0; fi; mkdir -p "$(dirname ${page})" && cat > ${page}.new && chmod 644 ${page}.new && mv -f ${page}.new ${page}`;
   return [
-    `    if [[ "$COPY_CLOSED" == true && -s ${temp} ]]; then`,
+    `    if [[ "$COPY_MARKER" != open && -s ${temp} ]]; then`,
     `      ${OVER_SSH(put)} < ${temp}`,
     "    fi",
   ];
@@ -2276,6 +2297,7 @@ function copyClosedPage(plan: DeployPlan): string[] {
 function copySwitchSteps(
   plan: DeployPlan,
   ctx: RuntimeContext,
+  reach: Reach,
   copies: readonly string[],
 ): string[] {
   if (copies.length === 0) return [];
@@ -2305,7 +2327,9 @@ function copySwitchSteps(
         ? `  if: ${APP_STARTED} && inputs.${CANARY_INPUTS.mode} != 'canary'`
         : `  if: ${APP_STARTED}`,
       "  env:",
-      `    HOST: ${extraServerHost(plan, server)}`,
+      ...(closes
+        ? [...reach.env, `    COPY_HOST: ${extraServerHost(plan, server)}`]
+        : [`    HOST: ${extraServerHost(plan, server)}`]),
       `    IMAGE: ${imageOutput(plan, "image")}`,
       ...(canaryWeb
         ? [modeEnv(plan), `    CANARY_PERCENT: \${{ inputs.${CANARY_INPUTS.percent} }}`]
@@ -2317,16 +2341,10 @@ function copySwitchSteps(
           ]
         : []),
       ...(scaled ? ["    COPY_WORKERS: ${{ steps.start.outputs.active_workers }}"] : []),
-      // How the app is closed (107): a server that joined it since closes like the app's server.
-      ...(closes
-        ? [
-            "    COPY_CLOSED: ${{ steps.start.outputs.closed }}",
-            "    COPY_MARKER: ${{ steps.start.outputs.closed_marker }}",
-          ]
-        : []),
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
+      ...(closes ? askWhetherClosed(plan, name, reach) : []),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
       ...(edgeCopy
         ? [
@@ -2336,11 +2354,6 @@ function copySwitchSteps(
         : []),
       ...(scaled
         ? ['    if [[ ! "$COPY_WORKERS" =~ ^[a-z0-9:,/-]+$ ]]; then COPY_WORKERS=none; fi']
-        : []),
-      ...(closes
-        ? [
-            '    if [[ "$COPY_CLOSED" != true ]]; then COPY_MARKER=open; elif [[ ! "$COPY_MARKER" =~ ^[A-Za-z0-9:/-]+$ ]]; then COPY_MARKER=unread; fi',
-          ]
         : []),
       ...(closes && balancedCopies(plan).includes(name) ? copyClosedPage(plan) : []),
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- ${words} <<'REMOTE'`,
@@ -2811,7 +2824,7 @@ function renderVpsFiles(
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
     ...startStep(plan, ctx, edgeFiles, reach, others),
-    ...copySwitchSteps(plan, ctx, copies),
+    ...copySwitchSteps(plan, ctx, reach, copies),
     ...(webProcessOf(plan) === undefined
       ? dockerGameHealthStep(plan)
       : [

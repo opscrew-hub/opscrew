@@ -47,8 +47,9 @@ no option to open it anyway: deploy a fix, then run the command again.
 Copies that the autoscaler had stopped stay stopped until it needs them. If `opscrew stop` was cut on
 its way and left the app stopped on some of its servers, `off` starts the databases there first. When
 GitHub doesn't answer, `off` can't check whether a deploy runs: it says so in the plan and goes on
-once you approve it, and the lock on each server still keeps the two apart. `on` waits until GitHub
-answers.
+once you approve it. Let a running deploy end first: while it changes the servers, `off` may stop with
+the app still closed, or a server may stay closed or close again. Run `off` again after the deploy.
+`on` waits until GitHub answers.
 
 When two people run `on` or `off` at the same time, only the first goes on. The other stops and says
 that the app was closed or opened meanwhile.
@@ -103,13 +104,14 @@ of its own, such as `/health`.
 | | What happens |
 |---|---|
 | **A deploy, `opscrew rollback`, `opscrew promote`** | It runs, its release command included, and the new version is started and checked on each server without a visitor. Then it stops again, also when the deploy fails or is cut on its way. The run says that the app stays closed. A canary is refused: it would get no visitors. |
-| **A server added to the plan** | The deploy brings it the page and closes the app there before anything starts. |
+| **A server added to the plan** | The deploy brings it the page and closes the app there before anything starts. For each further server it asks the app's own server whether the app is closed. If that server can't be reached then, the deploy fails and rolls back. |
 | **Restores, snapshots, `opscrew rotate`** | They work as always and leave the app closed. |
-| **`opscrew restore --server`** | The snapshot of the whole server may be from before you closed the app. OpsCrew closes the app there again right after the rebuild; until then it may run and let visitors in, and the approval says so. When no server answers beforehand, OpsCrew can't tell whether the app is closed, and says that instead. |
+| **`opscrew restore --server`** | The snapshot of the whole server may be from before you closed the app. OpsCrew closes the app there again right after the rebuild; until then it may run and let visitors in, and the approval says so. The approval also names the page and its SHA-256: OpsCrew's own when yours can't be used, with the reason. If the snapshot is from before OpsCrew could close an app, it tells you to run `opscrew provision`. When no server answers beforehand, OpsCrew can't tell whether the app is closed, and says that instead. |
 | **A restart of the server, of Docker or of the proxy** | The page comes back, and the web copies, workers and cron stay stopped. With [encryption at rest](encryption-at-rest.md), unlocking the data starts the databases and leaves the app closed. |
 | **Autoscaling, the crash-loop rollback** | They start and stop nothing. |
 | **`opscrew start`, `stop`, `restart`** | Refused before they ask for anything: they name `opscrew maintenance off`. |
-| **Moving the app** to another server or Cloudflare account, or **one of its services** to another of its servers | Refused, since the move would open it. Open the app first. While a service's move is unfinished, `on` is refused, and `off` works. |
+| **Moving the app** to another server or Cloudflare account, or **one of its services** to another of its servers | Refused, since the move would open it. Open the app first. While a move is unfinished, `on` is refused. `off` works during a service's move, and during a move to another server until its maintenance window begins. |
+| **A move to another server that began before you closed the app** (from another copy of the repository, for example) | It goes no further, and its maintenance window doesn't start. Open the app with `off` and go on with `opscrew retarget`, or undo the move with `opscrew retarget --abort`, which leaves the app closed on the old server. |
 | **`opscrew status`, `opscrew verify`** | They say that it is closed, `status` also since when and why. Checks of the app's own answers are skipped. |
 | **[The scheduled check](alerts.md), the uptime Worker** | They raise no alert that the app is down. The Worker says once that it is closed and once that it is open again. |
 | **`opscrew destroy`** | It works, and removes the page too. |

@@ -1791,10 +1791,12 @@ function unlessClosed(plan: DeployPlan, command: string): string {
 export const CLOSED_NOTICE_PREFIX = "opscrew-closed:";
 
 /**
- * How the start script on an app with copies on other servers says how the app is closed, for the
- * step of each copy ({@link closedLikeApp}): `<prefix><closedAt>/<runId>`, as its marker has them.
+ * The command that prints how the app is closed in the app's folder, for a copy on another server
+ * ({@link closedLikeApp}): `<closedAt>/<runId>`, as the marker has them.
  */
-export const CLOSED_MARKER_PREFIX = "opscrew-closed-marker:";
+export function closedMarkerRead(): string {
+  return `sed -n 's|^{"closedAt":"\\([^"]*\\)","runId":"\\([^"]*\\)".*|\\1/\\2|p' ${CLOSED_FILE}`;
+}
 
 /** True for a server that runs a copy of the web process. */
 function runsWeb(plan: DeployPlan, server: string): boolean {
@@ -1847,7 +1849,8 @@ export function staysClosed(plan: DeployPlan, server: string, onExit: readonly s
 /**
  * The lines on a copy server that close it as the app's server is, before anything starts there: a
  * server that joined the app since has no marker. `$closed` is `open`, or what
- * {@link CLOSED_MARKER_PREFIX} said; anything else stops the script with nothing changed.
+ * {@link closedMarkerRead} printed on the app's server; anything else stops the script with nothing
+ * changed.
  */
 function closedLikeApp(plan: DeployPlan, server: string): string[] {
   if (!canClose(plan)) return [];
@@ -1886,11 +1889,6 @@ export function stayClosed(plan: DeployPlan, server: string, say = true): string
     ...(runsWeb(plan, server) ? [`  ${stop} > /dev/null 2>&1 || true`] : []),
     `  docker compose stop ${closedServices(plan, server).join(" ")}`,
     ...(say ? closedPagePlace(plan, server).map((line) => `  ${line}`) : []),
-    ...(say && server === APP_SERVER && hasRemoteAppCopies(plan)
-      ? [
-          `  sed -n 's|^{"closedAt":"\\([^"]*\\)","runId":"\\([^"]*\\)".*|${CLOSED_MARKER_PREFIX}\\1/\\2|p' ${CLOSED_FILE}`,
-        ]
-      : []),
     ...(say
       ? [
           `  echo ${shellQuote(`${CLOSED_NOTICE_PREFIX} ${plan.app.name} is closed for maintenance and stays closed: visitors get its maintenance page, and its web, workers and cron stay stopped. Open it with \`${opscrew(plan, "maintenance off")}\`.`)}`,

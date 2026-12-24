@@ -96,7 +96,7 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
  * local runner deploys only through `opscrew provision`, whose lock the script waits for.
  * `opens`: `opscrew maintenance off`, the only way out of a closed app, so a service's move doesn't
  * stop it, nor GitHub when it can't say whether a deploy runs: `opens` is then called with the reason,
- * and the lock on each server still keeps the two apart.
+ * and the lock on each server keeps the two apart only while a step of either runs there.
  */
 export async function requireNoDeployOrMove(
   run: SnapshotRun,

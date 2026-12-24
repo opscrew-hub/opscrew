@@ -260,7 +260,7 @@ export async function maintainApp(
       : {
           opens: (why) =>
             warnings.push(
-              `OpsCrew couldn't ask GitHub whether a deploy runs (${why}). One that changes the app on a server right then makes this command stop there, with the app still closed.`,
+              `OpsCrew couldn't ask GitHub whether a deploy runs (${why}). Let one that runs end first: while it changes the app's servers, this command may stop with the app still closed, or a server may stay closed or close again. Run it again once the deploy has ended.`,
             ),
         },
   );
