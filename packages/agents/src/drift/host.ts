@@ -46,6 +46,7 @@ import {
   edgeProxy,
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  hasRemoteServices,
   homeIpv6Proxied,
   homeMode,
   keepNewerPins,
@@ -55,7 +56,7 @@ import {
   serviceEnvSecret,
   serviceSpec,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, linuxGsmOf, servicesOn } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hasGameMigration } from "../game-migrate";
@@ -604,10 +605,34 @@ export interface ExpectedRuntimeFiles {
   /** Where the app's site is on the server: the site file of the plan's proxy on the shared edge. */
   sitePath: string;
   /**
-   * The env files of the services the deploy workflow writes, by service name: each enabled
-   * service reads `<name>.env` (Postgres's `db` reads `db.env`).
+   * The env files of the services the deploy workflow writes on the app's server, by service name:
+   * each enabled service there reads `<name>.env` (Postgres's `db` reads `db.env`).
    */
   serviceEnvFiles: Readonly<Record<string, { title: string; secret: string }>>;
+  /**
+   * The fixed runtime files the deploy workflow never writes for a native LinuxGSM game: the image
+   * and the site always, and the Compose file and `app.env` where nothing needs them (093). A
+   * missing one is no difference.
+   */
+  neverWritten?: ReadonlySet<string>;
+}
+
+/** {@link ExpectedRuntimeFiles.neverWritten} of a native game's host; none for any other app. */
+function neverWritten(
+  plan: DeployPlan,
+  serverAgent: RuntimeContext["serverAgent"],
+): Pick<ExpectedRuntimeFiles, "neverWritten"> {
+  if (linuxGsmOf(plan) === undefined) return {};
+  const compose =
+    serverAgent === "on" || componentStatus(plan, [], APP_SERVER).components.length > 0;
+  return {
+    neverWritten: new Set([
+      "site",
+      ".env",
+      ...(compose ? [] : ["compose.yaml"]),
+      ...(compose || hasRemoteServices(plan) ? [] : ["app.env"]),
+    ]),
+  };
 }
 
 /**
@@ -644,13 +669,12 @@ export function expectedRuntimeFiles(
     },
     sitePath: `${EDGE_DIR}/sites/${plan.app.name}.${EDGE_PROXIES[edgeProxy(plan)].site}`,
     serviceEnvFiles: Object.fromEntries(
-      plan.services
-        .filter((service) => service.enabled)
-        .map((service) => [
-          `${service.name}.env`,
-          { title: serviceSpec(service.kind).title, secret: serviceEnvSecret(service.name) },
-        ]),
+      servicesOn(plan, APP_SERVER).map((service) => [
+        `${service.name}.env`,
+        { title: serviceSpec(service.kind).title, secret: serviceEnvSecret(service.name) },
+      ]),
     ),
+    ...neverWritten(plan, ctx.serverAgent),
   };
 }
 
@@ -703,6 +727,7 @@ export function runtimeFileDetails(
     const secret =
       (SECRET_RUNTIME_FILES as readonly string[]).includes(file.name) || file.name.endsWith(".env");
     if (file.kind === "absent") {
+      if (expected.neverWritten?.has(file.name)) continue;
       const role = runtimeFileRole(file.name, expected);
       if (deployed && role !== "") out.push(`${path} (${role}) is missing. ${REDEPLOY}`);
       continue;
@@ -1000,6 +1025,13 @@ export function containerDifferences(
   const app = { area: "app" as const, restoredByProvision: false };
   const ofContainers = { ...app, title: "The app's containers" };
   if (containers.length === 0) {
+    // A native game with every service on another server runs nothing in Docker here (093).
+    if (
+      linuxGsmOf(plan) !== undefined &&
+      componentStatus(plan, [], server).components.length === 0
+    ) {
+      return [];
+    }
     if (
       gameMigrating &&
       componentStatus(plan, [], server).components.every((c) => gameServices.has(c.service))
