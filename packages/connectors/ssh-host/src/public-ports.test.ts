@@ -604,6 +604,54 @@ describe("several native games on a server the user owns (feature 094)", () => {
     let h: ShellHarness | undefined;
     afterEach(() => h?.dispose());
 
+    it("closes the web ports with the last website: only OpsCrew's own rules (108)", () => {
+      h = new ShellHarness();
+      h.stub(
+        "ufw",
+        `case "$1" in
+  show) cat "$S/ufw-added" ;;
+  *) exit 0 ;;
+esac`,
+      );
+      h.write(
+        "/state/ufw-added",
+        [
+          "Added user rules (see 'ufw status' for running firewall):",
+          "ufw allow 80/tcp comment 'opscrew-web'",
+          "ufw allow 443/tcp",
+          "ufw allow 443/udp comment 'opscrew-web'",
+          "ufw allow 2456/udp comment 'opscrew-public-port'",
+          "",
+        ].join("\n"),
+      );
+      const step = {
+        id: "ufw" as const,
+        title: "ufw",
+        state: "change" as const,
+        scope: "app" as const,
+        params: { webRemove: "80/tcp 443/tcp 443/udp" },
+      };
+      const scripts = stepScripts(
+        {
+          schemaVersion: 1,
+          purpose: "teardown",
+          app: "shop",
+          steps: [step],
+          findings: [],
+          deleteData: false,
+        },
+        step,
+      );
+      const run = h.run(scripts.apply);
+      expect(run.status, run.stderr).toBe(0);
+      expect(h.calls().filter((call) => call.includes("delete"))).toEqual([
+        "ufw --force delete allow 80/tcp",
+        "ufw --force delete allow 443/udp",
+      ]);
+      // The rules are still in the stub's list, so the check says so.
+      expect(h.run(scripts.verify).status).not.toBe(0);
+    });
+
     it("deletes only the app's own opscrew-public-port rules", () => {
       h = new ShellHarness();
       h.stub(
