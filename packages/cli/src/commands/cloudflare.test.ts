@@ -74,6 +74,18 @@ describe("flagProblems", () => {
     expect(flagProblems({ to: "New", approve: HASH, confirm: ["shop"] })).toEqual([]);
     expect(flagProblems({ finish: true, allowDowntime: true, approve: HASH })).toEqual([]);
   });
+
+  it("takes --server-lost and --confirm-off with --finish and --abort alone", () => {
+    const lost = { serverLost: "app", confirmOff: "app" };
+    expect(flagProblems({ ...lost, finish: true })).toEqual([]);
+    expect(flagProblems({ ...lost, abort: true })).toEqual([]);
+    for (const other of [{ to: "New" }, { switch: true }, {}]) {
+      expect(flagProblems({ ...lost, ...other })).toEqual([
+        "--server-lost is only used with --finish, after the switch, or with --abort, before it.",
+        "--confirm-off is only used with --finish, after the switch, or with --abort, before it.",
+      ]);
+    }
+  });
 });
 
 describe("MoveApprovalHandler in a script", () => {

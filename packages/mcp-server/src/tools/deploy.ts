@@ -29,6 +29,7 @@ import {
   type RunVerifyOptions,
   readSavedLocalPlan,
   readSavedPlanChanges,
+  remakesLostServer,
   restText,
   runProvision,
   runSecure,
@@ -957,6 +958,9 @@ export function registerDeployTools(
           ...(mailServer === undefined
             ? []
             : [...mailServer.later, ...mailReplaceLines(mailServer, provision)]),
+          ...(saved !== undefined && remakesLostServer(plan, saved)
+            ? ["This plan makes a new, empty server in place of the one that is gone."]
+            : []),
           ...typedNamesLine(applicable),
         ].join("\n");
         return {

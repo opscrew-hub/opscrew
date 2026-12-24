@@ -12,6 +12,7 @@ export const MOVE_ACTIONS = [
   "switch",
   "finish-unprotect",
   "finish-destroy",
+  "finish-key",
   "abort-dns",
   "abort-unprotect",
   "abort-remove",

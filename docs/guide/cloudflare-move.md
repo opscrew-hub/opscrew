@@ -607,6 +607,37 @@ after a change, and a switch plan was approved on this computer, the abort first
 the registrar and type the domain's name (`--confirm <domain>` in a script). OpsCrew never publishes
 a removed DS record again.
 
+## When the app's server is lost
+
+The finish changes settings on the app's server, and the abort takes things off it. When that server
+is gone for good, end the move without it, then set the app up on a new one:
+
+| The move is | Commands, in order |
+|---|---|
+| Before the switch | `npx opscrew cloudflare move --abort --server-lost app`, then `npx opscrew retarget --to <target> --server-lost app` |
+| After the switch, once the new zone is active | `npx opscrew cloudflare move --finish --server-lost app`, then `npx opscrew retarget --to <target> --server-lost app` |
+
+OpsCrew first asks whether the server still answers, three times over about a minute. If it does, the
+command is refused: run it without the flag. Then you approve giving the server up by typing `app`.
+Every plan after that is approved as in any move.
+
+- **Nothing is deployed or stopped,** so there is no maintenance window, and the app stays offline
+  until `retarget` has set it up again.
+- **The app's settings** for the new account come from this computer's records. When one is missing,
+  the finish stops and names it: run it on the computer that set the app up, or bring its
+  [recovery copy](secrets-recovery.md#restoring-on-a-new-computer) here first.
+- **R2 buckets** are copied, or emptied at an abort, from this computer. The last copy at the finish
+  is a plan you approve on its own: it brings over new and changed files and deletes none, so a file
+  the app deleted shortly before the loss can still be in the new bucket.
+- **When OpsCrew can't tell** whether the server is gone, it says why. If you know that what answers at
+  the old address isn't your server, add `--confirm-off app`.
+- **If the server answers again** on a later run, the move goes on with it.
+
+**This version can't finish the move without the server** when the app is reached through a
+[Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/), or ran on a
+[server at home](home-hosting.md): the finish has to change the tunnel's connector or the address
+updater there. If its provider has a backup of the whole server, restore it and run the finish again.
+
 ## Moving back
 
 A finished move can't be undone, but you can move again the other way: with the new account's token

@@ -19,6 +19,7 @@ import { clearDeployPause, deployPauseOf, readableDeployPause } from "../shared/
 import { type MoveSession, moveOf } from "./session";
 import { sideWords } from "./sides";
 import { ABORT_COMMAND, RUN_COMMAND } from "./texts";
+import { stepBefore } from "./window";
 
 /**
  * The promotion's pause that the new side's first deploy has to end; `undefined` when the deploys
@@ -54,7 +55,14 @@ export async function promotionToEnd(
   if (merged && why === undefined) return pause;
   const branch = workflowBranch(plan, github.defaultBranch);
   const file = planFile(plan);
-  const started = moveOf(session).step !== "started";
+  const { step, lost } = moveOf(session);
+  // A server that is lost (105) publishes nothing, and its move can't be undone once it created one.
+  const undo =
+    step !== "started" && (lost === undefined || stepBefore(step, "created"))
+      ? ` \`${ABORT_COMMAND}${flags}\` undoes the move.`
+      : step === "started" && lost === undefined
+        ? ` While the app's server still answers, \`opscrew provision${flags}\` publishes the promotion instead.`
+        : "";
   const merge = `Commit this computer's ${file}, push it and merge it into ${branch}: the deploys stay paused, so that deploys nothing. Then run \`${again}\` again: it proposes the deployment files itself and ends the pause before its first deploy.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -66,7 +74,7 @@ export async function promotionToEnd(
         why === undefined || why.startsWith(branch)
           ? merge
           : `Pull the latest ${file} (\`git pull\`), or check that database's servers, then run \`${again}\` again.`
-      }${started ? ` \`${ABORT_COMMAND}${flags}\` undoes the move.` : ` While the app's server still answers, \`opscrew provision${flags}\` publishes the promotion instead.`}`,
+      }${undo}`,
     },
   );
 }

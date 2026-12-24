@@ -23,6 +23,11 @@ export interface RedeployWords {
   /** What did not change, as a sentence. */
   unchanged: string;
   hint: string;
+  /**
+   * The version goes to a machine it never ran on: its processor is checked too where the
+   * environment follows a branch, whose workflow checks nothing of a digest it is given.
+   */
+  newMachine?: boolean;
 }
 
 /** The refusal: OpsCrew can't start this deploy, for `why` (a sentence). */
@@ -45,7 +50,7 @@ export async function imageInputs(
   words: RedeployWords,
 ): Promise<Record<string, string>> {
   const digest = image.slice(image.indexOf("@") + 1);
-  if (followsBranch(plan)) return { [ROLLBACK_INPUTS.digest]: digest };
+  if (followsBranch(plan) && words.newMachine !== true) return { [ROLLBACK_INPUTS.digest]: digest };
   const source = appImageOf(deps, plan, github);
   const reference = imageReference(source, digest);
   if (image !== digest && image.toLowerCase() !== reference) {
@@ -55,9 +60,14 @@ export async function imageInputs(
     );
   }
   try {
+    const facts = await imageFactsOf(source, digest);
+    if (followsBranch(plan)) {
+      const { environment } = deps.paths;
+      checkPlatform(source, digest, facts?.platforms, environment, targetArch(plan.target));
+      return { [ROLLBACK_INPUTS.digest]: digest };
+    }
     const branch = (await builderBranch(deps.paths, plan)) ?? plan.cicd.branch;
     const environments = await environmentsOf(deps.paths.root, deps.paths.app);
-    const facts = await imageFactsOf(source, digest);
     const { tag } = await checkProvenance(source, digest, facts?.provenance, branch, environments);
     checkPlatform(
       source,

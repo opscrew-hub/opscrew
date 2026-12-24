@@ -49,6 +49,7 @@ export function retargetStatusLine(plan: DeployPlan): string | undefined {
   if (move === undefined) return undefined;
   const from = move.from.target;
   const to = plan.target;
+  const lost = move.lost !== undefined;
   let state: string;
   let next: string;
   if (move.abort !== undefined) {
@@ -57,14 +58,20 @@ export function retargetStatusLine(plan: DeployPlan): string | undefined {
   } else if (move.step === "switched") {
     state = `last completed step: switched (${stepWords("switched", from, to)})`;
     const old = sideWords(from, "old");
-    next = `run \`${FINISH_COMMAND}\` to ${isCloudProvider(from.provider) ? `delete ${old}` : `remove the app from ${old}`} once the app works ${onSide(to, "new")}`;
+    next = lost
+      ? `run \`${FINISH_COMMAND}\` to forget ${old} once the app works ${onSide(to, "new")}`
+      : `run \`${FINISH_COMMAND}\` to ${isCloudProvider(from.provider) ? `delete ${old}` : `remove the app from ${old}`} once the app works ${onSide(to, "new")}`;
   } else {
     const stopped =
       move.oldAppStoppedAt !== undefined ? `; the app ${onSide(from, "old")} is stopped` : "";
     state = `last completed step: ${move.step} (${stepWords(move.step, from, to)})${stopped}`;
-    next = `run \`${RUN_COMMAND}\` to continue, or \`${ABORT_COMMAND}\` to undo the move`;
+    // Once the new side exists, a move off a lost server has nothing to go back to.
+    next =
+      lost && move.step !== "started" && move.step !== "renamed"
+        ? `run \`${RUN_COMMAND}\` to continue`
+        : `run \`${RUN_COMMAND}\` to continue, or \`${ABORT_COMMAND}\` to undo the move`;
   }
-  return `  retarget  moving from ${placeWords(from)} to ${placeWords(to)}; ${state}; next: ${next}.`;
+  return `  retarget  moving from ${placeWords(from)}${lost ? " (lost)" : ""} to ${placeWords(to)}; ${state}; next: ${next}.`;
 }
 
 /** The yes/no question asked after the move's summary (printed by the phase) in a terminal. */
