@@ -56,7 +56,13 @@ import {
   serviceEnvSecret,
   serviceSpec,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, linuxGsmOf, servicesOn } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  linuxGsmOf,
+  replicasOn,
+  servicesOn,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hasGameMigration } from "../game-migrate";
@@ -668,8 +674,9 @@ export function expectedRuntimeFiles(
       ...(site !== undefined ? { site: sha256Hex(site.content) } : {}),
     },
     sitePath: `${EDGE_DIR}/sites/${plan.app.name}.${EDGE_PROXIES[edgeProxy(plan)].site}`,
+    // The standby's env file too: the deploy writes one wherever a copy of the database runs.
     serviceEnvFiles: Object.fromEntries(
-      servicesOn(plan, APP_SERVER).map((service) => [
+      [...servicesOn(plan, APP_SERVER), ...replicasOn(plan, APP_SERVER)].map((service) => [
         `${service.name}.env`,
         { title: serviceSpec(service.kind).title, secret: serviceEnvSecret(service.name) },
       ]),
