@@ -82,6 +82,7 @@ describe("secure port probes for process-only vs web targets (#366)", () => {
     const base = processOnlyPlan(testPlan({ domain: undefined, httpAllowedFrom: "any" }));
     const plan = DeployPlanSchema.parse({
       ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
       target: { ...base.target, sharedWeb: "cloudflare" },
     });
     const probe = (open: readonly number[]) =>

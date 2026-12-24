@@ -398,6 +398,7 @@ describe("the server firewall's check", () => {
     const deployPlan = DeployPlanSchema.parse({
       ...base,
       app: { ...app, healthCheck: { kind: "process" } },
+      deploy: { ...base.deploy, strategy: "recreate" },
       dns: { provider: "none", proxied: false, www: false },
       target: { ...base.target, sharedWeb: "cloudflare" },
     });

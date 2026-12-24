@@ -462,6 +462,7 @@ describe("Cloudflare's ranges for target.sharedWeb (feature 108, FR-10804)", () 
     return DeployPlanSchema.parse({
       ...plan,
       app: { ...app, healthCheck: { kind: "process" } },
+      deploy: { ...plan.deploy, strategy: "recreate" },
       dns: { provider: "none", proxied: false, www: false },
       target: { ...plan.target, ...target },
     });
