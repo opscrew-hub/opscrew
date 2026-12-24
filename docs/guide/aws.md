@@ -76,10 +76,11 @@ give `--set compute=<compute>` or another `--option`: design says which compute 
 Moving deletes the service that runs, with its address, once you approve that plan.
 
 **A deployed app stays in its region and its AWS account,** where its network and data are. OpsCrew
-can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` stops
-before anything else, also with `--plan-only`, when the plan or the credentials in your terminal
-name another place than the one the state on this computer does. To start anew elsewhere, copy the
-data out yourself and run `npx opscrew destroy` first.
+can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` (also with
+`--plan-only`), `rotate`, `snapshot` and `destroy` stop before anything else when the plan or the
+credentials in your terminal name another place than the one the state on this computer does. OpsCrew
+gives OpenTofu the plan's region itself, so `TF_VAR_aws_region` or a tfvars file doesn't change it. To
+start anew elsewhere, copy the data out yourself and run `npx opscrew destroy` first.
 
 ### The app's database and cache
 

@@ -58,9 +58,12 @@ Moving deletes the service that runs, with its address, once you approve that pl
 
 **A deployed app stays in its region and its Google Cloud project,** where its network and data are.
 OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>` and
-`--set pins.projectId=<project id>`, and `provision` stops before anything else, also with
-`--plan-only`, when the plan names another place than the state on this computer does. To start anew
-elsewhere, copy the data out yourself and run `npx opscrew destroy` first.
+`--set pins.projectId=<project id>`, and `provision` (also with `--plan-only`), `rotate`, `snapshot`
+and `destroy` stop before anything else when the plan names another place than the state on this
+computer does. OpsCrew gives OpenTofu the plan's region and project itself, so `TF_VAR_region` or a
+tfvars file doesn't change them; `TF_VAR_project_id` counts only while neither the plan nor the state
+names a project. To start anew elsewhere, copy the data out yourself and run `npx opscrew destroy`
+first.
 
 Supported compute kinds: `cloud-run` (default) and `compute-engine` (one server with Docker Compose:
 `e2-small`, or `e2-micro`, `e2-medium` or `e2-standard-2` with `--set compute.machineType=<type>`; its
