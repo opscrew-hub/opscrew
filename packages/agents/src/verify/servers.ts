@@ -88,7 +88,7 @@ export async function serverChecks(
         title,
         "high",
         "warn",
-        `${subject} is not running on server ${server}: the app is stopped on purpose, or held for a restore, a rotation, a move or a promotion, and its copies wait with it.`,
+        `${subject} is not running on server ${server}: the app is stopped on purpose, or held for a restore, a rotation, a move, a promotion or a pull request that turns encryption on, and its copies wait with it.`,
         {
           remediation: `Run \`opscrew status${flag}\` to see which. If you stopped the app, \`opscrew start${flag}\` starts it again.`,
         },

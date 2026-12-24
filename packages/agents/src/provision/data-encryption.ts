@@ -16,7 +16,7 @@
  *   keeping `OPSCREW_DATA_KEY` in the SOPS copy) when turning it off.
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
 import {
@@ -44,9 +44,11 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
+  errorText,
   OpsCrewError,
   type ProjectPaths,
   type Redactor,
+  readTextIfExists,
   sha256Hex,
   sopsEncrypt,
   writeFileAtomic,
@@ -431,6 +433,13 @@ export async function writeEncryptedHeaderBackup(
 const MOVE_SIZE_NOTE =
   "The sizes are what is there now. The app can go on writing: the plan's hash doesn't depend on them.";
 
+/**
+ * Said before and after the move into the volume: core's `encryption` hold stops every deploy until
+ * the first one of the encrypted plan ends.
+ */
+const mergeFirst = (command: string) =>
+  `Merge the pull request that turns encryption on (\`${command}\` opens it) before you do anything else with the app. Until its deploy has finished, OpsCrew holds the app: a deploy of the version before it stops and changes nothing, since it would start the app without its data, and so do a restore, a credential rotation and automatic scaling. The app keeps running, and \`opscrew stop\`, \`start\` and \`restart\` work.`;
+
 /** Said when the move goes on where an interrupted one stopped. */
 const MOVE_GOES_ON_NOTE =
   "An earlier move was interrupted. This one goes on from there: what is moved already stays where it is.";
@@ -743,10 +752,12 @@ export async function provisionDataEncryption(
       backing: crypt.backing,
       items: [...moveIn.items],
       snapshotsBytes: moveIn.snapshotsBytes ?? 0,
+      anonymous: [...(moveIn.anonymous ?? [])],
       composeYaml: moveIn.composeYaml,
     });
     const summary = [
       planned.plan.summary,
+      mergeFirst(input.command),
       ...(moveIn.marker === undefined ? [] : [MOVE_GOES_ON_NOTE]),
       `Plan hash: ${planned.planHash}`,
     ];
@@ -788,6 +799,9 @@ export async function provisionDataEncryption(
         decision: "approved",
         detail: `${app}: moved ${planned.plan.items.length} data item(s) into /srv/crypt/${app}`,
       });
+      deps.reporter.info(
+        `The data of ${app} is in its encrypted volume, and the app runs on it. ${mergeFirst(input.command)}`,
+      );
       moveInResult = { plan: planned.plan, planHash: planned.planHash, applied: true };
     }
   }
@@ -804,10 +818,9 @@ export async function provisionDataEncryption(
   };
 }
 
-/** Input to {@link removeDataEncryption} (turning encryption off on a deployed environment). */
-export interface RemoveDataEncryptionInput {
+/** Input to {@link removeUnlockAccess}. */
+export interface RemoveUnlockAccessInput {
   plan: DeployPlan;
-  previousBacking: "file" | "volume";
   remote: RemoteExec;
   apply: HostAdapterApi["apply"];
   repository: string;
@@ -815,14 +828,84 @@ export interface RemoveDataEncryptionInput {
   runAs?: "root" | "login";
   hostFacts?: HostFacts | undefined;
   github?: CryptGitHubSecretsApi | undefined;
-  items: readonly CryptMoveItem[];
-  snapshotsBytes?: number;
-  composeYaml: string;
-  /** An earlier move was interrupted, and this one goes on from there. */
-  interrupted?: boolean;
   command: string;
   phase: PhaseName;
   planOnly?: boolean;
+}
+
+/** Whether this computer still keeps the environment's unlock SSH key, readable or not. */
+export async function keepsUnlockKey(deps: Pick<PhaseDeps, "paths">): Promise<boolean> {
+  return (await readTextIfExists(unlockKeyFile(deps.paths).file)) !== undefined;
+}
+
+/**
+ * Takes away what could open the encrypted data that is gone: the unlock key's line on the server,
+ * by its host plan, and both GitHub secrets. This computer's own unlock key goes last, once the
+ * other two are gone: while it is here, every later run with encryption off tries again.
+ */
+export async function removeUnlockAccess(
+  deps: PhaseDeps,
+  input: RemoveUnlockAccessInput,
+): Promise<{ unlockKeyRemoved: HostPlanOutcome; secretsDeleted: string[] }> {
+  const app = input.plan.app.name;
+  const server = input.serverKind === "own" ? "your server" : "the server";
+  const unlockPlan = await settleHostPlan(
+    input.remote,
+    planAddon("unlock-key", {
+      app,
+      runAs: input.runAs ?? (input.serverKind === "own" ? "root" : "login"),
+      repository: input.repository,
+      ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
+      disable: {},
+    }),
+    { rootImage: IMAGES.caddy.ref },
+  );
+  const unlockKeyRemoved = await approveAndApplyHostPlan(deps, {
+    plan: unlockPlan,
+    remote: input.remote,
+    apply: input.apply,
+    verifyLogin: async () => true,
+    title: `Remove scheduled unlock key for ${app} (${input.repository})`,
+    server,
+    planOf: server,
+    upToDate: `No unlock key for ${app} was installed; nothing on the server changes.`,
+    command: input.command,
+    phase: input.phase,
+    ...(input.planOnly === true ? { planOnly: true } : {}),
+    secrets: async () => ({}),
+    applying: `Removing the unlock key for ${app}`,
+  });
+  if (input.planOnly === true || input.github === undefined) {
+    return { unlockKeyRemoved, secretsDeleted: [] };
+  }
+  let secretsDeleted: string[];
+  try {
+    secretsDeleted = await deleteDataEncryptionSecrets(input.github, input.plan);
+  } catch (error) {
+    const { dataKey, unlockSshKey } = dataEncryptionSecretNames(input.plan);
+    deps.reporter.warn(
+      deps.redactor.redact(
+        `OpsCrew could not delete the GitHub secrets ${dataKey} and ${unlockSshKey}, which nothing needs any more: ${errorText(error).replace(/\.$/, "")}. The next \`${input.command}\` tries again.`,
+      ),
+    );
+    return { unlockKeyRemoved, secretsDeleted: [] };
+  }
+  const { file } = unlockKeyFile(deps.paths);
+  await unlink(file).catch((error: unknown) => {
+    if ((error as { code?: unknown } | null)?.code !== "ENOENT") throw error;
+  });
+  return { unlockKeyRemoved, secretsDeleted };
+}
+
+/** Input to {@link removeDataEncryption} (turning encryption off on a deployed environment). */
+export interface RemoveDataEncryptionInput extends RemoveUnlockAccessInput {
+  previousBacking: "file" | "volume";
+  items: readonly CryptMoveItem[];
+  snapshotsBytes?: number;
+  anonymous?: CryptMoveInventory["anonymous"];
+  composeYaml: string;
+  /** An earlier move was interrupted, and this one goes on from there. */
+  interrupted?: boolean;
 }
 
 /** Result of {@link removeDataEncryption}. */
@@ -838,7 +921,8 @@ export interface RemoveDataEncryptionResult {
  * 1. Plans and applies the destroy-class move-out plan (`allowDestroy: true`, typed
  *    `<app>-encryption`), explaining that `OPSCREW_DATA_KEY` stays in the SOPS copy.
  * 2. Removes the `unlock-key` add-on line from the server.
- * 3. Deletes both GitHub environment secrets (`OPSCREW_DATA_KEY`, `OPSCREW_UNLOCK_SSH_KEY`).
+ * 3. Deletes both GitHub environment secrets (`OPSCREW_DATA_KEY`, `OPSCREW_UNLOCK_SSH_KEY`), then
+ *    this computer's unlock key ({@link removeUnlockAccess}, which later runs finish).
  * 4. Keeps `OPSCREW_DATA_KEY` locally / in the SOPS recovery copy so older backups remain readable.
  */
 export async function removeDataEncryption(
@@ -851,6 +935,7 @@ export async function removeDataEncryption(
     backing: input.previousBacking,
     items: [...input.items],
     snapshotsBytes: input.snapshotsBytes ?? 0,
+    anonymous: [...(input.anonymous ?? [])],
     composeYaml: input.composeYaml,
   });
   const details = [
@@ -860,42 +945,11 @@ export async function removeDataEncryption(
     `Plan hash: ${planned.planHash}`,
   ].join("\n");
 
-  const removeUnlockKey = async () => {
-    const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
-    const unlockPlan = await settleHostPlan(
-      input.remote,
-      planAddon("unlock-key", {
-        app,
-        runAs,
-        repository: input.repository,
-        ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
-        disable: {},
-      }),
-      { rootImage: IMAGES.caddy.ref },
-    );
-    return approveAndApplyHostPlan(deps, {
-      plan: unlockPlan,
-      remote: input.remote,
-      apply: input.apply,
-      verifyLogin: async () => true,
-      title: `Remove scheduled unlock key for ${app} (${input.repository})`,
-      server: input.serverKind === "own" ? "your server" : "the server",
-      planOf: input.serverKind === "own" ? "your server" : "the server",
-      upToDate: `No unlock key for ${app} was installed; nothing on the server changes.`,
-      command: input.command,
-      phase: input.phase,
-      ...(input.planOnly === true ? { planOnly: true } : {}),
-      secrets: async () => ({}),
-      applying: `Removing the unlock key for ${app}`,
-    });
-  };
-
   if (input.planOnly === true) {
     deps.reporter.info(`${details}\n${MOVE_SIZE_NOTE}`);
     return {
       moveOut: { plan: planned.plan, planHash: planned.planHash, applied: false },
-      unlockKeyRemoved: await removeUnlockKey(),
-      secretsDeleted: [],
+      ...(await removeUnlockAccess(deps, input)),
       sopsKeyKept: true,
     };
   }
@@ -937,15 +991,9 @@ export async function removeDataEncryption(
     detail: `${app}: moved data out of /srv/crypt/${app} and closed encrypted container`,
   });
 
-  const unlockKeyRemoved = await removeUnlockKey();
-
-  const secretsDeleted =
-    input.github === undefined ? [] : await deleteDataEncryptionSecrets(input.github, input.plan);
-
   return {
     moveOut: { plan: planned.plan, planHash: planned.planHash, applied: true },
-    unlockKeyRemoved,
-    secretsDeleted,
+    ...(await removeUnlockAccess(deps, input)),
     sopsKeyKept: true,
   };
 }

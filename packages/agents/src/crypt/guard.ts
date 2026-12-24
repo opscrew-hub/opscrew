@@ -18,9 +18,12 @@ export function isDataEncrypted(plan: Pick<DeployPlan, "dataEncryption">): boole
 /** What the server says of the app's encrypted data. */
 type CryptState = "unlocked" | "locked" | "moving";
 
-/** Prints `moving` while a move of the app's data into or out of the volume is unfinished. */
+/**
+ * Prints `moving` while a move of the app's data into or out of the volume is unfinished. A damaged
+ * record is none: no command could finish it.
+ */
 const movingTest = (app: string) =>
-  `if [ -e '${appDirs(app).app}/${CRYPT_MOVE_FILE}' ]; then printf 'moving\\n'`;
+  `if grep -qE '^opscrew-crypt-move ([2-9]|1 (in|out) (copying|switching|switched)$)' '${appDirs(app).app}/${CRYPT_MOVE_FILE}' 2>/dev/null; then printf 'moving\\n'`;
 
 function stateCommand(app: string): string {
   return `${movingTest(app)}; elif [ -f '${cryptUnlockedMarker(app)}' ] && mountpoint -q '${cryptMountPoint(app)}'; then printf 'unlocked\\n'; else printf 'locked\\n'; fi`;

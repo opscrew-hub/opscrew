@@ -25,7 +25,12 @@ import { commandFlags } from "../environments/choice";
 import type { HostAdapterApi, HostPlanOutcome } from "../shared/host-plan";
 import { deployShell } from "../status/certificates";
 import type { GitHubSetup } from "./credentials";
-import { provisionDataEncryption, removeDataEncryption } from "./data-encryption";
+import {
+  keepsUnlockKey,
+  provisionDataEncryption,
+  removeDataEncryption,
+  removeUnlockAccess,
+} from "./data-encryption";
 import type { OwnServerRun } from "./own";
 import { follows } from "./plan-steps";
 import { deletedStorageVolumes, storageVolumeName } from "./servers";
@@ -204,14 +209,25 @@ export async function dataEncryptionStep(
   if (!enabled) {
     const present = await maybeContainer(remote, app).catch((error: unknown) => {
       // A lost server may be what the infrastructure plan makes again.
-      if (input.beforeInfrastructure === true) return "absent";
+      if (input.beforeInfrastructure === true) return "unknown";
       throw error;
     });
-    if (present !== "present") return NOTHING;
+    /** Nothing of a container is left: what could still open one may be, after an earlier run. */
+    const withoutContainer = async (): Promise<DataEncryptionStepResult> => {
+      if (common.github === undefined || !(await keepsUnlockKey(deps))) return NOTHING;
+      const { unlockKeyRemoved } = await removeUnlockAccess(deps, common);
+      return {
+        hostPlans: [unlockKeyRemoved],
+        approvals: unlockKeyRemoved.approval === undefined ? [] : [unlockKeyRemoved.approval],
+        applied: unlockKeyRemoved.applied,
+      };
+    };
+    if (present === "unknown") return NOTHING;
+    if (present === "absent") return withoutContainer();
     const { backing } = await inspectDataCrypt(remote, app, ROOT_IMAGE);
     const inventory = await inspectCryptMoveInventory(remote, app, "out", ROOT_IMAGE);
     // The config goes near the end of a move out, whose record goes last.
-    if (!backing && inventory.marker?.direction !== "out") return NOTHING;
+    if (!backing && inventory.marker?.direction !== "out") return withoutContainer();
     if (inventory.locked) {
       const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
       const unlock = `opscrew unlock${flags}`;
@@ -241,6 +257,7 @@ export async function dataEncryptionStep(
       previousBacking: backing ?? "file",
       items: inventory.items,
       snapshotsBytes: inventory.snapshotsBytes,
+      anonymous: inventory.anonymous,
       interrupted: inventory.marker !== undefined,
       composeYaml: compose as string,
     });
