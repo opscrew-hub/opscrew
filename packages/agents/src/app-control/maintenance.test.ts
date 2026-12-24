@@ -372,7 +372,7 @@ describe("opscrew maintenance off (107)", () => {
     w.app.held = "restore data:db=20261107T120000Z";
     const error = await caught(w.run("off"));
     expect(error.message).toContain("A restore holds the app on server app.");
-    expect(error.hint).toContain("`opscrew restore 20261107T120000Z --env staging` (db)");
+    expect(error.hint).toContain("`opscrew restore 20261107T120000Z` (db)");
     expect(w.steps()).toEqual([]);
     expect(w.app.closed).toBeDefined();
 
