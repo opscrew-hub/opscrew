@@ -273,6 +273,6 @@ export function bringCreatedCommands(plan: DeployPlan): string[] {
   return [
     // Before the pool is installed there is no created server.
     `if [ ! -f ${CREATED_COPIES_PROGRAM} ]; then exit 0; fi`,
-    `sh ${CREATED_COPIES_PROGRAM} ${plan.app.name} bring-all ${CREATED_STEP_SECONDS}`,
+    `sh ${CREATED_COPIES_PROGRAM} ${plan.app.name} bring-all ${CREATED_STEP_SECONDS} | sed 's/^warning: /::warning::/'`,
   ];
 }

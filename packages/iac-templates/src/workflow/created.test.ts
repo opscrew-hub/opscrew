@@ -21,6 +21,7 @@ import { testContext } from "../__fixtures__/plans";
 import { renderEdgeSite, renderRuntimeFiles, renderServerCompose } from "../runtime";
 import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
 import {
+  bringCreatedCommands,
   CREATED_COPIES_PROGRAM,
   CREATED_GATE,
   CREATED_SERVER_ADDRESS,
@@ -443,6 +444,20 @@ describe("the deploy workflow with a pool", () => {
     expect(last?.if).toBe("always() && steps.start.outcome != 'skipped'");
     expect(last?.run).toContain(`sh ${CREATED_COPIES_PROGRAM} shop bring-all 900`);
     expect(last?.run).toMatch(/\|\| echo "::warning::OpsCrew could not finish bringing[^\n]*$/m);
+  });
+
+  it("shows what app says of a server it couldn't bring as a warning on the run", () => {
+    const host = new Host();
+    const commands = bringCreatedCommands(plan)
+      .join("\n")
+      .replaceAll(CREATED_COPIES_PROGRAM, "./copies.sh");
+    // No pool is installed yet.
+    expect(host.run(commands, [])).toMatchObject({ status: 0, stdout: "" });
+    host.write("copies.sh", 'echo "web-8 runs $3."\necho "warning: $1 $2"\nexit 1\n');
+    expect(host.run(commands, [])).toMatchObject({
+      status: 0,
+      stdout: "web-8 runs 900.\n::warning::shop bring-all\n",
+    });
   });
 
   it("connects to no created server and has no token of the pool", () => {

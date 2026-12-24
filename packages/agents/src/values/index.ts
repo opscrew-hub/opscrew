@@ -19,6 +19,7 @@ import {
 import {
   type DeployPlan,
   EnvVarNameSchema,
+  hasRemoteAppCopies,
   isClientExposedEnvName,
   isHostingTarget,
   isServerlessTarget,
@@ -31,6 +32,7 @@ import type { GitHubSetup } from "../provision/credentials";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
 import {
+  copyEnvSecrets,
   deleteSecretAt,
   deploySecretPlace,
   placeText,
@@ -39,6 +41,7 @@ import {
 } from "../provision/secrets";
 import { requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
+import { keptServiceSecrets } from "../replica/env-switches";
 import { assertValuesCurrent } from "../rotate/record";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import {
@@ -323,16 +326,38 @@ function buildPart(plan: DeployPlan, values: Record<string, string>, secret: boo
   );
 }
 
-/** The secrets of a server's environment that differ between `before` and `after`. */
-function serverSecrets(
+/**
+ * The secrets of a server's environment that differ between `before` and `after`, those of its
+ * copies on other servers among them: each has an env file of its own there.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer lacks a service's password, which a
+ * copy's env file has too.
+ */
+async function serverSecrets(
+  deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   before: RecordedValues,
   after: RecordedValues,
-): SecretChange[] {
+): Promise<SecretChange[]> {
   const changes: SecretChange[] = [];
   const appEnv = appEnvText(after.app);
   if (appEnv !== appEnvText(before.app)) {
     changes.push({ ...deploySecretPlace(plan, DEPLOY_SECRETS.appEnv), value: appEnv });
+    if (hasRemoteAppCopies(plan)) {
+      const services = await keptServiceSecrets(deps, plan);
+      const copies = (values: RecordedValues) =>
+        copyEnvSecrets(plan, { values: { ...values, services } });
+      try {
+        const old = copies(before);
+        for (const [name, value] of Object.entries(copies(after))) {
+          if (value !== old[name]) changes.push({ ...deploySecretPlace(plan, name), value });
+        }
+      } catch {
+        throw stop(
+          "The app has copies on other servers, and this computer does not have the generated passwords of its services, which are among their settings.",
+          "Run the command on the computer that ran `opscrew provision`, or bring its values here with `opscrew secrets restore`.",
+        );
+      }
+    }
   }
   for (const [name, secret] of [
     [DEPLOY_SECRETS.buildEnv, false],
@@ -445,7 +470,8 @@ export async function changeAppValues(
   const secrets =
     kind === "site"
       ? siteSecrets(plan, values, names.unset)
-      : serverSecrets(
+      : await serverSecrets(
+          deps,
           plan,
           withBucketKey(plan, record as RecordedValues, checked.storage),
           withBucketKey(plan, next as RecordedValues, checked.storage),
@@ -589,7 +615,8 @@ export async function changePlatformAppValues(
   const secrets =
     kind === "site"
       ? siteSecrets(plan, values, names.unset)
-      : serverSecrets(
+      : await serverSecrets(
+          deps,
           plan,
           withBucketKey(plan, record as RecordedValues, checked.storage),
           withBucketKey(plan, next as RecordedValues, checked.storage),
