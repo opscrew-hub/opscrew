@@ -12,6 +12,7 @@
  *   unsupported kinds), ACM certificate + `acm_validation_records` output for Cloudflare DNS-01,
  *   private encrypted databases, S3 Block Public Access + SSE, and explicit CloudWatch `retention_in_days`.
  */
+import { createHash } from "node:crypto";
 import type { ManagedCloudRenderedFile, ManagedCloudWorker } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import {
@@ -21,6 +22,13 @@ import {
   hclSecretDescribeStatement,
   hclSecretsReadStatement,
 } from "../app-secrets";
+import {
+  AWS_DATABASE_NAME,
+  AWS_DATABASE_USER,
+  awsAppServiceOutputs,
+  awsDatabaseEngine,
+  requireAwsAppServices,
+} from "../app-services";
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
 import {
@@ -60,6 +68,18 @@ export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
 /** Shared canonical RDS instance identifier used by HCL rendering and snapshot/drill operations. */
 export function awsDbIdentifier(appName: string, environment: string): string {
   return `opscrew-${appName}-${environment}`;
+}
+
+/** The cache's id: at most 40 letters, digits and hyphens, starting with a letter. */
+function awsCacheId(appName: string, environment: string): string {
+  const raw = `opscrew-${appName}-${environment}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/-$/, "");
+  if (raw.length <= 40) return raw;
+  const suffix = createHash("sha256").update(raw).digest("hex").slice(0, 6);
+  return `${raw.slice(0, 33).replace(/-$/, "")}-${suffix}`;
 }
 
 /**
@@ -1880,13 +1900,8 @@ ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environme
 
 function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   const db = ctx.target.components.database;
-  if (
-    db === undefined ||
-    db.service === "existing-database" ||
-    db.config.externalManaged === true
-  ) {
-    return undefined;
-  }
+  const engine = awsDatabaseEngine(ctx.target);
+  if (db === undefined || engine === undefined) return undefined;
   const publiclyAccessible = ctx.target.guardrails.privateDatabase ? "false" : "true";
   const storageEncrypted = ctx.target.guardrails.encryptionAtRest ? "true" : "false";
   const backupDays = ctx.target.guardrails.automatedBackups ? 7 : 0;
@@ -1895,9 +1910,7 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
   );
   const multiAz = db.config.multiAz === true ? "true" : "false";
   const deletionProtection = ctx.target.preset === "production-ha" ? "true" : "false";
-  const isMysql = db.service.includes("mysql");
-  const engine = isMysql ? "mysql" : "postgres";
-  const dbPort = isMysql ? 3306 : 5432;
+  const dbPort = engine === "mysql" ? 3306 : 5432;
 
   return `# Private managed database (publicly_accessible = ${publiclyAccessible}, encrypted = ${storageEncrypted}).
 resource "aws_db_subnet_group" "app" {
@@ -1922,6 +1935,8 @@ resource "aws_security_group" "db" {
 resource "aws_db_instance" "app" {
   identifier                  = "opscrew-\${var.app_name}-\${var.environment}"
   engine                      = "${engine}"
+  db_name                     = "${AWS_DATABASE_NAME}"
+  username                    = "${AWS_DATABASE_USER}"
   instance_class              = "${instanceClass}"
   allocated_storage           = 20
   storage_type                = "gp3"
@@ -1932,13 +1947,72 @@ resource "aws_db_instance" "app" {
   backup_retention_period     = ${backupDays}
   db_subnet_group_name        = aws_db_subnet_group.app.name
   vpc_security_group_ids      = [aws_security_group.db.id]
+  # AWS makes the first password, which nobody reads. OpsCrew sets its own right after the apply and
+  # turns this off, so no password is ever in this file or in the state.
   manage_master_user_password = true
   skip_final_snapshot         = false
   final_snapshot_identifier   = "opscrew-\${var.app_name}-\${var.environment}-final-\${formatdate("YYYYMMDDhhmmss", timestamp())}"
 
   lifecycle {
-    ignore_changes = [final_snapshot_identifier]
+    ignore_changes = [final_snapshot_identifier, manage_master_user_password]
   }
+}
+`;
+}
+
+/** One ElastiCache node for Valkey, over TLS, that only the app reaches. */
+function renderCacheTf(ctx: RenderAwsHclContext): string | undefined {
+  const cache = ctx.target.components.cache;
+  if (cache === undefined) return undefined;
+  const { nodeType, maxmemoryPolicy } = cache.config;
+  const type = hclString(typeof nodeType === "string" ? nodeType : "cache.t4g.micro");
+  // A full cache drops keys with an expiry; one that also holds job queues must drop nothing.
+  const policy = maxmemoryPolicy === "noeviction" ? "noeviction" : "volatile-lru";
+  return `# Private cache: no password, so its security group lets in the app alone.
+resource "aws_elasticache_subnet_group" "app" {
+  name       = "opscrew-\${var.app_name}-\${var.environment}-cache"
+  subnet_ids = local.private_subnet_ids
+${existingVpcPrecondition(ctx, "private", "the cache")}}
+
+resource "aws_security_group" "cache" {
+  name        = "opscrew-\${var.app_name}-\${var.environment}-cache"
+  description = "Cache access from app security group only."
+  vpc_id      = local.vpc_id
+
+  ingress {
+    description     = "Cache access from app compute security group only"
+    from_port       = 6379
+    to_port         = 6379
+    protocol        = "tcp"
+    security_groups = [aws_security_group.app.id]
+  }
+}
+
+resource "aws_elasticache_parameter_group" "app" {
+  name   = "opscrew-\${var.app_name}-\${var.environment}-cache"
+  family = "valkey8"
+
+  parameter {
+    name  = "maxmemory-policy"
+    value = "${policy}"
+  }
+}
+
+resource "aws_elasticache_replication_group" "app" {
+  # AWS takes at most 40 characters here.
+  replication_group_id       = "${awsCacheId(ctx.appName, ctx.environment)}"
+  description                = "Cache of \${var.app_name} (\${var.environment})"
+  engine                     = "valkey"
+  engine_version             = "8.0"
+  node_type                  = "${type}"
+  num_cache_clusters         = 1
+  automatic_failover_enabled = false
+  port                       = 6379
+  parameter_group_name       = aws_elasticache_parameter_group.app.name
+  subnet_group_name          = aws_elasticache_subnet_group.app.name
+  security_group_ids         = [aws_security_group.cache.id]
+  at_rest_encryption_enabled = true
+  transit_encryption_enabled = true
 }
 `;
 }
@@ -2054,6 +2128,8 @@ function validationRecords(certificate: string): string {
 /** Every certificate's validation records, once each (certificates of one name share a record). */
 function validationRecordsOf(certificates: readonly string[]): string {
   const records = certificates.map(validationRecords);
+  // A server with Compose has no certificate at AWS: Caddy gets its own.
+  if (records.length === 0) return "[]";
   return records.length === 1 ? records.join("") : `distinct(concat(${records.join(", ")}))`;
 }
 
@@ -2133,11 +2209,12 @@ output "ecr_repository_url" {
   description = "CloudWatch Logs group name for opscrew logs."
   value       = aws_cloudwatch_log_group.app.name
 }
-${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n` : ""}${endpointOutput}${acmOutput}`;
+${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n` : ""}${endpointOutput}${acmOutput}${awsAppServiceOutputs(ctx.target)}`;
 }
 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
 export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile[] {
+  requireAwsAppServices(ctx.target);
   const workers = checkedWorkers(ctx.workers);
   const { compute } = ctx.target;
   if (workers.length > 0 && (compute === "lambda-web" || compute === "lightsail-containers")) {
@@ -2161,6 +2238,10 @@ export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile
   const dbTf = renderDatabaseTf(ctx);
   if (dbTf !== undefined) {
     files.push({ path: `${dir}/database.tf`, content: dbTf, kind: "iac" });
+  }
+  const cacheTf = renderCacheTf(ctx);
+  if (cacheTf !== undefined) {
+    files.push({ path: `${dir}/cache.tf`, content: cacheTf, kind: "iac" });
   }
   const acmTf = renderAcmTf(ctx);
   if (acmTf !== undefined) {

@@ -18,6 +18,7 @@ import {
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
+import { AWS_CACHE_SERVICE, awsAppServices, requireAwsAppServices } from "./app-services";
 import { AwsProviderError } from "./connector";
 import { checkEcsEc2Fit } from "./ecs-task";
 import {
@@ -38,6 +39,7 @@ import {
 export interface DesignAwsInput {
   readonly facts: Pick<ProjectFacts, "appKind" | "languages" | "services" | "cronJobs"> & {
     readonly workers?: readonly { readonly name: string }[];
+    readonly envVars?: readonly { readonly name: string }[];
   };
   readonly requirements: Pick<
     Requirements,
@@ -81,6 +83,7 @@ function selectCompute(
   workerTasks: number,
   hasWorkers: boolean,
   hasWebsockets: boolean,
+  hasServices: boolean,
   useNat: boolean,
 ): { compute: AwsComputeKind; decision: AwsComponentDecision } {
   const regionInfo = AWS_REGIONS.find((r) => r.id === region);
@@ -89,6 +92,8 @@ function selectCompute(
       input.facts.languages.includes("javascript")) &&
     !hasWorkers &&
     !hasWebsockets &&
+    // Lambda sets no variable of the app: its code would have to read them from the store itself.
+    (input.facts.envVars ?? []).length === 0 &&
     (input.facts.appKind === "api" ||
       input.facts.appKind === "ssr" ||
       input.facts.appKind === "fullstack");
@@ -96,7 +101,7 @@ function selectCompute(
   const chosen: AwsComputeKind =
     input.computeOverride ??
     (preset === "lean"
-      ? hasWorkers
+      ? hasWorkers || hasServices
         ? "ec2-compose"
         : isNodeHttp &&
             regionInfo?.supportsLambdaWeb === true &&
@@ -176,7 +181,7 @@ function selectCompute(
         compute: "ec2-compose",
         decision: {
           service: "ec2-compose",
-          why: "Single Graviton EC2 instance running Docker Compose (includes web + workers + Caddy HTTPS, zero ALB fee).",
+          why: `Single Graviton EC2 instance running Docker Compose (includes web + workers + Caddy HTTPS, zero ALB fee)${hasServices ? ", in the network of the app's own database and cache" : ""}.`,
           alternatives: [
             {
               service: "ecs-fargate",
@@ -266,6 +271,7 @@ function selectDatabase(
   preset: AwsPreset,
   region: string,
   pins: AwsPins,
+  warnings: string[],
 ): AwsComponentDecision | undefined {
   if (pins.existingDb !== undefined) {
     return {
@@ -278,41 +284,22 @@ function selectDatabase(
   }
   const multiAz = preset === "production-ha";
   if (services.includes("postgres")) {
-    const useAurora = preset === "production-ha";
-    const cost = useAurora
-      ? regionalUsd(AWS_UNIT_RATES_USD.auroraServerlessHalfAcuMonthly, region)
-      : regionalUsd(AWS_UNIT_RATES_USD.rdsMicroSingleAzMonthly * (multiAz ? 2 : 1), region);
+    const small = AWS_UNIT_RATES_USD.rdsSmallSingleAzMonthly;
+    const micro = AWS_UNIT_RATES_USD.rdsMicroSingleAzMonthly;
     return {
-      service: useAurora ? "aurora-postgres-serverless-v2" : "rds-postgres",
-      why: useAurora
-        ? "Amazon Aurora PostgreSQL Serverless v2 for automatic Multi-AZ HA, PITR backups, and zero code changes for standard PostgreSQL drivers."
+      service: "rds-postgres",
+      why: multiAz
+        ? "Amazon RDS PostgreSQL (db.t4g.small Graviton) with a standby in a second Availability Zone, automated daily backups, encryption at rest, and zero driver changes."
         : "Amazon RDS PostgreSQL (db.t4g.micro Graviton) with automated daily backups, encryption at rest, and zero driver changes.",
-      alternatives: [
-        {
-          service: useAurora ? "rds-postgres" : "aurora-postgres-serverless-v2",
-          monthlyCostUsd: useAurora
-            ? regionalUsd(AWS_UNIT_RATES_USD.rdsSmallSingleAzMonthly * 2, region)
-            : regionalUsd(AWS_UNIT_RATES_USD.auroraServerlessHalfAcuMonthly, region),
-          whyNot: useAurora
-            ? "Fixed instance sizing instead of elastic ACU scaling."
-            : "Higher continuous 0.5 ACU floor (~$44/mo) than db.t4g.micro (~$14/mo) for always-on prod.",
-        },
-        {
-          service: "ec2-ebs-postgres",
-          monthlyCostUsd: ec2HostMonthlyUsd("t4g.micro", 20, false, region),
-          whyNot: "Self-managed backups and patching instead of managed RDS automated snapshots.",
-        },
-      ],
-      monthlyCostUsd: cost,
-      config: useAurora
-        ? { engine: "aurora-postgresql", minAcu: 0.5, maxAcu: 4, multiAz: true, encrypted: true }
-        : {
-            engine: "postgres",
-            instanceClass: "db.t4g.micro",
-            storageGb: 20,
-            multiAz,
-            encrypted: true,
-          },
+      alternatives: [],
+      monthlyCostUsd: regionalUsd(multiAz ? small * 2 : micro, region),
+      config: {
+        engine: "postgres",
+        instanceClass: multiAz ? "db.t4g.small" : "db.t4g.micro",
+        storageGb: 20,
+        multiAz,
+        encrypted: true,
+      },
     };
   }
   if (services.includes("mysql") || services.includes("mariadb")) {
@@ -338,36 +325,16 @@ function selectDatabase(
     return {
       service: "mongodb-atlas-aws",
       why: "MongoDB Atlas on AWS preserves 100% MongoDB driver and query compatibility with zero code rewrites.",
-      alternatives: [
-        {
-          service: "documentdb",
-          monthlyCostUsd: regionalUsd(190, region),
-          whyNot:
-            "High instance floor and partial MongoDB API compatibility requiring driver/query checks.",
-        },
-      ],
+      alternatives: [],
       monthlyCostUsd: 0,
       config: { externalManaged: true },
     };
   }
-  if (services.includes("cassandra")) {
-    return {
-      service: "amazon-keyspaces",
-      why: "Amazon Keyspaces (for Apache Cassandra) runs existing CQL drivers serverless with zero server management.",
-      alternatives: [],
-      monthlyCostUsd: regionalUsd(5, region),
-      config: { capacityMode: "PAY_PER_REQUEST" },
-    };
-  }
-  if (services.includes("clickhouse") || services.includes("neo4j")) {
-    const engine = services.includes("clickhouse") ? "clickhouse" : "neo4j";
-    return {
-      service: `ec2-ebs-${engine}`,
-      why: `Runs ${engine} on dedicated EC2 + EBS so existing ${engine} drivers work unchanged (Redshift/Neptune are incompatible).`,
-      alternatives: [],
-      monthlyCostUsd: ec2HostMonthlyUsd("t4g.small", 50, false, region),
-      config: { instanceType: "t4g.small", volumeGb: 50 },
-    };
+  const others = ["cassandra", "clickhouse", "neo4j"].filter((kind) => services.includes(kind));
+  if (others.length > 0) {
+    warnings.push(
+      `The app uses ${others.join(" and ")}, which OpsCrew doesn't set up on AWS. Give the app the address of one you have, as one of its variables.`,
+    );
   }
   return undefined;
 }
@@ -480,6 +447,9 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const hasQueue = detectedServices.includes("queue") || workerTasks > 0;
   // Network: lean & balanced avoid NAT Gateway ($36.50/AZ/mo) by default; production-ha uses NAT + free S3/DynamoDB Gateway Endpoints unless pins.noNat.
   const useNat = preset === "production-ha" && pins.noNat !== true;
+  const warnings: string[] = [];
+  const database = selectDatabase(detectedServices, preset, region, pins, warnings);
+  const usesCache = detectedServices.includes("redis") || hasQueue;
 
   const { compute, decision: computeDecision } = selectCompute(
     input,
@@ -488,6 +458,9 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     workerTasks,
     runsWorkers,
     hasWebsockets,
+    usesCache ||
+      (database !== undefined &&
+        awsAppServices({ components: { database } }).database !== undefined),
     useNat,
   );
 
@@ -534,52 +507,36 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     },
   };
 
-  const database = selectDatabase(detectedServices, preset, region, pins);
   if (database !== undefined) components.database = database;
 
-  if (detectedServices.includes("redis") || hasQueue) {
-    const useNodeValkey = hasQueue;
+  if (usesCache) {
+    // One node: the serverless cache runs as a cluster, which job libraries and commands on several
+    // keys don't work with.
     components.cache = {
-      service: useNodeValkey ? "elasticache-valkey-node" : "elasticache-valkey-serverless",
-      why: useNodeValkey
-        ? "ElastiCache for Valkey (20% cheaper than Redis OSS) with `maxmemory-policy: noeviction` so queued background jobs are never dropped."
-        : "ElastiCache Serverless for Valkey (33% cheaper than Redis OSS serverless) with automatic Multi-AZ scaling and zero node management.",
-      alternatives: [
-        {
-          service: useNodeValkey ? "elasticache-valkey-serverless" : "elasticache-valkey-node",
-          monthlyCostUsd: regionalUsd(
-            useNodeValkey
-              ? AWS_UNIT_RATES_USD.valkeyServerlessFloorMonthly
-              : AWS_UNIT_RATES_USD.valkeyNodeMicroMonthly,
-            region,
-          ),
-          whyNot: useNodeValkey
-            ? "Node-based parameter groups guarantee explicit `noeviction` for job queues."
-            : "Node-based requires sizing and patching a single node.",
-        },
-      ],
-      monthlyCostUsd: regionalUsd(
-        useNodeValkey
-          ? AWS_UNIT_RATES_USD.valkeyNodeMicroMonthly
-          : AWS_UNIT_RATES_USD.valkeyServerlessFloorMonthly,
-        region,
-      ),
+      service: AWS_CACHE_SERVICE,
+      why: hasQueue
+        ? "ElastiCache for Valkey (20% cheaper than Redis OSS), one node with `maxmemory-policy: noeviction` so queued background jobs are never dropped."
+        : "ElastiCache for Valkey (20% cheaper than Redis OSS), one node that works with every Redis client.",
+      alternatives: [],
+      monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.valkeyNodeMicroMonthly, region),
       config: {
         engine: "valkey",
-        maxmemoryPolicy: useNodeValkey ? "noeviction" : "volatile-lru",
+        nodeType: "cache.t4g.micro",
+        maxmemoryPolicy: hasQueue ? "noeviction" : "volatile-lru",
         transitEncryption: true,
       },
     };
   }
 
-  if (detectedServices.includes("s3") || input.facts.appKind === "static-spa") {
-    components.storage = {
-      service: "s3-cloudfront-oac",
-      why: "Private Amazon S3 bucket (Block Public Access enabled) fronted by Amazon CloudFront via Origin Access Control (OAC) with $0 S3-to-CloudFront transfer.",
-      alternatives: [],
-      monthlyCostUsd: 0.5,
-      config: { blockPublicAccess: true, cloudFrontOac: true, versioning: true },
-    };
+  if (detectedServices.includes("s3")) {
+    warnings.push(
+      "The app stores files in S3, and OpsCrew creates no bucket for it on AWS. Give the app a bucket you have, with its name and keys as the app's variables.",
+    );
+  }
+  if (hasCron) {
+    warnings.push(
+      "OpsCrew doesn't run the app's scheduled jobs on AWS. Start them yourself, for example with Amazon EventBridge Scheduler.",
+    );
   }
 
   const useSecretsManager = preset === "production-ha";
@@ -600,26 +557,6 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     monthlyCostUsd: useSecretsManager ? AWS_UNIT_RATES_USD.secretsManagerSingleMonthly : 0,
     config: { bundledJson: true, secretsOutOfState: true },
   };
-
-  if (detectedServices.includes("email")) {
-    components.email = {
-      service: "amazon-ses",
-      why: "Amazon SES ($0.10 per 1,000 emails) with DKIM/SPF records for transactional email.",
-      alternatives: [],
-      monthlyCostUsd: 0.1,
-      config: { dkim: true },
-    };
-  }
-
-  if (hasCron) {
-    components.cron = {
-      service: "eventbridge-scheduler",
-      why: "Amazon EventBridge Scheduler (14M free invocations/month) triggers scheduled tasks cleanly without duplicating cron across replicas.",
-      alternatives: [],
-      monthlyCostUsd: 0,
-      config: { flexibleTimeWindow: "OFF" },
-    };
-  }
 
   components.edge = awsEdgeDecision({
     compute,
@@ -650,10 +587,11 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   });
 
   checkEcsEc2Fit(target);
+  requireAwsAppServices(target);
   const estimate = estimateAwsMonthlyCost(target);
   return {
     target,
     totalMonthlyUsd: estimate.totalMonthlyUsd,
-    warnings: estimate.warnings,
+    warnings: [...warnings, ...estimate.warnings],
   };
 }

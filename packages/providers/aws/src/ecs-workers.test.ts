@@ -493,7 +493,9 @@ describe("034 running workers steers the compute; only detected job libraries ad
 describe("034 workers are checked before anything renders (#87)", () => {
   it("refuses workers on a compute that runs only the web process", () => {
     for (const sets of [["compute.service=lambda-web"], ["compute.service=lightsail-containers"]]) {
-      const t = target(sets);
+      // Without the workers' cache, which these computes can't reach either.
+      const { cache: _queue, ...components } = target().components;
+      const t = applyAwsOverrides({ ...target(), components }, sets).target;
       expect(() => rendered(t)).toThrow(
         new RegExp(`runs only the web process[\\s\\S]*${t.compute}`),
       );

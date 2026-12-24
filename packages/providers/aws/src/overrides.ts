@@ -9,6 +9,7 @@ import {
   type AwsTarget,
   AwsTargetSchema,
 } from "@opscrew/plan-schema";
+import { requireAwsAppServices } from "./app-services";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
 import { awsEdgeDecision } from "./design";
@@ -44,12 +45,20 @@ export interface AwsOverrideResult {
 
 /**
  * Switches the target's compute service. On EC2 or Lightsail the hardware decides the architecture,
- * so the old compute's designed `compute.architecture` (Fargate's or Lambda's) goes.
+ * so the old compute's designed `compute.architecture` (Fargate's or Lambda's) goes. So does the
+ * instance type `designed` for one server with Compose, too small for two copies of an ECS task.
  */
-function switchCompute(draft: AwsTarget, service: string): void {
+function switchCompute(draft: AwsTarget, service: string, designed: AwsTarget): void {
   (draft as unknown as Record<string, unknown>).compute = service;
   const comp = draft.components.compute;
   if (comp === undefined) return;
+  if (
+    service === "ecs-ec2" &&
+    designed.compute === "ec2-compose" &&
+    comp.config.instanceType === designed.components.compute?.config.instanceType
+  ) {
+    delete comp.config.instanceType;
+  }
   comp.service = service;
   if (FIXED_ARCHITECTURE_COMPUTES.includes(service)) delete comp.config.architecture;
 }
@@ -95,20 +104,12 @@ function repriceComponent(
     const azs = typeof config.natAzs === "number" && config.natAzs > 0 ? config.natAzs : 1;
     return regionalUsd(AWS_UNIT_RATES_USD.natGatewayPerAzMonthly * azs, region);
   }
-  if (name === "database" && service === "rds-postgres") {
+  if (name === "database" && (service === "rds-postgres" || service === "rds-mysql")) {
     const base =
       config.instanceClass === "db.t4g.small"
         ? AWS_UNIT_RATES_USD.rdsSmallSingleAzMonthly
         : AWS_UNIT_RATES_USD.rdsMicroSingleAzMonthly;
     return regionalUsd(base * (config.multiAz === true ? 2 : 1), region);
-  }
-  if (name === "database" && service === "aurora-postgres-serverless-v2") {
-    return regionalUsd(
-      config.minAcu === 0
-        ? AWS_UNIT_RATES_USD.auroraServerlessPauseMonthly
-        : AWS_UNIT_RATES_USD.auroraServerlessHalfAcuMonthly,
-      region,
-    );
   }
   return currentUsd;
 }
@@ -159,7 +160,7 @@ export function applyAwsOverrides(
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
       if (head === "compute" && typeof entry.value === "string") {
-        switchCompute(draft, entry.value);
+        switchCompute(draft, entry.value, target);
       } else {
         (draft as unknown as Record<string, unknown>)[head] = entry.value;
       }
@@ -200,7 +201,7 @@ export function applyAwsOverrides(
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
         if (head === "compute") {
-          switchCompute(draft, entry.value);
+          switchCompute(draft, entry.value, target);
         } else {
           comp.service = entry.value;
         }
@@ -283,6 +284,8 @@ export function applyAwsOverrides(
       ecsAutoscaleInitialDesiredCount(parsed.data, autoscale);
     }
   }
+  // A database or cache OpsCrew doesn't make, or has no price for, or the compute can't reach.
+  requireAwsAppServices(parsed.data);
   // And an ECS on EC2 task size two copies of which don't fit one instance.
   checkEcsEc2Fit(parsed.data);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
