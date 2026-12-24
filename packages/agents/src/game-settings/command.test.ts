@@ -15,6 +15,10 @@ describe("commandWord", () => {
     ["a_/b", "a_/b"],
     ["a:b.c", "a:b.c"],
     [".config/Epic/Game.ini", '".config/Epic/Game.ini"'],
+    ["~1Script~1Mode/Clamps[1]", '"~1Script~1Mode/Clamps[1]"'],
+    ["My Server/Slots[1]", '"My Server/Slots[1]"'],
+    ["Settings/property[@name=Slots]/@value", '"Settings/property[@name=Slots]/@value"'],
+    ["a=b/c", '"a=b/c"'],
   ])("writes %j as %j", (name, word) => {
     expect(commandWord(name)).toBe(word);
   });
@@ -48,10 +52,22 @@ describe("commandWord", () => {
       "a=/b",
       // Git Bash rewrites these too.
       ...["_/b", "__/b/c", "~/b", "@/b", "#./b", "S/a:.b", "a:.", ":./b"],
+      ...["a=_/b", "S/a=(/b", "a:_/b", "a=[]/b", "S/p[@name=]/@value"],
+      // `npx` starts a shell too, without quotes around these.
+      ...["{x,--allow,ServerSettings/AdminLevel}", "a{b", "a}b", "a {b,c}"],
+      ...["list[1]", "S/list[1]/a", "[a]", "a[b", "a]b", "p[@name=Slots]", "S/p[@name=a][1]"],
       "",
     ],
   ])("puts %j in no command", (name) => {
     expect(commandWord(name)).toBeUndefined();
+  });
+
+  it("puts no name in a command that is too long for Windows with it", () => {
+    expect(commandWord("a".repeat(2000))).toBe("a".repeat(2000));
+    expect(commandWord("a".repeat(2001))).toBeUndefined();
+    // `npx.cmd` writes a space or a quote as four characters. The longest pointer has 256.
+    expect(commandWord(`a${" ".repeat(254)}a`)).toBeDefined();
+    expect(commandWord(`a${" ".repeat(500)}a`)).toBeUndefined();
   });
 });
 
