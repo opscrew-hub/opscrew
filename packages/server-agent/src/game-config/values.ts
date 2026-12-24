@@ -119,8 +119,9 @@ export function isSensitiveText(text: string, knownSecrets: readonly string[]): 
   return knownSecrets.some((secret) => secret.length >= MIN_SECRET_LENGTH && text.includes(secret));
 }
 
+// Half a surrogate pair is refused too: UTF-8 can't hold it, so it would be written as another one.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters refused.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 
 const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 

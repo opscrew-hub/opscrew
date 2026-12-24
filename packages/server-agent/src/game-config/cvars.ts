@@ -10,17 +10,17 @@
  * is a value and a comment; `http://x` could be either).
  */
 import type { ConfigRefusal, GameConfigAdapter } from "./adapter";
-import { textFromValue, valueFromText } from "./lines";
+import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
   appendedLine,
-  CONTROL_CHARACTERS,
   type Mark,
   refuseAt,
   type Scan,
   type SpanDoc,
   type SpanSpot,
   spanAdapter,
+  trimmed,
 } from "./spans";
 
 // The same names as `@opscrew/plan-schema`'s `GAME_CONFIG_CVARS_COMMANDS`, which the plan's schema
@@ -92,9 +92,8 @@ function codeEnd(line: string): { end: number; bad: boolean } {
 
 /** The value in `line` from `from` to `end`, at `offset` in the file, when its extent is sure. */
 function valueIn(line: string, from: number, end: number, offset: number): CvarValue | undefined {
-  const rest = line.slice(from, end);
-  const start = from + (rest.length - rest.trimStart().length);
-  const code = rest.trim();
+  const { start, end: last } = trimmed(line, from, end);
+  const code = line.slice(start, last);
   if (code.startsWith('"')) {
     const close = code.indexOf('"', 1);
     const tail = code.slice(close + 1).trim();
@@ -118,9 +117,8 @@ function scan(text: string): CvarScan | ConfigRefusal {
     const line = text.slice(offset, next).replace(/\r?\n$/, "");
     const at = offset;
     offset = next;
-    const trimmed = line.trim();
-    if (trimmed === "") continue;
-    const indent = line.length - line.trimStart().length;
+    const { start: indent, end: lineEnd } = trimmed(line, 0, line.length);
+    if (indent === lineEnd) continue;
     const mark = (id: string, from: number, to: number) =>
       marks.push({ id, start: at + from, end: at + to });
     const several = line.includes(";");
@@ -128,7 +126,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
       // Some engines end a command at `;` even in a comment or in quotes, so every word counts.
       for (const word of line.split(/[\s;"]+/)) loose.add(word.toLowerCase());
     }
-    if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+    if (line.startsWith("//", indent) || line.startsWith("#", indent)) {
       mark("comment", indent, line.length);
       continue;
     }
@@ -162,7 +160,9 @@ function scan(text: string): CvarScan | ConfigRefusal {
     const name = sets ? second : first;
     const value = valueIn(line, name.to, end, at);
     const key = name.text.toLowerCase();
-    settings.set(key, [...(settings.get(key) ?? []), value]);
+    const values = settings.get(key);
+    if (values) values.push(value);
+    else settings.set(key, [value]);
     prefixes.add(sets ? command : "");
     const id = `setting ${sets ? `${command} ` : ""}${key}`;
     if (value === undefined) {
@@ -172,7 +172,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
     mark(id, indent, name.to);
     marks.push(value);
     if (value.quoted) quotes = true;
-    if (value.end - at < line.trimEnd().length) mark("comment", value.end - at, line.length);
+    if (value.end - at < lineEnd) mark("comment", value.end - at, line.length);
   }
   const [prefix = ""] = prefixes;
   return {
@@ -223,11 +223,8 @@ export const cvarsAdapter: GameConfigAdapter<SpanDoc<CvarScan>> = {
           ? text.slice(value.start + 1, value.end - 1)
           : text.slice(value.start, value.end),
       ),
-    write(_text, found, value, field, next) {
-      const plain = textFromValue(field, next);
-      if (plain === undefined || NOT_WRITABLE.test(plain) || CONTROL_CHARACTERS.test(plain)) {
-        return undefined;
-      }
+    write(_text, found, value, _field, plain) {
+      if (NOT_WRITABLE.test(plain)) return undefined;
       if (value?.quoted) return `"${plain}"`;
       // A bare value stays bare as one word, or where the engine may read quotes as the value's.
       if (standsBare(plain) && (!/\s/.test(plain) || !found.quotes)) return plain;

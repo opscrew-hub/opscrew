@@ -37,6 +37,8 @@ import { jsonAdapter } from "./json";
 import { keyValueAdapter } from "./keyvalue";
 import { propertiesAdapter } from "./properties";
 import { checkNewValue, checkRead, type FieldState, type ValueChecks } from "./values";
+import { xmlAdapter } from "./xml";
+import { yamlAdapter } from "./yaml";
 
 /** One typed `writableConfigs` entry of the bounds manifest (spec FR-8901). */
 export interface GameConfigEntry {
@@ -567,6 +569,8 @@ const ADAPTERS: Partial<Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>
   properties: propertiesAdapter,
   keyvalue: keyValueAdapter,
   cvars: cvarsAdapter,
+  xml: xmlAdapter,
+  yaml: yamlAdapter,
 };
 
 export interface GameConfigEditorOptions {

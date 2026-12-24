@@ -23,6 +23,7 @@ import {
   lineAt,
   type ParsedConfig,
 } from "./adapter";
+import { textFromValue } from "./lines";
 
 /** One token of a scanned file. `id` says what it is, and is the same after a patch. */
 export interface Mark {
@@ -72,15 +73,16 @@ export interface SpanFormat<S extends Scan, V extends Mark> {
     field: GameConfigField,
   ): { state: "set"; value: FieldValue } | { state: "invalid" };
   /**
-   * The text that holds `next` in place of `value`, or in an added line when that is undefined;
-   * `undefined` when the format can't hold it there.
+   * The text that holds `plain` (the new value as the field's text, without control characters) in
+   * place of `value`, or in an added line when that is undefined; `undefined` when the format can't
+   * hold it there.
    */
   write(
     text: string,
     scan: S,
     value: V | undefined,
     field: GameConfigField,
-    next: FieldValue,
+    plain: string,
   ): string | undefined;
 }
 
@@ -91,9 +93,12 @@ export function refuseAt(text: string, offset: number): ConfigRefusal {
   return { code: "unsupported-content", line: lineAt(text, offset) };
 }
 
-/** Control characters and the line separators some readers end a line at. */
+/**
+ * What no new value holds: control characters, the line separators some readers end a line at, and
+ * half of a surrogate pair, which UTF-8 can't hold.
+ */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters refused.
-export const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 
 /** The first line ending of `text`, which added lines take; LF when it has none. */
 export function eolOf(text: string): string {
@@ -106,6 +111,17 @@ export function appendedLine(text: string, line: string): Insertion {
   const eol = eolOf(text);
   const ended = text === "" || text.endsWith("\n");
   return { at: text.length, text: ended ? `${line}${eol}` : `${eol}${line}` };
+}
+
+/** The offsets of `text` from `start` to `end` without the spaces, tabs and line ends around it. */
+export function trimmed(text: string, start: number, end: number): { start: number; end: number } {
+  // Not JavaScript's `trim`, which also takes a no-break space that a game reads as text.
+  const blank = (at: number) => " \t\r\n".includes(text[at] ?? "x");
+  let from = start;
+  let to = end;
+  while (from < to && blank(from)) from++;
+  while (to > from && blank(to - 1)) to--;
+  return { start: from, end: to };
 }
 
 /** Decodes a file, refusing a NUL and a CR that no LF follows with their line. */
@@ -226,11 +242,12 @@ export function spanAdapter<S extends Scan, V extends Mark>(
         const spot = format.locate(text, scan, pointer);
         if (spot.kind === "ambiguous" || spot.kind === "sensitive") return { code: spot.kind };
         if (spot.kind === "opaque") return UNSUPPORTED;
+        if (spot.kind === "missing" && spot.add === undefined) return UNSUPPORTED;
+        const plain = textFromValue(field, next);
+        if (plain === undefined || CONTROL_CHARACTERS.test(plain)) return { code: "invalid-value" };
         const value = spot.kind === "found" ? spot.value : undefined;
-        const encoded = format.write(text, scan, value, field, next);
-        if (encoded === undefined || CONTROL_CHARACTERS.test(encoded)) {
-          return { code: "invalid-value" };
-        }
+        const encoded = format.write(text, scan, value, field, plain);
+        if (encoded === undefined) return { code: "invalid-value" };
         if (value !== undefined) {
           // Two fields that lead to one value: which of the two would win is a guess.
           if (replacements.some((other) => other.value === value)) return { code: "ambiguous" };
