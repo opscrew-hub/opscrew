@@ -106,7 +106,7 @@ function maintain(state: FakeServerState, command: string, input: string | undef
     state.closed = JSON.parse(marker.replaceAll("'\\''", "'")) as ClosedMarker;
     if (input !== undefined) state.closedPage = sha256Hex(input);
   }
-  if (/^ *rm -f \.stopped$/m.test(command)) {
+  if (/^ *(?:if .* then )?rm -f \.stopped(?:; fi)?$/m.test(command)) {
     set(/for _s in ([a-z0-9 -]+); do/.exec(command)?.[1] ?? "", "running");
     state.marker = undefined;
   }

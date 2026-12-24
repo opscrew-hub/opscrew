@@ -107,7 +107,7 @@ async function world(
       if (kind !== "step") return [];
       if (command.includes("mktemp .maintenance")) return [`${server}: close`];
       if (/^rm -f \.maintenance/m.test(command)) return [`${server}: open`];
-      if (/^ *rm -f \.stopped$/m.test(command)) return [`${server}: wake`];
+      if (/^ *(?:if .* then )?rm -f \.stopped(?:; fi)?$/m.test(command)) return [`${server}: wake`];
       const [, verb, services] =
         /^docker compose (up -d --no-deps|stop) ([a-z0-9][a-z0-9 -]*)$/m.exec(command) ?? [];
       return [`${server}: ${verb === "stop" ? "stop" : "start"} ${services}`];
