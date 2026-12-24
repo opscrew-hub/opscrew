@@ -1,0 +1,44 @@
+# Made for OpsCrew's tests, in the shape of config/paper-global.yml.
+# Some options have to be changed with care.
+
+_version: 29
+block-updates:
+  disable-chorus-plant-updates: false
+chunk-loading-basic:
+  autoconfig-send-distance: true
+  player-max-chunk-load-rate: 100.0
+collisions:
+  max-pushed-entities: -1
+commands:
+  suggest-player-names-when-null-tab-completions: true
+  time-command-affects-all-worlds: false
+console:
+  has-all-permissions: false
+messages:
+  kick:
+    authentication-servers-down: <lang:multiplayer.disconnect.authservers_down>
+    connection-throttle: Connection throttled! Please wait before reconnecting.
+  no-permission: <red>I'm sorry, but you do not have permission to perform this command.
+    Please contact the server administrators if you believe that this is in error.
+  use-display-name-in-quit-message: false
+packet-limiter:
+  all-packets:
+    action: KICK
+    interval: 7.0
+    max-packet-rate: 500.0
+  kick-message: <red><lang:disconnect.exceeded_packet_rate>
+  overrides:
+    minecraft:place_recipe:
+      action: DROP
+      interval: 4.0
+proxies:
+  velocity:
+    enabled: true
+    online-mode: true
+    secret: '{{FAKE:generic-password:paper}}'
+spam-limiter:
+  incoming-packet-threshold: 300
+unsupported-settings:
+  allow-headless-pistons: false
+watchdog:
+  early-warning-delay: 10000

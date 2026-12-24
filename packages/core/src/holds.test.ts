@@ -17,6 +17,8 @@ import {
   NOT_DEPLOYED_REASONS,
   otherHoldTest,
   parseHold,
+  restoreHoldText,
+  type UnfinishedService,
 } from "./holds";
 
 const posix = (path: string) => path.replace(/\\/g, "/").replace(/^([A-Za-z]):/, "/$1");
@@ -146,6 +148,27 @@ describe("who holds the app", () => {
   it.each([
     ["", { by: "restore" }],
     ["\n", { by: "restore" }],
+    ["restore\n", { by: "restore" }],
+    [
+      "restore\ngame\ndata:db=20261107T120000Z\napp:my_files@20261107T115959Z\napp:cache+20261108T000000Z\n",
+      {
+        by: "restore",
+        game: true,
+        unfinished: [
+          { server: "data", service: "db", mark: "copy", at: "20261107T120000Z" },
+          { server: "app", service: "my_files", mark: "began", at: "20261107T115959Z" },
+          { server: "app", service: "cache", mark: "found", at: "20261108T000000Z" },
+        ],
+      },
+    ],
+    // As a script prints it on one line, cut short.
+    [
+      "restore data:db=20261107T120000Z app:cac",
+      {
+        by: "restore",
+        unfinished: [{ server: "data", service: "db", mark: "copy", at: "20261107T120000Z" }],
+      },
+    ],
     [`rotation ${HASH}\n`, { by: "rotation", id: HASH }],
     ["move m1", { by: "move", id: "m1" }],
     ["promotion 2026-12-23T10:00:00.000Z\n", { by: "promotion", id: "2026-12-23T10:00:00.000Z" }],
@@ -160,6 +183,41 @@ describe("who holds the app", () => {
   it("writes a line it reads back, and no other", () => {
     expect(parseHold(holdLine("promotion", "p-1"))).toEqual({ by: "promotion", id: "p-1" });
     expect(() => holdLine("promotion", "a b")).toThrow();
+  });
+
+  it("writes what a restore left unfinished, reads it back, and says how it goes back", () => {
+    const unfinished: UnfinishedService[] = [
+      { server: "data", service: "db", mark: "copy", at: "20261107T120000Z" },
+      { server: "data", service: "stats", mark: "copy", at: "20261107T120000Z" },
+      { server: "app", service: "cache", mark: "found", at: "20261108T093000Z" },
+    ];
+    const text = restoreHoldText(unfinished, { game: true });
+    expect(text.split("\n")[0]).toBe("restore");
+    expect(parseHold(text)).toEqual({ by: "restore", game: true, unfinished });
+    const { end } = describeHold(parseHold(text), " --env staging");
+    expect(end).toContain(
+      "on server data, `opscrew restore 20261107T120000Z --env staging --allow-other-version` (db, stats)",
+    );
+    expect(end).toContain(
+      "on the app's server, a snapshot of cache from before 2026-11-08 09:30 UTC",
+    );
+    expect(end).toContain("`sh snapshot.sh resume`");
+    expect(() =>
+      restoreHoldText([{ server: "data", service: "a b", mark: "copy", at: "1" }]),
+    ).toThrow();
+  });
+
+  it("names what a native game's copies need, its start, and an older copy", () => {
+    const hold = parseHold("restore\ngame\ndata:db=20261107T120000Z\n");
+    const { end } = describeHold(hold, "", { unit: "opscrew-gamesrv-shop.service" });
+    expect(end).toContain("`opscrew restore 20261107T120000Z --allow-other-version` (db)");
+    expect(end).toContain("a snapshot of the same service from before that one works too");
+    expect(end).toContain("start the game with `systemctl restart opscrew-gamesrv-shop.service`");
+    expect(describeHold(hold).end).toContain("--allow-other-version` (db)");
+    expect(describeHold({ by: "restore" }, "", { unit: "x" }).end).toContain(
+      "`opscrew restore <id> --allow-other-version`",
+    );
+    expect(describeHold({ by: "restore" }).end).not.toContain("--allow-other-version");
   });
 
   it("says how each hold ends", () => {

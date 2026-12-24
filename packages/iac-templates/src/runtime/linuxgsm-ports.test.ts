@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
+import { GAME_CONFIG_FORMAT_EXTENSIONS } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { renderLinuxGsmPortsHelper } from "./linuxgsm-ports";
 
@@ -260,6 +261,21 @@ describe("renderLinuxGsmPortsHelper", () => {
         "# comment\ngame_port=8221\n",
       );
     });
+  });
+
+  it("takes each of its formats with exactly plan-schema's extensions", async () => {
+    const { serverfiles } = await makeServerFiles();
+    for (const format of ["json", "ini", "properties", "keyvalue"] as const) {
+      for (const extension of [...new Set(Object.values(GAME_CONFIG_FORMAT_EXTENSIONS).flat())]) {
+        const target = { file: `absent${extension}`, format, pointer: "/port", value: 2466 };
+        const res = runHelper(serverfiles, { mode: "check", targets: [target] });
+        // An extension that fits goes on to the file, which isn't there.
+        const fits = GAME_CONFIG_FORMAT_EXTENSIONS[format].includes(extension);
+        expect(JSON.parse(res.stderr).code, `${format} ${extension}`).toBe(
+          fits ? "missing-file" : "bad-request",
+        );
+      }
+    }
   });
 
   describe("refusals", () => {

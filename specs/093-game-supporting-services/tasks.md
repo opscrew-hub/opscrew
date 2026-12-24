@@ -62,7 +62,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 1: the record
 
-- [ ] T9301 (lead) Record the decisions, the ADR 0043 note and the issue
+- [x] T9301 (lead) Record the decisions, the ADR 0043 note and the issue
   - **Accept:**
     - D1 to D9 are confirmed or changed in plan.md, and the answers to spec "Open questions for the
       lead" (Q1 to Q6) go in plan.md "Lead decisions";
@@ -224,7 +224,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 4: the commands across servers
 
-- [ ] T9306 The commands across servers for a native game
+- [x] T9306 The commands across servers for a native game
   - **Owns:** tests for the native fixtures in `packages/agents/src/<folder>/`, for each of
     `status`, `verify`, `secure`, `drift`, `logs`, `snapshot` and `destroy`, and fixes in those
     folders only where a test shows the layout is mishandled. Each fix is named in the report.
@@ -255,7 +255,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 5: the guide and the gate
 
-- [ ] T9307 The guide
+- [x] T9307 The guide
   - **Owns:** `docs/guide/game-server-agent.md` and `docs/guide/split-placement.md`.
   - **Reads:** plan.md "Security model", D1 to D7; spec "Edge Cases".
   - **Depends:** T9304, T9305, T9306.

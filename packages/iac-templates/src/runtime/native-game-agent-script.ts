@@ -7,6 +7,7 @@ import {
   GAME_REDACTOR,
   usesControls,
 } from "./game-agent-script";
+import { hasRemoteServices } from "./linuxgsm";
 import { renderNativeGameData } from "./native-game-data";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
@@ -40,7 +41,7 @@ const require = createRequire(import.meta.url);
 ${GAME_CONFIG_SCRIPT}
 ${STALE_BOUNDS}
 const CONFIG_HELLO = ${JSON.stringify(GAME_CONFIG_CAPABILITY)};
-const CONFIG_REQUEST = ["requestId", "action", "op", "file", "revision", "set"];
+const CONFIG_REQUEST = ["requestId", "action", "op", "file", "root", "revision", "set"];
 const CONFIG_STATES = new Set(["set", "missing", "invalid", "ambiguous", "sensitive", "redacted"]);
 const CONFIG_REVISION = /^r1\.[0-9a-f]{64}$/;
 const CONFIG_CODES = new Set([
@@ -50,7 +51,7 @@ const CONFIG_CODES = new Set([
   "write-failed", "no-recovery",
 ]);
 const CONFIG_REFUSALS = {
-  "bad-request": "The request isn't a typed config request: op must be read, patch or rollback with a file, a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
+  "bad-request": "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
   "not-granted": "The approved plan doesn't grant this file or field. Use a granted one, or grant it in the plan's writableConfigs and apply the plan.",
   "read-only": "The plan grants this field read-only. Change it by hand, or grant it read-write in a new plan.",
   "invalid-value": "A value doesn't fit its field: the wrong type, outside the limits the plan grants, or with a control character or a line break. Send a value within the field's limits.",
@@ -70,6 +71,9 @@ function fitsConfigField(f, value) {
     value >= f.min && value <= f.max;
 }
 const holdsToken = (value, token) => typeof value === "string" && token.length >= 8 && value.includes(token);
+
+// A home file's root, in replies and the audit; nothing for a file in the game's data.
+const homeOf = (cfg) => configRoot(cfg) === "home" ? { root: "home" } : {};
 
 // Only typed, validated fields of the helper's one line reach the reply and the audit. The
 // types, access and limits come from the bounds, never from the helper.
@@ -96,7 +100,7 @@ function typedResult(cfg, request, running, response, token) {
   if (reply.ok !== true || reply.op !== op || !adapter || typeof reply.revision !== "string" ||
       !CONFIG_REVISION.test(reply.revision)) return failed;
   if (op === "read") {
-    if (reply.file !== cfg.path || reply.format !== cfg.format || reply.adapter !== adapter ||
+    if (reply.file !== cfg.path || reply.root !== homeOf(cfg).root || reply.format !== cfg.format || reply.adapter !== adapter ||
         !Array.isArray(reply.fields) || reply.fields.length !== cfg.fields.length) return failed;
     const fields = [];
     for (const [index, f] of cfg.fields.entries()) {
@@ -108,8 +112,9 @@ function typedResult(cfg, request, running, response, token) {
     }
     return {
       reply: {
-        ok: true, op, file: cfg.path, format: cfg.format, adapter, revision: reply.revision,
-        requireStopped: cfg.requireStopped === true, running, fields,
+        ok: true, op, file: cfg.path, ...homeOf(cfg), format: cfg.format, adapter, revision: reply.revision,
+        requireStopped: cfg.requireStopped === true, running,
+        ...(cfg.format === "cvars" && reply.runsOtherFiles === true ? { runsOtherFiles: true } : {}), fields,
       },
       audit: { ...base, outcome: "ok" },
     };
@@ -148,12 +153,12 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
     // Only the request's own keys go on: an envelope field never makes it a bad request.
     const request = {};
     for (const key of CONFIG_REQUEST) if (Object.hasOwn(raw, key)) request[key] = raw[key];
-    const { op, file, revision, set } = request;
-    const cfg = bounds.writableConfigs.find((c) => typedEntry(c) && c.path === file);
+    const { op, file, root = "data", revision, set } = request;
+    const cfg = bounds.writableConfigs.find((c) => typedEntry(c) && c.path === file && configRoot(c) === root);
     const keys = op === "patch" && set && typeof set === "object" && !Array.isArray(set) ? Object.keys(set) : undefined;
     const entry = { requestId: request.requestId, action: "config-edit" };
     if (["read", "patch", "rollback"].includes(op)) entry.op = op;
-    if (cfg) entry.file = cfg.path;
+    if (cfg) Object.assign(entry, { file: cfg.path }, homeOf(cfg));
     if (cfg && keys) entry.pointers = keys.filter((pointer) => cfg.fields.some((f) => f.pointer === pointer));
     const done = (reply, extra) => {
       record({ ...entry, ...extra });
@@ -161,7 +166,7 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
     };
     const refuse = (code) => done({ ok: false, ...(entry.op ? { op } : {}), code, error: CONFIG_REFUSALS[code] }, { outcome: "refused", code });
     if (!entry.op || Object.hasOwn(raw, "path") || Object.hasOwn(raw, "updates") || request.action !== "config-edit" ||
-        typeof file !== "string" || !file || (op === "read") !== (revision === undefined) ||
+        typeof file !== "string" || !file || (root !== "data" && root !== "home") || (op === "read") !== (revision === undefined) ||
         (revision !== undefined && typeof revision !== "string") || (op === "patch") !== (set !== undefined) ||
         (op === "patch" && (!keys || keys.length < 1 || keys.length > 50))) return refuse("bad-request");
     if (!cfg) return refuse("not-granted");
@@ -444,6 +449,32 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
 `;
 
 /**
+ * Held mode's reader (feature 093): what OpsCrew's hold in the app's folder says, or undefined
+ * without one. An unreadable one counts as a hold.
+ */
+const HOLD_READER = `
+function readHold(file) {
+  try {
+    return fs.readFileSync(file, "utf8").slice(0, 200).trim();
+  } catch (error) {
+    return error?.code === "ENOENT" ? undefined : "unreadable";
+  }
+}
+`;
+
+/**
+ * Held mode's refusal: a restore stops the game while its database on another server is replaced,
+ * so nothing may start it before the restore ends. The hold of a data encryption stops no start.
+ */
+const HOLD_REFUSAL = `    if (action === "start" || action === "restart" || action === "game-update") {
+      const hold = heldBy(path.posix.join(path.posix.dirname(env.OPSCREW_GAME_CREDENTIALS_FILE), ".snapshots/.held"));
+      if (hold !== undefined && !hold.startsWith("encryption ")) {
+        return refuse("OpsCrew holds the game while it restores or changes its data. Try again once that has finished.");
+      }
+    }
+`;
+
+/**
  * Host-plan payload, installed root-owned, never uploaded by a workflow. The Debian
  * node-ws package provides an authenticated WebSocket upgrade on supported hosts.
  * Bind requests to the approved manifest each time, including after token rotation.
@@ -464,6 +495,9 @@ const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
  * the sync of RCON's settings into the game's config, and `controls` and `rcon` in the hello. It
  * adds no sudo rule: the sync goes through the data helper's own.
  *
+ * Held mode (feature 093) renders only when `plan` runs a service of the game on another server:
+ * `start`, `restart` and `game-update` are refused while OpsCrew's hold is in the app's folder.
+ *
  * A working `status` reply carries the agent's clock (`at`) and, while the game runs, its process's
  * start (`startedAt`, feature 101), read as the agent's own user and left out when unknown. An
  * `exited` game whose unit is still up has `endedByItself: true`.
@@ -473,6 +507,7 @@ export function renderNativeGameAgentScript(plan?: DeployPlan): string {
   const typed = (agent?.writableConfigs ?? []).some((entry) => "fields" in entry);
   const query = agent?.query !== undefined;
   const controls = agent !== undefined && usesControls(agent);
+  const held = plan !== undefined && hasRemoteServices(plan);
   const version = controls ? 3 : typed ? 2 : 1;
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
 import { execFile } from "node:child_process";
@@ -519,7 +554,7 @@ function audit(file, entry) {
   }
 }
 
-// No shell, inherited credentials, helper arguments from the request, or stderr in replies.
+${held ? `${HOLD_READER.slice(1)}\n` : ""}// No shell, inherited credentials, helper arguments from the request, or stderr in replies.
 function execute(file, args, timeout, input = "") {
   return new Promise((resolve) => {
     const child = execFile(file, args, {
@@ -649,7 +684,7 @@ function gameStartedAt(controlGroup, unit, readKernel) {
   }
 }
 
-function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""} }) {
+function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, readKernel = readKernelFile${held ? ", readHold: heldBy = readHold" : ""}${controls ? ", monotonic = () => Number(process.hrtime.bigint() / 1000n)" : ""} }) {
   const bounds = loadBounds(env, read);
   const app = bounds.app;
   const unit = bounds.service;
@@ -683,7 +718,7 @@ ${controls ? '    // A control is no action: the controls in the bounds are its 
       return { ok: false, error: reason };
     };
     if (!allowed) return refuse("Action outside the approved bounds.");
-${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTypedConfigRequest(request)) return typedEdit(request, token);\n' : ""}    if (action === "config-edit") {
+${held ? HOLD_REFUSAL : ""}${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTypedConfigRequest(request)) return typedEdit(request, token);\n' : ""}    if (action === "config-edit") {
       if (!validEdit(bounds, request)) return refuse("Use an approved config file and keys, each value " + CONFIG_VALUE_RULE + ".");
       entry.target = request.path;
       entry.keys = Object.keys(request.updates);

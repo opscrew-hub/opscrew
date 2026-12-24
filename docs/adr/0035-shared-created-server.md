@@ -92,3 +92,16 @@ only one.
   to the dashboard, but it never adds a key or changes anything.
 - Removing the second app removes its key as before (D5). The first app's design and provision
   still run once afterwards, to take in the second app's record (`target.sharedPorts`, #424).
+
+## Amendment (2026-12-24, #573): a website beside an app without one
+
+Confirmed by the founder on 2026-12-24. Built as feature 108. Until then, the refusal stands.
+
+- **A second app with web may join a first app without web.** This replaces the sentence of the #424
+  amendment that refuses it. A mail server still shares with nobody.
+- **An app without web and without public ports has no way of serving,** so it fits a website behind
+  Cloudflare's proxy as well as one that is DNS only. Next to an app with public ports, a website is
+  DNS only, as before. All websites on one server are served the same way.
+- **The first app's plan says when the web ports are Cloudflare's alone** (`target.sharedWeb`), which
+  its design reads from the records, as it does `target.sharedPorts`. The firewall changes only through
+  the first app's own plan, approved by its hash. No approval changes.

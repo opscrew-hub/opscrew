@@ -68,6 +68,37 @@ describe("keyValueAdapter", () => {
     });
   });
 
+  it.each(["#", ";", "//"])("takes a %s comment that ends in a backslash", (mark) => {
+    // LinuxGSM's default terrariaserver.txt has such a line, with a Windows folder.
+    const text = `${mark}worldpath=C:\\Worlds\\\nmaxplayers=8\n  ${mark} x\\\n`;
+    expect(keyValueAdapter.read(parsed(text), fields.slice(0, 1))).toEqual([
+      { pointer: "/maxplayers", state: "set", value: 8 },
+    ]);
+    expect(patched(text, { "/maxplayers": 9 })).toBe(text.replace("=8", "=9"));
+    // The check stays on a setting's own line, wherever it stands.
+    expect(keyValueAdapter.parse(utf8(`${text}motd=x\\\n`))).toEqual({
+      code: "unsupported-content",
+      line: 4,
+    });
+  });
+
+  it("never guesses whether // ends a value, in a file with // comments", () => {
+    const text = "// Server\nmotd=hi // shown\nworldname=http://x\nmaxplayers=8\n";
+    expect(keyValueAdapter.read(parsed(text), fields.slice(0, 2))).toEqual([
+      { pointer: "/maxplayers", state: "set", value: 8 },
+      { pointer: "/motd", state: "invalid" },
+    ]);
+    expect(patch(text, { "/motd": "x" })).toEqual({ code: "unsupported-content" });
+    expect(patched(text, { "/maxplayers": 9 })).toBe(text.replace("=8", "=9"));
+    expect(patch("// Server\nmotd=hi\n", { "/motd": "a // b" })).toEqual({ code: "invalid-value" });
+    expect(patch("// Server\nmotd=hi\n", { "/motd": "http://x" })).toEqual({
+      code: "invalid-value",
+    });
+    expect(patched("motd=hi // shown\n", { "/motd": "http://x // y" })).toBe(
+      "motd=http://x // y\n",
+    );
+  });
+
   it("gives ambiguous for a repeated key", () => {
     const doc = parsed("maxplayers=1\nmaxplayers=2\nmotd=hi\n");
     expect(keyValueAdapter.read(doc, fields.slice(0, 2))).toEqual([

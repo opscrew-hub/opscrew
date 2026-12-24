@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@opscrew/plan-schema": "workspace:*",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "yaml": "^2.9.1"
   }
 }

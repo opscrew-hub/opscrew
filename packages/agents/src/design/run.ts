@@ -3862,6 +3862,21 @@ function declaredGameAgent(
 }
 
 /**
+ * `agent` as a native game's (089, FR-8967): console commands go through the game's tmux session,
+ * so an agent kept from a Docker plan takes that console, and RCON stays only with a dialect, for
+ * controls. The plan's schema refuses anything else natively.
+ */
+function nativeGameAgent(agent: GameAgent | undefined): GameAgent | undefined {
+  if (agent === undefined || agent.console === "linuxgsm") return agent;
+  const { rcon, ...rest } = agent;
+  return {
+    ...rest,
+    console: "linuxgsm",
+    ...(rcon?.dialect === undefined ? {} : { rcon }),
+  };
+}
+
+/**
  * `agent` with a declared `game.writableConfigs` in place of its own list (#559). A non-empty list
  * allows `config-edit`, and without an enabled agent creates one that allows only `status` beside
  * it. An empty list takes `config-edit` away too, leaving `status`, which changes nothing, when it
@@ -3922,7 +3937,11 @@ function withDeclaredGameServer(
     );
   }
   const runtime = game.runtime ?? existing?.runtime;
-  const agent = withDeclaredConfigs(declaredGameAgent(existing?.agent, game), game.writableConfigs);
+  const declared = withDeclaredConfigs(
+    declaredGameAgent(existing?.agent, game),
+    game.writableConfigs,
+  );
+  const agent = runtime === "linuxgsm" ? nativeGameAgent(declared) : declared;
   const migration = existing?.migration;
   if (runtime === "linuxgsm") {
     const offset = existing?.linuxgsm?.portOffset;

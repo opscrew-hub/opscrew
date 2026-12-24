@@ -1148,7 +1148,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
   });
 
   it.each([
-    ["an ini pointer three deep", { ...ARK, fields: [{ ...ARK.fields[0], pointer: "/a/b/c" }] }],
+    ["an ini pointer four deep", { ...ARK, fields: [{ ...ARK.fields[0], pointer: "/a/b/c/d" }] }],
     [
       "a duplicate pointer",
       { ...ARMA, fields: [ARMA.fields[0], { ...ARMA.fields[0], maxLength: 32 }] },
@@ -1173,7 +1173,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
       { ...ARMA, fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 9, max: 1 }] },
     ],
     ["an unknown type", { ...ARMA, fields: [{ pointer: "/game/name", type: "date" }] }],
-    ["an array index", { ...ARMA, fields: [{ pointer: "/game/0", type: "boolean" }] }],
+    ["an array index", { ...ARMA, fields: [{ pointer: "/game/-", type: "boolean" }] }],
   ])("blocks %s, naming the field", (_name, entry) => {
     const rule = typedRule([entry], "game-server-typed-config-fields-valid");
     expect(rule?.passed).toBe(false);
@@ -1187,7 +1187,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
     const both = entries([{ ...ARMA, allowedKeys: ["motd"] }]);
     expect(both?.passed).toBe(false);
     expect(both?.message).toContain('"serverfiles/armarserver_config.json"');
-    expect(entries([{ ...ARMA, format: "yaml" }])?.passed).toBe(false);
+    expect(entries([{ ...ARMA, format: "csv" }])?.passed).toBe(false);
     expect(entries([{ ...ARMA, requireStopped: "yes" }])?.passed).toBe(false);
     const nine = Array.from({ length: 9 }, (_, i) => ({ ...ARMA, path: `c${i}.json` }));
     expect(entries(nine)?.message).toMatch(/9 typed files/);
@@ -1205,6 +1205,133 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
       })),
     }));
     expect(entries(big)?.message).toMatch(/40 KiB/);
+  });
+
+  describe("the formats of #565", () => {
+    const entry = (format: string, path: string, pointer: string, extra = {}) => ({
+      path,
+      format,
+      fields: [{ pointer, type: "integer", min: 0, max: 64, ...extra }],
+    });
+    const rules = (one: unknown) => ({
+      secret: typedRule([one], "game-server-typed-config-fields-non-secret"),
+      valid: typedRule([one], "game-server-typed-config-fields-valid"),
+      readOnly: typedRule([one], "game-server-typed-config-fields-read-only"),
+    });
+
+    it("passes one field of each", () => {
+      for (const one of [
+        entry("cvars", "csgo/cfg/csgoserver.cfg", "/mp_timelimit"),
+        entry("xml", "sdtdserver.xml", "/ServerSettings/property[@name=MaxPlayers]/@value"),
+        entry("yaml", "spigot.yml", "/world-settings/default/view-distance"),
+        entry("armacfg", "cfg/dayz.cfg", "/maxPlayers"),
+        entry("sii", "server_config.sii", "/server_config/max_players"),
+        entry("toml", "velocity.toml", "/show-max-players"),
+        entry("lua", "config.lua", "/Server/MaxPlayers"),
+        entry("ini", "Pal.ini", "/S/OptionSettings/ServerPlayerMaxNum"),
+        entry("ini", "Game.ini", "/~1Script~1Engine.GameSession/MaxPlayers"),
+        entry("ini", "GameUserSettings.ini", "/SessionSettings/SessionName"),
+        entry("ini", "Game.ini", "/~1Script~1Mordhau.MordhauGameSession/MaxSlots"),
+      ]) {
+        const plan = rawPlanWithAgent({ writableConfigs: [one] });
+        const failed = evaluateGameServerPolicies(plan).filter((r) => !r.passed);
+        expect(failed, one.path).toEqual([]);
+      }
+    });
+
+    it("blocks a secret-shaped selector, packed member and setting, even read-only", () => {
+      for (const one of [
+        entry("xml", "a.xml", "/s/property[@name=ServerPassword]/@value", { access: "read" }),
+        entry("ini", "Pal.ini", "/S/OptionSettings/AdminPassword", { access: "read" }),
+        entry("cvars", "server.cfg", "/rcon_password", { access: "read" }),
+        entry("ini", "Game.ini", "/~1Script~1Engine.GameSessionKey/Id", { access: "read" }),
+        entry("ini", "Game.ini", "/SessionSettings/SessionToken", { access: "read" }),
+        entry("ini", "Game.ini", "/TIGameSession/ServerPassword", { access: "read" }),
+        entry("ini", "Game.ini", "/TIGameSession/MyGameSession", { access: "read" }),
+      ]) {
+        expect(rules(one).secret?.passed).toBe(false);
+        expect(rules(one).secret?.message).toContain(one.fields[0]?.pointer);
+      }
+    });
+
+    it("blocks a console command, and text where the format has its own booleans", () => {
+      expect(rules(entry("cvars", "server.cfg", "/exec")).valid?.message).toContain(
+        "runs as a console command",
+      );
+      const flag = { type: "boolean", min: undefined, max: undefined, text: ["1", "0"] };
+      expect(rules(entry("toml", "a.toml", "/a", flag)).valid?.passed).toBe(false);
+      expect(rules(entry("cvars", "a.cfg", "/a", flag)).valid?.passed).toBe(false);
+      const bool = (format: string, path: string) => ({
+        path,
+        format,
+        fields: [{ pointer: "/a", type: "boolean", text: ["1", "0"] }],
+      });
+      expect(rules(bool("cvars", "a.cfg")).valid?.passed).toBe(true);
+      expect(rules(bool("lua", "a.lua")).valid?.message).toContain("text is not for json, toml");
+    });
+
+    it("blocks a read-write port behind an XML selector, and a repeat in other letter case", () => {
+      const port = entry("xml", "a.xml", "/s/property[@name=ServerPort]/@value");
+      expect(rules(port).readOnly?.passed).toBe(false);
+      const twice = entry("cvars", "a.cfg", "/sv_lan");
+      twice.fields.push({ ...twice.fields[0], pointer: "/SV_LAN" } as (typeof twice.fields)[0]);
+      expect(rules(twice).valid?.message).toContain("repeats /sv_lan");
+    });
+  });
+
+  describe("root: home (#565)", () => {
+    const fields = [{ pointer: "/MaxPlayers", type: "integer", min: 1, max: 64 }];
+    const home = { root: "home", path: "Zomboid/Server/pz.ini", format: "ini", fields };
+    const failed = (writableConfigs: unknown[], native = true) => {
+      const plan = rawPlanWithAgent({ writableConfigs });
+      const results = evaluateGameServerPolicies(
+        native
+          ? ({
+              ...plan,
+              gameServer: { ...plan.gameServer, runtime: "linuxgsm" },
+            } as unknown as DeployPlan)
+          : plan,
+      );
+      return results
+        .filter(
+          (r) => !r.passed && /writable-config-paths|typed-config-entries/.test(r.policyId ?? ""),
+        )
+        .map((r) => r.message)
+        .join("\n");
+    };
+
+    it("passes a native game's file in its user's home folder", () => {
+      expect(failed([home])).toBe("");
+      expect(failed([{ ...home, path: ".local/share/Euro Truck Simulator 2/a.ini" }])).toBe("");
+      // The same path in the data is another file, and the backups are never in the home folder.
+      expect(failed([home, { ...home, root: undefined }])).toBe("");
+      expect(failed([{ ...home, path: "worlds/a.ini" }])).toBe("");
+    });
+
+    it.each([
+      "serverfiles/a.ini",
+      "log/a.ini",
+      "backups/a.ini",
+      "opscrew/a.ini",
+      ".opscrew-config-recovery/a.ini",
+      ".hidden/a.ini",
+      ".ssh/a.ini",
+      ".config/systemd/user/a.conf",
+      ".config/autostart/a.ini",
+      ".config/containers/a.conf",
+      ".config/user-tmpfiles.d/a.conf",
+      ".config/pip.conf",
+      "Zomboid/my file.ini",
+      "../a.ini",
+    ])("blocks %s", (path) => {
+      expect(failed([{ ...home, path }])).toContain(JSON.stringify(path));
+    });
+
+    it("blocks an unknown root, a repeat, and home on Docker", () => {
+      expect(failed([{ ...home, root: "etc" }])).toContain('has root "etc"; use data or home');
+      expect(failed([home, home])).toContain("repeats an earlier writableConfigs entry");
+      expect(failed([home], false)).toContain("only for a bare-metal LinuxGSM game");
+    });
   });
 
   it("adds no typed rule to a plan with only legacy entries", () => {
