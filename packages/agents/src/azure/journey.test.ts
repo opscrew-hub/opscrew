@@ -301,14 +301,14 @@ exec "$(PATH="\${PATH#*:}" command -v python3)" "$FAKE/bin/run.py"
 `;
 const RUN_PY = `import os, sys, tempfile, time
 from urllib import request
-ask, folder = request.OpenerDirector.open, tempfile.TemporaryDirectory
+real, folder = request.OpenerDirector.open, tempfile.TemporaryDirectory
 def local(self, asked, *rest, **named):
     asked.full_url = os.environ["AT"] + "/" + asked.full_url.replace("://", "/", 1)
-    return ask(self, asked, *rest, **named)
+    return real(self, asked, *rest, **named)
 request.OpenerDirector.open = local
 tempfile.TemporaryDirectory = lambda dir: folder(dir=os.environ["FAKE"])
 time.sleep = lambda seconds: None
-exec(compile(sys.stdin.read(), "server", "exec"))
+exec(compile(sys.stdin.read(), "server", "exec"), {"__name__": "server"})
 `;
 
 /** Azure as {@link FakeAzure.server} answers it, at an address of this computer. */
@@ -569,7 +569,9 @@ describe.each(CASES)("an app on Azure's $compute with $title (#540)", (services)
   it("keeps every value out of the files, the approval, the log and the addresses asked", async () => {
     const { deps, azure, provision, files, workflow } = await project(options);
     await provision();
-    const { log, calls, docker, compose } = await deploy(deps.paths.root, await workflow(), azure);
+    const deployed = await deploy(deps.paths.root, await workflow(), azure);
+    const { failed, log, calls, docker, compose } = deployed;
+    expect(failed, log).toBe(false);
     const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
     const texts = [
       ...Object.values(await files()),

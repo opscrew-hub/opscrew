@@ -2,8 +2,7 @@
  * What a deploy starts on the app's own virtual machine at Azure (issue #540), with a real Docker:
  * Caddy serves the app over TLS, leads plain HTTP there, and the app gets its values as they are.
  *
- * Runs only with `OPSCREW_DOCKER_TESTS=1`, on Linux: it needs Docker, the network for the images,
- * and the ports 80 and 443.
+ * Runs only with `OPSCREW_DOCKER_TESTS=1`, on Linux: it needs Docker and the network for the images.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -66,7 +65,9 @@ describe.skipIf(!RUN)("the app's server at Azure, with a real Docker (#540)", ()
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(TMP, "opscrew-azure-server-"));
-    await writeFile(path.join(dir, "compose.yml"), await composeFile());
+    // This computer's own 80 and 443 may be taken.
+    const file = (await composeFile()).replace("80:80", "18080:80").replace("443:443", "18443:443");
+    await writeFile(path.join(dir, "compose.yml"), file);
     await writeFile(
       path.join(dir, "Dockerfile"),
       `FROM ${BUSYBOX}
@@ -86,8 +87,8 @@ CMD mkdir -p /site && printf '%s' "$APP_SECRET" >/site/index.html && exec httpd 
 
   it("serves each name over TLS, with the value the app was given, unchanged", async () => {
     for (const name of ["localhost", "shop.localhost"]) {
-      const url = `https://${name}/`;
-      expect(await curl("--resolve", `${name}:443:127.0.0.1`, url)).toBe(VALUE);
+      const url = `https://${name}:18443/`;
+      expect(await curl("--resolve", `${name}:18443:127.0.0.1`, url)).toBe(VALUE);
     }
   });
 
@@ -97,7 +98,7 @@ CMD mkdir -p /site && printf '%s' "$APP_SECRET" >/site/index.html && exec httpd 
       "/dev/null",
       "--write-out",
       "%{http_code} %{redirect_url}",
-      "http://localhost/",
+      "http://localhost:18080/",
     );
     expect(answered).toBe("308 https://localhost/");
   });
