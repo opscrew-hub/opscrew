@@ -419,7 +419,11 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
       ),
   });
   const { digest } = chosen;
-  const unread = chosen.release?.state === "unread";
+  const { release } = chosen;
+  const unread =
+    !chosen.rollback && (release?.state === "unread" || release?.state === "unrecorded");
+  // Of a rollback too: its approval says that the image crashed on the source.
+  const crashed = release !== undefined && !unread && (chosen.rollback || "crashed" in release);
   deps.reporter.step("Checking where the image was built (its build provenance)");
   const environments = await environmentsOf(deps.paths.root, deps.paths.app);
   // One read of GHCR's record of the image gives both its provenance and its CPUs.
@@ -464,7 +468,8 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     source,
     digest,
     targetPlanHash,
-    ...(unread ? { sourceUnread: true } : {}),
+    ...(unread ? { sourceRelease: "unchecked" as const } : {}),
+    ...(crashed ? { sourceRelease: "crashed" as const } : {}),
     ...(overriddenChecks.length > 0 ? { overriddenChecks } : {}),
   });
   const details = promotionDetails({
@@ -492,7 +497,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   if (options.approveHash !== undefined && options.approveHash.toLowerCase() !== hash) {
     throw new OpsCrewError(
       "PLAN_NOT_APPROVED",
-      `The promotion you approved (${options.approveHash}) is not this one: the image, an environment or ${target}'s plan changed since you reviewed it${unread ? `, or ${source}'s server answered then and doesn't now` : ""}. ${NOTHING}`,
+      `The promotion you approved (${options.approveHash}) is not this one: the image, an environment or ${target}'s plan changed since you reviewed it${unread ? `, or ${source}'s server answered then and doesn't now` : crashed ? `, or the image crashed on ${source} since` : ""}. ${NOTHING}`,
       { hint: `Review the promotion above; to deploy it, run: ${later}` },
     );
   }

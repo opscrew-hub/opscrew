@@ -44,16 +44,20 @@ export interface ImageRollbackParts {
   targetPlanHash: string;
   /** The database, when the plan has snapshots or down migrations (ADR 0028). */
   database?: DatabaseBinding;
+  /** How the server's release differs from the label's, or that nobody could ask it (#557). */
+  release?: string;
 }
 
 /**
  * The rollback's approval hash: SHA-256 of the canonical `{ environment, current, target,
- * targetPlanHash }`, with `database` when there is one (`canonicalJson` leaves out an undefined
- * member), so a change of any of them needs a new approval.
+ * targetPlanHash }`, with `database` and `release` when there is one (`canonicalJson` leaves out an
+ * undefined member), so a change of any of them needs a new approval.
  */
 export function imageRollbackHash(parts: ImageRollbackParts): string {
-  const { environment, current, target, targetPlanHash, database } = parts;
-  return sha256Hex(canonicalJson({ environment, current, target, targetPlanHash, database }));
+  const { environment, current, target, targetPlanHash, database, release } = parts;
+  return sha256Hex(
+    canonicalJson({ environment, current, target, targetPlanHash, database, release }),
+  );
 }
 
 /** What a rollback did with the database (`rollback.json`): the choice, and the snapshot's time. */

@@ -3481,8 +3481,8 @@ function environmentPlan(
  * (FR-1539). They are kept while the environment does not run the source's image yet, since the
  * image it runs may still use them: GHCR's labels of the images each runs (`opscrew-<env>`, as
  * `opscrew promote` reads the source's) differ, or cannot be read (no token, no GitHub remote, a
- * refusal or a network error), or a server says that its crash-loop rollback went back from the
- * labelled one (#557). Once both run the same image none is kept, so the plan no longer
+ * refusal or a network error), or a server doesn't run the labelled one, as after its crash-loop
+ * rollback (#557). Once both run the same labelled image none is kept, so the plan no longer
  * has them and provision asks before their data is deleted. Says which, and why.
  */
 async function servicesToKeep(
@@ -3504,8 +3504,8 @@ async function servicesToKeep(
   try {
     const ghcr = options.registry ?? (await githubRegistry(deps));
     const own = await ghcr.taggedDigest(`opscrew-${name}`);
-    /** The digest `environment` runs, given the one its label names. */
-    const runs = async (environment: string, label: string) => {
+    /** Why `environment`'s server may run another image than its label's, `label`, if so. */
+    const differs = async (environment: string, label: string) => {
       // The plans here are without their scaling, which says whether a controller may go back.
       const paths = environmentPaths(deps.paths, environment);
       const plan = await readArtifact("plan", paths.files.plan);
@@ -3515,15 +3515,18 @@ async function servicesToKeep(
         options.remote === undefined ? {} : { remote: options.remote },
         { label, repository: ghcr.image },
       );
-      if (release.state === "other") return release.digest;
-      if (release.state === "labelled") return label;
-      throw new OpsCrewError("COMMAND_FAILED", releaseText(environment, label, release));
+      if (release.state === "labelled") return undefined;
+      const text = releaseText(environment, label, release);
+      return "digest" in release
+        ? text
+        : `OpsCrew cannot tell whether ${name} runs ${from}'s image yet (${text})`;
     };
-    if (
-      own !== undefined &&
-      own === (await ghcr.taggedDigest(`opscrew-${from}`)) &&
-      (await runs(name, own)) === (await runs(from, own))
-    ) {
+    const same = own !== undefined && own === (await ghcr.taggedDigest(`opscrew-${from}`));
+    // An older image, on either, may still use what the plan at the label's image dropped, also
+    // when both went back to the same one.
+    const other = same ? ((await differs(name, own)) ?? (await differs(from, own))) : undefined;
+    if (other !== undefined) why = other;
+    else if (same) {
       deps.reporter.info(
         deps.redactor.redact(
           `The ${name} environment runs ${from}'s image now, so its plan drops ${services}, as ${from}'s did. \`opscrew provision --env ${name}\` removes ${it}, asking as usual before any data is deleted.`,

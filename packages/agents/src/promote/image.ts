@@ -5,7 +5,13 @@ import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { ghcrReadCredential } from "../localhost/image";
 import { ghcrPackage } from "../shared/github";
-import { type RunningRelease, releaseText, wentBackText } from "../shared/running-release";
+import {
+  type Crash,
+  crashText,
+  type RunningRelease,
+  releaseText,
+  type UncertainRelease,
+} from "../shared/running-release";
 import type { ImageReads, PromoteGitHubApi } from "./types";
 
 /**
@@ -49,10 +55,11 @@ export interface ChosenImage {
   rollback: boolean;
   /**
    * What the source's server said, when the image isn't simply the labelled one the source runs:
-   * `other`, the image it runs instead of the label's; `unread`, it couldn't be asked, so the image
-   * is only the label's.
+   * `labelled`, that one, which crashed there; `other`, the image it runs instead of the label's;
+   * `unread` (it couldn't be asked) or `unrecorded` (it has no record), so the image is only the
+   * label's. For a rollback, what became there of the image, when the label names it.
    */
-  release?: Extract<RunningRelease, { state: "other" | "unread" }>;
+  release?: RunningRelease;
   /** The digest `opscrew-<source>` names, with `release`. */
   label?: string;
 }
@@ -96,7 +103,7 @@ function cannotTell(
   source: string,
   target: string,
   label: string | undefined,
-  release: Exclude<RunningRelease, { state: "labelled" }>,
+  release: UncertainRelease,
 ): OpsCrewError {
   const command = `opscrew promote --to ${target}`;
   const why = releaseText(source, label, release);
@@ -105,10 +112,14 @@ function cannotTell(
   switch (release.state) {
     case "other":
       return refusal(
-        release.wentBack !== undefined
-          ? `${why}, so the label opscrew-${source} names an image ${source} no longer runs.`
-          : `${why}, so the label doesn't say what ${source} runs.`,
-        `Deploy a fixed release to ${source}, then run \`${command}\` again. Or promote the release ${source} runs now: \`${command} --digest ${release.digest}\`.`,
+        `${why}, so the label opscrew-${source} names an image ${source} no longer runs.${release.crashed === undefined ? "" : ` There, ${crashText(`${source}'s`, release.digest, release.crashed)}.`}`,
+        `Deploy a fixed release to ${source}, then run \`${command}\` again.${release.crashed === undefined ? ` Or promote the release ${source} runs now: \`${command} --digest ${release.digest}\`.` : ""}`,
+      );
+    case "unfinished":
+    case "unrecorded":
+      return refusal(
+        `${why}.`,
+        `Look at ${source}'s last deploy run and \`opscrew status --env ${source}\`. Once a deploy of ${source} succeeded, run \`${command}\` again.`,
       );
     case "unsettled":
       return refusal(
@@ -129,7 +140,8 @@ function cannotTell(
  * back from it (#557). A requested digest must be the image the source runs, or the target's
  * previous one (`opscrew-<target>-previous`) for a rollback, which never asks the source's server.
  * When that server can't be asked, the label's image is deployed only when it is requested by its
- * digest, and `release` says that nobody checked.
+ * digest, and `release` says that nobody checked. A labelled image that crashed on the source is
+ * deployed only by its digest too. One whose deploy never finished there never is.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the source runs no image (`sourceDeployed` false,
  * or no label) and none was requested, the source runs another image than its label names or
  * nobody can tell, or the requested digest is neither image.
@@ -167,7 +179,20 @@ export async function chooseImage(
       );
     }
     const release = await input.runs(labelled);
+    // Nothing says that the source left it: an older OpsCrew's deploys kept no record there.
+    if (release.state === "unrecorded") {
+      return { digest: labelled, rollback: false, release, label: labelled };
+    }
     if (release.state !== "labelled") throw cannotTell(source, target, labelled, release);
+    if (release.crashed !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${source} runs the image labelled ${label}, but it crashed there: ${crashText(`${source}'s`, labelled, release.crashed)}. ${nothing}`,
+        {
+          hint: `Deploy a fixed release to ${source}, ${again}. To deploy this one all the same, name it: \`${command} --digest ${labelled}\`.`,
+        },
+      );
+    }
     return { digest: labelled, rollback: false };
   }
   const previousLabel = `opscrew-${target}-previous`;
@@ -181,17 +206,25 @@ export async function chooseImage(
     return { digest: requested, rollback: false, release, ...noted };
   }
   if (requested === labelled) {
-    if (release.state === "labelled") return { digest: requested, rollback: false };
-    // Still the target's own way back, whatever became of it on the source.
+    const crashed =
+      release.state === "other" ||
+      release.state === "unsettled" ||
+      (release.state === "labelled" && release.crashed !== undefined);
+    if (release.state === "labelled" && !crashed) return { digest: requested, rollback: false };
+    // Still the target's own way back, whatever became of it on the source; the approval says it.
     if (requested === (await digestOfTag(image, previousLabel))) {
-      return { digest: requested, rollback: true };
+      return { digest: requested, rollback: true, ...(crashed ? { release, ...noted } : {}) };
     }
-    if (release.state !== "unread") throw cannotTell(source, target, labelled, release);
+    if (!["labelled", "unread", "unrecorded"].includes(release.state)) {
+      throw cannotTell(source, target, labelled, release as UncertainRelease);
+    }
     return { digest: requested, rollback: false, release, ...noted };
   }
-  if (release.state === "unsettled") throw cannotTell(source, target, labelled, release);
+  if (release.state === "unsettled" || release.state === "unfinished") {
+    throw cannotTell(source, target, labelled, release);
+  }
   const runs =
-    release.state === "other"
+    release.state === "other" && release.crashed === undefined
       ? {
           digest: release.digest,
           from: `its server: ${release.digest}`,
@@ -226,16 +259,26 @@ export async function chooseImage(
 /** What the approval says of the image: whose it is and how OpsCrew knows. */
 export function chosenText(chosen: ChosenImage, source: string, target: string): string {
   const { release, label } = chosen;
+  const crash = (digest: string, crashed: Crash | undefined) =>
+    crashed === undefined ? "" : `. ${upperFirst(crashText(`${source}'s`, digest, crashed))}`;
   if (chosen.rollback) {
-    return `${target}'s previous image (labelled opscrew-${target}-previous): a rollback`;
+    const there =
+      release === undefined
+        ? ""
+        : release.state === "labelled"
+          ? crash(chosen.digest, release.crashed)
+          : `. ${upperFirst(releaseText(source, label, release))}`;
+    return `${target}'s previous image (labelled opscrew-${target}-previous): a rollback${there}`;
   }
-  if (release === undefined) return `the image ${source} runs (labelled opscrew-${source})`;
-  if (release.state === "unread") {
-    return `the image ${source}'s last healthy deploy labelled opscrew-${source}. ${releaseText(source, label, release)}, so nobody checked that ${source} still runs it: its crash-loop rollback may have gone back from it`;
+  const labelledText = `the image ${source} runs (labelled opscrew-${source})`;
+  if (release === undefined) return labelledText;
+  if (release.state === "labelled") {
+    return `${labelledText}${crash(chosen.digest, release.crashed)}`;
   }
-  return release.wentBack !== undefined && label !== undefined
-    ? `the image ${source}'s server runs: ${wentBackText("its", label, release.wentBack)}. The label opscrew-${source} still names that one`
-    : `the image ${source}'s server runs, while the label opscrew-${source} names ${label ?? "no image"}`;
+  if (release.state !== "other") {
+    return `the image ${source}'s last healthy deploy labelled opscrew-${source}. ${upperFirst(releaseText(source, label, release))}, so nobody checked that ${source} still runs it: its crash-loop rollback may have gone back from it`;
+  }
+  return `the image ${source}'s server runs: ${crashText("its", label ?? "the labelled image", release.wentBack)}. The label opscrew-${source} still names that one${crash(chosen.digest, release.crashed)}`;
 }
 
 /**

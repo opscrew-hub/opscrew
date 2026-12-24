@@ -283,7 +283,7 @@ describe("promote from a source with a crash-loop rollback (#557)", () => {
       const [request] = w.handler.requests as [ApprovalRequest];
       expect(request.title).toBe("Roll prod back to its previous image");
       expect(request.details).toContain(
-        `staging's crash-loop rollback went back from ${STAGING_IMAGE}`,
+        `Staging's crash-loop rollback went back from ${STAGING_IMAGE}`,
       );
     });
   });

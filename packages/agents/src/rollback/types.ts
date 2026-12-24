@@ -3,7 +3,7 @@ import type { ProjectPaths } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { AppImage } from "../promote/image";
 import type { PromoteGitHubApi } from "../promote/types";
-import type { RunningRelease } from "../shared/running-release";
+import type { RunningRelease, UncertainRelease } from "../shared/running-release";
 
 /**
  * The GitHub and GHCR calls the versions of an environment need: promote's, plus the workflow's
@@ -75,6 +75,10 @@ export interface VersionList {
   running?: string;
   /** Why `opscrew-<env>` doesn't say what runs, or that nobody could check, in one sentence. */
   release?: string;
+  /** How the server differs from the label, for the approval's hash; absent when it doesn't. */
+  checked?: UncertainRelease["state"];
+  /** The digests its crash-loop rollback took back; absent when none is known. */
+  tookBack?: readonly string[];
   /** The digest `opscrew-<env>-previous` names, even when that image is not listed. */
   previous?: string;
 }

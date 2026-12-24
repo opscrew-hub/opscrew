@@ -286,20 +286,21 @@ function pauseLines(
  * Where the versions are read: a site's in its own section (`site`); this computer's app folder
  * (`computer`); GHCR's `opscrew-<env>` and `-previous` labels (`labels`), in the user's Portainer
  * and on a server whose components were not read (`verify` has not seen a deploy yet); the server
- * (`server`) once its components were read, or before that when it has a crash-loop rollback, which
- * leaves the labels as they were; nowhere (`unread`) when reading them failed or was
- * refused.
+ * (`server`) once its components were read, or before that when it has a crash-loop rollback
+ * (`goesBack`), which leaves the labels as they were; nowhere (`unread`) when reading them failed or
+ * was refused.
  */
 function versionSource(
   plan: DeployPlan,
   components: ComponentsRead,
+  goesBack: boolean,
 ): "site" | "computer" | "labels" | "server" | "unread" {
   const { provider } = plan.target;
   if (isServerlessProvider(provider)) return "site";
   if (provider === "localhost") return "computer";
   if (provider === "portainer") return "labels";
   // Its crash-loop rollback may have gone back from the labelled release (#557).
-  if (components === "not-read") return mayGoBack(plan) ? "server" : "labels";
+  if (components === "not-read") return goesBack ? "server" : "labels";
   return components === "read" ? "server" : "unread";
 }
 
@@ -317,6 +318,8 @@ async function versionsSection(
   options: ComponentStatusOptions,
   github: Repository | { why: string },
   source: "computer" | "labels" | "server" | "unread",
+  /** What was read from the server already, and what to say before the versions. */
+  read: { given: Held | undefined; before: readonly string[] },
 ): Promise<{
   lines: string[];
   running?: VersionView;
@@ -339,7 +342,7 @@ async function versionsSection(
       held =
         source === "computer"
           ? await localImages(deps, plan)
-          : await serverImages(deps, plan, options);
+          : (read.given ?? (await serverImages(deps, plan, options)));
     }
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
@@ -347,7 +350,7 @@ async function versionsSection(
   }
   if (held.running === undefined) {
     return {
-      lines: ["  Running: OpsCrew found no deployed version."],
+      lines: [...read.before, "  Running: OpsCrew found no deployed version."],
       ...(held.controllersOutput === undefined
         ? {}
         : { controllersOutput: held.controllersOutput }),
@@ -387,6 +390,7 @@ async function versionsSection(
   const since = held.since === undefined ? "" : `, since ${formatUtc(held.since)}`;
   return {
     lines: [
+      ...read.before,
       `  Running: ${versionWords(held.running, running)}${since}`,
       held.previous === undefined
         ? "  Before it: none kept"
@@ -471,7 +475,29 @@ export async function deployStateReport(
   options: ComponentStatusOptions & { check?: () => Promise<void> } = {},
   components: ComponentsRead = "read",
 ): Promise<{ lines: string[]; deploys?: DeployState; controllersOutput?: string }> {
-  const source = versionSource(plan, components);
+  const early = components === "not-read" && (await mayGoBack(deps.paths, plan));
+  let source = versionSource(plan, components, early);
+  let allowed = true;
+  try {
+    await options.check?.();
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    allowed = false;
+  }
+  // Before the first `verify`, the labels name the versions when the server can't be asked.
+  let given: Held | undefined;
+  let before: string[] = [];
+  if (allowed && early && source === "server") {
+    try {
+      given = await serverImages(deps, plan, options);
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      source = "labels";
+      before = [
+        `  These are the versions its last healthy deploys labelled: OpsCrew could not ask the server, whose crash-loop rollback may have gone back since. ${errorText(error)}`,
+      ];
+    }
+  }
   const where =
     source === "computer"
       ? "this computer and GitHub"
@@ -481,15 +507,14 @@ export async function deployStateReport(
           ? "your server and GitHub"
           : "the server and GitHub";
   const head = `Deploys (read from ${where} now):`;
-  try {
-    await options.check?.();
-  } catch (error) {
-    if (!isUserFacingError(error)) throw error;
+  if (!allowed) {
     return { lines: [head, "  OpsCrew did not read them, for the same reason as the components."] };
   }
   const github = await readRepository(deps, options);
   const versions =
-    source === "site" ? { lines: [] } : await versionsSection(deps, plan, options, github, source);
+    source === "site"
+      ? { lines: [] }
+      : await versionsSection(deps, plan, options, github, source, { before, given });
   const deploys: DeployState = {
     ...(versions.running !== undefined ? { running: versions.running } : {}),
     ...(versions.previous !== undefined ? { previous: versions.previous } : {}),

@@ -824,6 +824,7 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
     target: target.digest,
     targetPlanHash,
     ...(database.binding !== undefined ? { database: database.binding } : {}),
+    ...(list.checked !== undefined ? { release: list.checked } : {}),
   });
   const nowText = current !== undefined ? versionText(current) : shortDigest(runningDigest);
   const url = plan.deployment.url;

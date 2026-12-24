@@ -103,11 +103,12 @@ describe("a values-only rollout with the crash-loop rollback on", () => {
 
     it("goes on when it runs that image, has none yet, or the run is another deploy", () => {
       const plan = withCrashLoop(splitPlan());
-      for (const env of [
+      const runs: Record<string, string>[] = [
         { VALUES_ONLY: "true", RUNS: image("b") },
         { VALUES_ONLY: "true", RUNS: "" },
         { VALUES_ONLY: "false" },
-      ]) {
+      ];
+      for (const env of runs) {
         const result = run(plan, env);
         expect(result.status, result.output).toBe(0);
       }

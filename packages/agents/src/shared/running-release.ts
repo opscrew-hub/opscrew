@@ -5,27 +5,63 @@
  * that, only the server says what runs (#557).
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { replaceNames } from "@opscrew/core";
+import { type ProjectPaths, replaceNames } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import type { ProvisionServices } from "../provision/types";
 import {
   CONTROLLERS_MARK,
+  type ControllerActionEntry,
   type ControllerStateSummary,
   controllersCommand,
   parseControllersOutput,
+  readApprovedControllerHashes,
 } from "../status/controllers";
 import { reasonOf } from "./errors";
 import { asAdmin, sections } from "./server-output";
 import { loginShell } from "./servers";
 
-/** What the app's server says of its release: the image `.env` names and the controller's record. */
+/**
+ * `.release`, which the start script writes once a deploy, a rollback or the controller's own
+ * rollback passed its checks on the server (ADR 0042 D7). `.env` alone says less: with the
+ * `recreate` strategy it names the new image before any check. A canary changes neither.
+ */
+const ReleaseRecordSchema = z.object({
+  digest: z.string().max(512),
+  outcome: z.string().max(64),
+  finishedAt: z.string().max(64).optional(),
+});
+
+/** What the app's server says of its release: `.env`, `.release` and the controller's record. */
 export interface ServerRelease {
-  /** `ghcr.io/…@sha256:…`, as the last deploy or rollback there wrote it. */
+  /** `ghcr.io/…@sha256:…`, as the last deploy or rollback there wrote it, maybe unchecked. */
   image?: string;
+  /**
+   * The release that last passed its checks there. Absent when no deploy wrote the file (an older
+   * OpsCrew's didn't); `unreadable` when this login can't read it.
+   */
+  finished?: { digest?: string; at?: string } | "unreadable";
   /** Absent when the server has no crash-loop controller. */
   crashLoop?: ControllerStateSummary;
+  /** The controller's lines in `actions.log`, oldest first. */
+  actions: ControllerActionEntry[];
+}
+
+/** `.release`'s text; one of another form says that no release finished. */
+function finishedRelease(text: string): NonNullable<ServerRelease["finished"]> {
+  if (text === "unreadable") return "unreadable";
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  const { data } = ReleaseRecordSchema.safeParse(value);
+  const digest = data?.outcome === "finished" ? digestIn(data.digest) : undefined;
+  if (digest === undefined) return {};
+  return { digest, ...(data?.finishedAt === undefined ? {} : { at: data.finishedAt }) };
 }
 
 /**
@@ -38,38 +74,139 @@ export async function readServerRelease(
   wrap: (command: string) => string = (command) => command,
 ): Promise<ServerRelease | undefined> {
   const image = `echo '${CONTROLLERS_MARK}image'; sed -n 's/^APP_IMAGE=//p' .env 2>/dev/null | head -n 1`;
-  const { exitCode, stdout } = await remote.run(wrap(`${controllersCommand(plan)}; ${image}`), {
-    timeoutMs: 15_000,
-  });
+  const record = `echo '${CONTROLLERS_MARK}release'; if [ -r .release ]; then head -c 4096 .release; echo; elif [ -e .release ]; then echo unreadable; fi`;
+  const { exitCode, stdout } = await remote.run(
+    wrap(`${controllersCommand(plan)}; ${image}; ${record}`),
+    { timeoutMs: 15_000 },
+  );
   if (exitCode !== 0) return undefined;
-  const { controllers } = parseControllersOutput(stdout, { nowMs: 0 });
+  const { controllers, entries } = parseControllersOutput(stdout, { nowMs: 0 });
   const crashLoop = controllers.find((item) => item.controller === "crash-loop");
-  const named = sections(stdout, CONTROLLERS_MARK).get("image")?.[0];
+  const parts = sections(stdout, CONTROLLERS_MARK);
+  const named = parts.get("image")?.[0];
+  const text = (parts.get("release") ?? []).join("\n").trim();
   return {
     ...(named !== undefined ? { image: named } : {}),
+    ...(text !== "" ? { finished: finishedRelease(text) } : {}),
     ...(crashLoop !== undefined ? { crashLoop } : {}),
+    actions: entries.filter((entry) => entry.controller === "crash-loop"),
   };
 }
 
+/** A crash loop the controller recorded of a release, when and why. */
+export interface Crash {
+  /** It went back from the release; false when it could not, so the release kept restarting. */
+  tookBack: boolean;
+  at?: string;
+  why?: string;
+}
+
 /** What an environment runs, compared with the digest its `opscrew-<env>` label names. */
-export type RunningRelease =
-  /** The labelled image: the server says so, or it has no controller that could change it. */
-  | { state: "labelled" }
-  /** The server runs `digest`, another image; `wentBack` when its controller took the label's back. */
-  | { state: "other"; digest: string; wentBack?: { at?: string; why?: string } }
+export type RunningRelease = (
+  | /**
+   * The labelled image: the server says so, or it has no controller that could change it.
+   * `crashed` when that release crash-looped there before or since.
+   */
+  { state: "labelled"; crashed?: Crash }
+  /**
+   * The server runs `digest`, which its controller went back to from the labelled one; `crashed`
+   * when `digest` crash-looped too.
+   */
+  | { state: "other"; digest: string; wentBack: Crash; crashed?: Crash }
   /** The controller's rollback from the labelled image failed or never finished. */
   | { state: "unsettled"; failed: boolean }
+  /**
+   * The server was given `digest`, not the labelled image, and nothing says that its deploy
+   * succeeded: it runs still, or failed. `checked` when it passed the checks on the server, so
+   * only the check from outside or the label is missing.
+   */
+  | { state: "unfinished"; digest: string; checked: boolean }
+  /**
+   * The server names `digest`, not the labelled image, and has no record of any finished deploy,
+   * as after an older OpsCrew's deploys; its controller never went back from the labelled one.
+   */
+  | { state: "unrecorded"; digest: string }
   /** The server couldn't be asked. */
-  | { state: "unread"; why: string };
+  | { state: "unread"; why: string }
+) & {
+  /** Every digest the controller ever went back from, when there is one. */
+  tookBack?: readonly string[];
+};
+
+/** What isn't simply the labelled image: the states {@link releaseText} words. */
+export type UncertainRelease = Exclude<RunningRelease, { state: "labelled" }>;
 
 /** The digest in an image reference. */
 function digestIn(ref: string | undefined): string | undefined {
   return /sha256:[0-9a-f]{64}$/.exec(ref ?? "")?.[0];
 }
 
-/** True when `plan`'s server may run another release than its label names, by its controller. */
-export function mayGoBack(plan: DeployPlan): boolean {
-  return onOneServer(plan.target.provider) && plan.scaling?.crashLoopRollback !== undefined;
+/**
+ * True when `plan`'s server may run another release than its label names, by its controller: the
+ * plan has the crash-loop rollback, or this computer (`paths`, the environment's) still has the
+ * recipe it approved for one, which goes when `provision` removes the controller.
+ */
+export async function mayGoBack(
+  paths: Pick<ProjectPaths, "stateDir">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  if (!onOneServer(plan.target.provider)) return false;
+  if (plan.scaling?.crashLoopRollback !== undefined) return true;
+  return (await readApprovedControllerHashes(paths))["crash-loop"] !== undefined;
+}
+
+/** The controller's actions on a release that crash-loops and that it can't go back from. */
+const COULD_NOT_GO_BACK: ReadonlySet<string> = new Set([
+  "stop-schema-unknown",
+  "stop-invalid-target",
+  "disarmed",
+  "already-rolled-back",
+]);
+
+/** The controller's last action on `digest` among `names`. */
+function actionOn(read: ServerRelease, digest: string, names: ReadonlySet<string>) {
+  return read.actions.findLast(
+    (entry) => names.has(entry.action) && digestIn(entry.from) === digest,
+  );
+}
+
+const WENT_BACK: ReadonlySet<string> = new Set(["rollback-once"]);
+
+/** When and why the controller went back from `digest`, which it did; the reason redacted. */
+function wentBackFrom(
+  deps: Pick<PhaseDeps, "redactor">,
+  read: ServerRelease,
+  digest: string,
+): Crash {
+  const pause = read.crashLoop?.pause;
+  const action = actionOn(read, digest, WENT_BACK);
+  const at = action?.time ?? (digestIn(pause?.fromDigest) === digest ? pause?.pausedAt : undefined);
+  return {
+    tookBack: true,
+    ...(at === undefined ? {} : { at }),
+    ...(action === undefined ? {} : { why: deps.redactor.redact(reasonOf(action.reason)) }),
+  };
+}
+
+/** The crash loop the controller recorded of `digest`, the one the server names, if any. */
+function crashOf(
+  deps: Pick<PhaseDeps, "redactor">,
+  read: ServerRelease,
+  digest: string,
+  tookBack: readonly string[],
+): Crash | undefined {
+  const { finished } = read;
+  const since = finished === "unreadable" || finished?.digest !== digest ? undefined : finished.at;
+  const stuck = actionOn(read, digest, COULD_NOT_GO_BACK);
+  // A deploy of it that finished later passed its checks after that crash loop.
+  if (stuck !== undefined && (since === undefined || since <= stuck.time)) {
+    return {
+      tookBack: false,
+      at: stuck.time,
+      why: deps.redactor.redact(reasonOf(stuck.reason)),
+    };
+  }
+  return tookBack.includes(digest) ? wentBackFrom(deps, read, digest) : undefined;
 }
 
 /**
@@ -83,7 +220,7 @@ export async function runningRelease(
   services: Pick<ProvisionServices, "remote">,
   image: { label: string | undefined; repository: string },
 ): Promise<RunningRelease> {
-  if (!mayGoBack(plan)) return { state: "labelled" };
+  if (!(await mayGoBack(deps.paths, plan))) return { state: "labelled" };
   const { environment } = deps.paths;
   const { label, repository } = image;
   deps.reporter.step(`Asking ${environment}'s server which release it runs (read-only)`);
@@ -115,41 +252,64 @@ export async function runningRelease(
     return { state: "unread", why: "its .env names no image of this app by digest" };
   }
   const { crashLoop } = read;
-  const takenBack =
-    label !== undefined &&
-    [crashLoop?.pause?.fromDigest, ...(crashLoop?.rolledBackReleases ?? [])].some(
-      (ref) => digestIn(ref) === label,
-    );
-  if (crashLoop !== undefined && takenBack) {
+  const from = [crashLoop?.pause?.fromDigest, ...(crashLoop?.rolledBackReleases ?? [])];
+  const tookBack = [...new Set(from.map(digestIn).filter((d) => d !== undefined))];
+  const release = judge(deps, read, { digest, label, tookBack });
+  return tookBack.length === 0 ? release : { ...release, tookBack };
+}
+
+/** {@link runningRelease}'s answer from what the server said, whose `.env` names `digest`. */
+function judge(
+  deps: Pick<PhaseDeps, "redactor">,
+  read: ServerRelease,
+  known: { digest: string; label: string | undefined; tookBack: readonly string[] },
+): RunningRelease {
+  const { digest, label, tookBack } = known;
+  const { crashLoop, finished } = read;
+  const labelTookBack = label !== undefined && tookBack.includes(label);
+  if (crashLoop !== undefined && labelTookBack) {
     const { pause, paused, armed } = crashLoop;
     const failed =
       pause?.reason === "crash-loop-rollback-failed" && digestIn(pause.fromDigest) === label;
     // It disarms itself before it switches and pauses the deploys after.
     if (failed || (!armed && !paused)) return { state: "unsettled", failed };
   }
-  if (digest === label) return { state: "labelled" };
-  if (!takenBack) return { state: "other", digest };
-  const action = crashLoop?.recentActions.find(
-    (entry) => entry.action === "rollback-once" && digestIn(entry.from) === label,
-  );
-  const at = action?.time ?? crashLoop?.pause?.pausedAt;
-  const why = action === undefined ? undefined : deps.redactor.redact(reasonOf(action.reason));
-  return {
-    state: "other",
-    digest,
-    wentBack: { ...(at !== undefined ? { at } : {}), ...(why ? { why } : {}) },
-  };
+  const crash = crashOf(deps, read, digest, tookBack);
+  const crashed = crash === undefined ? {} : { crashed: crash };
+  // The label names it after a healthy deploy, so only a new deploy of one that was taken back
+  // needs the server's record.
+  if (digest === label && !labelTookBack) return { state: "labelled", ...crashed };
+  if (finished === "unreadable") {
+    return { state: "unread", why: "this login can't read .release in the app's folder" };
+  }
+  const checked = finished?.digest === digest;
+  if (digest === label) {
+    return checked
+      ? { state: "labelled", ...crashed }
+      : { state: "unfinished", digest, checked: false };
+  }
+  if (finished === undefined && !labelTookBack) return { state: "unrecorded", digest };
+  // Only the controller's own rollback leaves a finished release without its label. Any other is
+  // a deploy whose check from outside or label is still to come, or failed.
+  const to = labelTookBack
+    ? digestIn(actionOn(read, label, WENT_BACK)?.to ?? crashLoop?.pause?.toDigest)
+    : undefined;
+  if (!labelTookBack || !checked || (to !== undefined && to !== digest)) {
+    return { state: "unfinished", digest, checked };
+  }
+  return { state: "other", digest, wentBack: wentBackFrom(deps, read, label), ...crashed };
 }
 
-/** "<whose> crash-loop rollback went back from <label> at <time> (<reason>)", `whose` as "prod's". */
-export function wentBackText(
-  whose: string,
-  label: string,
-  wentBack: { at?: string; why?: string },
-): string {
-  const at = wentBack.at === undefined ? "" : ` at ${formatUtc(wentBack.at)}`;
-  const why = wentBack.why === undefined ? "" : ` (${wentBack.why})`;
-  return `${whose} crash-loop rollback went back from ${label}${at}${why}`;
+/**
+ * What the controller recorded of `release`, as a clause: "<whose> crash-loop rollback went back
+ * from <release> at <time> (<reason>)", or that it kept restarting. `whose` as "prod's".
+ */
+export function crashText(whose: string, release: string, crash: Crash): string {
+  const at = crash.at === undefined ? "" : ` at ${formatUtc(crash.at)}`;
+  const why = crash.why === undefined ? "" : ` (${crash.why})`;
+  return crash.tookBack
+    ? `${whose} crash-loop rollback went back from ${release}${at}${why}`
+    : `${release} kept restarting${at === "" ? "" : `, found${at}`}, and ${whose} crash-loop rollback could not go back from it${why}`;
 }
 
 /**
@@ -159,17 +319,22 @@ export function wentBackText(
 export function releaseText(
   environment: string,
   label: string | undefined,
-  release: Exclude<RunningRelease, { state: "labelled" }>,
+  release: UncertainRelease,
   words: (digest: string) => string = (digest) => digest,
 ): string {
   const named = label === undefined ? "the labelled image" : words(label);
+  const names = `the label opscrew-${environment} names ${label === undefined ? "no image" : named}`;
   switch (release.state) {
     case "other":
-      return release.wentBack !== undefined
-        ? `${wentBackText(`${environment}'s`, named, release.wentBack)}, and ${environment}'s server runs ${words(release.digest)} now`
-        : `${environment}'s server runs ${words(release.digest)}, and the label opscrew-${environment} names ${label === undefined ? "no image" : named}`;
+      return `${crashText(`${environment}'s`, named, release.wentBack)}, and ${environment}'s server runs ${words(release.digest)} now`;
     case "unsettled":
       return `${environment}'s crash-loop rollback from ${named} ${release.failed ? "failed" : "has not finished"}, so OpsCrew can't tell which release ${environment} runs`;
+    case "unfinished":
+      return release.checked
+        ? `${environment}'s server runs ${words(release.digest)}, but its deploy has not labelled it: its last steps still run, or one of them failed, and ${names}`
+        : `${environment}'s server was given ${words(release.digest)} and has no record that its deploy finished: it still runs, or it failed, and ${names}`;
+    case "unrecorded":
+      return `${environment}'s server names ${words(release.digest)} and has no record of any finished deploy (an older OpsCrew's deploys left none), while ${names}`;
     case "unread":
       return `OpsCrew couldn't ask ${environment}'s server which release it runs (${release.why})`;
   }

@@ -490,6 +490,10 @@ servers: those would stay on the failing release. A database on its own server i
   [`promote`](environments.md#when-staging-went-back-by-itself) never takes the crashed release for
   the one the environment runs. When the server can't be asked, `rollback` goes by the label and
   says so.
+- **Which release a plain `rollback` picks:** never one the automatic rollback already took back; it
+  names each one it skips. When the server was given a newer release whose deploy didn't finish, it
+  goes to the labelled one, the last that passed its deploy. To deploy a skipped release anyway, name
+  it with `--to`.
 - **Records and status:** every action and refusal is appended to `.controllers/actions.log` on
   `app` (no secrets, IP addresses, or application logs). `npx opscrew status` shows whether the
   controller is armed, disarmed, or paused, compares the installed recipe hash against the approved

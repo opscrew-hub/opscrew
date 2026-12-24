@@ -12,15 +12,18 @@ export interface PromotionParts {
   digest: string;
   /** SHA-256 of the target plan's canonical JSON. */
   targetPlanHash: string;
-  /** True when nobody could check that the source still runs the image its label names (#557). */
-  sourceUnread?: boolean;
+  /**
+   * What makes the image more than the labelled one the source runs (#557): nobody could check that
+   * it does (`unchecked`), or it crashed there (`crashed`).
+   */
+  sourceRelease?: "unchecked" | "crashed";
   /** Required check-run names explicitly overridden via `--override-check` (sorted). */
   overriddenChecks?: string[];
 }
 
 /**
  * The `promote` approval's hash: SHA-256 of the canonical `{ target, source, digest,
- * targetPlanHash }` (plus `sourceUnread` when that holds, and sorted `overriddenChecks` when a check
+ * targetPlanHash }` (plus `sourceRelease` when there is one, and sorted `overriddenChecks` when a check
  * gate was overridden), so a change of any part needs a new approval.
  */
 export function promotionHash(parts: PromotionParts): string {
@@ -35,7 +38,7 @@ export function promotionHash(parts: PromotionParts): string {
       source,
       digest,
       targetPlanHash,
-      ...(parts.sourceUnread === true ? { sourceUnread: true } : {}),
+      ...(parts.sourceRelease === undefined ? {} : { sourceRelease: parts.sourceRelease }),
       ...(checks !== undefined ? { overriddenChecks: checks } : {}),
     }),
   );

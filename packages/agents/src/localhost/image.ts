@@ -198,8 +198,9 @@ export function emulationNote(
 
 /**
  * The image `environment` (`plan`) runs, where its label names `label`: that one, or the image its
- * server runs after its crash-loop rollback (#557). When the server can't be asked, or its rollback
- * did not finish, the label's image with a warning: a wrong release here changes only this computer.
+ * server runs after its crash-loop rollback (#557). When the server can't be asked, or can't tell
+ * (a deploy or a rollback there didn't finish), the label's image with a warning: a wrong release
+ * here changes only this computer.
  */
 async function imageItRuns(
   deps: PhaseDeps,
@@ -221,7 +222,7 @@ async function imageItRuns(
     return { digest: release.digest };
   }
   deps.reporter.warn(
-    `${text}. OpsCrew takes the image its last healthy deploy labelled opscrew-${environment}, which its crash-loop rollback may have gone back from.`,
+    `${text}. OpsCrew takes the image its last healthy deploy labelled opscrew-${environment}${release.state === "unread" ? ", which its crash-loop rollback may have gone back from" : ""}.`,
   );
   return { digest: label, unread: true };
 }

@@ -387,7 +387,7 @@ async function requireLabelledRelease(
   github: { owner: string; repo: string; api: Pick<GitHubSetup["api"], "taggedDigest"> },
   services: Pick<ProvisionServices, "remote">,
 ): Promise<void> {
-  if (!mayGoBack(plan)) return;
+  if (!(await mayGoBack(deps.paths, plan))) return;
   const { environment } = deps.paths;
   const { owner, repo, api } = github;
   const label = await api.taggedDigest(
