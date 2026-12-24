@@ -44,6 +44,8 @@ function inspectLines(
 async function setupUnlock(options: {
   unlocked?: boolean;
   stopped?: boolean;
+  /** Whose marker says so: a promotion's stands while the app runs. */
+  stoppedBy?: string;
   bootId?: string;
   unlockExitCode?: number;
   unlockStderr?: string;
@@ -85,7 +87,7 @@ async function setupUnlock(options: {
         return {
           exitCode: 0,
           stdout: options.stopped
-            ? `${STOPPED_READ_PRESENT}\n${JSON.stringify({ stoppedAt: "2026-12-13T04:00:00Z", runId: "local-0123456789ab" })}\n`
+            ? `${STOPPED_READ_PRESENT}\n${JSON.stringify({ stoppedAt: "2026-12-13T04:00:00Z", runId: options.stoppedBy ?? "local-0123456789ab" })}\n`
             : `${STOPPED_READ_ABSENT}\n`,
           stderr: "",
         };
@@ -226,6 +228,19 @@ describe("unlockData (T8115, SC-8105)", () => {
     const result = await unlockData(s.deps, { services: s.services });
     expect(result.stopped).toBe(true);
     expect(s.requests[0]?.details).toContain("stays stopped");
+  });
+
+  it("doesn't call an app stopped that a promotion holds", async () => {
+    const s = await setupUnlock({
+      stopped: true,
+      stoppedBy: "promotion-db",
+      held: "promotion db:2026-12-24T05:00:00.000Z",
+    });
+    const result = await unlockData(s.deps, { services: s.services });
+    expect(result).toMatchObject({ stopped: false, held: true });
+    expect(s.requests[0]?.details).toContain("or a promotion holds the app.");
+    expect(`${s.requests[0]?.details}${s.deps.reporter.text()}`).not.toContain("stays stopped");
+    expect(s.deps.reporter.text()).toContain("so nothing was started.");
   });
 
   it("refuses when local key is missing without asking approval", async () => {

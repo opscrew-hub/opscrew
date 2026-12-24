@@ -318,6 +318,54 @@ describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
   );
 
   it(
+    "tells the front proxy its list again when the run that wrote it was cut off before it did",
+    () => {
+      const cut = () => {
+        const fleet = running();
+        fleet.release("1", "KEY=new");
+        fleet.cutBeforeFront();
+        const rotation = () => fleet.run(["bring-all", "900", "out-first"]);
+        expect(fleet.fronts(() => expect(rotation().status).not.toBe(0))).toEqual(["front:"]);
+        expect(fleet.file("active-copies")).toBe("web-8\nweb-9\n");
+        return { fleet, rotation };
+      };
+      const { fleet } = cut();
+      expect(fleet.fronts()).toEqual(["front: web-8 web-9"]);
+      expect(fleet.fronts()).toEqual([]);
+
+      // The rotation that goes on finds every copy as it should be, and tells it too.
+      const again = cut();
+      expect(again.fleet.fronts(() => expect(again.rotation().status).toBe(0))).toEqual([
+        "front: web-8 web-9",
+      ]);
+      expect(again.fleet.fronts()).toEqual([]);
+
+      // One that can't be told is tried again after five minutes, not in every run.
+      const down = cut().fleet;
+      down.front(false);
+      down.run(["round"]);
+      down.front(true);
+      expect(down.fronts()).toEqual([]);
+      down.pass(301);
+      expect(down.fronts()).toEqual(["front: web-8 web-9"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "writes what it knows of a server in a file of its own, which no other run's is",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      const seen = "/srv/apps/shop/.controllers/created.seen";
+      fleet.app.write(`${seen}/.web-8.new/another-run`, "");
+      fleet.release("2");
+      expect(fleet.run(["bring-all"]).status).toBe(0);
+      expect(fleet.app.read(`${seen}/web-8`)).toMatch(/^12 b{64} [0-9a-f]{64} -\n$/);
+    },
+    SLOW,
+  );
+
+  it(
     "gives no traffic to a copy while app has no release for it",
     () => {
       const fleet = running({ "web-8": "app" });
@@ -567,6 +615,21 @@ describe.skipIf(!SH_OK)("while the app is stopped", () => {
   );
 
   it(
+    "tells the front proxy once the app is started again which copies are gone",
+    () => {
+      const fleet = running();
+      fleet.active("web-2", "web-8", "web-9");
+      fleet.app.write("/srv/apps/shop/.stopped", "{}\n");
+      expect(fleet.fronts(() => fleet.run(["stop-all"]))).toEqual([]);
+      expect(fleet.fronts()).toEqual([]);
+      rmSync(fleet.app.native("/srv/apps/shop/.stopped"));
+      expect(fleet.fronts()).toEqual(["front: web-2"]);
+      expect(fleet.fronts()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
     "waits for what holds a stopped app, also when the hold comes while the copies stop",
     () => {
       const fleet = running();
@@ -600,6 +663,7 @@ describe.skipIf(!SH_OK)("while the app goes on without them", () => {
       expect(fleet.server("web-8").runs).toEqual([]);
       expect(fleet.file("active-copies")).toBe("web-2\n");
       expect(fleet.file("pool.wanted")).not.toContain("web-8");
+      expect(fleet.fronts()).toEqual([]);
       // Only one service's: the other's keep serving.
       const one = running({ "web-8": "app", "job-8": "mailer" });
       one.active("web-2", "web-8");

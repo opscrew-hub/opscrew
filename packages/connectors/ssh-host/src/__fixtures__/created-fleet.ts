@@ -104,6 +104,7 @@ export class CreatedFleet {
     this.app.write(
       `${CTRL}/start.sh`,
       `[ "$1" = upstreams ] && [ "$OPSCREW_CONTROLLER_LOCKED" = 1 ] || exit 9
+if [ -f '${this.app.root}/state/front-cut' ]; then rm '${this.app.root}/state/front-cut'; kill -9 "$PPID"; exit 1; fi
 if [ -f '${this.app.root}/state/front-down' ]; then exit 1; fi
 echo "front: $(tr '\\n' ' ' < '${this.app.root}${CTRL}/active-copies')" >> '${this.app.root}/calls.log'
 `,
@@ -169,6 +170,14 @@ PATH="$root/bin:/usr/bin:/bin" SSH_ORIGINAL_COMMAND="$cmd" exec sh "$root${CREAT
       slot.name === name ? { ...slot, boot: letter.repeat(64) } : slot,
     );
     this.app.write(`${CTRL}/created.slots`, createdSlotsText(slots));
+  }
+  /** The run that has the next copy started is killed right before it tells the front proxy. */
+  cutBeforeFront(): void {
+    this.app.write("/state/then-use.sh", `: > '${this.app.root}/state/front-cut'\n`);
+  }
+  /** What the front proxy was told in `run`. */
+  fronts(run: () => unknown = () => this.run(["round"])): string[] {
+    return this.calls(run).filter((call) => call.startsWith("front"));
   }
   /** Whether the front proxy takes a new list. */
   front(works: boolean): void {
