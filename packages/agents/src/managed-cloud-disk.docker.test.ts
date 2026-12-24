@@ -68,7 +68,7 @@ const PlanSchema = z.object({
       change: z.object({
         before: z.unknown(),
         after: z.record(z.string(), z.unknown()),
-        after_unknown: z.unknown(),
+        after_unknown: z.record(z.string(), z.unknown()),
       }),
     }),
   ),
@@ -122,17 +122,17 @@ describe.skipIf(!RUN)("a later plan for a database that its cloud or user change
     "on %s leaves %s alone (%o)",
     async (id, kind, options) => {
       const { type, provider, literals, now, resized } = DATABASES[id];
-      const made = await managedCloudProject(id, {
+      const project = await managedCloudProject(id, {
         deployed: false,
         setFlags: [`database.${id === "aws" ? "multiAz" : "regionalHa"}=true`],
         facts: { services: [{ kind, evidence: ["DATABASE_URL"], variable: "DATABASE_URL" }] },
         env: { APP_SECRET: "the-users-own-value" },
         ...options,
       });
-      const { deps, engine } = made;
+      const { deps, engine, plan } = project;
       folders.push(deps.paths.root);
-      await provisionWithValues(id, deps, { plan: made.plan, engine, planOnly: true });
-      const infra = path.join(deps.paths.root, made.plan.infra.dir);
+      await provisionWithValues(id, deps, { plan, engine, planOnly: true });
+      const infra = path.join(deps.paths.root, plan.infra.dir);
       const files = await Promise.all(
         ["main.tf", "providers.tf", "versions.tf", "database.tf"].map((name) =>
           readFile(path.join(infra, name), "utf8").catch(() => ""),
@@ -172,9 +172,10 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
         return first.change;
       };
       await tofu("init", "-input=false", "-no-color");
-      const { after } = await change();
-      /** The state after the first apply, with what changed since. */
-      const deployed = async (changed: Record<string, unknown>) => {
+      /** What the next plan makes of a state that has `attributes`. */
+      const planned = async (attributes: Record<string, unknown>) => {
+        const instances = [{ schema_version: id === "aws" ? 2 : 0, attributes }];
+        const source = `registry.opentofu.org/hashicorp/${id === "aws" ? "aws" : "google"}`;
         const state = {
           version: 4,
           terraform_version: "1.11.0",
@@ -182,29 +183,31 @@ variable "environment" {\n  default = "prod"\n}\n\n${database}`,
           lineage: "opscrew-test",
           outputs: {},
           resources: [
-            {
-              mode: "managed",
-              type,
-              name: "app",
-              provider: `provider["registry.opentofu.org/hashicorp/${id === "aws" ? "aws" : "google"}"]`,
-              instances: [
-                {
-                  schema_version: id === "aws" ? 2 : 0,
-                  attributes: { ...after, ...now(kind === "mysql"), ...changed },
-                },
-              ],
-            },
+            { mode: "managed", type, name: "app", provider: `provider["${source}"]`, instances },
           ],
         };
         await writeFile(path.join(dir, "terraform.tfstate"), JSON.stringify(state));
-        const next = await change();
+        return change();
+      };
+      // What the provider fills in itself, as the state has it after the first apply.
+      let made: Record<string, unknown> = { ...(await change()).after, ...now(kind === "mysql") };
+      for (let round = 0; round < 2; round += 1) {
+        const { after, after_unknown } = await planned(made);
+        const open = Object.entries(after_unknown).filter(([, value]) => value === true);
+        made = {
+          ...after,
+          ...Object.fromEntries(open.map(([name]) => [name, name === "tags_all" ? {} : []])),
+        };
+      }
+      const changedBy = async (changed: Record<string, unknown>) => {
+        const next = await planned({ ...made, ...now(kind === "mysql"), ...changed });
         return differing(next.before, next.after, next.after_unknown);
       };
-      const [settings] = Array.isArray(after.settings) ? after.settings : [];
+      const [settings] = Array.isArray(made.settings) ? made.settings : [];
       const larger = id === "aws" ? {} : { settings: [{ ...settings, disk_size: 64 }] };
-      expect(await deployed(larger)).toEqual([]);
+      expect(await changedBy(larger)).toEqual([]);
       // The plan does compare: something else that differs is a change.
-      expect(await deployed({ ...larger, ...resized })).toHaveLength(1);
+      expect(await changedBy({ ...larger, ...resized })).toHaveLength(1);
     },
     600_000,
   );
