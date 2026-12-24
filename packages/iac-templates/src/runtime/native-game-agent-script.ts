@@ -535,7 +535,7 @@ const SECRET_PATTERNS = [
   /()opscrew_game_agent_[\w-]+/g,
   /()-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
   /(\bBearer\s+)\S+/gi,
-  /((?:password|pass|pw|pwd|secret|token|key|auth|credential|webhook|dsn|cookie|session|salt)[\w.-]{0,64}["']?\s*[:=]\s*)[^\r\n]*/gi,
+  /((?:password|pass|pw|pwd|secret|token|key|auth|credential|webhook|dsn|cookie|session|salt)[\w.-]{0,256}["']?\s*[:=]\s*)[^\r\n]*/gi,
 ];
 function redact(value, token) {
   const secretValues = ${controls ? "[token, ...rconPasswords].filter(Boolean)" : "token ? [token] : []"};

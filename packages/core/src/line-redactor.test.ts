@@ -93,10 +93,15 @@ describe("lineRedactor", () => {
   it("masks a key without its last line in the lines of a JSON log, its short last one too", () => {
     const body = fakeSecret("private-key-pem", "json").split("\n").slice(1, 4);
     const short = `${body[0]?.slice(1, 22)}Q==`;
-    const text = [BEGIN, ...body, short, "ready"].map((line) => `{"msg":"${line}"}`).join("\n");
-    const shown = lineRedactor(new Redactor())(text);
-    for (const line of [...body, short]) expect(shown).not.toContain(line);
-    expect(shown.split("\n").at(-1)).toBe('{"msg":"ready"}');
+    for (const json of [
+      (text: string) => `{"msg":"${text}"}`,
+      (text: string) => `{"id":7,"lines":["${text}"]}`,
+    ]) {
+      const text = [BEGIN, ...body, short, "ready"].map(json).join("\n");
+      const shown = lineRedactor(new Redactor())(text);
+      for (const line of [...body, short]) expect(shown).not.toContain(line);
+      expect(shown.split("\n").at(-1)).toBe(json("ready"));
+    }
   });
 
   it("masks a key without its last line up to where its lines end", () => {

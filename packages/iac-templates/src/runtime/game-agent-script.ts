@@ -55,7 +55,7 @@ function redactValue(value, maxLen) {
  */
 export const GAME_KEY_LINES = String.raw`
 const KEY_LINE = /(?<=^|[^\w+/]|\\n|\x1b\[[\d;]*m)(?<!sha384-)(?:[A-Za-z0-9+/=]{76}|[A-Za-z0-9+/=]{70}|[A-Za-z0-9+/=]{64})(?![\w+/=])/g;
-const KEY_LAST = /(?<=^|[^\w+/]|\x1b\[[\d;]*m)(?<!sha384-|\x1b\[[\d;]{0,20})[A-Za-z0-9+/]{1,75}={0,2}(?=(?:["',;\s]|\x1b\[[\d;]*m)*$)/;
+const KEY_LAST = /(?<=^|[^\w+/]|\x1b\[[\d;]*m)(?<!sha384-|\x1b\[[\d;]{0,20})[A-Za-z0-9+/]{1,75}={0,2}(?=(?:["',;\s\]}]|\x1b\[[\d;]*m)*$)/;
 function maskKeyLines(lines) {
   const mixed = (run) => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[\d=]/.test(run);
   let near = 0;
@@ -989,7 +989,7 @@ const RATE_LIMIT_MAX_REQUESTS = 60;
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   /(Bearer\\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
-  /((?:PASSWORD|PASS|PW|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|WEBHOOK|DSN|COOKIE|SESSION|SALT)[A-Z0-9_.-]{0,64}\\s*[:=]\\s*)([^\\s"']+)/gi,
+  /((?:PASSWORD|PASS|PW|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|WEBHOOK|DSN|COOKIE|SESSION|SALT)[A-Z0-9_.-]{0,256}\\s*[:=]\\s*)([^\\s"']+)/gi,
 ];
 
 function loadBounds() {

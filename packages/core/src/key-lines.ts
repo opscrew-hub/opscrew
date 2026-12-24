@@ -12,9 +12,12 @@ const BASE64_RUN = /[A-Za-z0-9+/]{40,}={0,2}/g;
  * A line with nothing but Base64 after what a tool writes before it (a path and a line number, a
  * diff's sign, `git blame`'s columns, a quote), and nothing but a quote or a comma after it.
  */
-const BASE64_LINE = /^(?:.*[:\t)|-])? *["'`]?([A-Za-z0-9+/]+={0,2})["'`]?(?:[ \t,;][ \t,+;]*)?\r?$/;
+const BASE64_LINE =
+  /^(?:.*[:\t)|[-])? *["'`]?([A-Za-z0-9+/]+={0,2})["'`]?(?:[ \t,;][ \t,+;]*)?\r?$/;
 /** The last word of a line, when it is Base64. */
-const BASE64_WORD = /(?:^|[\s"'`])([A-Za-z0-9+/]+={0,2})["'`]?[ \t,;]*\r?$/;
+const BASE64_WORD = /(?:^|[\s"'`])([A-Za-z0-9+/]+={0,2})["'`]?[ \t,;\]}]*\r?$/;
+/** What ends a text in a line of JSON. */
+const JSON_TEXT_END = /["'][\]}]{1,8}[ \t,]{0,8}\r?$/;
 const KEY_END = /-----END[A-Z0-9 ]*PRIVATE KEY-----|Private-MAC:/;
 const WIREGUARD_KEY = /(?:private|preshared)_?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9+/]{43}=)/gi;
 
@@ -164,7 +167,7 @@ export function keyLineCount(lines: readonly string[], from = 0): number {
     let kind = "other";
     for (const part of unescaped(line).view.split("\n")) {
       if (holdsKeyPart(part, near)) return "full";
-      const span = aloneIn(part);
+      const span = aloneIn(part.replace(JSON_TEXT_END, ""));
       if (span === undefined) continue;
       const run = part.slice(...span);
       if (run.length >= 40 || (near && run.length >= 32 && !NAME_OF_WORDS.test(run))) return "full";
