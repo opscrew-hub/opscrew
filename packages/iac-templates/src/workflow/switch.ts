@@ -9,6 +9,7 @@ import {
   gameServerAgentOf,
   hasRemoteAppCopies,
   type ImageBuilder,
+  linuxGsmOf,
   poolerName,
   postgresPooler,
   requireWebProcess,
