@@ -27,6 +27,10 @@ and `opscrew snapshot schedule` shows and changes how long the cloud keeps its d
 **US4 (P2): move the app** from a server to a cloud and back with `opscrew retarget`, data included,
 with the old side untouched until `--finish`.
 
+**US5 (P1): migrate the database with each deploy.** The app's release command
+(`app.releaseCommand`, for example `prisma migrate deploy`) runs before a new version goes live, as
+on a server. Today nothing runs it on a cloud, and `design` only warns (#540).
+
 ## Requirements
 
 - **FR-10401** Every change needs a plan and an approval bound to its hash. A restore and a move
@@ -53,6 +57,10 @@ with the old side untouched until `--finish`.
   with other services, and names them and the way that exists.
 - **FR-10410** A move's data copy can be repeated. Until the switch, the old side serves. Until
   `--finish`, `--abort` brings the old side back.
+- **FR-10412** On every kind of compute on the three clouds, a deploy runs `app.releaseCommand` once,
+  in the new image, with the app's settings and network, before the new version gets traffic. When
+  it fails or takes too long, the deploy stops, the old version keeps serving, and the run shows the
+  command's last lines, redacted. Two deploys never run it at the same time.
 - **FR-10411** What isn't built is refused with a clear sentence: a scheduled drill, a restore of a
   cloud server's disk, and a move between two clouds.
 
