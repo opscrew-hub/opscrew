@@ -279,15 +279,26 @@ ${env}
           undone() {
             trap - EXIT
             trap '' INT TERM
+            # What Azure was being asked ends first: a stop that got there after the start would win.
+            if [ -n "$asked" ]; then
+              kill -KILL -- "-$asked" 2>/dev/null || true
+              wait "$asked" 2>/dev/null || true
+            fi
             az webapp start --resource-group "$RG_NAME" --name "$WEBAPP_NAME" || true
-            echo "::error title=The app may be down::$failed: Azure refused, or the run was cancelled, when it was to $doing. The app may be down until a deploy works: run this workflow again."
+            echo "::error title=The app may be down::$failed: Azure refused, or the run was cancelled, when it was to $doing. The app may be down until a deploy works. Revert the commit and push, or run this workflow again if you cancelled it."
             exit 1
           }
+          asked=""
           trap undone EXIT INT TERM
-          # In the background, so a cancelled run doesn't wait for Azure before the app is started.
+          # In the background, so a cancelled run doesn't wait for Azure before the app is started, and
+          # in a group of its own (set -m), so all of it can be ended: az starts another program.
           ask() {
+            set -m
             az "$@" &
-            wait "$!"
+            asked=$!
+            set +m
+            wait "$asked"
+            asked=""
           }
           if [ -z "$image" ]; then
             failed="No version ran before it, and the app wasn't started" doing="start the app"
@@ -486,7 +497,7 @@ ${CONTAINER_APP_FUNCTIONS}
           if ! settles; then
             settled=false
             if [ -z "$latest" ]; then
-              echo "::error title=The version before it wasn't put back::Azure didn't say which version of the app runs. Look at the app, and run this workflow again."
+              echo "::error title=The version before it wasn't put back::Azure didn't say which version of the app runs. Look at the app: if it doesn't work, revert the commit and push, or run this workflow again if you cancelled it."
               exit 1
             fi
             echo "::warning title=Azure is still at work::It hadn't finished the app's update after two minutes, so this run goes by how the app was then."
@@ -495,7 +506,7 @@ ${CONTAINER_APP_FUNCTIONS}
             if [ "$settled" = true ]; then
               echo "::notice title=Nothing changed::The version before it still runs."
             else
-              echo "::warning title=The version before it still runs::The new version may still replace it once Azure is done. Look at the app then: if it doesn't work, run this workflow again."
+              echo "::warning title=The version before it still runs::The new version may still replace it once Azure is done. Look at the app then: if it doesn't work, revert the commit and push, or run this workflow again if you cancelled it."
             fi
             exit 0
           fi
