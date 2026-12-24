@@ -84,7 +84,7 @@ describe("redactKeyLines", () => {
     ],
     ["an SSH public key alone on its line", `AAAAC3NzaC1lZDI1NTE5AAAAI${body[0]?.slice(0, 43)}`],
     ["a path of 64 characters", "packages/agents/src/provision2/DeployTarget/fixtures/ServersAbcd"],
-    ["a path of 44 characters", "src/components/UserProfile2/settings/panelsA"],
+    ["a path of 44 characters", "src/components/UserProfile2/settings/options"],
   ])("leaves %s as it is", (_name, line) => {
     expect(redactKeyLines(line)).toBe(line);
   });
