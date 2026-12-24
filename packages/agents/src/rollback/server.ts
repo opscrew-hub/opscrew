@@ -170,7 +170,6 @@ export async function requireNoDeployRunning(
   const running = await runningDeploy(github, run.plan);
   if (running === undefined) {
     return refuseBesideBenchmark(run.deps, run.plan, "roll back", {
-      flags: run.flags,
       services: run.services,
     });
   }
