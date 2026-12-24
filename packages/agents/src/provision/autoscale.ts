@@ -1124,7 +1124,9 @@ export async function applyAutoscaleController(
   const unused =
     plan.scaling?.pool === undefined &&
     poolFacts?.tokens?.includes(plan.app.name) === true &&
+    // With one of these a removal was cut off, which goes on by itself (`pool-removal.ts`).
     poolFacts.recipes?.[plan.app.name] === undefined &&
+    poolFacts.sets?.includes(plan.app.name) !== true &&
     !hasPoolProgram(appCtx.autoscaleFacts, plan.app.name)
       ? planPoolRemoval({ app: plan.app.name, facts: appCtx.autoscaleFacts })
       : undefined;

@@ -679,7 +679,10 @@ This part is built, and applies once on-demand servers can be turned on.
   first (a worker finishes its job within its grace period), then deletes the servers and last the
   program and the credential that made them. Until that is done, no deploy, rotation or promotion
   starts a copy there again. If `app` doesn't answer, `npx opscrew provision` deletes the servers from
-  your computer.
+  your computer. While an `npx opscrew rotate` is unfinished, `npx opscrew provision` stops before it
+  changes anything and says how to finish or undo that first: the rotation still needs the copies'
+  settings on `app`. If a removal is cut off, the next `npx opscrew provision` shows what is left and
+  removes it.
 - **A canary can't start while a created web copy gets requests**, since its visitors would get the
   current release only. Wait until the load is lower and `npx opscrew status` shows none, or end them:
   set `scaling.autoscale.minCopies` and `maxCopies` to 1 with `allowScaleInRemoval: true`, run
