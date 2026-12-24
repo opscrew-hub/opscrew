@@ -222,6 +222,13 @@ export async function moveProject(
     engine.state.dns = OLD_IPV4;
     engine.state.outputs = { servers: {} };
   }
+  if (options.lost === true) {
+    // The move asks the state whether the new server exists: only the app's records are in it.
+    await writeFile(
+      path.join(paths.files.tfstateDir, "prod.tfstate"),
+      `${JSON.stringify({ version: 4, resources: [] })}\n`,
+    );
+  }
   if (from === "own") {
     await recordOwnServer(paths, {
       host: OLD_IPV4,

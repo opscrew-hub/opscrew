@@ -472,6 +472,7 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
     w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
     w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
     w.deps.env.OPSCREW_GHCR_READ_TOKEN = fakeSecret("github-token", "ghcr read token");
+    w.deps.env.OPSCREW_REPO_READ_TOKEN = fakeSecret("github-token", "repo read token");
     // Nothing builds the app for a Portainer, so it starts with the version recorded last.
     await writePromotion(w.paths, {
       digest: `sha256:${"a".repeat(64)}`,
