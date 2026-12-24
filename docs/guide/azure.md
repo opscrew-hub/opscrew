@@ -27,6 +27,15 @@ the Azure services it uses in the subscription.
 
 Deployments from GitHub Actions never use static Azure secrets: OpsCrew configures **keyless GitHub OIDC** (`azure/login` pinned at `v3.1.0` with a User-Assigned Managed Identity and `azurerm_federated_identity_credential` pinned to `repo:<owner>/<repo>:environment:<env>`).
 
+The deploy workflow reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`, GitHub Actions
+variables that you add before the first merge: the deploy setup pull request says where each value
+comes from. Every other environment and [app](several-apps.md) in the repository has variables of
+its own, named as its deploy secrets are: `OPSCREW_STAGING_AZURE_CLIENT_ID` for staging, for example.
+
+OpsCrew 0.2.17 and older used the same names for all of them. The next `opscrew provision` of such an
+environment changes its workflow and opens a pull request. Before you merge it, add the variables it
+names, and check that the usual ones still have the values of the first app's prod.
+
 ## 3. Architecture presets
 
 | Preset | Compute | Database | Cache | Edge | Cost traps avoided |

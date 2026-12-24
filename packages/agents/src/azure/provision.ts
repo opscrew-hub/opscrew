@@ -42,6 +42,7 @@ import {
   managedValuesText,
   storeManagedValues,
 } from "../provision/managed-values";
+import { managedCloudVariableInputs } from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -296,7 +297,7 @@ export async function runAzureProvision(
   /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
     byAddress ? outputs.static_ip : outputs.app_fqdn;
-  let bound =
+  const bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
       (zone !== undefined && (await verifiedEarlier(zone, domain))));
@@ -324,6 +325,7 @@ export async function runAzureProvision(
     containerPort: web.port,
     healthPath: web.healthPath,
     ...managedRenderInputs(plan),
+    ...managedCloudVariableInputs(plan),
     imageRegistry: target.components.registry === undefined ? "ghcr" : "acr",
   });
   if (target.components.registry === undefined) {

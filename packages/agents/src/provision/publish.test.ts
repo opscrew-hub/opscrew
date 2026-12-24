@@ -715,6 +715,49 @@ describe("managed-cloud pull request text (061)", () => {
   );
 
   it.skipIf(!findExecutable("git"))(
+    "names the variables to add when an environment deployed before gets names of its own",
+    async () => {
+      const aws = CASES[0].plan();
+      const plan = DeployPlanSchema.parse({
+        ...aws,
+        app: { ...aws.app, name: `${aws.app.name}-staging` },
+        environment: { name: "staging" },
+      });
+      const project = await createProject(plan);
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: { OPSCREW_HOME: join(project.root, ".home-opscrew") },
+        runner: projectRunner(),
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      const github = new FakeGitHub();
+      const wf = plan.cicd.workflowPath;
+      await mkdir(join(project.root, ".github", "workflows"), { recursive: true });
+      await writeFile(join(project.root, wf), "name: deploy v1\n");
+      await project.git(project.root, "add", "-A");
+      await project.git(project.root, "commit", "-q", "-m", "deployed before");
+      await project.git(project.root, "push", "-q", "origin", "main");
+      await writeFile(join(project.root, wf), "name: deploy v2\n");
+      await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan,
+        paths: [wf],
+        push: true,
+        secretsStored: false,
+      });
+      const body = github.pulls[0]?.body ?? "";
+      expect(body).toContain("This pull request updates the deployment");
+      expect(body).toContain(
+        "- `OPSCREW_STAGING_AWS_DEPLOY_ROLE_ARN`: from infrastructure output `deploy_role_arn`.",
+      );
+      expect(body).toContain(
+        "Leave `OPSCREW_AWS_DEPLOY_ROLE_ARN` as it is: that name is for the first app's prod.",
+      );
+    },
+  );
+
+  it.skipIf(!findExecutable("git"))(
     "does not claim deploy secrets are stored on a later managed-cloud update pull request",
     async () => {
       const awsPlan = CASES[0].plan();

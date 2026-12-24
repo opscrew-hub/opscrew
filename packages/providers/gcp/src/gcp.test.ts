@@ -185,6 +185,16 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(wf.content).toContain("docker.pkg.dev");
     expect(wf.content).not.toContain("ghcr.io");
     expect(wf.content).toContain('environment: "prod"');
+    expect(() =>
+      renderGcpDeployWorkflow({
+        appName: "acme-gcp",
+        environment: "staging",
+        workflowPath: ".github/workflows/opscrew-deploy-staging.yml",
+        target,
+        branch: "main",
+        projectIdVar: "X }} ${{ secrets.TOKEN",
+      }),
+    ).toThrow(/can't be the name of a GitHub variable/);
   });
 
   it("verifies credentials, checks terminalCondition honestly, handles operation polling + finally DELETE + 401 hints", async () => {

@@ -264,6 +264,16 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     expect(wf.content).toContain("aws ecs register-task-definition");
     expect(wf.content).not.toContain("AWS_SECRET_ACCESS_KEY");
     expect(wf.content).not.toContain("AWS_ACCESS_KEY_ID");
+    expect(() =>
+      renderAwsDeployWorkflow({
+        appName: "shop",
+        environment: "staging",
+        workflowPath: ".github/workflows/opscrew-deploy-staging.yml",
+        branch: "main",
+        target: designed.target,
+        roleArnVar: "X }} ${{ secrets.TOKEN",
+      }),
+    ).toThrow(/can't be the name of a GitHub variable/);
   });
 
   it("escapes HCL injection payloads, renders existingVpcId locals, app egress + DB ingress, ACM output, and per-compute renderers", () => {

@@ -3950,6 +3950,13 @@ async function provisionManagedCloud(
   options: RunProvisionOptions,
 ): Promise<ProvisionResult> {
   let plan = designed;
+  // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
+  // GitHub variables and secrets need: without it they are the first app's.
+  const key = deps.paths.app;
+  if (key !== undefined && plan.app.key === undefined) {
+    plan = { ...plan, app: { ...plan.app, key } };
+    if (options.planOnly !== true) await writePlanIfChanged(deps, plan);
+  }
   const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
     () => undefined,
   );

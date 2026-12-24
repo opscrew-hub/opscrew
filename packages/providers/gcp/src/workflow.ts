@@ -34,6 +34,21 @@ export interface RenderGcpWorkflowInput {
   readonly secretNames?: readonly string[];
   /** The app's plain settings, on Cloud Run. */
   readonly appEnv?: Readonly<Record<string, string>>;
+  /** The GitHub variables the deploy signs in with, where they aren't the first app's prod's. */
+  readonly wifProviderVar?: string;
+  readonly deployServiceAccountVar?: string;
+  readonly projectIdVar?: string;
+}
+
+/** `name`, once it can only be a GitHub variable's: anything else could end the expression. */
+function variableName(name: string): string {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name)) {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `${JSON.stringify(name)} can't be the name of a GitHub variable.`,
+    );
+  }
+  return name;
 }
 
 function yamlString(value: string): string {
@@ -91,6 +106,11 @@ function buildInputs(input: {
 
 export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedCloudRenderedFile {
   const serviceName = gcpServiceName(input.appName, input.environment);
+  const wifProviderVar = variableName(input.wifProviderVar ?? "GCP_WIF_PROVIDER");
+  const serviceAccountVar = variableName(
+    input.deployServiceAccountVar ?? "GCP_DEPLOY_SERVICE_ACCOUNT",
+  );
+  const projectIdVar = variableName(input.projectIdVar ?? "GCP_PROJECT_ID");
   const build = buildInputs(input);
   const secrets = secretIds(input);
   const settings = Object.entries(input.appEnv ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -114,7 +134,7 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
         env:
           INSTANCE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
-          PROJECT_ID: \${{ vars.GCP_PROJECT_ID }}
+          PROJECT_ID: \${{ vars.${projectIdVar} }}
           IMAGE_REF: \${{ steps.build.outputs.image }}
           # Names only: the server reads the values itself, with its own identity.
           APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
@@ -165,8 +185,8 @@ jobs:
       - name: Authenticate to Google Cloud via Workload Identity Federation (keyless)
         uses: ${GCP_WORKFLOW_ACTIONS.auth}
         with:
-          workload_identity_provider: \${{ vars.GCP_WIF_PROVIDER }}
-          service_account: \${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: \${{ vars.${wifProviderVar} }}
+          service_account: \${{ vars.${serviceAccountVar} }}
 
       - name: Set up Cloud SDK
         uses: ${GCP_WORKFLOW_ACTIONS.setupGcloud}
@@ -181,7 +201,7 @@ jobs:
         id: build
         env:
           REGION: ${yamlString(input.target.region)}
-          PROJECT_ID: \${{ vars.GCP_PROJECT_ID }}
+          PROJECT_ID: \${{ vars.${projectIdVar} }}
           REPO_NAME: ${yamlString(serviceName)}
           SERVICE_NAME: ${yamlString(serviceName)}${build.env}
         run: |
