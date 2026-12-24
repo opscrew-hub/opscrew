@@ -345,7 +345,7 @@ MaxPlayers=70
     ["a `//` outside braces", '[S]\nA=http://x\nB={1} // x\nC="{//"\n', [], ["A", "B", "C"]],
     ["a bar before a section", "[S]\nZ=1\nA=x|[T]\nB=2\n[U]\nC=3\n", ["A", "B"], ["Z"]],
     ["a bar before `[` with spaces", "[S]\nA=x | [T\nB=2\n", ["A", "B"], []],
-    ["a comment with a bar before a section", "[S]\n; x|[T]\nB=2\n", ["B"], []],
+    ["a comment with a bar", "[S]\n; x|[T]\nB=2\n# y|C=2\nC=3\n", [], ["B", "C"]],
     ["a bar before a key", "[S]\nA=x|D=3\nB=2\n", ["A", "D"], ["B"]],
     ["a bar in quotes or before a word", '[S]\nA="x|[T]"\nB=x | y\nC=2\n', [], ["A", "B", "C"]],
     ["a backslash before a blank line", "[S]\nA=1\n; x\\\n\nB=2\n", [], ["A", "B"]],
@@ -366,9 +366,18 @@ MaxPlayers=70
     }
   });
 
+  it("refuses a section name of more than 1,024 characters, with its line", () => {
+    for (const text of ["A=1\n[?]\nB=2\n", "A=1\nB=x|[?]\n", "A=1\nB=x|[?\n"]) {
+      const named = (length: number) =>
+        iniAdapter.parse(utf8(text.replace("?", "s".repeat(length))));
+      expect(named(1_025), text).toEqual({ code: "unsupported-content", line: 2 });
+      expect("code" in named(1_024), text).toBe(false);
+    }
+  });
+
   it("reads a key that is also behind a bar as ambiguous", () => {
     const at = (pointer: string) => ({ ...fields[1], pointer }) as GameConfigField;
-    for (const text of ["[S]\nB=2\nA=x|B=3\n", "[S]\n;x|b=3\nB=2\n"]) {
+    for (const text of ["[S]\nB=2\nA=x|B=3\n", "[S]\nA=x|b=3\nB=2\n"]) {
       expect(iniAdapter.read(parsed(text), [at("/S/B")])).toMatchObject([{ state: "ambiguous" }]);
     }
     const text = "[S]\nA=x|[T]\nB=2\n[T]\nB=3\nC=4\n";

@@ -856,6 +856,27 @@ function readOnlyNamePart(key: string): string | undefined {
   );
 }
 
+const DIGITS = /^[0-9]+$/;
+
+/**
+ * For a field named with digits only (`/ports/1`), which says nothing itself: the nearest name above
+ * it that isn't, and the part of it that keeps the field read-only. That name is a collection's, so
+ * its plural counts as the singular, and one of admins counts too: who is one is not a setting.
+ */
+function readOnlyCollection(
+  tokens: readonly string[],
+): { readonly name: string; readonly part: string } | undefined {
+  if (!DIGITS.test(tokens[tokens.length - 1] ?? "")) return undefined;
+  const name = tokens.findLast((token) => !DIGITS.test(token));
+  if (name === undefined) return undefined;
+  const single = name.replace(/(?<=ss)es(?![a-z])|s(?![a-z])|S(?![A-Za-z])/g, "");
+  const part =
+    readOnlyNamePart(name) ??
+    readOnlyNamePart(single) ??
+    readOnlyNameParts(single).find((one) => one === "ADMIN");
+  return part === undefined ? undefined : { name, part };
+}
+
 /** Whether owners may only read a typed field, or also change it (spec FR-8903). */
 export const GAME_CONFIG_ACCESS = ["read", "read-write"] as const;
 
@@ -1175,7 +1196,7 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
  *   parent name; in `xml` the last element, the value that selects it and the attribute) that marks
  *   a port, an address, a command, a file location or loaded content, nor a compound part ending in
  *   `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd` or `file`, nor in `armacfg` an
- *   event handler, which holds code.
+ *   event handler, which holds code. A name of digits only counts as the name above it.
  */
 export function gameConfigPointerIssue(
   pointer: string,
@@ -1201,6 +1222,10 @@ export function gameConfigPointerIssue(
     return `names "${secret}", which looks like a secret or credential, so not even access: read may grant it (ADR 0043 D6); drop this field`;
   }
   if (access !== "read-write") return undefined;
+  const collection = readOnlyCollection(tokens);
+  if (collection !== undefined) {
+    return `is one of "${collection.name}", whose ${collection.part} marks a port, address, command, file location, mod or admin that owners may not change; set access: read, or drop this field`;
+  }
   for (const name of ownNames(tokens, format)) {
     if (
       format === "armacfg" &&

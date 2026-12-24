@@ -2099,6 +2099,23 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       }
     });
 
+    it.each([
+      ...["/ports/1", "/bindPort/1", "/adminIds/1", "/plugins/0", "/plugins/0/1"],
+      ...["/serverport/1/2", "/net/IPs/0", "/bindAddresses/0", "/Admins/3"],
+    ])("keeps %j read-only, whose own name is only digits, for the name above it", (pointer) => {
+      expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([
+        expect.stringContaining("set access: read"),
+      ]);
+      expect(pointerIssues("json", "a.json", intField(pointer, { access: "read" }))).toEqual([]);
+    });
+
+    it.each(["/1/ExpRatio", "/plugins/0/slots", "/supports/1", "/levels/1", "/adminIds", "/7/8"])(
+      "keeps %j editable",
+      (pointer) => {
+        expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([]);
+      },
+    );
+
     it.each(["/list/-", "/-/a", "/-"])("refuses the array index in json pointer %j", (pointer) => {
       expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([
         expect.stringMatching(

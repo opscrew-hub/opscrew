@@ -133,6 +133,12 @@ export const MAX_CONFIG_BYTES = 1024 * 1024;
  */
 export const MAX_CONFIG_ITEMS = 16_000;
 
+/**
+ * The most escapes in a file: a text written in `\u` escapes has one for every character, so this
+ * is more than {@link MAX_CONFIG_ITEMS}. The agent's heap test runs at it.
+ */
+const MAX_CONFIG_ESCAPES = 65_536;
+
 /** The most settings: a name and its value are two items. */
 export const MAX_CONFIG_SETTINGS = MAX_CONFIG_ITEMS / 2;
 
@@ -157,10 +163,10 @@ export class ItemList<T> extends Array<T> {
 
 /**
  * Throws {@link TooManyItems} for a text with more escapes (`\` and a character, `''` or `""`) than
- * {@link MAX_CONFIG_ITEMS}: resolving one takes many times the memory of its characters.
+ * {@link MAX_CONFIG_ESCAPES}: resolving one takes many times the memory of its characters.
  */
 export function checkEscapes(text: string): void {
-  let left = MAX_CONFIG_ITEMS;
+  let left = MAX_CONFIG_ESCAPES;
   for (const _ of text.matchAll(/\\[\s\S]?|''|""/g)) if (--left < 0) throw new TooManyItems();
 }
 

@@ -5,7 +5,7 @@
  * that appears again continues the same one. A value written as `(Name=Value,…)` can be read and
  * patched one member at a time (spec FR-8964). A key on a line the agent leaves as it is
  * ({@link joinedLines}, or one with a section or a key behind a `|`) is `invalid`, and a section
- * header on the first kind of line refuses the file.
+ * header on the first kind of line, or one with a very long name, refuses the file.
  */
 import {
   type ConfigRefusal,
@@ -44,6 +44,8 @@ export interface IniDoc extends LineDoc {
 }
 
 const SECTION = /^\[([^\]]+)\]$/;
+/** The longest section name: every setting in the section carries it, in a small heap. */
+const MAX_SECTION = 1024;
 // A value stays on its line and keeps its meaning: no control characters or line separators, no
 // `"` (quotes are the file's), and no `;` or `#`, where some readers cut an inline comment.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters refused.
@@ -70,18 +72,25 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
   /** The section behind a `|` since the last header: the keys after it may be in either. */
   let other: string | undefined;
   const add = (entry: Omit<LineEntry, "scope" | "joined">, sure: boolean) => {
-    entries.push({ ...entry, scope, joined: !sure || other !== undefined });
-    if (other !== undefined) entries.push({ ...entry, scope: other, joined: true });
+    const { key, line, valueStart, valueEnd, quoted } = entry;
+    // Written out, because a spread takes several times the memory, and a file has thousands.
+    const put = (inScope: string, joined: boolean) =>
+      entries.push({ key, line, valueStart, valueEnd, quoted, scope: inScope, joined });
+    put(scope, !sure || other !== undefined);
+    if (other !== undefined) put(other, true);
     if (entries.length > MAX_CONFIG_SETTINGS) throw new TooManyItems();
   };
   for (const [index, { text }] of file.lines.entries()) {
     const trimmed = text.trim();
-    const parts = afterBars(text).filter((part) => /^\s*\[|=/.test(part));
+    const comment = trimmed.startsWith(";") || trimmed.startsWith("#");
+    const parts = comment ? [] : afterBars(text).filter((part) => /^\s*\[|=/.test(part));
     const sure = joined[index] !== true && parts.length === 0;
-    if (trimmed !== "" && !trimmed.startsWith(";") && !trimmed.startsWith("#")) {
+    if (trimmed !== "" && !comment) {
       const header = SECTION.exec(trimmed);
       if (header?.[1]) {
-        if (joined[index]) return { code: "unsupported-content", line: index + 1 };
+        if (joined[index] || header[1].length > MAX_SECTION) {
+          return { code: "unsupported-content", line: index + 1 };
+        }
         scope = header[1].toLowerCase();
         other = undefined;
         ends.set(scope, index + 1);
@@ -96,6 +105,9 @@ function parseLines(file: LineFile): IniDoc | ConfigRefusal {
     }
     for (const part of parts) {
       const section = /^\s*\[([^\]]*)/.exec(part)?.[1];
+      if (section !== undefined && section.length > MAX_SECTION) {
+        return { code: "unsupported-content", line: index + 1 };
+      }
       const key = part.slice(0, part.indexOf("=")).trim();
       if (section !== undefined) other = section.toLowerCase();
       else add({ key, line: index, valueStart: 0, valueEnd: 0, quoted: false }, false);

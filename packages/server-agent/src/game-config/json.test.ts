@@ -154,12 +154,31 @@ describe("the JSON adapter", () => {
       for (const text of [
         `{"a": 1${" ".repeat(16_001)}}`,
         `{"a":${"\t ".repeat(8_001)}1}`,
-        `{"a": "${"\\n".repeat(16_001)}"}`,
+        `{"a": "${"\\n".repeat(65_537)}"}`,
       ]) {
         expect(jsonAdapter.parse(encode(text))).toEqual({ code: "too-large" });
       }
-      const fine = `{"a": 1,${" ".repeat(15_000)}\n${" ".repeat(15_000)}"b": "${"\\n".repeat(15_000)}"}`;
+      const fine = `{"a": 1,${" ".repeat(15_000)}\n${" ".repeat(15_000)}"b": "${"\\n".repeat(65_536)}"}`;
       expect("code" in jsonAdapter.parse(encode(fine))).toBe(false);
+    });
+
+    it("reads a file whose texts are in \\u escapes throughout", () => {
+      const message = "\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442".repeat(25);
+      const members = Array.from({ length: 117 }, (_, at) => `"m${at}": "${message}"`);
+      const text = `{"slots": 10, ${members.join(", ")}}`;
+      expect(text.length).toBeGreaterThan(105_000);
+      const slots = {
+        pointer: "/slots",
+        access: "read",
+        type: "integer",
+        min: 0,
+        max: 99,
+      } as const;
+      const doc = jsonAdapter.parse(encode(text));
+      if ("code" in doc) throw new Error(doc.code);
+      expect(jsonAdapter.read(doc, [slots])).toEqual([
+        { pointer: "/slots", state: "set", value: 10 },
+      ]);
     });
 
     it("refuses bytes that aren't UTF-8 and a file over 1 MiB", () => {
