@@ -265,7 +265,8 @@ each: share a server only between apps the same people may change.
 A bot or a worker can come before or after a website. The website's own provision opens the web
 ports, and behind Cloudflare's proxy it adds the filter. The bot's provision, removal and drift check
 leave both alone while a website needs them. When the last website goes and other apps stay, its
-removal closes the web ports in `ufw` and takes the filter away.
+removal closes the web ports in `ufw` and takes the filter away. A web server of your own on ports 80
+or 443 keeps them open: the plan then says that OpsCrew's rules stay, and why.
 
 When you remove an app, the others keep running. The edge goes with the last app, and when
 multiple apps on the server use [Grafana Cloud](grafana-cloud.md) or

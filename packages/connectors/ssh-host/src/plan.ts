@@ -1338,6 +1338,12 @@ function ownWebRules(facts: HostFacts): string[] {
     .filter((spec): spec is string => spec !== undefined);
 }
 
+/** Why OpsCrew's web rules stay while `users` ({@link webPortUsers}) listen on the web ports. */
+function webRulesStay(users: readonly string[]): string {
+  const one = users.length === 1;
+  return `OpsCrew's rules for the web ports stay: ${listText(users)} ${one ? "isn't" : "aren't"} OpsCrew's, and ${one ? "its" : "their"} visitors need them.`;
+}
+
 function ufwStep({ facts, desired, own, others, found, findings }: SetupContext): HostStep {
   const sshPorts = realSshPorts(facts, desired);
   const web = desired.access === "public";
@@ -1345,9 +1351,16 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
   const opens = web && desired.web !== false;
   const webRulesHere = ownWebRules(facts);
   // `keepsWeb` keeps them: for an app with no website, while another app's needs them (108); one
-  // beside no such app removes what a website left.
+  // beside no such app removes what a website left, unless something that isn't OpsCrew's listens
+  // on the web ports, such as the user's own web server.
+  const webUsers =
+    webOf(desired) === false && webRulesHere.length > 0 && !others.some(usesWebPorts)
+      ? webPortUsers(facts, opscrewProjects(facts))
+      : [];
+  const kept = webUsers.length > 0 ? webRulesStay(webUsers) : undefined;
   const keepsWeb =
     opens ||
+    kept !== undefined ||
     (webOf(desired) === false && others.some(usesWebPorts)) ||
     (web && (webOf(desired) !== false || webRulesHere.length === 0));
   const wantedPublicPorts = desired.publicPorts ?? [];
@@ -1455,7 +1468,14 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
     stalePublicPorts.length === 0
   ) {
     if (!facts.pendingUndo.ufw) {
-      return step("ufw", `Firewall (ufw) allows ${allowed}`, "in-place", params, "Already set.");
+      const title = `Firewall (ufw) allows ${allowed}`;
+      return step(
+        "ufw",
+        kept === undefined ? title : `${title}. ${kept}`,
+        "in-place",
+        params,
+        "Already set.",
+      );
     }
   }
   if (enable || denyIncoming) {
@@ -1469,18 +1489,32 @@ function ufwStep({ facts, desired, own, others, found, findings }: SetupContext)
       return step("ufw", TITLES.ufw, "blocked", params, "Other services would be cut off.");
     }
   }
-  const what = enable
+  // A site that moves to a tunnel closes them too, which its access mode already says.
+  const closes =
+    staleWeb.length > 0 && webOf(desired) === false
+      ? `the web ports (${staleWeb.join(", ")})`
+      : undefined;
+  const adds = enable || denyIncoming || missing.length > 0;
+  const allows = enable
     ? `Turn on the ufw firewall: deny incoming traffic except ${allowed}`
     : denyIncoming
       ? `Make the ufw firewall deny incoming traffic except ${allowed}`
       : `Add ufw rules for ${allowed}`;
+  const what =
+    closes === undefined
+      ? allows
+      : adds
+        ? `${allows}, and close ${closes}`
+        : `Close ${closes} in ufw`;
   const extra = opens
     ? ""
-    : web
-      ? staleWeb.length > 0
-        ? " OpsCrew's rules for the web ports go: no app on this server needs them."
-        : " No web ports are opened: this server runs only the app's services."
-      : " No web ports are opened: the app is served through the Cloudflare Tunnel.";
+    : kept !== undefined
+      ? ` ${kept}`
+      : web
+        ? staleWeb.length > 0
+          ? " OpsCrew's rules for the web ports go: no app on this server needs them."
+          : " No web ports are opened: this server runs only the app's services."
+        : " No web ports are opened: the app is served through the Cloudflare Tunnel.";
   const lead = denyIncoming
     ? `ufw is on, but it lets everything in: its default policy for incoming traffic is "allow", so only connections a rule denies are stopped. OpsCrew makes sure the SSH rule for the port sshd really uses is there first (existing rules for it are kept and count), then sets the default to deny incoming; the server puts "allow" back on its own unless new logins work afterwards. The old default is recorded, so undoing OpsCrew's host changes (opscrew destroy --undo-host) puts it back too.`
     : `${params.install ? "ufw is installed first. " : ""}The SSH rule for the port sshd really uses is added before anything else (existing rules for it are kept and count); the server turns the firewall back off on its own unless new logins work afterwards.`;
@@ -3184,7 +3218,14 @@ export function planTeardown(
     usesWebPorts(own) &&
     others.length > 0 &&
     !others.some(usesWebPorts);
-  const webClosing = lastWebsite ? ownWebRules(f) : [];
+  // Its rules stay while something that isn't OpsCrew's listens on the web ports.
+  const webRulesLeft = lastWebsite ? ownWebRules(f) : [];
+  const webUsers = webRulesLeft.length > 0 ? webPortUsers(f, opscrewProjects(f)) : [];
+  const webClosing = webUsers.length > 0 ? [] : webRulesLeft;
+  if (webUsers.length > 0 && closing.length === 0) {
+    const title = `Keep the web ports (${webRulesLeft.join(", ")}) open in ufw. ${webRulesStay(webUsers)}`;
+    steps.push(step("ufw", title, "in-place", {}, "Nothing to close.", "app"));
+  }
   if (closing.length > 0 || webClosing.length > 0) {
     const what = [
       ...(closing.length > 0
@@ -3205,6 +3246,7 @@ export function planTeardown(
             `Only OpsCrew's own "${UFW_WEB_COMMENT}" rules for the web ports go: no other app on this server has a website.`,
           ]
         : []),
+      ...(webUsers.length > 0 ? [webRulesStay(webUsers)] : []),
     ];
     steps.push(
       step(
