@@ -67,7 +67,7 @@ export function poolRecordFile(paths: Pick<ProjectPaths, "stateDir">): string {
 /** A plan as the record needs it: its pool, and the names its servers' labels carry. */
 export type PoolPlan = PoolFields & {
   readonly app: { readonly name: string };
-  readonly environment?: { readonly name: string } | undefined;
+  readonly environment?: { readonly name?: string | undefined } | undefined;
 };
 
 /** `plan`'s pool as the record has it; undefined without one. */
