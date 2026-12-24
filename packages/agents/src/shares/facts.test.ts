@@ -218,12 +218,7 @@ describe("exportFacts", () => {
     const project = await sharedServerProject({ plan });
     const facts = await exportFacts(firstDeps(project));
     expect(facts.plan.gameServer).toEqual(plan.gameServer);
-    const web = testPlan({ domain: "landing.example.com" });
-    await expect(firstAppView(firstDeps(project), { facts }, web)).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/^"game" serves no web \(it is a native game\)/),
-    });
-    const { login } = await firstAppView(firstDeps(project), { facts }, plan);
+    const { login } = await firstAppView(firstDeps(project), { facts });
     expect(login).toEqual(facts.login);
   });
 

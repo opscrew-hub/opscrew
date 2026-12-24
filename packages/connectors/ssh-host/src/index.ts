@@ -551,8 +551,10 @@ export {
   runnerOf,
   type StorageDevice,
   type TuningFacts,
+  takesPartInServing,
   tunnelOf,
   type UptimeReportFacts,
+  usesWebPorts,
 } from "./facts";
 export {
   buildGameAgentStep,

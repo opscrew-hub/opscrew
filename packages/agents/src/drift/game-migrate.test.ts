@@ -182,6 +182,7 @@ describe("game-migrate drift (T9213, FR-9270)", () => {
     const diffs = hostDifferences(facts, setup, {
       name: plan.app.name,
       deployed: true,
+      web: true,
       plan,
     });
     expect(diffs.map((d) => d.area)).toEqual(["fail2ban"]);

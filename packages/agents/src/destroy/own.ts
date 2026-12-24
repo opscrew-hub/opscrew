@@ -99,8 +99,9 @@ import { boundHostAdapter } from "../shared/host-plan";
 import { connectAndInspectOwnServer, inspectOwnHost } from "../shared/own-server";
 import { cloudServerName, extraCloudProviders, extraCloudServers } from "../shared/servers";
 import { readDeployPublicKey } from "../shared/ssh-keys";
+import { readShares } from "../shares/reference";
 import { offsiteCopiesLeft } from "../snapshot/offsite";
-import { removedAppPortsLines } from "../status/other-apps";
+import { removedAppPortsLines, removedSiteLines } from "../status/other-apps";
 import {
   cancelDates,
   cancelFailedHint,
@@ -1165,6 +1166,11 @@ export async function destroyOwnServer(
             step.params.purgeData === true)),
     );
   const others = facts === undefined ? [] : otherApps(plan, facts);
+  // Read before the teardown forgets the first app: what its plan still limits after it (108).
+  const siteLeft =
+    removeApp && shares !== undefined && facts !== undefined
+      ? await removedSiteLines(deps, plan, facts, await readShares(deps.paths))
+      : [];
   const kept =
     facts === undefined
       ? undefined
@@ -1803,7 +1809,7 @@ export async function destroyOwnServer(
     ...(mailDns?.left ?? []),
   );
   // A second app's public ports in the cloud firewall, which only the first app's plan closes.
-  if (removeApp) remaining.push(...(await removedAppPortsLines(deps, plan)));
+  if (removeApp) remaining.push(...(await removedAppPortsLines(deps, plan)), ...siteLeft);
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
   if (poolStopped !== undefined) throw poolStopped;
   failIfBucketListed(bucketDeleted);

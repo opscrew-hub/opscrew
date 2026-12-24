@@ -1246,6 +1246,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const dialects: unknown[] = [];
       const linuxGsmFields: Record<string, unknown[]> = { diskGb: [], ports: [], portOffset: [] };
       const sharedPorts: unknown[] = [];
+      const sharedWeb: unknown[] = [];
       const migrations: unknown[] = [];
       const declaredConfigs: unknown[] = [];
       /**
@@ -1254,7 +1255,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
        * `protocol` and `dialect` (feature 091) left out, `gameServer.migration` (feature 092)
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
-       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out, and
+       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) and
+       * `sharedWeb`, and the deployment's `webPortsOpenTo` (feature 108) left out, and
        * the declared app's optional `game.writableConfigs` (#559) left out.
        */
       const laterBuildKeys = new Set([
@@ -1289,6 +1291,14 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (cloudTargetProperties && key === "sharedPorts") {
             sharedPorts.push(value);
+            continue;
+          }
+          // And `deployment.webPortsOpenTo`, whom the last apply opened the web ports to.
+          if (
+            (cloudTargetProperties && key === "sharedWeb") ||
+            ("lastApplyAt" in node && key === "webPortsOpenTo")
+          ) {
+            sharedWeb.push(value);
             continue;
           }
           if (gameServerProperties && key === "migration") {
@@ -1554,6 +1564,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(portOffset).toHaveLength(2);
       expect(portOffset).toContainEqual({ type: "integer", minimum: 0, maximum: 1000 });
       expect(portOffset).toContainEqual({ description: "Set by design, not declared.", not: {} });
+      // Feature 108: the same two targets' optional sharedWeb, and the deployment's webPortsOpenTo.
+      expect(sharedWeb).toEqual([
+        { type: "string", enum: ["cloudflare"] },
+        { type: "string", enum: ["any", "cloudflare", "bunny", "gcore", "fastly"] },
+        { type: "string", enum: ["cloudflare"] },
+      ]);
       expect(sharedPorts).toHaveLength(2);
       expect(sharedPorts[1]).toEqual(sharedPorts[0]);
       expect(sharedPorts[0]).toEqual({

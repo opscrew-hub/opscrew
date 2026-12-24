@@ -448,10 +448,13 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   const { retarget: _aborted, tuning: _new, ...rest } = session.plan;
   // The old side's deploy settings and image build, as recorded when the move started.
   const { build: _moved, ...unbuilt } = rest.app;
+  // Whom the web ports are open to was recorded for the new side.
+  const { webPortsOpenTo: _web, ...deployment } = rest.deployment;
   const restored: DeployPlan = {
     ...rest,
     app: move.from.build === undefined ? unbuilt : { ...unbuilt, build: move.from.build },
     target: oldSideTarget(move),
+    deployment,
     deploy: move.from.deploy,
     ...(move.from.tuning === undefined ? {} : { tuning: move.from.tuning }),
     // The old side's items run on from their start; the new side's, removed, end now (031 US4).

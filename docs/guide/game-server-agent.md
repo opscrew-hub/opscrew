@@ -423,8 +423,10 @@ folder. It asks you to approve one small change, then you go on with the second 
 
 A game can run beside a website when the website answers on the server's own address (DNS only). It
 can't when the website is behind Cloudflare's proxy or a Cloudflare Tunnel: design or provision
-stops and says so. On a server OpsCrew created for a game, the other apps can't be websites: the
-first app must be the website.
+stops and says so. Either can come first, also on a server OpsCrew created for the game: its ports 80
+and 443 are open from the start, with nothing answering there until a website runs. A website that
+joins a game is served with DNS only, and design says why. See
+[A website beside a bot or a game](shared-server.md#a-website-beside-a-bot-or-a-game).
 
 ### Removing a game
 

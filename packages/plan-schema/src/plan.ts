@@ -92,8 +92,11 @@ import { PoolSchema, poolIssues } from "./pool";
 import {
   checkPublicPorts,
   checkSharedPorts,
+  checkSharedWeb,
   PublicPortsSchema,
   SharedPortsSchema,
+  SharedWebSchema,
+  WebPortsOpenToSchema,
 } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
@@ -267,6 +270,12 @@ export const CloudTargetSchema = z.strictObject({
    * declared.
    */
   sharedPorts: SharedPortsSchema.optional(),
+  /**
+   * With no website of this app's own: which addresses may reach the web ports for the other apps'
+   * websites on this server (spec 108 FR-10804). Written by design from their records; never
+   * declared.
+   */
+  sharedWeb: SharedWebSchema.optional(),
 });
 
 export { AppNameSchema, EnvironmentNameSchema };
@@ -401,12 +410,14 @@ export const OwnTargetSchema = z
 
 /**
  * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge` and `caddyMemoryMb`,
- * as it serves no web traffic, and without `sharedPorts`, as no other app runs on it.
+ * as it serves no web traffic, and without `sharedPorts` and `sharedWeb`, as no other app runs on
+ * it.
  */
 const ExtraCloudTargetSchema = CloudTargetSchema.omit({
   edge: true,
   caddyMemoryMb: true,
   sharedPorts: true,
+  sharedWeb: true,
 });
 
 /**
@@ -3497,6 +3508,13 @@ const DeployPlanFieldsSchema = z.strictObject({
       /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
       provisionedBy: z.string().min(1).optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
+      /**
+       * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:
+       * everyone (`any`), or only the addresses of the edge provider named (spec 108). What the
+       * plan asks is only what the next `opscrew provision` makes of it. Absent: not recorded (an
+       * older OpsCrew's apply), so another app on the server can't tell from here.
+       */
+      webPortsOpenTo: WebPortsOpenToSchema.optional(),
       /** When the first deploy `opscrew verify` saw succeed started; set once, never updated. */
       firstDeployAt: IsoDateTimeSchema.optional(),
       /** When `opscrew destroy` removed the infrastructure. */
@@ -3743,6 +3761,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
   checkSharedPorts(plan, ctx);
+  checkSharedWeb(plan, ctx);
   checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {

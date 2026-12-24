@@ -44,6 +44,8 @@ import {
   ownServerLoginCheck,
   requireOwnServerRecord,
 } from "../../shared/own-server";
+import { servesWeb } from "../../shares/first-app";
+import { removedSiteLines } from "../../status/other-apps";
 import { oldPrimaries, oldPrimaryLeftOut } from "../old-primary";
 import type { MoveServer } from "../removal";
 import { type MoveSession, recordNewServer } from "../session";
@@ -166,11 +168,10 @@ async function prepare(
   await requireNoForeignPreviews(deps.paths, plan, run.facts, command);
   // The proxy every OpsCrew app on the server shares: another one is refused while others are there.
   const others = otherActiveApps(run.facts.apps, plan.app.name).map((record) => record.app);
-  const edgeNote = edgeSwitch(
-    plan,
-    await readEdgeOver(deps, run.session.remote, plan.app.name),
-    others,
-  );
+  // An app without a website shares none of it (108).
+  const edgeNote = servesWeb(plan)
+    ? edgeSwitch(plan, await readEdgeOver(deps, run.session.remote, plan.app.name), others)
+    : undefined;
   if (edgeNote !== undefined) deps.reporter.warn(edgeNote);
 
   // A script without `--approve` only sees the plan; `--approve` naming it is used up here.
@@ -272,6 +273,17 @@ async function remove(
       fallbackHint: `Fix what blocks these steps on the server, then run \`${command}\` again.`,
     });
   }
+  // Read before the removal forgets the first app: what its plan still limits after it (108).
+  const login = which === "old" ? readOldOwnServer : readOwnServer;
+  const siteLeft =
+    shares === undefined
+      ? []
+      : await removedSiteLines(
+          deps,
+          { ...plan, target: sideTarget(session, which) },
+          facts,
+          (await login(deps.paths))?.shares,
+        );
   const changes = teardown.steps.filter((step) => step.state === "change");
   for (const { id, params, reason } of teardown.steps) {
     if (id === "sysctl" && params.keep === true && reason) deps.reporter.warn(reason);
@@ -382,5 +394,6 @@ async function remove(
   deps.reporter.success(
     `Removed ${app} from ${words} (${plural(outcome.steps.length, "change")}).`,
   );
+  for (const line of siteLeft) deps.reporter.info(line);
   return undefined;
 }

@@ -23,6 +23,7 @@ import {
 } from "../shared";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
+import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { type GitPlatformSetup, setupGitPlatform } from "./git-platform";
@@ -33,7 +34,6 @@ import {
   type Proposal,
   type PullRequestGitHub,
   previewsNext,
-  provisionedPlanSha256,
   requireDeployCheckout,
 } from "./publish";
 import { recordedRenderContext } from "./render";

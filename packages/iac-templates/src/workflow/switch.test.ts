@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -272,6 +272,45 @@ describe.skipIf(!shWorks())(
       // kamal-proxy routes the app's hostname to its new copy, and .env names the image.
       expect(route("shop")).toBe("shop-app-1:3000 shop.localhost");
       expect(read(`${appsDir()}/shop/.env`)).toBe(`APP_IMAGE=${IMAGE}\n`);
+    });
+
+    // The server OpsCrew created for a bot or a native game: its first boot made /srv/edge, and no
+    // proxy ever ran there. A website that joins it starts the shared one with its own first deploy.
+    it("starts the shared proxy with the first website's deploy, for a second app (108)", () => {
+      const base = localhostPlan();
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, name: "landing" },
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          shares: { app: "bot", provider: "hetzner" },
+        },
+        dns: { provider: "cloudflare", domain: "landing.example.com", proxied: false },
+      });
+      const dir = runtimeDir(plan);
+      for (const file of [
+        renderCompose(plan),
+        ...renderRuntimeFiles(plan),
+        ...renderEdgeSite(plan, testContext()),
+      ]) {
+        write(`${appsDir()}/landing/${file.path.slice(dir.length + 1)}`, file.content);
+      }
+      mkdirSync(edgeDir(), { recursive: true });
+      const start = run(switchCommands(plan, []));
+      expect(start.status, start.output).toBe(0);
+      expect(read(`${edgeDir()}/compose.yaml`)).toBe(renderEdgeCompose(plan).content);
+      expect(existsSync(`${edgeDir()}/sites/landing.caddy`)).toBe(true);
+      const docker = read(`${work}/docker.log`) ?? "";
+      expect(docker).toContain("docker network create opscrew-edge\n");
+      expect(docker).toContain(
+        `docker compose -p opscrew-edge -f ${edgeDir()}/compose.yaml up -d --wait --remove-orphans\n`,
+      );
+      expect(route("landing")).toBe("landing-app-1:3000 landing.example.com");
+      // Ports 80 and 443 are the proxy's, for every address: the firewalls decide who reaches them.
+      expect(renderEdgeCompose(plan).content).toMatch(/80:80/);
     });
 
     it("deploys an app on nginx without certbot, nginx running as this computer's user", () => {

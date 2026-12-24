@@ -4,7 +4,12 @@ import type { IacEngine, PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
 import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, type OneTimeCost } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  isCloudTarget,
+  type OneTimeCost,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
@@ -189,7 +194,9 @@ export function deploymentRecord(
 ): (otherApplied: boolean, current?: DeployPlan) => DeployPlan {
   const now = deps.clock.now().toISOString();
   const { plan, url, iac, approvals, setupFee } = input;
-  const { destroyedAt, url: _url, tuned: _tuned, ...previous } = plan.deployment;
+  const { destroyedAt, url: _url, tuned: _tuned, webPortsOpenTo, ...previous } = plan.deployment;
+  // As the apply left it (`withAppliedWebPorts`); a server the app left takes it along.
+  const web = webPortsOpenTo !== undefined && isCloudTarget(plan.target) ? { webPortsOpenTo } : {};
   const first = previous.lastApplyAt === undefined || destroyedAt !== undefined;
   return (otherApplied, current = plan) => {
     // The servers that hold settings change during a run (tuning/), so `current` has them.
@@ -197,6 +204,7 @@ export function deploymentRecord(
     const deployment = {
       ...previous,
       ...(tuned === undefined ? {} : { tuned }),
+      ...web,
       ...(url ? { url } : {}),
       ...(iac.planHash && iac.applied ? { lastPlanHash: iac.planHash } : {}),
       ...(iac.applied || otherApplied ? { lastApplyAt: now } : {}),

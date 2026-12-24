@@ -848,9 +848,10 @@ export const DesiredHostSchema = z
     hostKeyType: HostKeyTypeSchema,
     access: z.enum(["public", "tunnel"]),
     /**
-     * `false`: the server serves no web (an extra own server that runs only services placed on
-     * it, never the edge). Its setup opens no web ports (80/443) in ufw, and something already
-     * listening on them is no conflict. Absent: as `access` says.
+     * `false`: the app serves no web (a bot, a worker, a game, or an extra own server that runs
+     * only services placed on it, never the edge). Its setup opens no web ports (80/443) in ufw,
+     * and something already listening on them is no conflict; its record says so. Absent: as
+     * `access` says.
      */
     web: z.literal(false).optional(),
     /** The desired game runs under OpsCrew's native LinuxGSM service. */
@@ -1038,7 +1039,10 @@ export const DesiredHostSchema = z
           publicPorts: z.array(PublicPortRuleSchema).max(128).optional(),
           /** A native first app's LinuxGSM ports, public and loopback-only (feature 094). */
           linuxGsmPorts: z.array(PublicPortRuleSchema).max(16).optional(),
-          /** `false`: it serves no web, so a second app with web is refused (feature 094). */
+          /**
+           * `false`: it serves no web, so a second app may serve it alone; with no public ports
+           * either, any way of serving fits beside it (feature 108).
+           */
           web: z.literal(false).optional(),
         }),
       })
