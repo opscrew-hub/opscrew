@@ -313,14 +313,9 @@ describe("requireNoSmallerDisk after a run that only planned, whose files hold o
   const command = "opscrew provision";
 
   it("lets plan.yaml go back to what the last provision left, whatever the files say", async () => {
-    // cx23 and cx33 run; a declined plan would have made them cx33 and cx43.
-    const plan = deployedPlan("cx23", [extra("db", "nbg1", "cx33")]);
-    const root = await rootWith(plan, {
-      location: "nbg1",
-      server_type: "cx33",
-      db_location: "nbg1",
-      db_server_type: "cx43",
-    });
+    // cx23 runs; a declined plan would have made it a cx33.
+    const plan = deployedPlan("cx23");
+    const root = await rootWith(plan, { location: "nbg1", server_type: "cx33" });
     await expect(
       requireNoSmallerDisk({ root, plan: asLeft(plan), ...catalogs(), command }),
     ).resolves.toEqual([]);
@@ -471,7 +466,16 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
         ...(planJsonFor() as Record<string, unknown>),
         variables: { server_type: { value: "cx23" } },
         resource_changes: [
-          { address, change: { before: { server_type: "cx33" }, after: { server_type: "cx23" } } },
+          {
+            address,
+            type: "hcloud_server",
+            change: {
+              actions: ["update"],
+              before: { server_type: "cx33" },
+              after: { server_type: "cx23" },
+              after_unknown: { firewall_ids: true, ssh_keys: [true] },
+            },
+          },
         ],
       },
     });

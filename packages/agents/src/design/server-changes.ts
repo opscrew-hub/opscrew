@@ -15,6 +15,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { readValidJson } from "../shared/files";
+import { asLastProvisioned } from "../shared/provisioned-plan";
 
 /** Where a server runs, of what type, and (for a storage server) its volume size. */
 export interface ServerSize {
@@ -97,8 +98,9 @@ const TfvarsSchema = z.record(z.string(), z.unknown());
 
 /**
  * The extra servers `names` OpsCrew created for the deployed app, by name: each one's location and
- * type as provision last rendered them, in the infrastructure root's `terraform.tfvars.json`. A
- * server the file does not hold is new.
+ * type as `previous` has them while it is as the last provision left it, else as provision last
+ * rendered them, in the infrastructure root's `terraform.tfvars.json` (which a run that only
+ * planned, or whose plan was declined, wrote too). A server neither holds is new.
  */
 export async function deployedExtraServers(
   root: string,
@@ -108,6 +110,17 @@ export async function deployedExtraServers(
 ): Promise<Map<string, ServerSize>> {
   const servers = new Map<string, ServerSize>();
   if (!deployed(previous)) return servers;
+  if (asLastProvisioned(previous)) {
+    for (const { name, target, storage } of previous.servers ?? []) {
+      if (target.provider === "own" || !names.includes(name)) continue;
+      servers.set(name, {
+        location: target.location,
+        serverType: target.serverType,
+        ...(storage?.volumeGb !== undefined ? { volumeGb: storage.volumeGb } : {}),
+      });
+    }
+    return servers;
+  }
   const tfvars = await readValidJson(
     join(root, plan.infra.dir, "terraform.tfvars.json"),
     TfvarsSchema,

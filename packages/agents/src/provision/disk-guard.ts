@@ -1,6 +1,6 @@
 import type { ComputeCatalog } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { appServerVariables } from "@opscrew/iac-templates";
+import { appServerVariables, extraServerVariables } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -9,6 +9,7 @@ import {
   isCloudTarget,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { z } from "zod";
 import {
   applied,
   appServerChange,
@@ -19,8 +20,10 @@ import {
 } from "../design/server-changes";
 import { providerProfile } from "../providers";
 import { planFile } from "../runners";
+import { asLastProvisioned } from "../shared/provisioned-plan";
 import { createdTarget } from "./created";
 import { committedTfvars } from "./render";
+import type { SavedPlan } from "./types";
 
 /** What {@link requireNoSmallerDisk} needs. */
 interface DiskGuardInput {
@@ -33,6 +36,76 @@ interface DiskGuardInput {
   catalogFor: (provider: CloudProvider, location?: string) => Promise<ComputeCatalog>;
   /** The command the hint names, for example `opscrew provision`. */
   command: string;
+  /** The infrastructure plan once it is made: it says what it resizes, not the files. */
+  planned?: PlannedServers;
+}
+
+/** What {@link plannedServerChanges} reads of an infrastructure plan. */
+export type PlannedServers = Pick<SavedPlan, "changes" | "planJson">;
+
+/** What an infrastructure plan does to a server that exists. */
+export type PlannedServerChange =
+  | { kind: "replace" }
+  | { kind: "resize"; from: string; to: string };
+
+/** The parts of a plan's JSON that say how it changes a server. */
+const ServerPlanJsonSchema = z.object({
+  variables: z.record(z.string(), z.object({ value: z.unknown() })).optional(),
+  resource_changes: z
+    .array(
+      z.object({
+        address: z.string(),
+        change: z.object({
+          before: z.record(z.string(), z.unknown()).nullable().optional(),
+          after: z.record(z.string(), z.unknown()).nullable().optional(),
+        }),
+      }),
+    )
+    .optional(),
+});
+
+/**
+ * What the infrastructure plan `saved` does to the servers OpsCrew created for `plan`'s app, by
+ * name (the app's is `app`): a replace or a delete; or a resize, an update whose server attribute
+ * holding the root's `server_type` value (the provider's own name for it) differs from before.
+ * It is what OpenTofu found at the provider, whatever `terraform.tfvars.json` held before.
+ */
+export function plannedServerChanges(
+  saved: PlannedServers,
+  plan: DeployPlan,
+): Map<string, PlannedServerChange> {
+  const found = new Map<string, PlannedServerChange>();
+  const json = ServerPlanJsonSchema.safeParse(saved.planJson).data;
+  const look = (name: string, module: string, provider: CloudProvider, variable: string) => {
+    const type = providerProfile(provider).serverResourceType;
+    const server = saved.changes.filter(
+      (change) => change.type === type && change.address.startsWith(`module.${module}.`),
+    );
+    if (server.some((change) => change.action === "delete" || change.action === "replace")) {
+      found.set(name, { kind: "replace" });
+      return;
+    }
+    const to = json?.variables?.[variable]?.value;
+    const updated = json?.resource_changes?.find((resource) =>
+      server.some((change) => change.action === "update" && change.address === resource.address),
+    );
+    if (typeof to !== "string" || updated === undefined) return;
+    const { before, after } = updated.change;
+    for (const [key, value] of Object.entries(after ?? {})) {
+      const from = before?.[key];
+      if (value !== to || typeof from !== "string" || from === to) continue;
+      found.set(name, { kind: "resize", from, to });
+      return;
+    }
+  };
+  const { target } = plan;
+  const app = isCloudTarget(target) ? target.provider : createdTarget(plan)?.provider;
+  if (app !== undefined) look(APP_SERVER, "server", app, appServerVariables().serverType);
+  for (const { name, target: extra } of plan.servers ?? []) {
+    if (extra.provider === "own") continue;
+    look(name, `server_${name}`, extra.provider, extraServerVariables(name).serverType);
+  }
+  return found;
 }
 
 /** A deployed server the plan gives another type in the same location. */
@@ -44,9 +117,9 @@ interface Resize {
 
 /**
  * The servers OpsCrew created for `plan`'s app (the app's, by `app`, and the extra ones) as
- * provision last rendered them: each one's location and type in the committed
- * `terraform.tfvars.json`. A server the file doesn't hold is absent; the extra servers only once
- * the plan was applied or planned.
+ * they run: at `plan`'s own location and type while it is as the last provision left it, else as
+ * provision last rendered them, in the committed `terraform.tfvars.json`. A server neither holds
+ * is absent; the extra servers only once the plan was applied or planned.
  */
 export async function renderedServers(
   root: string,
@@ -59,7 +132,10 @@ export async function renderedServers(
     plan,
     servers.map((s) => s.name),
   );
-  if (isCloudProvider(plan.target.provider)) {
+  const { target } = plan;
+  if (isCloudTarget(target) && asLastProvisioned(plan)) {
+    rendered.set(APP_SERVER, { location: target.location, serverType: target.serverType });
+  } else if (isCloudProvider(target.provider)) {
     const tfvars = await committedTfvars(root, plan);
     const names = appServerVariables();
     const location = tfvars?.[names.location];
@@ -74,10 +150,35 @@ export async function renderedServers(
 /**
  * The deployed servers (the app's and the extra ones) the plan resizes. Each deployed server is as
  * provision last rendered it ({@link renderedServers}), which stands in for the plan before the
- * edit.
+ * edit; once the infrastructure plan is made (`planned`), as that plan found it.
  */
-async function resizes(root: string, plan: DeployPlan): Promise<Resize[]> {
+async function resizes(
+  root: string,
+  plan: DeployPlan,
+  planned?: PlannedServers,
+): Promise<Resize[]> {
   const found: Resize[] = [];
+  if (planned !== undefined) {
+    const changes = plannedServerChanges(planned, plan);
+    for (const { name, target } of [
+      { name: APP_SERVER, target: plan.target },
+      ...(plan.servers ?? []),
+    ]) {
+      const change = changes.get(name);
+      if (change?.kind !== "resize" || !isCloudTarget(target)) continue;
+      const { location, provider } = target;
+      found.push({
+        name,
+        provider,
+        change: {
+          kind: "resize",
+          before: { location, serverType: change.from },
+          after: { location, serverType: change.to },
+        },
+      });
+    }
+    return found;
+  }
   const rendered = await renderedServers(root, plan);
   const { target } = plan;
   const last = rendered.get(APP_SERVER);
@@ -101,7 +202,8 @@ async function resizes(root: string, plan: DeployPlan): Promise<Resize[]> {
 
 /**
  * The disk check of the own server OpsCrew created for `plan` (`target.created`) against the size
- * the own root last rendered (the committed `server_type`), by the creator's catalogue: a refusal
+ * the own root last rendered (the committed `server_type`), or once the infrastructure plan is
+ * made (`planned`) the size that plan changes, by the creator's catalogue: a refusal
  * when the planned size has a smaller disk, a warning when the catalogue doesn't list either size
  * (a custom one). Neither without a created server or for the same size.
  */
@@ -109,10 +211,18 @@ async function createdDisk(
   root: string,
   plan: DeployPlan,
   catalogFor: DiskGuardInput["catalogFor"],
+  planned?: PlannedServers,
 ): Promise<{ refusal?: string; warning?: string }> {
   const created = createdTarget(plan);
-  if (created === undefined) return {};
-  const before = (await committedTfvars(root, plan))?.[appServerVariables().serverType];
+  if (created === undefined || (planned === undefined && asLastProvisioned(plan))) return {};
+  const change =
+    planned === undefined ? undefined : plannedServerChanges(planned, plan).get(APP_SERVER);
+  const before =
+    planned === undefined
+      ? (await committedTfvars(root, plan))?.[appServerVariables().serverType]
+      : change?.kind === "resize"
+        ? change.from
+        : undefined;
   if (typeof before !== "string" || before === created.serverType) return {};
   const offers = await (await catalogFor(created.provider)).listOffers();
   const diskOf = (type: string) => offers.find((o) => o.id === type)?.diskGb;
@@ -143,18 +253,18 @@ async function createdDisk(
  * larger or equal disk pass. An own server OpsCrew created is refused the same way when its
  * `target.created.serverType` has a smaller disk than the size last rendered; a custom size passes
  * with a warning.
- * Known gaps: a first apply that failed after creating a server leaves
- * no `lastApplyAt`, so its servers aren't checked, and neither is a type a `--plan-only` run from
- * before this check already wrote into `terraform.tfvars.json`.
+ * Before the infrastructure plan it goes by the files, which a run that only planned, or whose
+ * plan was declined, wrote too, and checks nothing before the first apply; run it again with that
+ * plan (`planned`), which says what it resizes itself.
  *
  * @throws OpsCrewError `INVALID_INPUT` naming each server, its two types and their disks.
  */
 export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<string[]> {
-  const { root, plan, catalogFor, command } = input;
-  if (!applied(plan)) return [];
+  const { root, plan, catalogFor, command, planned } = input;
+  if (planned === undefined && !applied(plan)) return [];
   const refusals: string[] = [];
   const warnings: string[] = [];
-  for (const { name, provider, change } of await resizes(root, plan)) {
+  for (const { name, provider, change } of await resizes(root, plan, planned)) {
     const { before, after } = change;
     const profile = providerProfile(provider);
     const noun = profile.serverNoun;
@@ -192,7 +302,7 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
       );
     }
   }
-  const created = await createdDisk(root, plan, catalogFor);
+  const created = await createdDisk(root, plan, catalogFor, planned);
   if (created.refusal !== undefined) refusals.push(created.refusal);
   if (created.warning !== undefined) warnings.push(created.warning);
   if (refusals.length > 0) {
@@ -201,6 +311,27 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
     });
   }
   return warnings;
+}
+
+/** How a refusal ends before a run touched anything. */
+const NOTHING_CHANGED = "Nothing was changed.";
+
+/**
+ * Runs `look`, a check that also stops a run before it changes anything, once the infrastructure
+ * plan is made: files, and other plans of the run, may be written by then, so its refusal says
+ * only that this plan wasn't applied.
+ */
+export async function judgedByPlan<T>(look: () => Promise<T>): Promise<T> {
+  try {
+    return await look();
+  } catch (error) {
+    if (!(error instanceof OpsCrewError) || !error.message.endsWith(NOTHING_CHANGED)) throw error;
+    throw new OpsCrewError(
+      error.code,
+      `${error.message.slice(0, -NOTHING_CHANGED.length)}OpsCrew applied nothing of this infrastructure plan.`,
+      { ...(error.hint !== undefined ? { hint: error.hint } : {}), cause: error },
+    );
+  }
 }
 
 /** 1 GiB safety margin required above the folder size on a storage volume before taking a snapshot (T7617). */
