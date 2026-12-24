@@ -92,8 +92,10 @@ import { PoolSchema, poolIssues } from "./pool";
 import {
   checkPublicPorts,
   checkSharedPorts,
+  checkSharedWeb,
   PublicPortsSchema,
   SharedPortsSchema,
+  SharedWebSchema,
 } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
