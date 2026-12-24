@@ -641,7 +641,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       "shop exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s";
     const RESUME = "shop exec -T app-proxy kamal-proxy resume shop";
     const RESUME_TRAP =
-      "docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true";
+      "if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi";
     /** Whether kamal-proxy holds the app's requests (the fake's mark). */
     const paused = () => existsSync(join(work, "paused", "shop"));
     /** The running version of the app, with its service on kamal-proxy. */

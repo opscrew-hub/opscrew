@@ -375,7 +375,11 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       expect(ends).toHaveLength(1);
       // The deploy's last act: a run that fails before it leaves the hold.
       const at = lines.indexOf(ends[0] ?? "");
-      expect(lines[at + 1]).toBe("echo finished > .start.outcome");
+      const last = lines.indexOf("echo finished > .start.outcome", at);
+      // Only an app closed for maintenance does something in between: its web stops again.
+      expect(lines[at + 1]).toBe("if [ -f .maintenance ]; then");
+      expect(lines[last - 1]).toBe("fi");
+      expect(last - at).toBe(6);
       await run(ends[0] ?? "", "encryption 1\n");
       expect(existsSync(held)).toBe(false);
       await run(ends[0] ?? "", "promotion 1\n");
