@@ -72,6 +72,56 @@ describe.skipIf(!findExecutable("git"))("runDrift: the kernel settings of the se
   });
 });
 
+describe.skipIf(!findExecutable("git"))("runDrift: the server's tuning (106)", () => {
+  const swappiness = { setting: "vm.swappiness", value: 10 } as const;
+  const tuning = [swappiness, { setting: "net.core.somaxconn", value: 8192 } as const];
+
+  it("provision's host plan sets it, drift names what changed, and a plan without it undoes it", async () => {
+    const s = await ownProject({ plan: { ...ownPlan({ access: "public" }), tuning } });
+    const before = structuredClone(s.host.facts.tuning);
+    await provisionOwn(s);
+    expect(s.host.facts.tuning?.live).toMatchObject({
+      "vm.swappiness": "10",
+      "net.core.somaxconn": "8192",
+    });
+    // One host plan with the rest of the setup, not one of its own.
+    expect(s.host.applies).toHaveLength(1);
+    const file = s.deps.paths.files.plan;
+    expect((await readArtifact("plan", file)).deployment.tuned).toEqual(["app"]);
+    expect((await runDrift(s.deps, { services: s.services })).host).toEqual({ differences: [] });
+
+    edit(s, (f) => {
+      if (f.tuning) f.tuning.live["net.core.somaxconn"] = "4096";
+    });
+    expect((await runDrift(s.deps, { services: s.services })).host?.differences).toEqual([
+      {
+        area: "sysctl",
+        title: "The server's tuning (tuning in opscrew/plan.yaml)",
+        detail: "net.core.somaxconn is 4096, and the plan asks for 8192.",
+        restoredByProvision: true,
+      },
+    ]);
+    // The owner's own value: named, though provision's plan has nothing to change for it.
+    edit(s, (f) => {
+      if (f.tuning)
+        Object.assign(f.tuning.live, { "net.core.somaxconn": "8192", "vm.swappiness": "35" });
+    });
+    const [owners] = (await runDrift(s.deps, { services: s.services })).host?.differences ?? [];
+    expect(owners).toMatchObject({ area: "sysctl", restoredByProvision: false });
+    edit(s, (f) => {
+      if (f.tuning) f.tuning.live["vm.swappiness"] = "10";
+    });
+
+    await s.git(s.root, "checkout", "-q", "main");
+    await s.git(s.root, "merge", "-q", "opscrew/deploy-setup");
+    const { tuning: _gone, ...untuned } = await readArtifact("plan", file);
+    await writeArtifact("plan", file, untuned);
+    await provisionOwn(s);
+    expect(s.host.facts.tuning).toEqual(before);
+    expect("tuned" in (await readArtifact("plan", file)).deployment).toBe(false);
+  });
+});
+
 describe.skipIf(!findExecutable("git"))("runDrift on a server the user owns", () => {
   it("public mode: a prepared server is clean; the address reaches the engine only as TF_VAR_*", async () => {
     const s = await ownProject();

@@ -14,6 +14,7 @@ import {
   doEuCatalog,
   euCatalog,
   MemoryCatalog,
+  type MemoryReporter,
   type MoveHarness,
   moveHarness,
   OLD_IDS,
@@ -636,6 +637,24 @@ describe.skipIf(!findExecutable("git"))("abortRetarget", () => {
     const restored = await readArtifact("plan", h.paths.files.plan);
     expect(restored.deploy).toEqual(deploy);
     expect(restored.app.build).toEqual(build);
+  });
+
+  it("leaves the old server's tuning behind, and the abort gives it back (106)", async () => {
+    const h = await moveHarness();
+    const before = await readArtifact("plan", h.paths.files.plan);
+    const container = { setting: "open-files", value: 4096, service: "app" } as const;
+    const tuning = [{ setting: "vm.swappiness", value: 10 } as const, container];
+    await writeArtifact("plan", h.paths.files.plan, { ...before, tuning });
+    crashAfter(h, "started");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const moving = await readArtifact("plan", h.paths.files.plan);
+    expect(moving.tuning).toEqual([container]);
+    expect(moving.retarget?.from.tuning).toEqual(tuning);
+    expect((h.deps.reporter as MemoryReporter).text()).toContain(
+      "Tuning: vm.swappiness on server app doesn't move",
+    );
+    await abort(h);
+    expect((await readArtifact("plan", h.paths.files.plan)).tuning).toEqual(tuning);
   });
 
   it("lifts a new Hetzner server's protection before deleting it", async () => {

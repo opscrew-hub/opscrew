@@ -189,11 +189,14 @@ export function deploymentRecord(
 ): (otherApplied: boolean, current?: DeployPlan) => DeployPlan {
   const now = deps.clock.now().toISOString();
   const { plan, url, iac, approvals, setupFee } = input;
-  const { destroyedAt, url: _url, ...previous } = plan.deployment;
+  const { destroyedAt, url: _url, tuned: _tuned, ...previous } = plan.deployment;
   const first = previous.lastApplyAt === undefined || destroyedAt !== undefined;
   return (otherApplied, current = plan) => {
+    // The servers that hold settings change during a run (tuning/), so `current` has them.
+    const { tuned } = current.deployment;
     const deployment = {
       ...previous,
+      ...(tuned === undefined ? {} : { tuned }),
       ...(url ? { url } : {}),
       ...(iac.planHash && iac.applied ? { lastPlanHash: iac.planHash } : {}),
       ...(iac.applied || otherApplied ? { lastApplyAt: now } : {}),

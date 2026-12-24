@@ -951,7 +951,9 @@ export {
   TUNING_DIR,
   TUNING_SYSCTL_FILE,
   TUNING_UNIT,
+  type TuningChange,
   tuningDifferences,
+  tuningOutcome,
   tuningWishes,
 } from "./tuning";
 export { type DesiredTuning, HOST_TUNING, HOST_TUNING_KEYS } from "./tuning-settings";

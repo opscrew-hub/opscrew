@@ -724,7 +724,8 @@ export function containerTuning(
           "net.ipv4.ip_local_reserved_ports": [...new Set(listens)].sort((a, b) => a - b).join(","),
         }),
   };
-  const nofile = files === undefined ? undefined : Number(files);
+  // Never fewer than the service needs by itself.
+  const nofile = files === undefined ? undefined : Math.max(Number(files), openFiles ?? 0);
   return {
     ...(Object.keys(sysctls).length === 0 ? {} : { sysctls }),
     ...(nofile === undefined ? {} : { ulimits: { nofile: { soft: nofile, hard: nofile } } }),
