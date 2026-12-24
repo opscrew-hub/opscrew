@@ -148,7 +148,9 @@ describe("034 AWS lambda-web waits for the app's first image (#87)", () => {
         expect(failed.status).toBe(1);
         expect(failed.calls.at(-1)).toBe(update("old"));
         expect(failed.calls.filter((call) => call === ask)).toHaveLength(12);
-        expect(failed.said).toContain("so the version before it runs again");
+        expect(failed.said).toContain(
+          "so the version before it runs again. If the new version changed the database, that stays.",
+        );
       }
       // "For 2 minutes" is about that, also when each try takes as long as it may.
       const slow = runDeploy("502", 30).calls.filter((call) => call === ask);

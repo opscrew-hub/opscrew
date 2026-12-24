@@ -420,7 +420,7 @@ json.dump([said, calls, asked, clock[0]], open(${JSON.stringify(log)}, "w"))
   ] as const)("puts the earlier version back when the new one %s", (_what, answers, restarts) => {
     const previous = "the earlier version";
     const { said, commands, app, seconds } = deployOnServer(answers, { previous, restarts });
-    expect(said).toMatch(/didn't answer \/up on port 8080.*The version before it runs again\./);
+    expect(said).toMatch(/didn't answer \/up on port 8080.*The version before it runs again\. If the new version changed the database, that stays\./);
     expect(app).toBe(previous);
     expect(commands.at(-1)).toBe(up("app.json"));
     expect(commands.join("\n")).not.toContain("prune");
