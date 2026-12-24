@@ -602,11 +602,12 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
   are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
   reads can't be granted, nor named as `buildMarkerPath`: anything in an `lgsm`, `config-lgsm`,
-  `tmux`, `environment.d`, `systemd`, `pip`, `.pip`, `gnupg` or `.gnupg` folder, `secrets-*` files,
-  and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
+  `tmux`, `environment.d`, `systemd`, `user-tmpfiles.d`, `.config/containers`, `pip`, `.pip`, `gnupg`
+  or `.gnupg` folder, `pip.conf`, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
   home). A game's config in a dot-folder, such as `.klei/DoNotStarveTogether/Cluster_1/cluster.ini`,
   is fine. A legacy entry's value is text or a number of up to 1024 characters on one line, with no
-  control characters, `$`, `` ` `` or `;`, and no `\` at its end.
+  control characters, `$`, `` ` `` or `;`, and no `\` at its end; in an `.ini` file it also follows
+  the rules of INI values under [Formats](#formats).
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
@@ -823,9 +824,15 @@ can't place exactly:
 - **XML:** a DOCTYPE, an entity the file defines itself, a processing instruction other than the
   first line, an encoding other than UTF-8, or tags that don't match.
 - **`armacfg`:** a preprocessor line (`#include`, `#define`), or a setting or class with no `;`.
+- **INI:** a section header right after a line that ends in `\`, or inside a `{ }` that is still open.
 - **Lua:** anything but tables of plain values, such as a function, a calculation or a condition. A
   call on one line with plain values in it, such as `Vector3( 1, 2, 3 )`, only reads as `invalid`.
 - **TOML:** a line that isn't TOML.
+
+INI values follow the same rules as the other formats: the agent edits a value that surely ends on its
+own line. A key on or right after a line that ends in `\`, or in a `{ }` over several lines, reads as
+`invalid`. A new value in an `.ini` file, typed or through `allowedKeys`, can't end in `\`, hold `{`
+or `}`, or have `=` or `[` after a `|`.
 
 Files a shell reads, such as LinuxGSM's own configs, can't be granted in any format.
 
@@ -858,7 +865,9 @@ array, an object or a whole file.
   element's text. `[@attribute=value]` picks one element among several with the same name:
   `/ServerSettings/property[@name=ServerMaxPlayerCount]/@value`.
 - **`cvars`:** exactly `/<setting>`, matched whatever its letter case. A name the game runs as a
-  command (`exec`, `alias`, `map`, `say`, `kick` and others) can't be granted.
+  command (`exec`, `alias`, `map`, `say`, `kick` and others), with or without Rust's `global.` in
+  front, can't be granted. OpsCrew's list of commands isn't complete: games and their plugins add
+  their own, so check that each name you grant is a setting.
 - **INI:** `/<section>/<key>`, or `/<key>` for a key before the first section. Section names match
   whatever their letter case, and a section that appears twice counts as one. A key may not start
   with `+`, `-`, `.` or `!`: those are Unreal's list lines, which stay in the file untouched.
@@ -900,9 +909,11 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
   | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
 
-  A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd` counts too,
-  so `serverport` is caught. Common words such as `Support`, `Teleport` or `Report` are not, and
-  `hostname` stays editable. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
+  A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd` or `file`
+  counts too, so `serverport` and `servercfgfile` are caught. Common words such as `Support`,
+  `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
+  which hold code, are kept to `access: read` too: `regularCheck`, `doubleIdDetected` and every name
+  like `onUserConnected`. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
 - **What SecOps says.** SecOps blocks a plan that breaks these rules, in four checks:
   `game-server-typed-config-entries` (the entry's shape, format and size),
@@ -1051,7 +1062,7 @@ restart is needed. It never holds a value.
 | `path-escape` | The path leaves the folder it starts in, passes through a link, or names a file LinuxGSM or the system reads, or with `root: home` one that is no game's settings. | Make every folder on the way a real folder, or remove the entry from the plan. |
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
-| `too-large` | The file is over 1 MiB. | Make it smaller by hand, then try again. |
+| `too-large` | The file is over 1 MiB, or has more than about 10,000 settings or 20,000 lines. | Make it smaller by hand, then try again. |
 | `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
 | `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
 | `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |
