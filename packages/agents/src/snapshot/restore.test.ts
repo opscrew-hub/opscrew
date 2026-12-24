@@ -1159,7 +1159,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore while something else holds the a
       return {
         host,
         run: async (command, options) =>
-          command.includes("/srv/apps/shop/.crypt-move")
+          command.includes(".crypt-move")
             ? { exitCode: 0, stdout: "moving\n", stderr: "" }
             : server.run(command, options),
       };

@@ -1795,7 +1795,7 @@ async function provisionFlow(
   // app's data is moved out before that plan is made (7b-4 finds nothing left to do then).
   if (commits && ownRun === undefined && plan.dataEncryption === undefined) {
     const off = await dataEncryptionStep(deps, {
-      plan,
+      plan: beforeApply(plan),
       services,
       hadDeployment,
       files,
@@ -1840,7 +1840,7 @@ async function provisionFlow(
       // A saved plan's servers taken over are named from its imports (it is not planned again).
       approvalNotes: async (saved) => {
         refuseVolumeShrink(saved);
-        await refuseDataVolumeDeletion(deps, plan, services, saved.changes, command);
+        await refuseDataVolumeDeletion(deps, beforeApply(plan), services, saved.changes, command);
         // Open SSH to the storage server only when the saved plan deletes a volume (R5).
         const storageRemoval =
           deletedStorageVolumes(saved.changes).length > 0

@@ -74,28 +74,33 @@ export interface DataEncryptionStepResult {
 /**
  * Whether anything of the app's encrypted container, or of an unfinished move of its data, may be
  * on the server. The deploy user can't read the container's config, so the folders that are left
- * while it is locked count too.
- * @throws when the server can't be asked
+ * while it is locked count too. `unknown` is any answer but the two.
+ * @throws when the server can't be reached
  */
-async function maybeContainer(remote: RemoteExec, app: string): Promise<boolean> {
+async function maybeContainer(
+  remote: RemoteExec,
+  app: string,
+): Promise<"present" | "absent" | "unknown"> {
   const folder = appDirs(app).app;
   const probe = await remote.run(
     `if [ -d '${folder}/.crypt' ] || [ -e '${folder}/${CRYPT_MOVE_FILE}' ] || [ -d '${cryptMountPoint(app)}' ] || [ -e '${cryptConfigPath(app)}' ]; then printf 'present\\n'; else printf 'absent\\n'; fi`,
   );
-  if (probe.exitCode !== 0) {
+  // ssh's own failure: the command never ran.
+  if (probe.exitCode === 255) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `OpsCrew could not check on the server whether ${app} still has encrypted data there (exit code ${probe.exitCode}).`,
+      `OpsCrew could not check on the server whether ${app} still has encrypted data there.`,
       { hint: "Check that the server is reachable over SSH, then try again." },
     );
   }
-  return probe.stdout.trim() === "present";
+  const said = probe.exitCode === 0 ? probe.stdout.trim() : "";
+  return said === "present" || said === "absent" ? said : "unknown";
 }
 
 /** {@link maybeContainer}, settled as root: the container is there, isn't, or can't be told. */
 async function hasContainer(remote: RemoteExec, app: string): Promise<boolean | undefined> {
   try {
-    if (!(await maybeContainer(remote, app))) return false;
+    if ((await maybeContainer(remote, app)) === "absent") return false;
     const { backing, mounted } = await inspectDataCrypt(remote, app, ROOT_IMAGE);
     return Boolean(backing) || mounted;
   } catch {
@@ -199,10 +204,10 @@ export async function dataEncryptionStep(
   if (!enabled) {
     const present = await maybeContainer(remote, app).catch((error: unknown) => {
       // A lost server may be what the infrastructure plan makes again.
-      if (input.beforeInfrastructure === true) return false;
+      if (input.beforeInfrastructure === true) return "absent";
       throw error;
     });
-    if (!present) return NOTHING;
+    if (present !== "present") return NOTHING;
     const { backing } = await inspectDataCrypt(remote, app, ROOT_IMAGE);
     const inventory = await inspectCryptMoveInventory(remote, app, "out", ROOT_IMAGE);
     // The config goes near the end of a move out, whose record goes last.
