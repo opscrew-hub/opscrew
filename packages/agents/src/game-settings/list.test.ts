@@ -28,6 +28,9 @@ function settings(path: string, text: string, format?: GameConfigFormat): GameSe
   return result;
 }
 
+/** The adapters' own fixtures, in the shape of real games' files. */
+const FOLDER = new URL("../../../server-agent/src/game-config/__fixtures__/", import.meta.url);
+
 const access = (result: GameSettingsList) =>
   Object.fromEntries(result.settings.map((one) => [one.pointer, one.access]));
 
@@ -202,6 +205,40 @@ describe("listGameSettings", () => {
     expect([words.settings, words.withoutValue.size]).toEqual([[], 2]);
   });
 
+  it.each([
+    [
+      "unturned.txt",
+      "Config.txt",
+      [
+        ...["/Version", "/Browser/Icon", "/Browser/Desc_Hint", "/Server/VAC_Secure"],
+        ...["/Server/Max_Ping_Milliseconds", "/Server/Timeout_Queue_Seconds"],
+        ...["/Zombies/Spawn_Chance", "/Gameplay/Crosshair", "/Gameplay/Hitmarkers"],
+      ],
+      // A text over two lines and a list aren't one value; the login token is a secret.
+      { withoutValue: 4, hidden: 1, unplaced: 2 },
+    ],
+    [
+      "openra.yaml",
+      "settings.yaml",
+      [
+        ...["/Server/Name", "/Server/ListenPort", "/Server/AdvertiseOnline", "/Server/TeamRules"],
+        ...["/Server/JoinChatDelay", "/Player/Name", "/Player/Hotkeys/Pause"],
+        ...["/Player/Hotkeys/Produce", "/Player/Color", "/Game/UIScale", "/Game/ShowShellmap"],
+      ],
+      { withoutValue: 1, hidden: 2, unplaced: 0 },
+    ],
+  ])("lists every setting with a value in %s", (name, path, pointers, counts) => {
+    const text = readFileSync(new URL(`blocks/${name}`, FOLDER), "utf8");
+    const {
+      settings: shown,
+      withoutValue,
+      hidden,
+      unplaced,
+    } = settings(path, expandFakeSecrets(text));
+    expect(shown.map(({ pointer }) => pointer)).toEqual(pointers);
+    expect({ withoutValue: withoutValue.size, hidden, unplaced }).toEqual(counts);
+  });
+
   it("names the formats when several read the file with different settings", () => {
     // The same name in each, but only one of them takes the quotes and the `;` off its value.
     expect(list("a.cfg", 'hostname = "x";\n')).toMatchObject({ code: "several-formats" });
@@ -251,8 +288,6 @@ describe("listGameSettings", () => {
   });
 });
 
-/** The adapters' own fixtures, in the shape of real games' files. */
-const FOLDER = new URL("../../../server-agent/src/game-config/__fixtures__/", import.meta.url);
 const FIXTURES = readdirSync(FOLDER, { recursive: true })
   .map((name) => String(name).replaceAll("\\", "/"))
   .filter((name) => /^[^/]+\/[^/]+$/.test(name) && gameConfigFormatsOf(name).length > 0);
