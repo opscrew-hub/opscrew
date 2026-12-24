@@ -274,6 +274,11 @@ class FakeGitHub {
   async setActionsSecret(_owner: string, _repo: string, name: string, value: string) {
     this.put("", name, value);
   }
+  /** When GitHub last got a repository secret, by its name. */
+  readonly dates = new Map<string, string>();
+  async actionsSecretUpdatedAt(_owner: string, _repo: string, name: string) {
+    return this.dates.get(name);
+  }
   async setEnvironmentSecret(
     _owner: string,
     _repo: string,
@@ -940,6 +945,20 @@ describe("rotateServices refuses before any change", () => {
     );
     const error = await failure(w.run(["db"]));
     expect(error.hint).toContain("opscrew secrets restore");
+    await expectUntouched(w);
+  });
+
+  it("when another computer stored the app's values since (#580)", async () => {
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]));
+    const [mine, theirs] = ["2026-10-11T13:00:01Z", "2026-10-11T13:00:02Z"];
+    await writeFile(
+      join(w.deps.paths.projectHomeDir, "secret_dates.json"),
+      JSON.stringify({ repo: "acme/shop", dates: { OPSCREW_STAGING_APP_ENV: mine } }),
+    );
+    w.github.dates.set("OPSCREW_STAGING_APP_ENV", theirs);
+    const error = await failure(w.run(["db"]));
+    expect(error.message).toContain("OPSCREW_STAGING_APP_ENV");
+    expect(error.message).toContain("SESSION_SECRET");
     await expectUntouched(w);
   });
 

@@ -526,7 +526,7 @@ async function storeSecrets(run: Run, change: SecretChange): Promise<void> {
     },
   });
   for (const { place, value } of change.set) {
-    await setSecretAt(deps, github, place, value, "provision");
+    await setSecretAt(deps, github, place, value, "provision", { fromServer: true });
   }
   if (change.appEnv !== undefined) await recordAppEnvText(deps, plan, change.appEnv);
   // Only now: a run that stopped between two of them stores them all again.

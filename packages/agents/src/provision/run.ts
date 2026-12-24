@@ -271,6 +271,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { appSetUp, requireKnownValues, requireNewestValues } from "./known-values";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -1060,6 +1061,17 @@ async function provisionFlow(
           defaultBranch: (github as GitHubSetup).defaultBranch,
           fullPath: `${(github as GitHubSetup).owner}/${(github as GitHubSetup).repo}`,
         };
+  // New values, or older ones than the app has, stop here: before anything is asked (#580). Each
+  // preview makes its own.
+  if (options.secrets !== false && !previews) {
+    await requireKnownValues(deps, plan, {
+      again: rerun,
+      there: () => appSetUp(plan, { facts: early?.facts, github, gitPlatform }),
+    });
+    if (github !== undefined) {
+      await requireNewestValues(deps, plan, github, { again: rerun, planOnly: options.planOnly });
+    }
+  }
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
   // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
   const agent = await serverAgentOf(deps, plan, github);
@@ -3029,6 +3041,10 @@ async function provisionFlow(
           environment.names,
           phase,
         );
+        // The copy made above has no date of what was stored since.
+        if (recoveryCopy !== undefined) {
+          recoveryCopy = await copyAgain(deps, github as GitHubSetup, plan, recoveryCopy);
+        }
       }
     },
     where: { host: secretsTarget.host, owner: repoCoords.owner, repo: repoCoords.repo },

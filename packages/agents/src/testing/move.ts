@@ -71,6 +71,7 @@ import type { PortainerServices } from "../provision/types";
 import { isMaintenanceWindowRequest } from "../retarget/texts";
 import type { RetargetGitHubApi, RetargetServices } from "../retarget/types";
 import { ensureDeployKey, ensureStatePassphrase, isNewServerRepairRequest } from "../shared";
+import { generatedValuesFile } from "../shared/app-secrets";
 import { doEuCatalog, euCatalog, makeRequirements, writeArchitecture } from "./catalog";
 import {
   createProject,
@@ -1782,6 +1783,10 @@ export async function moveFakes(
   // What `opscrew provision` left on this computer.
   await ensureDeployKey(paths, new Redactor());
   await ensureStatePassphrase(paths);
+  await writeFile(
+    generatedValuesFile({ paths }),
+    `${JSON.stringify({ env: { SESSION_SECRET: "a".repeat(64) }, dbPassword: "b".repeat(32) })}\n`,
+  );
   await mkdir(paths.files.tfstateDir, { recursive: true });
   await writeFile(join(paths.files.tfstateDir, "prod.tfstate"), '{"version":4}\n');
   await writeFile(paths.files.knownHosts, `${SERVER_IPV4} ${HOST_KEY}\n`);

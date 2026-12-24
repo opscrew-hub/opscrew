@@ -1,4 +1,4 @@
-import { readFile, rm, stat } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   agePostQuantumAvailable,
@@ -105,7 +105,11 @@ describe("restoreRecoveryCopy", () => {
 
     expect(await refreshRecoveryCopy(deps, PLAN)).toEqual({ changed: false });
     // Nothing is written again when it would not change.
+    const dates = join(deps.paths.projectHomeDir, "secret_dates.json");
+    await writeFile(dates, JSON.stringify({ repo: "acme/shop", dates: { OPSCREW_APP_ENV: "x" } }));
     expect(await restoreRecoveryCopy(deps, { identity: keyText })).toEqual({ restored: [] });
+    // The user says with it that these are the current values, whoever stored them last (#580).
+    expect(JSON.parse(await readFile(dates, "utf8"))).toEqual({ dates: {} });
 
     const shown = await exposed(deps, result);
     for (const secret of [

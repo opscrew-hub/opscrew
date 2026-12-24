@@ -996,6 +996,21 @@ export async function recoveryCopyFiles(
     : { files: [] };
 }
 
+/**
+ * `copy`, made before the deploy secrets were stored, brought up to date after them: another
+ * computer needs GitHub's dates of the secrets with the values (#580).
+ */
+export async function copyAgain(
+  deps: PhaseDeps,
+  github: GitHubSetup,
+  plan: DeployPlan,
+  copy: RecoveryCopy,
+): Promise<RecoveryCopy> {
+  const { files } = await recoveryCopyFiles(deps, { github, plan });
+  const renewed = new Set(files.map((file) => file.path));
+  return { ...copy, files: [...copy.files.filter((file) => !renewed.has(file.path)), ...files] };
+}
+
 /** A path a commit or pull request changes; `added` when the file is new there. */
 export interface PathChange {
   path: string;

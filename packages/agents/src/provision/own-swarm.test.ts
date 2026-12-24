@@ -232,6 +232,58 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     ).toThrow(/Docker Swarm/i);
   });
 
+  /** The stack's environment as the last deploy sent it, by name. */
+  const sent = (calls: { cmd: string; input?: string }[]) =>
+    Object.fromEntries(
+      (calls.findLast(({ cmd }) => cmd.includes("swarm-deploy"))?.input ?? "")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [name = "", value = ""] = line.split("\t");
+          return [name, Buffer.from(value, "base64").toString("utf8")];
+        }),
+    );
+  const PASSWORD = "OPSCREW_DB_PASSWORD";
+
+  it("sends the same generated values with every deploy (#580)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-again-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    const provision = async (running: boolean, service?: Record<string, string>) => {
+      const stack = `opscrew-${plan.app.name}`;
+      const stacks = running ? [{ Name: stack, Services: 2 }] : [];
+      const { remote, calls } = makeFakeRemote(swarmInspectStdout({ stacks }));
+      const inspected: RemoteExec = {
+        ...remote,
+        run: async (command, options) => {
+          const answer = await remote.run(command, options);
+          if (!command.includes("swarm-service-env")) return answer;
+          const env = Object.entries(service ?? {}).map((one) => one.join("="));
+          const line = JSON.stringify({ name: `${stack}_db`, env });
+          return { ...answer, stdout: service === undefined ? "" : `${line}\n` };
+        },
+      };
+      await provisionOwnSwarm(deps, plan, { services: { own: { remote: () => inspected } } });
+      return sent(calls);
+    };
+    const first = await provision(false);
+    expect(first[PASSWORD]).toMatch(/.{20}/);
+    expect(await provision(true)).toEqual(first);
+
+    // An app of an earlier OpsCrew, which kept no value: the running stack has them.
+    const file = join(deps.paths.projectHomeDir, "generated_values.json");
+    await rm(file);
+    const running = { POSTGRES_PASSWORD: first[PASSWORD] ?? "" };
+    expect((await provision(true, running))[PASSWORD]).toBe(first[PASSWORD]);
+    expect((await provision(true))[PASSWORD]).toBe(first[PASSWORD]);
+
+    // Nothing says what the stack has.
+    await rm(file);
+    const error = (await provision(true).catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch(/password of db.*Nothing was changed/s);
+  });
+
   it("provisions with --plan-only then applies, streams secrets via stdin, and records .opscrew/own-swarm.json", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-life-"));
     dirs.push(dir);

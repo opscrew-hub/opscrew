@@ -53,6 +53,7 @@ import type { NetworkHostFacts } from "../network";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
 import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { requireKnownValues, requireNewestValues } from "../provision/known-values";
 import type { LargerApproval } from "../provision/pool-from-here";
 import {
   boundHostAdapter,
@@ -1255,6 +1256,7 @@ export async function startMove(
   const isLost = options.serverLost !== undefined;
   const { root, environment, app: appKey } = deps.paths;
   const flags = await commandFlags(root, environment, appKey);
+  const moveAgain = `${RUN_COMMAND} --to ${to}${flags}`;
   if (to === from.provider) {
     if (to === "portainer") throw isLost ? lostBetweenPortainers() : betweenPortainers();
     // A lost server may be made again at the same provider.
@@ -1318,6 +1320,8 @@ export async function startMove(
       }),
     };
   }
+
+  if (!isLost) await requireKnownValues(deps, plan, { again: moveAgain, there: () => true });
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
   // before the move is recorded puts it back, so nothing is changed.
@@ -1406,6 +1410,7 @@ export async function startMove(
         ? { approvePlanHash: options.approvePlanHash }
         : {}),
     });
+    if (!isLost) await requireNewestValues(deps, plan, session.github, { again: moveAgain });
     if (options.confirmOff !== undefined) session.confirmedOff = true;
     if (options.identity !== undefined) session.identity = options.identity;
     const copy = lost?.data.copy;

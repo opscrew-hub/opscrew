@@ -52,6 +52,7 @@ export {
   writeEdgeOriginToken,
 } from "./provision/edge-origin-token";
 export { syncOriginMtls } from "./provision/fastly-origin-mtls";
+export { requireNewestValues } from "./provision/known-values";
 export { storageVolumeName } from "./provision/servers";
 // `opscrew workflows update` (077 design 7).
 export { updateWorkflows, type WorkflowsUpdateResult } from "./provision/workflows-update";

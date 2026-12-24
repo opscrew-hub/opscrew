@@ -33,6 +33,7 @@ import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
+import { requireNewestValues } from "../provision/known-values";
 import {
   copyEnvSecrets,
   deleteSecretAt,
@@ -60,6 +61,7 @@ import { refuseMailServer } from "../shared/mail-server";
 import { isCloudHost, managedCloudName, refuseOnCloud } from "../shared/managed-cloud";
 import { writePlanIfChanged } from "../shared/plan-file";
 import { mayGoBack, releaseText, runningRelease } from "../shared/running-release";
+import type { DatedRepository } from "../shared/secret-dates";
 import { hasDeployment } from "../shared/server-address";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
 
@@ -491,7 +493,8 @@ export async function changeAppValues(
       | "deleteEnvironmentSecret"
       | "dispatchWorkflow"
       | "taggedDigest"
-    >;
+    > &
+      DatedRepository["api"];
   },
   services: Pick<ProvisionServices, "remote"> = {},
 ): Promise<ChangedValues> {
@@ -538,6 +541,11 @@ export async function changeAppValues(
   if (valuesOnly && names.redeploy === true) {
     await requireLabelledRelease(deps, plan, github, services);
   }
+  await requireNewestValues(deps, plan, github, {
+    again: `opscrew values set${flags}`,
+    // On a server the secret holds the other values too, from this computer's record.
+    sets: [...names.set, ...names.unset],
+  });
   const deploys = valuesOnly
     ? "rolls out the new values with the image the server runs, or builds a new one if the code changed since"
     : "deploys the app with them";

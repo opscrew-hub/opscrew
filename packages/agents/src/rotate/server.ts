@@ -61,6 +61,7 @@ import { commandFlags } from "../environments/choice";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { requireNewestValues } from "../provision/known-values";
 import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
@@ -1178,6 +1179,8 @@ async function runRotation(
     again,
     flags,
   });
+  // One that began wrote some of them itself, and goes on with the values it kept.
+  if (!begun) await requireNewestValues(deps, plan, options.github, { again });
   // Each service's generation once rotated, which `rotate.sh` records for the snapshots (T2514);
   // a device login touches no snapshot's data.
   const generation = await recordedGeneration(deps);

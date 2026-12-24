@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
@@ -668,6 +668,54 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
       "OpsCrew stored the deploy secrets in GitHub Actions again. If you changed a value, the running app gets it on its next deploy: run opscrew-deploy.yml on main in GitHub Actions, or push a commit.",
     );
   });
+
+  it.each(["no record", "an older one", "neither record nor connection"])(
+    "stops before any change when the stack has other values than this computer (%s, #580)",
+    async (kept) => {
+      const s = await setup({ changes: APP_TUNNEL });
+      await s.run();
+      s.github.openPull = OPEN_PULL;
+      s.engine.scenario.changes = [];
+      const env = () =>
+        s.fake.stacks
+          .find((stack) => stack.Name === "opscrew-shop")
+          ?.Env.map(({ name, value }) => [name, value]);
+      const before = env();
+      const file = join(s.deps.paths.projectHomeDir, "generated_values.json");
+      if (kept === "an older one") {
+        const values = JSON.parse(await readFile(file, "utf8"));
+        values.env.SESSION_SECRET = "an-older-one";
+        await writeFile(file, JSON.stringify(values));
+      } else await rm(file);
+      if (kept === "neither record nor connection") {
+        await rm(s.deps.paths.projectHomeDir, { recursive: true });
+        await rm(s.deps.paths.stateDir, { recursive: true });
+        const { target } = await readArtifact("plan", s.deps.paths.files.plan);
+        if (target.provider !== "portainer") throw new Error("not Portainer's plan");
+        await recordPortainerConnection(s.deps.paths, {
+          url: PORTAINER_URL,
+          certFingerprint: CERT.fingerprint,
+          environmentId: 3,
+          environmentName: "local",
+          arch: "amd64",
+          redeploy: target.redeploy,
+          web: target.web,
+        });
+      }
+      const mutations = s.fake.mutations().length;
+      s.handler.requests.length = 0;
+      for (const planOnly of [false, true]) {
+        const error = await s.run({ planOnly }).catch((e: unknown) => e as OpsCrewError);
+        expect(error).toBeInstanceOf(OpsCrewError);
+        const { message } = error as OpsCrewError;
+        expect(message).toContain("Nothing was changed");
+        if (kept !== "neither record nor connection") expect(message).toContain("SESSION_SECRET");
+      }
+      expect(s.fake.mutations()).toHaveLength(mutations);
+      expect(s.handler.requests).toEqual([]);
+      expect(env()).toEqual(before);
+    },
+  );
 
   it("plans an update naming only the key of a rotated secret", async () => {
     const s = await setup({ changes: APP_TUNNEL });
