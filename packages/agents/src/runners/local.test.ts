@@ -351,6 +351,14 @@ describe("startLocalRunner", () => {
     expect(s.github.calls).not.toContain("registration-token acme/shop");
   });
 
+  it("masks a command's output before it takes the last line of it", async () => {
+    const lines = fakeSecret("private-key-pem", "runner").split("\n").slice(2, 5);
+    const s = await setup();
+    s.computer.config = { exitCode: 1, stdout: "", stderr: lines.join("\n") };
+    const error = await expectError(s.start(), "COMMAND_FAILED");
+    expect(error.message).toContain("([REDACTED:private-key-line])");
+  });
+
   it("refuses a public repository until outside contributors' runs need approval", async () => {
     let allow = false;
     const s = await setup({ answer: (r) => r.kind !== "github-settings" || allow });

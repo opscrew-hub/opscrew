@@ -116,6 +116,7 @@ function makeRuntime(opts: {
   };
   defaultModel?: string | null;
   redactor?: Redactor;
+  redactLines?: (text: string) => string;
 }) {
   const audit = new MemoryAudit();
   const redactor = opts.redactor ?? new Redactor();
@@ -126,6 +127,7 @@ function makeRuntime(opts: {
     redact: redactor.redact,
     env: opts.env ?? { OPSCREW_COMPATIBLE_BASE_URL: LOCAL },
     ...(opts.chatCreate === undefined ? {} : { chatCreate: opts.chatCreate }),
+    ...(opts.redactLines === undefined ? {} : { redactLines: opts.redactLines }),
     ...(opts.fetch === undefined ? {} : { fetch: opts.fetch }),
     ...(opts.approvals === undefined ? {} : { approvals: opts.approvals }),
     ...(opts.costLedger === undefined ? {} : { costLedger: opts.costLedger }),
@@ -633,5 +635,23 @@ describe("OpenAICompatibleAgentRuntime over the OpenAI client", () => {
     expect(res.stopReason).toBe("error");
     expect(res.error).toContain("OPSCREW_COMPATIBLE_API_KEY");
     expect(res.error).not.toContain(key);
+  });
+});
+
+describe("OpenAICompatibleAgentRuntime reading a part of a file", () => {
+  it("masks the whole file with `redactLines` first", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "app.txt"), "one\ntwo\nthree");
+    const seen: ChatCompletionCreateParamsNonStreaming[] = [];
+    const args = { file_path: "app.txt", offset: 2, limit: 1 };
+    const { runtime } = makeRuntime({
+      redactLines: (text) => (text === "one\ntwo\nthree" ? "one\nmasked\nthree" : text),
+      chatCreate: scripted(
+        [reply({ calls: [{ id: "c1", name: "Read", args }] }), reply({ content: "Done." })],
+        seen,
+      ),
+    });
+    await runtime.runPhase(phase(root));
+    expect(JSON.stringify(seen.at(-1))).toContain("2\\tmasked");
   });
 });

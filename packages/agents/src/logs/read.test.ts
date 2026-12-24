@@ -302,6 +302,43 @@ describe("readLogs on a server OpsCrew created", () => {
     expect(JSON.stringify(error)).not.toContain(token);
   });
 
+  it("masks Docker's own words before it takes the last line of them", async () => {
+    const lines = fakeSecret("private-key-pem", "docker").split("\n").slice(2, 5);
+    const docker = new FakeDocker([container("shop-app-1", "shop", "app")]);
+    docker.logsFailure = { exitCode: 1, stdout: "", stderr: `${lines.join("\n")}\n` };
+    const { deps, services } = await cloudServer(docker);
+    await expect(readLogs(deps, componentPlan(), { services })).rejects.toThrow(
+      "Docker on the server could not read the app's logs (exit code 1): [REDACTED:private-key-line].",
+    );
+  });
+
+  it("masks a key in the lines it follows, its first line in the lines already read", async () => {
+    const key = fakeSecret("private-key-pem", "follow").split("\n");
+    const docker = new FakeDocker([
+      container("shop-app-1", "shop", "app", [at(0, key[0] as string), at(1, key[1] as string)]),
+    ]);
+    const { deps, services } = await cloudServer(docker);
+    const controller = new AbortController();
+    const read = await readLogs(deps, componentPlan(), {
+      services,
+      follow: true,
+      signal: controller.signal,
+    });
+    const later = [...key.slice(2), "after it"];
+    const seen: string[] = [];
+    for await (const line of read) {
+      seen.push(line.text);
+      if (seen.length === 2) {
+        setTimeout(() => {
+          for (const text of later) docker.log("shop-app-1", at(5, text));
+        }, 10);
+      }
+      if (seen.length === 2 + later.length) controller.abort();
+    }
+    expect(seen.at(-1)).toBe("after it");
+    for (const line of key.slice(1, -1)) expect(seen.join("\n")).not.toContain(line);
+  });
+
   it("names a part without a container", async () => {
     const docker = new FakeDocker([]);
     const { deps, services } = await cloudServer(docker);

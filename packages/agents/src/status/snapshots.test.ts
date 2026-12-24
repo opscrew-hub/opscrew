@@ -146,6 +146,16 @@ describe.skipIf(!SH_AVAILABLE)("status's snapshots on servers", () => {
     expect(running.snapshot?.scheduledFailures).toEqual([]);
   });
 
+  it("masks the log of a scheduled snapshot before it takes the last line of it", async () => {
+    const lines = fakeSecret("private-key-pem", "scheduled").split("\n").slice(2, 5);
+    const world = await snapshotWorld(scheduledPlan());
+    await scheduledLog(world, `${lines.join("\n")}\n`, "2026-11-07T03:00:20Z");
+    const report = await snapshotStatusReport(world.deps, world.plan, world.services);
+    expect(report.snapshot?.scheduledFailures).toEqual([
+      expect.objectContaining({ said: "[REDACTED:private-key-line]" }),
+    ]);
+  });
+
   it("reports an off-server copy that failed after the snapshot was taken, not the snapshot", async () => {
     const world = await snapshotWorld(scheduledPlan());
     const id = "20261107T030000Z";

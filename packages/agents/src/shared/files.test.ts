@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { GitPlatformClient } from "@opscrew/contracts";
 import { ApprovalGate, findExecutable, MemoryApprovalStore } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { gitPlatform } from "@opscrew/git-platforms";
 import {
   contentDigest,
@@ -168,6 +169,26 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
     // A later run with the same render sees the bumped stamped file as unchanged.
     expect(await approveAndWriteRenderedFiles(deps, project.root, [workflowFile()])).toEqual([]);
     expect(handler.requests).toHaveLength(1);
+  });
+
+  it("masks a key in the diff it asks with, its first line outside the diff's hunk", async () => {
+    const project = await createProject();
+    const handler = new ScriptedApprovalHandler((req) => !req.title.startsWith("Replace "));
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: handler,
+      version: "0.2.14",
+    });
+    const key = fakeSecret("private-key-pem", "replace").split("\n");
+    const path = "opscrew/check/check.mjs";
+    await mkdir(dirname(join(project.root, path)), { recursive: true });
+    await writeFile(join(project.root, path), `${[...key, "old last line"].join("\n")}\n`);
+    const content = `${[...key, "new last line"].join("\n")}\n`;
+    await approveAndWriteRenderedFiles(deps, project.root, [{ path, kind: "runtime", content }]);
+    const asked = handler.requests.find((req) => req.title.startsWith("Replace "));
+    expect(asked?.details).toContain("+new last line");
+    expect(asked?.details).toContain("[REDACTED:");
+    for (const line of key.slice(1, -1)) expect(asked?.details).not.toContain(line);
   });
 
   it("asks per file with a unified diff for edited, unknown and newer copies, and keeps declined files byte for byte", async () => {

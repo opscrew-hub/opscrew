@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { redactKeyLines, redactKeyLinesIn } from "./key-lines";
+import { redactKeyLines, redactKeyLinesIn, redactOutput } from "./key-lines";
 import { fakeSecret } from "./testing";
 
 const PRIVATE_KEY = ["PRIVATE", "KEY"].join(" ");
@@ -64,5 +65,92 @@ describe("redactKeyLines", () => {
     expect(redactKeyLinesIn(texts)).toEqual([`+${MARK}`, `+${MARK}`, "+after it", `one\n${MARK}`]);
     const plain = ["a", "b"];
     expect(redactKeyLinesIn(plain)).toEqual(plain);
+  });
+
+  /** 32 random-looking bytes in Base64, as a WireGuard key or a SHA-256 is written. */
+  const b64 = (seed: string) => createHash("sha256").update(seed).digest("base64");
+
+  it.each([
+    [
+      "an npm integrity value",
+      `"integrity": "sha384-${createHash("sha384").update("a").digest("base64")}"`,
+    ],
+    ["a go.sum line", `github.com/a/b v1.2.3 h1:${b64("go")}`],
+    ["a provider lock file's hash", `    "h1:${b64("lock")}",`],
+    ["a WireGuard public key", `PublicKey = ${b64("public")}`],
+    [
+      "an SSH public key",
+      `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${body[0]?.slice(0, 43)} me@example`,
+    ],
+    ["an SSH public key alone on its line", `AAAAC3NzaC1lZDI1NTE5AAAAI${body[0]?.slice(0, 43)}`],
+    ["a path of 64 characters", "packages/agents/src/provision2/DeployTarget/fixtures/ServersAbcd"],
+    ["a path of 44 characters", "src/components/UserProfile2/settings/panelsA"],
+  ])("leaves %s as it is", (_name, line) => {
+    expect(redactKeyLines(line)).toBe(line);
+  });
+
+  it("masks a WireGuard private or preshared key, with or without a digit in it", () => {
+    const letters = `${"aBcDeFgHiJkLmNoPqRsTuVwXyZ".repeat(2).slice(0, 43)}=`;
+    for (const key of [b64("private"), letters]) {
+      expect(redactKeyLines(`PrivateKey = ${key}`)).toBe(`PrivateKey = ${MARK}`);
+      expect(redactKeyLines(`PresharedKey=${key}`)).toBe(`PresharedKey=${MARK}`);
+      expect(redactKeyLines(key)).toBe(MARK);
+    }
+  });
+
+  it("masks a key's lines in terminal colours, in JSON and in a URL", () => {
+    const slashed = `${(body[1] as string).slice(0, 62)}/+`;
+    expect(redactKeyLines(`\u001b[32m+${body[0]}\u001b[m\n\u001b[32m+${short}\u001b[m`)).toBe(
+      `\u001b[32m+${MARK}\u001b[m\n\u001b[32m+${MARK}\u001b[m`,
+    );
+    const json = `{"key":"${slashed.replaceAll("/", "\\/")}\\n${short}\\n${end}\\n"}`;
+    expect(redactKeyLines(json)).toBe(`{"key":"${MARK}\\n${MARK}\\n${end}\\n"}`);
+    expect(redactKeyLines(encodeURIComponent(`${slashed}\n${short}\n${end}`))).toBe(
+      `${MARK}%0A${MARK}%0A${encodeURIComponent(end)}`,
+    );
+  });
+
+  it.each([
+    ["quoted", "> "],
+    ["after a timestamp", "2026-01-02T10:00:00Z "],
+    ["after a part's name", "app-1  | "],
+  ])("masks a key's short last line %s", (_name, prefix) => {
+    const lines = [body[3], short, end].map((line) => `${prefix}${line}`);
+    expect(redactKeyLines(lines.join("\n"))).toBe(
+      [MARK, MARK, end].map((line) => `${prefix}${line}`).join("\n"),
+    );
+  });
+
+  it("masks a key's short last line between other lines of a log", () => {
+    expect(redactKeyLines([body[3], "GET / 200", short, "GET /a 200", end].join("\n"))).toBe(
+      [MARK, "GET / 200", MARK, "GET /a 200", end].join("\n"),
+    );
+    const log = [body[3], "done", "GET /b 200", end].join("\n");
+    expect(redactKeyLines(log)).toBe(log.replace(body[3] as string, MARK));
+  });
+
+  it("takes well under a second on unusual long lines", () => {
+    const lines = [
+      `${"\t".repeat(1_000)}${"+".repeat(990)}!`,
+      `${" ".repeat(200_000)}!`,
+      `${"%2F".repeat(50_000)}!`,
+      "\\".repeat(100_000),
+      "\\n".repeat(100_000),
+      `${body[0]}\n`.repeat(5_000),
+    ];
+    for (const line of lines) {
+      const start = performance.now();
+      redactKeyLines(line);
+      expect(performance.now() - start).toBeLessThan(1_000);
+    }
+  });
+});
+
+describe("redactOutput", () => {
+  it("masks what the redactor and the key lines know, before a line of it is taken", () => {
+    const lines = fakeSecret("private-key-pem", "output").split("\n").slice(1, 4);
+    const out = redactOutput(`token x1\n${lines.join("\n")}`, (text) => text.replace("x1", "[x]"));
+    expect(out.split("\n")[0]).toBe("token [x]");
+    expect(out.split("\n").at(-1)).toBe("[REDACTED:private-key-line]");
   });
 });

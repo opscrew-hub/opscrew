@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ApprovalRequest, ToolDecision } from "@opscrew/contracts";
+import type { ApprovalRequest, ToolCall, ToolDecision } from "@opscrew/contracts";
 import { lineRedactor, MemoryAuditLog, NodeCommandRunner, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -16,15 +17,19 @@ const TOKEN = fakeSecret("github-token", "receives");
 const KEY = fakeSecret("private-key-pem", "receives").split("\n");
 const SECRETS = [TOKEN, ...KEY.slice(1, -1)];
 
-/** A tool call the stand-in model makes: the tool's name and its arguments. */
-type Call = readonly [tool: string, input: Record<string, unknown>];
+/** A tool call the stand-in model makes: the tool's name, its arguments and its id. */
+type Call = readonly [tool: string, input: Record<string, unknown>, id?: string];
+/** What it makes in one message. */
+type Turn = Call | readonly Call[];
+const callsOf = (turn: Turn): readonly Call[] =>
+  (typeof turn[0] === "string" ? [turn] : turn) as readonly Call[];
 
 interface ApiMessage {
   content: string | Array<Record<string, unknown>>;
 }
 
-/** Makes `calls` one after the other, then ends; keeps each request's body. */
-function standInModel(calls: readonly Call[], bodies: string[]): Server {
+/** Makes the calls of each of `turns` one after the other, then ends; keeps each request's body. */
+function standInModel(turns: readonly Turn[], bodies: string[]): Server {
   let turn = 0;
   return createServer((request, response) => {
     let body = "";
@@ -39,7 +44,8 @@ function standInModel(calls: readonly Call[], bodies: string[]): Server {
       }
       bodies.push(body);
       const parsed = JSON.parse(body) as { model: string; tools?: unknown[] };
-      const call = (parsed.tools?.length ?? 0) > 0 ? calls[turn++] : undefined;
+      const next = (parsed.tools?.length ?? 0) > 0 ? turns[turn++] : undefined;
+      const calls = next === undefined ? [] : callsOf(next);
       response.writeHead(200, { "content-type": "text/event-stream" });
       const send = (type: string, data: Record<string, unknown>) =>
         response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -55,23 +61,29 @@ function standInModel(calls: readonly Call[], bodies: string[]): Server {
           usage: { input_tokens: 1, output_tokens: 1 },
         },
       });
-      if (call === undefined) {
+      if (calls.length === 0) {
         send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
         send("content_block_delta", { index: 0, delta: { type: "text_delta", text: "Done." } });
-      } else {
-        const [name, input] = call;
+        send("content_block_stop", { index: 0 });
+      }
+      calls.forEach(([name, input, id], at) => {
         send("content_block_start", {
-          index: 0,
-          content_block: { type: "tool_use", id: `toolu_${turn}`, name, input: {} },
+          index: at,
+          content_block: {
+            type: "tool_use",
+            id: id ?? `toolu_${turn}_${at}`,
+            name,
+            input: {},
+          },
         });
         send("content_block_delta", {
-          index: 0,
+          index: at,
           delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
         });
-      }
-      send("content_block_stop", { index: 0 });
+        send("content_block_stop", { index: at });
+      });
       send("message_delta", {
-        delta: { stop_reason: call === undefined ? "end_turn" : "tool_use", stop_sequence: null },
+        delta: { stop_reason: calls.length === 0 ? "end_turn" : "tool_use", stop_sequence: null },
         usage: { output_tokens: 1 },
       });
       send("message_stop", {});
@@ -112,18 +124,30 @@ afterEach(async () => {
 });
 
 async function receives(
-  calls: readonly Call[],
-  options: { prompt?: string; decision?: ToolDecision; approve?: boolean } = {},
+  turns: readonly Turn[],
+  options: {
+    prompt?: string;
+    decision?: ToolDecision | ((call: ToolCall) => ToolDecision);
+    approve?: boolean;
+    env?: Record<string, string>;
+    /** The phase may end with an error: only what ran matters. */
+    mayStop?: boolean;
+  } = {},
 ) {
   const bodies: string[] = [];
-  const server = standInModel(calls, bodies);
+  const server = standInModel(turns, bodies);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const redactor = new Redactor();
     const audit = new MemoryAuditLog();
     const asked: ApprovalRequest[] = [];
     const runtime = new ClaudeAgentRuntime({
-      policy: { evaluate: () => options.decision ?? { decision: "allow" } },
+      policy: {
+        evaluate: (call) =>
+          typeof options.decision === "function"
+            ? options.decision(call)
+            : (options.decision ?? { decision: "allow" }),
+      },
       audit,
       redact: redactor.redact,
       redactLines: lineRedactor(redactor),
@@ -142,6 +166,7 @@ async function receives(
         CLAUDE_CONFIG_DIR: path.join(dir, "config"),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         ANTHROPIC_API_KEY: "test",
+        ...options.env,
         ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
       },
       sdk: {
@@ -157,8 +182,10 @@ async function receives(
       prompt: options.prompt ?? "Prepare the app.",
       projectRoot: root,
     });
-    expect(result.error).toBeUndefined();
-    expect(bodies.length).toBeGreaterThan(calls.length);
+    if (options.mayStop !== true) {
+      expect(result.error).toBeUndefined();
+      expect(bodies.length).toBeGreaterThan(turns.length);
+    }
     const all = bodies.join("\n");
     return {
       results: toolResults(bodies),
@@ -245,5 +272,74 @@ describe("what the model receives from Claude Code", { timeout: 60_000 }, () => 
       "ran",
     ]);
     expect(approved.leaked).toEqual([]);
+  });
+
+  it("runs no call on the decision of another one with the same id", async () => {
+    const second = path.join(root, "second.txt");
+    const command = "echo ran > second.txt";
+    const decision = ({ input }: ToolCall): ToolDecision =>
+      input.command === command
+        ? { decision: "deny", reason: "Not this one." }
+        : { decision: "allow" };
+    const bash: Call = ["Bash", { command }, "toolu_same"];
+    const first: Call = ["Bash", { command: "echo first" }, "toolu_same"];
+    const read: Call = ["Read", { file_path: path.join(root, "app.txt") }, "toolu_same"];
+    for (const turns of [
+      [first, bash],
+      [read, bash],
+      [[first, bash]],
+      [[read, bash]],
+    ] as Turn[][]) {
+      await receives(turns, { decision, mayStop: true });
+      expect(existsSync(second)).toBe(false);
+    }
+  });
+
+  it("runs a call that comes twice in one message at most once for each decision", async () => {
+    const call: Call = ["Bash", { command: "echo ran >> twice.txt" }, "toolu_same"];
+    let decided = 0;
+    const decision = (): ToolDecision => {
+      decided += 1;
+      return { decision: "allow" };
+    };
+    await receives([[call, call]], { decision, mayStop: true });
+    const ran = (await readFile(path.join(root, "twice.txt"), "utf8")).trim().split("\n");
+    expect(ran.length).toBeLessThanOrEqual(decided);
+  });
+
+  it("can't write a placeholder over the value it stands for", async () => {
+    const file = path.join(root, "app.txt");
+    const before = await readFile(file, "utf8");
+    const { results, audit } = await receives([
+      ["Read", { file_path: file }],
+      ["Write", { file_path: file, content: "changed\ntoken [REDACTED:github-token]\n" }],
+      [
+        "Edit",
+        { file_path: file, old_string: "first line", new_string: "[REDACTED:github-token]" },
+      ],
+    ]);
+    expect(await readFile(file, "utf8")).toBe(before);
+    for (const result of results.slice(1)) expect(result).toContain("[REDACTED:github-token]");
+    expect(audit.filter(({ kind }) => kind === "tool-denied")).toHaveLength(2);
+  });
+
+  it("gets a long command's output whole, whatever limits the user has set for MCP tools", async () => {
+    const { results } = await receives(
+      [
+        ["Bash", { command: "sleep 4; echo slept" }],
+        ["Bash", { command: "seq 1 12000" }],
+      ],
+      {
+        env: {
+          MCP_TOOL_TIMEOUT: "1500",
+          CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: "1500",
+          MAX_MCP_OUTPUT_TOKENS: "500",
+        },
+      },
+    );
+    expect(results[0]).toBe("slept");
+    expect(results[1]).toMatch(/^1\n2\n/);
+    expect(results[1]).toMatch(/\n12000$/);
+    expect(results[1]?.length).toBeGreaterThan(60_000);
   });
 });

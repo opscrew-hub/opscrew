@@ -977,4 +977,37 @@ describe("gateAndRunBuiltinTool", () => {
       expect(leaked(JSON.stringify(h.audit))).toEqual([]);
     });
   });
+
+  it("writes no placeholder the file does not hold already", async () => {
+    const root = await makeTempProject();
+    const file = path.join(root, "app.txt");
+    const mark = "[REDACTED:github-token]";
+    const before = `one\ntoken here\nexample ${mark}\n`;
+    await writeFile(file, before);
+    const run = (tool: string, input: Record<string, unknown>) =>
+      executeBuiltinTool(
+        tool,
+        { file_path: "app.txt", ...input },
+        ctxFor(root, new RecordingRunner()),
+      );
+    const refused = [
+      await run("Write", { content: `two\ntoken ${mark}\nexample ${mark}\n` }),
+      await run("Edit", { old_string: "token here", new_string: `token ${mark}` }),
+      await executeBuiltinTool(
+        "Write",
+        { file_path: "new.txt", content: mark },
+        ctxFor(root, new RecordingRunner()),
+      ),
+    ];
+    for (const result of refused) {
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(mark);
+      expect(result.output).toContain("Edit");
+    }
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect((await run("Write", { content: `two\nexample ${mark}\n` })).ok).toBe(true);
+    expect(
+      (await run("Edit", { old_string: `example ${mark}`, new_string: `an ${mark}` })).ok,
+    ).toBe(true);
+  });
 });
