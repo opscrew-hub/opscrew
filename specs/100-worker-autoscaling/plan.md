@@ -61,6 +61,13 @@ the program ADR 0042 already installs, so there is no `research.md`.
     on other servers, as a restore does. Stopping the copies itself is later work.
 12. **One hold, the copy's lock and the run line:** points 1 to 3 of that amendment, for the web,
     worker and crash-loop scripts alike.
+13. **A pool has an id of its own** (review of #570, 2026-12-24). Names and the app's labels can be the same in
+    another project of the user, so they never prove that OpsCrew made a server. The first `provision` makes a
+    random id. It is in the approved plan, in this computer's record and in the program's recipe on `app`, and
+    everything the pool creates carries it (a label, a tag, or a part of the name where a provider has
+    neither). Only what carries the id is counted, used or deleted. What has the app's names without the id is
+    named, and `provision` stops. With both the record and `app` lost, a new id is made and the old servers are
+    named for the user to delete.
 
 ## Constitution check
 
