@@ -3,6 +3,7 @@
 import {
   APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
+  CREATED_ENV_SECRETS,
   copyServerEnvSecrets,
   publishedOnNetwork,
 } from "@opscrew/iac-templates";
@@ -17,7 +18,8 @@ import { restoreSnapshot } from "../snapshot/restore";
 import { componentStatus, componentStatusLines } from "../status/components";
 import { serviceWords } from "../status/network";
 import { createTestPhaseDeps, testPlan } from "../testing";
-import { deploySecretNames, deploySecrets } from "./secrets";
+import { withCreatedCopies } from "../testing/on-demand";
+import { copyEnvSecrets, deploySecretNames, deploySecrets } from "./secrets";
 
 const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
@@ -150,6 +152,25 @@ describe("033 provision deploy secrets & WireGuard network filter (T3311)", () =
     const allNames = deploySecretNames(plan);
     expect(allNames).toContain(copyServerEnvSecrets("web-2").appEnv);
     expect(allNames).toContain(copyServerEnvSecrets("worker-1").workerDbEnv);
+    expect(allNames.filter((name) => name.includes("POOL"))).toEqual([]);
+  });
+
+  it("renders one of each for every server a pool creates (100)", async () => {
+    const plan = withCreatedCopies(scaledPlan({ withPooler: true }));
+    const env = await assembleAppEnv({
+      plan,
+      dotenvText: "STRIPE_SECRET_KEY=test-val\n",
+      password: () => "generated-pw-1234",
+    });
+    const { appEnv, workerDbEnv } = CREATED_ENV_SECRETS;
+    const secrets = copyEnvSecrets(plan, env);
+    expect(secrets[appEnv]).toContain("@10.200.4.1:6432/");
+    expect(secrets[appEnv]).toBe(copyServerAppEnv(plan, env, "job-9"));
+    expect(secrets[workerDbEnv]).toContain("@10.200.4.1:5432/");
+    expect(deploySecretNames(plan)).toEqual(expect.arrayContaining([appEnv, workerDbEnv]));
+    // Web copies alone have no workers' database settings.
+    const web = withCreatedCopies(scaledPlan({ withPooler: true }), { worker: false });
+    expect(deploySecretNames(web)).not.toContain(workerDbEnv);
   });
 
   it("admits copy servers to backing services and admits only APP_SERVER to copy app-proxy:18090", () => {

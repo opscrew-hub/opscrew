@@ -1,13 +1,15 @@
 // Feature 100, T10021 (ADR 0042, amendment of 2026-12-23, point 16): deleting the servers on demand
 // from this computer.
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { CommandResult, PoolResource, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readPoolFile, readPoolRecord, writePoolRecord } from "../shared/pool-record";
+import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import {
   createdServer,
@@ -23,6 +25,8 @@ import {
   type PoolFromHereInput,
   planPoolDeletion,
   poolDeletionFile,
+  poolMore,
+  poolQuestion,
   readPoolHost,
   runPoolDeletion,
 } from "./pool-from-here";
@@ -273,6 +277,41 @@ describe("runPoolDeletion", () => {
     expect(await hash([...both].reverse())).toBe(await hash(both));
     expect(await hash(createdServer("web-9", 1))).not.toBe(await hash(both));
     expect(await hash(createdServer("web-9", 3))).not.toBe(await hash(createdServer("web-9", 1)));
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("poolQuestion", () => {
+  it("finds what is left of a pool, and only a rotation's hold", async () => {
+    const root = await tempDir("opscrew-pool-question-");
+    const posix = root
+      .replaceAll("\\", "/")
+      .replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+    const ask = () => {
+      const command = poolQuestion("shop").replaceAll(/'\/(srv|etc)\//g, `'${posix}/$1/`);
+      const res = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+      expect([res.status, res.stderr]).toEqual([0, ""]);
+      return res.stdout;
+    };
+    const app = join(root, "srv/apps/shop");
+    const put = async (path: string, text: string) => {
+      await mkdir(dirname(join(app, path)), { recursive: true });
+      await writeFile(join(app, path), text);
+    };
+    expect(ask()).toBe("pool_program:no\n");
+    for (const path of [".controllers/pool.json", ".controllers/created/app.env"]) {
+      await put(path, "x\n");
+      expect([path, poolMore(ask())]).toEqual([path, { left: true, rotation: false }]);
+      await rm(join(app, ".controllers"), { recursive: true });
+    }
+    for (const [hold, rotation] of [
+      [`rotation ${"a".repeat(64)}\n`, true],
+      ["restore\n", false],
+      ["promotion 1\n", false],
+      ["", false],
+    ] as const) {
+      await put(".snapshots/.held", hold);
+      expect([hold, poolMore(ask())]).toEqual([hold, { left: false, rotation }]);
+    }
   });
 });
 

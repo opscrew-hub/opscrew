@@ -13,6 +13,7 @@ import type { RotationCommand, RotationMode, RotationStep } from "../catalog/typ
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { shellQuote } from "../runtime/services";
 import { agentReload } from "./agent";
+import { CREATED_DIR, CREATED_SET, CREATED_SET_PREVIOUS, createdSetEnvFiles } from "./created";
 import { maskFileScript } from "./index";
 import {
   hasWorkerDbEnv,
@@ -88,6 +89,22 @@ const FINISHED = `${ROTATE_DIR}/finished`;
 const APP_ENV = "app.env";
 
 /**
+ * {@link CREATED_SET} as it was before the rotation, whole: `.previous` for that folder. While the
+ * rotation is unfinished it says what that folder held, also after a cut while a new one was moved in.
+ */
+export const CREATED_SET_KEPT = `${ROTATE_DIR}/created`;
+
+/** The plan as far as the names of its env files need it. */
+type EnvFilePlan = Pick<DeployPlan, "services"> &
+  Partial<Pick<DeployPlan, "app" | "processes" | "scaling">>;
+
+/** On the app's server, the env files of the copies on created servers (feature 100), if any. */
+function setEnvFiles(plan: EnvFilePlan, server: string): string[] {
+  if (server !== APP_SERVER || plan.scaling?.pool === undefined) return [];
+  return createdSetEnvFiles(plan as DeployPlan).map(({ file }) => file);
+}
+
+/**
  * One secret's rotation on a server, from the catalog's `rotation` of its service (T2503), as
  * `rotate.sh` runs it. Its two values come on the script's stdin ({@link rotateInput}).
  */
@@ -130,10 +147,10 @@ export interface RotateStep {
  * The env files `rotate.sh` on `server` reads from its input, in order: on the app's server the
  * app's first, then the release's when a step there changes its login, then beside a PostgreSQL's
  * pooler the workers' ({@link WORKER_DB_ENV}, 050), which hold the runtime login's password as
- * `app.env` does, wherever the database runs; then each step's once.
+ * `app.env` does, wherever the database runs; then each step's once, and last the created copies'.
  */
 export function rotateEnvFiles(
-  plan: Pick<DeployPlan, "services"> & Partial<Pick<DeployPlan, "app" | "processes">>,
+  plan: EnvFilePlan,
   steps: readonly RotateStep[],
   server: string = APP_SERVER,
 ): string[] {
@@ -155,6 +172,7 @@ export function rotateEnvFiles(
       ...(release ? [RELEASE_DB_ENV.file] : []),
       ...(hasWorkers && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
       ...steps.map((s) => s.envFile),
+      ...setEnvFiles(plan, server),
     ]),
   ];
 }
@@ -166,7 +184,7 @@ export function rotateEnvFiles(
  * uses none).
  */
 export function rotateInput(
-  plan: Pick<DeployPlan, "services"> & Partial<Pick<DeployPlan, "app" | "processes">>,
+  plan: EnvFilePlan,
   steps: readonly RotateStep[],
   input: {
     envFiles: Readonly<Record<string, string>>;
@@ -382,10 +400,12 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * unfinished; it then reads its whole input, and holds the start lock to its end. Each unit once:
  * 1. deploys held ({@link RESTORE_HELD}, saying `rotation <hash>`), which the deploy refuses to run
  *    with;
- * 2. the current env files kept as `.previous` in {@link ROTATE_DIR};
+ * 2. the current env files kept as `.previous` in {@link ROTATE_DIR}, and {@link CREATED_SET} with
+ *    the created copies' as {@link CREATED_SET_KEPT};
  * 3. per step, `begin` in the service's container; a `restart` step's env file written, OpsCrew's
  *    agent created again where it runs ({@link reloadAgent}), and its service created again instead;
- * 4. the env files written (owner-only), Grafana Alloy's masking file rewritten from them where it
+ * 4. the env files written (owner-only; the created copies' within their folder, which `app` then
+ *    brings those servers to), Grafana Alloy's masking file rewritten from them where it
  *    runs ({@link maskRewrite}), OpsCrew's agent created again where it runs; the services of steps
  *    with `recreate` created again, then the pooler of each PostgreSQL whose runtime login's
  *    password changes ({@link poolers});
@@ -416,13 +436,39 @@ export function renderRotateScript(
   const splitPhases = !app || hasRemoteAppCopies(plan);
   const hybrid = isCopy && steps.length > 0;
   const folder = appFolder(plan);
-  const files = rotateEnvFiles(plan, steps, server);
-  const number = new Map(files.map((file, i) => [file, i + 1]));
+  const inputs = rotateEnvFiles(plan, steps, server);
+  const number = new Map(inputs.map((file, i) => [file, i + 1]));
+  const setFiles = setEnvFiles(plan, server);
+  const files = inputs.filter((file) => !setFiles.includes(file));
   const write = (file: string) => [
     `printf '%s' "$rot_env_${number.get(file)}" | base64 -d > ${file}.new`,
     `mv -f ${file}.new ${file}`,
   ];
   const previous = (file: string) => `${ROTATE_DIR}/${file}.previous`;
+  /**
+   * The created copies' folder with the `values`: moved in whole, as what a copy gets of it must
+   * belong together. The last upload's settings follow, for a start of the app without an upload.
+   */
+  const moveSet = (values: "new" | "old") =>
+    setFiles.length === 0
+      ? []
+      : [
+          `rm -rf ${CREATED_SET_KEPT}.new ${CREATED_SET_KEPT}.out`,
+          `cp -R ${CREATED_SET_KEPT} ${CREATED_SET_KEPT}.new`,
+          ...(values === "old"
+            ? []
+            : setFiles.map(
+                (file) =>
+                  `printf '%s' "$rot_env_${number.get(file)}" | base64 -d > ${CREATED_SET_KEPT}.new${file.slice(CREATED_SET.length)}`,
+              )),
+          `if [ -d ${CREATED_SET} ]; then mv ${CREATED_SET} ${CREATED_SET_KEPT}.out; fi`,
+          `mv ${CREATED_SET_KEPT}.new ${CREATED_SET}`,
+          `rm -rf ${CREATED_SET_KEPT}.out`,
+          ...setFiles.map((file) => {
+            const uploaded = `${CREATED_DIR}${file.slice(CREATED_SET.length)}`;
+            return `if [ -f ${uploaded} ]; then cat ${file} > ${uploaded}; fi`;
+          }),
+        ];
   const services = recreated(steps);
   const pooled = poolers(plan, steps);
   const restarts = [...services, ...pooled];
@@ -441,7 +487,12 @@ export function renderRotateScript(
     {
       step: 2,
       what: "keeping the current env files",
-      lines: files.map((file) => `cp ${file} ${previous(file)}`),
+      lines: [
+        ...files.map((file) => `cp ${file} ${previous(file)}`),
+        ...(setFiles.length === 0
+          ? []
+          : [`rm -rf ${CREATED_SET_KEPT}`, `cp -R ${CREATED_SET} ${CREATED_SET_KEPT}`]),
+      ],
     },
   ];
   /** Adds `unit`, returning its number. */
@@ -489,6 +540,7 @@ export function renderRotateScript(
     what: `writing the new env files${restarts.length === 0 ? "" : ` and restarting ${restarts.join(", ")} with them`}`,
     lines: [
       ...files.flatMap(write),
+      ...moveSet("new"),
       ...mask,
       ...reload,
       ...(services.length === 0 ? [] : [recreate(services)]),
@@ -620,6 +672,7 @@ export function renderRotateScript(
           `cp ${previous(file)} ${file}.new`,
           `mv -f ${file}.new ${file}`,
         ]),
+        ...moveSet("old"),
         ...mask,
         ...reload,
         ...[...recorded.keys()]
@@ -698,6 +751,10 @@ export function renderRotateScript(
           ["finish <hash>", "step 6: the old values dropped, once the app switched"],
           ["--undo <hash>", "puts the old values back, before step 6"],
         ];
+  /** The refusal without an env file, given its name and the command to run again. */
+  const missing = said(
+    `${where.charAt(0).toUpperCase()}${where.slice(1)} has no %s in the app's folder (each deploy writes it), so the rotation changed nothing. Deploy the app, then run %s again.`,
+  );
   const usage = `Usage: sh rotate.sh ${runs.map(([run]) => run).join(" | ")}`;
   /** The test that the hold is this rotation's ({@link RESTORE_HELD} reads `rotation <hash>`). */
   const ours = `[ "$(cat ${RESTORE_HELD} 2> /dev/null || true)" = "${ROTATION_HOLDER} $rot_hash" ]`;
@@ -711,6 +768,8 @@ export function renderRotateScript(
   const release = [
     `rot_step=6; rot_what=${shellQuote("releasing the app's deploys")}`,
     `printf '%s\\n' "$rot_hash" > ${FINISHED}`,
+    // The set before the last deploy has the old values too, and a finished rotation has no undo.
+    ...(setFiles.length === 0 ? [] : [`rm -rf ${CREATED_SET_KEPT} ${CREATED_SET_PREVIOUS}`]),
     `rm -f ${STATE} ${files.map(previous).join(" ")}`,
     unhold,
     'rot_what=""',
@@ -719,7 +778,7 @@ export function renderRotateScript(
   return [
     `# OpsCrew's credential rotation of ${plan.app.name} on ${where}, rendered for one rotation; opscrew rotate runs it.`,
     ...runs.map(([run, what]) => `#   sh rotate.sh ${run}   ${what}`),
-    `# Its input on stdin, read before any change and never printed: one line per env file (${files.join(", ")}),`,
+    `# Its input on stdin, read before any change and never printed: one line per env file (${inputs.join(", ")}),`,
     "# its bytes in base64, then the old and the new value of each step, one line each.",
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -909,18 +968,31 @@ export function renderRotateScript(
       : []),
     `for rot_each in ${files.join(" ")}; do`,
     '  if [ ! -f "$rot_each" ]; then',
-    `    ${said(`${where.charAt(0).toUpperCase()}${where.slice(1)} has no %s in the app's folder (each deploy writes it), so the rotation changed nothing. Deploy the app, then run %s again.`)} "$rot_each" "$rot_cmd" >&2`,
+    `    ${missing} "$rot_each" "$rot_cmd" >&2`,
     "    exit 1",
     "  fi",
     "done",
+    // Kept in step 2, the folder can be looked for no more: a stop while it was moved leaves none.
+    ...(setFiles.length === 0
+      ? []
+      : [
+          'if [ "$rot_done" -lt 2 ]; then',
+          `  for rot_each in ${[`${CREATED_SET}/image`, ...setFiles].join(" ")}; do`,
+          '    if [ ! -f "$rot_each" ]; then',
+          `      ${missing} "$rot_each" "$rot_cmd" >&2`,
+          "      exit 1",
+          "    fi",
+          "  done",
+          "fi",
+        ]),
     'rot_bad=""',
-    ...files.map((_file, i) => `IFS= read -r rot_env_${i + 1} || rot_bad=1`),
+    ...inputs.map((_file, i) => `IFS= read -r rot_env_${i + 1} || rot_bad=1`),
     ...steps.flatMap((_step, i) => [
       `IFS= read -r rot_old_${i + 1} || rot_bad=1`,
       `IFS= read -r rot_new_${i + 1} || rot_bad=1`,
     ]),
     "exec < /dev/null",
-    ...files.map(
+    ...inputs.map(
       (_file, i) => `printf '%s' "$rot_env_${i + 1}" | base64 -d > /dev/null 2>&1 || rot_bad=1`,
     ),
     'if [ -n "$rot_bad" ]; then',
@@ -970,6 +1042,7 @@ export function renderRotateScript(
       ]),
     ),
     `  rot_what=${shellQuote("releasing the app's deploys")}`,
+    ...(setFiles.length === 0 ? [] : [`  rm -rf ${CREATED_SET_KEPT}`]),
     `  ${unhold}`,
     `  rm -f ${files.map(previous).join(" ")} ${STATE}`,
     '  rot_what=""',

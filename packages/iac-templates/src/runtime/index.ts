@@ -60,6 +60,7 @@ import { runtimeDir } from "../runtime-dir";
 import { STORAGE_EDGE_NETWORK } from "../storage/compose";
 import { CONNECTOR_MEMORY_MB, CONNECTOR_METRICS, tunnelMode } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
+import { createdFiles } from "../workflow/created";
 import {
   hasCronJobs,
   hasReleaseDbEnv,
@@ -646,7 +647,8 @@ export function renderServerCompose(
  * enabled cron job `crontab`, and the shared edge's `edge/compose.yaml` ({@link renderEdgeCompose},
  * which trusts `ctx.cloudflareRanges` on Caddy). None holds a secret. On this computer only the
  * edge's: the others are inline in the app's Compose file. With `ctx.serverAgent: "on"`, also
- * OpsCrew's agent's `agent/agent.mjs` and `agent/Caddyfile` ({@link agentFiles}). Throws for a
+ * OpsCrew's agent's `agent/agent.mjs` and `agent/Caddyfile` ({@link agentFiles}). With a pool
+ * (feature 100), also what its created servers run, in `created/` ({@link createdFiles}). Throws for a
  * Portainer target, whose stack holds them inline.
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, a cron route
  * the image cannot call, or the agent where it can't run ({@link checkServerAgent}).
@@ -683,6 +685,7 @@ export function renderRuntimeFiles(
       : []),
     ...(ctx.serverAgent === "on" ? agentFiles(plan) : []),
     ...(!native && gameServerAgentOf(plan) !== undefined ? renderGameAgentFiles(plan) : []),
+    ...createdFiles(plan),
   ];
 }
 

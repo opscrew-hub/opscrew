@@ -10,6 +10,7 @@ import type {
   ServerPoolApi,
 } from "@opscrew/contracts";
 import type { ProjectPaths } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { recordServerAddress } from "../shared";
 import type { PoolRecord } from "../shared/pool-record";
 
@@ -25,6 +26,11 @@ export const POOL_RECORD: PoolRecord = {
     { name: "job-9", serverType: "cx33", hourlyPrice: { amount: 0.02, currency: "EUR" } },
   ],
 };
+
+/** {@link POOL_RECORD} for the servers of `plan`'s app. */
+export function poolRecordFor(plan: Pick<DeployPlan, "app" | "environment">): PoolRecord {
+  return { ...POOL_RECORD, app: plan.app.name, environment: plan.environment?.name ?? "prod" };
+}
 
 /** A created server with its address, as a provider lists them. */
 export function createdServer(name: string, id: number): PoolResource[] {
@@ -106,7 +112,8 @@ export async function recordedApp(
  * the token away only when nothing is left, as the script does (tested with the script in ssh-host).
  */
 export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
-  const app = { program: true, token: true, scripts: [] as string[] };
+  /** `rotation`: a credential rotation that stopped part-way holds the app. */
+  const app = { program: true, token: true, rotation: false, scripts: [] as string[] };
   const answer = (name: string): Partial<CommandResult> => {
     if (name === "privilege") return { stdout: "docker\n" };
     if (name === "autoscale.inspect" && app.program) {
@@ -143,6 +150,7 @@ export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
         const lines = app.program
           ? ["pool_program:yes", "pool_token:unknown"]
           : ["pool_program:no", "pool_gone:yes"];
+        if (app.rotation) lines.push("pool_held:rotation");
         return { ...done, stdout: `${lines.join("\n")}\n` };
       }
       const script = /# opscrew-host: ([a-z.-]+)/.exec(`${command}\n${options?.input ?? ""}`);

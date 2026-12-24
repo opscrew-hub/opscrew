@@ -66,6 +66,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+import { bringCreatedCommands, createdEnvFiles, createdServices } from "./created";
 import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
 import {
@@ -1878,6 +1879,27 @@ function forgetHoldStep(reach: Reach): string[] {
 }
 
 /**
+ * The job's last step with a pool (feature 100): `app` brings the copies on its created servers to
+ * what `app` runs now ({@link bringCreatedCommands}), after a deploy, a rollback dispatch and the
+ * rollback step alike. The job never connects to a created server. The step never fails: a copy
+ * that isn't on this release gets no traffic and no jobs, and the controller goes on with it.
+ */
+function createdStep(plan: DeployPlan, reach: Reach): string[] {
+  if (createdServices(plan).length === 0) return [];
+  return [
+    "- name: Bring the copies on created servers to this release",
+    "  if: always() && steps.start.outcome != 'skipped'",
+    ...(reach.env.length === 0 ? [] : ["  env:", ...reach.env]),
+    "  run: |",
+    "    set -uo pipefail",
+    ...reach.prelude,
+    "    cat > \"$RUNNER_TEMP/opscrew-created.sh\" <<'REMOTE'",
+    ...remote(bringCreatedCommands(plan)),
+    `    ${reach.sh} -s < "$RUNNER_TEMP/opscrew-created.sh" || echo "::warning::OpsCrew could not finish bringing the copies on created servers to this release. The autoscaling controller on ${reach.machine} goes on with it; ${opscrew(plan, "status")} shows how far it is."`,
+  ];
+}
+
+/**
  * At the end of the job, once the start step ran (`servers`, {@link runningServers}, plan.md
  * D7, D13): the image the app's server runs (`.env`, after the deploy, a rollback dispatch or the
  * rollback step) goes to {@link RUNNING_FILE} on each of those extra servers
@@ -2645,6 +2667,7 @@ function renderVpsFiles(
     ...appEnvFiles(plan),
     ...serviceEnvFiles(servicesOn(plan, APP_SERVER)),
     ...offsiteEnvFiles(plan, APP_SERVER),
+    ...createdEnvFiles(plan),
   ];
   // A restore or a rotation can hold the app. The job's first contact with the app's server stops
   // it then: before the extra servers' steps when it has any (a standby's included, 093), else
@@ -2743,6 +2766,7 @@ function renderVpsFiles(
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
     ...(running.length > 0 ? runningStep(plan, ctx, reach, running) : []),
+    ...createdStep(plan, reach),
   ];
   const stepsFolder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
   const moved = split

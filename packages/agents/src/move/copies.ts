@@ -14,6 +14,7 @@ import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
 import {
   appCopies,
+  appCopyServers,
   createdCopies,
   type DeployPlan,
   ghcrImageFor,
@@ -34,6 +35,7 @@ import {
   requireNoLeftPool,
   serverWords,
 } from "../shared";
+import { poolRecordFile } from "../shared/pool-record";
 import { extraServers } from "../shared/servers";
 import { confirmedContainers, moveShell, type RunningContainer } from "./shells";
 
@@ -66,12 +68,13 @@ const NO_WINDOW = "OpsCrew did not start the maintenance window, and the app kee
 /** The flags, the plan's file and this computer's record of the servers, as hints name them. */
 async function placeOf(
   deps: Pick<PhaseDeps, "paths">,
-): Promise<{ flags: string; file: string; record: string }> {
+): Promise<{ flags: string; file: string; record: string; poolFile: string }> {
   const { root, environment, app, files, stateDir } = deps.paths;
   return {
     flags: await commandFlags(root, environment, app),
     file: toPosixRelative(root, files.plan),
     record: toPosixRelative(root, join(stateDir, "server.json")),
+    poolFile: toPosixRelative(root, poolRecordFile(deps.paths)),
   };
 }
 
@@ -111,17 +114,24 @@ export async function requireNoCopiesElsewhere(
       leftHint: leftPoolHint(words),
     });
   }
-  const { flags, file } = await placeOf(deps);
+  const { flags, file, poolFile } = await placeOf(deps);
   const { abort } = words;
-  const created = createdCopies(plan).length === 0 ? "" : ", scaling.pool";
-  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers${created}, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  const created = createdCopies(plan);
+  const pool = created.length === 0 ? "" : ", scaling.pool";
+  const scaleBack = `cale back to one server: in ${file}, remove app.servers, each worker's servers${pool}, scaling.autoscale and scaling.workerAutoscale, and take each server that then runs nothing out of servers. Run \`opscrew design${flags}\`, then \`opscrew provision${flags}\`, merge its pull request and wait for the deploy to succeed. Then run \`${abort?.restart ?? words.again}\` again; add the copies back after the move.`;
+  // Only the app's own server reaches its created servers. Without it `provision` can delete them too,
+  // but it would first make a new server in place of a deleted one.
+  const lost =
+    created.length === 0 || appCopyServers(plan).length > 0
+      ? ""
+      : ` If the app's own server is gone for good, leave out \`opscrew provision\` and the deploy, which need it: commit the changed plan and merge it yourself, and delete ${listText(created.map((copy) => copy.server))} in your provider's console where they still exist. They hold no data. Then delete ${poolFile}, this computer's record of them, if it is there.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${plan.app.name} also runs on ${listText(copyWords(plan))}, and ${words.what} stops the app on its own server only: the copies there would keep writing while the data is copied, and those writes would be lost. ${words.ending ?? "Nothing was changed."}`,
     {
       hint:
         abort === undefined
-          ? `S${scaleBack}`
+          ? `S${scaleBack}${lost}`
           : `Run \`${abort.command}\` first (\`opscrew provision${flags}\` waits for the move in progress), then s${scaleBack}`,
     },
   );
@@ -213,7 +223,7 @@ export async function runningCopies(
   // A move refuses such a plan before it starts, so this is one changed since.
   if (createdCopies(plan).length > 0) {
     await requireNoCreatedCopies(deps, plan, {
-      why: "it can't tell whether a copy there would keep writing while the data is copied",
+      why: "OpsCrew can't tell whether a copy there would keep writing while the data is copied",
       again: words.again,
       hint: (file) =>
         `No move starts with such copies, so they are in the plan since. Take ${ON_DEMAND_FIELDS} out of ${file} again. If \`opscrew provision\` already ran with them, check in the provider's console that none of their servers is left. Then run \`${words.again}\` again.`,

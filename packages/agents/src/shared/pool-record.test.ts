@@ -134,6 +134,25 @@ describe("the commands that would miss servers the plan doesn't have any more", 
     });
   });
 
+  it("say what to look at when the provider listed none while app never answered", async () => {
+    const deps = await createTestPhaseDeps();
+    await writePoolRecord(deps.paths, { ...POOL_RECORD, emptied: true });
+    const words = { why: "it does nothing", again: "opscrew db promote" };
+    const byHand =
+      "If app is gone for good, look in the provider's console: once the pool's project has no server, address or disk, delete .opscrew/pool.json. Then run `opscrew db promote` again.";
+    expect(await caught(requireNoLeftPool(deps, testPlan(), words))).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "hetzner listed none of the servers OpsCrew created on demand for shop (web-9 and job-9) when OpsCrew last looked, but the server app didn't answer, and the program on it may have made some again since. OpsCrew can't tell from here, so it does nothing. Nothing was changed.",
+      hint: `If the server app answers again, run \`opscrew provision\`: it makes sure that none is left. ${byHand}`,
+    });
+    // `provision` waits for a move that is under way.
+    const leftHint = () => "Run the abort first";
+    expect(await caught(requireNoLeftPool(deps, testPlan(), { ...words, leftHint }))).toMatchObject(
+      { hint: byHand },
+    );
+  });
+
   it("promote and restore", async () => {
     const replica = await switchWorld();
     await left(replica.deps.paths);

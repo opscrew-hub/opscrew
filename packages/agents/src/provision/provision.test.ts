@@ -15,6 +15,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
+import { keepPendingRotation } from "../rotate/values-pending";
 import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { hasDeployment } from "../shared/server-address";
@@ -1334,7 +1335,8 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
     });
 
-    it("go on when provision alone runs again after their removal was cut by a restart of app", async () => {
+    /** A deployed app whose server has the program that made them. */
+    async function onApp() {
       const pool = new FakeServerPool(createdServer("web-9", 1));
       const { app, remote: poolRemote } = appWithProgram(pool);
       const remote = (host: string): RemoteExec => ({
@@ -1351,6 +1353,11 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         services: { remote, serverPool: pool },
       });
       await writePoolRecord(s.deps.paths, POOL_RECORD);
+      return { ...s, pool, app };
+    }
+
+    it("go on when provision alone runs again after their removal was cut by a restart of app", async () => {
+      const { pool, app, ...s } = await onApp();
       // The program on app doesn't go by the word of the start before: the server stays.
       pool.keeps.add("1");
       await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
@@ -1367,6 +1374,52 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       expect(pool.resources).toEqual([]);
       expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
     });
+
+    // The settings that go with them are what `rotate` and its `--undo` give the new or the old values.
+    const rotation = "b".repeat(64);
+    it.each([
+      ["this computer's", "The rotation of db in prod is unfinished"],
+      ["another computer's, which pauses the deploys", "The deploys of shop/prod are paused since"],
+      ["another computer's, which holds app", "begun on another computer"],
+    ])(
+      "stop provision before it changes anything during a rotation: %s",
+      async (which, message) => {
+        const { pool, app, ...s } = await onApp();
+        s.engine.scenario.changes = [
+          {
+            address: "module.server.hcloud_firewall.this",
+            type: "hcloud_firewall",
+            name: "this",
+            provider: "registry.opentofu.org/hetznercloud/hcloud",
+            action: "update",
+          },
+        ];
+        if (which === "this computer's") {
+          const pending = { names: ["db"], services: {}, hash: rotation };
+          await keepPendingRotation(s.deps, { ...pending, step: "started" });
+        } else if (which.endsWith("deploys")) {
+          const since = "2026-12-24T08:00:00.000Z";
+          const entry = { reason: "rotation", since, hash: rotation };
+          s.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": entry }));
+        } else {
+          app.rotation = true;
+        }
+        await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining(message),
+          hint: expect.stringContaining("`opscrew provision`"),
+        });
+        expect(s.engine.calls).not.toContain("apply");
+        expect(s.handler.requests).toEqual([]);
+        expect([app.program, app.scripts.includes("pool.remove.apply")]).toEqual([true, false]);
+        expect([pool.deleted, s.github.secrets.size, s.github.pulls]).toEqual([[], 0, []]);
+        expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+
+        const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+        expect(planned.poolPlanHash).toBeUndefined();
+        expect(planned.notChecked).toContainEqual(expect.stringContaining(message));
+      },
+    );
 
     it("are named by --plan-only, with a hash that isn't taken for the infrastructure's", async () => {
       const s = await leftBehind([]);

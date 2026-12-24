@@ -1,16 +1,26 @@
 // Feature 100, T10021 (ADR 0042, amendment of 2026-12-23, points 15 and 16): taking away the servers
 // on demand that the plan doesn't have (any more), or all of them.
+import { join } from "node:path";
 import {
   HostApplyError,
   type HostPlan,
+  POOL_EMPTIED_TEXT,
+  POOL_ROTATION_TEXT,
   parseAutoscaleFacts,
   poolDropInPath,
+  poolRecipePath,
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult, PoolResource, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
+import {
+  ADDON_ROTATION_HASH,
+  keepPendingRotation,
+  type PendingRotation,
+} from "../rotate/values-pending";
+import { accessTokenPauseHash } from "../shared/deploy-pause";
 import {
   clearPoolRecord,
   type PoolRecord,
@@ -31,10 +41,12 @@ import {
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   createdServersLine,
+  deletePoolOfLostServer,
   type PoolRemovalInput,
   previewCreatedServers,
   removeCreatedServers,
   removeLeftPoolOfSilentApp,
+  requireNoRotationNeedsPool,
 } from "./pool-removal";
 import { runProvision } from "./run";
 
@@ -42,6 +54,10 @@ const PLAN = testPlan({ deployed: true });
 const PROGRAM: Partial<CommandResult> = { stdout: "pool_program:yes\n" };
 /** The record while the program on a silent `app` may still make servers. */
 const EMPTIED: PoolRecord = { ...POOL_RECORD, emptied: true };
+
+/** The hash of a rotation's plan. */
+const ROTATION = "b".repeat(64);
+const PAUSED = { reason: "rotation", since: "2026-12-24T08:00:00.000Z", hash: ROTATION } as const;
 
 /** `app` with the program and the recipe of `location` with web-9 and job-9. */
 const installed = (location = "nbg1") =>
@@ -66,12 +82,25 @@ async function world(
     noToken?: boolean;
     /** What the provider has (default web-9). */
     resources?: readonly PoolResource[];
+    /** The credential rotation this computer has on record. */
+    rotation?: Partial<PendingRotation>;
+    /** What pauses the deploys, as GitHub says it. */
+    paused?: PoolRemovalInput["paused"];
   } = {},
 ) {
   const handler = new ScriptedApprovalHandler(() => options.approve ?? true);
   const deps = await createTestPhaseDeps({ approvalHandler: handler });
   if (options.record !== null) await writePoolRecord(deps.paths, options.record ?? POOL_RECORD);
   await recordApprovedControllerHash(deps.paths, "pool", "c".repeat(64));
+  if (options.rotation !== undefined) {
+    await keepPendingRotation(deps, {
+      names: ["db"],
+      services: {},
+      hash: ROTATION,
+      step: "started",
+      ...options.rotation,
+    });
+  }
   const app = await recordedApp(deps.paths, options.app ?? PROGRAM);
   const pool = new FakeServerPool(options.resources ?? createdServer("web-9", 1));
   const applied: HostPlan[] = [];
@@ -80,6 +109,7 @@ async function world(
     what,
     command: "opscrew provision",
     phase: "provision",
+    ...(options.paused === undefined ? {} : { paused: options.paused }),
     inspect: async () =>
       options.facts === undefined
         ? installed(options.location)
@@ -423,6 +453,228 @@ describe("removeCreatedServers", () => {
     const lists = lost.pool.lists;
     expect(await lost.run(plan, "everything")).toEqual([]);
     expect(lost.pool.lists).toBe(lists);
+  });
+});
+
+// `rotate` and its `--undo` read the created copies' settings on `app`, which the removal deletes.
+describe("while a credential rotation is unfinished", () => {
+  const HELD: Partial<CommandResult> = { stdout: "pool_program:yes\npool_held:rotation\n" };
+  const PUT_BACK =
+    /^Put opscrew\/ back as it was when the rotation began.*with scaling\.pool out of opscrew\/plan\.yaml, run/;
+
+  /** Each way OpsCrew learns of one, and what it says to do. */
+  const ways: [string, Parameters<typeof world>[0], RegExp, RegExp][] = [
+    [
+      "begun on this computer",
+      { rotation: {} },
+      /^The rotation of db in prod is unfinished/,
+      /`opscrew rotate db`.*`opscrew rotate db --undo`.*`opscrew provision`/,
+    ],
+    [
+      "on this computer that can't be undone any more",
+      { rotation: { step: "switched" }, app: HELD },
+      /^The rotation of db in prod is unfinished/,
+      /`opscrew rotate db`(?!.*--undo).*`opscrew provision`/,
+    ],
+    [
+      "of another computer, which pauses the deploys",
+      { paused: PAUSED },
+      /^The deploys of shop\/prod are paused since 2026-12-24.*begun on another computer/,
+      /^Finish or undo the rotation first, then run `opscrew provision` again\.$/,
+    ],
+    [
+      "of another computer, which holds app",
+      { app: HELD },
+      /begun on another computer/,
+      /`--undo`.*there.*`opscrew provision`/,
+    ],
+  ];
+
+  it.each(ways)("deletes nothing during one %s", async (_what, options, message, hint) => {
+    for (const record of [POOL_RECORD, null]) {
+      const w = await world({ ...options, record });
+      const refusal = {
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(message),
+        hint: expect.stringMatching(hint),
+      };
+      const said = await w.run(PLAN).catch((error) => error);
+      expect(said).toMatchObject(refusal);
+      expect(said.message).toContain("settings that the rotation still needs");
+      if (options?.rotation !== undefined) expect(said.hint).toMatch(PUT_BACK);
+      expect([w.applied, w.handler.requests, w.pool.deleted]).toEqual([[], [], []]);
+      expect(await readPoolFile(w.deps.paths)).toEqual(record ?? undefined);
+    }
+  });
+
+  it.each(ways)(
+    "says it before anything changes during one %s",
+    async (_what, options, message) => {
+      const w = await world(options);
+      await expect(requireNoRotationNeedsPool(w.deps, w.input(PLAN))).rejects.toThrow(message);
+      expect([w.applied, w.handler.requests, w.deps.reporter.text()]).toEqual([[], [], ""]);
+    },
+  );
+
+  it("names the plan of the environment it runs for", async () => {
+    const w = await world({ rotation: {}, app: HELD });
+    const plan = join(w.deps.paths.root, "opscrew", "environments", "staging", "plan.yaml");
+    const paths = { ...w.deps.paths, files: { ...w.deps.paths.files, plan } };
+    await expect(
+      requireNoRotationNeedsPool({ ...w.deps, paths }, w.input(PLAN)),
+    ).rejects.toMatchObject({
+      hint: expect.stringContaining("out of opscrew/environments/staging/plan.yaml, run"),
+    });
+  });
+
+  it.each(ways)("shows no plan during one %s", async (_what, options, message) => {
+    const w = await world(options);
+    const notChecked: string[] = [];
+    const shown = await previewCreatedServers(w.deps, { ...w.input(PLAN), notChecked });
+    expect([shown, notChecked]).toEqual([undefined, [expect.stringContaining("The deletion of")]]);
+    expect(w.deps.reporter.text()).toMatch(new RegExp(message.source.replace("^", "")));
+  });
+
+  it.each(ways)("goes on when the whole app goes during one %s", async (_what, options) => {
+    const w = await world(options);
+    expect(await w.run(PLAN, "everything")).toHaveLength(1);
+    expect(w.applied[0]?.steps[0]?.params).toMatchObject({ wholeApp: true });
+    expect(await readPoolFile(w.deps.paths)).toBe("gone");
+  });
+
+  it("goes on for one that never began, or that changes nothing of the copies'", async () => {
+    const token = { ...PAUSED, hash: accessTokenPauseHash("prod", "shop") };
+    const others: Parameters<typeof world>[0][] = [
+      { rotation: { step: "planned" } },
+      { rotation: { hash: ADDON_ROTATION_HASH, names: ["monitoring"] } },
+      { rotation: { target: "portainer" } },
+      { paused: token },
+      { paused: { reason: "rollback", since: PAUSED.since, image: "sha256:1", commit: "1" } },
+    ];
+    for (const options of others) {
+      const w = await world(options);
+      await requireNoRotationNeedsPool(w.deps, w.input(PLAN));
+      expect(await w.run(PLAN)).toHaveLength(1);
+      expect(w.applied).toHaveLength(1);
+    }
+  });
+
+  it("keeps a pool that the plan has, and asks app nothing about it", async () => {
+    const w = await world({ rotation: {} });
+    await requireNoRotationNeedsPool(w.deps, w.input(withCreatedCopies(PLAN)));
+    expect(await w.run(withCreatedCopies(PLAN))).toEqual([]);
+    expect(w.app.commands).toEqual([]);
+    // Nor does an app without one, or without a rotation, cost a question more.
+    const none = await world({ record: null });
+    await requireNoRotationNeedsPool(none.deps, none.input(PLAN));
+    expect(none.app.commands).toEqual([]);
+  });
+
+  it("deletes them from this computer when app is lost: nothing of the rotation's is there", async () => {
+    for (const app of [NO_ANSWER, NO_PROGRAM]) {
+      const w = await world({ rotation: {}, paused: PAUSED, app });
+      await requireNoRotationNeedsPool(w.deps, w.input(PLAN));
+      expect(await w.run(PLAN)).toHaveLength(1);
+      expect(w.pool.deleted).toEqual(["web-9"]);
+    }
+  });
+
+  it("leaves another reason that OpsCrew can't look to the step that needs it", async () => {
+    const denied = { exitCode: 255, stderr: "deploy@203.0.113.10: Permission denied (publickey)." };
+    const w = await world({ rotation: {}, app: denied });
+    await requireNoRotationNeedsPool(w.deps, w.input(PLAN));
+    await expect(w.run(PLAN)).rejects.toThrow("Permission denied");
+  });
+
+  it("keeps the reason that a run stopped for when app comes back meanwhile", async () => {
+    const w = await world({ app: HELD });
+    const stopped = new OpsCrewError("COMMAND_FAILED", "app didn't get ready.");
+    await expect(deletePoolOfLostServer(w.deps, w.input(PLAN), stopped)).rejects.toBe(stopped);
+  });
+
+  it("says so when it began after the approval", async () => {
+    const began = await world({
+      fails: `OpsCrew stopped: ${POOL_ROTATION_TEXT} began, so no server was deleted.`,
+    });
+    await expect(began.run(PLAN)).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /no server was deleted\. web-9 and job-9 may still cost money/,
+      ),
+      hint: expect.stringMatching(/^Finish the rotation.*--undo.*`opscrew provision` again/),
+    });
+    const later = await world({
+      fails: `OpsCrew stopped: ${POOL_EMPTIED_TEXT}, but ${POOL_ROTATION_TEXT} began.`,
+    });
+    const error = await later.run(PLAN).catch((stop) => stop);
+    expect(error.message).not.toContain("cost money");
+    expect(error.hint).toMatch(/^Finish the rotation/);
+    for (const w of [began, later]) expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
+  });
+});
+
+describe("what a removal that was cut off left on app", () => {
+  const CUT: Partial<CommandResult> = {
+    stdout: "pool_program:no\npool_gone:yes\npool_left:yes\npool_token:unknown\n",
+  };
+  const LEFT = [`pool ${poolRecipePath("shop")} 644 root ${"a".repeat(64)}`, "pool-set shop"];
+
+  it("doesn't say that deleted servers cost money when the end of it couldn't be done", async () => {
+    const w = await world({ fails: `OpsCrew stopped: ${POOL_EMPTIED_TEXT}, but app is busy.` });
+    const error = await w.run(PLAN).catch((stop) => stop);
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("busy"),
+    });
+    expect(error.message).not.toContain("cost money");
+    expect(error.hint).toMatch(/^Run `opscrew provision` again/);
+    expect(error.hint).not.toContain("controller-token");
+    expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
+  });
+
+  it.each([true, false])("goes before the record does (without the token: %s)", async (noToken) => {
+    const w = await world({ app: CUT, facts: LEFT.join("\n"), noToken, resources: [] });
+    expect(await w.run(PLAN)).toHaveLength(1);
+    expect(w.pool.lists).toBe(noToken ? 0 : 1);
+    expect(w.applied.map((plan) => plan.steps.map((step) => step.params))).toEqual([
+      [{ remove: true, app: "shop", shared: true }],
+    ]);
+    const [request] = w.handler.requests;
+    expect(request?.title).toBe("Remove what is left on app of shop's servers on demand");
+    // It deletes no server.
+    expect(request?.allowDestroy).not.toBe(true);
+    expect(await readPoolFile(w.deps.paths)).toBe("gone");
+    expect(await w.approvedPool()).toBeUndefined();
+  });
+
+  it("stays on record until it is gone", async () => {
+    const w = await world({ app: CUT, facts: LEFT.join("\n"), noToken: true, approve: false });
+    await expect(w.run(PLAN)).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(await readPoolRecord(w.deps.paths)).toEqual(POOL_RECORD);
+  });
+
+  it("is found without a record, also when only the copies' settings are left", async () => {
+    const only = { stdout: "pool_program:no\npool_left:yes\n" };
+    const w = await world({ record: null, app: only, facts: "pool-set shop" });
+    expect(await w.run(PLAN)).toHaveLength(1);
+    expect(w.applied[0]?.steps[0]?.params).toEqual({ remove: true, app: "shop", shared: false });
+    expect(w.pool.lists).toBe(0);
+    // With servers on demand in the plan those are what the copies run with.
+    const kept = await world({ record: null, app: only, facts: "pool-set shop" });
+    expect(await kept.run(withCreatedCopies(PLAN))).toEqual([]);
+    expect(kept.handler.requests).toEqual([]);
+    // And with the app its folder goes.
+    const whole = await world({ record: null, app: only, facts: "pool-set shop" });
+    expect(await whole.run(PLAN, "everything")).toEqual([]);
+  });
+
+  it("stays while a rotation may need the settings", async () => {
+    const w = await world({
+      record: null,
+      app: { stdout: "pool_program:no\npool_left:yes\npool_held:rotation\n" },
+      facts: "pool-set shop",
+    });
+    await expect(w.run(PLAN)).rejects.toThrow("settings that the rotation still needs");
+    expect(w.applied).toEqual([]);
   });
 });
 

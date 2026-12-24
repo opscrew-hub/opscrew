@@ -606,6 +606,26 @@ export const DesiredPoolSchema = PoolRecipeSchema.omit({
   controller: true,
   app: true,
   environment: true,
+}).extend({
+  /** What makes each of them one of the app's (T10020). */
+  created: z.strictObject({
+    /** The app's WireGuard interface on `app`. */
+    interface: z.string().regex(/^wg-opscrew\d{1,5}$/),
+    /** Their first-boot file, in which `app` fills in `CREATED_BOOT_FIELDS`. */
+    firstBoot: z.string().min(1),
+    servers: z
+      .array(
+        z.strictObject({
+          name: ServerNameSchema,
+          address: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){3}$/),
+          /** `app`, or a worker's name. */
+          service: z.string().regex(/^[a-z][a-z0-9-]*$/),
+        }),
+      )
+      .min(1),
+    /** Public keys of theirs that are given up: `app` makes new ones (`opscrew rotate network`). */
+    retiredKeys: z.array(z.string().regex(/^[A-Za-z0-9+/]{43}=$/)).optional(),
+  }),
 });
 export type DesiredPool = z.infer<typeof DesiredPoolSchema>;
 
@@ -622,7 +642,8 @@ const WebAutoscaleSchema = z.strictObject({
   billing: z.enum(["per-copy", "kept"]).default("kept"),
   statelessCopies: z.array(ServerNameSchema).min(1),
   minCopies: z.number().int().min(1).max(50),
-  maxCopies: z.number().int().min(2).max(50),
+  /** 1 only with `poolMode: "on-demand"`: no server is then made for a web copy. */
+  maxCopies: z.number().int().min(1).max(50),
   cooldownSeconds: z.number().int().min(60).max(86_400).default(300),
   triggers: z
     .array(
@@ -699,6 +720,13 @@ export const DesiredAutoscaleSchema = z
   .union([WebAutoscaleSchema, WorkersOnlyAutoscaleSchema])
   .superRefine((desired, ctx) => {
     const { pool } = desired;
+    if ("copies" in desired && desired.maxCopies < 2 && desired.poolMode !== "on-demand") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["maxCopies"],
+        message: 'must be at least 2, or poolMode "on-demand"',
+      });
+    }
     if ("copies" in desired && (desired.poolMode === "on-demand") !== (pool !== undefined)) {
       ctx.addIssue({
         code: "custom",
