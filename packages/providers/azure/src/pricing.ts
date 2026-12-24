@@ -3,6 +3,8 @@
  *
  * Baselines reflect published Azure retail prices in `eastus2` adjusted by region multiplier.
  * Explicitly flags Azure cost traps: NAT Gateway (~$37/mo) and Azure Front Door Standard ($35/mo).
+ * Each component's price has the parts of the network that come with it: a private endpoint, a
+ * private DNS zone, the load balancer and the addresses of Container Apps.
  */
 import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
@@ -37,17 +39,23 @@ export const AZURE_UNIT_RATES_USD = {
   containerAppsLeanMonthly: 8,
   containerAppsBalancedMonthly: 24,
   containerAppsHaMonthly: 48,
+  /**
+   * What Azure bills beside an environment in a network of its own: a Standard load balancer and two
+   * public addresses. https://learn.microsoft.com/azure/container-apps/custom-virtual-networks#managed-resources
+   */
+  containerAppsNetworkMonthly: 25.55,
   appServiceB1Monthly: 13,
   appServiceP0v3Monthly: 68,
   vmComposeB2atsMonthly: 11,
   flexiblePostgresB1msMonthly: 15,
   flexiblePostgresB2msMonthly: 52,
   flexiblePostgresD2dsSingleMonthly: 125,
-  flexiblePostgresD2dsHaMonthly: 250,
   flexibleMysqlB1msMonthly: 14,
   flexibleMysqlD2adsSingleMonthly: 125,
   managedRedisB0Monthly: 12,
-  managedRedisB1HaMonthly: 42,
+  managedRedisB1Monthly: 21,
+  privateEndpointMonthly: 7.3,
+  privateDnsZoneMonthly: 0.5,
   containerRegistryBasicMonthly: 5,
   blobStorageLrsMonthly: 1,
   blobStorageGrsMonthly: 2,
@@ -81,6 +89,73 @@ export function azureRegionMultiplier(regionId: string): number {
 
 export function regionalUsd(eastUs2Usd: number, regionId: string): number {
   return roundUsd(eastUs2Usd * azureRegionMultiplier(regionId));
+}
+
+/** What `service` costs a month in `region`; `currentUsd` for one whose price isn't listed here. */
+export function azureComponentUsd(
+  name: string,
+  service: string,
+  config: Readonly<Record<string, string | number | boolean>>,
+  currentUsd: number,
+  region: string,
+): number {
+  const rates = AZURE_UNIT_RATES_USD;
+  const priced = (monthly: number) => regionalUsd(monthly, region);
+  if (name === "network") return config.natGateway === true ? priced(rates.natGatewayMonthly) : 0;
+  if (name === "edge") {
+    return service === "azure-front-door" ? priced(rates.frontDoorStandardMonthly) : 0;
+  }
+  if (name === "compute") {
+    if (service === "app-service") {
+      return priced(
+        config.sku === "P0v3" ? rates.appServiceP0v3Monthly : rates.appServiceB1Monthly,
+      );
+    }
+    if (service === "vm-compose") return priced(rates.vmComposeB2atsMonthly);
+    if (service === "container-apps") {
+      const min = typeof config.minReplicas === "number" ? config.minReplicas : 0;
+      const copies =
+        min >= 2
+          ? rates.containerAppsHaMonthly
+          : min === 1
+            ? rates.containerAppsBalancedMonthly
+            : rates.containerAppsLeanMonthly;
+      return priced(copies + rates.containerAppsNetworkMonthly);
+    }
+  }
+  const servers = config.zoneRedundant === true ? 2 : 1;
+  if (name === "database" && service === "flexible-postgres") {
+    const server =
+      config.sku === "GP_Standard_D2ds_v5"
+        ? rates.flexiblePostgresD2dsSingleMonthly
+        : config.sku === "B_Standard_B2ms"
+          ? rates.flexiblePostgresB2msMonthly
+          : rates.flexiblePostgresB1msMonthly;
+    return priced(server * servers + rates.privateDnsZoneMonthly);
+  }
+  if (name === "database" && service === "flexible-mysql") {
+    const server =
+      config.sku === "B_Standard_B1ms" && servers === 1
+        ? rates.flexibleMysqlB1msMonthly
+        : rates.flexibleMysqlD2adsSingleMonthly;
+    return priced(server * servers + rates.privateDnsZoneMonthly);
+  }
+  const privateAddress = rates.privateEndpointMonthly + rates.privateDnsZoneMonthly;
+  if (name === "cache" && service === "managed-redis") {
+    const nodes: Readonly<Record<string, number>> = {
+      Balanced_B0: rates.managedRedisB0Monthly,
+      Balanced_B1: rates.managedRedisB1Monthly,
+    };
+    const node = nodes[String(config.sku)];
+    if (node === undefined) return currentUsd;
+    return priced(node * (config.highAvailability === true ? 2 : 1) + privateAddress);
+  }
+  if (name === "storage" && service === "blob-storage") {
+    const stored =
+      config.replication === "GRS" ? rates.blobStorageGrsMonthly : rates.blobStorageLrsMonthly;
+    return priced(stored + privateAddress);
+  }
+  return currentUsd;
 }
 
 export function estimateAzureMonthlyCost(target: AzureTarget): {

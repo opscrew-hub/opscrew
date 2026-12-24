@@ -17,6 +17,7 @@ import type {
 } from "@opscrew/plan-schema";
 import {
   AZURE_UNIT_RATES_USD,
+  azureComponentUsd,
   azureRegionFor,
   estimateAzureMonthlyCost,
   regionalUsd,
@@ -55,6 +56,8 @@ function hasService(facts: ProjectFacts, ...kinds: readonly string[]): boolean {
   return detected.some((s) => kinds.includes(s.kind));
 }
 
+const NETWORK_PRICE = `About $${Math.round(AZURE_UNIT_RATES_USD.containerAppsNetworkMonthly)} a month of the price is the load balancer and the two addresses that Azure adds for an app in a network of its own.`;
+
 function selectCompute(
   preset: AzurePreset,
   region: string,
@@ -67,7 +70,7 @@ function selectCompute(
       kind: "container-apps",
       decision: {
         service: "container-apps",
-        why: "Azure Container Apps Consumption includes 180k vCPU-s free/mo, scale-to-zero, and built-in managed HTTPS ingress.",
+        why: `Azure Container Apps Consumption includes 180k vCPU-s free/mo, scale-to-zero, and built-in managed HTTPS ingress. ${NETWORK_PRICE}`,
         alternatives: [
           {
             service: "app-service",
@@ -80,7 +83,7 @@ function selectCompute(
             whyNot: "Requires OS patching and manual container runtime upkeep.",
           },
         ],
-        monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.containerAppsLeanMonthly, region),
+        monthlyCostUsd: 0,
         config: { minReplicas: 0, maxReplicas: 3, cpu: 0.5, memoryGb: 1 },
       },
     };
@@ -90,7 +93,7 @@ function selectCompute(
       kind: "container-apps",
       decision: {
         service: "container-apps",
-        why: "Azure Container Apps Consumption with 1 warm replica avoids cold starts while scaling automatically.",
+        why: `Azure Container Apps Consumption with 1 warm replica avoids cold starts while scaling automatically. ${NETWORK_PRICE}`,
         alternatives: [
           {
             service: "app-service",
@@ -98,7 +101,7 @@ function selectCompute(
             whyNot: "Higher fixed cost for P0v3 tier with VNet integration.",
           },
         ],
-        monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.containerAppsBalancedMonthly, region),
+        monthlyCostUsd: 0,
         config: { minReplicas: 1, maxReplicas: 6, cpu: 0.5, memoryGb: 1 },
       },
     };
@@ -107,7 +110,7 @@ function selectCompute(
     kind: "container-apps",
     decision: {
       service: "container-apps",
-      why: "Zone-redundant Azure Container Apps with 2+ warm replicas for zero-downtime rolling revisions.",
+      why: `Zone-redundant Azure Container Apps with 2+ warm replicas for zero-downtime rolling revisions. ${NETWORK_PRICE}`,
       alternatives: [
         {
           service: "app-service",
@@ -115,7 +118,7 @@ function selectCompute(
           whyNot: "Requires 2x P0v3 instances for HA with slower container scale-out.",
         },
       ],
-      monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.containerAppsHaMonthly, region),
+      monthlyCostUsd: 0,
       config: { minReplicas: 2, maxReplicas: 10, cpu: 1, memoryGb: 2, zoneRedundant: true },
     },
   };
@@ -178,12 +181,6 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
           : preset === "balanced"
             ? "B_Standard_B2ms"
             : "GP_Standard_D2ds_v5";
-      const baseUsd =
-        preset === "lean"
-          ? AZURE_UNIT_RATES_USD.flexiblePostgresB1msMonthly
-          : preset === "balanced"
-            ? AZURE_UNIT_RATES_USD.flexiblePostgresB2msMonthly
-            : AZURE_UNIT_RATES_USD.flexiblePostgresD2dsHaMonthly;
       components.database = {
         service: "flexible-postgres",
         why:
@@ -191,7 +188,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
             ? "Azure Database for PostgreSQL Flexible Server with zone-redundant HA, private VNet delegation, and geo-redundant backups."
             : "Azure Database for PostgreSQL Flexible Server in a private delegated VNet subnet with automated backups.",
         alternatives: [],
-        monthlyCostUsd: regionalUsd(baseUsd, region),
+        monthlyCostUsd: 0,
         config: {
           sku,
           zoneRedundant: preset === "production-ha",
@@ -201,16 +198,11 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
       };
     } else {
       const sku = preset === "lean" ? "B_Standard_B1ms" : "GP_Standard_D2ads_v5";
-      const baseUsd =
-        preset === "lean"
-          ? AZURE_UNIT_RATES_USD.flexibleMysqlB1msMonthly
-          : AZURE_UNIT_RATES_USD.flexibleMysqlD2adsSingleMonthly *
-            (preset === "production-ha" ? 2 : 1);
       components.database = {
         service: "flexible-mysql",
         why: "Azure Database for MySQL Flexible Server in a private delegated VNet subnet with automated backups.",
         alternatives: [],
-        monthlyCostUsd: regionalUsd(baseUsd, region),
+        monthlyCostUsd: 0,
         config: {
           sku,
           zoneRedundant: preset === "production-ha",
@@ -235,12 +227,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
             "Retiring SKU (azurerm_redis_cache); blocked by OpsCrew's noRetiringRedis guardrail.",
         },
       ],
-      monthlyCostUsd: regionalUsd(
-        ha
-          ? AZURE_UNIT_RATES_USD.managedRedisB1HaMonthly
-          : AZURE_UNIT_RATES_USD.managedRedisB0Monthly,
-        region,
-      ),
+      monthlyCostUsd: 0,
       config: {
         sku: ha ? "Balanced_B1" : "Balanced_B0",
         highAvailability: ha,
@@ -255,12 +242,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
       service: "blob-storage",
       why: "Azure Blob Storage, reached only from inside the app's network (TLS 1.2+, no shared keys): the app signs in with its managed identity.",
       alternatives: [],
-      monthlyCostUsd: regionalUsd(
-        grs
-          ? AZURE_UNIT_RATES_USD.blobStorageGrsMonthly
-          : AZURE_UNIT_RATES_USD.blobStorageLrsMonthly,
-        region,
-      ),
+      monthlyCostUsd: 0,
       config: { replication: grs ? "GRS" : "LRS", publicAccess: false },
     };
   }
@@ -280,7 +262,7 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
             "Available at $0/mo if DNS stays on Cloudflare (`--set pins.keepCloudflareDns=true`).",
         },
       ],
-      monthlyCostUsd: regionalUsd(AZURE_UNIT_RATES_USD.frontDoorStandardMonthly, region),
+      monthlyCostUsd: 0,
       config: { sku: "Standard_AzureFrontDoor" },
     };
   } else {
@@ -299,6 +281,12 @@ export function designAzureTarget(input: DesignAzureInput): DesignAzureResult {
       monthlyCostUsd: 0,
       config: { frontDoor: false },
     };
+  }
+
+  // The same prices as after a later `--set`.
+  for (const [name, one] of Object.entries(components)) {
+    const { service, config, monthlyCostUsd } = one;
+    one.monthlyCostUsd = azureComponentUsd(name, service, config, monthlyCostUsd, region);
   }
 
   const target: AzureTarget = StandaloneAzureTargetSchema.parse({
