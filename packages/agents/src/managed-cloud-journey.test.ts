@@ -427,7 +427,7 @@ describe.each(["aws", "gcp"] as const)("TLS to the app's database on %s (#540)",
 });
 
 describe("a cache with TLS (#540)", () => {
-  const said = async (reads: string[], languages?: string[]) => {
+  const said = async (reads: string[], languages?: "php"[]) => {
     const { deps } = await project("aws", {
       facts: {
         ...appFacts(reads, [["redis", "ioredis"]]),
@@ -574,7 +574,7 @@ describe("a value a cloud's store doesn't take (#540)", () => {
     envVars: [
       ...(FACTS.envVars ?? []),
       { name: "SENTRY_DSN", files: ["a.ts"], clientExposed: false, secretLikely: true },
-    ],
+    ].sort((a, b) => a.name.localeCompare(b.name)),
   };
   const withValue = (id: ManagedCloudProviderId, value: string, options = {}) =>
     project(id, {

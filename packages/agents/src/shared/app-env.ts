@@ -769,9 +769,14 @@ export interface AssembleAppEnvOptions {
    * run, which win over the file, the record and a generated one and are never asked for. `held` are
    * names whose value the store has: one this computer has no value for is neither asked for nor
    * generated again, and is listed in {@link AppEnvironment.held}. A missing value is listed in
-   * {@link AppEnvironment.missing} instead of stopping the run.
+   * {@link AppEnvironment.missing} instead of stopping the run. With `noEmpty` the store takes no
+   * empty value: one of the user's for the app counts as missing.
    */
-  store?: { given: Readonly<Record<string, string>>; held: ReadonlySet<string> };
+  store?: {
+    given: Readonly<Record<string, string>>;
+    held: ReadonlySet<string>;
+    noEmpty?: boolean;
+  };
   /**
    * A preview environment's env templates instead of values (ADR 0026): each value OpsCrew would
    * generate is the preview server's placeholder in the format it needs (`previewSecret`: a
@@ -862,7 +867,17 @@ export interface AppEnvironment {
 export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<AppEnvironment> {
   const { plan } = options;
   const templates = options.previewTemplates === true;
-  const local = parseDotenv(options.dotenvText ?? "");
+  const unusable = new Set(
+    options.store?.noEmpty === true
+      ? plan.app.env.filter((variable) => !isBuildValue(variable)).map(({ name }) => name)
+      : [],
+  );
+  const usable = ([name, value]: readonly [string, string]) => value !== "" || !unusable.has(name);
+  const local = new Map([...parseDotenv(options.dotenvText ?? "")].filter(usable));
+  const keptValues =
+    options.kept === undefined
+      ? undefined
+      : Object.fromEntries(Object.entries(options.kept).filter(usable));
   const app = new Map<string, string>();
   const own = new Map<string, string>();
   const build = new Map<string, string>();
@@ -916,7 +931,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     value: string | undefined,
     users: boolean,
   ) => {
-    if (value === undefined) {
+    if (value === undefined || !usable([variable.name, value])) {
       (variable.optional === true ? defaulted : missing).push(variable.name);
       return;
     }
@@ -987,7 +1002,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     } else if (
       inStore &&
       userValue === undefined &&
-      options.kept?.[variable.name] === undefined &&
+      keptValues?.[variable.name] === undefined &&
       options.previous?.env?.[variable.name] === undefined
     ) {
       held.push(variable.name);
@@ -998,7 +1013,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       value = userValue ?? options.previous?.env?.[variable.name] ?? generate();
       if (userValue === undefined) generatedEnv[variable.name] = value;
     } else if (options.askBatch !== undefined) {
-      const keptValue = options.kept?.[variable.name];
+      const keptValue = keptValues?.[variable.name];
       pendingQuestions.push({
         variable,
         keptValue,
@@ -1014,7 +1029,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       });
       continue;
     } else if (options.ask) {
-      const keptValue = options.kept?.[variable.name];
+      const keptValue = keptValues?.[variable.name];
       const answer = await options.ask({
         name: variable.name,
         secret: variable.secret,
@@ -1029,7 +1044,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       else if ("value" in answer) value = answer.value;
     } else {
       // The values file wins; a value it lacks comes from the earlier run's.
-      value = local.get(variable.name) ?? options.kept?.[variable.name];
+      value = local.get(variable.name) ?? keptValues?.[variable.name];
       users = true;
     }
     applyResolvedValue(variable, value, users);
