@@ -334,9 +334,31 @@ describe("iniAdapter patching", () => {
       const field = int("/Other/D");
       expect(iniAdapter.read(parsed(before), [field])).toMatchObject([{ state: "missing" }]);
       expect(patch(before, { "/Other/D": 1 }, [field])).toEqual({ code: "unsupported-content" });
-      // Another section still has its place, and so has a header's own exact one.
+      // Another section still has its place.
       expect(patched(before, { "/New/D": 1 }, [int("/New/D")])).toBe(`${before}\n[New]\nD=1\n`);
-      expect(patched(`[Other]\n${before}`, { "/Other/D": 1 }, [field])).toContain("[Other]\nD=1\n");
+    });
+
+    it("goes to the header that names it exactly, when there is one", () => {
+      const field = int("/Other/D");
+      expect(patched("[Other]\n[ Other ]\n", { "/Other/D": 1 }, [field])).toBe(
+        "[Other]\nD=1\n[ Other ]\n",
+      );
+    });
+
+    it("leaves alone the keys after a header with a note, which may be in either section", () => {
+      const before = "[S]\na=1\n[Other] ; note=1\nC=1\n[T]\nt=1\n";
+      const both = [int("/S/a"), int("/S/C"), int("/Other/C"), int("/S/d"), int("/T/t")];
+      expect(iniAdapter.read(parsed(before), both).map(({ state }) => state)).toEqual([
+        ...["set", "invalid", "invalid", "missing", "set"],
+      ]);
+      for (const pointer of ["/S/C", "/Other/C", "/S/d"]) {
+        expect(patch(before, { [pointer]: 2 }, both), pointer).toEqual({
+          code: "unsupported-content",
+        });
+      }
+      expect(patched(before, { "/S/a": 2, "/T/t": 3 }, both)).toBe(
+        "[S]\na=2\n[Other] ; note=1\nC=1\n[T]\nt=3\n",
+      );
     });
 
     it("leaves a file alone whose header has a note and no =", () => {
