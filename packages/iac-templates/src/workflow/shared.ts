@@ -842,7 +842,10 @@ export const RELEASE_LOG = "release.log";
  */
 export const MOVE_WAITING = APP_MARKERS.move.file;
 
-/** What {@link MOVE_WAITING} says once the move copied the app's data. */
+/**
+ * What {@link MOVE_WAITING} says once the move copied the app's data, or from the start when it
+ * copies none: then until the switch.
+ */
 export const MOVE_COPIED = "copied";
 
 /**

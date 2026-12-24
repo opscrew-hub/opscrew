@@ -169,6 +169,47 @@ export function parseHold(text: string): AppHold {
   return { by: "unknown" };
 }
 
+/** Why a deploy run put nothing live: the word its `opscrew-deployed:` line says (#509). */
+export type NotDeployedReason = "waiting" | "paused" | "held";
+
+/** The markers that stop a deploy. */
+type DeployMarker = {
+  [K in AppMarkerName]: "deploys" extends (typeof APP_MARKERS)[K]["stops"][number] ? K : never;
+}[AppMarkerName];
+
+/**
+ * The word for each marker of {@link APP_MARKERS} that stops a deploy, for the hold by who holds
+ * the app; `null` where the deploy fails, which has no word.
+ */
+export const NOT_DEPLOYED_REASONS = {
+  hold: {
+    restore: "held",
+    rotation: "held",
+    move: "waiting",
+    promotion: "held",
+    unknown: "held",
+  },
+  move: "waiting",
+  paused: "paused",
+  locked: null,
+  canary: null,
+} as const satisfies Record<
+  DeployMarker,
+  NotDeployedReason | Record<AppHold["by"], NotDeployedReason> | null
+>;
+
+/**
+ * The sh `case` that runs `say(reason)` with the word of the hold in the variable `held`: `held `
+ * and the text of {@link HOLD_FILE}, as the deploy's scripts read it.
+ */
+export function holdReasonCase(held: string, say: (reason: NotDeployedReason) => string): string {
+  const { unknown, ...known } = NOT_DEPLOYED_REASONS.hold;
+  const own = Object.entries(known)
+    .filter(([, reason]) => reason !== unknown)
+    .map(([by, reason]) => `"held ${by} "*) ${say(reason)} ;; `);
+  return `case "$${held}" in ${own.join("")}*) ${say(unknown)} ;; esac`;
+}
+
 /** What {@link HOLD_FILE} says while a move or a promotion with this id holds the app. */
 export function holdLine(by: "move" | "promotion", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
