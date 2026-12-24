@@ -12,7 +12,8 @@
  *   holds data, byte-and-file-count verification, rollback on any pre-removal failure, a record
  *   (`.crypt-move`) that any later run goes on from after an interruption, preservation of feature
  *   079's `.stopped` state, and full cleanup on move-out. The move in leaves the `encryption` hold
- *   (`@opscrew/core`'s table), which the first deploy of the encrypted plan ends;
+ *   (`@opscrew/core`'s table), which the first deploy of the encrypted plan ends, and that plan's
+ *   `snapshot.sh`, which refuses to end it;
  * - {@link applyCryptMoveIn} and {@link applyCryptMoveOut}: enforce plan hash, typed confirmation,
  *   `allowDestroy` (for out), and Compose digest before running on the server.
  */
@@ -110,6 +111,8 @@ export const CryptMoveInputSchema = z.strictObject({
   snapshotsBytes: z.int().nonnegative().default(0),
   anonymous: z.array(AnonymousVolumeSchema).default([]),
   composeYaml: z.string().min(1),
+  /** The `snapshot.sh` of the plan the app moves to; empty when it has none. */
+  snapshotScript: z.string(),
 });
 export type CryptMoveInput = z.input<typeof CryptMoveInputSchema>;
 
@@ -130,6 +133,7 @@ export const CryptMovePlanSchema = z.strictObject({
   downtimeEstimateMinutes: z.int().min(1),
   backupNotice: z.string().min(1),
   composeSha256: Sha256Schema,
+  snapshotScriptSha256: Sha256Schema,
   summary: z.string().min(1),
 });
 export type CryptMovePlan = z.infer<typeof CryptMovePlanSchema>;
@@ -154,8 +158,8 @@ export function aboutSize(bytes: number): string {
 
 /**
  * Deterministic SHA-256 hash of what a {@link CryptMovePlan} does: which data goes where, and the
- * Compose file it switches to. The sizes, and the texts that name them, are left out: they change
- * while the app runs, and the approval would be void before it is given.
+ * Compose file and the `snapshot.sh` it switches to. The sizes, and the texts that name them, are
+ * left out: they change while the app runs, and the approval would be void before it is given.
  */
 export function cryptMovePlanHash(plan: CryptMovePlan): string {
   const {
@@ -187,6 +191,7 @@ function buildMovePlan(
   const allowDestroy = direction === "out";
   const confirmPhrase = direction === "in" ? `${input.app}-encrypt` : `${input.app}-encryption`;
   const composeSha256 = sha256Hex(input.composeYaml);
+  const snapshotScriptSha256 = sha256Hex(input.snapshotScript);
 
   const itemLines =
     items.length === 0
@@ -213,6 +218,7 @@ function buildMovePlan(
   const summary = [
     `${heading}:`,
     ...itemLines,
+    "OpsCrew's own files in the app's folder change with it: compose.yaml and snapshot.sh.",
     `Estimated downtime: about ${downtimeEstimateMinutes} ${downtimeEstimateMinutes === 1 ? "minute" : "minutes"} (estimate based on ${aboutSize(totalBytes)} at 100 MB/s).`,
     `Notice: ${CRYPT_MOVE_BACKUP_NOTICE}.`,
     `Confirmation required: type "${confirmPhrase}"${allowDestroy ? " (destroy-class change: requires allowDestroy)" : ""}.`,
@@ -233,6 +239,7 @@ function buildMovePlan(
     downtimeEstimateMinutes,
     backupNotice: CRYPT_MOVE_BACKUP_NOTICE,
     composeSha256,
+    snapshotScriptSha256,
     summary,
   });
   return { plan, planHash: cryptMovePlanHash(plan) };
@@ -247,6 +254,12 @@ export function planCryptMoveIn(input: CryptMoveInput): { plan: CryptMovePlan; p
 export function planCryptMoveOut(input: CryptMoveInput): { plan: CryptMovePlan; planHash: string } {
   return buildMovePlan("out", input);
 }
+
+/** The app's own proxy in a Compose file that OpsCrew rendered, which 0.2.12 and older had not. */
+const APP_PROXY_LINE = "^  app-proxy:";
+const SHARED_PROXY_FN = `shared_proxy() {
+  [ -f "$APP_DIR/compose.yaml" ] && ! grep -q '${APP_PROXY_LINE}' "$APP_DIR/compose.yaml"
+}`;
 
 const FAIL = `fail() {
   echo "opscrew: $1" >&2 || true
@@ -481,6 +494,40 @@ start_app() {
   [ "$_aimed" = yes ]
 }
 
+SCRIPT="$APP_DIR/snapshot.sh"
+SCRIPT_BACKUP="$SCRIPT.crypt-move.bak"
+# Keeps the script a move in replaces, once: a later run finds the new one there. An empty file says
+# that there was none.
+keep_script() {
+  [ ! -e "$SCRIPT_BACKUP" ] || return 0
+  if [ -f "$SCRIPT" ]; then
+    cp -a "$SCRIPT" "$SCRIPT.crypt-new" || return 1
+  else
+    : > "$SCRIPT.crypt-new" || return 1
+  fi
+  to_disk
+  mv -f "$SCRIPT.crypt-new" "$SCRIPT_BACKUP"
+}
+# As a deploy uploads it: its owner is the app folder's, the deploy user.
+put_script() {
+  if [ -z "$_SCRIPT_B64" ]; then
+    rm -f "$SCRIPT"
+    return
+  fi
+  printf '%s' "$_SCRIPT_B64" | base64 -d > "$SCRIPT.crypt-new" || return 1
+  [ "$(sha256sum "$SCRIPT.crypt-new" | cut -d ' ' -f 1)" = "$SCRIPT_SHA256" ] || return 1
+  chmod 0600 "$SCRIPT.crypt-new" && chown "$(stat -c %u:%g "$APP_DIR")" "$SCRIPT.crypt-new" || return 1
+  to_disk
+  mv -f "$SCRIPT.crypt-new" "$SCRIPT"
+}
+old_script() {
+  if [ -s "$SCRIPT_BACKUP" ]; then
+    mv -f "$SCRIPT_BACKUP" "$SCRIPT"
+  elif [ -e "$SCRIPT_BACKUP" ]; then
+    rm -f "$SCRIPT" && rm -f "$SCRIPT_BACKUP"
+  fi
+}
+
 # The app's data is in the volume, but the branch may still have the workflow that knows nothing of
 # it, and its deploy would start the app empty. This holds the app until the encrypted plan's.
 write_hold() {
@@ -553,10 +600,14 @@ undo() {
     if [ "$switched" = yes ]; then
       if [ -f "$BACKUP" ]; then mv -f "$BACKUP" "$APP_DIR/compose.yaml" || return 0; else rm -f "$APP_DIR/compose.yaml" || return 0; fi
     fi
-    if [ "$DIRECTION" = in ]; then release_app && hold_below clear || true; fi
-    start_app >/dev/null 2>&1 || true
-    if [ "$unit_active" = yes ]; then systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true; fi
+    if [ "$DIRECTION" = in ]; then
+      # Before the hold goes, which the old script would end.
+      old_script || return 0
+      release_app && hold_below clear || true
+    fi
     after="OpsCrew took back what it had copied, and the app is as it was before."
+    start_app >/dev/null 2>&1 || after="OpsCrew took back what it had copied, so the app's data is where it was before. But the app did not start properly there either: see what is wrong with opscrew status, then deploy it again."
+    if [ "$unit_active" = yes ]; then systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true; fi
   elif [ "$SIDE" = "$TO" ]; then
     after="OpsCrew took back what it had copied. The app stays stopped, because its compose.yaml already names the place the data was to move to. Run the command again to move the data and start it."
   else
@@ -567,7 +618,7 @@ undo() {
   each_item empty_copy
   if [ "$volume_snapshots_stale" = yes ]; then empty_folder "$VSNAP" || left=yes; fi
   [ "$left" = no ] || return 0
-  rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new" && rm -f "$MOVE_FILE" || true
+  rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new" "$SCRIPT.crypt-new" && rm -f "$MOVE_FILE" || true
 }
 
 copy_item() {
@@ -633,6 +684,9 @@ _COMPOSE_B64=''
 IFS= read -r _COMPOSE_B64 || true
 [ -n "$_COMPOSE_B64" ] || fail "Missing compose.yaml payload on standard input." 2
 [ "$(printf '%s' "$_COMPOSE_B64" | base64 -d 2>/dev/null | sha256sum | cut -d ' ' -f 1)" = "$COMPOSE_SHA256" ] || fail "compose.yaml SHA-256 does not match the approved plan." 2
+_SCRIPT_B64=''
+IFS= read -r _SCRIPT_B64 || true
+[ "$(printf '%s' "$_SCRIPT_B64" | base64 -d 2>/dev/null | sha256sum | cut -d ' ' -f 1)" = "$SCRIPT_SHA256" ] || fail "snapshot.sh SHA-256 does not match the approved plan." 2
 
 # A connection that breaks doesn't stop the move.
 trap '' HUP PIPE
@@ -646,7 +700,13 @@ flock -w 120 8 || fail "Could not acquire $LOCK_FILE within 120 seconds."
 if ${otherHoldTest("$APP_DIR")}; then fail "${HELD_MESSAGE}"; fi
 ${APP_WAITS_FNS}
 # A canary is no container that Compose starts again, and the proxy sends it a part of the traffic.
-if canary_runs "$APP"; then fail "A canary takes part of the app's traffic, so nothing was changed. Finish it with opscrew canary promote or end it with opscrew canary abort, then run the command again."; fi`;
+if canary_runs "$APP"; then fail "A canary takes part of the app's traffic, so nothing was changed. Finish it with opscrew canary promote or end it with opscrew canary abort, then run the command again."; fi
+# An app that OpsCrew 0.2.12 or older deployed is behind the server's own proxy, which only a deploy
+# moves on to the app's.
+${SHARED_PROXY_FN}
+if [ "$DIRECTION" = in ] && [ "$(printf '%s' "$_COMPOSE_B64" | base64 -d | grep -c '${APP_PROXY_LINE}')" != 0 ] && shared_proxy; then
+  fail "The app still runs behind the server's shared proxy, as OpsCrew 0.2.12 and older deployed it, so nothing was changed. Turn encryption off in the plan and deploy it once with this version, then turn encryption on again."
+fi`;
 
 /** {@link MOVE_HEAD}'s second part, once `$opened` says whether the volume is open. */
 const MOVE_COPY = `was_stopped=no
@@ -718,6 +778,7 @@ if any copy || [ "$need_switch" = yes ]; then
   if [ "$need_switch" = yes ]; then
     if [ "$DIRECTION" = in ]; then
       hold_app || { undo; fail "Could not hold the app's deploys until the pull request that turns encryption on is merged. $after"; }
+      keep_script && put_script || { undo; fail "Could not write the new snapshot.sh. $after"; }
     fi
     switch_compose || { undo; fail "Could not write the new compose.yaml. $after"; }
   fi
@@ -758,6 +819,7 @@ function moveParams(plan: CryptMovePlan): Record<string, string> {
     MARKER: cryptMarkerText(plan.app),
     CONFIG_PATH: cryptConfigPath(plan.app),
     COMPOSE_SHA256: plan.composeSha256,
+    SCRIPT_SHA256: plan.snapshotScriptSha256,
     UNIT_NAME: cryptUnitName(plan.app),
     LOCK_FILE: cryptLockPath(plan.app),
     DIRECTION: plan.direction,
@@ -828,7 +890,7 @@ if [ "$SIDE" = "$TO" ] || [ "$switched" = yes ]; then
   each_item clean_source
   rmdir "$DATA_DIR" 2>/dev/null || true
 fi
-rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new"
+rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new" "$SCRIPT_BACKUP" "$SCRIPT.crypt-new"
 
 # 4. The snapshots, while the app runs.
 snapshots_left="The app's data is in the encrypted volume, but its snapshots could not be moved: they are still unencrypted on the server's disk. Run the command again."
@@ -914,7 +976,8 @@ if [ "$m_dir $m_phase" != "out switched" ]; then
   if [ "$m_dir" = out ]; then KEYS=$(moved_keys); fi
   mark switched || fail "The app runs on its data on the server's disk, but OpsCrew could not write $MOVE_FILE. Run the command again: it finishes the move."
 fi
-rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new"
+put_script || fail "The app runs on its data on the server's disk, but OpsCrew could not write its snapshot.sh. Run the command again."
+rm -f "$BACKUP" "$APP_DIR/compose.yaml.crypt-new" "$SCRIPT_BACKUP" "$SCRIPT.crypt-new"
 release_app || fail "The app runs on its data on the server's disk, but OpsCrew could not end the hold that waits for the encrypted deploy. Run the command again."
 
 # 4. The snapshots, while the app runs.
@@ -984,11 +1047,21 @@ export interface ApplyCryptMoveOptions {
   approvedHash: string;
   confirmPhrase: string;
   composeYaml: string;
+  snapshotScript: string;
   /** Required (`true`) when applying a move-out plan (destroy-class). */
   allowDestroy?: boolean;
   /** Pinned image used when the login becomes root through Docker (ADR 0022). */
   rootImage?: string;
   timeoutMs?: number;
+}
+
+/** What both scripts read on standard input: each file in Base64 on a line of its own. */
+export function cryptMoveInput(
+  files: Pick<ApplyCryptMoveOptions, "composeYaml" | "snapshotScript">,
+): string {
+  return [files.composeYaml, files.snapshotScript]
+    .map((text) => `${Buffer.from(text, "utf8").toString("base64")}\n`)
+    .join("");
 }
 
 async function applyMove(
@@ -1030,9 +1103,16 @@ async function applyMove(
       { hint: "Make a fresh move plan from the current rendered compose.yaml." },
     );
   }
+  if (sha256Hex(options.snapshotScript) !== valid.snapshotScriptSha256) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The supplied snapshot.sh does not match the digest approved in the move plan.",
+      { hint: "Make a fresh move plan from the current rendered snapshot.sh." },
+    );
+  }
   const script =
     direction === "in" ? renderCryptMoveInScript(valid) : renderCryptMoveOutScript(valid);
-  const input = `${Buffer.from(options.composeYaml, "utf8").toString("base64")}\n`;
+  const input = cryptMoveInput(options);
   const res = await runAsRoot(remote, script, {
     input,
     rootImage: options.rootImage,
@@ -1082,6 +1162,8 @@ export interface CryptMoveInventory {
   anonymous: AnonymousVolume[];
   /** The unfinished move, as `.crypt-move` records it. */
   marker?: { direction: "in" | "out"; phase: "copying" | "switching" | "switched" };
+  /** Only `in`: the app is still behind the server's shared proxy, as 0.2.12 and older had it. */
+  sharedProxy?: true;
   /** Only `out`: the volume is locked, and still needed. */
   locked: boolean;
   /** When the newest file of a path was last written, in seconds since 1970. */
@@ -1132,7 +1214,7 @@ if [ -n "$m_dir" ]; then printf 'marker\\t%s\\t%s\\n' "$m_dir" "$m_phase"; fi`;
  * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines, and for
  * each that holds a file `holds\t<path>`, or `stale\t<path>\t<partial|old>` when an interrupted
  * move left it (with `finish\t<path>` where it is only to be removed), and `anonymous\t<service>\t<path>`
- * for a volume without a name that holds files.
+ * for a volume without a name that holds files. `shared-proxy`: the app has no proxy of its own.
  */
 export function renderCryptMoveInventoryScript(app: string, direction: "in" | "out"): string {
   const name = CryptAppNameSchema.parse(app);
@@ -1191,7 +1273,9 @@ elif real_folder "$SNAP"; then
   note_snapshots "$SNAP"
 fi
 [ ! -e "$SNAP_NEW" ] || printf 'stale\\t%s\\tpartial\\n' "$SNAP_NEW"
-note_anonymous`,
+note_anonymous
+${SHARED_PROXY_FN}
+if shared_proxy; then echo shared-proxy; fi`,
       { tolerant: true },
     );
   }
@@ -1270,6 +1354,7 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
   const finish = new Set<string>();
   let marker: CryptMoveInventory["marker"];
   let locked = false;
+  let sharedProxy = false;
   let snapshotsBytes = 0;
   const unreadable = (what: string) =>
     new OpsCrewError(
@@ -1319,6 +1404,8 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
       anonymous.set(`${first} ${second}`, found.data);
     } else if (kind === "marker") {
       marker = InventoryMarkerSchema.parse({ direction: first, phase: second });
+    } else if (kind === "shared-proxy") {
+      sharedProxy = true;
     } else if (kind === "locked") {
       locked = true;
     }
@@ -1330,6 +1417,7 @@ export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
     stale,
     anonymous: [...anonymous.keys()].sort().flatMap((key) => anonymous.get(key) ?? []),
     ...(marker === undefined ? {} : { marker }),
+    ...(sharedProxy ? { sharedProxy } : {}),
     locked,
     newest,
   };

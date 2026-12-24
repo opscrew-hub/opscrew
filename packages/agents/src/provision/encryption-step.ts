@@ -15,7 +15,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { githubEnvironment, IMAGES, runtimeDir } from "@opscrew/iac-templates";
+import { githubEnvironment, IMAGES, runtimeDir, snapshotScript } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import { repositoryCheckSettings } from "../check/settings";
 import type { PhaseDeps } from "../context";
@@ -141,6 +141,23 @@ export async function refuseDataVolumeDeletion(
   );
 }
 
+/**
+ * Stops a move into the volume of an app that is still behind the server's shared proxy, as OpsCrew
+ * 0.2.12 and older deployed it: only a deploy gives it its own proxy, which has to find it after the
+ * move. Before the container is set up, so that turning encryption off again has nothing to undo.
+ * @throws OpsCrewError `PHASE_PRECONDITION`
+ */
+function requireOwnProxy(app: string, compose: string, command: string, flags: string): void {
+  if (!/^ {2}app-proxy:/m.test(compose)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${app} still runs behind the server's shared proxy, as OpsCrew 0.2.12 and older deployed it, so OpsCrew can't move its data into an encrypted volume yet. Nothing was changed on the server.`,
+    {
+      hint: `Deploy it once with this version first: run \`opscrew design --no-encrypt-data${flags}\`, then \`${command}\`, and merge the pull request it opens. Once that deploy has finished, turn encryption on again.`,
+    },
+  );
+}
+
 const NOTHING: DataEncryptionStepResult = { hostPlans: [], approvals: [], applied: false };
 
 /**
@@ -156,6 +173,8 @@ export async function dataEncryptionStep(
 ): Promise<DataEncryptionStepResult> {
   const { plan, ownRun, files } = input;
   const compose = files.find((file) => file.path === `${runtimeDir(plan)}/compose.yaml`)?.content;
+  const script = snapshotScript(plan);
+  const scriptText = script.length === 0 ? "" : `${script.join("\n")}\n`;
   const enabled = plan.dataEncryption !== undefined;
   const rebuilt = enabled
     ? rebuiltDatabaseSentence(plan.deployment.postgresDataGenerations)
@@ -260,6 +279,7 @@ export async function dataEncryptionStep(
       anonymous: inventory.anonymous,
       interrupted: inventory.marker !== undefined,
       composeYaml: compose as string,
+      snapshotScript: scriptText,
     });
     const key = removed.unlockKeyRemoved;
     return {
@@ -289,7 +309,11 @@ export async function dataEncryptionStep(
     // Whatever earlier runs did or the plan records: what is on the server's disk decides.
     const plain = await inspectCryptMoveInventory(remote, app, "in", ROOT_IMAGE);
     if (plain.filled.length > 0 || plain.stale.length > 0 || plain.marker !== undefined) {
-      moveIn = { ...plain, composeYaml: compose };
+      if (plain.sharedProxy === true) {
+        const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+        requireOwnProxy(app, compose, input.command, flags);
+      }
+      moveIn = { ...plain, composeYaml: compose, snapshotScript: scriptText };
     }
   }
   const result = await provisionDataEncryption(deps, {

@@ -390,6 +390,7 @@ export {
   CryptMoveItemSchema,
   type CryptMovePlan,
   CryptMovePlanSchema,
+  cryptMoveInput,
   cryptMovePlanHash,
   estimateCryptMoveMinutes,
   inspectCryptMoveInventory,

@@ -438,7 +438,7 @@ const MOVE_SIZE_NOTE =
  * the first one of the encrypted plan ends.
  */
 const mergeFirst = (command: string) =>
-  `Merge the pull request that turns encryption on (\`${command}\` opens it) before you do anything else with the app. Until its deploy has finished, OpsCrew holds the app: a deploy of the version before it stops and changes nothing, since it would start the app without its data, and so do a restore, a credential rotation and automatic scaling. The app keeps running, and \`opscrew stop\`, \`start\` and \`restart\` work.`;
+  `Merge the pull request that turns encryption on (\`${command}\` opens it) before you do anything else with the app. Until its deploy has finished, OpsCrew holds the app: a deploy of the version before it stops and changes nothing, since it would start the app without its data, and so do a restore, a credential rotation and automatic scaling. No snapshots are taken until then, the scheduled ones included. The app keeps running, and \`opscrew stop\`, \`start\` and \`restart\` work.`;
 
 /** Said when the move goes on where an interrupted one stopped. */
 const MOVE_GOES_ON_NOTE =
@@ -446,7 +446,7 @@ const MOVE_GOES_ON_NOTE =
 
 /** What the server's disk holds that a move into the volume brings in or clears away. */
 type PlainData = Pick<CryptMoveInventory, "items"> &
-  Partial<Omit<CryptMoveInventory, "items">> & { composeYaml: string };
+  Partial<Omit<CryptMoveInventory, "items">> & { composeYaml: string; snapshotScript: string };
 
 /** Runs an approved move, with the way back to the older copy when it only finishes one. */
 async function runMove(move: Promise<void>, plan: CryptMovePlan, command: string): Promise<void> {
@@ -743,7 +743,8 @@ export async function provisionDataEncryption(
         const now = await inspectCryptMoveInventory(input.remote, app, "in", {
           rootImage: IMAGES.caddy.ref,
         });
-        moveIn = { ...now, composeYaml: moveIn.composeYaml };
+        const { composeYaml, snapshotScript } = moveIn;
+        moveIn = { ...now, composeYaml, snapshotScript };
       }
       await requireEmptyVolume();
     }
@@ -754,6 +755,7 @@ export async function provisionDataEncryption(
       snapshotsBytes: moveIn.snapshotsBytes ?? 0,
       anonymous: [...(moveIn.anonymous ?? [])],
       composeYaml: moveIn.composeYaml,
+      snapshotScript: moveIn.snapshotScript,
     });
     const summary = [
       planned.plan.summary,
@@ -787,6 +789,7 @@ export async function provisionDataEncryption(
         approvedHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
         composeYaml: moveIn.composeYaml,
+        snapshotScript: moveIn.snapshotScript,
         rootImage: IMAGES.caddy.ref,
       });
       await runMove(move, planned.plan, input.command);
@@ -904,6 +907,8 @@ export interface RemoveDataEncryptionInput extends RemoveUnlockAccessInput {
   snapshotsBytes?: number;
   anonymous?: CryptMoveInventory["anonymous"];
   composeYaml: string;
+  /** The plan's `snapshot.sh`; empty when it has none. */
+  snapshotScript: string;
   /** An earlier move was interrupted, and this one goes on from there. */
   interrupted?: boolean;
 }
@@ -937,6 +942,7 @@ export async function removeDataEncryption(
     snapshotsBytes: input.snapshotsBytes ?? 0,
     anonymous: [...(input.anonymous ?? [])],
     composeYaml: input.composeYaml,
+    snapshotScript: input.snapshotScript,
   });
   const details = [
     planned.plan.summary,
@@ -978,6 +984,7 @@ export async function removeDataEncryption(
     allowDestroy: true,
     confirmPhrase: planned.plan.confirmPhrase,
     composeYaml: input.composeYaml,
+    snapshotScript: input.snapshotScript,
     rootImage: IMAGES.caddy.ref,
   });
   await runMove(move, planned.plan, input.command);
