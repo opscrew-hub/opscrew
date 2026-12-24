@@ -24,11 +24,13 @@ import {
   box,
   failed,
   noteChange,
+  outOfDate,
   type PortainerPlace,
   partlyChanged,
   portainerPlace,
   readStopped,
-  saveStopped,
+  saveWhole,
+  settleStopped,
   stackContainers,
 } from "../snapshot/portainer";
 import {
@@ -145,7 +147,10 @@ export interface DataHold {
   mark?: RestoredMark;
   /** What a restore left partly changed ({@link partlyChanged}): no version starts on it. */
   partly?: ReturnType<typeof partlyChanged>;
-  /** That says so still although the data is whole again, after a cut: {@link clearStaleHold}. */
+  /**
+   * That says so still although it no longer counts, after a cut or once somebody ran the app on
+   * that data: {@link clearStaleHold}.
+   */
   stale?: true;
 }
 
@@ -158,18 +163,18 @@ export async function readHold(run: RollbackRun): Promise<DataHold> {
   if (reached?.exists !== true) return {};
   const { place } = reached;
   const mark = await readMarkIn(place);
-  const { parts, marked } = await readStopped(place, await stackContainers(place));
+  const stopped = await readStopped(place, await stackContainers(place));
+  const { parts } = stopped;
   return {
     ...(mark === undefined ? {} : { mark }),
     ...(parts.size === 0 ? {} : { partly: partlyChanged(run, parts) }),
-    ...(marked && parts.size === 0 ? { stale: true as const } : {}),
+    ...(parts.size === 0 && outOfDate(stopped) ? { stale: true as const } : {}),
   };
 }
 
 /** Takes back {@link DataHold.stale}, which would stop the rollback's run. */
 export async function clearStaleHold(run: RollbackRun): Promise<void> {
-  const place = await portainerPlace(snapshotRunOf(run));
-  await saveStopped(place, await readStopped(place, await stackContainers(place)));
+  await settleStopped(await portainerPlace(snapshotRunOf(run)));
 }
 
 /**
@@ -287,6 +292,8 @@ export function portainerRestore(
         },
       });
       restore.saved = saved;
+      /** The mark says that the data is the target's, whole. */
+      let wholeMarked = false;
       try {
         await putBack(snap, place, parts, hex, ran, stopped, emptyParts(snapshot.about));
         // Whole now: the keep rollback to the target may go ahead on it, whatever the run does.
@@ -295,13 +302,21 @@ export function portainerRestore(
           markScript({ image: images.target, wayOut: wayOut(run, saved), restored: true }),
         );
         if (whole.exitCode !== 0) throw failed(`mark the data for ${words}`, whole.exitCode);
+        wholeMarked = true;
         // Until this is noted, the target would not start either. The app stays noted as stopped,
         // for the undo or the mark's way out.
-        stopped.parts.clear();
-        await saveStopped(place, stopped);
+        await saveWhole(place, stopped);
       } catch (error) {
         const said = errorMessage(error);
         try {
+          if (wholeMarked) {
+            // No longer, once the copy starts to go back.
+            const partly = await box(
+              place,
+              markScript({ image: images.target, wayOut: wayOut(run, saved) }),
+            );
+            if (partly.exitCode !== 0) throw failed(`mark the data for ${words}`, partly.exitCode);
+          }
           await putBack(snap, place, parts, saved, before, stopped, empty);
           // Only once the copy is back.
           const unmarked = await box(place, UNMARK);
@@ -459,8 +474,7 @@ export async function undoPortainerRestore(
       throw failed(`${onBranch ? "remove" : "rewrite"} ${RESTORED_IMAGE_FILE}`, unmarked.exitCode);
     }
     // Whole again, and noted so before the app starts: until then no version would.
-    stopped.parts.clear();
-    await saveStopped(place, stopped);
+    await saveWhole(place, stopped);
   } catch (error) {
     await audit(run, `the put-back of ${saved} failed`);
     throw putBackFailed(run, "The rollback", errorMessage(error), saved);

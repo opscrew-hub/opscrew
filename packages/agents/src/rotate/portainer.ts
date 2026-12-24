@@ -9,10 +9,16 @@
  * (`withDeploysPausedUntilDone`: still paused after a failure, until the rotation or its undo is
  * run to its end). OpsCrew changes nothing else in Portainer and never its host.
  */
+import { dockerClient } from "@opscrew/connector-docker";
 import type { PortainerClient } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
-import { portainerStackName, portainerTarget } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import {
+  portainerSnapshotsVolume,
+  portainerStackName,
+  portainerTarget,
+  snapshotParts,
+} from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { withDeploysPausedUntilDone } from "../move/deploys";
@@ -29,6 +35,7 @@ import { type AppEnvironment, dotenvLine, parseDotenv } from "../shared/app-env"
 import { gitClient } from "../shared/github";
 import { portainerClientFor } from "../shared/portainer-stacks";
 import { hidePortainerAddress } from "../shared/server-address";
+import { partlyChanged, placeOf, readStopped, stackContainers } from "../snapshot/portainer";
 import { withAppRecord } from "./app-values";
 import {
   boundHash,
@@ -46,6 +53,39 @@ export interface PortainerRotationServices {
   provision?: ProvisionServices;
   /** Docker on the environment through Portainer's proxy (default: the recorded Portainer's). */
   docker?: Pick<PortainerClient, "listContainers" | "containerExec" | "containerInspect">;
+}
+
+/**
+ * Refuses to rotate, or to undo it, while a restore's data is partly changed in the app's stack
+ * (#571): both set the stack up again, whose own check then keeps the app from starting, with the
+ * services' values changed and the deploys paused.
+ */
+async function requireWholeData(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  client: PortainerClient,
+  provision: ProvisionServices,
+  recorded: readonly string[],
+): Promise<void> {
+  const { environmentId } = portainerTarget(plan.target);
+  if (snapshotParts(plan).length === 0) return;
+  const volume = portainerSnapshotsVolume(plan);
+  const volumes = await client.listVolumes(environmentId);
+  if (!volumes.some(({ name }) => name === volume)) return;
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
+  const docker = dockerClient(
+    provision.docker?.(APP_SERVER) ?? client.dockerProxyTransport(environmentId),
+  );
+  const place = placeOf(client, docker, { plan, recorded, flags });
+  const { parts } = await readStopped(place, await stackContainers(place));
+  if (parts.size === 0) return;
+  const { what, commands, older, keep } = partlyChanged(place, parts);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${what} ${WHERE}, and no version may start on it, so OpsCrew does not rotate: the app would not start with the new values. Nothing was changed.`,
+    { hint: `Run ${commands} first, then rotate again. ${older} ${keep}` },
+  );
 }
 
 /** Where it runs, in the plan's and the reporter's words. */
@@ -104,19 +144,20 @@ export async function rotatePortainerServices(
   // The rotation never asks for the app's values: one missing shows as a change of the stack.
   const { askEnv: _ask, askEnvBatch: _askBatch, ...provision } = options.services?.provision ?? {};
   let docker: PortainerRotationServices["docker"];
+  /** Portainer itself, whatever `options.services.docker` is, and the volumes the last apply recorded. */
+  const portainer = async () => {
+    const connection = await requirePortainerConnection(deps, plan);
+    // Portainer's address (and its host name) is never printed.
+    hidePortainerAddress(deps.redactor, connection.url);
+    const client = portainerClientFor(deps, {
+      connection,
+      token: requirePortainerToken(deps),
+      client: provision.portainer?.client,
+    });
+    return { client, recorded: connection.created.volumes };
+  };
   const connect = async () => {
-    if (docker === undefined) {
-      const connection = await requirePortainerConnection(deps, plan);
-      // Portainer's address (and its host name) is never printed.
-      hidePortainerAddress(deps.redactor, connection.url);
-      docker =
-        options.services?.docker ??
-        portainerClientFor(deps, {
-          connection,
-          token: requirePortainerToken(deps),
-          client: provision.portainer?.client,
-        });
-    }
+    docker ??= options.services?.docker ?? (await portainer()).client;
     return docker;
   };
   const command = async () => {
@@ -149,7 +190,8 @@ export async function rotatePortainerServices(
       valuesText:
         "The app's stack gets the new values through its stack plan, shown above and applied under this approval (the values by their fingerprints only); Portainer creates the containers whose values changed again, the app's among them.",
       async check() {
-        await connect();
+        const { client, recorded } = await portainer();
+        await requireWholeData(deps, plan, client, provision, recorded);
       },
       async prepare(values, identity, untouched) {
         // Before the switch began: with the old values the stack plan is empty, or it holds

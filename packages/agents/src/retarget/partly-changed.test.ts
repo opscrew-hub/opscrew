@@ -81,6 +81,7 @@ describe.skipIf(!findExecutable("git"))(
       expect(error.hint).toMatch(
         /`opscrew retarget --abort`.*`opscrew restore 20261224T100000Z --only cache`/,
       );
+      expect(error.hint).toContain("To keep what it wrote instead, start the app's container");
       expect(h.handler.requests).toEqual([]);
       expect(touched(h)).toEqual(before);
       expect(h.session.plan.retarget?.step).toBe("deployed");

@@ -41,7 +41,7 @@ export async function requireWholeData(
     );
   }
   if (partly === undefined) return;
-  const { what, commands, older } = partly;
+  const { what, commands, older, keep } = partly;
   const { command, restart } = abortWords(plan, flags);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -49,8 +49,8 @@ export async function requireWholeData(
     {
       hint:
         at === "start"
-          ? `Run ${commands} first, then start the move again. ${older}`
-          : `OpsCrew restores nothing while the app moves: undo the move with \`${command}\` first, then run ${commands}, then start the move again with \`${restart}\`. ${older}`,
+          ? `Run ${commands} first, then start the move again. ${older} ${keep}`
+          : `OpsCrew restores nothing while the app moves: undo the move with \`${command}\` first, then run ${commands}, then start the move again with \`${restart}\`. ${older} ${keep}`,
     },
   );
 }

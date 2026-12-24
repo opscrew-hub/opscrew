@@ -755,7 +755,9 @@ describe.skipIf(!SH_AVAILABLE)("a copy that ends with exit 3", () => {
     ["cache", "cache.rdb"],
   ])("of %s is a failed one, never an empty service", async (_name, name) => {
     const s = await stored(
-      name === "db.dump" ? undefined : [{ kind: "valkey", name: "cache", options: {} }],
+      name === "db.dump"
+        ? undefined
+        : [{ kind: "valkey", name: "cache", options: { mode: "cache" } }],
     );
     s.world.copies.set(name, 3);
     const error = await failure(s.restore(OLD));

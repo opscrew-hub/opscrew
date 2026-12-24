@@ -185,8 +185,8 @@ async function readSnapshotStatus(
 async function partlyText(run: SnapshotRun, place: PortainerPlace): Promise<string | undefined> {
   const { parts, marked } = await readStopped(place, await stackContainers(place));
   if (parts.size > 0) {
-    const { what, commands, older } = partlyChanged(run, parts);
-    return `${what}. Run ${commands} to put that data back. ${older} ${await deploysText(place)}`;
+    const { what, commands, older, keep } = partlyChanged(run, parts);
+    return `${what}. Run ${commands} to put that data back. ${older} ${keep} ${await deploysText(place)}`;
   }
   return marked
     ? `The app's data is no longer partly changed, but its mark still keeps the next deploy from starting. \`opscrew restart${run.flags}\` removes the mark.`

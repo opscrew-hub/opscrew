@@ -46,6 +46,7 @@ import { STOP_SECONDS } from "../retarget/sides/types";
 import { pollUntil, portainerClientFor, readValidJson } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { type Disk, diskCommand, readDisk } from "./disk";
+import { HELD, HELD_LINES } from "./marks";
 import type { SnapshotRun } from "./run";
 import { type Listing, offsiteLines, readListing, SNAPSHOT_ID, versionLine } from "./store";
 
@@ -57,9 +58,12 @@ export const ONE_OFF_LABEL = "opscrew.snapshot";
 const SECRETS_FILE = "/tmp/opscrew-snapshot.env";
 /** Docker's exit code of a container it killed: at the end of its stop timeout, or out of memory. */
 const KILLED = 137;
-/** The exit code of a one-off whose snapshot folder is not there. */
-const MISSING = 5;
-/** A part with nothing to copy (an empty SQLite volume), listed as skipped. */
+/** The exit code of a one-off whose snapshot folder, or its file there, is not there. */
+export const MISSING = 5;
+/**
+ * The exit code of SQLite's copy when its volume is empty. Another kind's tool may end with it for a
+ * reason of its own (`mysqldump` does), so for those it is a failure.
+ */
 const NOTHING = 3;
 
 /** The app's snapshots volume in the user's Portainer, and the Docker API that reaches it. */
@@ -355,6 +359,12 @@ export interface StoppedByUs {
   /** Each part a restore left partly changed, with the snapshot of its data from just before. */
   parts: Map<string, string>;
   /**
+   * Of the parts the file lists, those that no longer count, as somebody ran the app on them since:
+   * the file still lists them until the next {@link saveStopped}, and they would count again once
+   * something replaced the app's containers.
+   */
+  ended: Map<string, string>;
+  /**
    * The app's containers when the parts changed, whoever stopped them, with when each had started:
    * they tell whether somebody ran the app on that data since. They never cause a start.
    */
@@ -370,24 +380,6 @@ const MARKED = "marked";
 
 /** {@link StoppedByUs} in the snapshots volume: a `container`, `app` or `part` line for each. */
 const STOPPED_FILE = `${DIR}/.stopped-by-opscrew`;
-
-/** A shell test: the mark on the data says that no version may start on it. */
-const HELD = `[ "$(sed -n 1p ${RESTORED_IMAGE_FILE} 2> /dev/null)" = ${shellQuote(NO_VERSION_MARK)} ]`;
-/** How many lines of {@link RESTORED_IMAGE_FILE} that takes; a rollback's own mark follows. */
-export const HELD_LINES = 3;
-
-/**
- * Writes `lines`, a rollback's mark, into {@link RESTORED_IMAGE_FILE}, whole or not at all, or takes
- * the rollback's mark away without them. While data is partly changed, that stays said above it, so
- * no version starts before both have ended.
- */
-export function rollbackMarkScript(lines: readonly string[]): string {
-  const temp = `${RESTORED_IMAGE_FILE}.tmp`;
-  const kept = `if ${HELD}; then head -n ${HELD_LINES} ${RESTORED_IMAGE_FILE}; fi`;
-  const own =
-    lines.length === 0 ? [] : [`printf '%s\\n' ${lines.map((line) => shellQuote(line)).join(" ")}`];
-  return `umask 077 && { ${[kept, ...own].join("; ")}; } > ${temp} && if [ -s ${temp} ]; then mv ${temp} ${RESTORED_IMAGE_FILE}; else rm -f ${temp} ${RESTORED_IMAGE_FILE}; fi`;
-}
 
 /** The lines {@link STOPPED_FILE} should hold for `stopped`. */
 function stoppedLines(stopped: StoppedByUs): Set<string> {
@@ -416,6 +408,7 @@ export async function readStopped(
   const stopped: StoppedByUs = {
     containers: new Map(),
     parts: new Map(),
+    ended: new Map(),
     app: new Map(),
     lines: new Set(),
     marked: false,
@@ -454,11 +447,41 @@ export async function readStopped(
     if (startedAt !== noted.get(id) && !startedAt.startsWith("0001-")) ranSince = true;
   }
   if (!ranSince) return stopped;
-  for (const name of [...stopped.parts.keys()]) {
-    const own = ofService(containers, name);
-    if (!own.some(({ id }) => stopped.containers.has(id))) stopped.parts.delete(name);
+  for (const [name, saved] of [...stopped.parts]) {
+    if (ofService(containers, name).some(({ id }) => stopped.containers.has(id))) continue;
+    stopped.parts.delete(name);
+    stopped.ended.set(name, saved);
   }
   return stopped;
+}
+
+/** True when what the volume says of the parts is no longer so: the next save sets it right. */
+export function outOfDate(stopped: StoppedByUs): boolean {
+  return stopped.ended.size > 0 || stopped.marked !== stopped.parts.size > 0;
+}
+
+/**
+ * Before OpsCrew replaces the app's containers, which tell whether somebody ran the app on what a
+ * restore left partly changed: writes down that they did.
+ */
+export async function settleStopped(place: PortainerPlace): Promise<void> {
+  const stopped = await readStopped(place, await stackContainers(place));
+  if (outOfDate(stopped)) await saveStopped(place, stopped);
+}
+
+/**
+ * Writes down that no part is partly changed any more. When that fails, `stopped` still lists them,
+ * as the file does.
+ */
+export async function saveWhole(place: PortainerPlace, stopped: StoppedByUs): Promise<void> {
+  const { parts } = stopped;
+  stopped.parts = new Map();
+  try {
+    await saveStopped(place, stopped);
+  } catch (error) {
+    stopped.parts = parts;
+    throw error;
+  }
 }
 
 /**
@@ -478,7 +501,6 @@ export async function saveStopped(place: PortainerPlace, stopped: StoppedByUs): 
     gone.length === 0
       ? `cat ${STOPPED_FILE}`
       : `grep -vxF ${gone.map((line) => `-e ${shellQuote(line)}`).join(" ")} ${STOPPED_FILE}`;
-  const { restores } = partlyChanged(place, stopped.parts);
   const mark = `${RESTORED_IMAGE_FILE}.tmp`;
   const below = `tail -n +${HELD_LINES + 1} ${RESTORED_IMAGE_FILE}`;
   const written = await box(
@@ -493,7 +515,7 @@ export async function saveStopped(place: PortainerPlace, stopped: StoppedByUs): 
       ...(partly
         ? [
             `if ${HELD}; then b=$(${below}); else b=$(cat ${RESTORED_IMAGE_FILE} 2> /dev/null); fi`,
-            `(umask 077 && { printf '%s\\n' ${[NO_VERSION_MARK, restores.join(" and "), "partly"].map((line) => shellQuote(line)).join(" ")}; if [ -n "$b" ]; then printf '%s\\n' "$b"; fi; } > ${mark}) && mv ${mark} ${RESTORED_IMAGE_FILE} || exit 1`,
+            `(umask 077 && { printf '%s\\n' ${[NO_VERSION_MARK, `opscrew status${place.flags}`, "partly"].map((line) => shellQuote(line)).join(" ")}; if [ -n "$b" ]; then printf '%s\\n' "$b"; fi; } > ${mark}) && mv ${mark} ${RESTORED_IMAGE_FILE} || exit 1`,
           ]
         : []),
       `mv "$t" ${STOPPED_FILE} || exit 1`,
@@ -515,6 +537,7 @@ export async function saveStopped(place: PortainerPlace, stopped: StoppedByUs): 
   }
   stopped.lines = lines;
   stopped.marked = partly;
+  stopped.ended = new Map();
 }
 
 /** Notes in `stopped` and its file that OpsCrew is about to stop `containers`, which run. */
@@ -560,14 +583,15 @@ export async function stopAgain(
 
 /**
  * The parts an earlier restore left partly changed (`parts`, each with the snapshot of its data
- * from just before): what is wrong, the commands that put that data back, and the other way when a
- * copy is gone. All of the plan's parts from one snapshot take one restore of it; otherwise each
- * takes its own.
+ * from just before): what is wrong, the commands that put that data back, the other way when a copy
+ * is gone, and how to keep what the app wrote if somebody ran it since, which the containers can't
+ * tell once a deploy replaced them. All of the plan's parts from one snapshot take one restore of
+ * it; otherwise each takes its own.
  */
 export function partlyChanged(
   run: Pick<SnapshotRun, "plan" | "flags">,
   parts: ReadonlyMap<string, string>,
-): { what: string; commands: string; restores: string[]; older: string } {
+): { what: string; commands: string; older: string; keep: string } {
   const [first, ...others] = new Set(parts.values());
   const whole =
     others.length === 0 && snapshotParts(run.plan).every((part) => parts.has(part.name));
@@ -577,9 +601,9 @@ export function partlyChanged(
   return {
     what: `An earlier restore left ${listText([...parts.keys()])} partly changed`,
     commands: listText(restores.map((command) => `\`${command}\``)),
-    restores,
     older:
       "If a copy named here is gone, a snapshot of the same service from before that one works too.",
+    keep: `That replaces everything the app wrote since, if somebody ran it after that restore. To keep what it wrote instead, start the app's container in Portainer, then run \`opscrew restart${run.flags}\`.`,
   };
 }
 
@@ -603,7 +627,10 @@ export interface PortainerTake {
 
 /** What {@link portainerTake} could not copy as it should be. */
 export interface PortainerTaken {
-  /** The listed parts it left out, as they could not be copied: their good copy is in the note. */
+  /**
+   * The listed parts it left out, as they could not be copied or are empty now: their good copy is
+   * in the note.
+   */
   left: SnapshotPart[];
   /** Of the parts it copied, those an earlier restore left partly changed, with their good copy. */
   partly: Map<string, string>;
@@ -673,7 +700,16 @@ export async function portainerTake(
     };
     for (const part of take.parts) {
       try {
-        copied.set(part.name, await copyPart(part));
+        const held = await copyPart(part);
+        const good = stopped.parts.get(part.name);
+        if (held || good === undefined) {
+          copied.set(part.name, held);
+          continue;
+        }
+        left.push(part);
+        run.deps.reporter.warn(
+          `OpsCrew left ${part.name} out of this copy: its volume is empty now, but an earlier restore left it partly changed, so that may be why. Its good copy is the snapshot ${good}.`,
+        );
       } catch (error) {
         const good = stopped.parts.get(part.name);
         if (good === undefined) throw error;
@@ -706,7 +742,7 @@ function emptyNames(parts: readonly { name: string; copied?: boolean }[]): strin
  * One online part's copy into `folder`, by a one-off of its image with the part's own mounts and
  * the snapshots volume, on the stack's internal network (none for SQLite); `secrets` (its
  * service's, filled in) at {@link SECRETS_FILE}, put before it starts and removed once read. Its
- * output can quote data, so it is never shown. Returns false when there was nothing to copy.
+ * output can quote data, so it is never shown. Returns false when SQLite's volume was empty.
  */
 async function copyOnline(
   place: PortainerPlace,
@@ -743,7 +779,7 @@ async function copyOnline(
     ],
     network: service === undefined ? "none" : `${place.stack}_internal`,
   });
-  if (result.exitCode === NOTHING) return false;
+  if (part.kind === "sqlite" && result.exitCode === NOTHING) return false;
   if (result.exitCode !== 0) {
     throw failed(
       `copy ${part.name} (its output can quote data, so it is not shown)`,

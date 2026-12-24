@@ -110,18 +110,18 @@ export type About = z.infer<typeof AboutSchema>;
 
 /** The names of the parts `about` can put back: those it holds a copy of, and those it saw empty. */
 export function restorableNames(about: About): Set<string> {
-  return new Set(
-    about.services
-      .filter((entry) => "file" in entry || ("empty" in entry && entry.empty === true))
-      .map((entry) => entry.name),
-  );
+  const copied = about.services.filter((entry) => "file" in entry).map((entry) => entry.name);
+  return new Set([...copied, ...emptyParts(about)]);
 }
 
-/** The names of the parts that held nothing when `about` was taken. */
+/**
+ * The names of the parts that held nothing when `about` was taken: only SQLite's copy can tell that,
+ * so the word counts for no other kind.
+ */
 export function emptyParts(about: About): Set<string> {
   return new Set(
     about.services
-      .filter((entry) => "empty" in entry && entry.empty === true)
+      .filter((entry) => entry.kind === "sqlite" && "empty" in entry && entry.empty === true)
       .map((entry) => entry.name),
   );
 }

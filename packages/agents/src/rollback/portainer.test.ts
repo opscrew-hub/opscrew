@@ -658,7 +658,10 @@ describe.skipIf(!SH_AVAILABLE)(
 
         expect(refused.message).toContain("An earlier restore left db and sqlite partly changed");
         expect(refused.message).toContain("Nothing was changed.");
-        expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD);
+        // As `opscrew restore` names itself with one environment.
+        expect(w.volume().get(".restored")?.data?.toString()).toBe(
+          HELD.replace(" --env staging", ""),
+        );
         expect(refused.hint).toContain(`opscrew restore ${SAVED}`);
         expect(w.github.dispatches).toEqual([]);
         expect(appContainer(w).state).not.toBe("running");

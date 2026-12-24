@@ -69,9 +69,9 @@ export const RESTORED_IMAGE_FILE = `${DIR}/.restored`;
 
 /**
  * The first line of {@link RESTORED_IMAGE_FILE} while a restore left data partly changed (#571): no
- * image's digest is in it, so no version starts. The second line is then the restore that ends it,
- * the third `partly`, and a rollback's own mark, if there is one, follows. It reads inside the
- * guard's sentence: "restored this stack's data for no version (a restore failed halfway)".
+ * image's digest is in it, so no version starts. The second line is then `opscrew status`, which
+ * names the restore that ends it, the third `partly`, and a rollback's own mark, if there is one,
+ * follows. It reads inside the guard's sentence: "restored this stack's data for no version (a restore failed halfway)".
  */
 export const NO_VERSION_MARK = "no version (a restore failed halfway)";
 

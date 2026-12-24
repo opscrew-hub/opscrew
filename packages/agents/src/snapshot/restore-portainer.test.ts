@@ -379,7 +379,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore in the user's Portainer", () => 
     const [files] = ranWith(world, `/snapshots/${ID}/files.tar`);
     expect(files?.image).toBe(IMAGES.busybox.ref);
     expect(files?.cmd[2]).toBe(
-      `find /data -mindepth 1 -delete && tar -C /data -xpf /snapshots/${ID}/files.tar`,
+      `[ -f /snapshots/${ID}/files.tar ] || exit 5\nfind /data -mindepth 1 -delete && tar -C /data -xpf /snapshots/${ID}/files.tar`,
     );
     expect(files?.mounts).toContainEqual({
       type: "volume",

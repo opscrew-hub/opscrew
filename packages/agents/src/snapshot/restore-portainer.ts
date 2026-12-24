@@ -31,14 +31,15 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { shortDigest } from "../rollback/versions";
 import { gitClient, githubClientFromToken, githubCoordinates } from "../shared";
 import { lowDisk } from "./disk";
+import { HELD_LINES, rollbackMarkScript } from "./marks";
 import {
   appContainers,
   box,
   DIR,
   deploysText,
   failed,
-  HELD_LINES,
   isUp,
+  MISSING,
   noteChange,
   ofService,
   type PortainerPlace,
@@ -49,7 +50,6 @@ import {
   portainerTake,
   readStopped,
   rememberStop,
-  rollbackMarkScript,
   type StoppedByUs,
   saveStopped,
   secretsFile,
@@ -209,7 +209,8 @@ export function imagesOf(containers: readonly DockerContainer[]): Map<string, st
  * running containers stopped cleanly (noted in `stopped` first), put back by a busybox one-off with
  * its volumes read-write and the snapshots volume read-only, and those in `ran` started and waited
  * for; `load` runs in a one-off of the service's image with its secrets on the stack's network. A
- * part in `empty` held nothing in that snapshot, so its volume is emptied.
+ * part in `empty` held nothing in that snapshot, so its volume is emptied. Any other has its file
+ * there, checked before its data is emptied or dropped.
  */
 export async function putBack(
   run: SnapshotRun,
@@ -225,6 +226,7 @@ export async function putBack(
   for (const part of parts) {
     const restore = partRestore(part);
     const file = `${DIR}/${from}/${part.file}`;
+    const there = `[ -f ${file} ] || exit ${MISSING}\n`;
     const containers = ofService(await stackContainers(place), part.name);
     const appVolume =
       part.kind === "volume" ? (part.volumeKey ?? part.name) : APP_VOLUMES[part.kind];
@@ -239,7 +241,9 @@ export async function putBack(
       await stopCleanly(place, part, running, "restore its files");
     }
     if (restore.put !== undefined) {
-      const files = empty.has(part.name) ? "find /data -mindepth 1 -delete" : restore.put(file);
+      const files = empty.has(part.name)
+        ? "find /data -mindepth 1 -delete"
+        : `${there}${restore.put(file)}`;
       const put = await box(place, files, { readOnly: true, mounts });
       if (put.exitCode !== 0) throw failed(`put back the files of ${part.name}`, put.exitCode);
     }
@@ -256,7 +260,7 @@ export async function putBack(
       const loaded = await serviceOneOff(place, {
         name: part.name,
         image: part.image,
-        script: restore.load(file),
+        script: `${there}${restore.load(file)}`,
         secrets: secretsFile(run, portainerServiceEnvironment(plan, service), values, part.name),
         mounts: [{ type: "volume", source: place.volume, target: DIR, readOnly: true }],
         network: `${place.stack}_internal`,
@@ -422,6 +426,36 @@ function fromBefore(about: BucketAbout["about"], saved: string): boolean {
   return about.id === saved || when < saved;
 }
 
+/**
+ * What the approval of a restore of `parts` says when an earlier one left some of them partly
+ * changed, as `stopped` has it: what the app wrote to them since is replaced too, and how to keep
+ * it. `undefined` when none is listed.
+ */
+function earlierText(
+  run: SnapshotRun,
+  parts: readonly SnapshotPart[],
+  stopped: StoppedByUs,
+): string | undefined {
+  const among = (listed: ReadonlyMap<string, string>) =>
+    parts.flatMap(({ name }) => (listed.has(name) ? [name] : []));
+  const ended = among(stopped.ended);
+  const listed = among(stopped.parts);
+  const restart = `run \`opscrew restart${run.flags}\``;
+  const said = [
+    ...(ended.length === 0
+      ? []
+      : [
+          `The app ran since an earlier restore left ${listText(ended)} partly changed, so this also replaces everything it wrote there since. To keep that instead, refuse this and ${restart}.`,
+        ]),
+    ...(listed.length === 0
+      ? []
+      : [
+          `An earlier restore left ${listText(listed)} partly changed. If somebody ran the app after that restore, this also replaces everything it wrote there since. To keep that instead, refuse this, start the app's container in Portainer, then ${restart}.`,
+        ]),
+  ];
+  return said.length === 0 ? undefined : said.join(" ");
+}
+
 /** True when `mark`'s way out is the restore of the snapshot `id`. */
 function leadsOut(mark: RestoredMark, id: string): boolean {
   return new RegExp(`^opscrew restore ${id}( |$)`).test(mark.wayOut);
@@ -530,12 +564,14 @@ export async function restoreInPortainer(
   checkVersion(run, id, record.about.version, probed.version, allow);
   checkImages(run, id, [holder as Holder], allow);
   const where = "in your Portainer";
+  const said = earlierText(run, parts, await readStopped(place, containers));
   await approveRestore(run, {
     id,
     holders: [holder as Holder],
     where,
     options,
     approvalFile: false,
+    ...(said === undefined ? {} : { earlier: said }),
   });
   // 3. The copy from the bucket; then the app stops, the data is copied first, and restored.
   if (bucket !== undefined) {
@@ -573,6 +609,8 @@ export async function restoreInPortainer(
     [...earlier.keys()].every((name) =>
       parts.some((part) => part.name === name && !unmended.includes(part)),
     );
+  // Meanwhile another version's data does not count as back: that rollback's end needs its own.
+  const foreign = mark !== undefined && mark.restored !== true && about.version !== probed.version;
   const ends = !allow && (whole || lastPart);
   const hold =
     mark === undefined || (ends && leadsOut(mark, id))
@@ -644,7 +682,9 @@ export async function restoreInPortainer(
       { hint: "Fix what it names, then try again." },
     );
   }
-  for (const part of parts) if (!unmended.includes(part)) stopped.parts.delete(part.name);
+  if (!foreign) {
+    for (const part of parts) if (!unmended.includes(part)) stopped.parts.delete(part.name);
+  }
   const { started, held } = await startApp();
   await audit("restored");
   // The data of the version that runs is back, whole: a stuck rollback's mark goes (D19).
@@ -658,8 +698,10 @@ export async function restoreInPortainer(
     }`,
   );
   if (held !== undefined) {
-    const since =
-      unmended.length === 0
+    const one = parts.length === 1;
+    const since = foreign
+      ? ` The snapshot ${id} is of another version, and a rollback of this app did not end, so ${listText(parts.map((part) => part.name))} ${one ? "stays" : "stay"} on the list until a snapshot of the version that ran puts ${one ? "it" : "them"} back.`
+      : unmended.length === 0
         ? ""
         : ` The snapshot ${id} was taken after an earlier restore failed, so it may hold partly changed data too.`;
     deps.reporter.warn(`The app stays stopped.${since} ${held}`);
