@@ -254,11 +254,6 @@ describe("switchMove: refusals", () => {
   it.each([
     [{ reason: "rotation", hash: "a".repeat(64) }, "a credential rotation", "opscrew rotate"],
     [
-      { reason: "rotation", hash: "a".repeat(64), restore: { server: "12345" } },
-      "a whole-server restore",
-      "opscrew restore --server 12345",
-    ],
-    [
       { reason: "postgres-rebuild", hash: "a".repeat(64) },
       "PostgreSQL maintenance",
       "opscrew provision",
@@ -296,6 +291,25 @@ describe("switchMove: refusals", () => {
       }
     },
   );
+
+  it("refuses while a whole-server restore pauses the deploys: that goes on during the move", async () => {
+    const h = await switchHarness();
+    const key = checkEnvironmentKey(await readArtifact("plan", h.deps.paths.files.plan));
+    const entry = {
+      reason: "rotation",
+      since: "2026-11-20T11:00:00.000Z",
+      hash: "a".repeat(64),
+      restore: { server: "12345" },
+    };
+    h.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ [key]: entry }));
+    const error = await refused(h.run());
+    expect(error.message).toContain("a whole-server restore");
+    expect(error.message).not.toContain("can't go on during the move");
+    expect(error.hint).toBe(
+      "Finish it with `opscrew restore --server 12345`, then run `opscrew cloudflare move --switch` again.",
+    );
+    expect(h.readOnly()).toBe(true);
+  });
 
   it("refuses an app that is not prepared yet", async () => {
     const h = await switchHarness({ step: "started" });

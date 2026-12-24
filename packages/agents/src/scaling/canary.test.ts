@@ -679,6 +679,7 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
     status = runningStatus(base.app.name);
     await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
       message: expect.stringContaining("OpsCrew doesn't count the canary's version as deployed"),
+      hint: "Open the run to see it. Then look at `opscrew status`: if the canary's version runs, its promotion is done. If it doesn't, start the canary again with `opscrew canary start`, and promote it.",
     });
   });
 

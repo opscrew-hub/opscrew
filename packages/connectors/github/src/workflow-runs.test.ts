@@ -251,6 +251,19 @@ describe("getWorkflowRun", () => {
     expect(calls[0]?.url).toBe("https://api.github.com/repos/acme/shop/actions/runs/7");
   });
 
+  it("says when GitHub last changed the run", async () => {
+    const updated_at = "2026-10-13T10:05:00Z";
+    const { fetch } = fakeFetch({
+      "GET /repos/acme/shop/actions/runs/7": [
+        { body: { ...run(7, "completed", null, "2026-10-13T10:00:00Z"), updated_at } },
+      ],
+    });
+    expect(await client(fetch).getWorkflowRun("acme", "shop", 7)).toMatchObject({
+      conclusion: null,
+      updatedAt: updated_at,
+    });
+  });
+
   it("says which attempt of the run it is, as a re-run counts them", async () => {
     const { fetch } = fakeFetch({
       "GET /repos/acme/shop/actions/runs/7": [

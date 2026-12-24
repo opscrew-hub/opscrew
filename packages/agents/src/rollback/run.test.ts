@@ -51,6 +51,7 @@ import { isResumeRequest, type RollbackOptions, type RollbackServices, rollback 
 import {
   type DatabaseBinding,
   imageRollbackHash,
+  PENDING_RESUME_FILE,
   PENDING_ROLLBACK_FILE,
   readPendingRollback,
   readRollback,
@@ -746,6 +747,17 @@ describe("opscrew rollback on a server", () => {
       expect(error.message).toContain("prod's deploys stay paused");
       expect(paused(world)).toMatchObject({ "shop/prod": { image: b.digest } });
       expect(await readRollback(world.deps.paths)).toBeUndefined();
+
+      // Its run is known, so the command it names reads it again, with no new run.
+      expect(error.hint).toBe(
+        `Once the run ended (https://github.com/acme/shop/actions/runs/777), run \`${COMMAND}\`: it records the rollback, or puts the pause back if the run failed.`,
+      );
+      expect(await readPendingRollback(world.deps.paths)).toMatchObject({ runId: 777, lost: true });
+      world.github.jobsError = undefined;
+      expect(await world.run()).toMatchObject({ status: "deployed" });
+      expect(world.github.dispatches).toHaveLength(1);
+      expect(await readRollback(world.deps.paths)).toMatchObject({ digest: b.digest });
+      expect(await readPendingRollback(world.deps.paths)).toBeUndefined();
     });
 
     it.each([
@@ -757,9 +769,9 @@ describe("opscrew rollback on a server", () => {
       const error = await failure(world.run());
       expect(error.message).toContain(said);
       expect(error.message).toContain("OpsCrew doesn't record the rollback.");
-      expect(error.message).toContain(
-        `prod's deploys stay paused, pinned to ${short(b)} "b": \`${COMMAND} --resume\` ends the pause.`,
-      );
+      expect(error.message).toContain(`prod's deploys stay paused, pinned to ${short(b)} "b".`);
+      expect(error.hint).toContain(`run \`${COMMAND}\`: it records the rollback`);
+      expect(await readPendingRollback(world.deps.paths)).toMatchObject({ runId: 777, lost: true });
       expect(paused(world)).toMatchObject({ "shop/prod": { image: b.digest } });
       expect(await readRollback(world.deps.paths)).toBeUndefined();
     });
@@ -910,6 +922,35 @@ describe("opscrew rollback on a server", () => {
       expect(world.github.dispatches).toHaveLength(1);
       expect(await readRollback(world.deps.paths)).toMatchObject({ digest: b.digest });
     });
+
+    it.each([
+      ["the run", null, "success"],
+      ["its deploy job", "success", null],
+    ])(
+      "is forgotten, its pause kept, once GitHub hasn't said for an hour how %s ended",
+      async (_what, conclusion, job) => {
+        const { world, b } = await prodWorld();
+        world.github.reviewer = "pending";
+        await world.run();
+        world.github.reviewer = "none";
+        world.github.deployJobs = [job];
+        const ended = (minutes: number) => {
+          const updatedAt = new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
+          world.github.reread = { status: "completed", conclusion, updatedAt };
+        };
+        ended(59);
+        expect(await world.run()).toMatchObject({ status: "waiting" });
+        ended(61);
+        const error = await failure(world.run());
+        expect(error.code).toBe("PHASE_PRECONDITION");
+        expect(error.message).toContain(
+          `prod's rollback run that waited for a reviewer ended over an hour ago (${DEPLOY_RUN_URL}), but GitHub never said how, so OpsCrew can't tell whether it deployed. OpsCrew forgot it`,
+        );
+        expect(await readPendingRollback(world.deps.paths)).toBeUndefined();
+        expect(paused(world)).toMatchObject({ "shop/prod": { image: b.digest } });
+        expect(await world.run({ resume: true })).toEqual({ kind: "resumed", wasPaused: true });
+      },
+    );
 
     it("is forgotten, its pause kept, when its run has no deploy job: --resume works then", async () => {
       const { world, b } = await prodWorld();
@@ -1433,6 +1474,39 @@ describe("opscrew rollback --resume", () => {
     expect(world.deps.reporter.text()).toContain(
       `The run builds 8888888, not the commit you approved (${short(c)}): somebody pushed to main before it started.`,
     );
+  });
+
+  it("with --deploy says it too when that run failed", async () => {
+    const { world, c } = await pausedWorld();
+    world.github.runHead = "8".repeat(40);
+    world.github.conclusion = "failure";
+    await failure(world.run({ resume: true, deploy: true }));
+    expect(world.deps.reporter.text()).toContain(
+      `The run builds 8888888, not the commit you approved (${short(c)}): somebody pushed to main before it started.`,
+    );
+  });
+
+  it("with --deploy refuses, before any change, a push that came while the user was deciding", async () => {
+    let push = () => {};
+    const { world, c, entry } = await pausedWorld({
+      approve: () => {
+        push();
+        return true;
+      },
+    });
+    push = () => world.github.heads.set("main", "9".repeat(40));
+    const error = await failure(world.run({ resume: true, deploy: true }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      `Somebody pushed to main while you decided: --deploy would deploy 9999999, not the commit you approved (${short(c)}). Nothing was changed.`,
+    );
+    expect(error.hint).toBe(
+      `Run \`${COMMAND} --resume --deploy\` again to see what it deploys now.`,
+    );
+    expect(paused(world)).toEqual({ "shop/prod": entry });
+    expect(world.github.dispatches).toEqual([]);
+    const pending = join(world.deps.paths.stateDir, PENDING_RESUME_FILE);
+    await expect(readFile(pending, "utf8")).rejects.toThrow();
   });
 
   it("with --deploy refuses a branch that GitHub doesn't have, before any change", async () => {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
+import { accessTokenPauseHash } from "../shared/deploy-pause";
 import {
   bucketWindow,
   emptyBuckets,
@@ -595,11 +596,49 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
         expect(error.hint).toContain("take the cloudflareMove block out of opscrew/plan.yaml");
         expect(error.hint).toContain(end);
         expect(error.hint).toContain("put the block back exactly as it was");
+        expect(error.hint).toContain(
+          "Until the block is back, run nothing else, above all no other `opscrew provision`, which would change the old account, and don't commit opscrew/plan.yaml.",
+        );
         expect(error.hint).toMatch(/run `opscrew cloudflare move --finish` again\.$/);
         expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(paused);
         expect(w.trail).toEqual([]);
       },
     );
+
+    it("after the switch, finishes a whole-server restore with its own command", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, step: "prepared" });
+      const entry = {
+        reason: "rotation",
+        since: "2026-10-11T11:00:00.000Z",
+        hash: "a".repeat(64),
+        restore: { server: "12345" },
+      };
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": entry }));
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.hint).toBe(
+        "Finish it with `opscrew restore --server 12345`. Then run `opscrew cloudflare move --finish` again.",
+      );
+    });
+
+    it("after the switch, ends the Access token's rotation in GitHub, and the finish then goes on", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND, step: "prepared" });
+      const entry = {
+        reason: "rotation",
+        since: "2026-10-11T11:00:00.000Z",
+        hash: accessTokenPauseHash("prod", "shop"),
+      };
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": entry }));
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.message).toContain("the Cloudflare Access token's rotation");
+      expect(error.hint).toBe(
+        "The deploy has the new account's Access token already, so nothing is left to rotate: remove shop/prod from the repository variable OPSCREW_DEPLOY_PAUSED (in GitHub: Settings → Secrets and variables → Actions → Variables; delete the variable when it holds nothing else). Then run `opscrew cloudflare move --finish` again.",
+      );
+      expect(error.hint).not.toMatch(/--undo|provision|cloudflareMove/);
+
+      w.github.variables.delete(DEPLOY_PAUSED_VARIABLE);
+      expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+      expect((await windowOf(w))?.endedAt).toEqual(expect.any(String));
+    });
 
     it("keeps a rollback's pause through a window in Portainer, where no workflow deploys", async () => {
       const w = await bucketWorld("portainer", { command: FINISH_COMMAND });

@@ -153,7 +153,7 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
    */
   reviewer: "none" | "approves" | "pending" = "none";
   /** What GitHub shows when a run is read later (default: as the wait would end now). */
-  reread: { status: string; conclusion: string | null } | undefined;
+  reread: { status: string; conclusion: string | null; updatedAt?: string } | undefined;
   async waitForWorkflowRun(
     _owner: string,
     _repo: string,

@@ -1393,6 +1393,25 @@ describe("promote", () => {
       expect(await readPendingPromotion(world.deps.paths)).toBeUndefined();
     });
 
+    it("forgets a pending run once GitHub hasn't said for an hour how it ended", async () => {
+      const world = await leftWaiting();
+      const now = world.deps.clock.now().getTime();
+      world.github.reviewer = "none";
+      const ended = (minutes: number) => {
+        const updatedAt = new Date(now - minutes * 60_000).toISOString();
+        world.github.reread = { status: "completed", conclusion: null, updatedAt };
+      };
+      ended(59);
+      const again = () => promote(world.deps, { target: "prod", services: world.services });
+      expect(await again()).toMatchObject({ status: "waiting" });
+      ended(61);
+      expect(await again()).toMatchObject({ status: "deployed" });
+      expect(world.deps.reporter.text()).toContain(
+        `prod's deploy run that waited for a reviewer ended over an hour ago (${DEPLOY_RUN_URL}), but GitHub never said how, so OpsCrew can't tell whether it deployed. OpsCrew forgot it and goes on with a new promotion.`,
+      );
+      expect(world.github.dispatches).toHaveLength(2);
+    });
+
     it("forgets a pending run that was cancelled, and lets a new promotion go ahead", async () => {
       const world = await leftWaiting();
       world.github.reviewer = "none";

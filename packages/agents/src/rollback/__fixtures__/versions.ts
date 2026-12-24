@@ -107,6 +107,14 @@ export class FakeRollbackGitHub extends FakePromoteGitHub implements VersionsGit
     return { ...run, headSha: headSha ?? run.headSha };
   }
 
+  override async getWorkflowRun(
+    ...args: Parameters<FakePromoteGitHub["getWorkflowRun"]>
+  ): ReturnType<FakePromoteGitHub["getWorkflowRun"]> {
+    const run = await super.getWorkflowRun(...args);
+    const headSha = this.runHead ?? (await this.branchHead("acme", "shop", "main"));
+    return { ...run, headSha: headSha ?? run.headSha };
+  }
+
   async imageTags(owner: string, image: string, credential?: RegistryCredential) {
     this.credentials.push(credential);
     this.images.push(`${owner}/${image}`);
