@@ -86,7 +86,7 @@ describe("startMove: an app with a private network", () => {
 describe.skipIf(!findExecutable("git"))(
   "opscrew retarget of a first app whose firewall still has what other apps needed (108)",
   () => {
-    const ports = { sharedPorts: [{ port: 2456, protocol: "udp" }] };
+    const ports = { sharedPorts: [{ app: "valheim", port: 2456, protocol: "udp" }] };
     it.each([
       ["target.sharedPorts", ports, {}],
       ["target.sharedWeb", {}, { sharedWeb: "cloudflare" }],

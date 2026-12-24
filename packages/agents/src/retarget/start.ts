@@ -348,7 +348,7 @@ function requireNoSharedFirewall(
 ): void {
   if (!isCloudTarget(target)) return;
   const left = [
-    ...(target.sharedPorts === undefined ? [] : ["target.sharedPorts"]),
+    ...((target.sharedPorts ?? []).length === 0 ? [] : ["target.sharedPorts"]),
     ...(target.sharedWeb === undefined && deployment.sharedWeb === undefined
       ? []
       : ["target.sharedWeb"]),
