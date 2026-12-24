@@ -1283,6 +1283,104 @@ describe("ClaudeAgentRuntime ungated tool calls", () => {
 });
 
 describe("ClaudeAgentRuntime hook timeouts", () => {
+  /** A phase with one allowed `Grep` call, which goes on as `rest` says once the gate allowed it. */
+  function onePhase(
+    signal: AbortSignal,
+    rest: (
+      options: Options,
+      done: () => Promise<unknown>,
+    ) => AsyncGenerator<SDKMessage, void, unknown>,
+  ) {
+    const call = {
+      session_id: SESSION,
+      transcript_path: "",
+      cwd: ROOT,
+      tool_name: "Grep",
+      tool_input: { pattern: "x" },
+      tool_use_id: "t1",
+    };
+    const context = { signal: new AbortController().signal };
+    const runtime = new ClaudeAgentRuntime({
+      policy: { evaluate: () => ({ decision: "allow" }) },
+      audit: new MemoryAuditLog(),
+      redact: (text) => text,
+      env: { ANTHROPIC_API_KEY: "test" },
+      sdkTools: { createSdkMcpServer, tool },
+      queryFn: ({ options = {} }) =>
+        (async function* () {
+          await options.hooks?.PreToolUse?.[0]?.hooks[0]?.(
+            { ...call, hook_event_name: "PreToolUse" },
+            "t1",
+            context,
+          );
+          yield* rest(
+            options,
+            async () =>
+              await options.hooks?.PostToolUse?.[0]?.hooks[0]?.(
+                { ...call, hook_event_name: "PostToolUse", tool_response: "found" },
+                "t1",
+                context,
+              ),
+          );
+        })(),
+    });
+    return runtime.runPhase(request({ phase: "adapt", profile: "edit-repo", signal }));
+  }
+
+  it("waits for Claude Code's own report of the result when the phase ends early", async () => {
+    const cancel = new AbortController();
+    const aborted: (boolean | undefined)[] = [];
+    const result = await onePhase(cancel.signal, async function* (options, done) {
+      const look = () => aborted.push(options.abortController?.signal.aborted);
+      await done();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      cancel.abort();
+      look();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      look();
+      try {
+        yield {
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "t1", content: "found" }],
+          },
+          parent_tool_use_id: null,
+          session_id: SESSION,
+        } as unknown as SDKMessage;
+      } finally {
+        look();
+      }
+    });
+    expect(aborted).toEqual([false, false, true]);
+    expect(result.stopReason).toBe("aborted");
+  });
+
+  it("ends a cancelled phase whose call never returns after half a minute", async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = new AbortController();
+      let ended: AbortSignal | undefined;
+      const phase = onePhase(cancel.signal, async function* (options) {
+        const signal = options.abortController?.signal as AbortSignal;
+        ended = signal;
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        yield* [];
+        throw new AbortError("aborted");
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      cancel.abort();
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(ended?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(ended?.aborted).toBe(true);
+      expect((await phase).stopReason).toBe("aborted");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("holds a result back when masking it takes too long", async () => {
     vi.useFakeTimers();
     try {

@@ -131,6 +131,21 @@ describe("redactKeyLines", () => {
     );
   });
 
+  it("masks a key's short last line inside a line of a JSON log", () => {
+    const json = (text: string) => [
+      `{"time":"2026-01-02T10:00:00Z","msg":"${text}"}`,
+      `{"id":7,"lines":["${text}"]}`,
+    ];
+    for (const form of [0, 1]) {
+      const log = (texts: (string | undefined)[]) =>
+        texts.map((text) => json(text ?? "")[form]).join("\n");
+      expect(redactKeyLines(log([body[3], short, "ready"]))).toBe(log([MARK, MARK, "ready"]));
+      expect(redactKeyLines(log([short, end]))).toBe(log([MARK, end]));
+    }
+    const digest = `{"digest":"${createHash("sha256").update("x").digest("base64")}"}`;
+    expect(redactKeyLines(digest)).toBe(digest);
+  });
+
   it("masks a key's short last line between other lines of a log", () => {
     expect(redactKeyLines([body[3], "GET / 200", short, "GET /a 200", end].join("\n"))).toBe(
       [MARK, "GET / 200", MARK, "GET /a 200", end].join("\n"),

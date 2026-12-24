@@ -25,6 +25,10 @@ export function keyInConsole(): { lines: string[]; masked: string[] } {
     // Older tools' lines, two on one line.
     [`${at(0, 76)}\\n${at(76, 76)}`, `${MARK}\\n${MARK}`],
     ["joined", "joined"],
+    [`{"msg":"${at(0, 64)}"}`, `{"msg":"${MARK}"}`],
+    [`{"msg":"${short}"}`, `{"msg":"${MARK}"}`],
+    // A setting with a very long name.
+    [`SECRET_${"x".repeat(200)}=hidden1`, `SECRET_${"x".repeat(200)}=${MARK}`],
     // Not a key: a checksum, a hash, a longer run.
     [checksum, checksum],
     ["a1".repeat(32), "a1".repeat(32)],
