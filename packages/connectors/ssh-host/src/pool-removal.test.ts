@@ -96,6 +96,7 @@ const SCALING = autoscaleRecipeText(
 const ALERT = `{"time":"2026-12-23T10:00:00Z","controller":"pool","recipeHash":"${HASH}","action":"refused-state","reason":"The server of web-2 couldn't be deleted.","holder":"run-1","alertOwner":true}\n`;
 
 const WANTED = `wanted 1 ${BOOT}\nweb-2 used\njob-9 used\nend\n`;
+const NONE_WANTED = `wanted 1 ${BOOT}\nend\n`;
 const [WEB_2, JOB_9] = ["10.99.0.12", "10.99.0.13"];
 /** What `app` has of the servers its pool may create. */
 const TABLE = createdSlotsText([
@@ -548,7 +549,8 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     const res = host.run(removal());
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/credential rotation.*no server was deleted/i);
-    expect(host.get("pool.wanted")).toBe(WANTED);
+    // The stopped copies ask for no server any more, and the pool isn't told to go.
+    expect(host.get("pool.wanted")).toBe(NONE_WANTED);
     expect(host.log.filter((line) => line.startsWith("pool run"))).toEqual([]);
     expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
   });
@@ -604,7 +606,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     const first = early.run(removal());
     expect(first.status).toBe(1);
     expect(first.stderr).toMatch(/4 minutes.*copies.*stopped.*no server was deleted/);
-    expect(early.get("pool.wanted")).toBe(WANTED);
+    expect(early.get("pool.wanted")).toBe(NONE_WANTED);
     expect(early.log.filter((line) => line.startsWith("pool run"))).toEqual([]);
 
     const late = await Host.create([GONE]);
