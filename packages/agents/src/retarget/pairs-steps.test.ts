@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import {
   ACTIONS,
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   MOVE_WAITING,
   PORTAINER_DEPLOY_SECRETS,
@@ -74,6 +76,27 @@ describe.skipIf(!findExecutable("git"))(
       expect(h.github.runs).toHaveLength(1);
       expect(h.hosts.host(NEW_IPV4)).toMatchObject({ app: false, caddy: false, marker: "waiting" });
       expect(ops(h, NEW_IPV4, "health")).toBe(0);
+    });
+
+    it("under a rollback's pin, says that merging deploys nothing and what lets pushes deploy again", async () => {
+      const h = await pairHarness("hetzner", "portainer", { step: "created" });
+      const key = checkEnvironmentKey(h.session.plan);
+      h.github.variables.set(
+        DEPLOY_PAUSED_VARIABLE,
+        JSON.stringify({
+          [key]: {
+            reason: "rollback",
+            since: "2026-11-08T09:00:00.000Z",
+            image: `sha256:${"c".repeat(64)}`,
+            commit: "1".repeat(40),
+          },
+        }),
+      );
+      const next = (await deployStep(h.session, {}))?.next.join(" ");
+      expect(next).toContain("The deploy files for your Portainer differ");
+      expect(next).toContain("merging deploys nothing");
+      expect(next).toContain("`opscrew rollback --resume`");
+      expect(next).not.toContain("every push deploys");
     });
 
     it("an abort after the workflow's pull request was merged proposes the old side's workflow back", async () => {

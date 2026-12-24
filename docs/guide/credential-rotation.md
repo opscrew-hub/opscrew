@@ -47,6 +47,14 @@ While a deploy, a move or a snapshot runs, a rotation is refused, and they refus
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
 until it ends; on this computer it holds the app's deploys there.
 
+While something else pauses the deploys in GitHub (a rollback, a database's promotion, a move or
+another rotation), these rotations are refused before anything is made or changed, and the message
+names the command that ends the pause. That goes for the rotations that start a deploy, too: the
+deploy key's, a site's or a native game's secrets and a storage server's keys. If a pause begins
+while one of them runs, GitHub skips its deploy: the rotation then stops with the old value still
+working and goes on when you run it again after the pause. A token without **Variables: read** can't
+see the pause, so OpsCrew says it couldn't check and relies on that second look.
+
 `npx opscrew rotate --all`, after a leak, rotates every service and the app's own secrets in one
 plan, each as it rotates alone; you type the app's name once for those that log users out. Then
 it lists the other credentials, to rotate one by one.
@@ -152,6 +160,11 @@ A new pair is made on this computer, and its public half is added on every serve
 beside the old one. GitHub's secret is replaced. Then the new key proves itself: a deploy, a
 check run or the preview server's check. Only after that is the old half removed. Nothing is down
 meanwhile.
+
+An environment that takes only [promotions](environments.md#promotion) deploys the version it runs
+now, for a new deploy key as for a site's app secrets and a storage server's keys. When OpsCrew can't
+tell that version, the rotation stops before it changes anything in GitHub, with the old key or
+secret still working, and says to promote one first. Then run it again.
 
 On a server you own, the deploy key changes through the server's setup host plan: one with both
 keys, then one with the new key alone, each shown and approved by its hash.

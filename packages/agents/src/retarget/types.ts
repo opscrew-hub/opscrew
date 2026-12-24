@@ -17,11 +17,20 @@ import type {
 import type { DestroyPreview } from "../destroy";
 import type { OwnServerAnswers } from "../interview/own-server";
 import type { PortainerAnswers } from "../interview/portainer";
+import type { ImageReads } from "../promote/types";
 import type { GitHubApi, ProvisionServices } from "../provision";
 import type { ServerAddress, SharesReference } from "../shared";
 
 /** The GitHub calls a move needs: the deploy secrets plus running the deploy workflow. */
-export interface RetargetGitHubApi extends GitHubApi, Pick<GitHubClient, "deleteBranch"> {
+export interface RetargetGitHubApi
+  extends GitHubApi,
+    ImageReads,
+    Pick<
+      GitHubClient,
+      | "deleteBranch"
+      // The build of a promoted site, which a move deploys again.
+      | "runArtifacts"
+    > {
   /** Waits for the dispatched run `runId` to complete. */
   waitForWorkflowRun(
     owner: string,

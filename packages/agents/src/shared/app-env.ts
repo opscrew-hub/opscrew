@@ -32,6 +32,7 @@ import {
   serviceOf,
   serviceVariableNames,
 } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
 import { randomPassword } from "./ssh-keys";
 
 /** Parses a dotenv file (quotes, `export` prefixes, `#` comments, escaped newlines). */
@@ -500,6 +501,24 @@ export function storageVariableKind(name: string): StorageVariableKind | undefin
   if (BUCKET_VARIABLE.test(name)) return "bucket";
   if (ENDPOINT_VARIABLE.test(name)) return "endpoint";
   return undefined;
+}
+
+/**
+ * Registers each value of the app's settings `values` with the redactor, by itself, but those the
+ * plan says are not secret and its bucket's public settings (its name, region and endpoint), which
+ * the move's messages name.
+ */
+export function registerAppValues(
+  deps: Pick<PhaseDeps, "redactor">,
+  plan: DeployPlan,
+  values: ReadonlyMap<string, string>,
+): void {
+  const open = new Set(plan.app.env.filter((variable) => !variable.secret).map((one) => one.name));
+  for (const [name, value] of values) {
+    const kind = storageVariableKind(name);
+    if (open.has(name) || (kind !== undefined && kind !== "key")) continue;
+    deps.redactor.addLiteral(value, "app-env");
+  }
 }
 
 /**

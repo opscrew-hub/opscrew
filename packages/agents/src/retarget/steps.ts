@@ -33,7 +33,9 @@ import { checkServerEntries } from "../check/servers";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { setupFeeOf } from "../design/cost";
-import { workflowBranch } from "../environments/branches";
+import { followsBranch, onWorkflowBranch, workflowBranch } from "../environments/branches";
+import { commandFlags } from "../environments/choice";
+import { imageInputs } from "../promote/redeploy";
 import { providerProfile, vpsConnector } from "../providers";
 import {
   buildAppEnvironment,
@@ -65,7 +67,7 @@ import {
   writeRenderedFiles,
 } from "../shared";
 import { requireBasicAuthSecret } from "../shared/app-secrets";
-import { requireDeploysRun } from "../shared/deploy-pause";
+import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -73,6 +75,7 @@ import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from
 import { oldSideTarget, previousCloud } from "./layouts";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PlanSession, planBounded, planThenApply } from "./plans";
+import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
 import {
   auditMove,
@@ -312,7 +315,10 @@ type SideChoices = Pick<RetargetOptions, "hostKey" | "passwordLogins" | "publicI
 
 /** The new side with the command line's choices and the image the old side runs. */
 function newSide(session: MoveSession, options: SideChoices) {
-  return moveSide(session, "new", { ...options, image: runningImage });
+  return moveSide(session, "new", {
+    ...options,
+    image: (s) => runningImage(s, "so it did not deploy it in your Portainer."),
+  });
 }
 
 /**
@@ -323,6 +329,9 @@ export async function prepareStep(
   session: MoveSession,
   options: SideChoices,
 ): Promise<RetargetResult | undefined> {
+  // The version the new side starts with, before anything is created for it.
+  await firstDeployInputs(session, "Nothing was created on the new side.");
+  await promotionToEnd(session, "Nothing was created on the new side.");
   const stop = await newSide(session, options).prepare(session);
   if (stop !== undefined) return stop;
   if (moveOf(session).step === "created") return undefined;
@@ -335,11 +344,17 @@ export async function prepareStep(
   return undefined;
 }
 
+/** How to undo the move, for a hint, once it did something. */
+function undoesHint(session: MoveSession): string {
+  return moveOf(session).step === "started" ? "" : `; \`${ABORT_COMMAND}\` undoes the move`;
+}
+
 /**
  * The image the old side runs (its app container's, a `ghcr.io/…@sha256:…` reference), which a
- * Portainer new side deploys: the same version on both sides.
+ * Portainer new side, and the new side of an environment that takes only promotions, deploys: the
+ * same version on both sides. `outcome` ends the refusal: what OpsCrew did not do.
  */
-async function runningImage(session: MoveSession): Promise<string> {
+async function runningImage(session: MoveSession, outcome: string): Promise<string> {
   const old = moveSide(session, "old");
   const docker = await old.docker(session);
   try {
@@ -352,9 +367,9 @@ async function runningImage(session: MoveSession): Promise<string> {
     if (image === undefined || !/^ghcr\.io\/[^@\s]+@sha256:[0-9a-f]{64}$/.test(image)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `OpsCrew cannot tell which version of the app runs on ${sideWords(moveOf(session).from.target, "old")} (its app container runs no image from GitHub Container Registry by digest), so it did not deploy it in your Portainer.`,
+        `OpsCrew cannot tell which version of the app runs on ${sideWords(moveOf(session).from.target, "old")} (its app container runs no image from GitHub Container Registry by digest), ${outcome}`,
         {
-          hint: `Check that the app runs there, then run \`${RUN_COMMAND}\` again; \`${ABORT_COMMAND}\` undoes the move.`,
+          hint: `Check that the app runs there, then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
         },
       );
     }
@@ -362,6 +377,37 @@ async function runningImage(session: MoveSession): Promise<string> {
   } finally {
     await docker.close();
   }
+}
+
+/**
+ * The inputs of the new side's first deploy with the workflow: none for an environment that
+ * follows a branch, which builds it. One that takes only promotions builds nothing, so it gets the
+ * image the old side runs ({@link imageInputs}); none for a Portainer, whose stacks are applied
+ * with that image. Read-only: the move asks it before it starts, creates or stores anything.
+ * `unchanged` ends its refusals.
+ */
+export async function firstDeployInputs(
+  session: MoveSession,
+  unchanged: string,
+): Promise<Record<string, string>> {
+  const { deps, plan, github } = session;
+  if (followsBranch(plan) || plan.target.provider === "portainer") return {};
+  const environment = deps.paths.environment;
+  const image = await runningImage(
+    session,
+    `and ${environment} takes only the images \`opscrew promote\` deploys, so OpsCrew has none to start the app with on the new side. ${unchanged}`,
+  );
+  return imageInputs(
+    deps,
+    { api: session.githubApi, owner: github.owner, repo: github.repo },
+    plan,
+    image,
+    {
+      where: sideWords(moveOf(session).from.target, "old"),
+      unchanged,
+      hint: `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
+    },
+  );
 }
 
 /** How the deploy workflow reaches a side over SSH: its address and its pinned host key there. */
@@ -777,11 +823,13 @@ export async function markerWorkflowStop(
 /**
  * Proposes the new side's deploy files that GitHub's branch does not hold, and stops until they
  * are merged: they differ from the old side's (`changed`), or GitHub's workflow is an earlier
- * OpsCrew's, without the move's marker. Nothing to propose: `undefined`.
+ * OpsCrew's, without the move's marker. With `promoted`, the deploys are paused for a database's
+ * promotion, whose files these are too. Nothing to propose: `undefined`.
  */
 async function deployFilesProposal(
   session: MoveSession,
   changed: boolean,
+  promoted = false,
 ): Promise<RetargetResult | undefined> {
   const { deps, plan } = session;
   const move = moveOf(session);
@@ -792,6 +840,13 @@ async function deployFilesProposal(
   const differs = changed
     ? `The deploy files for ${words} differ from those on ${proposal.branch}`
     : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which would run the release command and start the app on ${words} before the move copies its data there`;
+  // A rollback's pin outlives a move to a Portainer, so merging alone deploys nothing there.
+  const pause = promoted ? undefined : await readableDeployPause(session.github, plan);
+  const { root, environment, app } = deps.paths;
+  const merged =
+    pause?.reason === "rollback"
+      ? `\`opscrew rollback\` holds the app at an earlier version, so merging deploys nothing. Pushes deploy to ${words} once you run \`opscrew rollback --resume${await commandFlags(root, environment, app)}\`.`
+      : `once it is merged, every push deploys to ${words}, where the deploy secrets point now.`;
   return {
     step: move.step,
     done: false,
@@ -802,15 +857,20 @@ async function deployFilesProposal(
             `Once they are merged, run \`${RUN_COMMAND}\` again to deploy the app there and continue the move.`,
           ]
         : [
-            `${differs}. ${proposal.merge}: once it is merged, every push deploys to ${words}, where the deploy secrets point now.`,
-            `Then run \`${RUN_COMMAND}\` again to deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
+            promoted
+              ? `${differs}. ${proposal.merge}: the deploys stay paused for the database's promotion, so merging deploys nothing.`
+              : `${differs}. ${proposal.merge}: ${merged}`,
+            `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
           ],
   };
 }
 
 /** One run of the deploy workflow for the new side, and what its messages say. */
 export interface DeployRun {
-  /** The dispatch's inputs: none to build the branch, the image's digest to deploy it alone. */
+  /**
+   * The dispatch's inputs: none to build the branch, the image's digest to deploy it alone (with
+   * its tag in an environment that takes only promotions).
+   */
   inputs: Record<string, string>;
   /** What the run is for, after "Running the deploy workflow (<file> on <branch>) ". */
   purpose: string;
@@ -821,13 +881,14 @@ export interface DeployRun {
 }
 
 /**
- * The run of the deploy workflow before the copy (step `deployed`): a build of the branch, whose
- * deploy on a server that waits for the move's data brings up only the image and the services.
+ * The run of the deploy workflow before the copy (step `deployed`) with `inputs`
+ * ({@link firstDeployInputs}): a build of the branch, or the image the old side runs, whose deploy
+ * on a server that waits for the move's data brings up only the image and the services.
  */
-function firstDeploy(session: MoveSession): DeployRun {
+function firstDeploy(session: MoveSession, inputs: Record<string, string>): DeployRun {
   const words = sideWords(session.plan.target, "new");
   return {
-    inputs: {},
+    inputs,
     purpose: `for ${words}`,
     still: `The app on ${sideWords(moveOf(session).from.target, "old")} still serves your users. Nothing else changed.`,
     hint: `Open the run to see what failed and push a fix (deploys now go to ${words}), then run \`${RUN_COMMAND}\` again. To go back instead, run \`${ABORT_COMMAND}\`.`,
@@ -880,6 +941,7 @@ export async function dispatchAndWaitDeployWorkflow(
   const branch = plan.cicd.branch;
   const digest = how.inputs[ROLLBACK_INPUTS.digest];
   const paused = {
+    branch,
     digest: digest !== undefined,
     unchanged: how.still,
     next: `Then run \`${again}\` again, or \`${abort}\` to undo the move.`,
@@ -942,7 +1004,7 @@ export async function dispatchAndWaitDeployWorkflow(
   deps.reporter.success(`The deploy workflow succeeded (${run.htmlUrl}).`);
 }
 
-/** Dispatches the deploy workflow on the plan's branch for `how` and waits for it to succeed. */
+/** Dispatches the deploy workflow on its branch for `how` and waits for it to succeed. */
 export async function runDeployWorkflow(session: MoveSession, how: DeployRun): Promise<void> {
   return dispatchAndWaitDeployWorkflow({
     deps: session.deps,
@@ -951,7 +1013,7 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
       owner: session.github.owner,
       repo: session.github.repo,
     },
-    plan: session.plan,
+    plan: onWorkflowBranch(session.plan, session.github.defaultBranch),
     how,
     phase: "retarget",
     againCommand: RUN_COMMAND,
@@ -979,9 +1041,10 @@ async function deployedInThisMove(session: MoveSession): Promise<boolean> {
  * server, when the move copies data (FR-3027), the marker that holds the app for it, before the
  * deploy secrets point to the new side (a server's over SSH, or the build values for the user's
  * Portainer), so every deploy there sees it; deploy files that differ for the new side wait for
- * their pull request first; then the new side's deploy: on a server the deploy workflow puts the
- * app there (at the marker, only its image and services), and the side checks it and stops its
- * edge until the switch; in Portainer its stacks are applied with the version the old side runs;
+ * their pull request first (before the secrets, when a database's promotion pauses the deploys,
+ * whose pause ends here: `promotion.ts`); then the new side's deploy: on a server the deploy
+ * workflow puts the app there (at the marker, only its image and services), and the side checks it
+ * and stops its edge until the switch; in Portainer its stacks are applied with the version the old side runs;
  * then self-hosted monitoring's host plans for the new app server (`moveMonitoring`).
  */
 export async function deployStep(
@@ -996,6 +1059,15 @@ export async function deployStep(
     await saveMove(session, { ...moveOf(session), step: "renamed" });
     return { step: "renamed", done: false, next: [`Run \`${RUN_COMMAND}\` again.`] };
   }
+  // The version it starts with, read before anything is stored: a promotion since the server was
+  // created may have changed what the old side runs.
+  const deployed = portainer || (await deployedInThisMove(session));
+  const inputs = deployed
+    ? {}
+    : await firstDeployInputs(session, "No GitHub secret was changed and nothing was deployed.");
+  const promotion = deployed
+    ? undefined
+    : await promotionToEnd(session, "No GitHub secret was changed and nothing was deployed.");
   // The new app server joins the private network before the deploy, so the app reaches its
   // services on the extra servers.
   const joined = await joinMoveNetwork(session);
@@ -1013,21 +1085,31 @@ export async function deployStep(
       detail: `the deploys on ${words} bring up only the app's image and services until the move copied its data`,
     });
   }
+  // The branch has to hold every file of the promoted app before anything lets it deploy.
+  if (promotion !== undefined) {
+    const pending = await deployFilesProposal(session, true, true);
+    if (pending !== undefined) return pending;
+  }
   const where = {
     host: portainer ? PORTAINER_SECRETS_RECORD : newServer(session).ipv4,
     owner: session.github.owner,
     repo: session.github.repo,
   };
-  if (await deploySecretsStoredFor(deps, plan, where)) {
+  // Ones an earlier run stored may be from before the promotion.
+  if (promotion === undefined && (await deploySecretsStoredFor(deps, plan, where))) {
     deps.reporter.info(`The GitHub deploy secrets already point to ${words}.`);
   } else {
     await storeDeploySecrets(session, "new");
   }
-  const pending = await deployFilesStop(session, waits);
-  if (pending !== undefined) return pending;
+  if (promotion === undefined) {
+    const pending = await deployFilesStop(session, waits);
+    if (pending !== undefined) return pending;
+  } else {
+    await endPromotionPause(session);
+  }
   // A script that stopped after the deploy (at a host plan's hash) does not deploy again.
-  if (!portainer && !(await deployedInThisMove(session))) {
-    await runDeployWorkflow(session, firstDeploy(session));
+  if (!deployed) {
+    await runDeployWorkflow(session, firstDeploy(session, inputs));
     await writeFileAtomic(deployedFile(session), `${JSON.stringify(moveOf(session).startedAt)}\n`);
   }
   const stop = await side.deploy(session);

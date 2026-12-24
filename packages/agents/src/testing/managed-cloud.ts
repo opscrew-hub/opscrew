@@ -293,6 +293,11 @@ export interface ManagedCloudProject {
   services: { engine: () => Promise<IacEngine> };
 }
 
+/** What every Google Cloud infrastructure of OpsCrew's puts out: it names the project. */
+const GCP_OUTPUTS = {
+  artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images",
+};
+
 /**
  * The app on `id`, designed, rendered and with a state as after its first `opscrew provision`. The
  * provider's package is registered as the CLI bundles it, with the fake cloud as its connector.
@@ -347,7 +352,7 @@ export async function managedCloudProject(
   const base: DeployPlan = { ...designed.plan, dns: { ...dns, provider: "none" } };
   const plan = edit === undefined ? base : edit(base);
   await writeArtifact("plan", deps.paths.files.plan, plan);
-  const engine = fakeCloudEngine(outputs);
+  const engine = fakeCloudEngine({ ...(id === "gcp" ? GCP_OUTPUTS : {}), ...outputs });
   if (deployed !== false) {
     const input = { plan, engine, githubRepo: "acme/shop" };
     await (id === "aws"

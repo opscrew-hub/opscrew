@@ -86,6 +86,18 @@ function pinnedHostKey(knownHosts: string): string | undefined {
   return keys.find((key) => key.startsWith("ssh-ed25519 ")) ?? keys[0];
 }
 
+/** The names of the app's eight `STORAGE_*` values ({@link storageServerValues}). */
+export const STORAGE_SERVER_NAMES = [
+  "STORAGE_URL",
+  "STORAGE_SIGNING_KEY_ID",
+  "STORAGE_SIGNING_SECRET",
+  "STORAGE_SFTP_HOST",
+  "STORAGE_SFTP_PORT",
+  "STORAGE_SFTP_USER",
+  "STORAGE_SFTP_PRIVATE_KEY",
+  "STORAGE_SFTP_HOST_KEY",
+] as const;
+
 /**
  * The app's eight `STORAGE_*` values for the plan's storage server of kind `sftp-links`, by name
  * (plan, "The app's values"): its URL, the signing key's id and secret, and its SFTP login (the
@@ -96,7 +108,7 @@ export function storageServerValues(
   plan: DeployPlan,
   values: StorageValues,
   sftp: StorageSftpReach,
-): Record<string, string> {
+): Record<(typeof STORAGE_SERVER_NAMES)[number], string> {
   const server = linksServer(plan);
   if (server === undefined) throw new Error("The plan has no storage server of kind sftp-links.");
   const host = networkMemberAddress(plan.network, server.name);

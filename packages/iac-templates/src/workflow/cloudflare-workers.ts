@@ -20,6 +20,7 @@ import {
 } from "../serverless/site";
 import { wranglerConfigPath } from "../serverless/wrangler";
 import type { RenderContext, RenderedFile } from "../types";
+import { deployJobName } from "./deploy-job";
 import { pushPaths, siteReads } from "./paths";
 import { pausedJob, unpaused } from "./pause";
 import {
@@ -604,7 +605,7 @@ function deployJob(
   ];
   return job({
     id: "deploy",
-    name: "Deploy to Cloudflare",
+    name: deployJobName(plan),
     needs: fromRun ? undefined : "build",
     if: deployBranchIf(plan, unpaused(plan)),
     environment: githubEnvironment(plan),

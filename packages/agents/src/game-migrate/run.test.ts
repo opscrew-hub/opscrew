@@ -51,10 +51,17 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments/paths";
+import { inEnvironment } from "../promote/__fixtures__/world";
 import { linuxGsmPortsOf } from "../provision/linuxgsm";
 import type { DeployFilesProposal } from "../retarget/steps";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { createTestPhaseDeps, FakeGitHub, ScriptedApprovalHandler } from "../testing";
+import {
+  createTestPhaseDeps,
+  FakeGitHub,
+  FakeImageRegistry,
+  ScriptedApprovalHandler,
+} from "../testing";
 import {
   createFakeA2sSockets,
   DISTINCTIVE_SERVER_NAME,
@@ -1858,6 +1865,68 @@ describe("T9211: Review hardening — Blocking #1-#7 & Non-blocking #1-#5", () =
     );
     expect(hAddr.approvalRequests.length).toBe(addrApprovalsBefore);
     expect(hAddr.server.appliedPlans.length).toBe(addrAppliedBefore);
+  });
+
+  it("starts the Docker destination of an environment that takes only promotions with its image's tag, and stops before any approval when GitHub doesn't show its build", async () => {
+    const both = (plan: DeployPlan) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        environment: {
+          ...plan.environment,
+          deploySource: { from: "promote", source: "staging" },
+        },
+      });
+    const h = await createRunHarness({ gameId: "vhserver", direction: "native-to-docker", both });
+    await writeArtifact(
+      "plan",
+      environmentPaths(h.deps.paths, "staging").files.plan,
+      inEnvironment(h.destination, "staging", { deploySource: { from: "main" } }),
+    );
+    expect((await runGameMigration(h.deps, h.buildOptions())).outcome).toBe("pr-pending");
+    h.mergeDockerPrAndRunHeldDeploy();
+
+    const registry = new FakeImageRegistry();
+    const commit = "1".repeat(40);
+    const runs: { ref: string; inputs?: Record<string, string> | undefined }[] = [];
+    const base = h.buildOptions();
+    const options: RunGameMigrationOptions = {
+      ...base,
+      services: {
+        ...base.services,
+        runDeployWorkflow: undefined,
+        githubApi: {
+          getRepoVariable: async () => undefined,
+          taggedDigest: async (_owner, _image, tag) => registry.tags.get(tag),
+          imageFacts: async (_owner, _image, digest) => registry.facts.get(digest),
+          workflowRun: async (_owner, _repo, id) => registry.runs.get(id),
+          dispatchWorkflow: async (_owner, _repo, _file, ref, inputs) => {
+            runs.push({ ref, inputs });
+            return { runId: 99, url: "https://github.com/acme/gameserver/actions/runs/99" };
+          },
+          waitForWorkflowRun: async () => {
+            h.server.simulateStartDockerDeploy();
+            return {
+              id: 99,
+              conclusion: "success",
+              htmlUrl: "https://github.com/acme/gameserver/actions/runs/99",
+            };
+          },
+        },
+      },
+    };
+    const asked = h.approvalRequests.length;
+    const applied = h.server.appliedPlans.length;
+    const error = await runGameMigration(h.deps, options).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect((error as OpsCrewError).message).toContain("Nothing was changed.");
+    expect(h.approvalRequests).toHaveLength(asked);
+    expect(h.server.appliedPlans).toHaveLength(applied);
+
+    registry.build(VERIFIED_IMAGE_DIGEST, { runId: 501, commit, repository: "acme/gameserver" });
+    expect((await runGameMigration(h.deps, options)).outcome).toBe("cut-over");
+    expect(runs).toEqual([
+      { ref: "main", inputs: { digest: VERIFIED_IMAGE_DIGEST, tag: `${commit}-staging` } },
+    ]);
   });
 
   it("Blocking #6: pre-approved Docker -> native rollback has ZERO destroy-class steps, is no-op-safe before LinuxGSM install, and applies exact pre-approved rollback hash on failure at hold, backup, linuxgsm(seedFrom), and destination check", async () => {

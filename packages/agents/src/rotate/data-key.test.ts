@@ -195,6 +195,12 @@ function makeFakeGitHub(events: string[]) {
         htmlUrl: "https://example.invalid/runs/1",
         headSha: "0123456789abcdef",
       }),
+      workflowRun: async () => undefined,
+      taggedDigest: async () => undefined,
+      imageFacts: async () => undefined,
+      runArtifacts: async () => [],
+      getRepoVariable: async () => undefined,
+      runAttemptJobs: async () => [],
     },
   };
 }

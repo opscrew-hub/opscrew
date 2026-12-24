@@ -32,6 +32,7 @@ import type { PhaseDeps } from "../context";
 import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
+import { writeManagedState } from "../testing/managed-cloud";
 import {
   gcpStandingRestoreDrillHash,
   planGcpRetarget,
@@ -438,7 +439,9 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       allowWorkspaceFallback: true,
     });
     const connector = fakeConnector();
-    const engine = fakeEngine();
+    const engine = fakeEngine({
+      outputs: { artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images" },
+    });
 
     const status = await runGcpStatus(deps, {
       plan: designed.plan,
@@ -477,8 +480,11 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     });
     expect(snaps).toHaveLength(1);
 
+    // A change reads the project from the outputs of the environment's own state.
+    await writeManagedState(deps, designed.plan);
     const taken = await runGcpSnapshotTake(deps, {
       plan: designed.plan,
+      engine,
       connector,
       allowWorkspaceFallback: true,
     });
