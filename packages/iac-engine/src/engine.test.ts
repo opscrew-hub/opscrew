@@ -835,3 +835,24 @@ describe("homeCacheFiles", () => {
     expect(lines.some((line) => line.includes(path.join("/home/me", TOKEN)))).toBe(true);
   });
 });
+
+describe("a secret at the cut of the engine's last lines", () => {
+  async function failedWith(stderr: string): Promise<string> {
+    const runner = new ScriptedRunner().on("init", { exitCode: 1, stderr });
+    return (await failure(makeEngine(runner).init(dir))).message;
+  }
+
+  it("is masked before the lines are taken, a private key over several lines too", async () => {
+    const key = fakeSecret("private-key-pem", "cut");
+    const message = await failedWith(`${key}\n${"more\n".repeat(8)}Error: stopped\n`);
+    expect(message).toContain("[REDACTED:pem-private-key]");
+    for (const line of key.split("\n").slice(1, -1)) expect(message).not.toContain(line);
+  });
+
+  it("is masked before the start is cut off", async () => {
+    const secret = fakeSecret("github-token", "cut");
+    // The last 4,000 characters start inside the token.
+    const message = await failedWith(`Error: ${secret} ${"-".repeat(3_979)}`);
+    expect(message).not.toContain(secret.slice(-19));
+  });
+});

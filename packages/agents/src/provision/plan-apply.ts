@@ -23,6 +23,7 @@ import {
   OpsCrewError,
   plural,
   type Redactor,
+  redactOutput,
   taxLabel,
   tfstateFile,
   toPosixRelative,
@@ -1192,7 +1193,7 @@ export async function planAndApply(
   });
   if (!result.ok) {
     // The message shows the last lines; the hint reads every error block of the redacted log.
-    const fullLog = deps.redactor.redact(result.log);
+    const fullLog = redactOutput(result.log, deps.redactor.redact);
     options.applyFailed?.(fullLog, saved);
     const restarted = await startUpdatedServers(deps, deployPlan, saved, options.servers);
     throw new OpsCrewError("ENGINE_FAILED", `Applying the plan failed:\n${lastLines(fullLog)}`, {

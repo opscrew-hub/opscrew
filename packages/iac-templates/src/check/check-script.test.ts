@@ -1344,7 +1344,7 @@ describe("scheduled restore drills", () => {
 /** The line CHECK_COMMAND prints about `app`'s latest unresolved controller alert. */
 function controllerLine(
   app: string,
-  alert?: { at: string; controller: "crash-loop" | "autoscale"; action: string },
+  alert?: { at: string; controller: "crash-loop" | "autoscale" | "pool"; action: string },
 ): string {
   return `scheduled ${app} controller${alert === undefined ? "" : ` ${alert.at} ${alert.controller} ${alert.action}`}\n`;
 }
@@ -1423,6 +1423,36 @@ describe("scaling controller alerts", () => {
     },
   );
 
+  it.each([
+    [
+      "refused-state",
+      "has a server on demand that needs a look",
+      "couldn't make, check or delete a server on demand for 10 minutes. A server it made costs money until it is deleted.",
+    ],
+    [
+      "refused-budget",
+      "refused to make a server on demand (its price)",
+      "made no server on demand, because its price is above the one you approved, is in another currency or can't be read.",
+    ],
+    [
+      "recipe-changed",
+      "refused to run (recipe hash changed)",
+      "refused to run because its installed recipe file no longer matches the approved SHA-256 hash.",
+    ],
+  ])("says what is wrong with the servers on demand for %s", async (action, title, what) => {
+    const w = world(
+      controllerLine("example-app", { at: "2026-10-28T11:30:00Z", controller: "pool", action }),
+    );
+    expect(await run(env(), w.io())).toBe(0);
+    const [issue] = w.open();
+    expect(issue?.title).toBe(
+      `OpsCrew check: example-app (prod) pool controller ${title} on hetzner-example-app`,
+    );
+    expect(issue?.body).toContain(what);
+    expect(issue?.body).toContain("npx opscrew status");
+    expect(issue?.body).not.toContain("--resume");
+  });
+
   it("updates the open issue when the alert escalates and closes it when resolved", async () => {
     const w = world(
       controllerLine("example-app", {
@@ -1474,6 +1504,229 @@ describe("scaling controller alerts", () => {
       "::warning::The server hetzner-example-app answered about example-app's controllers in a form the check cannot read.",
     );
     expect(w.texts().join("\n")).not.toContain(SECRETS.inBody);
+  });
+});
+
+/** The lines a key that reads the controllers' runs adds about example-app. */
+function runLines(now: number, ...runs: string[]): string {
+  return [`runs ${now}`, ...runs.map((run) => `run ${run}`)]
+    .map((line) => `scheduled example-app ${line}\n`)
+    .join("");
+}
+
+describe("a controller that doesn't run, or only waits (ADR 0042, one hold, point 3)", () => {
+  const KEY = "example-app/prod/controller-run/hetzner-example-app";
+  /** 2026-10-28 11:30 UTC on the server's clock. */
+  const NOW = Date.UTC(2026, 9, 28, 11, 30) / 1000;
+
+  function world(lines: string): World {
+    const w = new World();
+    w.config = config({
+      environments: [
+        { ...PROD, controller: { app: "example-app", server: "hetzner-example-app" } },
+      ],
+    });
+    w.disks.set(SERVER_HOST, `${df(40)}${controllerLine("example-app")}${lines}`);
+    return w;
+  }
+
+  it("passes controllers that ran in the last 10 minutes and don't wait for long", async () => {
+    const w = world(
+      runLines(
+        NOW,
+        `crash-loop ${NOW - 600} ok ${NOW - 90_000}`,
+        `autoscale ${NOW - 40} held ${NOW - 1800}`,
+      ),
+    );
+    expect(await run(env(), w.io())).toBe(0);
+    expect(w.open()).toEqual([]);
+    expect(w.summaries.at(-1)).toContain(KEY);
+  });
+
+  it("opens an issue for one that hasn't run for over 10 minutes, and closes it once it runs", async () => {
+    const w = world(runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW - 9000}`));
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toBe(
+      "OpsCrew check: example-app (prod) crash-loop controller doesn't run on hetzner-example-app",
+    );
+    expect(w.open()[0]?.body).toContain(
+      "The crash-loop controller of example-app on the server hetzner-example-app last ran at 2026-10-28 11:16 UTC, 14 minutes before the check looked. It should run every minute.",
+    );
+    expect(w.open()[0]?.body).toContain("npx opscrew provision");
+    w.disks.set(
+      SERVER_HOST,
+      `${df(40)}${controllerLine("example-app")}${runLines(NOW, `crash-loop ${NOW} ok ${NOW}`)}`,
+    );
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
+  });
+
+  it.each([
+    ["busy", "a deploy, a snapshot or another command has the app's lock"],
+    ["held", "a restore, a rotation, a move or a promotion holds the app"],
+    ["locked", "the app's encrypted data is locked"],
+    ["canary", "a canary release is running"],
+    ["paused", "deploys are paused"],
+    ["unlisted", "the provider's list of its servers on demand hasn't been read yet"],
+    ["failed", "its runs end with an error"],
+  ])("opens an issue for one that has said %s for over 30 minutes", async (why, words) => {
+    const w = world(
+      runLines(NOW, `autoscale ${NOW - 20} ${why} ${NOW - 1801}`, `crash-loop ${NOW} ok ${NOW}`),
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toBe(
+      "OpsCrew check: example-app (prod) autoscale controller has done nothing for over 30 minutes on hetzner-example-app",
+    );
+    expect(w.open()[0]?.body).toContain(
+      `The autoscale controller of example-app on the server hetzner-example-app has done nothing since 2026-10-28 10:59 UTC: ${words}.`,
+    );
+  });
+
+  it("says both when two controllers are held up, in one issue", async () => {
+    const w = world(
+      runLines(NOW, `autoscale ${NOW - 700} ok ${NOW}`, `crash-loop ${NOW} held ${NOW - 7200}`),
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toContain("autoscale controller doesn't run");
+    expect(w.open()[0]?.body).toContain("has done nothing since 2026-10-28 09:30 UTC");
+  });
+
+  it("doesn't alert for an app stopped on purpose, or for a refusal, which has its own alert", async () => {
+    const stopped = world(
+      `${runLines(NOW, `crash-loop ${NOW - 9000} ok ${NOW}`)}scheduled example-app stopped 2026-10-28T09:00:00Z\n`,
+    );
+    await run(env(), stopped.io());
+    expect(stopped.open()).toEqual([]);
+    for (const why of ["stopped", "refused", "new"]) {
+      const w = world(runLines(NOW, `autoscale ${NOW} ${why} ${NOW - 90_000}`));
+      await run(env(), w.io());
+      expect(w.open()).toEqual([]);
+    }
+  });
+
+  it("says nothing of a controller that didn't run yet since the server started", async () => {
+    /** The server's clock, and for how many seconds it has run. */
+    const lines = (uptime: number, ...runs: string[]) =>
+      runLines(NOW, ...runs).replace(`runs ${NOW}`, `runs ${NOW} ${uptime}`);
+    const off = `crash-loop ${NOW - 7200} ok ${NOW - 9000}`;
+    const w = world(lines(45, off, `autoscale ${NOW - 7200} held ${NOW - 9000}`));
+    expect(await run(env(), w.io())).toBe(0);
+    expect(w.open()).toEqual([]);
+    expect(w.logs.join("\n")).toContain("hetzner-example-app started less than 10 minutes ago");
+    // Nor does it close what was open before.
+    for (const uptime of [600, 599]) {
+      w.disks.set(SERVER_HOST, `${df(40)}${controllerLine("example-app")}${lines(uptime, off)}`);
+      await run(env(), w.io());
+      expect(w.open()).toHaveLength(1);
+      expect(w.open()[0]?.comments).toEqual([]);
+    }
+    // One that ran again since then is judged as ever.
+    w.disks.set(
+      SERVER_HOST,
+      `${df(40)}${controllerLine("example-app")}${lines(120, `crash-loop ${NOW - 20} ok ${NOW - 60}`)}`,
+    );
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
+    // A server that starts again and again never gives it the time, so a day ends the wait.
+    w.disks.set(
+      SERVER_HOST,
+      `${df(40)}${controllerLine("example-app")}${lines(45, `crash-loop ${NOW - 86_401} ok ${NOW - 90_000}`)}`,
+    );
+    await run(env(), w.io());
+    expect(w.open().map((issue) => issue.title)).toEqual([
+      "OpsCrew check: example-app (prod) crash-loop controller doesn't run on hetzner-example-app",
+    ]);
+  });
+
+  it("still alerts for the servers on demand of a stopped app, which cost money while they stay", async () => {
+    const w = world(
+      `${runLines(NOW, `crash-loop ${NOW - 9000} ok ${NOW}`, `pool ${NOW - 840} ok ${NOW}`)}scheduled example-app stopped 2026-10-28T09:00:00Z\n`,
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toContain("pool controller doesn't run");
+    expect(w.open()[0]?.body).not.toContain("crash-loop");
+  });
+
+  it("leaves an open issue alone when the key or the controllers are an older OpsCrew's", async () => {
+    const w = world(runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW}`));
+    await run(env(), w.io());
+    for (const lines of ["", runLines(NOW)]) {
+      w.disks.set(SERVER_HOST, `${df(40)}${controllerLine("example-app")}${lines}`);
+      expect(await run(env(), w.io())).toBe(0);
+      expect(w.open()).toHaveLength(1);
+      expect(w.logs.join("\n")).toContain("`npx opscrew provision`");
+    }
+  });
+
+  it("asks the server's own runner for the runs only where a controller is on", async () => {
+    const w = new World();
+    const server: CheckEnvironment["server"] = { id: "own-example-app", via: "own-runner" };
+    const only = ["--only", "disk:own-example-app"];
+    w.localDisk = `${df(40)}${runLines(NOW, `crash-loop ${NOW - 840} ok ${NOW}`)}`;
+    w.config = config({ environments: [{ ...PROD, server }] });
+    await run(env(), w.io(only));
+    expect(w.open()).toEqual([]);
+    const controller = { app: "example-app", server: "own-example-app" };
+    w.config = config({ environments: [{ ...PROD, server, controller }] });
+    await run(env(), w.io(only));
+    expect(w.localStandby).toEqual([false, true]);
+    expect(w.open()[0]?.title).toContain("crash-loop controller doesn't run on own-example-app");
+  });
+
+  it("reads only lines in the controllers' own form, with the server's own clock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-check-runs-"));
+    try {
+      const write = async (path: string, text: string) => {
+        await mkdir(join(dir, path, ".."), { recursive: true });
+        await writeFile(join(dir, path), text);
+      };
+      await write("apps/shop/.controllers/crash-loop.run", "1761651000 ok 1761650000\nmore\n");
+      await write("apps/shop/.controllers/autoscale.run", `1761651000 ${SECRETS.inBody} 1\n`);
+      await write("apps/shop/.controllers/pool.run", "1761651000 held 1761650000");
+      await write("apps/blog/x", "");
+      await write(
+        "apps/shop/.controllers/actions.log",
+        `${JSON.stringify({
+          time: "2025-10-28T11:30:00Z",
+          controller: "pool",
+          recipeHash: "a".repeat(64),
+          action: "refused-state",
+          reason: SECRETS.inBody,
+          holder: "h",
+          alertOwner: true,
+        })}\n`,
+      );
+      const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+        encoding: "utf8",
+      }).stdout.trim();
+      const answer = (command: string) =>
+        spawnSync("sh", ["-c", command.replaceAll("/srv/apps", `${root}/apps`)], {
+          encoding: "utf8",
+        });
+      const result = answer(STANDBY_CHECK_COMMAND);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(
+        "scheduled shop controller 2025-10-28T11:30:00Z pool refused-state\n",
+      );
+      // An app without a controller keeps the command it had.
+      expect(answer(CHECK_COMMAND).stdout).toContain("scheduled shop controller\n");
+      const said = result.stdout.split("\n").filter((line) => / runs? /.test(line));
+      // The server's clock, then for how long it has run (not on every computer of ours).
+      expect(said.map((line) => line.replace(/ runs \d+( \d+)?$/, " runs <now>"))).toEqual([
+        "scheduled blog runs <now>",
+        "scheduled shop runs <now>",
+        "scheduled shop run crash-loop 1761651000 ok 1761650000",
+        "scheduled shop run pool 1761651000 held 1761650000",
+      ]);
+      expect(result.stdout).not.toContain(SECRETS.inBody);
+      expect(CHECK_COMMAND).not.toContain(".run");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -2581,56 +2834,69 @@ describe("encrypted data check, unlock output and alerts (081, T8110)", () => {
   });
 });
 
+/**
+ * A server's log of controller actions, read by `command` as the check's key runs it, and the
+ * issues that the scheduled check then has.
+ */
+async function alertServer(command: string) {
+  const dir = await mkdtemp(join(tmpdir(), "opscrew-check-alerts-"));
+  const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+    encoding: "utf8",
+  }).stdout.trim();
+  const ctrl = join(dir, "apps/example-app/.controllers");
+  const log = join(ctrl, "actions.log");
+  await mkdir(ctrl, { recursive: true });
+  await mkdir(join(dir, "bin"));
+  for (const name of ["flock", "docker"]) {
+    await writeFile(join(dir, "bin", name), "#!/bin/sh\nexit 0\n");
+  }
+  spawnSync("sh", ["-c", 'chmod +x "$1"/bin/*', "sh", root]);
+  const shell = (script: string, variables: Record<string, string> = {}) =>
+    spawnSync("sh", ["-s"], {
+      input: `PATH=${root}/bin:$PATH\n${script
+        .replace(/^PATH=.*$/m, "")
+        .replaceAll("/srv/apps", `${root}/apps`)}`,
+      encoding: "utf8",
+      env: { ...process.env, ...variables },
+    });
+
+  const KEY = "example-app/prod/controller/hetzner-example-app";
+  const world = new World();
+  world.config = config({
+    environments: [{ ...PROD, controller: { app: "example-app", server: "hetzner-example-app" } }],
+  });
+  /** One scheduled check of what the server's log says now: the open alert's title. */
+  const check = async () => {
+    const read = shell(command);
+    expect(read.status, read.stderr).toBe(0);
+    const line = read.stdout.split("\n").find((l) => l.includes(" controller"));
+    world.disks.set(SERVER_HOST, `${df(40)}${line}\n`);
+    expect(await run(env(), world.io())).toBe(0);
+    world.later(15);
+    return world.open().find((issue) => issue.body.includes(KEY))?.title;
+  };
+  const append = async (
+    controller: string,
+    action: string,
+    alertOwner: boolean,
+    time = "2026-10-28T10:00:00Z",
+  ) =>
+    writeFile(
+      log,
+      `${JSON.stringify({ time, controller, recipeHash: "a".repeat(64), action, reason: "x", alertOwner, holder: "h" })}\n`,
+      { flag: "a" },
+    );
+  const remove = () => rm(dir, { recursive: true, force: true });
+  return { dir, root, ctrl, log, shell, world, check, append, remove };
+}
+
 describe.skipIf(!inShell("sha256sum") || !inShell("tail"))(
   "a crash-loop alert, from the server's log to the closed issue (#527)",
   () => {
     it("closes on `rollback --resume` and on a matching recipe, and never comes back after an autoscale refusal", async () => {
-      const dir = await mkdtemp(join(tmpdir(), "opscrew-check-alerts-"));
+      const { dir, root, ctrl, log, shell, check, append, remove } =
+        await alertServer(CHECK_COMMAND);
       try {
-        const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
-          encoding: "utf8",
-        }).stdout.trim();
-        const ctrl = join(dir, "apps/example-app/.controllers");
-        const log = join(ctrl, "actions.log");
-        await mkdir(ctrl, { recursive: true });
-        await mkdir(join(dir, "bin"));
-        for (const name of ["flock", "docker"]) {
-          await writeFile(join(dir, "bin", name), "#!/bin/sh\nexit 0\n");
-        }
-        spawnSync("sh", ["-c", 'chmod +x "$1"/bin/*', "sh", root]);
-        const shell = (script: string, variables: Record<string, string> = {}) =>
-          spawnSync("sh", ["-s"], {
-            input: `PATH=${root}/bin:$PATH\n${script
-              .replace(/^PATH=.*$/m, "")
-              .replaceAll("/srv/apps", `${root}/apps`)}`,
-            encoding: "utf8",
-            env: { ...process.env, ...variables },
-          });
-
-        const KEY = "example-app/prod/controller/hetzner-example-app";
-        const world = new World();
-        world.config = config({
-          environments: [
-            { ...PROD, controller: { app: "example-app", server: "hetzner-example-app" } },
-          ],
-        });
-        /** One scheduled check of what the server's log says now: the open alert's title. */
-        const check = async () => {
-          const read = shell(CHECK_COMMAND);
-          expect(read.status, read.stderr).toBe(0);
-          const line = read.stdout.split("\n").find((l) => l.includes(" controller"));
-          world.disks.set(SERVER_HOST, `${df(40)}${line}\n`);
-          expect(await run(env(), world.io())).toBe(0);
-          world.later(15);
-          return world.open().find((issue) => issue.body.includes(KEY))?.title;
-        };
-        const append = async (controller: string, action: string, alertOwner: boolean) =>
-          writeFile(
-            log,
-            `${JSON.stringify({ time: "2026-10-28T10:00:00Z", controller, recipeHash: "a".repeat(64), action, reason: "x", alertOwner, holder: "h" })}\n`,
-            { flag: "a" },
-          );
-
         // The rollback paused deploys: only the owner's resume closes it.
         await append("crash-loop", "rollback-once", true);
         await writeFile(join(ctrl, "paused"), "{}\n");
@@ -2683,8 +2949,121 @@ describe.skipIf(!inShell("sha256sum") || !inShell("tail"))(
           "resolved",
         ]);
       } finally {
-        await rm(dir, { recursive: true, force: true });
+        await remove();
       }
     });
   },
 );
+
+describe.skipIf(!inShell("tail"))("alerts that last, each said again every hour", () => {
+  /**
+   * `hours` of checks, a quarter of an hour apart, while each of `lasting` ([controller, action,
+   * the minute of the hour it is said at]) stays. It returns the titles the issue had, in order.
+   */
+  async function hoursOf(
+    server: Awaited<ReturnType<typeof alertServer>>,
+    hours: number,
+    lasting: [string, string, number][],
+  ): Promise<(string | undefined)[]> {
+    const titles: (string | undefined)[] = [];
+    const end = server.world.clock.getTime() + hours * 3_600_000;
+    let from = server.world.clock.getTime() - 900_000;
+    while (server.world.clock.getTime() < end) {
+      const now = server.world.clock.getTime();
+      const due = lasting
+        .map(([controller, action, minute]) => {
+          const at = new Date(now);
+          at.setUTCMinutes(minute, 0, 0);
+          if (at.getTime() > now) at.setTime(at.getTime() - 3_600_000);
+          return { controller, action, at };
+        })
+        .filter(({ at }) => at.getTime() > from)
+        .sort((a, b) => a.at.getTime() - b.at.getTime());
+      for (const { controller, action, at } of due) {
+        await server.append(controller, action, true, at.toISOString().replace(".000Z", "Z"));
+      }
+      from = now;
+      const title = await server.check();
+      if (titles.length === 0 || titles.at(-1) !== title) titles.push(title);
+    }
+    return titles;
+  }
+  const comments = (server: Awaited<ReturnType<typeof alertServer>>) =>
+    server.world.issues.flatMap((issue) => issue.comments);
+  const said = (server: Awaited<ReturnType<typeof alertServer>>) =>
+    server.world.clock.toISOString().replace(".000Z", "Z");
+
+  it("keeps one issue and no comment while two controllers alert, over the end of a month", async () => {
+    const server = await alertServer(STANDBY_CHECK_COMMAND);
+    try {
+      server.world.clock = new Date("2026-10-31T12:10:00.000Z");
+      const titles = await hoursOf(server, 26, [
+        ["autoscale", "refused-state", 5],
+        ["crash-loop", "disarmed", 35],
+      ]);
+      // The autoscale one came first; then the crash loop, which comes before it for good.
+      expect(titles).toHaveLength(2);
+      expect(titles[0]).toContain("autoscale controller refused");
+      expect(titles[1]).toContain("crash-loop controller saw a new crash loop");
+      expect(comments(server)).toHaveLength(1);
+
+      // The crash loop is over: what still lasts is said once more, and then nothing.
+      await server.append("crash-loop", "resumed", false, said(server));
+      const rest = await hoursOf(server, 6, [["autoscale", "refused-state", 5]]);
+      expect(rest).toHaveLength(1);
+      expect(rest[0]).toContain("autoscale controller refused");
+      expect(comments(server)).toHaveLength(2);
+      await server.append("autoscale", "scale-out", false, said(server));
+      expect(await server.check()).toBeUndefined();
+    } finally {
+      await server.remove();
+    }
+  }, 120_000);
+
+  it("keeps one issue and no comment while one controller has two alerts, and lets go of one that ended", async () => {
+    const server = await alertServer(STANDBY_CHECK_COMMAND);
+    try {
+      server.world.clock = new Date("2027-02-28T12:10:00.000Z");
+      const titles = await hoursOf(server, 26, [
+        ["autoscale", "refused-budget", 5],
+        ["autoscale", "refused-state", 35],
+      ]);
+      expect(titles).toHaveLength(2);
+      expect(titles[0]).toContain("monthly budget cap");
+      expect(titles[1]).not.toContain("monthly budget cap");
+      expect(comments(server)).toHaveLength(1);
+
+      // One of them ended. Its controller says nothing about that, as the other still lasts.
+      const rest = await hoursOf(server, 6, [["autoscale", "refused-budget", 5]]);
+      expect(rest).toHaveLength(2);
+      expect(rest[1]).toContain("monthly budget cap");
+      expect(comments(server)).toHaveLength(2);
+      await server.append("autoscale", "resolved", false, said(server));
+      expect(await server.check()).toBeUndefined();
+    } finally {
+      await server.remove();
+    }
+  }, 120_000);
+
+  it("shows the newest alert of a crash loop, and of a recipe that was changed and put back", async () => {
+    const server = await alertServer(STANDBY_CHECK_COMMAND);
+    try {
+      await server.append("crash-loop", "disarmed", true, "2026-10-28T11:50:00Z");
+      await server.append("crash-loop", "rollback-once", true, "2026-10-28T11:55:00Z");
+      expect(await server.check()).toContain("crash-loop controller rolled back");
+      await server.append("crash-loop", "resumed", false, "2026-10-28T12:01:00Z");
+      await server.append("autoscale", "refused-state", true, "2026-10-28T12:02:00Z");
+      await server.append("autoscale", "recipe-changed", true, "2026-10-28T12:03:00Z");
+      expect(await server.check()).toContain("autoscale controller refused to run");
+      await server.append("autoscale", "refused-budget", true, "2026-10-28T12:16:00Z");
+      expect(await server.check()).toContain("monthly budget cap");
+      // Servers on demand cost money, so they come before what the copies wait for.
+      await server.append("pool", "refused-state", true, "2026-10-28T12:31:00Z");
+      expect(await server.check()).toContain("pool controller");
+      await server.append("pool", "resolved", false, "2026-10-28T12:46:00Z");
+      expect(await server.check()).toContain("monthly budget cap");
+    } finally {
+      await server.remove();
+    }
+  });
+});

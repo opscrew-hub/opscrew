@@ -23,7 +23,7 @@ import {
   type SwitchProgress,
   writeSwitchProgress,
 } from "./progress";
-import { requireNoPromotionToSwitch } from "./promotion";
+import { requireNoPauseToSwitch } from "./promotion";
 import { openMoveSession } from "./session";
 import { pendingStop } from "./shared";
 import { protectInB } from "./switch-access";
@@ -73,7 +73,7 @@ export async function switchMove(
 ): Promise<MoveResult> {
   const session = await openMoveSession(deps, { ...options, command: SWITCH_COMMAND });
   const move = requirePrepared(session);
-  await requireNotPromoted(session, move);
+  await requireNotPaused(session, move);
   const registrar = await findSwitchRegistrar(session);
   const found = await readSwitchProgress(session.paths);
   let progress = found?.zone === session.zone ? found : undefined;
@@ -87,9 +87,9 @@ export async function switchMove(
   return afterSwitch(session, move, { registrar, zone: read.zone, progress });
 }
 
-/** Refuses to begin the switch while a database's promotion waits to be published. */
-const requireNotPromoted = (session: MoveSession, move: CloudflareMove) =>
-  requireNoPromotionToSwitch(
+/** Refuses to begin the switch while a pause of the deploys would outlast it. */
+const requireNotPaused = (session: MoveSession, move: CloudflareMove) =>
+  requireNoPauseToSwitch(
     session,
     async () => (await switchBegun(session, move)).begun !== undefined,
   );
@@ -237,7 +237,7 @@ async function beforeSwitch(
         hint: `Run \`${command}\` again when you are ready (in a script: --confirm ${zone} --approve ${plan.planHash}).`,
       });
     }
-    await requireNotPromoted(session, move);
+    await requireNotPaused(session, move);
     // Everything read again (B's zone, the delegation, the coverage, the DS gate) and planned.
     const reread = await readDelegation(session, move, registrar, undefined);
     const again = await planFrom(session, move, registrar, reread);

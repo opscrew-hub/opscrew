@@ -42,6 +42,9 @@ import { templateOf } from "../workflow/template";
 export {
   CHECK_COMMAND,
   CONTROLLER_ALERTS,
+  CONTROLLER_STALE_SECONDS,
+  CONTROLLER_WAITS,
+  CONTROLLER_WAITS_SECONDS,
   parseCryptState,
   STANDBY_ALERTS,
   STANDBY_CHECK_COMMAND,

@@ -244,11 +244,41 @@ anyone who can change the service, sudo rules or bounds, and users with equivale
 (including a deploy user in the Docker group) can exceed those limits. Keep dashboard
 credentials out of the declaration. See [Game server action agent](game-server-agent.md).
 
+To let the dashboard edit some config files without declaring the whole agent, set
+`game.writableConfigs` instead. It takes the same entries as `game.agent.writableConfigs`:
+
+```yaml
+schemaVersion: 1
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: armarserver
+  writableConfigs:
+    - path: armarserver_config.json
+      format: json
+      fields:
+        - { pointer: /game/name, type: string, maxLength: 64 }
+```
+
+- The list replaces the one in the plan at each design, so a file or field you remove here loses
+  its grant. The agent's other settings stay as they are in the plan.
+- Listing files also allows `config-edit`. If the plan has no agent, or one that is turned off,
+  design creates one that allows only `status` and `config-edit`.
+- `writableConfigs: []` removes the list and `config-edit`, and never creates an agent. If
+  `config-edit` was the agent's only action, the agent keeps `status`, which only reads.
+- Leaving the field out keeps the plan's agent as it is.
+- `game.writableConfigs` and `game.agent` can't be set together, not even with
+  `game.agent: { enabled: false }`.
+
+Paths in `game.writableConfigs` and `game.agent` start in the game's `serverfiles` folder, so a
+path that begins with `serverfiles/` is refused.
+
 | Field | What it declares |
 |---|---|
 | `game.runtime` | `linuxgsm` for a native game or `docker` for a container. |
 | `game.linuxgsm` | Native launcher settings, including the required `serverScript`. |
 | `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
+| `game.writableConfigs` | Native only, and never beside `game.agent`: the config files and fields the dashboard may change, with the agent's other settings left to the plan. |
 | `game.console` | The native agent uses `linuxgsm` for direct tmux access. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
 | `game.rcon` | In Docker: required with `console: rcon`, and used by controls with any console once it has a `dialect`. `port` is the port the game listens on for RCON inside its container (TCP, or UDP with `protocol: bercon`), and `passwordVar` the variable the game reads RCON's password from (such as `RCON_PASSWORD`). On bare metal set `game.agent.rcon` instead. See [RCON protocols and game controls](game-server-agent.md#rcon-protocols-and-game-controls-rconprotocol-rcondialect-and-controls). |
 

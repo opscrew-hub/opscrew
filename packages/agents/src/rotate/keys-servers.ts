@@ -5,11 +5,11 @@
  */
 import { checkKeyLine, previewKeyLine, unlockKeyLine } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, redactOutput } from "@opscrew/core";
 import { shellQuote, storageFolder } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { otherPlans } from "../check/files";
-import { keyReadsStandby } from "../check/host";
+import { keyReadsMore } from "../check/host";
 import { checkReachesOverSsh } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { previewServer } from "../previews/host";
@@ -124,7 +124,7 @@ export function keyLine(
 ): string {
   if (which === "check-key") {
     const root = server === undefined ? undefined : storageFolder(plan, server)?.root;
-    return checkKeyLine(bareKey(publicKey), repository, root, keyReadsStandby(plan));
+    return checkKeyLine(bareKey(publicKey), repository, root, keyReadsMore(plan));
   }
   if (which === "preview-key") return previewKeyLine(bareKey(publicKey), repository, plan.app.name);
   if (which === "unlock-key") return unlockKeyLine(bareKey(publicKey), repository, plan.app.name);
@@ -226,7 +226,11 @@ export async function runKeyScript(
 ): Promise<void> {
   const result: CommandResult = await shell.run(script, { timeoutMs: 60_000 });
   if (result.exitCode === 0) return;
-  const said = holder.deps.redactor.redact(result.stderr.trim().split(/\r?\n/).slice(-2).join(" "));
+  const said = redactOutput(result.stderr, holder.deps.redactor.redact)
+    .trim()
+    .split(/\r?\n/)
+    .slice(-2)
+    .join(" ");
   throw new OpsCrewError(
     "COMMAND_FAILED",
     result.exitCode === 255 || result.timedOut === true

@@ -13,8 +13,11 @@ import {
   copyControlPublicKeySha256,
   type HostPlan,
   parseAutoscaleFacts,
+  planAutoscale,
+  poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
 import { tempDir } from "@opscrew/core/testing";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
@@ -27,6 +30,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
+import { evaluateAutoscaleDecision } from "../scaling";
 import { appMemoryLimits } from "../shared/memory";
 import {
   CONTROLLERS_MARK,
@@ -44,6 +48,7 @@ import {
   committedHasAutoscale,
   controlledCopies,
   desiredAutoscaleOf,
+  desiredPoolOf,
   requireDeployWorkflowSupportsAutoscale,
   workerMonthlyCostsOf,
 } from "./autoscale";
@@ -706,8 +711,8 @@ describe("the most copies on demand can cost (100, T10017)", () => {
         provider: "hetzner",
         serverType: "cx23",
         unitMonthlyCost: 7.44,
-        // The controller counts app as a copy: 19.44 + 2 x 7.44 = 34.32.
-        fixedMonthlyCost: 19.44,
+        // All but the web copy: 12 and the worker's 14.88.
+        fixedMonthlyCost: 26.88,
         currency: "EUR",
         asOf: "2026-10-12",
       },
@@ -740,10 +745,80 @@ describe("the most copies on demand can cost (100, T10017)", () => {
     }
   });
 
+  it("starts every copy when the cap is exactly the most that design quotes", () => {
+    const plan = withCreatedCopies(base, { worker: false });
+    const { fullPoolMonthlyCost } = autoscalePricingOf(plan);
+    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    if (desired === undefined) throw new Error("no recipe");
+    // As the program on the server reads it.
+    const { policy, pricing } = JSON.parse(autoscaleRecipeText(plan.app.name, desired));
+    const lease = { holder: "run-1", expiresAtMs: 1_060_000 };
+    const decided = (amount: number) =>
+      evaluateAutoscaleDecision(
+        { ...policy, monthlyBudgetCap: { amount, currency: "EUR" } },
+        { activeStatelessCopies: [], lease },
+        { cpu_percent: { value: 95, sustainedSeconds: 600 } },
+        pricing,
+        1_000_000,
+        lease,
+      );
+    // 12 + 0.01 x 744 = 19.44.
+    expect(fullPoolMonthlyCost.amount).toBe(19.44);
+    expect(decided(19.44).action).toBe("scale-out");
+    expect(decided(19.43).action).toBe("refused-budget");
+  });
+
   it("stops without the pool's prices", () => {
     const plan = withCreatedCopies(base);
     const { pool: _none, ...scaling } = plan.scaling ?? {};
     expect(() => autoscalePricingOf({ ...plan, scaling })).toThrow(/no prices for the servers/);
     expect(workerMonthlyCostsOf({ ...plan, scaling })).toEqual({});
+  });
+});
+
+describe("the servers on demand in what the install writes (100, T10019)", () => {
+  const plan = withCreatedCopies({ ...testPlan(), cost: workersPlan().cost }, { installed: true });
+  const price = (amount: number) => ({ amount, currency: "EUR" });
+
+  it("are the plan's own, at its prices, with how the provider bills", () => {
+    expect(desiredPoolOf(plan)).toEqual({
+      provider: "hetzner",
+      location: "nbg1",
+      startedHours: true,
+      apiPrices: true,
+      slots: [
+        { name: "web-9", serverType: "cx23", hourlyPrice: price(0.01) },
+        { name: "job-9", serverType: "cx33", hourlyPrice: price(0.02) },
+      ],
+    });
+    expect(desiredPoolOf(plan, false)?.apiPrices).toBe(false);
+    expect(desiredPoolOf(workersPlan())).toBeUndefined();
+  });
+
+  it("have the addresses kept for them, before any of them exists", () => {
+    const desired = desiredAutoscaleOf(plan, { copyKeySha256: PUB_KEY_SHA });
+    expect(desired).toMatchObject({
+      poolMode: "on-demand",
+      pool: desiredPoolOf(plan),
+      copies: [{ name: "web-9", address: "10.200.4.90", sshPort: 22 }],
+      workers: { servers: [{ name: "job-9", address: "10.200.4.91", sshPort: 22 }] },
+    });
+    const kept = desiredAutoscaleOf(workersPlan({ web: true }), { copyKeySha256: PUB_KEY_SHA });
+    expect(kept).not.toHaveProperty("pool");
+    expect(kept).not.toHaveProperty("poolMode");
+  });
+
+  it("have a recipe of their own in the plan the user approves", () => {
+    const web = withCreatedCopies(
+      { ...testPlan(), cost: workersPlan().cost },
+      { worker: false, installed: true },
+    );
+    const desired = desiredAutoscaleOf(web, { copyKeySha256: PUB_KEY_SHA });
+    const pool = desiredPoolOf(web);
+    if (desired === undefined || pool === undefined) throw new Error("no pool");
+    const { steps } = planAutoscale({ app: web.app.name, desired });
+    expect(steps.find((step) => step.id === "pool")?.params?.recipeSha256).toBe(
+      sha256Hex(poolRecipeText(web.app.name, "prod", pool)),
+    );
   });
 });

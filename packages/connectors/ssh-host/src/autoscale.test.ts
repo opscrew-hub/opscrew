@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "@opscrew/controllers";
 import { sha256Hex } from "@opscrew/core";
@@ -9,9 +9,9 @@ import { desiredFor, ownServer, SH_AVAILABLE, shSyntax } from "./__fixtures__/he
 import {
   AUTOSCALE_CREDENTIAL_DISCLOSURE,
   AUTOSCALE_LEASE_TTL_MS,
+  AUTOSCALE_POOL_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
-  AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleFileHashes,
   autoscaleRecipeText,
   autoscaleServiceDropInText,
@@ -159,12 +159,10 @@ interface AutoscaleFixtureOptions {
   startUpstreamsFails?: number;
   /** Replaces `docker run` decision output while keeping recipe/bundle SHA checks active. */
   decisionOverride?: Record<string, unknown>;
-  /** For `poolMode: "on-demand"`: copies already in `.controllers/pool/.provisioned-copies`. */
-  provisionedCopies?: string[];
-  /** Exit code returned by the shimmed `autoscale-pool-action.sh` helper (default 0). */
-  poolActionExitCode?: number;
   /** What `.controllers/actions.log` holds already. */
   log?: string;
+  /** What `.controllers/autoscale.alerted` holds: the refusals that were said and last. */
+  alerted?: string;
   /** The run's id, as systemd gives it. */
   invocation?: string;
 }
@@ -233,30 +231,6 @@ async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
     writeFileSync(join(ctrlDir, "autoscale.state.json"), `${JSON.stringify(opts.state)}\n`, "utf8");
   }
 
-  let poolActionPath: string | undefined;
-  if (desired.poolMode === "on-demand") {
-    const poolDir = join(ctrlDir, "pool");
-    mkdirSync(poolDir, { recursive: true });
-    if (opts.provisionedCopies !== undefined && opts.provisionedCopies.length > 0) {
-      writeFileSync(
-        join(poolDir, ".provisioned-copies"),
-        `${opts.provisionedCopies.join("\n")}\n`,
-        "utf8",
-      );
-    }
-    poolActionPath = join(root, "autoscale-pool-action.sh");
-    const poolExit = opts.poolActionExitCode ?? 0;
-    writeFileSync(
-      poolActionPath,
-      `#!/bin/sh
-printf 'pool:%s:%s:%s:wg=%s\\n' "\${1:-}" "\${2:-}" "\${3:-}" "\${OPSCREW_COPY_WG_IP:-}" >> '${toPosixPath(eventsLog)}'
-exit ${poolExit}
-`,
-      "utf8",
-    );
-    chmodSync(poolActionPath, 0o755);
-  }
-
   const nowSec = opts.nowSec ?? 1_760_000_600;
   const nowIso = opts.nowIso ?? "2026-10-12T10:10:00Z";
 
@@ -280,12 +254,16 @@ exit ${startExit}
   );
   chmodSync(join(ctrlDir, "start.sh"), 0o700);
 
-  // Fake date
+  // Fake date, which a later run can move.
+  const clock = join(root, "clock");
+  writeFileSync(clock, `${nowIso} ${nowSec}\n`, "utf8");
   writeShim(
     binDir,
     "date",
-    `if [ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ %s" ]; then echo '${nowIso} ${nowSec}'; exit 0; fi
-exec /usr/bin/date "$@"`,
+    `case "$*" in
+  "-u +%Y-%m-%dT%H:%M:%SZ %s") cat '${toPosixPath(clock)}' ;;
+  *) exec /usr/bin/date "$@" ;;
+esac`,
   );
 
   // Fake sleep (records seconds into events.log without waiting)
@@ -413,6 +391,9 @@ esac`,
   );
 
   if (opts.log !== undefined) writeFileSync(join(ctrlDir, "actions.log"), opts.log, "utf8");
+  if (opts.alerted !== undefined) {
+    writeFileSync(join(ctrlDir, "autoscale.alerted"), opts.alerted, "utf8");
+  }
 
   const env = {
     ...process.env,
@@ -426,16 +407,30 @@ esac`,
     OPSCREW_BUNDLE_SHA256: expectedBundleSha,
     OPSCREW_COPY_KEY_SHA256: desired.copyKeySha256,
     OPSCREW_NODE_IMAGE: desired.nodeImage,
-    ...(poolActionPath !== undefined
-      ? { OPSCREW_POOL_ACTION_SCRIPT: toPosixPath(poolActionPath) }
-      : {}),
   };
 
-  const res = spawnSync("sh", [toPosixPath(scriptPath)], {
-    env,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
+  const run = () =>
+    spawnSync("sh", [toPosixPath(scriptPath)], { env, encoding: "utf8", timeout: 60_000 });
+  const res = run();
+  /** The mark a run left (ADR 0042, "one hold", point 3). */
+  const mark = () => {
+    const path = join(ctrlDir, "autoscale.run");
+    return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+  };
+  /** Runs it again `later` seconds after the first run; the log's lines and its mark then. */
+  const again = (later: number) => {
+    const at = nowSec + later;
+    writeFileSync(clock, `${new Date(at * 1000).toISOString().slice(0, 19)}Z ${at}\n`, "utf8");
+    // The kernel frees the lock when a run ends.
+    if (!opts.lockHeld) rmSync(join(lockDir, "held"), { recursive: true, force: true });
+    const { status } = run();
+    const log = existsSync(actionsPath) ? readFileSync(actionsPath, "utf8").trim() : "";
+    return {
+      status,
+      mark: mark(),
+      actions: log === "" ? [] : log.split("\n").map((l) => JSON.parse(l) as { action: string }),
+    };
+  };
 
   const actionsPath = join(ctrlDir, "actions.log");
   const statePath = join(ctrlDir, "autoscale.state.json");
@@ -472,6 +467,9 @@ esac`,
     state,
     activeCopies,
     events,
+    mark: mark(),
+    again,
+    appDir,
     ctrlDir,
     root,
   };
@@ -575,7 +573,7 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
 
     const newerFacts: AutoscaleFacts = {
       ...installedFacts(),
-      version: AUTOSCALE_WORKERS_SCRIPT_VERSION + 1,
+      version: AUTOSCALE_POOL_SCRIPT_VERSION + 1,
     };
     const blocked = autoscaleStep(newerFacts, "shop", BASE_DESIRED);
     expect(blocked?.state).toBe("blocked");
@@ -902,16 +900,13 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     ["kamal-proxy still sends requests to a canary", { canary: "proxy" }],
   ])("changes nothing while %s", async (_what, opts) => {
     const res = await runAutoscaleFixture({ ...opts, primaryCpuPercent: 95, activeCopies: [] });
-    expect({ ...res, ctrlDir: "", root: "", stdout: "" }).toEqual({
+    expect({ ...res, ctrlDir: "", root: "", stdout: "" }).toMatchObject({
       exitCode: 0,
-      stdout: "",
       stderr: "",
       actions: [],
       state: null,
       activeCopies: [],
       events: [],
-      ctrlDir: "",
-      root: "",
     });
   });
 
@@ -992,23 +987,26 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
 
   /** Runs one after another on one log; the actions each of them added. */
   const actionsOfRuns = async (steps: AutoscaleFixtureOptions[], before = "") => {
-    let log = before;
+    let [log, alerted] = [before, ""];
     const added: unknown[][] = [];
     for (const [i, step] of steps.entries()) {
-      const run = { activeCopies: [], primaryCpuPercent: 50, log, invocation: `run-${i}` };
+      const run = { activeCopies: [], primaryCpuPercent: 50, log, alerted, invocation: `run-${i}` };
       const res = await runAutoscaleFixture({ ...run, ...step });
-      const file = join(res.ctrlDir, "actions.log");
-      const now = existsSync(file) ? readFileSync(file, "utf8") : "";
+      const file = (name: string) => {
+        const path = join(res.ctrlDir, name);
+        return existsSync(path) ? readFileSync(path, "utf8") : "";
+      };
+      const now = file("actions.log");
       expect(now.startsWith(log)).toBe(true);
       added.push(res.actions.slice(log.split("\n").length - 1).map((a) => a.action));
-      log = now;
+      [log, alerted] = [now, file("autoscale.alerted")];
     }
     return added;
   };
   const alertLine = (holder: string) =>
     `{"time":"2026-10-12T10:00:00Z","controller":"autoscale","recipeHash":"${"e".repeat(64)}","action":"refused-state","reason":"x","holder":"${holder}","alertOwner":true}\n`;
 
-  it("closes each alert once it recovered, and says it again in every run it lasts", async () => {
+  it("closes each alert once it recovered, and says it again when it comes back", async () => {
     const nowSec = 1_760_000_600;
     const hot = { nowSec, primaryCpuPercent: 90, state: { cpuHotSinceMs: (nowSec - 240) * 1000 } };
     const copy = (state: Partial<CopyFixtureState>) => ({
@@ -1047,7 +1045,7 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     for (const [action, fault] of faults) {
       expect([fault, await actionsOfRuns([fault, fault, {}, {}, fault, {}])]).toEqual([
         fault,
-        [[action], [action], ["resumed"], [], [action], ["resumed"]],
+        [[action], [], ["resumed"], [], [action], ["resumed"]],
       ]);
     }
   }, 600_000);
@@ -1453,109 +1451,110 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(notActive.actions[0]?.reason).toContain("not active");
     expect(notActive.events.some((e) => e.includes(":stop"))).toBe(false);
   });
+});
 
-  it("drives on-demand pool scale-out, scale-in, and failed ensure cleanly through autoscale-pool-action.sh (ADR 0042 v2)", async () => {
-    const nowSec = 1_760_000_600;
-    const onDemandDesired: DesiredAutoscale = {
-      ...BASE_DESIRED,
-      poolMode: "on-demand",
-      billing: "per-copy",
-      pricing: {
-        billing: "per-copy",
-        provider: "hetzner",
-        serverType: "cx22",
-        unitMonthlyCost: 12,
-        fixedMonthlyCost: 10,
-        currency: "EUR",
-        asOf: "2026-12-06",
+describe.runIf(SH_AVAILABLE)("the mark every autoscaler run leaves (T10015)", () => {
+  const NOW = 1_760_000_600;
+  const HOT = { primaryCpuPercent: 95, activeCopies: [], state: { cpuHotSinceMs: 1 } };
+
+  it("says ok when it changed nothing, and when it started a copy", async () => {
+    const calm = await runAutoscaleFixture({ activeCopies: [] });
+    expect(calm.exitCode).toBe(0);
+    expect(calm.mark).toBe(`${NOW} ok ${NOW}\n`);
+    const out = await runAutoscaleFixture(HOT);
+    expect(out.actions.map((a) => a.action)).toEqual(["scale-out"]);
+    expect(out.mark).toBe(`${NOW} ok ${NOW}\n`);
+    expect(out.again(60).mark).toBe(`${NOW + 60} ok ${NOW}\n`);
+  });
+
+  it.each([
+    ["busy", { lockHeld: true }],
+    ["held", { held: "" }],
+    ["held", { move: "m-1" }],
+    ["locked", { cryptLocked: true }],
+    ["canary", { canary: "container" }],
+    ["paused", { paused: true }],
+    ["stopped", { stopped: true, held: "" }],
+  ] satisfies [string, AutoscaleFixtureOptions][])(
+    "says %s when it waits for that",
+    async (why, opts) => {
+      const run = await runAutoscaleFixture(opts);
+      expect(run.exitCode).toBe(0);
+      expect(run.actions).toEqual([]);
+      expect(run.mark).toBe(`${NOW} ${why} ${NOW}\n`);
+      expect(run.again(1860).mark).toBe(`${NOW + 1860} ${why} ${NOW}\n`);
+    },
+  );
+
+  it("says busy when the copy's own server has a deploy at work", async () => {
+    const run = await runAutoscaleFixture({
+      ...HOT,
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, exitCode: 75 },
       },
-      monthlyBudgetCap: { amount: 50, currency: "EUR" },
-    };
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.mark).toBe(`${NOW} busy ${NOW}\n`);
+  });
 
-    // 1. Scale-out: unprovisioned copy is skipped during observation -> ensure -> start -> health -> active-copies -> start.sh upstreams
-    const scaleOut = await runAutoscaleFixture({
-      desired: onDemandDesired,
-      nowSec,
-      primaryCpuPercent: 85,
-      primaryMemoryPercent: 40,
+  it("logs a refusal that lasts when it starts, then once an hour", async () => {
+    const dear = await runAutoscaleFixture({
+      ...HOT,
+      desired: { ...BASE_DESIRED, monthlyBudgetCap: { amount: 10, currency: "EUR" } },
+    });
+    expect(dear.actions.map((a) => a.action)).toEqual(["refused-budget"]);
+    expect(dear.mark).toBe(`${NOW} refused ${NOW}\n`);
+    expect(dear.again(60).actions).toHaveLength(1);
+    // A run that only waits says nothing of the refusal, so it still counts as the same one.
+    mkdirSync(join(dear.appDir, ".snapshots"), { recursive: true });
+    writeFileSync(join(dear.appDir, ".snapshots/.held"), "", "utf8");
+    expect(dear.again(120)).toMatchObject({ mark: `${NOW + 120} held ${NOW + 120}\n` });
+    rmSync(join(dear.appDir, ".snapshots/.held"));
+    expect(dear.again(3540).actions).toHaveLength(1);
+    expect(dear.again(3600).actions.map((a) => a.action)).toEqual([
+      "refused-budget",
+      "refused-budget",
+    ]);
+    expect(dear.again(3660).actions).toHaveLength(2);
+  });
+
+  it("logs a refusal again at once when it ended in between", async () => {
+    const run = await runAutoscaleFixture({ tamperRecipe: true });
+    expect(run.exitCode).toBe(1);
+    expect(run.mark).toBe(`${NOW} refused ${NOW}\n`);
+    const recipe = join(run.ctrlDir, "autoscale.json");
+    const tampered = readFileSync(recipe, "utf8");
+    expect(run.again(60).actions).toHaveLength(1);
+    writeFileSync(recipe, autoscaleRecipeText("shop", BASE_DESIRED), "utf8");
+    expect(run.again(120)).toMatchObject({ status: 0, mark: `${NOW + 120} ok ${NOW + 120}\n` });
+    writeFileSync(recipe, tampered, "utf8");
+    expect(run.again(180).actions.map((a) => a.action)).toEqual([
+      "recipe-changed",
+      "resumed",
+      "recipe-changed",
+    ]);
+  });
+
+  it("says a silent copy when it starts and again as an alert past the cooldown, then hourly", async () => {
+    const run = await runAutoscaleFixture({
       activeCopies: [],
-      provisionedCopies: [],
       copies: {
-        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, unreachable: true },
       },
-      state: { cpuHotSinceMs: (nowSec - 240) * 1000 },
     });
-    expect(scaleOut.exitCode, `${scaleOut.stderr} events=${JSON.stringify(scaleOut.events)}`).toBe(
-      0,
-    );
-    expect(scaleOut.activeCopies).toEqual(["web-2"]);
-    expect(scaleOut.actions).toHaveLength(1);
-    expect(scaleOut.actions[0]?.action).toBe("scale-out");
-    expect(scaleOut.state?.lease).toBeUndefined();
-    const ensureIdx = scaleOut.events.indexOf("pool:ensure:shop:web-2:wg=10.99.0.12");
-    const startIdx = scaleOut.events.indexOf(`ssh:deploy@10.99.0.12:start ${APP_IMAGE}`);
-    const curlIdx = scaleOut.events.findIndex((e) =>
-      e.startsWith("curl:http://10.99.0.12:18090/healthz"),
-    );
-    const upstreamsOutIdx = scaleOut.events.indexOf("start.sh:upstreams:locked=1:active=web-2");
-    expect(ensureIdx).toBeGreaterThanOrEqual(0);
-    expect(startIdx).toBeGreaterThan(ensureIdx);
-    expect(curlIdx).toBeGreaterThan(startIdx);
-    expect(upstreamsOutIdx).toBeGreaterThan(curlIdx);
-    // Unprovisioned copy was never polled for status before ensure.
-    expect(scaleOut.events.slice(0, ensureIdx).some((e) => e.includes(":status"))).toBe(false);
+    expect(run.actions).toMatchObject([{ action: "refused-state" }]);
+    expect(run.again(60).actions).toHaveLength(1);
+    expect(run.again(300).actions.at(-1)).toMatchObject({ alertOwner: true });
+    expect(run.again(360).actions).toHaveLength(2);
+    expect(run.again(3900).actions).toHaveLength(3);
+  });
 
-    // 2. Scale-in: active-copies -> start.sh upstreams -> drain -> ssh stop -> pool destroy
-    const scaleIn = await runAutoscaleFixture({
-      desired: onDemandDesired,
-      nowSec,
-      primaryCpuPercent: 10,
-      primaryMemoryPercent: 20,
-      activeCopies: ["web-2"],
-      provisionedCopies: ["web-2"],
-      copies: {
-        "10.99.0.12": { running: true, cpuPercent: 10, memoryPercent: 20, healthy: true },
-      },
-      state: { cpuCoolSinceMs: (nowSec - 240) * 1000 },
-    });
-    expect(scaleIn.exitCode, `${scaleIn.stderr} events=${JSON.stringify(scaleIn.events)}`).toBe(0);
-    expect(scaleIn.activeCopies).toEqual([]);
-    expect(scaleIn.actions).toHaveLength(1);
-    expect(scaleIn.actions[0]?.action).toBe("scale-in");
-    expect(scaleIn.state?.lease).toBeUndefined();
-    const upstreamsInIdx = scaleIn.events.indexOf("start.sh:upstreams:locked=1:active=");
-    const drainIdx = scaleIn.events.indexOf("sleep:40");
-    const stopIdx = scaleIn.events.indexOf("ssh:deploy@10.99.0.12:stop");
-    const destroyIdx = scaleIn.events.indexOf("pool:destroy:shop:web-2:wg=");
-    expect(upstreamsInIdx).toBeGreaterThanOrEqual(0);
-    expect(drainIdx).toBeGreaterThan(upstreamsInIdx);
-    expect(stopIdx).toBeGreaterThan(drainIdx);
-    expect(destroyIdx).toBeGreaterThan(stopIdx);
-
-    // 3. Failed ensure (e.g. tofu apply error): releases lease, records refused-state with alert, leaves active-copies unchanged
-    const failedEnsure = await runAutoscaleFixture({
-      desired: onDemandDesired,
-      nowSec,
-      primaryCpuPercent: 88,
-      primaryMemoryPercent: 40,
-      activeCopies: [],
-      provisionedCopies: [],
-      poolActionExitCode: 1,
-      copies: {
-        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
-      },
-      state: { cpuHotSinceMs: (nowSec - 240) * 1000 },
-    });
-    expect(failedEnsure.exitCode).toBe(1);
-    expect(failedEnsure.activeCopies).toEqual([]);
-    expect(failedEnsure.state?.lease).toBeUndefined();
-    expect(failedEnsure.actions).toHaveLength(1);
-    expect(failedEnsure.actions[0]?.action).toBe("refused-state");
-    expect(failedEnsure.actions[0]?.alertOwner).toBe(true);
-    expect(failedEnsure.actions[0]?.reason).toContain("Provisioning on-demand pool copy web-2");
-    expect(failedEnsure.events).toContain("pool:ensure:shop:web-2:wg=10.99.0.12");
-    expect(failedEnsure.events.some((e) => e.includes(":start") || e.startsWith("start.sh:"))).toBe(
-      false,
-    );
+  it("starts with a mark at the install, and goes with the controller", () => {
+    const install = planAutoscale({ app: "shop", desired: BASE_DESIRED }).steps[0] as never;
+    expect(autoscaleStepScripts(install).apply).toContain("autoscale.run");
+    const remove = planAutoscale({ app: "shop", remove: true, facts: installedFacts() })
+      .steps[0] as never;
+    expect(autoscaleStepScripts(remove).apply).toContain("autoscale.run");
+    expect(autoscaleStepScripts(remove).check).toContain("autoscale.run");
   });
 });

@@ -380,7 +380,9 @@ Every runtime enforces the exact same boundary:
 
 - Every tool call (`Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash`) passes through OpsCrew's tool
   policy and stays inside your project root. Secret files (`.env`, private keys, credentials) are
-  denied, and actions that need confirmation ask for your approval first.
+  denied, and actions that need confirmation ask for your approval first. `Bash` is OpsCrew's own on
+  every runtime, Claude included: each command starts in the project's folder, runs in the
+  foreground and stops after 2 minutes, or up to 5 when the agent asks for longer.
 - All prompts, tool outputs, logs and audit lines pass through OpsCrew's redactor before leaving
   your machine. Shell commands the agent runs get a sanitized environment: no cloud credentials,
   and no OpenAI, Gemini, Vertex AI or OpenAI-compatible variables. On Claude, the Agent SDK's

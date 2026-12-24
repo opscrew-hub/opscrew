@@ -32,6 +32,7 @@ import {
   GameQuerySampleSchema,
 } from "@opscrew/server-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keyInConsole } from "../__fixtures__/key-in-console";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 import {
   GAME_AGENT_CONTAINER_BACKUP_DIR,
@@ -84,6 +85,8 @@ let stdin: string[] = [];
 let gameEnv: string[] = [];
 /** The game container's `State.StartedAt`; no time at all by default. */
 let gameStart = "t";
+/** What the game container printed, as Docker's logs answer it. */
+let gameLogs: Buffer = Buffer.alloc(0);
 
 const at = (path: string) => `${root}/${path}`;
 /** A file's text, or undefined when no file is there (a folder in its place counts as none). */
@@ -116,6 +119,10 @@ async function fakeDocker(socket: string): Promise<void> {
           Config: { Env: gameEnv },
         }),
       );
+      return;
+    }
+    if (req.method === "GET" && path.includes("/logs?")) {
+      res.writeHead(200).end(gameLogs);
       return;
     }
     if (req.method === "POST" && path.endsWith("/stop")) {
@@ -223,6 +230,7 @@ beforeEach(async () => {
   stdin = [];
   gameEnv = [];
   gameStart = "t";
+  gameLogs = Buffer.alloc(0);
   const socket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
@@ -2817,5 +2825,63 @@ describe("the game-server agent's controls and RCON protocols (feature 091)", ()
       control("t-1", "gamesrv.ping", 2, { note: "typed" }),
     );
     expect(ping).toMatchObject({ ok: true, requestId: "t-1", args: { note: "typed" } });
+  });
+});
+
+describe("console-stream", () => {
+  it("redacts a secret at the 64 KiB cut before cutting", async () => {
+    const token = fakeSecret("github-token", "agent");
+    vi.stubEnv("OPSCREW_GAME_AGENT_TOKEN", token);
+    // The cut falls inside the token.
+    const text = Buffer.from(`${`${"-".repeat(199)}\n`.repeat(327)}${"-".repeat(110)} ${token}\n`);
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(text.length, 4);
+    gameLogs = Buffer.concat([header, text]);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      { ...BOUNDS, allowedActions: ["console-stream"] },
+      { requestId: "logs-1", action: "console-stream", tail: 500 },
+    );
+    expect(reply.ok).toBe(true);
+    const lines = reply.lines as string[];
+    expect(lines).toHaveLength(328);
+    expect(lines.at(-1)).toContain("[REDACTED");
+    expect(lines.join("\n")).not.toContain("ghp_");
+    expect(Buffer.byteLength(lines.join("\n"))).toBeLessThanOrEqual(65_536);
+  });
+
+  it("masks each line of a key printed over several", async () => {
+    const { lines, masked } = keyInConsole();
+    const text = Buffer.from(`${lines.join("\n")}\n`);
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(text.length, 4);
+    gameLogs = Buffer.concat([header, text]);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      { ...BOUNDS, allowedActions: ["console-stream"] },
+      { requestId: "logs-2", action: "console-stream", tail: 500 },
+    );
+    expect(reply.lines).toEqual(masked);
+  });
+
+  it("leaves out a frame the answer's own limit cut, which could end inside a secret", async () => {
+    const frame = (text: string) => {
+      const header = Buffer.alloc(8);
+      header[0] = 1;
+      header.writeUInt32BE(Buffer.byteLength(text), 4);
+      return Buffer.concat([header, Buffer.from(text)]);
+    };
+    const { demuxDockerLogs } = await loadAgent<Agent & { demuxDockerLogs(body: Buffer): string }>(
+      renderGameAgentScript(),
+      "export { demuxDockerLogs };\n",
+    );
+    const whole = Buffer.concat([
+      frame("started\n"),
+      frame(`token ${fakeSecret("github-token", "frame")}\n`),
+    ]);
+    expect(demuxDockerLogs(whole)).toContain("ghp_");
+    expect(demuxDockerLogs(whole.subarray(0, whole.length - 10))).toBe("started\n");
   });
 });

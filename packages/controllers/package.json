@@ -6,12 +6,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./src/pool.test-world.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests",
-    "gen:bundle": "tsx scripts/gen-bundle.ts"
+    "gen:bundle": "tsx scripts/gen-bundle.ts",
+    "gen:pool-bundle": "tsx scripts/gen-pool-bundle.ts"
   },
   "dependencies": {
     "@opscrew/contracts": "workspace:*",

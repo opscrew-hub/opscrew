@@ -3,6 +3,7 @@
  * and time and the app container that stopped by itself during the deploy, then, for a failed
  * deploy, the tail of its output in `deploy_output` parts, masked as log lines are.
  */
+import { redactOutput } from "@opscrew/core/key-lines";
 import { type AgentMessage, LIMITS, PROTOCOL_VERSION } from "../protocol";
 import { type AgentFiles, OUTPUT_FILE } from "./io";
 
@@ -104,20 +105,19 @@ function step(
  * can't be read, so nothing goes unmasked.
  */
 async function outputParts(deps: DeployEndDeps, deploy: string): Promise<OutputMessage[]> {
-  let text: string;
   try {
     await deps.refresh();
     const { size } = await deps.files.stat(OUTPUT_FILE);
-    text = await deps.files.readFile(OUTPUT_FILE);
+    let text = await deps.files.readFile(OUTPUT_FILE);
     if (size >= LIMITS.outputBytes || Buffer.byteLength(text, "utf8") > LIMITS.outputBytes) {
       const tail = bytesTail(text, LIMITS.outputBytes);
       const newline = tail.indexOf("\n");
       text = newline === -1 ? "" : tail.slice(newline + 1);
     }
+    return splitOutput(deploy, redactOutput(text, deps.redact));
   } catch {
     return [];
   }
-  return splitOutput(deploy, deps.redact(text));
 }
 
 /**

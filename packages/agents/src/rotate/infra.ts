@@ -27,6 +27,7 @@ import {
   listText,
   OpsCrewError,
   readTextIfExists,
+  redactOutput,
   sha256Hex,
   tfstateFile,
   toPosixRelative,
@@ -85,6 +86,7 @@ import type { ProvisionServices, SavedPlan } from "../provision/types";
 import { discardSaved, isDnsRecordCountMove } from "../retarget/plans";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { PlanRefusedError, requestApproval } from "../shared/approvals";
+import { accessTokenPauseHash } from "../shared/deploy-pause";
 import {
   type EngineFactory,
   hasState,
@@ -506,7 +508,7 @@ async function applyRotationPlan(
     return result.outputs;
   }
   await discardSaved(saved.planFile);
-  const log = deps.redactor.redact(result.log);
+  const log = redactOutput(result.log, deps.redactor.redact);
   if (/Saved plan is stale/i.test(log)) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
@@ -532,20 +534,6 @@ export interface AccessTokenServices extends RotationEngineOptions {
   /** Tests: the wait for a running deploy. */
   sleep?: ProvisionServices["sleep"];
   now?: ProvisionServices["now"];
-}
-
-/**
- * The key the Access token's rotation pauses the deploys under: the same for every run of it in
- * the environment, so a run after a failure goes on under its own pause.
- */
-function pauseKey(deps: PhaseDeps, plan: DeployPlan): string {
-  return sha256Hex(
-    canonicalJson({
-      rotation: "access-token",
-      environment: deps.paths.environment,
-      app: plan.app.name,
-    }),
-  );
 }
 
 /**
@@ -613,7 +601,7 @@ export async function rotateAccessToken(
     );
   }
   await assertValuesCurrent(deps);
-  const key = pauseKey(deps, plan);
+  const key = accessTokenPauseHash(environment, plan.app.name);
   await requireNoOtherPause(deps, services.github, plan, { own: key, again, flags });
   const setup = await rotationEngine(deps, plan, services, again);
   const saved = await planRotation(deps, plan, {

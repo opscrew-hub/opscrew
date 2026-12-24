@@ -1405,6 +1405,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
         as.bundle !== null ||
         as.service !== null ||
         as.timer !== null ||
+        as.pool !== undefined ||
         as.instances.length > 0;
       return hasAny ? { autoscale: as } : {};
     })(),
