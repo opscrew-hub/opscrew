@@ -35,6 +35,7 @@ import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { oldSideTarget, previousTarget } from "./layouts";
 import { inPlace, isLostMove, LOST_NAME, noWayBack, requireLostAbort } from "./lost";
 import { abortLeftovers } from "./lost-provider";
+import { forgetRestoreRecord } from "./lost-source";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -462,6 +463,7 @@ async function abort(session: MoveSession, options: AbortRetargetOptions): Promi
   await rm(previousBucketKeyFile(deps.paths), { force: true });
   await endMoveServers(deps, oldAddress);
   const place = placeWords(from);
+  await forgetRestoreRecord(deps);
   await deps.state.markPhase("retarget", "skipped", `move to ${placeWords(to)} aborted`);
   await auditStep(session, "aborted", `the deployment stays on ${from.provider}`);
   // The scheduled check watches the app again, when the maintenance window paused it.

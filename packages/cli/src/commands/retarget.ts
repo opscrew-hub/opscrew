@@ -63,6 +63,7 @@ import {
   YES_DESCRIPTION,
 } from "./provision";
 import { chooseEmptyInTerminal, newSideAnswers, parsePortainerAddress } from "./retarget-answers";
+import { readKeyFile } from "./secrets";
 
 /** Flags of `opscrew retarget` (FR-501, FR-2315). */
 export interface RetargetFlags {
@@ -85,6 +86,10 @@ export interface RetargetFlags {
   serverLost?: string;
   /** `--confirm-off app`: what answers at the lost server's address isn't that server. */
   confirmOff?: string;
+  /** `--restore <id>`: the copy off the server a lost server's data comes back from. */
+  restore?: string;
+  /** `--key-file <file>`: the age key that opens those copies; it stays on this computer. */
+  keyFile?: string;
   /** `--public-image`: the app's image is public, so Portainer pulls it without a registry entry. */
   publicImage?: boolean;
   /** `--keep-bucket`: the app's bucket stays at the provider being left. */
@@ -199,6 +204,8 @@ export function flagProblems(flags: RetargetFlags): string[] {
       ...(flags.empty !== undefined ? ["--empty"] : []),
       ...(flags.serverLost !== undefined ? ["--server-lost"] : []),
       ...(flags.confirmOff !== undefined ? ["--confirm-off"] : []),
+      ...(flags.restore !== undefined ? ["--restore"] : []),
+      ...(flags.keyFile !== undefined ? ["--key-file"] : []),
       ...(flags.publicImage ? ["--public-image"] : []),
       ...(flags.keepBucket ? ["--keep-bucket"] : []),
       ...(flags.allowDowntime ? ["--allow-downtime"] : []),
@@ -273,9 +280,17 @@ function sideFlags(flags: RetargetFlags): { name: string; targets: readonly Reta
     [flags.empty !== undefined, "--empty", SERVERS],
     [flags.serverLost !== undefined, "--server-lost", SERVERS],
     [flags.confirmOff !== undefined, "--confirm-off", SERVERS],
+    [flags.restore !== undefined, "--restore", SERVERS],
+    [flags.keyFile !== undefined, "--key-file", SERVERS],
     [flags.allowDowntime === true, "--allow-downtime", SERVERS],
   ];
   return all.filter(([given]) => given).map(([, name, targets]) => ({ name, targets }));
+}
+
+/** `flag` with its `value` as a shell takes it, or nothing without one. */
+function given(flag: string, value: string | undefined): string[] {
+  if (value === undefined) return [];
+  return [`${flag} ${/^[\w./~:,+=@-]+$/.test(value) ? value : `"${value}"`}`];
 }
 
 /** Flags a scripted run repeats with every command it is told to run next. */
@@ -289,17 +304,17 @@ function repeatedFlags(flags: RetargetFlags, environment: ChosenEnvironment): st
     ...(flags.pagesVerification !== undefined
       ? [`--pages-verification ${flags.pagesVerification}`]
       : []),
+    // A lost server's data comes back in a later run, which needs the key too.
+    ...given("--key-file", flags.keyFile),
     ...(flags.yes === true ? ["--yes"] : []),
   ];
 }
 
 /**
  * What a move off a lost server was started with, for the command that starts it again: everything
- * but its target, `--server-lost`, `--option` and `--empty`, which the run says itself.
+ * but its target, `--server-lost`, `--option`, `--restore` and `--empty`, which the run says itself.
  */
 function startFlags(flags: RetargetFlags): string[] {
-  const given = (flag: string, value: string | undefined): string[] =>
-    value === undefined ? [] : [`${flag} ${/^[\w./~:,+=@-]+$/.test(value) ? value : `"${value}"`}`];
   return [
     ...given("--answers", flags.answers),
     ...given("--host-key", flags.hostKey?.trim()),
@@ -310,6 +325,7 @@ function startFlags(flags: RetargetFlags): string[] {
     ...(flags.keepBucket === true ? ["--keep-bucket"] : []),
     ...given("--engine", flags.engine),
     ...given("--confirm-off", flags.confirmOff?.trim()),
+    ...given("--key-file", flags.keyFile),
     ...(flags.skipOtherAppsCheck === true ? ["--skip-other-apps-check"] : []),
     ...(flags.yes === true ? ["--yes"] : []),
   ];
@@ -384,6 +400,7 @@ async function runCommand(
     });
   }
   const certFingerprint = checkPortainerCert(flags.portainerCert);
+  const identity = flags.keyFile === undefined ? undefined : await readKeyFile(ctx, flags.keyFile);
   const portainerAddress =
     flags.portainerAddress === undefined
       ? undefined
@@ -488,6 +505,8 @@ async function runCommand(
         ? { serverLost: flags.serverLost.trim(), startFlags: startFlags(flags) }
         : {}),
       ...(flags.confirmOff !== undefined ? { confirmOff: flags.confirmOff.trim() } : {}),
+      ...(flags.restore !== undefined ? { restore: flags.restore.trim() } : {}),
+      ...(identity !== undefined ? { identity } : {}),
       ...(flags.allowDowntime === true ? { allowDowntime: true } : {}),
       ...(flags.dnsSwitched === true ? { dnsSwitched: true } : {}),
       ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
@@ -694,6 +713,14 @@ export function register(program: Command, ctx: CliContext): void {
       "With --server-lost: you know that the machine which answers at the old server's address (app) isn't your old server, for example because its provider gave the address to someone else. OpsCrew says when it needs this",
     )
     .option(
+      "--restore <id>",
+      "With --server-lost: bring the data back from this copy off the server (snapshots.offsite) instead of the newest complete one. Also for a move whose data isn't back yet, to take another copy",
+    )
+    .option(
+      "--key-file <file>",
+      "With --server-lost: your age key file, which opens the copies off the server. It stays on this computer; give it again on each run until the data is back",
+    )
+    .option(
       "--keep-bucket",
       "Leave the app's bucket at the cloud provider being left (it keeps billing there) instead of moving it to the new provider's object storage",
     )
@@ -748,7 +775,8 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
         "  opscrew retarget --to <place> --server-lost app",
-        "                                       the old server is gone: go on without it",
+        "                                       the old server is gone: go on without it, its data",
+        "                                       back from a copy off the server (--key-file <file>)",
         "  opscrew retarget --finish            after the switch, remove the old side",
         "  opscrew retarget --abort             before the switch, undo the move",
         "",

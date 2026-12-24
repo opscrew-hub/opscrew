@@ -28,6 +28,7 @@ import {
 } from "./dnssrv";
 import { oldSideTarget } from "./layouts";
 import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
+import { restoreLost } from "./lost-restore";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
 import { oldServer } from "./servers";
@@ -444,7 +445,8 @@ async function switchByHand(
 }
 
 /**
- * Step 6: the switch from `deployed` (the maintenance window first, when the move copies data) or
+ * Step 6: the switch from `deployed` (the maintenance window first, when the move copies data; off a
+ * lost server, the restore of its copy) or
  * from `migrated` (the window is done). Returns a stop, or `undefined` once the step is
  * `switched`.
  */
@@ -454,7 +456,13 @@ export async function switchStep(
 ): Promise<RetargetResult | undefined> {
   // Stops before the window and the switch when the new side's address is unknown here.
   const next = newServer(session);
-  const windowAhead = moveOf(session).step === "deployed" && copiesData(session.plan);
+  const lost = isLostMove(session);
+  // A lost side's data comes back from its copy before anything is switched, with no window.
+  if (lost && moveOf(session).step === "deployed") {
+    const stop = await restoreLost(session);
+    if (stop !== undefined) return stop;
+  }
+  const windowAhead = !lost && moveOf(session).step === "deployed" && copiesData(session.plan);
   if (dnssrvMove(session.plan)) return switchDnssrv(session, options, windowAhead, next);
   return managedDns(session.plan)
     ? switchManagedDns(session, options, windowAhead, next)

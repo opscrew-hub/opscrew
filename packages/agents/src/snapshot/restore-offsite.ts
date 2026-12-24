@@ -582,7 +582,8 @@ function unreadableFolder(
  * Puts the copy `input` from the bucket into the app's snapshots folder on `host` (a server), as
  * the deploy user's: the folder made if needed, then received whole through the server's Docker
  * API. Changes nothing when the snapshot's folder holds an `about.json` already
- * ({@link unreadableFolder}); a copy that fails part-way leaves nothing.
+ * ({@link unreadableFolder}); a copy that fails part-way leaves nothing. `open` gives the server's
+ * Docker API (default: over the login the plan's servers are reached with).
  */
 export async function copyToServer(
   run: SnapshotRun,
@@ -591,6 +592,8 @@ export async function copyToServer(
   identity: string,
   host: ScriptHost,
   input: CopyInput,
+  open: () => Promise<{ client: DockerClient; close(): Promise<void> }> = () =>
+    serverDocker(run.deps, run.plan, host.server, services),
 ): Promise<void> {
   const { id } = input;
   const dir = SERVER_SNAPSHOTS;
@@ -604,7 +607,7 @@ export async function copyToServer(
   if (prepared.exitCode !== 0 || owner === null) {
     throw hostFailure(run, host, prepared, `make room for the copy ${id}`);
   }
-  const docker = await serverDocker(run.deps, run.plan, host.server, services);
+  const docker = await open();
   try {
     const archive = copyArchive(run, bucket, identity, {
       ...input,

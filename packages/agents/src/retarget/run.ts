@@ -31,6 +31,7 @@ import {
   refuseUnsupportedLost,
   requireConfirmOff,
 } from "./lost";
+import { changeSources, requireRestoreOptions } from "./lost-restore";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
@@ -82,6 +83,7 @@ async function continueMove(
     );
   }
   requireConfirmOff(options.confirmOff, move.lost !== undefined);
+  requireRestoreOptions(options, move.lost !== undefined);
   if (options.option !== undefined) {
     deps.reporter.warn(
       `--option only applies when a move starts; the move to ${to} continues with the server it chose.`,
@@ -95,7 +97,8 @@ async function continueMove(
       : []),
     ...(options.hostKey !== undefined ? ["--host-key"] : []),
     ...(options.portainerAddress !== undefined ? ["--portainer-address"] : []),
-    ...(options.empty !== undefined ? ["--empty"] : []),
+    // A move off a lost server may still take its data from elsewhere (`changeSources`).
+    ...(options.empty !== undefined && move.lost === undefined ? ["--empty"] : []),
   ];
   if (startOnly.length > 0) {
     deps.reporter.warn(
@@ -133,7 +136,7 @@ async function continueMove(
       abort: abortWords(plan, flags),
       ending: `OpsCrew takes the move no further, and the app keeps running on ${sideWords(move.from.target, "old")}.`,
     });
-  } else if (move.step === "migrated") {
+  } else if (move.lost === undefined && move.step === "migrated") {
     // Copied by a version without that refusal, with the app stopped: refusing would only keep it
     // offline. The switch still asks, and an abort goes back to the old side's data.
     const lost = lostWritesNote(current, sideWords(current.target, "new"));
@@ -151,7 +154,9 @@ async function continueMove(
     ...(options.approvePlanHash !== undefined ? { approvePlanHash: options.approvePlanHash } : {}),
   });
   if (options.confirmOff !== undefined) session.confirmedOff = true;
+  if (options.identity !== undefined) session.identity = options.identity;
   await lookAtOldSide(session);
+  await changeSources(session, options, flags);
   return session;
 }
 
@@ -244,6 +249,7 @@ export async function runRetarget(
   if (options.confirmOff !== undefined && plan.retarget === undefined) {
     requireConfirmOff(options.confirmOff, options.serverLost !== undefined);
   }
+  if (plan.retarget === undefined) requireRestoreOptions(options, options.serverLost !== undefined);
   // Before the refusals below, whose way on needs the server that is gone.
   const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
   if (startsLost && options.serverLost !== undefined) {

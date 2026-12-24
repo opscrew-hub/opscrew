@@ -21,12 +21,15 @@ import { isDataEncrypted } from "../crypt";
 import { refuseMailServer } from "../shared/mail-server";
 import { serverWords } from "../shared/server-address";
 import { placeWords } from "./sides";
-import { managedDns, RUN_COMMAND } from "./texts";
+import { emptyLoses, managedDns, RUN_COMMAND } from "./texts";
+import type { RetargetOptions } from "./types";
 
 /** The name typed to give the app's server up, and the only one `--server-lost` takes so far. */
 export const LOST_NAME = APP_SERVER;
 export const LOST_FLAG = `--server-lost ${LOST_NAME}`;
 export const NOTHING = "Nothing was changed.";
+/** Start of the title of the approval that gives the app's server up. */
+export const SERVER_LOST_TITLE = "The app's server is lost:";
 export const refused = (message: string, hint: string): OpsCrewError =>
   new OpsCrewError("PHASE_PRECONDITION", `${message} ${NOTHING}`, { hint });
 
@@ -237,4 +240,31 @@ export function lostParts(plan: DeployPlan): string[] {
     ...(hasLocalStorage(plan) ? ["app"] : []),
     ...(monitoringServerName(plan) === APP_SERVER ? ["monitoring"] : []),
   ];
+}
+
+/** What starting `part` empty loses, for a database with the plainest words (plan 2.3). */
+export function partLoses(plan: DeployPlan, part: string): string {
+  const service = plan.services.find((each) => each.name === part);
+  const kept = service === undefined || !["valkey", "redis", "dragonfly"].includes(service.kind);
+  const loses = emptyLoses(plan, part);
+  return kept ? `${loses} This deletes nothing, but starts it with no data.` : loses;
+}
+
+/** The command that starts this move again, with everything the user typed. */
+export function startCommand(
+  options: Pick<RetargetOptions, "to" | "startFlags">,
+  chosen: {
+    empty: readonly string[];
+    option?: string | undefined;
+    restore?: string | undefined;
+  },
+): string {
+  return [
+    `${RUN_COMMAND} --to ${options.to ?? "<target>"}`,
+    LOST_FLAG,
+    ...(chosen.option === undefined ? [] : [`--option ${chosen.option}`]),
+    ...(options.startFlags ?? []),
+    ...(chosen.restore === undefined ? [] : [`--restore ${chosen.restore}`]),
+    ...chosen.empty.map((part) => `--empty ${part}`),
+  ].join(" ");
 }

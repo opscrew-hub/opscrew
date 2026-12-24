@@ -1,9 +1,10 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { readServerAddresses } from "@opscrew/agents";
 import { APP, NEW_SERVERS, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
+import { generateAgeIdentity } from "@opscrew/core";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -248,6 +249,12 @@ describe("flagProblems", () => {
     expect(flagProblems({ confirmOff: "app" })).toEqual([]);
     expect(flagProblems({ abort: true, confirmOff: "app" })[0]).toBe(
       "--confirm-off only applies when starting or continuing a move, not with --abort.",
+    );
+    // So does the copy a lost server's data comes back from, and the key that opens it.
+    expect(flagProblems({ restore: "20261013T030000Z", keyFile: "age.key" })).toEqual([]);
+    expect(flagProblems({ to: "own", serverLost: "app", keyFile: "age.key" })).toEqual([]);
+    expect(flagProblems({ finish: true, restore: "x", keyFile: "age.key" })[0]).toBe(
+      "--restore, --key-file only apply when starting or continuing a move, not with --finish.",
     );
   });
 
@@ -542,6 +549,29 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect(await run(ctx, "retarget", "--to", "digitalocean", "--confirm-off", "app")).not.toBe(0);
     expect(ctx.errors).toContain("needs --server-lost app");
     expect(move.events).toEqual([]);
+  });
+
+  it("reads the key of a lost server's copies from its file, and never prints it", async () => {
+    move = await moveProject({ from: "own", lost: true });
+    const { identity } = generateAgeIdentity();
+    const folder = await mkdtemp(path.join(tmpdir(), "opscrew-lost-key-"));
+    const file = path.join(folder, "age.key");
+    await writeFile(file, `# my key\n${identity}\n`);
+    const args = ["retarget", "--to", "digitalocean", "--server-lost", "app"];
+    const ctx = move.context();
+    expect(await run(ctx, ...args, "--key-file", file)).not.toBe(0);
+    // This app had no copies, so the key opens nothing.
+    expect(ctx.errors).toContain("had no copies off the server");
+    expect(`${ctx.errors}${ctx.output}`).not.toContain(identity);
+    const missing = move.context();
+    expect(await run(missing, ...args, "--key-file", path.join(folder, "none"))).toBe(2);
+    expect(missing.errors).toContain("could not read the key file");
+    // Without a lost server, a move needs neither.
+    const ordinary = move.context();
+    expect(await run(ordinary, "retarget", "--to", "digitalocean", "--key-file", file)).not.toBe(0);
+    expect(ordinary.errors).toContain("--server-lost app");
+    expect(move.engine.applied).toEqual([]);
+    await rm(folder, { recursive: true });
   });
 
   it("stops in a script without the own server's answers, naming --answers", async () => {

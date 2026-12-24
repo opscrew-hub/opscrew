@@ -249,6 +249,10 @@ export interface RetargetOptions {
    * the app itself.
    */
   confirmOff?: string;
+  /** `--restore <id>`: the copy off the server a lost server's data comes back from. */
+  restore?: string;
+  /** `--key-file`: the text of the age key file that opens those copies. */
+  identity?: string;
   /** The other flags a move's start got, as typed, for the commands that start it again. */
   startFlags?: readonly string[];
   /**

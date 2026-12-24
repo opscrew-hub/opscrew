@@ -125,6 +125,10 @@ export interface MoveSession {
   adoptRecords?: UserRecords["ids"];
   /** `--confirm-off app` in this run: a machine at a lost server's address isn't that server. */
   confirmedOff?: boolean;
+  /** `--key-file` in this run: the age key that opens a lost server's copies. Never logged. */
+  identity?: string;
+  /** The version a lost server's copy was made with, before the move is recorded. */
+  copyVersion?: string;
 }
 
 /** The app's DNS records on Cloudflare that are the user's, not OpsCrew's (a Portainer side). */

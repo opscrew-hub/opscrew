@@ -61,12 +61,20 @@ import { bucketKeyVariable, readAppValues } from "../values/record";
 import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
 import { askProvider, newServerMade, type ProviderAnswer } from "./lost-provider";
-import { LOST_FLAG, LOST_NAME, lostParts, NOTHING, partWords, refused } from "./lost-refusals";
+import {
+  LOST_FLAG,
+  LOST_NAME,
+  NOTHING,
+  refused,
+  SERVER_LOST_TITLE,
+  startCommand,
+} from "./lost-refusals";
+import { dataLines, type LostData, readRestoreRecord } from "./lost-source";
 import { oldPrimaries } from "./old-primary";
 import { oldServer, sameAddress, sharesHost } from "./servers";
 import { auditMove, type MoveSession, moveOf, remoteFor } from "./session";
 import { placeWords, sideWords } from "./sides";
-import { ABORT_COMMAND, emptyLoses, FINISH_COMMAND, managedDns, RUN_COMMAND } from "./texts";
+import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND } from "./texts";
 import type { RetargetOptions } from "./types";
 import { stepBefore } from "./window";
 
@@ -76,9 +84,6 @@ export { LOST_NAME, lostParts, refuseUnsupportedLost } from "./lost-refusals";
 const FULL_TRIES = 3;
 /** The user's own word for a machine at the old address that OpsCrew can't place. */
 const OFF_FLAG = `--confirm-off ${APP_SERVER}`;
-
-/** Start of the title of the approval that gives the app's server up. */
-const SERVER_LOST_TITLE = "The app's server is lost:";
 
 /**
  * True for the approval that gives a lost server up (`remote-exec`, by its title). A script grants
@@ -239,73 +244,6 @@ function notLost(
   );
 }
 
-/** What starting `part` empty loses, for a database with the plainest words (plan 2.3). */
-function partLoses(plan: DeployPlan, part: string): string {
-  const service = plan.services.find((each) => each.name === part);
-  const kept = service === undefined || !["valkey", "redis", "dragonfly"].includes(service.kind);
-  const loses = emptyLoses(plan, part);
-  return kept ? `${loses} This deletes nothing, but starts it with no data.` : loses;
-}
-
-/**
- * The parts that start empty: every part of the lost server needs its name, since this version has
- * no source for any of them. A terminal asks for each name that `--empty` didn't give.
- * @throws OpsCrewError naming each part without one, with the three ways on; nothing changed.
- */
-export async function lostEmpty(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  options: Pick<RetargetOptions, "empty" | "nameEmpty" | "to" | "option" | "startFlags">,
-  flags: string,
-): Promise<string[]> {
-  const parts = lostParts(plan);
-  const named = new Set(options.empty ?? []);
-  const unknown = [...named].filter((name) => !parts.includes(name));
-  if (unknown.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `--empty ${listText(unknown)}: the lost server held nothing of that name. ${NOTHING}`,
-      {
-        hint:
-          parts.length === 0
-            ? "It held no data of the app: run the command without --empty."
-            : `It held ${listText(parts)}.`,
-      },
-    );
-  }
-  if (deps.interactive && options.nameEmpty !== undefined) {
-    for (const owner of parts.filter((part) => !named.has(part))) {
-      if (await options.nameEmpty({ owner, loses: partLoses(plan, owner) })) named.add(owner);
-    }
-  }
-  const missing = parts.filter((part) => !named.has(part));
-  if (missing.length === 0) return parts;
-  const again = startCommand(options, { empty: parts, option: options.option });
-  throw refused(
-    `The lost server held ${listText(missing.map(partWords))}, and OpsCrew has nothing to bring ${missing.length === 1 ? "it" : "them"} back from.`,
-    [
-      "There are three ways on.",
-      "1. If your provider has a backup or a snapshot of the whole server, restore it in its console: then this move isn't needed.",
-      "2. If you have a dump or a copy on another computer, keep it safe: after the move you can load it into the new server yourself.",
-      `3. To start without that data, name each part: \`${again}${flags}\`.`,
-    ].join(" "),
-  );
-}
-
-/** The command that starts this move again, with everything the user typed. */
-function startCommand(
-  options: Pick<RetargetOptions, "to" | "startFlags">,
-  chosen: { empty: readonly string[]; option?: string | undefined },
-): string {
-  return [
-    `${RUN_COMMAND} --to ${options.to ?? "<target>"}`,
-    LOST_FLAG,
-    ...(chosen.option === undefined ? [] : [`--option ${chosen.option}`]),
-    ...(options.startFlags ?? []),
-    ...chosen.empty.map((part) => `--empty ${part}`),
-  ].join(" ");
-}
-
 /**
  * The app's values this computer lacks, by name: the new server's deploy needs each one, and the
  * lost server can't be asked. Assembled as the deploy assembles them, writing nothing.
@@ -368,19 +306,29 @@ export async function requireLostValues(
 }
 
 /**
- * The image that ran on the lost server, from the last promotion or rollback this computer
- * recorded: its containers can't be asked. `outcome` ends the refusal.
+ * The version that ran on the lost server, whose containers can't be asked: the last promotion or
+ * rollback this computer recorded, else the one its data's copy was made with (`copied`).
  */
+async function lostVersion(
+  session: MoveSession,
+): Promise<{ digest: string; copied: boolean } | undefined> {
+  const promoted = await readPromotion(session.deps.paths);
+  if (promoted !== undefined) return { digest: promoted.digest, copied: false };
+  const version = session.copyVersion ?? (await readRestoreRecord(session))?.copy?.version;
+  return version === undefined || version === "" ? undefined : { digest: version, copied: true };
+}
+
+/** The image that ran on the lost server ({@link lostVersion}). `outcome` ends the refusal. */
 export async function lostImage(session: MoveSession, outcome: string): Promise<string> {
   const { deps, plan, github, githubApi } = session;
-  const record = await readPromotion(deps.paths);
-  if (record !== undefined) {
+  const version = await lostVersion(session);
+  if (version !== undefined) {
     const source = appImageOf(deps, plan, {
       api: githubApi,
       owner: github.owner,
       repo: github.repo,
     });
-    return imageReference(source, record.digest);
+    return imageReference(source, version.digest);
   }
   const portainer = plan.target.provider === "portainer" && followsBranch(plan);
   throw new OpsCrewError(
@@ -460,7 +408,9 @@ async function versionLine(session: MoveSession): Promise<string> {
     return `The app starts with the latest version of ${workflowBranch(plan, github.defaultBranch)}, which your deploy workflow builds.`;
   }
   const image = await lostImage(session, "so the new side has none to start.");
-  return `The app starts with the version that ran last by OpsCrew's record on this computer: ${image}.`;
+  return (await lostVersion(session))?.copied === true
+    ? `The app starts with the version that ran when its data's copy was made: ${image}.`
+    : `The app starts with the version that ran last by OpsCrew's record on this computer: ${image}.`;
 }
 
 /**
@@ -473,7 +423,7 @@ export async function approveLost(
   session: MoveSession,
   input: {
     proof: LostProof;
-    empty: readonly string[];
+    data: LostData;
     flags: string;
     to: RetargetOptions["to"];
     /** The design option of a cloud provider the move takes. */
@@ -484,13 +434,13 @@ export async function approveLost(
   },
 ): Promise<void> {
   const { deps, plan } = session;
-  const { proof, empty, flags } = input;
+  const { proof, data, flags } = input;
+  const { empty, copy } = data;
   const from = oldSideTarget(moveOf(session));
   const { name } = plan.app;
   const old = sideWords(from, "old");
   const fresh = placeWords(plan.target);
   const price = plan.cost.monthly;
-  const parts = lostParts(plan);
   const promoted = oldPrimaries(plan);
   const created = isCloudProvider(from.provider);
   const comesBack = !(created && proof.proof === "deleted") && !(await inPlace(session));
@@ -500,12 +450,7 @@ export async function approveLost(
     "What OpsCrew asked, and what answered:",
     ...proof.lines.map((line) => `  - ${line}`),
     "",
-    ...(parts.length === 0
-      ? [`Data: ${name} kept none on that server.`]
-      : [
-          "Data that was on that server. OpsCrew has no copy to bring back, so all of it is lost:",
-          ...parts.map((part) => `  - ${upperFirst(partWords(part))}: ${partLoses(plan, part)}`),
-        ]),
+    ...dataLines(plan, data, flags),
     ...promoted.map(
       ({ name: db, on }) =>
         `${db} runs on ${serverWords(on)} since its promotion and keeps its data: this move writes nothing to it.`,
@@ -544,7 +489,7 @@ export async function approveLost(
     throw typedApprovalRefused(
       "The move was not started",
       approval.reason,
-      `${startCommand(input, input)}${flags}`,
+      `${startCommand(input, { empty, option: input.option, restore: copy?.id })}${flags}`,
       LOST_NAME,
       hash,
     );
@@ -554,7 +499,7 @@ export async function approveLost(
     kind: "phase",
     action: "retarget server lost",
     decision: "approved",
-    detail: `${old} counts as lost (proof: ${proof.proof}). ${proof.lines.join(" ")}`,
+    detail: `${old} counts as lost (proof: ${proof.proof}). ${proof.lines.join(" ")}${copy === undefined ? "" : ` Its data comes back from the copy ${copy.id} (record ${copy.sha256}).`}`,
   });
 }
 

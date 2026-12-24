@@ -274,7 +274,7 @@ function withLogins(plan: DeployPlan, service: string): boolean {
  * `<app>` on a server); with the app's two logins (047), `app_owner`'s password too, which the load
  * restores the app's objects with.
  */
-async function postgresOn(
+export async function postgresOn(
   session: MoveBase,
   side: MoveSide,
   service: string,
@@ -391,7 +391,7 @@ function mysqlDump(
 }
 
 /** Runs `run`, then records `action` on `where` in the audit log, with `detail` when given. */
-async function audited(
+export async function audited(
   session: MoveBase,
   action: string,
   where: string,
@@ -613,7 +613,7 @@ function stopped(session: MoveSession, next: string[]): RetargetResult {
 }
 
 /** An empty archive: writing it empties a mount. */
-function emptyArchive(): Readable {
+export function emptyArchive(): Readable {
   return Readable.from([Buffer.alloc(1024)], { objectMode: false });
 }
 
@@ -1053,7 +1053,7 @@ async function rollBackPreCopy(
  * A function that puts each side's words in place of its addresses (its public address and the
  * login of the user's own server): ssh's and Docker's own messages may name them.
  */
-async function withoutAddresses(session: MoveBase): Promise<(text: string) => string> {
+export async function withoutAddresses(session: MoveBase): Promise<(text: string) => string> {
   const local = await readServerAddresses(session.deps.paths);
   const { from, next } = session.servers;
   const names = (
@@ -1170,13 +1170,14 @@ async function runWindow(
  * edge stays stopped until the switch, as the move's deploy step left it), and the app must answer
  * on the server. `detail` goes with the audit entries.
  */
-async function startOnData(
+export async function startOnData(
   session: MoveSession,
   ctx: { fresh: MoveSide; image: string; detail?: string },
 ): Promise<void> {
   const { fresh, image, detail } = ctx;
   const { deps, plan, github } = session;
   const words = sideWords(plan.target, "new");
+  const lost = moveOf(session).lost !== undefined;
   const inputs = await imageInputs(
     deps,
     { api: session.githubApi, owner: github.owner, repo: github.repo },
@@ -1201,8 +1202,14 @@ async function startOnData(
       [ROLLBACK_INPUTS.rollback]: "false",
     },
     purpose: `with the image deployed on ${words} (${shortImage(image)}), on its data`,
-    still: `It ran on ${words} only; your users' data on ${sideWords(moveOf(session).from.target, "old")} is untouched.`,
-    hint: `Open the run to see which step failed (the release command's output stays on ${words}, in release.log in the app's folder) and push a fix.`,
+    still: lost
+      ? "The app's data is back there, and your app stays offline until this deploy succeeds."
+      : `It ran on ${words} only; your users' data on ${sideWords(moveOf(session).from.target, "old")} is untouched.`,
+    hint: `Open the run to see which step failed (the release command's output stays on ${words}, in release.log in the app's folder) and ${
+      lost
+        ? `fix its cause, then run \`${RUN_COMMAND}\` again: it starts the app on that data again, and restores nothing twice. If the data is the cause, \`${RUN_COMMAND} --restore <id> --key-file <file>\` brings back another copy`
+        : "push a fix"
+    }.`,
   });
   await fresh.stopEdge(session);
   await waitHealthy(session, fresh);
@@ -1304,7 +1311,7 @@ async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
  * Runs `act`; a failure is only a warning `what` (best effort while rolling back), with the sides'
  * addresses in words (`clean`) and redacted.
  */
-async function quietly(
+export async function quietly(
   session: MoveBase,
   clean: (text: string) => string,
   what: string,

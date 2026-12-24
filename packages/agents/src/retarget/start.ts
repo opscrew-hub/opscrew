@@ -87,8 +87,16 @@ import {
   syncMinutes,
 } from "./bucket";
 import { dnssrvMove } from "./dnssrv";
-import { approveLost, type LostProof, lostEmpty, requireLost, requireLostValues } from "./lost";
+import { approveLost, type LostProof, requireLost, requireLostValues } from "./lost";
 import { recordedKeys } from "./lost-check";
+import { lostParts, startCommand } from "./lost-refusals";
+import {
+  forgetRestoreRecord,
+  type LostData,
+  lostData,
+  newRestoreRecord,
+  writeRestoreRecord,
+} from "./lost-source";
 import { recordMoveKey, startNetwork } from "./network";
 import {
   type OldPrimary,
@@ -1236,14 +1244,39 @@ export async function startMove(
   const fromOwn = from.provider === "own" ? (await readServerAddresses(deps.paths)).own : undefined;
 
   // A lost server (105): what this computer lacks, whether it is really gone, what starts empty.
-  let lost: { proof: LostProof; empty: string[] } | undefined;
+  let lost: { proof: LostProof; data: LostData } | undefined;
   if (isLost) {
     await requireLostValues(deps, plan, flags);
     const proof = await requireLost(deps, plan, services, {
       confirmedOff: options.confirmOff !== undefined,
       id: await createdServerId(deps, plan, options),
     });
-    lost = { proof, empty: await lostEmpty(deps, plan, { ...options, to }, flags) };
+    const { empty: named = [], option } = options;
+    lost = {
+      proof,
+      data: await lostData(
+        deps,
+        plan,
+        services,
+        {
+          ...options,
+          to,
+          again: ({ empty = named, more = "" }) =>
+            `${startCommand(
+              { ...options, to },
+              {
+                empty,
+                option,
+                // With every part named, nothing is left to bring back.
+                restore: lostParts(plan).every((part) => empty.includes(part))
+                  ? undefined
+                  : options.restore,
+              },
+            )}${more}${flags}`,
+        },
+        flags,
+      ),
+    };
   }
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
@@ -1289,10 +1322,8 @@ export async function startMove(
         ...runningOf(plan),
       },
       step: "started",
-      empty: lost?.empty ?? [],
-      ...(lost === undefined
-        ? {}
-        : { lost: { confirmedAt: deps.clock.now().toISOString(), proof: lost.proof.proof } }),
+      empty: lost?.data.empty ?? [],
+      ...(lost === undefined ? {} : { lost: lostRecord(deps, lost) }),
       startedAt: deps.clock.now().toISOString(),
     };
     // The move's plan, recorded only once the summary is confirmed.
@@ -1332,6 +1363,9 @@ export async function startMove(
         : {}),
     });
     if (options.confirmOff !== undefined) session.confirmedOff = true;
+    if (options.identity !== undefined) session.identity = options.identity;
+    const copy = lost?.data.copy;
+    if (copy !== undefined) session.copyVersion = copy.version;
     const old = moveSide(session, "old");
     const fresh = moveSide(session, "new");
     // The new Portainer's record and token, before any change.
@@ -1350,7 +1384,13 @@ export async function startMove(
     });
     let empty: string[];
     if (lost !== undefined) {
-      empty = lost.empty;
+      empty = lost.data.empty;
+      // Each file twice: the copy beside what it restores, which is larger than its dump.
+      if (copy !== undefined) {
+        requireRoomForCopy(plan, next, [
+          { owner: "app", key: copy.id, bytes: copy.bytes * 2, copy: true },
+        ]);
+      }
       await approveLost(session, {
         ...lost,
         flags,
@@ -1410,12 +1450,13 @@ export async function startMove(
     if (lost !== undefined) await forgetDeploySecretsServer(deps);
     // The sides' addresses go to the local state, never into opscrew/plan.yaml.
     await startMoveServers(deps, session.servers);
+    if (copy !== undefined) {
+      await writeRestoreRecord(deps, newRestoreRecord(retarget.startedAt, copy));
+    }
     await saveMove(session, {
       ...retarget,
       empty,
-      ...(lost === undefined
-        ? {}
-        : { lost: { confirmedAt: deps.clock.now().toISOString(), proof: lost.proof.proof } }),
+      ...(lost === undefined ? {} : { lost: lostRecord(deps, lost) }),
     });
     // The new member's key stays on this computer, with the generated values.
     if (network !== undefined) await recordMoveKey(deps, network.privateKey);
@@ -1424,6 +1465,7 @@ export async function startMove(
     // Nothing of the move stays: the old side's connection back in its slot, no move record.
     await restoreOldConnection(deps.paths, { from: from.provider, to });
     await endMoveServers(deps, undefined);
+    if (isLost) await forgetRestoreRecord(deps);
     throw error;
   }
   const { session, next, empty } = started;
@@ -1438,6 +1480,18 @@ export async function startMove(
     `move from ${from.provider} to ${next.target.provider}${empty.length > 0 ? `, starting empty: ${empty.join(", ")}` : ""}${lost === undefined ? "" : ", without the lost server"}`,
   );
   return session;
+}
+
+/** What the plan records of a lost server. */
+function lostRecord(
+  deps: PhaseDeps,
+  { proof, data }: { proof: LostProof; data: LostData },
+): NonNullable<Retarget["lost"]> {
+  return {
+    confirmedAt: deps.clock.now().toISOString(),
+    proof: proof.proof,
+    ...(data.copy === undefined ? {} : { restore: data.copy.id }),
+  };
 }
 
 /** The id of a lost server OpsCrew created, from the infrastructure state, when it says so. */

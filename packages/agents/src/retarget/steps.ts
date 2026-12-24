@@ -909,8 +909,10 @@ async function deployFilesProposal(
     : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which ${
         isLostMove(session) && !copiesData(plan)
           ? `checks the app through its address, where ${words} may not answer yet`
-          : `would run the release command and start the app on ${words} before the move copies its data there`
+          : `would run the release command and start the app on ${words} before ${isLostMove(session) ? "its data is back" : "the move copies its data"} there`
       }`;
+  // The restore of a lost server's copy, right after the deploy, needs its key.
+  const next = move.lost?.restore === undefined ? RUN_COMMAND : `${RUN_COMMAND} --key-file <file>`;
   // A rollback's pin outlives a move to a Portainer, so merging alone deploys nothing there.
   const pause = promoted ? undefined : await readableDeployPause(session.github, plan);
   const { root, environment, app } = deps.paths;
@@ -925,13 +927,13 @@ async function deployFilesProposal(
       proposal.kind === "waiting"
         ? [
             `${differs}, and they are not merged yet: ${proposal.why.join(" ")}`,
-            `Once they are merged, run \`${RUN_COMMAND}\` again to deploy the app there and continue the move.`,
+            `Once they are merged, run \`${next}\` again to deploy the app there and continue the move.`,
           ]
         : [
             promoted
               ? `${differs}. ${proposal.merge}: the deploys stay paused for the database's promotion, so merging deploys nothing.`
               : `${differs}. ${proposal.merge}: ${merged}`,
-            `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move${onlyForward(session) ? "" : ` (\`${ABORT_COMMAND}\` undoes it)`}.`,
+            `Then run \`${next}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move${onlyForward(session) ? "" : ` (\`${ABORT_COMMAND}\` undoes it)`}.`,
           ],
   };
 }
@@ -1237,7 +1239,7 @@ export async function deployStep(
   await rm(deployedFile(session), { force: true });
   if (waits) {
     deps.reporter.success(
-      `The app's image and services are ready on ${words}; the app starts there once its data is copied, and the old side still serves users.`,
+      `The app's image and services are ready on ${words}; the app starts there once its data is ${isLostMove(session) ? "back." : "copied, and the old side still serves users."}`,
     );
     await auditStep(session, "deployed", `the app's image and services ready on ${words}`);
   } else {
