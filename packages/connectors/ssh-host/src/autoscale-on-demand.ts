@@ -187,7 +187,7 @@ if [ "$POOL" = yes ]; then
     # Right after the install, or after a start of app, the program hasn't run yet: nothing is wrong.
     if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ] ||
       awk -v boot="$BOOT" 'NR == 1 { other = $1 == "slots" && NF == 5 && $4 != boot; exit } END { exit !other }' "$SLOTS_FILE" 2>/dev/null; then
-      RUN=busy
+      RUN=unlisted
       exit 0
     fi
     # Its own program alerts when it can't write it.
