@@ -148,7 +148,8 @@ Some games write their settings file back while running or at shutdown. The plan
   - So is a granted INI key repeated in its section, or found again with other letter case.
   - Other fields in the file still work.
   - INI section names match without regard to case.
-- **A path through an array** (`/game/mods/0/name`) is refused in the plan.
+- **A path through an array** (`/game/mods/0/name`) reads as `invalid` and can't be patched. The plan can't
+  tell it from an object whose members are named `0` and `1` (Soulmask), so it accepts the name (#565).
 - **Numbers past 2^53** elsewhere in a JSON file stay exactly as written. A granted integer outside
   the safe range reads as `invalid`.
 - **The file's form:**
