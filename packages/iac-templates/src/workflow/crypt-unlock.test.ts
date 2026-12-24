@@ -27,6 +27,7 @@ import { UNLOCK_SCRIPT } from "../runtime/crypt-paths";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { CRYPT_UNLOCK_STEP_ID, cryptUnlockScript } from "./crypt-unlock";
 import { deploySecretNamesFor, renderWorkflow, renderWorkflowFiles } from "./index";
+import { serverSteps } from "./pipeline-shell";
 import { deploySecretName } from "./shared";
 
 const runner = new NodeCommandRunner();
@@ -163,6 +164,20 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("takes it over in the other Git hosts' pipelines too (#536)", () => {
+    for (const onServer of [false, true]) {
+      const lines = (plan: DeployPlan) =>
+        serverSteps(plan, testContext(), { onServer, registryUser: "U", registryToken: "T" })
+          .toServer({ guards: [], checks: [], pulled: [], args: "x", report: "r" })
+          .join("\n");
+      const plan = encryptedPlan();
+      const text = lines(plan);
+      expect(text).toContain("compose.yaml.new");
+      expect(text.indexOf("compose.yaml.new")).toBeLessThan(text.search(/^(?:scp .*|cp )-r /m));
+      expect(lines({ ...plan, dataEncryption: undefined })).not.toContain("compose.yaml.new");
     }
   });
 

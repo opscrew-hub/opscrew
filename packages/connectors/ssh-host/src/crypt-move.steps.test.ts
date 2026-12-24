@@ -297,6 +297,7 @@ ${counted("mount", "")}
 mkdir -p "$R/state/under/shop"; rmdir "$3" && ln -s "$R/state/under" "$3"`,
     );
     stub("fstrim", "exit 0");
+    stub("sleep", "exit 0");
     stub("chattr", "exit 0");
     stub("mountpoint", '[ -f "$R/state/mounted" ]');
     // The locks: each names the file it is taken on, and whoever touches the app looks for both.
@@ -315,6 +316,19 @@ V="$R/var/lib/docker/volumes"
 case "$*" in
   "ps "*"service=canary"*) [ ! -f "$R/state/canary" ] || echo canary1; exit 0 ;;
   "ps "*"service=app-proxy"*) exit 0 ;;
+  "ps "*.State*)
+    [ "$(now)" = "$(side) running" ] || exit 0
+    if [ -s "$R/state/starting" ]; then
+      sed -i 1d "$R/state/starting"
+      echo "db running Up 1 second (health: starting)"
+    elif grep -qw "$(side)" "$R/state/unhealthy" 2>/dev/null; then
+      echo "db running Up 9 seconds (unhealthy)"
+    else
+      echo "db running Up 2 seconds (healthy)"
+    fi
+    cat "$R/state/others" 2>/dev/null
+    exit 0 ;;
+  "compose "*" config --services") printf 'db\\nsettings\\nworker\\n'; exit 0 ;;
   "ps "*.Names*) [ ! -f "$C" ] || cat "$R/state/name"; exit 0 ;;
   "inspect "*) cat "$R/state/mounts" 2>/dev/null; exit 0 ;;
   "volume inspect "*.Mountpoint*_kamal-proxy-config) [ -d "$V/shop_kamal-proxy-config" ] || exit 1; echo "$V/shop_kamal-proxy-config/_data"; exit 0 ;;
@@ -344,7 +358,8 @@ case "$*" in
     echo "$s running" > "$C"
     # An older deploy that had passed its checks before the move uploads its script now.
     [ ! -f "$R/state/late" ] || cp "$R/state/late" "$R/srv/apps/shop/snapshot.sh"
-    ! grep -qw "$s" "$R/state/unhealthy" 2>/dev/null || exit 1 ;;
+    # Compose before 5.1 does so for a service whose health check is turned off.
+    case "$*" in *" --wait"*) echo "container shop-worker-1 has no healthcheck configured" >&2; exit 1 ;; esac ;;
   *" stop"*) [ ! -f "$C" ] || { now | sed s/running/stopped/ > "$C.n"; mv "$C.n" "$C"; } ;;
   *" start"*) [ ! -f "$C" ] || { now | sed s/stopped/running/ > "$C.n"; mv "$C.n" "$C"; } ;;
   *" rm "*) rm -f "$C" ;;
@@ -759,6 +774,46 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
       expect(server.read(`${DISK.db}/rows.dat`)).toBe("db rows.dat");
       expect(files(join(server.root, VOLUME.db))).toEqual([]);
     });
+  });
+
+  it("waits for each service: a worker without a health check only has to run", async () => {
+    const server = new Server();
+    try {
+      server.fill(DISK);
+      server.write("srv/apps/shop/compose.yaml", PLAIN);
+      server.write("state/containers", "plain running");
+      server.write("state/starting", "1\n2\n");
+      // The last one isn't a service of this Compose file.
+      const others = [
+        "worker running Up 1 second",
+        "settings exited Exited (0) 1 second ago",
+        "canary exited Exited (137) 2 hours ago",
+      ];
+      server.write("state/others", `${others.join("\n")}\n`);
+      const ran = await server.provision("in");
+      expect(ran.code, ran.stderr).toBe(0);
+      expect(server.read("state/starting")).toBe("");
+      expect(server.containers.trim()).toBe("crypt running");
+    } finally {
+      server.dispose();
+    }
+  });
+
+  it("takes the move back when a worker stops with an error", async () => {
+    const server = new Server();
+    try {
+      server.fill(DISK);
+      server.write("srv/apps/shop/compose.yaml", PLAIN);
+      server.write("state/containers", "plain running");
+      server.write("state/others", "worker exited Exited (1) 1 second ago\n");
+      const ran = await server.provision("in");
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toContain("worker did not start properly: Exited (1)");
+      expect(server.containers.trim()).toBe("plain running");
+      expect(server.read(`${DISK.db}/rows.dat`)).toBe("db rows.dat");
+    } finally {
+      server.dispose();
+    }
   });
 
   it("leaves the app stopped when it can't start on the volume its copy was set aside in", async () => {
