@@ -160,6 +160,8 @@ export interface LineEntry extends KeyValueSpan {
   scope: string;
   /** The stored value is in double quotes, which a patch keeps (INI only). */
   quoted: boolean;
+  /** Only one member of the line's value, a packed one (INI only). */
+  member?: boolean;
 }
 
 /** A parsed `key=value` line-format file. */
@@ -169,13 +171,14 @@ export interface LineDoc extends ParsedConfig {
 }
 
 /**
- * Where a pointer leads: its entry, `ambiguous`, `opaque` for a value whose end isn't sure, or a
- * missing key and where it would go.
+ * Where a pointer leads: its entry, `ambiguous`, `opaque` for a value whose end isn't sure,
+ * `sensitive` for one with a secret-shaped name, or a missing key and where it would go.
  */
 export type LineSpot =
   | LineEntry
   | "ambiguous"
   | "opaque"
+  | "sensitive"
   | {
       scope: string;
       key: string;
@@ -187,8 +190,8 @@ export type LineSpot =
 export interface LineFormat<Doc extends LineDoc> {
   parse(bytes: Uint8Array): Doc | ConfigRefusal;
   locate(doc: Doc, pointer: string): LineSpot;
-  /** Whether a new value's text may be written, before any quotes are added. */
-  writable(text: string, doc: Doc): boolean;
+  /** Whether a new value's text may be written at `spot`, before any quotes are added. */
+  writable(text: string, doc: Doc, spot: LineSpot): boolean;
 }
 
 function storedText(doc: LineDoc, entry: LineEntry): string {
@@ -204,7 +207,9 @@ export function readLines<Doc extends LineDoc>(
 ): FieldRead[] {
   return fields.map((field) => {
     const spot = format.locate(doc, field.pointer);
-    if (spot === "ambiguous") return { pointer: field.pointer, state: "ambiguous" };
+    if (spot === "ambiguous" || spot === "sensitive") {
+      return { pointer: field.pointer, state: spot };
+    }
     if (spot === "opaque") return { pointer: field.pointer, state: "invalid" };
     if (!("line" in spot)) return { pointer: field.pointer, state: "missing" };
     return { pointer: field.pointer, ...valueFromText(field, storedText(doc, spot)) };
@@ -233,7 +238,7 @@ export function patchLines<Doc extends LineDoc>(
   set: ReadonlyMap<string, FieldValue>,
   fields: readonly GameConfigField[],
 ): Uint8Array | ConfigRefusal {
-  const replace = new Map<number, string>();
+  const edits = new Map<number, { start: number; end: number; raw: string }[]>();
   const insert = new Map<number, string[]>();
   const changed = new Map<number, string>();
   const added: string[] = [];
@@ -242,20 +247,35 @@ export function patchLines<Doc extends LineDoc>(
     if (!field) return { code: "not-granted" };
     if (field.access === "read") return { code: "read-only" };
     const text = textFromValue(field, value);
-    if (text === undefined || !format.writable(text, doc)) return { code: "invalid-value" };
     const spot = format.locate(doc, pointer);
-    if (spot === "ambiguous") return { code: "ambiguous" };
+    if (text === undefined || !format.writable(text, doc, spot)) return { code: "invalid-value" };
+    if (spot === "ambiguous" || spot === "sensitive") return { code: spot };
     if (spot === "opaque") return { code: "unsupported-content" };
     if ("line" in spot) {
-      const line = doc.file.lines[spot.line]?.text ?? "";
-      const raw = spot.quoted ? `"${text}"` : text;
-      replace.set(spot.line, line.slice(0, spot.valueStart) + raw + line.slice(spot.valueEnd));
-      changed.set(spot.line, text);
+      const { valueStart: start, valueEnd: end } = spot;
+      const others = edits.get(spot.line) ?? [];
+      if (others.some((edit) => start <= edit.end && edit.start <= end)) {
+        return { code: "ambiguous" };
+      }
+      edits.set(spot.line, [...others, { start, end, raw: spot.quoted ? `"${text}"` : text }]);
     } else {
       if (spot.at === undefined) return { code: "unsupported-content" };
       insert.set(spot.at, [...(insert.get(spot.at) ?? []), `${spot.key}=${text}`]);
       added.push(JSON.stringify([spot.scope, spot.key, text]));
     }
+  }
+  const replace = new Map<number, string>();
+  for (const [index, ofLine] of edits) {
+    const before = doc.file.lines[index]?.text ?? "";
+    let line = before;
+    for (const { start, end, raw } of ofLine.sort((a, b) => b.start - a.start)) {
+      line = line.slice(0, start) + raw + line.slice(end);
+    }
+    replace.set(index, line);
+    const entry = doc.entries.find((one) => one.line === index);
+    if (entry === undefined) return { code: "unsupported-content" };
+    const stored = line.slice(entry.valueStart, entry.valueEnd + line.length - before.length);
+    changed.set(index, entry.quoted ? stored.slice(1, -1) : stored);
   }
   const bytes = rewriteLines(doc.file, replace, insert);
   const after = format.parse(bytes);

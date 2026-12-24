@@ -31,6 +31,7 @@ import {
   type ParsedConfig,
   type RefusalCode,
 } from "./adapter";
+import { armacfgAdapter, luaAdapter, siiAdapter, tomlAdapter } from "./assignments";
 import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { jsonAdapter } from "./json";
@@ -563,7 +564,7 @@ const NOT_REGULAR = new Set(["ELOOP", "EISDIR", "ENXIO"]);
 // ---------------------------------------------------------------------------------------------
 
 /** The adapters, by format (plan.md D3 and D9 to D12). */
-const ADAPTERS: Partial<Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>>> = {
+const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
   json: jsonAdapter,
   ini: iniAdapter,
   properties: propertiesAdapter,
@@ -571,6 +572,10 @@ const ADAPTERS: Partial<Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>
   cvars: cvarsAdapter,
   xml: xmlAdapter,
   yaml: yamlAdapter,
+  armacfg: armacfgAdapter,
+  sii: siiAdapter,
+  toml: tomlAdapter,
+  lua: luaAdapter,
 };
 
 export interface GameConfigEditorOptions {

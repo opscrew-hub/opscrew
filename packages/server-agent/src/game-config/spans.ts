@@ -72,6 +72,8 @@ export interface SpanFormat<S extends Scan, V extends Mark> {
     value: V,
     field: GameConfigField,
   ): { state: "set"; value: FieldValue } | { state: "invalid" };
+  /** Whether the field's type may replace `value`; any type may when this is absent. */
+  holds?(text: string, value: V, field: GameConfigField): boolean;
   /**
    * The text that holds `plain` (the new value as the field's text, without control characters) in
    * place of `value`, or in an added line when that is undefined; `undefined` when the format can't
@@ -242,6 +244,9 @@ export function spanAdapter<S extends Scan, V extends Mark>(
         const spot = format.locate(text, scan, pointer);
         if (spot.kind === "ambiguous" || spot.kind === "sensitive") return { code: spot.kind };
         if (spot.kind === "opaque") return UNSUPPORTED;
+        if (spot.kind === "found" && format.holds?.(text, spot.value, field) === false) {
+          return UNSUPPORTED;
+        }
         if (spot.kind === "missing" && spot.add === undefined) return UNSUPPORTED;
         const plain = textFromValue(field, next);
         if (plain === undefined || CONTROL_CHARACTERS.test(plain)) return { code: "invalid-value" };

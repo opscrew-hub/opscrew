@@ -2,9 +2,15 @@
  * The INI adapter (research.md R3, "INI"). Each line is blank, a comment (`;` or `#` first), a
  * section header `[name]` or `key=value`; anything else is refused with its line number. Keys
  * before the first section are global. Section names match without regard to case, and a section
- * that appears again continues the same one.
+ * that appears again continues the same one. A value written as `(Name=Value,…)` can be read and
+ * patched one member at a time (spec FR-8964).
  */
-import { type ConfigRefusal, type GameConfigAdapter, isConfigRefusal } from "./adapter";
+import {
+  type ConfigRefusal,
+  type FieldValue,
+  type GameConfigAdapter,
+  isConfigRefusal,
+} from "./adapter";
 import {
   type LineDoc,
   type LineEntry,
@@ -15,7 +21,9 @@ import {
   scanLines,
   splitKeyValue,
 } from "./lines";
+import { parsePacked } from "./packed";
 import { parseGameConfigPointer } from "./pointer";
+import { isSecretConfigName } from "./values";
 
 /** A parsed INI file. */
 export interface IniDoc extends LineDoc {
@@ -31,6 +39,8 @@ const SECTION = /^\[([^\]]+)\]$/;
 // `"` (quotes are the file's), and no `;` or `#`, where some readers cut an inline comment.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters refused.
 const NOT_WRITABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029";#]/;
+/** A packed member's word, without quotes: nothing that could end it. */
+const WORD = /^[A-Za-z0-9_.+-]+$/;
 
 function parse(bytes: Uint8Array): IniDoc | ConfigRefusal {
   const file = scanLines(bytes);
@@ -57,18 +67,82 @@ function parse(bytes: Uint8Array): IniDoc | ConfigRefusal {
   return { format: "ini", file, entries, ends };
 }
 
+/** The line a one-member pointer is on, its value's members, and the raw text they are in. */
+function packedOf(doc: IniDoc, entry: LineEntry) {
+  const raw = doc.file.lines[entry.line]?.text.slice(entry.valueStart, entry.valueEnd) ?? "";
+  return { raw, members: parsePacked(raw) };
+}
+
+/** One member of the packed value at `entry`, as a place on its line. */
+function locateMember(doc: IniDoc, entry: LineEntry, name: string): LineSpot {
+  const { members } = packedOf(doc, entry);
+  if (members === undefined) return "opaque";
+  const matches = members.filter((one) => one.name.toLowerCase() === name.toLowerCase());
+  const [member] = matches;
+  // Which value a new member would need, quoted or not, isn't known, so none is added.
+  if (member === undefined) return { scope: entry.scope, key: name, at: undefined };
+  if (matches.length > 1 || member.name !== name) return "ambiguous";
+  // The plan's schema refuses these names; this is the place that must never return one.
+  if (isSecretConfigName(name)) return "sensitive";
+  if (member.form === false) return "opaque";
+  return {
+    ...entry,
+    valueStart: entry.valueStart + member.start,
+    valueEnd: entry.valueStart + member.end,
+    quoted: member.form === "quoted",
+    member: true,
+  };
+}
+
+/** True when every packed value but the members of `set` has the same bytes in both files. */
+function keepsMembers(before: IniDoc, after: IniDoc, set: ReadonlyMap<string, FieldValue>) {
+  for (const pointer of set.keys()) {
+    const [section = "", key = "", member] = parseGameConfigPointer(pointer);
+    if (member === undefined) continue;
+    const others = [before, after].map((doc) => {
+      const spot = locateKey(doc, section, key);
+      if (typeof spot === "string" || !("line" in spot)) return undefined;
+      const { raw, members } = packedOf(doc, spot);
+      const changed = new Set([...set.keys()].filter((one) => sameValue(one, pointer)).map(nameOf));
+      return members?.map(({ name, start, end }) =>
+        changed.has(name) ? [name] : [name, raw.slice(start, end)],
+      );
+    });
+    if (others[0] === undefined || JSON.stringify(others[0]) !== JSON.stringify(others[1])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const nameOf = (pointer: string): string => parseGameConfigPointer(pointer)[2] ?? "";
+/** True when two pointers name members of one packed value. */
+const sameValue = (a: string, b: string): boolean => {
+  const [x, y] = [parseGameConfigPointer(a), parseGameConfigPointer(b)];
+  return (
+    x.length === 3 && x[0]?.toLowerCase() === y[0]?.toLowerCase() && x[1] === y[1] && y.length === 3
+  );
+};
+
 /**
- * `/<key>` is a global key, `/<section>/<key>` a section's. A key found more than once in its
+ * `/<key>` is a global key, `/<section>/<key>` a section's, and `/<section>/<key>/<member>` one
+ * member of a packed value. A key found more than once in its
  * section (across its blocks), or only with other letter case, is `ambiguous`: the adapter can't
  * tell which line the game reads.
  */
 function locate(doc: IniDoc, pointer: string): LineSpot {
   const tokens = parseGameConfigPointer(pointer);
-  const key = tokens[tokens.length - 1];
-  if (tokens.length > 2 || !key) {
+  const [first = "", second, member] = tokens;
+  if (tokens.length > 3 || !tokens[tokens.length - 1]) {
     throw new Error(`"${pointer}" is not an INI pointer: use /<key> or /<section>/<key>.`);
   }
-  const scope = tokens.length === 2 ? (tokens[0] ?? "").toLowerCase() : "";
+  const spot = second === undefined ? locateKey(doc, "", first) : locateKey(doc, first, second);
+  if (member === undefined || typeof spot === "string") return spot;
+  return "line" in spot ? locateMember(doc, spot, member) : { ...spot, at: undefined };
+}
+
+function locateKey(doc: IniDoc, section: string, key: string): LineSpot {
+  const scope = section.toLowerCase();
   const wanted = key.toLowerCase();
   const matches = doc.entries.filter(
     (entry) => entry.scope === scope && entry.key.toLowerCase() === wanted,
@@ -81,7 +155,14 @@ function locate(doc: IniDoc, pointer: string): LineSpot {
 const lineRules: LineFormat<IniDoc> = {
   parse,
   locate,
-  writable: (text) => text === text.trim() && !NOT_WRITABLE.test(text),
+  writable: (text, _doc, spot) =>
+    text === text.trim() &&
+    !NOT_WRITABLE.test(text) &&
+    // In a packed value a bare word stays one, and a `\` may be an escape.
+    (typeof spot === "string" ||
+      !("line" in spot) ||
+      !spot.member ||
+      (spot.quoted ? !text.includes("\\") : WORD.test(text))),
 };
 
 /**
@@ -94,5 +175,11 @@ export const iniAdapter: GameConfigAdapter<IniDoc> = {
   version: 1,
   parse,
   read: (doc, fields) => readLines(lineRules, doc, fields),
-  patch: (doc, set, fields) => patchLines(lineRules, doc, set, fields),
+  patch(doc, set, fields) {
+    const bytes = patchLines(lineRules, doc, set, fields);
+    if (isConfigRefusal(bytes)) return bytes;
+    const after = parse(bytes);
+    const kept = !isConfigRefusal(after) && keepsMembers(doc, after, set);
+    return kept ? bytes : { code: "unsupported-content" };
+  },
 };

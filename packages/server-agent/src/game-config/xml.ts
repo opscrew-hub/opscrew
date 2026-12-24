@@ -312,6 +312,9 @@ function locate(text: string, { root }: XmlScan, pointer: string): SpanSpot<XmlV
   if (elements.slice(1).some((element) => namesSecret(text, element, value))) {
     return { kind: "sensitive" };
   }
+  // A value of several lines is more than one setting's, or a quote someone left out.
+  const { start, end } = value.inner ?? value;
+  if (text.slice(start, end).includes("\n")) return { kind: "opaque" };
   return { kind: "found", value };
 }
 
