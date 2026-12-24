@@ -307,7 +307,8 @@ export async function rebootServer(
   const beside = await appsBeside(run, which, services);
   const others = "apps" in beside ? beside.apps : undefined;
   const bound = bootId !== undefined && others !== undefined;
-  const appStopped = stopped.kind === "stopped";
+  // Under a promotion's marker the app runs on, and its containers start again on their own.
+  const appStopped = stopped.kind === "stopped" && stopped.by === undefined;
   const encrypted = which === APP_SERVER && isDataEncrypted(plan);
   let dataKey: DataEncryptionKey | undefined;
   if (encrypted) {

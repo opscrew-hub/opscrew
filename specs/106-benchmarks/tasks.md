@@ -22,7 +22,7 @@ T10608), which stands on its own if the first is late. Paths without a package a
   - **Owns:** `benchmark/run.ts`, `benchmark/report.ts`, `benchmark/meaning.ts`;
     `packages/cli/src/commands/benchmark.ts`; the MCP tool; the refusals of the other commands
     (FR-10608)
-  - **Accept:** US1, US3; FR-10609, FR-10610, FR-10618, SC-10604. Each tool's output is parsed from its
+  - **Accept:** US1, US3; FR-10609, FR-10610, FR-10618, FR-10620, FR-10621, SC-10604. Each tool's output is parsed from its
     JSON or CSV with zod, from recorded output.
   - **Effort:** high.
 - [ ] T10604 The interview, `provision`, `advise` and `design`

@@ -4,6 +4,7 @@ import { readFile, stat, utimes } from "node:fs/promises";
 import {
   type ApplyOptions,
   type ApplyResult,
+  type AutoscaleFacts,
   type HostFacts,
   HostFactsSchema,
   type HostPlan,
@@ -19,7 +20,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deployed } from "../monitoring/__fixtures__/world";
 import { allocateNetwork } from "../network";
 import {
@@ -36,6 +37,7 @@ import {
 } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
 import { readValidJson } from "../shared/files";
+import { writePoolRecord } from "../shared/pool-record";
 import { serverAddressesFile, updateServerAddresses } from "../shared/server-record";
 import {
   createTestPhaseDeps,
@@ -46,6 +48,7 @@ import {
   testKeyPair,
   testPlan,
 } from "../testing";
+import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { deviceConfigFile } from "../vpn/devices";
 import type { VpnServices } from "../vpn/servers";
@@ -53,6 +56,12 @@ import { rotateDevice, rotateNetwork } from "./network";
 import { rotateGrant } from "./network-grant";
 import { credentialsRecordFile } from "./record";
 import type { RotateServicesOptions } from "./server";
+
+// A plan with a pool can't be saved until T10008 turns it on.
+vi.mock("@opscrew/plan-schema", async (original) => {
+  const { onDemandArtifacts } = await import("../testing/on-demand-artifacts");
+  return onDemandArtifacts(await original<typeof import("@opscrew/plan-schema")>());
+});
 
 const NOW = new Date("2026-11-08T10:00:00.000Z");
 const APP_IPV4 = "203.0.113.10";
@@ -721,16 +730,183 @@ describe("opscrew rotate grant:<device>/<service>", () => {
   });
 });
 
-describe("the network's keys with servers created on demand (100, T10017)", () => {
-  it("stay as they are", async () => {
+describe("the network's keys with servers created on demand (100, T10020)", () => {
+  const COPY_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey copy-control:shop";
+  const NAMES = ["web-9", "job-9"] as const;
+  const keysOf = (generation: string) =>
+    Object.fromEntries(NAMES.map((n) => [n, testKeyPair(`${n}${generation}`).publicKey]));
+
+  /**
+   * The app with its pool installed, on `world`'s servers: `app` holds the servers' keys and makes
+   * new ones for those a `pool` step gives up. `trail` has what happened, in order.
+   */
+  async function pooled(
+    o: { answer?: (request: { kind: string; title: string }) => boolean; stops?: string[] } = {},
+  ) {
+    const { plan: base, privateKeys } = networked(splitPlan());
+    const plan = withCreatedCopies(base, { installed: true });
+    const w = await world({ plan, privateKeys, answer: o.answer });
+    const trail: string[] = [];
+    let keys: Record<string, string> = Object.fromEntries(
+      (plan.scaling?.pool?.slots ?? []).map((slot) => [slot.name, slot.publicKey ?? ""]),
+    );
+    let made = 0;
+    const stops = o.stops ?? [];
+    const { apply, inspect } = w.services.host as NonNullable<VpnServices["host"]>;
+    w.services.remote = async (server) => ({
+      host: server,
+      run: async (command) => {
+        if (!command.includes("stop-all")) throw new Error(`unexpected: ${command}`);
+        expect(server).toBe("app");
+        trail.push("stop-all");
+        return { exitCode: 0, stdout: stops.shift() ?? "", stderr: "" };
+      },
+    });
+    w.services.host = {
+      inspect,
+      apply: async (remote, applied, options) => {
+        trail.push(`${remote.host}: ${applied.steps[0]?.id}`);
+        const pool = applied.steps.find((step) => step.id === "pool");
+        if (pool === undefined) return apply(remote, applied, options);
+        const retired = String(pool.params.retiredKeys ?? "").split(" ");
+        made += 1;
+        keys = Object.fromEntries(
+          Object.entries(keys).map(([name, key]) => [
+            name,
+            retired.includes(key) ? (keysOf(`-${made}`)[name] ?? "") : key,
+          ]),
+        );
+        return { applied: ["pool"], skipped: [] };
+      },
+    };
+    const waits: number[] = [];
+    const pool = {
+      inspectApp: async () => ({
+        otherApps: [],
+        sharedWithPreviews: false,
+        otherAppRunner: false,
+        copyKeyMisplaced: false,
+        hasAlertPath: true,
+        autoscaleFacts: {
+          script: null,
+          bundle: null,
+          service: null,
+          timer: null,
+          instances: [],
+          pool: { files: {}, timers: {}, keys: { shop: { ...keys } } },
+        } as unknown as AutoscaleFacts,
+      }),
+      ensureCopyKey: async () => ({ publicKey: COPY_KEY, sha256: "a".repeat(64) }),
+      sleep: async (ms: number) => {
+        waits.push(ms);
+      },
+    };
+    const rotate = async () =>
+      rotateNetwork(w.deps, (await w.plan()) as DeployPlan, { services: w.services, pool });
+    const slotKeys = async () =>
+      Object.fromEntries(
+        ((await w.plan()).scaling?.pool?.slots ?? []).map((slot) => [slot.name, slot.publicKey]),
+      );
+    return { ...w, trail, waits, rotate, slotKeys, was: keys, held: () => keys };
+  }
+
+  it("stop, get new keys on the app's server, and the app's own servers learn those", async () => {
+    const w = await pooled();
+    const result = await w.rotate();
+
+    expect(w.trail).toEqual(["stop-all", "app: pool", "app: network", "data: network"]);
+    // Every key is a new one, and each of the app's servers has it as a peer's.
+    expect(w.held()).toEqual(keysOf("-1"));
+    expect(await w.slotKeys()).toEqual(keysOf("-1"));
+    for (const { plan } of w.applies) {
+      const peers = peersOf(plan).map((p) => p.publicKey);
+      expect(peers).toEqual(expect.arrayContaining(Object.values(keysOf("-1"))));
+      for (const old of Object.values(w.was)) expect(peers).not.toContain(old);
+    }
+    // The approval says what becomes of them, and its hash covers which keys are given up.
+    const [first, program] = w.handler.requests;
+    expect(first?.details).toContain("new keys for its servers on demand (web-9 and job-9)");
+    expect(first?.details).toContain("those servers are deleted");
+    expect(program?.details).toContain("2 earlier keys are given up for new ones");
+    expect(result.hostPlanHashes).toHaveLength(3);
+    expect((await w.record()).network).toBeDefined();
+  });
+
+  it("wait until a worker there has finished its job, ten minutes at most", async () => {
+    const busy = "warning: mailer on job-9 still finishes what it was doing.\n";
+    const w = await pooled({ stops: [busy, busy] });
+    await w.rotate();
+    expect(w.trail.filter((line) => line === "stop-all")).toHaveLength(3);
+    expect(w.waits).toEqual([20_000, 20_000]);
+    expect(w.deps.reporter.text()).not.toContain("still finishes");
+
+    const stuck = await pooled({ stops: Array.from({ length: 99 }, () => busy) });
+    await stuck.rotate();
+    expect(stuck.waits.reduce((sum, ms) => sum + ms, 0)).toBe(660_000);
+    expect(stuck.deps.reporter.text()).toContain("mailer on job-9 still finishes");
+    expect(stuck.trail.at(-1)).toBe("data: network");
+  });
+
+  it("keep serving when the program's plan is declined, and a later run goes on", async () => {
+    let decline = true;
+    const w = await pooled({
+      answer: (request) => !(decline && request.title.includes("creates servers on demand")),
+    });
+    expect(await failure(w.rotate())).toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(w.trail).toEqual([]);
+    expect(w.held()).toEqual(w.was);
+    // The plan has no key for them, which is how the next run knows theirs are given up.
+    expect(await w.slotKeys()).toEqual({ "web-9": undefined, "job-9": undefined });
+
+    decline = false;
+    const made = w.keys.made.length;
+    await w.rotate();
+    expect(w.keys.made).toHaveLength(made);
+    expect(w.trail).toEqual(["stop-all", "app: pool", "app: network", "data: network"]);
+    expect(await w.slotKeys()).toEqual(keysOf("-1"));
+  });
+
+  it("aren't made twice when only the app's own servers are left", async () => {
+    let decline = true;
+    const w = await pooled({
+      answer: (r) => !(decline && r.title.includes("private network's host plan")),
+    });
+    const error = await failure(w.rotate());
+    expect(error.message).toContain("already has the new keys of its servers on demand");
+    expect(w.trail).toEqual(["stop-all", "app: pool"]);
+    decline = false;
+    await w.rotate();
+    expect(w.trail).toEqual(["stop-all", "app: pool", "app: network", "data: network"]);
+    expect(w.held()).toEqual(keysOf("-1"));
+  });
+
+  it("stay as they are while a pool that left the plan is half way through its removal", async () => {
     const { plan, privateKeys } = networked(splitPlan());
     const w = await world({ plan, privateKeys });
-    const error = await failure(
-      rotateNetwork(w.deps, withCreatedCopies(plan), { services: w.services }),
-    );
-    expect(error.message).toContain("copies there would lose their connection");
-    expect(error.hint).toContain("then run `opscrew rotate network` again");
-    expect(w.handler.requests).toEqual([]);
-    expect(w.applies).toEqual([]);
+    await writePoolRecord(w.deps.paths, poolRecordFor(plan));
+    const error = await failure(rotateNetwork(w.deps, plan, { services: w.services }));
+    expect(error.message).toContain("it does not change the network's keys: copies there would");
+    expect(error.hint).toMatch(/^Run `opscrew provision.*it deletes them/);
+    expect([w.applies, w.handler.requests, w.keys.made]).toEqual([[], [], []]);
+  });
+
+  it("need nothing before the pool is installed", async () => {
+    const { plan: base, privateKeys } = networked(splitPlan());
+    const plan = withCreatedCopies(base);
+    const w = await world({ plan, privateKeys });
+    await rotateNetwork(w.deps, plan, {
+      services: w.services,
+      pool: {
+        inspectApp: async () => ({
+          otherApps: [],
+          sharedWithPreviews: false,
+          otherAppRunner: false,
+          copyKeyMisplaced: false,
+          hasAlertPath: true,
+        }),
+      },
+    });
+    expect(w.applies.map((a) => a.server)).toEqual(["app", "data"]);
+    expect(w.handler.requests[0]?.details).not.toContain("on demand");
   });
 });

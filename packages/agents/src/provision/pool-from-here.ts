@@ -26,6 +26,7 @@ import type {
 import {
   errorText,
   exists,
+  HOLD_FILE,
   isUserFacingError,
   listText,
   OpsCrewError,
@@ -66,13 +67,29 @@ const NOT_APP = /remote host identification has changed/i;
 /** What `app` is to a pool. */
 export type PoolHost =
   /** It has the program: that deletes the servers. */
-  | { state: "program"; remote: RemoteExec }
+  | { state: "program"; remote: RemoteExec; more: PoolMore }
   /** It answers without the program. `emptied`: a removal there saw the provider's list empty. */
-  | { state: "no-program"; remote: RemoteExec; emptied: boolean }
+  | { state: "no-program"; remote: RemoteExec; emptied: boolean; more: PoolMore }
   /** Nothing takes a connection there. The program may still run. */
   | { state: "silent"; why: string }
   /** OpsCrew deleted it. */
   | { state: "deleted" };
+
+/** What `app` says of a pool besides its program. */
+export interface PoolMore {
+  /** The recipe or the copies' settings are there. Without the program a removal was cut off. */
+  left: boolean;
+  /** A credential rotation that has begun and isn't done holds the app there. */
+  rotation: boolean;
+}
+
+/** Reads {@link PoolMore} from the answer to {@link poolQuestion}. */
+export function poolMore(answer: string): PoolMore {
+  return {
+    left: /^pool_left:yes$/m.test(answer),
+    rotation: /^pool_held:rotation$/m.test(answer),
+  };
+}
 
 export interface PoolFromHereInput {
   plan: DeployPlan;
@@ -89,19 +106,24 @@ export interface PoolFromHereInput {
 
 /**
  * The one read-only question to `app`, as `deploy`: is the program there, did a removal see the
- * provider's list empty, and is the pool's credential there. That one's folder is root's, so the
- * answer can be `unknown`.
+ * provider's list empty, is the pool's credential there, what else is, and does a credential rotation
+ * hold the app. The credential's folder is root's, so the answer to that can be `unknown`.
  */
 export function poolQuestion(app: string): string {
   const token = autoscalePoolTokenFile(app);
   const folders = [posix.dirname(token)];
   while (folders[0] !== "/etc/opscrew") folders.unshift(posix.dirname(folders[0] as string));
   const hidden = folders.map((dir) => `{ [ -d '${dir}' ] && [ ! -x '${dir}' ]; }`).join(" || ");
-  const gone = `${posix.dirname(poolRecipePath(app))}/${POOL_GONE_FILE}`;
+  const recipe = poolRecipePath(app);
+  const ctrl = posix.dirname(recipe);
+  const gone = `${ctrl}/${POOL_GONE_FILE}`;
+  const hold = `${posix.dirname(ctrl)}/${HOLD_FILE}`;
   return [
     `if [ -e '${poolDropInPath(app)}' ]; then echo pool_program:yes; else echo pool_program:no; fi`,
     `if [ -e '${gone}' ]; then echo pool_gone:yes; fi`,
     `if [ -e '${token}' ]; then echo pool_token:yes; elif ${hidden}; then echo pool_token:unknown; fi`,
+    `if [ -e '${recipe}' ] || [ -d '${ctrl}/created' ]; then echo pool_left:yes; fi`,
+    `if [ -f '${hold}' ] && [ "$(sed -n '1s/ .*//p' '${hold}')" = rotation ]; then echo pool_held:rotation; fi`,
   ].join("; ");
 }
 
@@ -112,7 +134,9 @@ function byHand(
 ): string {
   // Without the record, slots with keys in the plan would name the pool again.
   const fromPlan =
-    plan.scaling?.pool === undefined ? "" : " and take scaling.pool out of opscrew/plan.yaml";
+    plan.scaling?.pool === undefined
+      ? ""
+      : ` and take scaling.pool out of ${toPosixRelative(deps.paths.root, deps.paths.files.plan)}`;
   const { displayName, consoleUrl } = cloudProvider(record.provider);
   return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))}${fromPlan}.`;
 }
@@ -167,9 +191,11 @@ export async function readPoolHost(
     throw unknown(errorText(error), VPN);
   }
   if (result.exitCode === 0) {
-    if (/^pool_program:yes$/m.test(result.stdout)) return { state: "program", remote };
+    const more = poolMore(result.stdout);
+    if (/^pool_program:yes$/m.test(result.stdout)) return { state: "program", remote, more };
     if (/^pool_program:no$/m.test(result.stdout)) {
-      return { state: "no-program", remote, emptied: /^pool_gone:yes$/m.test(result.stdout) };
+      const emptied = /^pool_gone:yes$/m.test(result.stdout);
+      return { state: "no-program", remote, emptied, more };
     }
   }
   const repair = "Make the login to app work again.";
@@ -262,7 +288,7 @@ async function requireNoProgram(
     "PHASE_PRECONDITION",
     `The server app of ${input.plan.app.name} answers and has the program that makes and deletes its servers on demand, so OpsCrew doesn't delete them from this computer. Nothing was deleted.`,
     {
-      hint: "Take the pool out of opscrew/plan.yaml and run `opscrew provision`: the program deletes them.",
+      hint: `Take the pool out of ${toPosixRelative(deps.paths.root, deps.paths.files.plan)} and run \`opscrew provision\`: the program deletes them.`,
     },
   );
 }

@@ -224,16 +224,18 @@ export async function applyNetworkPlansTogether(
     servers: readonly NetworkServer[];
     command: string;
     phase: PhaseName;
+    /** What the command changed on them before, for when a plan is not approved (default: nothing). */
+    changed?: string | undefined;
   },
 ): Promise<Map<string, HostPlanOutcome>> {
-  const { plan, command, phase } = input;
+  const { plan, command, phase, changed } = input;
   const inputs = await networkPlanInputs(deps, plan);
   const steps = input.servers.map((server) => ({
     name: server.name,
     step: {
       ...networkPlanStep(deps, plan, server, inputs, { command, phase }),
       refused: {
-        message: `Server ${server.name}'s private network host plan was not approved, so OpsCrew applied none of the servers' host plans, and nothing on them was changed`,
+        message: `Server ${server.name}'s private network host plan was not approved, so OpsCrew applied none of the servers' host plans${changed === undefined ? ", and nothing on them was changed" : `. ${changed}`}`,
         hint: `Run \`${command}\` again when you are ready (in a script: with --approve and each host plan's hash shown).`,
       },
     },

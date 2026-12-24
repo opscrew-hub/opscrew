@@ -315,6 +315,39 @@ export {
   renderCrashLoopScript,
 } from "./crash-loop";
 export {
+  type CreatedServer,
+  type CreatedServerOptions,
+  type CreatedServerSetup,
+  createdBootId,
+  createdServerSetup,
+} from "./created-boot";
+export {
+  CREATED_COPIES_SCRIPT,
+  CREATED_COPIES_VERSION,
+  CREATED_GIVEN_UP_TEXT,
+  CREATED_HOSTS_DIR,
+  CREATED_NOT_PREPARED_EXIT,
+  CREATED_ROUND_FILE,
+  CREATED_SLOTS_FILE,
+  type CreatedSlot,
+  type CreatedVerdict,
+  createdCopiesScriptSha256,
+  createdSlotsText,
+  renderCreatedCopiesScript,
+  TUNNEL_DIR,
+} from "./created-copies";
+export {
+  CREATED_BOOT_FIELDS,
+  CREATED_BOOT_FILE,
+  CREATED_COPY_SCRIPT,
+  CREATED_COPY_VERSION,
+  CREATED_RUN_DIR,
+  createdCopyKeyLine,
+  createdCopyScriptSha256,
+  createdImageName,
+  renderCreatedCopyScript,
+} from "./created-copy";
+export {
   applyCryptRotateAdd,
   applyCryptRotateKill,
   applyCryptRotateTest,
@@ -746,6 +779,7 @@ export {
   type NetworkFilterRule,
   readNetworkFilter,
 } from "./network-filter";
+export { dropNetworkPeers, type NetworkPeers } from "./network-peers";
 export { canonicalSshSource, isPublicAddress, publishesHostPort } from "./parse";
 export {
   type AddonConnector,
@@ -777,8 +811,6 @@ export {
 export {
   POOL_CONTROLLER_VERSION,
   POOL_GONE_FILE,
-  POOL_SLOTS_FILE,
-  POOL_WANTED_FILE,
   poolControllerStep,
   poolDropInPath,
   poolRecipePath,
@@ -786,7 +818,13 @@ export {
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
-export { hasPoolProgram, planPoolRemoval } from "./pool-removal";
+export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+export {
+  hasPoolProgram,
+  POOL_EMPTIED_TEXT,
+  POOL_ROTATION_TEXT,
+  planPoolRemoval,
+} from "./pool-removal";
 export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,

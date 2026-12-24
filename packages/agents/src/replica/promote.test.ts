@@ -21,7 +21,14 @@ import { describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { appEnvText } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { appEnvOf, dbOf, type SwitchWorld, scaledWorld, switchWorld } from "./__fixtures__/switch";
+import {
+  appEnvOf,
+  appPrimaryWorld,
+  dbOf,
+  type SwitchWorld,
+  scaledWorld,
+  switchWorld,
+} from "./__fixtures__/switch";
 import { promoteReplica } from "./promote";
 import { chooseReplica } from "./rebuild";
 
@@ -265,29 +272,6 @@ describe("opscrew db promote with the old primary unreachable", () => {
 });
 
 describe("opscrew db promote when the app's own server failed with the primary on it", () => {
-  /**
-   * `db` on the app's server (the server `data` gone), its standby on `standby`; the app's server
-   * unreachable.
-   */
-  async function appPrimaryWorld(): Promise<SwitchWorld> {
-    const w = await switchWorld();
-    const { server: _data, ...db } = dbOf(w.plan);
-    const network = w.plan.network;
-    const onApp = DeployPlanSchema.parse({
-      ...w.plan,
-      servers: w.plan.servers?.filter((s) => s.name !== "data"),
-      network: network && {
-        ...network,
-        members: network.members.filter((m) => m.name !== "data"),
-      },
-      services: w.plan.services.map((s) => (s.name === "db" ? db : s)),
-      deployment: { ...w.plan.deployment, placement: {} },
-    });
-    await writeArtifact("plan", w.deps.paths.files.plan, onApp);
-    w.state.app.unreachable = true;
-    return { ...w, plan: onApp };
-  }
-
   it("promotes, skips the app's server, records the fence and says the app needs a server", async () => {
     const w = await appPrimaryWorld();
     const plan = await promoteReplica(w.deps, { services: w.services });

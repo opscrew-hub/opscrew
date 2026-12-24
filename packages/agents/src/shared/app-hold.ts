@@ -206,6 +206,15 @@ export function stoppedBy(holder: Holder): string {
   return id.length <= RUN_ID_MAX ? id : `${holder.by}-${sha256Hex(holder.what).slice(0, 32)}`;
 }
 
+/**
+ * Whether the stopped marker with this run id is a promotion's ({@link stoppedBy}). The app runs on
+ * under that one: only its controllers take it for stopped.
+ */
+export function isPromotionMarker(runId: string): boolean {
+  const by: Holder["by"] = "promotion";
+  return runId.startsWith(`${by}-`);
+}
+
 function stoppedText(holder: Holder, since: string): string {
   return JSON.stringify(
     StoppedMarkerSchema.parse({

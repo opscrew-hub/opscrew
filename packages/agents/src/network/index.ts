@@ -46,10 +46,13 @@ export {
   readNetwork,
 } from "./read";
 export {
+  KEEPALIVE_SECONDS,
   meshNetworkFilterParams,
   networkFilterRules,
   networkRemovalSteps,
   networkSteps,
+  servesCopies,
+  wireGuardEndpoint,
 } from "./steps";
 export {
   type TailscaleOAuthCredentials,
