@@ -56,6 +56,7 @@ import {
   backupsBucketOf,
   type CloudDeployTarget,
   type DeployPlan,
+  isCloudProvider,
   isCloudTarget,
   isHostingTarget,
   isServerlessProvider,
@@ -211,6 +212,7 @@ import {
 } from "../shared/memory";
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
+import { leftPool, readPoolRecord } from "../shared/pool-record";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
@@ -363,6 +365,14 @@ import {
   ROTATION_PLAN_SUFFIX,
 } from "./plan-apply";
 import { plannedImports } from "./plan-json";
+import { poolDeletionFile } from "./pool-from-here";
+import {
+  deletePoolOfLostServer,
+  type PoolRemovalInput,
+  previewCreatedServers,
+  removeCreatedServers,
+  removeLeftPoolOfSilentApp,
+} from "./pool-removal";
 import { provisionPortainer } from "./portainer-flow";
 import { postgresExtensionsStep } from "./postgres-extensions";
 import { forgetSwitchPasswords, postgresLoginsStep, switchSnapshot } from "./postgres-logins";
@@ -585,9 +595,23 @@ async function tfvarsShowPublicAddress(root: string, plan: DeployPlan): Promise<
   return values !== undefined && !("proxied" in values && values.proxied === true);
 }
 
+/** Whether an apply deletes the app's own server, which may have the program for servers on demand. */
+function replacesAppServer(plan: DeployPlan, { changes }: Pick<SavedPlan, "changes">): boolean {
+  const provider = createdTarget(plan)?.provider ?? planProvider(plan);
+  if (provider === "own" || !isCloudProvider(provider)) return false;
+  const type = providerProfile(provider).serverResourceType;
+  return changes.some(
+    (change) =>
+      change.type === type &&
+      change.address.startsWith("module.server.") &&
+      (change.action === "delete" || change.action === "replace"),
+  );
+}
+
 /**
  * True when `hash` names a saved host plan (`host-<hash>.json`), local plan (`local-<hash>.json`),
- * object storage order (`object-storage-<hash>.json`) or a new server's install
+ * object storage order (`object-storage-<hash>.json`), a deletion of servers on demand
+ * (`pool-<hash>.json`) or a new server's install
  * (`server-install-<hash>.json`), each granted by the approval handler.
  */
 async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<boolean> {
@@ -597,6 +621,7 @@ async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<bool
     (await exists(localPlanFile(deps.paths, name))) ||
     (await exists(storageOrderPlanFile(deps.paths, name))) ||
     (await exists(mailDnsPlanFile(deps.paths, name))) ||
+    (await exists(poolDeletionFile(deps.paths, name))) ||
     exists(serverInstallFile(deps.paths, name))
   );
 }
@@ -724,6 +749,8 @@ async function provisionFlow(
   requireNoNativeMove(plan, plan, "Nothing was changed.");
   // Nor does a move start while the app has copies on other servers (100, decision 11).
   await requireMovable(deps, plan);
+  // Nor for an app renamed while servers on demand carry its old name (100, T10021).
+  await leftPool(deps, plan);
   // Nor is anything applied for a crash-loop rollback the plan's own copies rule out.
   requireCrashLoopOnOneServer(plan);
   /**
@@ -753,6 +780,14 @@ async function provisionFlow(
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
   const rerun = `${command}${flags}`;
+  /** Servers on demand that the plan doesn't have any more go (feature 100, T10021). */
+  const leftPoolRemoval = (p: DeployPlan): PoolRemovalInput => ({
+    plan: p,
+    what: "left",
+    command: rerun,
+    phase,
+    services,
+  });
   // A server another environment's previews are set up on keeps public SSH, which GitHub's
   // machines reach them over: no switch to a Cloudflare Tunnel meanwhile (FR-2228).
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
@@ -979,7 +1014,16 @@ async function provisionFlow(
     createdHandOffPending(plan, createdNow, await readOwnServerRecord(deps.paths));
   const early =
     ownServer && sharedHost === undefined && !creating
-      ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
+      ? await connectForProvision(deps, {
+          plan,
+          hostKey: options.hostKey,
+          services,
+          phase,
+        }).catch((error: unknown) =>
+          options.planOnly === true
+            ? Promise.reject(error)
+            : deletePoolOfLostServer(deps, leftPoolRemoval(plan), error),
+        )
       : undefined;
   // A preview environment on the user's own server is refused first when the server holds another
   // app: previews need a server with nothing else on it.
@@ -1852,6 +1896,20 @@ async function provisionFlow(
       // user ordered is adopted, by the id the approved plan holds.
       beforeApply: async (saved) => {
         await first.hooks.beforeApply(saved);
+        // The program that deletes a pool's servers goes with the app's server: they go first. An
+        // emptied pool's list is read after it (7c-2), when no program makes any more.
+        const emptied = (await readPoolRecord(deps.paths))?.emptied === true;
+        if (replacesAppServer(plan, saved) && !emptied) {
+          const given = `${rerun} --approve ${saved.planHash}${removalConfirmPhrase(plan, saved)
+            .split(" ")
+            .map((name) => ` --confirm ${name}`)
+            .join("")}`;
+          const removed = await removeCreatedServers(deps, {
+            ...leftPoolRemoval(plan),
+            scriptCommand: given,
+          });
+          approvals.push(...removed.map(approvalEntry));
+        }
         await shutDownCancelled(cancel, saved);
         await adoptApproved(deps, {
           plan,
@@ -2072,6 +2130,10 @@ async function provisionFlow(
       planOnly: true,
       repository: machineRepository,
     });
+    const poolApproval =
+      hadDeployment || (await readPoolRecord(deps.paths)) !== undefined
+        ? await previewCreatedServers(deps, leftPoolRemoval(plan))
+        : undefined;
     // The app's servers' own host plans (feature 018), then the storage server's (feature 076),
     // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
     const serverPlans = [
@@ -2124,6 +2186,7 @@ async function provisionFlow(
       ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
       ...(machines.length > 0 ? { runnerHostPlanHashes: machines.map((m) => m.hash) } : {}),
       ...serverHashes(serverPlans),
+      ...(poolApproval === undefined ? {} : { poolApproval }),
       applied: false,
       outputs: {},
     };
@@ -2462,6 +2525,13 @@ async function provisionFlow(
     // 7. Wait for the server and pin its SSH host key (over the private network once public SSH
     // is closed, where the deploy reaches it then).
     const network = await networkReach(deps, plan, APP_SERVER, ipv4, services.remote);
+    // An app that is off or lost can't delete its servers on demand, and the wait below ends the run.
+    const poolGone = await removeLeftPoolOfSilentApp(deps, leftPoolRemoval(plan));
+    if (poolGone.length > 0) {
+      approvals.push(...poolGone.map(approvalEntry));
+      plan = record(false);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
     const repair = appServerRepair(deps, plan, {
       phase,
       outputs: applied.outputs,
@@ -2696,6 +2766,17 @@ async function provisionFlow(
     for (const approval of machineApprovals) approvals.push(approvalEntry(approval));
     plan = record(machines.some((m) => m.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
+  }
+
+  // 7c-2. Servers on demand that the plan doesn't have any more (feature 100): deleted while `app`
+  // still reaches them over the private network, and before anything is installed in their place.
+  if (hadDeployment || (await readPoolRecord(deps.paths)) !== undefined) {
+    const removed = await removeCreatedServers(deps, leftPoolRemoval(plan));
+    if (removed.length > 0) {
+      for (const approval of removed) approvals.push(approvalEntry(approval));
+      plan = record(true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
   }
 
   // 7d. The extra servers OpsCrew created: ready, their host keys pinned, as the app's server. Then

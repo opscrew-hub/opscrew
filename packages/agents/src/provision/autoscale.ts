@@ -25,11 +25,14 @@ import {
   type DesiredWebAutoscale,
   type DesiredWorkerScaling,
   type HostPlan,
+  hasPoolProgram,
   inspectAutoscale,
   normalizeCopyControlPublicKey,
   type PlanCopies,
   planAutoscale,
   planCopyControl,
+  planPoolRemoval,
+  poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
@@ -63,6 +66,7 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared";
+import { poolRecordOf, requireNoLeftPool, writePoolRecord } from "../shared/pool-record";
 import { extraServers, loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import {
@@ -906,7 +910,7 @@ async function defaultInspectServerContext(
  * the network's keys gave them up, so `app` makes others.
  */
 function givenUpKeys(plan: DeployPlan, facts: AutoscaleFacts | undefined): string[] {
-  const held = facts?.pool?.keys[plan.app.name] ?? {};
+  const held = facts?.pool?.keys?.[plan.app.name] ?? {};
   return (plan.scaling?.pool?.slots ?? []).flatMap(({ name, publicKey }) => {
     const key = held[name];
     return publicKey === undefined && key !== undefined ? [key] : [];
@@ -915,6 +919,7 @@ function givenUpKeys(plan: DeployPlan, facts: AutoscaleFacts | undefined): strin
 
 /** The host plan with the pool's program alone, and how it is approved and applied on `app`. */
 function poolProgramStep(input: {
+  deps: Pick<PhaseDeps, "paths">;
   plan: DeployPlan;
   desired: DesiredAutoscale;
   facts: AutoscaleFacts | undefined;
@@ -923,8 +928,9 @@ function poolProgramStep(input: {
   command: string;
   phase: PhaseName;
 }): { hostPlan: HostPlan; step: HostPlanStep } {
-  const { plan, desired, facts, remote, apply, command, phase } = input;
+  const { deps, plan, desired, facts, remote, apply, command, phase } = input;
   const { name } = plan.app;
+  const record = poolRecordOf(plan);
   const hostPlan = planAutoscale({ app: name, desired, facts, only: "pool" });
   const intro = autoscaleApprovalDetails(plan);
   return {
@@ -942,7 +948,11 @@ function poolProgramStep(input: {
       command,
       phase,
       confirmPhrase: autoscaleConfirmPhrase(plan),
-      secrets: async () => ({}),
+      secrets: async () => {
+        // On record before the first server can be made, so that none is ever forgotten.
+        if (record !== undefined) await writePoolRecord(deps.paths, record);
+        return {};
+      },
       applying: `Installing the program that creates servers on demand for "${name}"`,
     },
   };
@@ -990,7 +1000,7 @@ export async function renewCreatedServerKeys(
     target: APP_SERVER,
     decision: "allow",
   });
-  if (Object.keys(facts?.pool?.keys[name] ?? {}).length === 0) return undefined;
+  if (Object.keys(facts?.pool?.keys?.[name] ?? {}).length === 0) return undefined;
   const copyKey = await (host?.ensureCopyKey ?? ensureCopyControlKeyOnApp)(remote, name);
   const desired = desiredAutoscaleOf(plan, {
     copyKeySha256: copyKey.sha256,
@@ -1003,6 +1013,7 @@ export async function renewCreatedServerKeys(
   if (desired === undefined) return undefined;
   const baseApply = host?.apply ?? applyHostPlan;
   const { step } = poolProgramStep({
+    deps,
     plan,
     desired,
     facts,
@@ -1014,7 +1025,7 @@ export async function renewCreatedServerKeys(
   const approval = await approveHostPlan(deps, step);
   await input.stop(remote);
   const outcome = await applyApprovedHostPlan(deps, step, approval);
-  const keys = (await read())?.pool?.keys[name] ?? {};
+  const keys = (await read())?.pool?.keys?.[name] ?? {};
   requireCreatedServerKeys(plan, keys, command);
   return { keys, outcome };
 }
@@ -1106,6 +1117,35 @@ export async function applyAutoscaleController(
       ? await input.host.copyRemote(server)
       : (await loginShell(deps, plan, server, input.services)).remote;
 
+  // The credential an earlier version could put on `app`, where no program ever used it.
+  const { pool: poolFacts } = appCtx.autoscaleFacts ?? {};
+  const unused =
+    plan.scaling?.pool === undefined &&
+    poolFacts?.tokens?.includes(plan.app.name) === true &&
+    poolFacts.recipes?.[plan.app.name] === undefined &&
+    !hasPoolProgram(appCtx.autoscaleFacts, plan.app.name)
+      ? planPoolRemoval({ app: plan.app.name, facts: appCtx.autoscaleFacts })
+      : undefined;
+  if (unused !== undefined) {
+    outcomes.push(
+      await approveAndApplyHostPlan(deps, {
+        plan: unused,
+        remote: appRemote,
+        apply,
+        verifyLogin: async () => true,
+        title: `Delete the unused controller token of "${plan.app.name}"`,
+        server: "the app server",
+        planOf: "the unused controller token",
+        upToDate: `"${plan.app.name}" has no unused controller token.`,
+        command: input.command,
+        phase: input.phase,
+        ...(input.planOnly === true ? { planOnly: true } : {}),
+        secrets: async () => ({}),
+        applying: `Deleting the unused controller token of "${plan.app.name}"`,
+      }),
+    );
+  }
+
   if (!enabled) {
     const installed = appCtx.autoscaleFacts?.instances.some(
       (item) =>
@@ -1115,7 +1155,7 @@ export async function applyAutoscaleController(
     if (!installed) {
       // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
       if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
-      return removeLeftCopyKeys(deps, input, copyShell, apply);
+      return [...outcomes, ...(await removeLeftCopyKeys(deps, input, copyShell, apply))];
     }
     const removePlan = planAutoscale({
       app: plan.app.name,
@@ -1270,6 +1310,12 @@ export async function applyAutoscaleController(
   });
   if (desired === undefined) return outcomes;
 
+  // Never over servers that this computer still knows of and the plan doesn't have.
+  const poolRecord = poolRecordOf(plan);
+  await requireNoLeftPool(deps, plan, {
+    why: "it doesn't change the scaling",
+    again: input.command,
+  });
   const intro = autoscaleApprovalDetails(plan);
   let facts = appCtx.autoscaleFacts;
   if (desired.pool !== undefined) {
@@ -1277,6 +1323,7 @@ export async function applyAutoscaleController(
     // The program first, on its own: it makes the servers' keys on `app`, and the app's servers
     // learn those before the controller can ask for the first server.
     const { hostPlan: poolPlan, step } = poolProgramStep({
+      deps,
       plan,
       desired,
       facts,
@@ -1302,7 +1349,7 @@ export async function applyAutoscaleController(
       outcomes.push(
         ...(await linkCreatedServers(deps, {
           plan,
-          keys: facts?.pool?.keys[plan.app.name] ?? {},
+          keys: facts?.pool?.keys?.[plan.app.name] ?? {},
           link: input.link,
           command: input.command,
           phase: input.phase,
@@ -1328,7 +1375,11 @@ export async function applyAutoscaleController(
     confirmPhrase: phrase,
     ...(allowsScaleIn(plan) ? { allowDestroy: true } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => ({}),
+    secrets: async () => {
+      // This computer may not have it, when another one installed the pool's program.
+      if (poolRecord !== undefined) await writePoolRecord(deps.paths, poolRecord);
+      return {};
+    },
     applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
   }).catch(stillEarlier);
   const inPlace =
@@ -1336,6 +1387,11 @@ export async function applyAutoscaleController(
   if (inPlace && input.planOnly !== true) {
     const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
     await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
+    if (poolRecord !== undefined && desired.pool !== undefined) {
+      await writePoolRecord(deps.paths, poolRecord);
+      const text = poolRecipeText(plan.app.name, desired.environment, desired.pool);
+      await recordApprovedControllerHash(deps.paths, "pool", sha256Hex(text));
+    }
   }
   outcomes.push(autoscaleOutcome);
   if (inPlace || input.planOnly === true) {

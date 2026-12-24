@@ -35,7 +35,12 @@ import { providerBucket, requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { keptServiceSecrets } from "../replica/env-switches";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { approveAndApplyHostPlan, type HostPlanOutcome, serverWords } from "../shared";
+import {
+  approveAndApplyHostPlan,
+  type HostPlanOutcome,
+  requireNoLeftPool,
+  serverWords,
+} from "../shared";
 import { appEnvText, storageLoginValue } from "../shared/app-env";
 import {
   changeGenerated,
@@ -326,6 +331,10 @@ export async function rotateStorageLinks(
   let staged = await readStagedFile(stagedFile, StagedStorageLinksSchema);
   if (staged?.step !== "deployed") await options.checkDeploys?.();
   if (staged === undefined) {
+    await requireNoLeftPool(deps, plan, {
+      why: "it does not rotate the storage-links key: copies there would keep the old one",
+      again: options.command ?? "opscrew rotate storage-links",
+    });
     const rand = options.randomBytes ?? nodeRandomBytes;
     const priorExpiring =
       (await readStagedFile(expiringFile, z.array(ExpiringLinkKeySchema))) ?? [];
@@ -499,6 +508,10 @@ export async function rotateStorageSftp(
   let staged = await readStagedFile(stagedFile, StagedStorageSftpSchema);
   if (staged?.step !== "deployed") await options.checkDeploys?.();
   if (staged === undefined) {
+    await requireNoLeftPool(deps, plan, {
+      why: "it does not rotate the storage-sftp key: copies there would keep the old one",
+      again: options.command ?? "opscrew rotate storage-sftp",
+    });
     const pair = generateEd25519KeyPair(
       `opscrew-sftp@${deps.paths.projectId}`,
       options.randomBytes ?? nodeRandomBytes,

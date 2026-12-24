@@ -32,6 +32,7 @@ import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
 import { evaluateAutoscaleDecision } from "../scaling";
 import { appMemoryLimits } from "../shared/memory";
+import { readPoolRecord } from "../shared/pool-record";
 import {
   CONTROLLERS_MARK,
   controllerStatusLines,
@@ -286,11 +287,13 @@ describe("installing it", () => {
       (e: unknown) => e,
     );
     if (error !== undefined && o.decline === undefined) throw error;
-    return { plans, requests, inspected, said: deps.reporter.text() };
+    return { plans, requests, inspected, deps, said: deps.reporter.text() };
   };
 
   it("inspects the worker's servers, limits the key there to the worker, and asks for one approval", async () => {
-    const { plans, requests, inspected } = await install(workersPlan());
+    const { plans, requests, inspected, deps } = await install(workersPlan());
+    // Only servers on demand are on record (T10021).
+    expect(await readPoolRecord(deps.paths)).toBeUndefined();
     expect(inspected).toEqual(["w-2"]);
     expect(plans.map((p) => p.steps.map((s) => s.id))).toEqual([["copy-control"], ["autoscale"]]);
     expect(plans[0]?.steps[0]?.params).toMatchObject({ workers: "mailer" });

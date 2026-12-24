@@ -5,9 +5,12 @@ import { dirname, join } from "node:path";
 import {
   type AutoscaleFacts,
   CREATED_COPIES_SCRIPT,
+  type DesiredPool,
   type HostPlan,
+  poolRecipeText,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
@@ -18,7 +21,9 @@ import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { updateServerAddresses } from "../shared/server-record";
+import { readApprovedControllerHashes } from "../status/controllers";
 import {
   createProject,
   createTestPhaseDeps,
@@ -26,12 +31,14 @@ import {
   ScriptedApprovalHandler,
   testKeyPair,
 } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyAutoscaleController,
   autoscaleApprovalDetails,
   controlledCopies,
   desiredAutoscaleOf,
+  desiredPoolOf,
 } from "./autoscale";
 import { createdServerPeers, createdServersOf, withSlotKeys } from "./created-servers";
 
@@ -149,6 +156,8 @@ describe("installing the pool", () => {
       held?: Record<string, string>;
       decline?: string;
       planOnly?: boolean;
+      /** This computer knows of another pool. */
+      left?: boolean;
     } = {},
   ) => {
     const project = await createProject();
@@ -180,6 +189,9 @@ describe("installing the pool", () => {
     const values = generatedValuesFile(deps);
     mkdirSync(dirname(values), { recursive: true });
     writeFileSync(values, JSON.stringify({ network: NETWORKED.privateKeys }));
+    if (o.left === true) {
+      await writePoolRecord(deps.paths, { ...POOL_RECORD, app: plan.app.name, location: "fsn1" });
+    }
     const trail: string[] = [];
     const plans: HostPlan[] = [];
     const factsOf = (keys: Record<string, string>) =>
@@ -253,7 +265,7 @@ describe("installing the pool", () => {
       () => undefined,
       (e: unknown) => e as Error & { code?: string },
     );
-    return { trail, plans, requests, error, said: deps.reporter.text() };
+    return { trail, plans, requests, error, deps, said: deps.reporter.text() };
   };
 
   it("makes the keys, has the app's servers learn them, and only then asks for servers", async () => {
@@ -300,6 +312,29 @@ describe("installing the pool", () => {
     const declined = await install(poolPlan(), { decline: "creates servers on demand" });
     expect(declined.error?.code).toBe("APPROVAL_REFUSED");
     expect(declined.trail).toEqual([]);
+  });
+
+  it("has the pool on record from the program on, which can make servers (T10021)", async () => {
+    const plan = webPlan();
+    const record = { ...POOL_RECORD, servers: POOL_RECORD.servers.slice(0, 1) };
+    const { deps } = await install(plan, { keys: WEB_KEY });
+    expect(await readPoolRecord(deps.paths)).toEqual(record);
+    const pool = desiredPoolOf(plan, { copyPublicKey: COPY_KEY, endpoints: ENDPOINTS });
+    expect((await readApprovedControllerHashes(deps.paths)).pool).toBe(
+      sha256Hex(poolRecipeText("shop", "prod", pool as DesiredPool)),
+    );
+
+    const half = await install(plan, { keys: WEB_KEY, decline: "autoscaling controller" });
+    expect(half.error?.code).toBe("APPROVAL_REFUSED");
+    expect(await readPoolRecord(half.deps.paths)).toEqual(record);
+    const declined = await install(plan, { decline: "creates servers on demand" });
+    expect(await readPoolRecord(declined.deps.paths)).toBeUndefined();
+  });
+
+  it("installs nothing over servers this computer still knows of and the plan doesn't have", async () => {
+    const { trail, requests, error } = await install(webPlan(), { left: true });
+    expect(error?.message).toContain("aren't known to be deleted");
+    expect([trail, requests]).toEqual([[], []]);
   });
 
   it("only shows the program's plan at first, and says that more follows", async () => {

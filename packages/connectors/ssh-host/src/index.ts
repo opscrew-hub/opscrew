@@ -767,13 +767,16 @@ export {
 } from "./plan";
 export {
   POOL_CONTROLLER_VERSION,
+  POOL_GONE_FILE,
   poolControllerStep,
+  poolDropInPath,
   poolRecipePath,
   poolRecipeText,
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
 export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+export { hasPoolProgram, planPoolRemoval } from "./pool-removal";
 export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,

@@ -42,5 +42,9 @@ Starts once #545 is merged, since both change `retarget`. One pull request
     never answers, with and without an R2 bucket. A lost worker server goes, and the rendered workflow has
     no step for it. A server that answers, or that still holds data in the plan, is refused.
     US6 (FR-10510, decision 12) and decision 13, each with the old side's fake throwing on every call.
+    - From #555 (feature 100): an app with servers on demand can move too. `retarget --server-lost app`
+      shows `planPoolDeletion`'s lines, with what they cost, and its hash in the first approval, runs
+      `runPoolDeletion` before it creates anything, and goes on without them. `requireNoPoolServers`
+      goes.
   - **Effort:** high.
 - [ ] T10505 Live (founder, after the release): the steps are in `docs/e2e-coverage.md`

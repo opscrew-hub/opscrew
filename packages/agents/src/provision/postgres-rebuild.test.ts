@@ -18,6 +18,7 @@ import { type DeployPlan, DeployPlanSchema, type PostgresExtension } from "@opsc
 import { afterEach, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { clearPoolRecord, writePoolRecord } from "../shared/pool-record";
 import {
   createProject,
   createTestPhaseDeps,
@@ -27,6 +28,7 @@ import {
   ScriptedApprovalHandler,
   testPlan,
 } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { postgresExtensionsStep } from "./postgres-extensions";
 import {
@@ -487,6 +489,31 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
       expect(commands).toEqual([]);
       expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
     }
+  });
+
+  it("refuses while servers on demand that left the plan may exist, and plans it once they are gone (100, T10021)", async () => {
+    const plan = makePlan();
+    const { deps, text } = await depsWith(keptValues({ recorded: [] }));
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const { remote, commands } = fakeRemote(() => lookOutput(plan));
+    const run = () =>
+      postgresExtensionsStep(deps, plan, {
+        command: "opscrew provision",
+        snapshot: HAS_DATA,
+        rebuild: rebuildContext(remote),
+      });
+    await expect(run()).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("Nothing was changed."),
+      hint: expect.stringContaining(
+        "servers created on demand that left the plan aren't known to be deleted yet, and the rebuild covers one server",
+      ),
+    });
+    expect(commands).toEqual([]);
+    expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
+
+    await clearPoolRecord(deps.paths);
+    expect((await run())?.hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("names every reason a plan is off the path", () => {

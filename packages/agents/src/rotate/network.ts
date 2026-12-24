@@ -43,6 +43,7 @@ import {
   type HostPlanOutcome,
   outcomeSummary,
   readValidJson,
+  requireNoLeftPool,
   stopCreatedCopies,
   withApprovals,
   writePlanIfChanged,
@@ -487,6 +488,10 @@ export async function rotateNetwork(
         : `${which}: a rotation of the network's keys stopped before it finished, so OpsCrew goes on with the keys already made.`,
     );
   } else {
+    await requireNoLeftPool(deps, plan, {
+      why: "it does not change the network's keys: copies there would lose their connection",
+      again,
+    });
     const endpoints = await publicEndpoints(deps, plan);
     hash = networkRotationHash(deps, plan, network);
     await approveNetworkRotation(deps, plan, network, members, hash, again);

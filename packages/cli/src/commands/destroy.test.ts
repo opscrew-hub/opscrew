@@ -1,14 +1,26 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { readServerAddresses } from "@opscrew/agents";
+import { type DestroyServices, readServerAddresses } from "@opscrew/agents";
 import {
+  appWithProgram,
+  createdServer,
   FakeDestroyGitHub,
+  FakeServerPool,
   FakeServers,
   firstAppLook,
+  NO_ANSWER,
+  NO_PROGRAM,
+  POOL_RECORD,
+  recordedApp,
   ScriptedDestroyEngine,
   testPlan,
 } from "@opscrew/agents/testing";
-import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
+import type {
+  ApprovalDecision,
+  ApprovalHandler,
+  ApprovalRequest,
+  RemoteExec,
+} from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { cloudTarget } from "@opscrew/iac-templates";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -32,7 +44,9 @@ class RecordingApprovals implements ApprovalHandler {
   }
 }
 
-async function setup(options: { interactive?: boolean; typed?: unknown } = {}) {
+async function setup(
+  options: { interactive?: boolean; typed?: unknown; services?: DestroyServices } = {},
+) {
   project = await deployProject(
     testPlan({ deployed: true, httpAllowedFrom: "any", userSecret: false }),
   );
@@ -72,6 +86,7 @@ async function setup(options: { interactive?: boolean; typed?: unknown } = {}) {
       sleep: async () => undefined,
       // No app from another repository on the server.
       otherApps: await firstAppLook(paths),
+      ...options.services,
     },
   });
   const fakes = {
@@ -184,5 +199,76 @@ describe.skipIf(!GIT)("opscrew destroy", () => {
     expect(fakes.applied()).toEqual(["unprotect", "destroy"]);
     expect(approvals.requests.map((r) => r.kind)).toEqual(["github-secrets"]);
     expect(ctx.output).toContain("confirmed with the server name");
+  });
+
+  describe("with servers on demand (100, T10021)", () => {
+    /** `app` as `on` says; the provider has web-9. */
+    async function withPool(on: "program" | "silent" | "made anew") {
+      const pool = new FakeServerPool(createdServer("web-9", 1));
+      let remote: DestroyServices["remote"];
+      const world = await setup({
+        services: { serverPool: pool, remote: (host) => remote?.(host) as RemoteExec },
+      });
+      const { paths } = world;
+      const app = await recordedApp(paths, on === "silent" ? NO_ANSWER : NO_PROGRAM);
+      remote = on === "program" ? appWithProgram(pool).remote : app.remote;
+      const record = path.join(paths.stateDir, "pool.json");
+      await writeFile(record, JSON.stringify(POOL_RECORD));
+      return { ...world, pool, record: async () => JSON.parse(await readFile(record, "utf8")) };
+    }
+    /** The arguments of the last command `text` prints that has an `--approve`. */
+    const printed = (text: string) => {
+      const command = /opscrew (destroy(?: --[a-z-]+(?: [a-z0-9-]+)?)* --approve [^\n`]*)/g;
+      const found = [...text.matchAll(command)].at(-1)?.[1];
+      if (found === undefined) throw new Error(`no command in: ${text}`);
+      return found.trim().replace(/\.$/, "").split(" ");
+    };
+
+    it("runs in a script with exactly the command a refused run prints", async () => {
+      for (const on of ["program", "silent", "made anew"] as const) {
+        const { ctx, fakes, pool, record, approvals } = await withPool(on);
+        expect(await run(ctx, "destroy", "--no-snapshot", "--confirm", "shop"), on).toBe(1);
+        expect(ctx.errors).toMatch(/go on costing money|Nothing on /);
+        expect([fakes.applied(), pool.deleted, pool.resources.length], on).toEqual([[], [], 2]);
+        expect(await record()).toEqual(POOL_RECORD);
+
+        const args = printed(ctx.errors);
+        expect(args.slice(0, 4)).toEqual(["destroy", "--no-snapshot", "--confirm", "shop"]);
+        expect(args.slice(-2)).toEqual(["--confirm", "shop-prod"]);
+        expect(await run(ctx, ...args), `${on}: ${ctx.errors}`).toBe(0);
+        expect(pool.resources).toEqual([]);
+        expect(fakes.applied()).toEqual(["unprotect", "destroy"]);
+        expect(await record()).toEqual({ version: 1, gone: true });
+        expect(approvals.requests).toEqual([]);
+        await project?.cleanup();
+      }
+    });
+
+    it("prints with --plan-only the command that then runs", async () => {
+      const { ctx, fakes, pool } = await withPool("program");
+      expect(await run(ctx, "destroy", "--plan-only", "--no-snapshot")).toBe(0);
+      expect([fakes.applied(), pool.resources.length]).toEqual([[], 2]);
+      const args = printed(ctx.output);
+      expect(args).not.toContain("--plan-only");
+      expect(await run(ctx, ...args), ctx.errors).toBe(0);
+      expect(pool.resources).toEqual([]);
+      expect(fakes.applied()).toEqual(["unprotect", "destroy"]);
+    });
+
+    it("takes neither flag alone, nor the server's name, for their approval", async () => {
+      const { ctx, fakes, pool } = await withPool("program");
+      const script = ["destroy", "--no-snapshot", "--confirm", "shop"];
+      expect(await run(ctx, ...script)).toBe(1);
+      const args = printed(ctx.errors);
+      const hash = args[args.indexOf("--approve") + 1] as string;
+      for (const extra of [
+        ["--confirm", "shop-prod"],
+        ["--approve", hash],
+        ["--approve", "f".repeat(64), "--confirm", "shop-prod"],
+      ]) {
+        expect(await run(ctx, ...script, ...extra), extra.join(" ")).toBe(1);
+      }
+      expect([fakes.applied(), pool.resources.length]).toEqual([[], 2]);
+    });
   });
 });

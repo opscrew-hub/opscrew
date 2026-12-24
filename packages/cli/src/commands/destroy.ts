@@ -2,14 +2,14 @@ import {
   type DestroyOptions,
   type DestroyPreview,
   type DestroyResult,
+  destroyConfirmNames,
   destroyConfirmPrompt,
-  extraCloudServers,
   type PhaseDeps,
+  poolConfirmName,
   providerBucket,
   runDestroy,
   savedHostPlanPurpose,
   savedLocalPlanPurpose,
-  storageVolumeName,
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import { approvalDecision, OpsCrewError, systemClock } from "@opscrew/core";
@@ -36,7 +36,8 @@ export interface DestroyFlags {
   snapshot?: boolean;
   /**
    * Every `--confirm <name>`: the server name (the app's on the user's own server, in a Portainer,
-   * on this computer or a site), then each extra cloud server's name at its provider.
+   * on this computer or a site), then each extra cloud server's name at its provider, and
+   * `<app>-<env>` for the servers on demand.
    */
   confirm?: string[];
   engine?: "tofu" | "terraform";
@@ -45,7 +46,10 @@ export interface DestroyFlags {
   /** Your own server: also delete the app's data (needs the typed app name). */
   deleteData?: boolean;
   hostKey?: string;
-  /** Repeated `--approve <hash>`: the undo host plan (`--undo-host`) in a script. */
+  /**
+   * Repeated `--approve <hash>`: the undo host plan (`--undo-host`) and the plan of the servers on
+   * demand in a script.
+   */
   approve?: string[];
   /** `--app <key>`: the repository's app. */
   app?: string;
@@ -65,6 +69,14 @@ export interface UndoApproval {
   scripted: boolean;
   /** The `--approve` values. */
   hashes: readonly string[];
+}
+
+/** What a script gave for the servers on demand, which go first (feature 100). */
+export interface PoolFlags {
+  /** `<app>-<env>`, which their approval asks for. */
+  phrase: string;
+  /** The `--confirm` values. */
+  confirms: readonly string[];
 }
 
 /**
@@ -87,6 +99,9 @@ export interface UndoApproval {
  * previews, `previews-removal`) is covered as the teardown is. A `host-apply` whose saved plan is not
  * known to be either (any other purpose, or the lookup failed) is never covered by the typed name
  * and goes to `base`, like everything else.
+ *
+ * The servers on demand have an approval of their own, by `<app>-<env>`, which the name typed for the
+ * teardown never covers either: in a script `--confirm <app>-<env>` together with `--approve <hash>`.
  * Exported for tests.
  */
 export class TypedConfirmationHandler implements ApprovalHandler {
@@ -99,6 +114,7 @@ export class TypedConfirmationHandler implements ApprovalHandler {
     private readonly what: string,
     private readonly undo: UndoApproval,
     private readonly clock: Clock = systemClock,
+    private readonly pool?: PoolFlags,
   ) {}
 
   /**
@@ -145,7 +161,34 @@ export class TypedConfirmationHandler implements ApprovalHandler {
     });
   }
 
+  /** The servers on demand: both flags in a script, or the base handler. */
+  private async poolDecision(request: ApprovalRequest, pool: PoolFlags): Promise<ApprovalDecision> {
+    if (!this.undo.scripted) return this.base.request(request);
+    const flags = `--confirm ${pool.phrase}`;
+    const approved =
+      pool.confirms.includes(pool.phrase) && hashListed(this.undo.hashes, request.planHash);
+    if (approved) this.print(`  ✓ ${request.title} (confirmed with ${flags} and --approve)\n`);
+    return approvalDecision(
+      this.clock,
+      "--confirm and --approve flags",
+      approved,
+      approved
+        ? { confirmation: pool.phrase }
+        : {
+            reason: `a script approves it only with ${flags} together with --approve ${request.planHash ?? "<hash>"}`,
+          },
+    );
+  }
+
   async request(request: ApprovalRequest): Promise<ApprovalDecision> {
+    if (
+      this.pool !== undefined &&
+      request.allowDestroy === true &&
+      request.confirmPhrase === this.pool.phrase &&
+      (request.kind === "iac-apply" || request.kind === "host-apply")
+    ) {
+      return this.poolDecision(request, this.pool);
+    }
     let purpose: string | undefined;
     if (request.kind === "host-apply") {
       purpose = await this.undo.purposeOf(request.planHash).catch(() => undefined);
@@ -199,7 +242,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--no-snapshot", "Do not take a snapshot of the server first")
     .option(
       "--confirm <name>",
-      "The server name (on your own server, in your Portainer, on this computer, Cloudflare's hosting or GitHub Pages, the app's name; on a hosting account, the app's hostname), to run without prompts (for scripts and CI); with extra servers OpsCrew created, give it again for each one's name (<app>-<server>)",
+      "The server name (on your own server, in your Portainer, on this computer, Cloudflare's hosting or GitHub Pages, the app's name; on a hosting account, the app's hostname), to run without prompts (for scripts and CI); with extra servers OpsCrew created, give it again for each one's name (<app>-<server>), and with servers on demand for <app>-<env>",
       collect,
     )
     .option(
@@ -217,7 +260,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--approve <hash>",
-      "With --undo-host and --confirm <app> in a script: apply the undo host plan with this hash (printed by an earlier run)",
+      "In a script, a plan's hash that an earlier run or --plan-only printed: with --undo-host and --confirm <app>, the undo host plan's; with --confirm <app>-<env>, that of the servers on demand (give it once per plan)",
       collect,
     );
   addEnvOption(command);
@@ -235,20 +278,6 @@ export function confirmMessage(preview: DestroyPreview): string {
   const changes = preview.stackChanges ?? [];
   if (preview.provider !== "portainer" || changes.length === 0) return prompt;
   return `Removes from your Portainer: ${changes.join("; ")}.\n${prompt}`;
-}
-
-/**
- * Extra `--confirm` volume names for cloud storage servers (`<app>-<server>-volume`).
- * Own storage servers have no cloud volume to delete, so they return no volume name.
- */
-export function extraStorageVolumeConfirmNames(
-  plan: Pick<DeployPlan, "app" | "servers">,
-): string[] {
-  return extraCloudServers(plan)
-    .filter((server) =>
-      plan.servers?.some((s) => s.name === server.name && s.storage !== undefined),
-    )
-    .map((server) => storageVolumeName(plan, server.name));
 }
 
 /**
@@ -299,14 +328,17 @@ export async function runDestroyCommand(
     const again = `opscrew destroy${flag}`;
     // Each extra server OpsCrew created is deleted only with its own name at its provider, and
     // any storage server's volume with `<app>-<server>-volume` beside it.
-    const extraCloud = extraCloudServers(plan).map((server) => server.resource);
-    const extraVolumes = extraStorageVolumeConfirmNames(plan);
-    const extras = [...extraCloud, ...extraVolumes];
+    const extras = destroyConfirmNames(plan).slice(1);
+    // The servers on demand (100): their `--confirm`. With `--approve` the pool may be known only to
+    // `app`, when another computer made it.
+    const pool = await poolConfirmName(deps0, plan);
+    const poolPhrase = `${plan.app.name}-${plan.environment?.name ?? "prod"}`;
+    const poolName = pool !== undefined || hashes.length > 0 ? poolPhrase : undefined;
     const confirmFlags = [name, ...extras].map((value) => ` --confirm ${value}`).join("");
-    const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : "delete the deployment"}, run \`${again}${confirmFlags}\`.`;
+    const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : "delete the deployment"}, run \`${again}${confirmFlags}\`.${pool === undefined ? "" : ` Its servers on demand go first, with an approval of their own: \`${again} --plan-only\` prints its hash, and a script adds \`--approve <hash> --confirm ${pool}\`.`}`;
     // A value that names no server stops; so does a script without the deployment's own name.
     checkConfirmName(
-      confirms.find((value) => value !== name && !extras.includes(value)),
+      confirms.find((value) => value !== name && value !== poolName && !extras.includes(value)),
       name,
       extras.length === 0 ? what : `${what} or an extra server's name (${extras.join(", ")})`,
       howTo,
@@ -394,9 +426,11 @@ export async function runDestroyCommand(
           what,
           { purposeOf, scripted, hashes },
           clock,
+          { phrase: poolPhrase, confirms },
         ),
     });
-    // `--approve` can grant only the undo host plan here (with `--confirm`), never the rest.
+    // `--approve` can grant only the undo host plan and the servers on demand here (with
+    // `--confirm`), and the deletion of an unused controller token, never the rest.
     const services = servicesOf(ctx).destroy;
     try {
       return await destroy(deps, {
@@ -409,6 +443,7 @@ export async function runDestroyCommand(
         ...(flags.deleteVerification === true ? { deleteVerification: true } : {}),
         ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
         ...(hostKey === undefined ? {} : { hostKey }),
+        ...(flags.planOnly === true ? { planOnly: true } : {}),
         confirm: async (preview) => {
           if (flags.planOnly === true) {
             const details = confirmMessage(preview);
@@ -438,7 +473,11 @@ export async function runDestroyCommand(
                 reason: "Stopped before applying (--plan-only).",
               },
             );
-            ctx.report?.addNextStep(howTo);
+            if (preview.pool === undefined) ctx.report?.addNextStep(howTo);
+            else {
+              ctx.stdout(`\n${preview.pool.script}\n`);
+              ctx.report?.addNextStep(preview.pool.script);
+            }
             planOnlyStopped = true;
             return false;
           }

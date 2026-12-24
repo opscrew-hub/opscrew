@@ -12,13 +12,13 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import { describeHold, errorText, listText, OpsCrewError, parseHold } from "@opscrew/core";
-import { APP_SERVER, readArtifact, webProcessOf } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, readArtifact, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
 import { requireNoGameMigration } from "../game-migrate";
 import { moveShell } from "../move/shells";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { provisionedElsewhereHint } from "../shared";
+import { provisionedElsewhereHint, requireNoLeftPool } from "../shared";
 import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
 import { refuseMailServer } from "../shared/mail-server";
 import { otherAppsOnServer } from "../shares/guard";
@@ -84,6 +84,15 @@ function hasAnyMarker(facts: AppControlFacts): boolean {
   return facts.marker !== undefined;
 }
 
+/** Whether `service` (the whole app without one) can have copies on other servers. */
+function scales(plan: DeployPlan, service: string | undefined): boolean {
+  return (
+    service === undefined ||
+    service === APP_SERVER ||
+    plan.processes.workers.some((worker) => worker.name === service)
+  );
+}
+
 /**
  * Starts, stops or restarts an environment's app (or one service) through a single-use
  * SHA-256-approved plan (feature 079, T7903 & T7904).
@@ -129,6 +138,12 @@ export async function controlApp(
       `${service} also runs on servers created on demand (${listText(created)}), so stopping it alone would not last: the autoscaler makes one again when the load asks for it. ${NOTHING_CHANGED}`,
       { hint: `Stop the whole app instead: \`opscrew stop${flags}\`.` },
     );
+  }
+  if (verb !== "start" && scales(plan, service)) {
+    await requireNoLeftPool(deps, plan, {
+      why: `it does not ${verb} ${service ?? "the app"}: copies there would go on ${verb === "stop" ? "running" : "as they are"}`,
+      again: `opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags}`,
+    });
   }
 
   // Inspect every server in selection plus APP_SERVER where the controller's lists may matter.
@@ -222,7 +237,7 @@ export async function controlApp(
         hint:
           poolServers === "unreadable"
             ? "Its program writes the file again within a few minutes: then try again. `npx opscrew status` says why if it doesn't."
-            : "Wait for the pool to scale in, or remove the scaling recipe, then try again.",
+            : `Take the pool out of the plan and run \`npx opscrew provision${flags}\`, which deletes its servers, or wait until none has a copy. Then try again.`,
       },
     );
   }

@@ -3,6 +3,7 @@
  * script has no imports): each one is compared with check.mjs's, as ssh-host compares
  * `UPTIME_REPORT_READ` with `CHECK_KEY_COMMAND`.
  */
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import * as check from "../../check/check.mjs";
 import * as worker from "../../uptime/worker.mjs";
@@ -18,6 +19,11 @@ it("the Worker's drill failures, controller alerts, hints, credential dates and 
     certificate: check.CERTIFICATE_HINT,
     controller: check.CONTROLLER_HINT,
   });
+  // check.mjs keeps these two to itself.
+  const source = readFileSync(new URL("../../check/check.mjs", import.meta.url), "utf8");
+  const texts = Object.values(worker.POOL_ALERTS).flatMap(({ title, what }) => [title, what]);
+  expect(Object.keys(worker.POOL_ALERTS)).toEqual(["refused-state", "refused-budget"]);
+  for (const text of [...texts, worker.POOL_HINT]) expect(source).toContain(`"${text}"`);
   expect(worker.CREDENTIAL_DATES).toEqual(check.CREDENTIAL_DATES);
   expect({
     diskWarn: worker.DISK_WARN,

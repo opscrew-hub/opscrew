@@ -501,10 +501,13 @@ until then the old one keeps running.
   whether the installed recipe hash matches your locally approved hash, when the controller last
   ran and why it waited, and recent actions from `.controllers/actions.log`. A refusal that lasts is
   recorded there when it starts and then once an hour. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
-  surface through your scheduled check or uptime report path. While several last, the scheduled check's
-  issue shows one of them (a crash loop first, then the servers on demand, then scaling), and the next
-  one when that is over; `npx opscrew status` shows each controller's newest one. The uptime report
-  says each one once, and again when it comes back.
+  reach you on the path `observability.check.runner` names:
+  - **GitHub's scheduled check (`actions`)** keeps one issue. While several alerts last, it shows one of
+    them (a crash loop first, then the servers on demand, then scaling), and the next one when that is
+    over. It also says when a controller doesn't run.
+  - **Cloudflare's uptime report (`cloudflare`)** posts each alert once to your webhook, the servers on
+    demand's too, and again when it comes back. It doesn't check whether the controllers run.
+  - **`npx opscrew status`** shows each controller's newest alert, and whether it runs, on both paths.
 - **When an alert closes:** a later run closes it once nothing is wrong and no scaling is due, for web
   copies and [workers](#workers-that-scale-on-their-queue) alike. After a copy that failed to start,
   that is when the next attempt works or the load (a worker's queue) has dropped. While a copy that
@@ -635,6 +638,11 @@ plan has `scaling.autoscale.poolMode: on-demand`, which earlier versions accepte
 creating a server, change it to `kept` and name servers from `app.servers` in `statelessCopies`, or
 remove `scaling.autoscale`. Until then most commands stop and say so. `npx opscrew status` and
 `npx opscrew destroy` still work: they leave that setting out and tell you.
+
+If you ran `npx opscrew rotate controller-token` with version 0.2.17, it may have put a token on your
+server that nothing uses. After you change or remove that setting, the next `npx opscrew provision`
+shows its deletion for your approval, and `npx opscrew destroy` deletes it with the app. Delete the
+token at its provider too.
 
 ### How created servers will follow your app
 

@@ -171,6 +171,10 @@ export const CONTROLLER_ALERTS: Readonly<
 export const HINTS: Readonly<
   Record<"disk" | "snapshot" | "drill" | "certificate" | "controller", string>
 >;
+export const POOL_ALERTS: Readonly<
+  Record<"refused-state" | "refused-budget", { readonly title: string; readonly what: string }>
+>;
+export const POOL_HINT: string;
 export const CREDENTIAL_DATES: Readonly<Record<"rotated" | "made" | "first-deploy", string>>;
 
 export function runUptime(env: UptimeEnv, io: UptimeIo): Promise<void>;

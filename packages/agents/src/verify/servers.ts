@@ -23,6 +23,7 @@ import {
   scaledCopies,
 } from "../scaling/copies";
 import { checkResult } from "../shared";
+import { createdCopiesLeftOut } from "../shared/created-copies";
 import { appServers } from "../shared/servers";
 import { handshakeText, notReadText, serviceWords } from "../status/network";
 import {
@@ -47,6 +48,10 @@ export async function serverChecks(
   if (network === undefined) return [];
   const { flag } = options;
   const checks: CheckResult[] = [];
+  const onDemand = createdCopiesLeftOut(plan, "`opscrew verify` doesn't check");
+  if (onDemand !== undefined) {
+    checks.push(checkResult("servers-on-demand", "Servers on demand", "info", "skip", onDemand));
+  }
   // The autoscaler starts and stops the copies it scales (100): its own state says which must run.
   let autoscaler: AutoscalerLog | undefined;
   let autoscalerError: string | undefined;

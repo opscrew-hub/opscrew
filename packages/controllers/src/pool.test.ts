@@ -258,6 +258,39 @@ describe("what a pool that goes leaves", () => {
     await world.run();
     expect(parsePoolSlots(world.slots)?.listed).toBe(0);
   });
+
+  it.each([
+    ["a short restart", 0, 0],
+    ["a long one", 20, 0],
+    ["a long one, asked for some minutes later", 20, 3],
+  ])(
+    "takes an empty list for all gone only after five minutes of it, also after %s",
+    async (_what, minutesOff, idle) => {
+      const removing = async () => {
+        const world = new World().want();
+        await world.minutes(5);
+        world.now += minutesOff * 60;
+        world.restart();
+        await world.minutes(idle);
+        world.wanted = `remove 1 ${world.bootId}\nend\n`;
+        await world.minutes(5 - idle);
+        expect(["web-2", "w-2"].map((name) => world.state(name))).toEqual(["unsure", "unsure"]);
+        return world;
+      };
+      const gone = await removing();
+      await gone.minutes(2);
+      for (const name of ["web-2", "w-2"]) {
+        expect(["waiting", "none"]).toContain(gone.state(name));
+      }
+      expect(gone.took()).toEqual([]);
+
+      // A server that the first lists missed goes like any other.
+      const back = await removing();
+      back.server("web-2", { ready: true });
+      await back.minutes(1);
+      expect(back.took()).toEqual(["delete web-2"]);
+    },
+  );
 });
 
 describe("a create that fails", () => {
@@ -619,7 +652,7 @@ describe("a provider that can't be trusted", () => {
     world.resources = [];
     await world.minutes(2);
     expect(world.took()).toEqual([]);
-    expect(world.state("web-2")).toBe("waiting");
+    expect(world.state("web-2")).toBe("unsure");
     // Back, and restarting: it served, so it isn't one that never got ready.
     world.resources = [{ ...server, ready: false } as never];
     world.boots = undefined;
@@ -635,7 +668,7 @@ describe("a provider that can't be trusted", () => {
     const [server] = world.servers();
     world.resources = [];
     await world.minutes(1);
-    expect(world.state("web-2")).toBe("waiting");
+    expect(world.state("web-2")).toBe("unsure");
     world.want({ name: "web-2", word: "gone" });
     await world.minutes(4);
     // The controller waits for something else now, so its word stays through the end of the hour.
@@ -649,6 +682,33 @@ describe("a provider that can't be trusted", () => {
     await world.minutes(130);
     expect(world.took()).toEqual([]);
     expect(world.state("web-2")).toBe("none");
+  });
+
+  it("takes a server that vanished for gone only once it stayed off the list for five minutes", async () => {
+    const world = await ready(new World(), "web-2");
+    world.wanted = `remove 1 ${BOOT}\nend\n`;
+    // The credential of another project: its list is empty, and the server is still there.
+    world.resources = [];
+    await world.run();
+    expect(world.state("web-2")).toBe("unsure");
+    await world.minutes(4);
+    expect(world.state("web-2")).toBe("unsure");
+    await world.minutes(2);
+    expect(["waiting", "none"]).toContain(world.state("web-2"));
+    expect(world.took()).toEqual([]);
+  });
+
+  it("deletes servers that both died, which it keeps until then, once the pool goes", async () => {
+    const world = await ready(new World(), "web-2", "web-3");
+    world.resources = world.resources.map((server) => ({ ...server, ready: false }) as never);
+    world.boots = undefined;
+    await world.minutes(90);
+    expect([world.state("web-2"), world.state("web-3")]).toEqual(["down", "down"]);
+    expect(world.took()).toEqual([]);
+    world.wanted = `remove 1 ${BOOT}\nend\n`;
+    await world.minutes(2);
+    expect(world.took().sort()).toEqual(["delete web-2", "delete web-3"]);
+    expect(world.resources).toEqual([]);
   });
 
   it("leaves two servers of one name alone while it is wanted", async () => {
@@ -928,6 +988,10 @@ describe("a restart of app, which may have been put back from an image", () => {
     await world.minutes(5);
     expect(world.took()).toEqual([]);
     expect(world.troubles).toContain("wanted");
+    // What goes on with it is the command, not the scaling controller.
+    expect((await world.run())?.troubles.find(({ key }) => key === "wanted")?.reason).toMatch(
+      /restarted while .*Run `npx opscrew provision`, or `npx opscrew destroy`.*again, with `--app <key>` and `--env <name>`/,
+    );
     world.wanted = `remove 1 ${world.bootId}\nend\n`;
     await world.minutes(1);
     expect(world.took()).toEqual(["delete web-2"]);

@@ -476,7 +476,16 @@ export const AutoscaleFactsSchema = z.object({
     .object({
       files: z.record(z.string(), HashedFileSchema),
       timers: z.record(z.string(), z.boolean()),
-      keys: z.record(z.string(), z.record(z.string(), z.string())),
+      /** The apps whose credential is there, with or without the program. */
+      tokens: z.array(AppNameSchema).optional(),
+      keys: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+      /** Where each app's installed recipe has its servers, and their names. */
+      recipes: z
+        .record(
+          z.string(),
+          z.object({ provider: z.string(), location: z.string(), slots: z.array(z.string()) }),
+        )
+        .optional(),
     })
     .optional(),
 });

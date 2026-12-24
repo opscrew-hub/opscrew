@@ -8,9 +8,16 @@
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { CREATED_COPIES_PROGRAM, CREATED_STEP_SECONDS } from "@opscrew/iac-templates";
-import { APP_SERVER, type AppCopy, type AppCopyFields, createdCopies } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type AppCopy,
+  type AppCopyFields,
+  createdCopies,
+  type PoolFields,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoLeftPool } from "./pool-record";
 
 /** What a plan has besides its kept copies when it has created ones, as a hint names it. */
 export const ON_DEMAND_FIELDS =
@@ -28,16 +35,17 @@ export interface CreatedCopiesWords {
 
 /**
  * Stops a command that changes the app on every server it runs on while `plan` has copies on
- * servers created on demand: OpsCrew would leave those behind. Reads only local files.
+ * servers created on demand: OpsCrew would leave those behind. A pool that left the plan counts until
+ * its servers are known to be gone ({@link requireNoLeftPool}). Reads only local files.
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
 export async function requireNoCreatedCopies(
   deps: Pick<PhaseDeps, "paths">,
-  plan: AppCopyFields & { readonly app: { readonly name: string } },
+  plan: PoolFields & { readonly app: { readonly name: string } },
   words: CreatedCopiesWords,
 ): Promise<void> {
   const created = createdCopies(plan);
-  if (created.length === 0) return;
+  if (created.length === 0) return requireNoLeftPool(deps, plan, words);
   const { root, environment, app, files } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const file = toPosixRelative(root, files.plan);
@@ -179,7 +187,7 @@ export async function stopCreatedCopies(
 }
 
 /** For `status`: the copies on demand and what each runs; undefined for a plan without them. */
-export function createdCopiesLine(plan: AppCopyFields): string | undefined {
+export function createdCopiesLine(plan: PoolFields): string | undefined {
   const created = createdCopies(plan);
   if (created.length === 0) return undefined;
   const each = created.map(
@@ -187,4 +195,14 @@ export function createdCopiesLine(plan: AppCopyFields): string | undefined {
       `${server} (${listText(services.map((name) => (name === APP_SERVER ? "web" : `worker ${name}`)))})`,
   );
   return `On demand: up to ${created.length} more ${created.length === 1 ? "server" : "servers"}, created when needed and deleted afterwards: ${each.join(", ")}.`;
+}
+
+/**
+ * For a command that looks at the app's servers or adds up what they use: that it leaves out those on
+ * demand, and why. Undefined for a plan without them.
+ */
+export function createdCopiesLeftOut(plan: PoolFields, what: string): string | undefined {
+  const created = createdCopies(plan);
+  if (created.length === 0) return undefined;
+  return `${what} the servers on demand (${listText(created.map((copy) => copy.server))}): only the app's own server reaches them. \`opscrew status\` says which of them exist.`;
 }
