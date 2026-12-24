@@ -378,13 +378,20 @@ describe("collectDeclarations", () => {
         expect(declaration?.controllerToken).toEqual({ ...TOKEN, place });
       });
 
-      it("is copied whole, and needs neither of them", async () => {
+      it("has its texts in a list of their own, which the declarations' readers don't bundle", async () => {
+        const { envVars, ...texts } = TOKEN;
         const declarations = collectDeclarations([withToken(TOKEN)]);
         const list = await loadContractsList("pool-token", renderContractsList(declarations));
-        expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual(declarations);
-        const { envVars } = TOKEN;
-        const [bare] = collectDeclarations([withToken({ envVars })]);
-        expect(bare?.controllerToken).toEqual({ envVars });
+        expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual([
+          { ...declarations[0], controllerToken: { envVars } },
+        ]);
+        expect(list.CLOUD_PROVIDER_POOL_TEXTS).toEqual({ fixturecloud: texts });
+
+        const bare = collectDeclarations([withToken({ envVars })]);
+        expect(bare[0]?.controllerToken).toEqual({ envVars });
+        const without = await loadContractsList("bare-pool-token", renderContractsList(bare));
+        expect(without.CLOUD_PROVIDER_DECLARATIONS).toEqual(bare);
+        expect(without.CLOUD_PROVIDER_POOL_TEXTS).toEqual({});
       });
     });
 
@@ -546,6 +553,7 @@ async function loadContractsList(name: string, text: string) {
     CLOUD_PROVIDER_IDS: readonly string[];
     CLOUD_PROVIDER_DECLARATIONS: readonly BuiltDeclaration[];
     CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<Record<string, unknown>>;
+    CLOUD_PROVIDER_POOL_TEXTS: Readonly<Record<string, unknown>>;
   };
 }
 

@@ -1,11 +1,7 @@
 // Feature 100, T10012: every text that names what holds a pool's servers alone at their provider says
 // it in that provider's words: `controllerToken.place` of its declaration, else "project".
 import { parseAutoscaleFacts, poolDropInPath } from "@opscrew/connector-ssh-host";
-import {
-  CLOUD_PROVIDER_DECLARATIONS,
-  type CommandResult,
-  type RemoteExec,
-} from "@opscrew/contracts";
+import { CLOUD_PROVIDER_POOL_TEXTS, type CommandResult, type RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { cloudProvider } from "@opscrew/providers";
@@ -73,11 +69,8 @@ const PLAN = withCreatedCopies(testPlan({ deployed: true }), { installed: true }
 const OUTSIDE = 'The token reaches the server "db" (id 7).';
 const { consoleUrl } = cloudProvider("hetzner");
 
-/** Hetzner's declaration, in this file's own copy of the list. */
-const hetzner = CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === "hetzner")?.controllerToken as {
-  place?: string | undefined;
-  setup?: string | undefined;
-};
+/** Hetzner declares no text of its own; each test may give it some. */
+const texts = CLOUD_PROVIDER_POOL_TEXTS as Record<string, { place?: string; setup?: string }>;
 
 const world = async (env: Record<string, string> = ENV) => {
   const deps = await createTestPhaseDeps({
@@ -468,8 +461,7 @@ const TEXTS: [what: string, text: () => unknown, hetzner: string][] = [
 ];
 
 afterEach(() => {
-  hetzner.place = undefined;
-  hetzner.setup = undefined;
+  delete texts.hetzner;
 });
 
 describe("what holds a pool's servers alone", () => {
@@ -477,7 +469,7 @@ describe("what holds a pool's servers alone", () => {
     expect(poolPlace("hetzner")).toBe("project");
     // A record that can't be read names no provider.
     expect(poolPlace(undefined)).toBe("project");
-    hetzner.place = "data centre";
+    texts.hetzner = { place: "data centre" };
     expect(poolPlace("hetzner")).toBe("data centre");
   });
 
@@ -486,7 +478,7 @@ describe("what holds a pool's servers alone", () => {
   });
 
   it.each(TEXTS)("%s: says a declared place, and no project", async (_what, text, ours) => {
-    hetzner.place = "data centre";
+    texts.hetzner = { place: "data centre" };
     const read = await said(text);
     expect(read).toContain(ours.replaceAll("project", "data centre"));
     // The console's address is Hetzner's own.
@@ -494,11 +486,11 @@ describe("what holds a pool's servers alone", () => {
   });
 
   it("says how to make it as the provider's declaration does", async () => {
-    hetzner.place = "sub-account";
-    hetzner.setup =
+    const setup =
       "Make a sub-account for them alone, with no permission of its own. Give it a token that ends after a year.";
+    texts.hetzner = { place: "sub-account", setup };
     expect(missingPoolCredential(PLAN, await accessOf(), COMMAND).hint).toBe(
-      `Open Hetzner Cloud's console (${consoleUrl}). ${hetzner.setup} Set ${VARIABLE} to it and run \`${COMMAND}\` again. The token OpsCrew uses for your other servers can't be this one: whoever gets into app could use it on them.`,
+      `Open Hetzner Cloud's console (${consoleUrl}). ${setup} Set ${VARIABLE} to it and run \`${COMMAND}\` again. The token OpsCrew uses for your other servers can't be this one: whoever gets into app could use it on them.`,
     );
   });
 });
