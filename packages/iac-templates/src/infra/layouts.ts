@@ -85,3 +85,16 @@ export function moveLayout(
       };
   }
 }
+
+/**
+ * The layout of a move off a server that is lost (feature 105), in every step of it: `finish`, with
+ * the new server as `module.server` and the app's records pointing at it. A lost server OpsCrew
+ * created was never renamed, so what it left (its firewall, its key, its address) is still at
+ * `module.server`: the plan deletes that, or keeps it for a new server on the same provider. Throws
+ * {@link wrongTarget} for a side without a public address.
+ */
+export function lostLayout(from: DeployTarget, to: DeployTarget): InfraLayout {
+  const layout = moveLayout("finish", from, to);
+  if (!isCloud(from)) return layout;
+  return { ...layout, providers: [...new Set(layout.providers)], lost: from.provider };
+}

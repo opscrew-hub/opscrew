@@ -136,6 +136,12 @@ every key in it to sops, so the one file opens older copies and newer ones.
   computer last wrote, provision stops before changing anything and says to run
   `npx opscrew secrets restore` first.
 
+**When the server is lost too,** restore the copy as above, but run
+`npx opscrew retarget --to <target> --server-lost app` in place of `provision`: it needs the app's
+values, which the lost server can't give any more, and sets the app up on a new server (see
+[When the old server is lost](retarget.md#when-the-old-server-is-lost)). The same age key opens the
+copies of your data off the server.
+
 ## A new key
 
 ```bash

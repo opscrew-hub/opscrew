@@ -156,6 +156,43 @@ describe("the plans a --plan-only run leaves to approve", () => {
     ]);
   });
 
+  it("asks for the app's name whenever a plan puts an empty server in the place of a lost one", async () => {
+    const { paths, engine } = await project();
+    const provider = "registry.opentofu.org/hetznercloud/hcloud";
+    const server = {
+      address: "module.server.hcloud_server.this",
+      type: "hcloud_server",
+      name: "this",
+      provider,
+      action: "create" as const,
+    };
+    const left = {
+      address: "module.server_worker1.hcloud_firewall.this",
+      type: "hcloud_firewall",
+      name: "this",
+      provider,
+      action: "delete" as const,
+    };
+    const confirms = async (plan: Partial<SavedPlan>) => {
+      await engine(hash(1), plan);
+      const pending = await pendingPlans(
+        paths,
+        testPlan({ deployed: true }),
+        result({ planHash: hash(1) }),
+        HINTS,
+      );
+      return pending.map(({ confirm, deletes }) => [confirm, deletes]);
+    };
+    expect(
+      await confirms({
+        hasDestroy: true,
+        changes: [server, left],
+        counts: { create: 1, update: 0, delete: 1, replace: 0 },
+      }),
+    ).toEqual([[["shop", "shop-worker1"], true]]);
+    expect(await confirms({ changes: [server] })).toEqual([[["shop"], undefined]]);
+  });
+
   it("says which names a plan needs typed that provision named, and whether it deletes", async () => {
     const { paths, host } = await project();
     await host(hash(1));

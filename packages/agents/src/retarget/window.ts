@@ -36,7 +36,7 @@ import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf, rotationPauseRefusal } from "../shared/deploy-pause";
-import { codeOf, hintOf } from "../shared/errors";
+import { codeOf, continued, hintOf } from "../shared/errors";
 import {
   type BucketKeys,
   bucketKeys,
@@ -46,6 +46,7 @@ import {
   movingBucket,
   syncMinutes,
 } from "./bucket";
+import { forgetWindow, hasWholeCopy, newSideGoneToo, noteWholeCopy, noteWindow } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
@@ -274,7 +275,7 @@ function withLogins(plan: DeployPlan, service: string): boolean {
  * `<app>` on a server); with the app's two logins (047), `app_owner`'s password too, which the load
  * restores the app's objects with.
  */
-async function postgresOn(
+export async function postgresOn(
   session: MoveBase,
   side: MoveSide,
   service: string,
@@ -392,7 +393,7 @@ function mysqlDump(
 }
 
 /** Runs `run`, then records `action` on `where` in the audit log, with `detail` when given. */
-async function audited(
+export async function audited(
   session: MoveBase,
   action: string,
   where: string,
@@ -614,7 +615,7 @@ function stopped(session: MoveSession, next: string[]): RetargetResult {
 }
 
 /** An empty archive: writing it empties a mount. */
-function emptyArchive(): Readable {
+export function emptyArchive(): Readable {
   return Readable.from([Buffer.alloc(1024)], { objectMode: false });
 }
 
@@ -862,6 +863,8 @@ export async function maintenanceWindow(
     await docker.old.close();
     await docker.fresh.close();
   }
+  const { oldAppStoppedAt } = moveOf(session);
+  if (oldAppStoppedAt !== undefined) await noteWholeCopy(deps, oldAppStoppedAt);
   await saveMove(session, { ...moveOf(session), step: "migrated" });
   await rm(preCopiedFile(session), { force: true });
   deps.reporter.success(
@@ -1055,7 +1058,7 @@ async function rollBackPreCopy(
  * A function that puts each side's words in place of its addresses (its public address and the
  * login of the user's own server): ssh's and Docker's own messages may name them.
  */
-async function withoutAddresses(session: MoveBase): Promise<(text: string) => string> {
+export async function withoutAddresses(session: MoveBase): Promise<(text: string) => string> {
   const local = await readServerAddresses(session.deps.paths);
   const { from, next } = session.servers;
   const names = (
@@ -1092,7 +1095,9 @@ async function runWindow(
   const freshWords = sideWords(plan.target, "new");
   // The new side's Postgres keeps running: its data is not copied, its database is restored.
   const freshServices = window.services.filter((name) => name !== window.postgres);
-  await saveMove(session, { ...moveOf(session), oldAppStoppedAt: deps.clock.now().toISOString() });
+  const oldAppStoppedAt = deps.clock.now().toISOString();
+  await noteWindow(deps, oldAppStoppedAt);
+  await saveMove(session, { ...moveOf(session), oldAppStoppedAt });
   await auditMove(session, {
     kind: "remote-exec",
     action: "maintenance window",
@@ -1172,13 +1177,14 @@ async function runWindow(
  * edge stays stopped until the switch, as the move's deploy step left it), and the app must answer
  * on the server. `detail` goes with the audit entries.
  */
-async function startOnData(
+export async function startOnData(
   session: MoveSession,
   ctx: { fresh: MoveSide; image: string; detail?: string },
 ): Promise<void> {
   const { fresh, image, detail } = ctx;
   const { deps, plan, github } = session;
   const words = sideWords(plan.target, "new");
+  const lost = moveOf(session).lost !== undefined;
   const inputs = await imageInputs(
     deps,
     { api: session.githubApi, owner: github.owner, repo: github.repo },
@@ -1203,8 +1209,14 @@ async function startOnData(
       [ROLLBACK_INPUTS.rollback]: "false",
     },
     purpose: `with the image deployed on ${words} (${shortImage(image)}), on its data`,
-    still: `It ran on ${words} only; your users' data on ${sideWords(moveOf(session).from.target, "old")} is untouched.`,
-    hint: `Open the run to see which step failed (the release command's output stays on ${words}, in release.log in the app's folder) and push a fix.`,
+    still: lost
+      ? "The app's data is back there, and your app stays offline until this deploy succeeds."
+      : `It ran on ${words} only; your users' data on ${sideWords(moveOf(session).from.target, "old")} is untouched.`,
+    hint: `Open the run to see which step failed (the release command's output stays on ${words}, in release.log in the app's folder) and ${
+      lost
+        ? `fix its cause, then run \`${RUN_COMMAND}\` again: it starts the app on that data again, and restores nothing twice. If the data is the cause, \`${RUN_COMMAND} --restore <id> --key-file <file>\` brings back another copy`
+        : "push a fix"
+    }.`,
   });
   await fresh.stopEdge(session);
   await waitHealthy(session, fresh);
@@ -1306,7 +1318,7 @@ async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
  * Runs `act`; a failure is only a warning `what` (best effort while rolling back), with the sides'
  * addresses in words (`clean`) and redacted.
  */
-async function quietly(
+export async function quietly(
   session: MoveBase,
   clean: (text: string) => string,
   what: string,
@@ -1389,7 +1401,7 @@ async function rollBackWindow(
     removeDumpVolume(docker.fresh.client, app),
   );
   try {
-    await restartOldApp(session, `The maintenance window failed (${reason}), and `);
+    await restartOldApp(session, `The maintenance window failed (${reason}), and `, false);
   } catch (error) {
     const failed = asOpsCrewError(error);
     return new OpsCrewError(failed.code, clean(failed.message), {
@@ -1430,19 +1442,22 @@ function startByHand(session: MoveBase): string {
  * Starts the old side's services and its app again when OpsCrew stopped them (`oldAppStoppedAt`)
  * and clears the mark; the app starts even when a service didn't. Stops with a plain error (the
  * mark stays, so the next run tries again first) when either cannot be started: the app is offline
- * then. When the window `copied` the data, the new side's app first stops and waits for its data
- * again ({@link holdNewApp}).
+ * then. The new side's app first stops and waits for its data again ({@link holdNewApp}): from the
+ * deploy on it may run there, after the window, a start on the whole copy that stopped half way, or
+ * a run that died between two steps.
  *
  * Once the old app takes writes again, a copy made before is stale. So when the copy is done
  * (`migrated`), the move first goes back to `deployed` (keeping the mark) and only then is the app
  * started: whatever happens next (a failed start, the user starting it by hand, the process
- * dying), the next run repeats the maintenance window before any switch.
+ * dying), the next run repeats the maintenance window before any switch. Until the old app runs,
+ * this computer's record says that the copy is whole (`copied.ts`), so with the old side gone for
+ * good `--server-lost app` goes on from it ({@link startOnWholeCopy}).
  */
 export async function restartOldApp(
   session: MoveBase,
   before = "",
-  /** The window copied the data (step `migrated`, or a switch's rollback that left it). */
-  copied = moveOf(session).step === "migrated",
+  /** False when the caller has just stopped the new side's app and set its marker. */
+  hold = !stepBefore(moveOf(session).step, "deployed"),
 ): Promise<void> {
   let move = moveOf(session);
   if (move.oldAppStoppedAt === undefined) return;
@@ -1450,6 +1465,8 @@ export async function restartOldApp(
   const words = sideWords(move.from.target, "old");
   const stale = move.step === "migrated";
   if (stale) {
+    // The copy stays whole until the old app runs: noted first, in case that app never starts.
+    await noteWholeCopy(deps, move.oldAppStoppedAt);
     await saveMove(session, { ...move, step: "deployed" });
     await auditMove(session, {
       kind: "phase",
@@ -1459,9 +1476,8 @@ export async function restartOldApp(
     });
     move = moveOf(session);
   }
-  // The window started the app on the new side: it stops and waits for its data again, so the app
-  // never runs on both servers.
-  if (copied) await holdNewApp(session);
+  // The app never runs on both servers.
+  if (hold) await holdNewApp(session);
   deps.reporter.step(`Starting the app on ${words} again`);
   const old = moveSide(session, "old");
   let failure: unknown;
@@ -1495,6 +1511,7 @@ export async function restartOldApp(
   }
   const { oldAppStoppedAt: _stopped, ...rest } = move;
   await saveMove(session, rest);
+  await forgetWindow(deps);
   await auditMove(session, {
     kind: "remote-exec",
     action: "start app",
@@ -1510,6 +1527,49 @@ export async function restartOldApp(
       `The copy of the data on ${sideWords(session.plan.target, "new")} is out of date now; \`${RUN_COMMAND}\` copies it again (maintenance window) before switching.`,
     );
   }
+}
+
+/**
+ * With the old side given up: starts the app the move held on the new side ({@link holdNewApp}) on
+ * the whole copy there, and the move is `migrated` again. The window ran the release command on that
+ * data, but a deploy may have put a newer version there since, so it runs again first. When any of
+ * it fails, the app stops there and waits for the next run, so it never runs beside an old app that
+ * comes back.
+ */
+export async function startOnWholeCopy(session: MoveSession): Promise<void> {
+  const { deps, plan } = session;
+  const fresh = moveSide(session, "new");
+  const words = sideWords(plan.target, "new");
+  deps.reporter.step(`Starting the app on ${words} on the data copied there`);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const kept = {
+    said: `The copy of the data on ${words} is whole and stays there, but it is the last one, so don't delete it. Your app is offline until this goes through.`,
+    next: `Then run \`${session.command}\` again. ${newSideGoneToo(words, flags)}`,
+  };
+  await audited(session, "start the app on its copied data", words, async () => {
+    try {
+      await fresh.startServices(session, statefulServices(plan));
+      // Its own words speak of the old side's data, and of a size nobody can measure any more.
+      await fresh.release(session, Number.POSITIVE_INFINITY).catch((error: unknown) => {
+        throw new OpsCrewError(
+          codeOf(error),
+          `The release command (app.releaseCommand in opscrew/plan.yaml) failed on ${words}.`,
+          {
+            hint: "Look at its output there, and push a version whose release command runs on that data.",
+            cause: error,
+          },
+        );
+      });
+      await fresh.startApp(session);
+      await waitHealthy(session, fresh);
+      await fresh.markMove?.(session, undefined);
+    } catch (error) {
+      await holdNewApp(session);
+      throw continued(error, { ...kept, fallback: `Check that ${words} answers. ` });
+    }
+  });
+  await saveMove(session, { ...moveOf(session), step: "migrated" });
+  await auditStep(session, "migrated", `the app runs on ${words}, on the data copied there`);
 }
 
 /**
@@ -1575,8 +1635,11 @@ export async function removeLeftoverDumps(
 export async function recoverInterruptedWindow(session: MoveBase): Promise<void> {
   const move = moveOf(session);
   if (move.oldAppStoppedAt === undefined || !stepBefore(move.step, "migrated")) return;
+  const stopped = (await hasWholeCopy(session.deps, move))
+    ? "while the app on the old side was stopped"
+    : "during the maintenance window, before the copy completed";
   session.deps.reporter.warn(
-    "An earlier run stopped during the maintenance window, before the copy completed. OpsCrew starts the app on the old side again first; the window is repeated with a fresh copy.",
+    `An earlier run stopped ${stopped}. OpsCrew starts the app on the old side again first; the window is repeated with a fresh copy.`,
   );
   await restartOldApp(session);
   await removeLeftoverDumps(session, stepBefore(move.step, "deployed") ? ["old"] : ["old", "new"]);

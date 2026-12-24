@@ -70,7 +70,7 @@ describe("servers on demand that left the plan (100, T10021)", () => {
 
 describe("a server that is gone", () => {
   const GONE =
-    "If server data no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then take it out of opscrew/plan.yaml (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and remove data under servers and ownServers in .opscrew/server.json. Then run `opscrew cloudflare move --finish` again.";
+    "If server data no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then take it out of opscrew/plan.yaml (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and run `opscrew provision --server-lost data`. Then run `opscrew cloudflare move --finish` again.";
 
   it("gives the way on when the server doesn't answer, over SSH or the private network", async () => {
     const w = await moveWorld({ step: "deployed" });
@@ -99,9 +99,7 @@ describe("a server that is gone", () => {
     const w = await moveWorld({ step: "deployed" });
     const { servers: _none, ...plan } = w.plan;
     await expect(requireNoRemovedServers(w.deps, plan, words)).rejects.toMatchObject({
-      hint: expect.stringContaining(
-        "remove data under servers and ownServers in .opscrew/server.json",
-      ),
+      hint: expect.stringContaining("run `opscrew provision --server-lost data` instead"),
     });
     await updateServerAddresses(w.deps.paths, ({ servers: _gone, ...rest }) => rest);
     expect(await runningCopies(w.deps, plan, w.services, words)).toEqual([]);
@@ -110,7 +108,7 @@ describe("a server that is gone", () => {
 
 describe("a server of the user's own that is out of the plan and gone", () => {
   const WAY =
-    "If server web-2 no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then remove web-2 under ownServers in .opscrew/server.json instead, and run `opscrew retarget` again.";
+    "If server web-2 no longer exists, first check in the provider's console that it is deleted or lost for good, not just turned off or unreachable: OpsCrew won't look there any more, and what a copy there still writes would be lost. Only then run `opscrew provision --server-lost web-2` instead, and then `opscrew retarget` again.";
   const own = { host: "203.0.113.40", port: 22, user: "admin", agent: true as const };
   const abort = { command: "opscrew retarget --abort", restart: "opscrew retarget --to own" };
 

@@ -42,6 +42,7 @@ import {
 } from "./postgres-logins";
 import {
   hbaFile,
+  lostStandbyCommand,
   REPLICATOR_PASSWORD_ENV,
   REPLICATOR_SECRET,
   replicaCommand,
@@ -435,7 +436,9 @@ const POSTGRES: ServiceSpec = {
   },
   command: (ctx) => {
     const replica = placedReplica(ctx.plan, ctx.service);
-    return replica === undefined ? undefined : replicaCommand(replica);
+    return replica === undefined
+      ? lostStandbyCommand(ctx.plan, ctx.service)
+      : replicaCommand(replica);
   },
   // With `logins: separate`, the two logins' passwords too: the setup reads them only to make a
   // missing login. With a standby, the replication login's, which the setup and the copy read.

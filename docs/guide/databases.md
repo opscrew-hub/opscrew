@@ -974,10 +974,14 @@ old files can start the old primary again.
 When the primary ran on the app's own server and that server failed, promote all the same. The
 plan can't reach the old server, so you type its name a second time to confirm it is off. The
 promotion can't point the app there at the new primary or check its health, so **the app has no
-server until you move it**: run `npx opscrew retarget` next (see
-[Moving your app somewhere else](retarget.md)). The plan allows it, since the old primary on the
-app's server is recorded as stopped, and the app gets the database's new address on its new
-server.
+server until you move it**. When the old server is gone for good, run
+`npx opscrew retarget --to <target> --server-lost app` next, which sets the app up on a new server
+without the old one (see [When the old server is lost](retarget.md#when-the-old-server-is-lost)). The
+app gets the database's new address there. If OpsCrew created the old server, delete it in its
+provider's console first: the move is refused while the provider still has it.
+
+When the old server answers again after the promotion, use `npx opscrew retarget --to <target>`
+without that flag: it also copies what else the app stored there.
 
 `npx opscrew provision` needs the server that failed, so the move publishes the promotion instead and
 ends its pause itself:
@@ -986,21 +990,27 @@ ends its pause itself:
    paused, so merging it deploys nothing. Until the branch holds it, with every service on the server
    it runs on now, `retarget` stops before it creates a server or stores a secret: a deploy of the old
    files would start an empty database on the new server and point the app at it.
-2. Run `npx opscrew retarget`. It creates the server, opens a pull request with the deployment files
-   for it and stops.
+2. Run the `retarget` command above. It creates the server, opens a pull request with the deployment
+   files for it and stops.
 3. Merge that pull request, which deploys nothing either, and run `npx opscrew retarget` again. It
    stores the deploy secrets with the database's new address, resumes the deploys and goes on with the
    move.
 
-The old primary's folder stays on the old server: `retarget` neither copies it nor starts that
-database again, and `npx opscrew retarget --finish` deletes it with the server or the app's other data
-there. If you want its last writes, copy the folder that the move's summary names before you finish.
+**What comes from where:** the promoted database stays on its server, with its data. With
+`--server-lost app`, what else was on the app's server (the app's own files, another database) comes
+back from the [copy off the server](snapshots.md#an-encrypted-copy-off-the-server), or starts empty
+where you say so. The files are then older than the database, so rows in it may name files that are
+gone. What the old primary wrote and the standby never got is lost with the server.
 
-`retarget` first measures what the app stored on its old server, so that server must answer over SSH.
-While it doesn't, the move stops with nothing changed.
+Without the flag, the old primary's folder stays on the old server: `retarget` neither copies it nor
+starts that database again, and `npx opscrew retarget --finish` deletes it with the server or the
+app's other data there. If you want its last writes, copy the folder that the move's summary names
+before you finish.
 
-While the app also moves to another Cloudflare account, `retarget` waits for that move, whose finish
-needs the app's own server. Before the switch, run `npx opscrew cloudflare move --abort` first.
+While the app also moves to another Cloudflare account, `retarget` waits for that move. End it without
+the server first: `npx opscrew cloudflare move --abort --server-lost app` before its switch,
+`--finish --server-lost app` after it (see
+[When the app's server is lost](cloudflare-move.md#when-the-apps-server-is-lost)).
 
 ### Copying the standby again
 

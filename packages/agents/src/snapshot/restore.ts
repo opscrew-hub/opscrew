@@ -359,7 +359,7 @@ async function restoreOnHosts(
 }
 
 /** How one machine's `snapshot.sh restore` ended. */
-interface Outcome {
+export interface Outcome {
   /** Restored; or its data as it was before (`back`); or maybe partly changed (`stuck`). */
   state: "restored" | "back" | "stuck";
   /** The copy it took just before, once it took one (`saved <id>`). */
@@ -402,7 +402,7 @@ async function auditOn(
  * removed, should it not have been read. A machine that did not answer may have changed anything:
  * `stuck`, as a failed put-back ({@link RESTORE_STUCK}).
  */
-async function restoreOn(
+export async function restoreOn(
   run: SnapshotRun,
   host: ScriptHost,
   input: {
@@ -469,7 +469,7 @@ async function restoreOn(
  * ({@link reloginCommand}, the values on stdin), audited; returns the error when it failed. Nothing
  * runs without one.
  */
-async function reloginOn(
+export async function reloginOn(
   run: SnapshotRun,
   host: ScriptHost,
   id: string,

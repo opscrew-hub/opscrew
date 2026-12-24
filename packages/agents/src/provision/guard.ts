@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
-import type { CloudflareMove, DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type CloudflareMove, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { placeWords } from "../retarget/sides";
 
@@ -11,6 +11,10 @@ export interface MoveInProgress {
   message: string;
   hint: string;
 }
+
+/** The ways on of a move off a lost server (feature 105), which has no old side to go back to. */
+export const LOST_MOVE_WAYS =
+  "Run `opscrew retarget` to continue it, and `opscrew retarget --finish` after the switch. Only while the new side doesn't exist yet, `opscrew retarget --abort` undoes it.";
 
 /**
  * The plain-English notice for a move in progress (`plan.retarget` exists), or `undefined` when
@@ -28,6 +32,9 @@ export function moveInProgress(
       hint: "Run `opscrew retarget --abort` to finish the abort; it continues where it stopped and puts the app back on the previous server.",
     };
   }
+  if (plan.retarget.lost !== undefined) {
+    return { message: `A move to ${to} is in progress.`, hint: LOST_MOVE_WAYS };
+  }
   return {
     message: `A move to ${to} is in progress.`,
     hint: "Run `opscrew retarget` to continue it, `opscrew retarget --finish` after the switch, or `opscrew retarget --abort` before it.",
@@ -37,9 +44,25 @@ export function moveInProgress(
 /**
  * The command a Cloudflare move's step needs next: preparing, the switch, the finish or the abort,
  * with a further app's `--app <key>` (the move takes no `--env`: it covers every environment).
+ * With `lost`, the app's own server is gone for good (feature 105): the finish and the abort go on
+ * without it, and preparing or switching waits for the app's new server.
  */
-export function cloudflareMoveNext(move: CloudflareMove, app: string | undefined): string {
+export function cloudflareMoveNext(
+  move: CloudflareMove,
+  app: string | undefined,
+  { lost = false } = {},
+): string {
   const run = `opscrew cloudflare move${app === undefined ? "" : ` --app ${app}`}`;
+  if (lost) {
+    const flag = `--server-lost ${APP_SERVER}`;
+    if (move.abort !== undefined || move.step === "started") {
+      return `End that move first, without the server: \`${run} --abort ${flag}\`.`;
+    }
+    const finish = `\`${run} --finish ${flag}\``;
+    return move.step === "prepared"
+      ? `End that move first, without the server: ${finish} when the switch to the new account is done, or \`${run} --abort ${flag}\` before it.`
+      : `End that move first, without the server: ${finish}.`;
+  }
   return move.abort !== undefined
     ? `Run \`${run} --abort\` to finish the abort; it goes on where it stopped.`
     : move.step === "started"
@@ -54,15 +77,18 @@ export function cloudflareMoveNext(move: CloudflareMove, app: string | undefined
  * (`plan.cloudflareMove` exists), naming the command its step needs next (with a further app's
  * `--app <key>`). `destroy`, `retarget`, every rotation, a new preview environment and
  * {@link requireNoMoveInProgress}'s callers refuse with it; snapshot, rollback, advise and design
- * go on during such a move.
+ * go on during such a move. `lost`: see {@link cloudflareMoveNext}.
  */
-export function requireNoCloudflareMove(plan: Pick<DeployPlan, "app" | "cloudflareMove">): void {
+export function requireNoCloudflareMove(
+  plan: Pick<DeployPlan, "app" | "cloudflareMove">,
+  options: { lost?: boolean } = {},
+): void {
   const move = plan.cloudflareMove;
   if (move === undefined) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `A move of ${move.zone} to another Cloudflare account is in progress. Nothing was changed.`,
-    { hint: `${cloudflareMoveNext(move, plan.app.key)} Then run this command again.` },
+    { hint: `${cloudflareMoveNext(move, plan.app.key, options)} Then run this command again.` },
   );
 }
 

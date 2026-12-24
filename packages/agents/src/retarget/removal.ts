@@ -22,6 +22,7 @@ import {
 import { type DestroyTexts, destroyTexts } from "../destroy/texts";
 import { describeChanges, nothingDeletedHint, planStop, refusalReason } from "../shared";
 import { protectionVariable } from "./layouts";
+import { forgetGivenUp } from "./lost-provider";
 import type { MoveAction } from "./pending";
 import { type DeletionPlan, deletionStep } from "./plans";
 import { layoutOf, type MoveSession, recordApply, useLayout } from "./session";
@@ -94,7 +95,8 @@ export function moveRemoval(
       deps: session.deps,
       provider,
       app: session.plan.app.name,
-      command: side.command,
+      // Without the old side the command keeps its flag.
+      command: session.gaveUp === undefined ? side.command : session.command,
       what: `removal of the ${which} server`,
       phase: "retarget",
       firewalls: session.services.firewalls,
@@ -124,6 +126,8 @@ export async function previewMoveRemoval(removal: MoveRemoval): Promise<Deletion
     `Planning the removal of the ${which} ${words.noun} to see what it deletes`,
   );
   await useLayout(session, side.preview.layout);
+  // This removal deletes the one server's resources and nothing else.
+  await forgetGivenUp(session, false);
   return previewDeletion(del, {
     suffix: side.preview.suffix,
     bounded: {

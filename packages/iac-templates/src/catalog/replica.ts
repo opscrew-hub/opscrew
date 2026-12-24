@@ -72,6 +72,22 @@ export function replicaCommand(replica: Replica): string[] {
 }
 
 /**
+ * The command of a database whose standby was on the app's server that is lost for good (105): the
+ * plan has no standby for it any more, but its slot stays until `opscrew provision` drops it after
+ * the move, and without a cap it would keep every change until the disk is full. Nothing for any
+ * other database, which runs with the image's own command.
+ */
+export function lostStandbyCommand(
+  plan: Pick<DeployPlan, "deployment" | "retarget">,
+  service: Pick<PlanService, "name">,
+): string[] | undefined {
+  const record = plan.deployment.replicas?.[service.name];
+  if (plan.retarget?.lost === undefined || record === undefined) return undefined;
+  if (record.fencedAt !== undefined) return undefined;
+  return ["postgres", "-c", `max_slot_wal_keep_size=${DEFAULT_MAX_SLOT_WAL_KEEP_GB}GB`];
+}
+
+/**
  * The `pg_hba.conf` of `service` and its standby, the same on both servers: the image's own rules,
  * then {@link REPLICATOR}'s replication login from each server's private address, the lower address
  * first. The order follows the addresses, not the roles, so a promotion, which swaps the primary's

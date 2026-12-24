@@ -49,7 +49,7 @@ import { portainerClientFor, recordedStack } from "../shared";
 import { moveFolder } from "./paths";
 import { clearPending, type MovePlanKey, writePending } from "./progress";
 import { zoneIn } from "./session";
-import { bug, environmentDeps, MOVE_PHASE, refusal } from "./texts";
+import { bug, environmentDeps, lostWay, MOVE_PHASE, refusal } from "./texts";
 import type { MoveEnvironment, MoveSession, StepStop } from "./types";
 
 /** B's shared record of the environment: `cloudflare-move/cloudflare.json`. */
@@ -273,14 +273,18 @@ export async function revokeAOrigin(
   const values = await readOriginTlsValues(deps);
   const cert = values.ORIGIN_TLS_CERT;
   const b = cert === undefined ? undefined : fingerprintSha256(cert);
-  const served = await servedOriginSha256(session, deps, environment.plan, values);
-  if (b === undefined || b === origin.sha256 || served !== b) {
+  // A server that is given up serves nothing any more, so nothing waits for its deploy.
+  const lost = environment.lost === true;
+  const served = lost
+    ? (b ?? "none")
+    : await servedOriginSha256(session, deps, environment.plan, values);
+  if (served === undefined || served === origin.sha256 || (!lost && served !== b)) {
     deps.reporter.info(
       "The server does not serve the new account's origin certificate yet (or OpsCrew could not read what it serves), so the certificate of the account the app moved from stays valid for now. Nothing in Cloudflare was changed.",
     );
     return {
       next: [
-        `Once the deploy has brought the new origin certificate to the server, run \`${session.command}\` again.`,
+        `Once the deploy has brought the new origin certificate to the server, run \`${session.command}\` again.${served === undefined ? ` ${lostWay(session.command)}` : ""}`,
       ],
     };
   }
@@ -292,7 +296,7 @@ export async function revokeAOrigin(
     .catch(() => "unreadable");
   if (zoneStatus !== "active") {
     deps.reporter.info(
-      `The origin certificate of ${session.zone} from the account the app moved from can't be revoked: Cloudflare no longer revokes the certificates of a zone that moved to another account. The server serves the new account's origin certificate, and no deploy secret holds the old one any more, so OpsCrew leaves it.`,
+      `The origin certificate of ${session.zone} from the account the app moved from can't be revoked: Cloudflare no longer revokes the certificates of a zone that moved to another account. ${lost ? "The lost server was the only one that served it" : "The server serves the new account's origin certificate"}, and no deploy secret holds the old one any more, so OpsCrew leaves it.`,
     );
     return undefined;
   }
@@ -318,7 +322,9 @@ export async function revokeAOrigin(
     only,
   );
   const details = describeCloudflarePlan(plan, desired, session.zone, [
-    "  It was issued in the Cloudflare account the app moved from; OpsCrew read just now that the server serves the new account's origin certificate.",
+    lost
+      ? "  It was issued in the Cloudflare account the app moved from, and only the lost server served it."
+      : "  It was issued in the Cloudflare account the app moved from; OpsCrew read just now that the server serves the new account's origin certificate.",
   ]);
   return cloudflareStep(session, environment, {
     key: { action: "a-revoke", environment: environment.environment },
