@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   AbortError,
+  createSdkMcpServer,
   type HookJSONOutput,
   type Options,
   type PermissionResult,
   type SDKMessage,
+  tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
   ApprovalRequest,
@@ -228,6 +230,7 @@ function setup(
     costLedger: { append: async (entry) => void ledger.push(entry) },
     env: { ANTHROPIC_API_KEY: "test", PATH: "/usr/bin" },
     queryFn,
+    sdkTools: { createSdkMcpServer, tool },
     ...options,
   });
   return { runtime, audit, ledger, calls, outcomes };
@@ -334,9 +337,12 @@ describe("ClaudeAgentRuntime option mapping", () => {
       preset: "claude_code",
       append: "You are the Analyst.",
     });
-    expect(options.tools).toEqual(["Read", "Glob", "Grep", "Edit", "Write", "Bash"]);
+    // Bash is OpsCrew's own, in an in-process server; Claude Code's is off.
+    expect(options.tools).toEqual(["Read", "Glob", "Grep", "Edit", "Write"]);
     expect(options.allowedTools).toBeUndefined();
-    expect(options.disallowedTools).not.toContain("Bash");
+    expect(options.disallowedTools).toContain("Bash");
+    expect(options.toolAliases).toEqual({ Bash: "mcp__opscrew__Bash" });
+    expect(Object.keys(options.mcpServers ?? {})).toEqual(["opscrew"]);
   });
 
   it("maps none to no tools and no MCP server", async () => {
@@ -1234,6 +1240,7 @@ describe("ClaudeAgentRuntime ungated tool calls", () => {
       audit,
       redact: (text) => text,
       env: { ANTHROPIC_API_KEY: "test" },
+      sdkTools: { createSdkMcpServer, tool },
       queryFn: (params) => {
         const options = params.options ?? {};
         return (async function* () {
