@@ -645,6 +645,18 @@ describe("a provider that can't be trusted", () => {
     expect(world.took()).toEqual([]);
   });
 
+  it("deletes servers that both died, which it keeps until then, once the pool goes", async () => {
+    const world = await ready(new World(), "web-2", "web-3");
+    world.resources = world.resources.map((server) => ({ ...server, ready: false }) as never);
+    await world.minutes(90);
+    expect([world.state("web-2"), world.state("web-3")]).toEqual(["down", "down"]);
+    expect(world.took()).toEqual([]);
+    world.wanted = `remove 1 ${BOOT}\nend\n`;
+    await world.minutes(2);
+    expect(world.took().sort()).toEqual(["delete web-2", "delete web-3"]);
+    expect(world.resources).toEqual([]);
+  });
+
   it("leaves two servers of one name alone while it is wanted", async () => {
     const world = await ready(new World(), "web-2");
     world.server("web-2");

@@ -286,6 +286,11 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it("stops the copies, has everything deleted, and removes the credential once the list is empty", async () => {
     const host = await Host.create([LEFT, GONE]);
     host.put("actions.log", ALERT);
+    // What T10020 keeps for the created copies: their settings, and each server's key.
+    const created = ["created/app.env", "created.slots", "created.round", "created.hosts/web-2"];
+    for (const name of created) host.put(name, "x\n");
+    const secrets = ["slot-web-2.key", "slot-old-9.key", "first-boot-web-2", "first-boot.template"];
+    for (const name of secrets) host.write(`fs/etc/opscrew/controllers/shop/${name}`, "x\n");
     expect(host.run(removal(), "check").stdout).toContain("state=change");
     expect(host.run(removal())).toEqual({ status: 0, stdout: "", stderr: "" });
     expect(host.log).toEqual([
@@ -310,6 +315,9 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     ]) {
       expect([path, host.has(path)]).toEqual([path, false]);
     }
+    for (const name of ["created", ...created]) {
+      expect([name, host.has(`/srv/apps/shop/.controllers/${name}`)]).toEqual([name, false]);
+    }
     // The paid hour of web-2 isn't over, and the scaling controller asks for nothing until it goes.
     expect(host.get("pool.slots")).toBe(GONE);
     expect(host.get("pool.wanted")).toBe(REMOVE);
@@ -324,6 +332,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it("keeps the credential and the program while anything is left, and says what and why", async () => {
     const host = await Host.create([LEFT]);
     host.put("pool.trouble", "1 delete:web-2 refused-state The token can only read.\n");
+    host.put("created.slots", "x\n");
     const res = host.run(removal());
     expect(res.status).toBe(1);
     // The provider's reason is last: OpsCrew cuts a long message at its end.
@@ -334,6 +343,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
       expect([path, host.has(path)]).toEqual([path, true]);
     }
     expect(host.has("/etc/opscrew/controllers/shop/controller-token")).toBe(true);
+    expect(host.get("created.slots")).toBe("x\n");
     expect(host.get("pool.wanted")).toBe(REMOVE);
     expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
     // The next try goes on and finishes.
