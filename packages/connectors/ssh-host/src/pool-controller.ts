@@ -569,8 +569,9 @@ pool_free() { # file, the start of app it must be from (any without one)
 /**
  * Read-only part of the autoscaler's inspection: `pool <path> <mode> <owner> <sha256>` for each file
  * of the program that is there, `pool-timer <app>` for each timer that is on, `pool-key <app> <server>
- * <public key>` for each server it can make, `pool-token <app>` for each credential, and `pool-recipe
- * <app> <provider> <location> <name>…`. It needs the snippet's `stat_hash`.
+ * <public key>` for each server it can make, `pool-token <app>` for each credential, `pool-set <app>`
+ * for each app with settings for the copies on such servers, and `pool-recipe <app> <provider>
+ * <location> <name>…`. It needs the snippet's `stat_hash`.
  */
 export const POOL_INSPECT_SNIPPET = `
 for f in ${POOL_CONTROLLER_SCRIPT} ${POOL_CONTROLLER_PROGRAM} ${POOL_SERVICE_UNIT} ${POOL_TIMER_UNIT} /etc/systemd/system/opscrew-pool@*.service.d/recipe.conf ${APPS_DIR}/*/.controllers/pool.json ${APPS_DIR}/*/.controllers/${CREATED_SLOTS_FILE} ${CREATED_COPIES_SCRIPT} ${firstBootTemplatePath("*")}; do
@@ -593,6 +594,11 @@ for f in ${autoscalePoolTokenFile("*")}; do
   a=\${f%/controller-token}
   echo "pool-token \${a##*/}"
 done
+for f in ${APPS_DIR}/*/.controllers/created; do
+  [ -d "$f" ] || continue
+  a=\${f%/.controllers/created}
+  echo "pool-set \${a##*/}"
+done
 for f in ${APPS_DIR}/*/.controllers/pool.json; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   a=\${f#${APPS_DIR}/}
@@ -605,6 +611,7 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
   const timers: Record<string, boolean> = {};
   const keys: Record<string, Record<string, string>> = {};
   const tokens: string[] = [];
+  const sets: string[] = [];
   const recipes: NonNullable<NonNullable<AutoscaleFacts["pool"]>["recipes"]> = {};
   for (const line of text.split(/\r?\n/)) {
     const words = line.trim().split(/\s+/);
@@ -617,6 +624,8 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
       if (WIREGUARD_KEY.test(owner)) keys[name] = { ...keys[name], [mode]: owner };
     } else if (kind === "pool-token" && AppNameSchema.safeParse(name).success) {
       tokens.push(name);
+    } else if (kind === "pool-set" && AppNameSchema.safeParse(name).success) {
+      sets.push(name);
     } else if (kind === "pool-recipe" && AppNameSchema.safeParse(name).success) {
       const [, , provider, location, ...slots] = words;
       if (provider !== undefined && location !== undefined && slots.length > 0) {
@@ -624,14 +633,14 @@ export function parsePoolFacts(text: string): AutoscaleFacts["pool"] {
       }
     }
   }
-  if (Object.keys(files).length + Object.keys(timers).length + tokens.length === 0) {
-    return undefined;
-  }
+  const found = [Object.keys(files), Object.keys(timers), tokens, sets];
+  if (found.every((each) => each.length === 0)) return undefined;
   return {
     files,
     timers,
     ...(Object.keys(keys).length === 0 ? {} : { keys }),
     ...(tokens.length === 0 ? {} : { tokens }),
+    ...(sets.length === 0 ? {} : { sets }),
     ...(Object.keys(recipes).length === 0 ? {} : { recipes }),
   };
 }

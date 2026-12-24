@@ -478,6 +478,8 @@ export const AutoscaleFactsSchema = z.object({
       timers: z.record(z.string(), z.boolean()),
       /** The apps whose credential is there, with or without the program. */
       tokens: z.array(AppNameSchema).optional(),
+      /** The apps with settings for the copies on such servers, with or without the program. */
+      sets: z.array(AppNameSchema).optional(),
       keys: z.record(z.string(), z.record(z.string(), z.string())).optional(),
       /** Where each app's installed recipe has its servers, and their names. */
       recipes: z

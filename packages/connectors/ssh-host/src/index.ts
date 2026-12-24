@@ -781,7 +781,12 @@ export {
   renderPoolScript,
 } from "./pool-controller";
 export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
-export { hasPoolProgram, planPoolRemoval } from "./pool-removal";
+export {
+  hasPoolProgram,
+  POOL_EMPTIED_TEXT,
+  POOL_ROTATION_TEXT,
+  planPoolRemoval,
+} from "./pool-removal";
 export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,
