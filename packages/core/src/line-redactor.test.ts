@@ -52,6 +52,44 @@ describe("lineRedactor", () => {
     expect(shown.slice(1)).toEqual(code.slice(1));
   });
 
+  const BEGIN = ["-----BEGIN PRIVATE", "KEY-----"].join(" ");
+  const MARK = "[REDACTED:pem-private-key]";
+
+  it("reads a text with thousands of first lines and no last one, in well under a second", () => {
+    const body = fakeSecret("private-key-pem", "many").split("\n")[1] as string;
+    for (const first of [BEGIN, "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none"]) {
+      const text = `${first}\n${body}\nnot a key's\n`.repeat(20_000);
+      const start = performance.now();
+      const shown = lineRedactor(new Redactor())(text);
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(shown).not.toContain(body);
+      expect(shown.split("\n")).toHaveLength(text.split("\n").length);
+      expect(shown.split("not a key's")).toHaveLength(20_001);
+    }
+  });
+
+  it("masks what follows a first line without a last one, in lines of any length and prefix", () => {
+    const body = fakeSecret("private-key-pem", "odd").split("\n").slice(1, -1).join("");
+    const cut = (length: number, prefix = "") =>
+      Array.from({ length: 4 }, (_, i) => prefix + body.slice(i * length, (i + 1) * length));
+    for (const lines of [
+      cut(48, "key.pem line "),
+      cut(100, 'app: "'),
+      cut(36),
+      cut(32, "| "),
+      [body.repeat(3)],
+      [`data ${body.repeat(3)} end`],
+    ]) {
+      const text = ["before", BEGIN, ...lines, "after it"].join("\n");
+      expect(lineRedactor(new Redactor())(text).split("\n")).toEqual([
+        "before",
+        MARK,
+        ...lines.map(() => MARK),
+        "after it",
+      ]);
+    }
+  });
+
   it("masks a key without its last line up to where its lines end", () => {
     const key = fakeSecret("private-key-pem", "cut").split("\n").slice(0, 5);
     const short = `${key[1]?.slice(1, 22)}Q==`;

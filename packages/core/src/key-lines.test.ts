@@ -83,10 +83,20 @@ describe("redactKeyLines", () => {
       `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${body[0]?.slice(0, 43)} me@example`,
     ],
     ["an SSH public key alone on its line", `AAAAC3NzaC1lZDI1NTE5AAAAI${body[0]?.slice(0, 43)}`],
+    [
+      "the fingerprint after a certificate's type",
+      `ssh-ed25519-cert-v01@openssh.com ${b64("certificate")}`,
+    ],
     ["a path of 64 characters", "packages/agents/src/provision2/DeployTarget/fixtures/ServersAbcd"],
     ["a path of 44 characters", "src/components/UserProfile2/settings/options"],
   ])("leaves %s as it is", (_name, line) => {
     expect(redactKeyLines(line)).toBe(line);
+  });
+
+  it("masks a key's line after the name of a program of SSH's", () => {
+    for (const name of ["ssh-agent", "ssh-add", "sk-helper", "ecdsa-tool"]) {
+      expect(redactKeyLines(`${name} ${body[0]}`)).toBe(`${name} ${MARK}`);
+    }
   });
 
   it("masks a WireGuard private or preshared key, with or without a digit in it", () => {
@@ -137,6 +147,11 @@ describe("redactKeyLines", () => {
       "\\".repeat(100_000),
       "\\n".repeat(100_000),
       `${body[0]}\n`.repeat(5_000),
+      `ab/cd/${"1".repeat(40)}A/efg`,
+      `ab/cd/${"1".repeat(200_000)}A/efg`,
+      `com/example/service/C${"a".repeat(60)}V2a`,
+      `ab/cd/${"Ab1".repeat(70_000)}A/x9Z`,
+      `${`${"\t".repeat(1_000)}${"aB3/".repeat(247)}!`}\n`.repeat(500),
     ];
     for (const line of lines) {
       const start = performance.now();

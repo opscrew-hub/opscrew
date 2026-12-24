@@ -1283,6 +1283,58 @@ describe("ClaudeAgentRuntime ungated tool calls", () => {
 });
 
 describe("ClaudeAgentRuntime hook timeouts", () => {
+  it("stops the phase when the hook that masks a result is cancelled", async () => {
+    for (const when of ["before", "during"] as const) {
+      const cancelled = new AbortController();
+      let stopped: boolean | undefined;
+      const audit = new MemoryAuditLog();
+      const runtime = new ClaudeAgentRuntime({
+        policy: { evaluate: () => ({ decision: "allow" }) },
+        audit: {
+          append: async (entry) => {
+            if (entry.kind === "tool-call" && when === "during") {
+              cancelled.abort();
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            await audit.append(entry);
+          },
+        },
+        redact: (text) => text,
+        env: { ANTHROPIC_API_KEY: "test" },
+        sdkTools: { createSdkMcpServer, tool },
+        queryFn: ({ options = {} }) =>
+          (async function* () {
+            const call = {
+              session_id: SESSION,
+              transcript_path: "",
+              cwd: ROOT,
+              tool_name: "Grep",
+              tool_input: { pattern: "x" },
+              tool_use_id: "t1",
+            };
+            await options.hooks?.PreToolUse?.[0]?.hooks[0]?.(
+              { ...call, hook_event_name: "PreToolUse" },
+              "t1",
+              { signal: new AbortController().signal },
+            );
+            if (when === "before") cancelled.abort();
+            const answer = await options.hooks?.PostToolUse?.[0]?.hooks[0]?.(
+              { ...call, hook_event_name: "PostToolUse", tool_response: "found" },
+              "t1",
+              { signal: cancelled.signal },
+            );
+            expect(answer).toMatchObject({ continue: false });
+            stopped = options.abortController?.signal.aborted;
+            yield success();
+          })(),
+      });
+      const result = await runtime.runPhase(request({ phase: "adapt", profile: "edit-repo" }));
+      expect(stopped).toBe(true);
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/could not mask/);
+    }
+  });
+
   it("gives the gate time for a human approval and the post hook a short limit", async () => {
     const { runtime, calls } = setup([success()]);
     await runtime.runPhase(request());

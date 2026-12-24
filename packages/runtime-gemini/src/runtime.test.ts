@@ -836,4 +836,27 @@ describe("GeminiAgentRuntime reading a part of a file", () => {
     });
     expect(JSON.stringify(functionResponses(seen.at(-1)))).toContain("2\\tmasked");
   });
+
+  it("sends nothing of a file it could not mask", async () => {
+    const root = await tempDir("opscrew-gemini-runtime-");
+    await writeFile(path.join(root, "app.txt"), "one\ntwo\nthree");
+    const args = { file_path: "app.txt", offset: 2, limit: 1 };
+    const { fn, seen } = scripted([callTurn([{ name: "Read", args }]), textTurn("Done.")]);
+    const { runtime } = makeRuntime({
+      generateContent: fn,
+      redactLines: (text) => {
+        if (text.includes("two")) throw new Error(`could not mask ${text}`);
+        return text;
+      },
+    });
+    await runtime.runPhase({
+      phase: "analyze",
+      systemPrompt: "Read.",
+      prompt: "Read.",
+      projectRoot: root,
+      profile: "read-only",
+    });
+    expect(JSON.stringify(seen)).toContain("could not mask this result");
+    expect(JSON.stringify(seen)).not.toContain("two");
+  });
 });

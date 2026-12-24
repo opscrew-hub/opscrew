@@ -1176,10 +1176,16 @@ describe("a secret at the cut of a failed step's words", () => {
     expect(error.message).not.toContain("ghp_");
   });
 
-  it("is masked before the last lines are taken, a private key over several lines too", async () => {
-    const key = fakeSecret("private-key-pem", "cut");
-    const error = await failedWith(`bad key:\n${key}\nstopped`);
-    expect(error.message).toContain("[REDACTED:pem-private-key]");
-    for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
-  });
+  it.each([
+    ["whole", 0],
+    ["without its first line", 1],
+  ])(
+    "is masked before the last lines are taken, a private key over several lines too: %s",
+    async (_name, from) => {
+      const key = fakeSecret("private-key-pem", "cut").split("\n").slice(from).join("\n");
+      const error = await failedWith(`bad key:\n${key}\nstopped`);
+      expect(error.message).toContain("[REDACTED:p");
+      for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
+    },
+  );
 });

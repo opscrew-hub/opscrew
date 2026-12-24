@@ -734,4 +734,37 @@ describe("OpenAIAgentRuntime reading a part of a file", () => {
     });
     expect(JSON.stringify(seen.at(-1))).toContain("2\\tmasked");
   });
+
+  it("sends nothing of a file it could not mask", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "app.txt"), "one\ntwo\nthree");
+    const seen: ResponseCreateParamsNonStreaming[] = [];
+    const { runtime } = makeRuntime({
+      redactLines: (text) => {
+        if (text.includes("two")) throw new Error(`could not mask ${text}`);
+        return text;
+      },
+      responsesCreate: async (params) => {
+        seen.push(structuredClone(params));
+        return {
+          id: `resp_${seen.length}`,
+          status: "completed",
+          output:
+            seen.length === 1
+              ? [fnCall("c1", "Read", { file_path: "app.txt", offset: 2, limit: 1 })]
+              : [msg("Done.")],
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        };
+      },
+    });
+    await runtime.runPhase({
+      phase: "analyze",
+      systemPrompt: "Read.",
+      prompt: "Read.",
+      projectRoot: root,
+      profile: "read-only",
+    });
+    expect(JSON.stringify(seen)).toContain("could not mask this result");
+    expect(JSON.stringify(seen)).not.toContain("two");
+  });
 });

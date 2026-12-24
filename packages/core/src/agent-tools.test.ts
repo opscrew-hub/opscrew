@@ -666,6 +666,27 @@ describe("gateAndRunBuiltinTool", () => {
     expect(h.policyCalls[1]?.input).toEqual({});
   });
 
+  it("shows nothing of a result it could not mask", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "notes.txt"), `token ${SECRET}\n`);
+    const failing = (text: string) => {
+      if (text.includes(SECRET)) throw new Error(`could not mask ${text}`);
+      return text;
+    };
+    const input = JSON.stringify({ file_path: "notes.txt" });
+    for (const redactLines of [undefined, failing, (text: string) => text]) {
+      const h = harness(
+        root,
+        { decision: "allow" },
+        { redact: failing, ...(redactLines === undefined ? {} : { redactLines }) },
+      );
+      const result = await gateAndRunBuiltinTool("Read", input, h.gate);
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain("OpsCrew could not mask this result, so it is not shown");
+      expect(JSON.stringify([result, h.audit, h.events])).not.toContain(SECRET);
+    }
+  });
+
   it("audits a failed tool run with its redacted, shortened output", async () => {
     const root = await makeTempProject();
     const h = harness(root, { decision: "allow" });

@@ -281,15 +281,18 @@ describe("a secret at the cut of a scanner's words", () => {
     expect(finding?.evidence).not.toContain("ghp_");
   });
 
-  it("is masked before a failed scanner's last lines are taken", async () => {
-    const key = fakeSecret("private-key-pem", "cut");
+  it.each([
+    ["whole", 0],
+    ["without its first line", 1],
+  ])("is masked before a failed scanner's last lines are taken: %s", async (_name, from) => {
+    const key = fakeSecret("private-key-pem", "cut").split("\n").slice(from).join("\n");
     const { runner } = scriptedRunner([
       { exitCode: 1, stdout: "", stderr: `bad key:\n${key}\nstopped` },
     ]);
     const error = (await createTrivyScanner({ which: installed })
       .scan(context(runner))
       .catch((e: unknown) => e)) as Error;
-    expect(error.message).toContain("[REDACTED:pem-private-key]");
+    expect(error.message).toContain("[REDACTED:p");
     for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
   });
 });

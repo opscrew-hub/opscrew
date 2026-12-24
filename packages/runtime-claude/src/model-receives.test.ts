@@ -132,6 +132,7 @@ async function receives(
     env?: Record<string, string>;
     /** The phase may end with an error: only what ran matters. */
     mayStop?: boolean;
+    redact?: (text: string) => string;
   } = {},
 ) {
   const bodies: string[] = [];
@@ -149,8 +150,8 @@ async function receives(
             : (options.decision ?? { decision: "allow" }),
       },
       audit,
-      redact: redactor.redact,
-      redactLines: lineRedactor(redactor),
+      redact: options.redact ?? redactor.redact,
+      redactLines: options.redact ?? lineRedactor(redactor),
       approvals: {
         request: async (request) => {
           asked.push(request);
@@ -188,6 +189,7 @@ async function receives(
     }
     const all = bodies.join("\n");
     return {
+      error: result.error,
       results: toolResults(bodies),
       leaked: SECRETS.filter((secret) => all.includes(secret)),
       audit: audit.entries.filter((entry) => entry.kind !== "phase"),
@@ -249,7 +251,31 @@ describe("what the model receives from Claude Code", { timeout: 60_000 }, () => 
     expect(results[3]).toContain("[REDACTED:github-token]");
   });
 
-  it("gets no file named after an @ in the prompt, which no tool call asked for", async () => {
+  it("gets nothing of a result that could not be masked", async () => {
+    const read: Call = ["Read", { file_path: path.join(root, "app.txt") }];
+    const grep: Call = ["Grep", { pattern: "token", path: root, output_mode: "content" }];
+    const bash: Call = ["Bash", { command: "cat app.txt" }];
+    const { redact } = new Redactor();
+    const throws = (text: string) => {
+      if (text.includes(TOKEN)) throw new Error(`could not mask ${text}`);
+      return redact(text);
+    };
+    const wrongShape = (text: string) =>
+      text.includes(TOKEN) ? (undefined as unknown as string) : redact(text);
+    for (const failing of [throws, wrongShape]) {
+      for (const call of [read, grep]) {
+        const { leaked, error } = await receives([call], { redact: failing, mayStop: true });
+        expect(leaked).toEqual([]);
+        expect(error).toMatch(/could not mask/);
+        expect(error).not.toContain(TOKEN);
+      }
+    }
+    const { leaked, results } = await receives([bash], { redact: throws });
+    expect(leaked).toEqual([]);
+    expect(results[0]).toContain("OpsCrew could not mask this result, so it is not shown");
+  });
+
+  it("gets files only through tool calls", async () => {
     const { leaked } = await receives([], {
       prompt: "Prepare the app, see @app.txt and @key.txt for it.",
     });

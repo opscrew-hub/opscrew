@@ -654,4 +654,24 @@ describe("OpenAICompatibleAgentRuntime reading a part of a file", () => {
     await runtime.runPhase(phase(root));
     expect(JSON.stringify(seen.at(-1))).toContain("2\\tmasked");
   });
+
+  it("sends nothing of a file it could not mask", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "app.txt"), "one\ntwo\nthree");
+    const seen: ChatCompletionCreateParamsNonStreaming[] = [];
+    const args = { file_path: "app.txt", offset: 2, limit: 1 };
+    const { runtime } = makeRuntime({
+      redactLines: (text) => {
+        if (text.includes("two")) throw new Error(`could not mask ${text}`);
+        return text;
+      },
+      chatCreate: scripted(
+        [reply({ calls: [{ id: "c1", name: "Read", args }] }), reply({ content: "Done." })],
+        seen,
+      ),
+    });
+    await runtime.runPhase(phase(root));
+    expect(JSON.stringify(seen)).toContain("could not mask this result");
+    expect(JSON.stringify(seen)).not.toContain("two");
+  });
 });
