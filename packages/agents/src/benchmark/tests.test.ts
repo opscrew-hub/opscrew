@@ -93,7 +93,7 @@ describe("the choice of tests", () => {
       facts: factsOf({
         containers: [
           ...without("blog"),
-          ...without("bot").map((container) => ({ ...container, webless: true })),
+          ...without("bot").map((container) => ({ ...container, webless: true as const })),
           ...containersOf("news", news),
           ...containersOf("news", news),
         ],
