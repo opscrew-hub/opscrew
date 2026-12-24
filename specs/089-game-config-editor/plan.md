@@ -509,6 +509,9 @@ granted in one go, and the approved plan still names each one. The safety model 
   adapters, which get a `list()` beside `read` and `patch`. The agents' scripts don't change for it.
 - **T8919 checks which login may read the file** natively, where it belongs to the game's user. It uses a path
   that commands already have; a new sudo rule needs the lead first.
+- **Not as requests to the agent** (`files` and `outline`, the dashboard's second proposal). The agent would
+  gain a standing right to look into files no plan names, for a list that is made once per game. The runs
+  that make and apply the plan have an SSH login anyway.
 - **No values in the list.** An unknown game may keep a secret under a harmless name. The owner sees values
   after granting, where the agent's checks for sensitive values apply.
 

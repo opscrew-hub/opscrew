@@ -514,6 +514,10 @@ fields out.
 The founder asked on 2026-12-24 that the editor works for any game, also one without a catalog
 description. A description adds labels, limits and help; it is never needed.
 
+- **FR-8979 (`opscrew game settings`, no file named)** lists the files that could hold settings: those with an
+  extension the formats know, in the game's data and, natively, its user's home, without following links and
+  without the paths the plan refuses. It gives `root`, path and size, at most 500 files, eight folders deep,
+  and says when it stopped early.
 - **FR-8980 (`opscrew game settings <file>`):** reads one settings file of the app's game from the server,
   once, with the login the command already uses. It finds the format and lists every setting in the file.
   It changes nothing on the server, and the agent gets no new action. `--root home` and `--format` are
@@ -522,16 +526,16 @@ description. A description adds labels, limits and help; it is never needed.
   When none reads the whole file, the command says why, with the line. When several do and list different
   settings, it names them and asks for `--format`.
 - **FR-8982 (the list)** has, for each setting: its pointer, its type (`string`, `integer`, `number`,
-  `boolean`, and a boolean written as text), and `access`: `read-write`, `read`, or `hidden`, with the
-  reason. The plan's own checks decide this (FR-8904 to FR-8907, FR-8963, FR-8966), so what the list
+  `boolean`, and a boolean written as text), and `access`: `read-write` or `read`, the most a grant may
+  give. The plan's own checks decide this (FR-8904 to FR-8907, FR-8963, FR-8966), so what the list
   offers, the plan accepts.
-  - `hidden`: a name shaped like a secret, or a value that FR-8922 would call `sensitive` or that looks
+  - Hidden settings are left out and counted: a name shaped like a secret, or a value that FR-8922 would call `sensitive` or that looks
     like a random token.
   - Lists, blocks and values the format can't place are counted, not listed.
   - No value is shown, logged or kept, whatever its name. The file is held in memory only.
 - **FR-8983 (the grant):** `--allow <pointer>` (repeatable) or `--allow-all` writes the chosen settings by
-  name into the app's `game.writableConfigs`, with their types. `--allow-all` takes every one that isn't
-  hidden, ports and paths as `read`. There is no grant for a whole file: the next plan lists each setting,
+  name into the app's `game.writableConfigs`, with their types. `--allow-all` takes every listed one,
+  ports and paths as `read`. There is no grant for a whole file: the next plan lists each setting,
   and the user approves it by its hash as before. A setting that a game's update adds needs a new grant.
 - **FR-8984 (limits without a description):** a string up to 256 bytes, a whole number and a number
   within what JavaScript keeps exactly. Whoever has better limits writes them into the entry.
