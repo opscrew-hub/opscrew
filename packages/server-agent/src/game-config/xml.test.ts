@@ -283,7 +283,7 @@ describe("which element a pointer names", () => {
       '<server for="token" slots="8"/>',
       '<server type="private_key" slots="8"/>',
       '<server name="Private" slots="8"><key>key</key></server>',
-      '<server slots="8"><name>private</name></server>',
+      '<server slots="8"><id>private</id></server>',
       `<server a="${"a".repeat(2000)}" slots="8"/>`,
     ]) {
       expect(reads(file, [integer("/server/@slots")]), file).toEqual(["<sensitive>"]);

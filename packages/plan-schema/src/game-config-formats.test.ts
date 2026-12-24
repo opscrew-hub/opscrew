@@ -290,7 +290,7 @@ describe("the names no format grants", () => {
       const name = unit.repeat(Math.floor(2 ** 20 / unit.length));
       const start = performance.now();
       expect(isSecretGameConfigKey(name), unit).toBe(false);
-      expect(issues("json", [int(`/${name}`)]).length, unit).toBeLessThan(2);
+      expect(issues("json", [int(`/${name}`)]), unit).not.toEqual([]);
       expect(performance.now() - start, unit).toBeLessThan(5000);
     }
   });
