@@ -225,6 +225,22 @@ describe("033 copy-server deploy secrets & serial rolling workflow (T3307)", () 
     expect(prepull?.run).toContain("docker compose pull app app-proxy");
   });
 
+  it("starts no worker before the migrations on a server that holds only a standby beside it", () => {
+    const base = scaledPlan({ withWorkerCopy: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map((service) =>
+        service.name === "db" ? { ...service, replica: { server: "worker-1" } } : service,
+      ),
+    });
+    const update = deploySteps(plan).find(
+      (step) => step.name === "Update the services on the server worker-1",
+    );
+    // Without names, Compose pulls and starts everything in the file: the new worker as well.
+    expect(update?.run).toContain("docker compose up -d --no-deps --wait db\n");
+    expect(update?.run).not.toMatch(/docker compose (pull|up -d --no-deps --wait) *$/m);
+  });
+
   it("includes copy-server app.env in maskFileScript when monitoring is enabled", () => {
     const plan = monitoredScaledPlan({ withPooler: true, withWorkerCopy: true });
     const webMask = maskFileScript(plan, "web-2");

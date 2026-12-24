@@ -35,10 +35,10 @@ import { appMemoryLimits } from "../shared/memory";
 import { readPoolRecord } from "../shared/pool-record";
 import {
   CONTROLLERS_MARK,
-  controllerStatusLines,
   parseControllersOutput,
   readApprovedControllerHashes,
 } from "../status/controllers";
+import { controllerStatusLines } from "../status/controllers-report";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import { POOL_RECORD } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";

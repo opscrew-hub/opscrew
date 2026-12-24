@@ -41,7 +41,7 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:2fa8d705b515b03ecfca96bd13b73a845604fbb0b1cbb56c7a47b87a2fc45ce1
-opscrew/deploy-steps/deploy-upload.sh sha256:86c2c57987c75343a2a77fa16a563f3efaeec48e9be50e81a4aedc82622a847b
+opscrew/deploy-steps/deploy-upload.sh sha256:1067773cbe83a31f43a83fa1e3c829bedfde66ce85685291b87da1b029a0d34e
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -708,8 +708,6 @@ snapshot_cmd_restore() {
   _starts=", and the app starts again"
   if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
   printf 'OpsCrew restores the snapshot %s: the app'\\''s requests wait, and the app stops until its data is back.\\n' "$_id" >&2
-  if [ -z "$_held" ]; then
-  fi
   docker compose stop app
   _saved="$(snapshot_new_id)"
   _rc=0
@@ -1666,8 +1664,6 @@ snapshot_cmd_restore() {
   _starts=", and the app starts again"
   if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
   printf 'OpsCrew restores the snapshot %s: the app'\\''s requests wait, and the app stops until its data is back.\\n' "$_id" >&2
-  if [ -z "$_held" ]; then
-  fi
   docker compose stop app
   _saved="$(snapshot_new_id)"
   _rc=0

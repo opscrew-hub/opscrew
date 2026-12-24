@@ -7,7 +7,12 @@ describe("the image a promotion reads", () => {
     const github = new FakePromoteGitHub();
     github.tags.set("opscrew-staging", STAGING_IMAGE);
     const docs = { github, owner: "acme", repo: "shop", key: "docs" };
-    const input = { source: "staging", target: "prod", sourceDeployed: true };
+    const input = {
+      source: "staging",
+      target: "prod",
+      sourceDeployed: true,
+      runs: async () => ({ state: "labelled" }) as const,
+    };
     expect(await chooseImage(docs, input)).toEqual({ digest: STAGING_IMAGE, rollback: false });
     await imageFactsOf(docs, STAGING_IMAGE);
     expect(github.images).toEqual(["acme/shop/docs", "acme/shop/docs"]);

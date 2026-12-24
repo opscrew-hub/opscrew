@@ -2,6 +2,7 @@ import type { CloudflareClient } from "@opscrew/connector-cloudflare";
 import type { GitHubClient } from "@opscrew/connector-github";
 import type { PhaseDeps } from "../context";
 import type { DriftReport } from "../drift";
+import type { ProvisionServices } from "../provision/types";
 
 /** The GitHub and GHCR calls a promotion needs (a `GitHubClient` or a test fake). */
 export type PromoteGitHubApi = Pick<
@@ -39,6 +40,8 @@ export interface PromoteServices {
    * it finds `opscrew provision` would change stops the promotion.
    */
   drift?: (deps: PhaseDeps) => Promise<DriftReport>;
+  /** The shell of the source's server, for one with a crash-loop rollback (default: SSH). */
+  remote?: ProvisionServices["remote"];
   /** Cloudflare's API for a site on Cloudflare's hosting (default: `CLOUDFLARE_API_TOKEN`'s). */
   sharedCloudflare?: CloudflareClient;
   /** The delay between reads of a re-run GitHub Pages run until GitHub shows it (tests). */
@@ -53,7 +56,9 @@ export interface PromoteOptions {
   target: string;
   /**
    * `--digest sha256:…`: the image the source runs, or the target's previous image for a rollback
-   * (default: the image the source runs, its `opscrew-<source>` label). Servers only.
+   * (default: the image the source runs, its `opscrew-<source>` label). When the source's server
+   * went back from the labelled image by its crash-loop rollback, only this names the image it runs
+   * now; when that server can't be asked, only this deploys the labelled one. Servers only.
    */
   digest?: string;
   /**

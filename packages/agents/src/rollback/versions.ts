@@ -19,6 +19,7 @@ import {
 } from "../promote/image";
 import { NOTHING_CHANGED, NOTHING as NOTHING_DEPLOYED } from "../promote/shared";
 import { ghcrPackage } from "../shared/github";
+import { releaseText, type UncertainRelease } from "../shared/running-release";
 import type { LeftOutVersion, Version, VersionList, VersionsContext } from "./types";
 
 /** The most versions listed. */
@@ -71,19 +72,25 @@ function reasonOf(error: OpsCrewError): string {
  * The version a rollback goes to by default (ADR 0023 D4), in `versions` (newest first):
  * `opscrew-<env>-previous` (`previous`) when it was built before the running one, as after any
  * forward deploy; when it was built at or after it, as after a rollback, the newest version built
- * before the running one whose build succeeded. None without the label, or when its image is not
- * listed: {@link chooseVersion} says why.
+ * before the running one whose build succeeded. One that the crash-loop rollback took back
+ * (`tookBack`) is passed over for the next one built before it (#557). None without the label, or
+ * when its image is not listed: {@link chooseVersion} says why.
  */
 function previousOf(
   versions: Version[],
   running: Version,
   previous: string | undefined,
+  tookBack: readonly string[] = [],
 ): Version | undefined {
   const at = versions.indexOf(running);
   const labelled = versions.findIndex((version) => version.digest === previous);
   if (labelled === -1) return undefined;
-  if (labelled > at) return versions[labelled];
-  return versions.slice(at + 1).find((version) => version.buildSucceeded);
+  const passed = (version: Version) => !tookBack.includes(version.digest);
+  const before = versions[labelled];
+  if (labelled > at && before !== undefined && passed(before)) return before;
+  return versions
+    .slice(Math.max(at, labelled) + 1)
+    .find((version) => version.buildSucceeded && passed(version));
 }
 
 /**
@@ -98,7 +105,8 @@ function previousOf(
  *   checks an image.
  *
  * An image that fails a check is left out, with why. The marks: `running` from the
- * `opscrew-<env>` label, `previous` by {@link previousOf}.
+ * `opscrew-<env>` label, or the image `ctx.runs` says the server runs after its crash-loop
+ * rollback (#557); `previous` by {@link previousOf}.
  * @throws OpsCrewError `CREDENTIALS_INVALID` when GHCR refuses its token (the hint names
  * `OPSCREW_GHCR_READ_TOKEN`).
  */
@@ -208,19 +216,63 @@ export async function listVersions(
   // Run ids grow with each run; two runs may share a second.
   const versions = built.sort((a, b) => b.runId - a.runId).map(({ version }) => version);
 
-  const runningDigest = described.get(label)?.digest;
+  const labelled = described.get(label)?.digest;
+  const release = (await ctx.runs?.(labelled)) ?? { state: "labelled" as const };
+  const { tookBack = [], keptRestarting } = release;
+  const runningDigest = "digest" in release ? release.digest : labelled;
   const previousDigest = described.get(`${label}-previous`)?.digest;
   const running = versions.find((version) => version.digest === runningDigest);
-  if (running !== undefined) {
+  /** The version it would go back to, had the controller not taken it back. */
+  let skipped: Version | undefined;
+  // A newer image whose deploy never finished: the way back is the last healthy deploy's.
+  const healthy = versions.find((version) => version.digest === labelled);
+  const unfinished = release.state === "unfinished" || release.state === "unrecorded";
+  if (running === undefined) {
+    // One it doesn't list (another CPU's, or deleted) has no place among them.
+    if (unfinished && healthy !== undefined && !tookBack.includes(healthy.digest)) {
+      healthy.marks.push("previous");
+    }
+  } else {
     running.marks.push("running");
-    previousOf(versions, running, previousDigest)?.marks.push("previous");
+    const target =
+      unfinished &&
+      healthy !== undefined &&
+      !tookBack.includes(healthy.digest) &&
+      versions.indexOf(healthy) > versions.indexOf(running)
+        ? healthy
+        : previousOf(versions, running, previousDigest, tookBack);
+    target?.marks.push("previous");
+    const usual = previousOf(versions, running, previousDigest);
+    skipped = target !== healthy && usual !== target ? usual : undefined;
   }
   return {
     versions,
     leftOut,
     ...(runningDigest !== undefined ? { running: runningDigest } : {}),
+    ...(release.state === "labelled"
+      ? {}
+      : { release: releaseNote(environment, labelled, release), checked: release.state }),
+    ...(skipped === undefined
+      ? {}
+      : {
+          skipped: `The version to go back to skips ${shortDigest(skipped.digest)}, which ${environment}'s crash-loop rollback took back.`,
+        }),
+    ...(tookBack.length === 0 ? {} : { tookBack }),
+    ...(keptRestarting === undefined ? {} : { keptRestarting }),
     ...(previousDigest !== undefined ? { previous: previousDigest } : {}),
   };
+}
+
+/** What a version list and a rollback's approval say when the label alone doesn't tell what runs. */
+function releaseNote(
+  environment: string,
+  label: string | undefined,
+  release: UncertainRelease,
+): string {
+  const text = releaseText(environment, label, release, shortDigest);
+  return "digest" in release
+    ? `${text}.`
+    : `${text}: OpsCrew goes by the label opscrew-${environment}${label === undefined ? "" : `, ${shortDigest(label)}`}.`;
 }
 
 /** The newest versions and the oldest one still there, for a refusal. */
@@ -255,7 +307,9 @@ function noDefault(
       ? `${before} can't be deployed: ${left.reason} ${available(list)}`
       : `${before} is not among its versions. ${available(list)}`;
   }
-  return `no version of it built before the one it runs (${versionText(running)}) is still there.`;
+  const tookBack =
+    list.tookBack === undefined ? "" : ` that ${environment}'s crash-loop rollback never took back`;
+  return `no version of it built before the one it runs (${versionText(running)})${tookBack} is still there.`;
 }
 
 const COMMIT_PREFIX = /^[0-9a-f]{7,40}$/;
