@@ -108,40 +108,37 @@ export async function readMaintenancePage(
 }
 
 /** Attributes whose address the browser loads with the page; `href` only on these elements. */
-const LOADED = /^(?:src|srcset|poster|data|background)$/i;
-const LOADED_HREF = /^(?:link|image|use)$/i;
+const LOADED = /^(?:src|poster|data|background)$/;
+const LOADED_HREF = /^(?:link|image|use)$/;
 
 /**
  * The addresses `html` loads by itself from the app's own address, which is closed too: relative
  * ones, and those on one of `hosts`. A link a visitor may follow isn't one of them.
  */
 export function ownFiles(html: string, hosts: readonly string[]): string[] {
-  const text = html.replace(/<!--[\s\S]*?-->/g, "");
-  const found: string[] = [];
+  const text = withoutComments(html);
+  const found = new Set<string>();
   const add = (raw: string) => {
     const address = raw.trim();
     if (address === "" || address.startsWith("#")) return;
     const host = /^(?:https?:)?\/\/([^/?#:]+)/i.exec(address)?.[1]?.toLowerCase();
     // Without a host it is relative, unless it holds the data itself (`data:`).
     const own = host === undefined ? !/^[a-z][a-z0-9+.-]*:/i.test(address) : hosts.includes(host);
-    if (own && !found.includes(address)) found.push(address);
+    if (own) found.add(address);
   };
-  for (const [, tag = "", attributes = ""] of text.matchAll(
-    /<([a-z][a-z0-9-]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?|\s*\/)*)\s*>/gi,
-  )) {
-    for (const [, name = "", double, single, bare] of attributes.matchAll(
-      /([^\s=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g,
-    )) {
-      const value = double ?? single ?? bare ?? "";
-      const loads =
-        LOADED.test(name) ||
-        (/^(?:xlink:)?href$/i.test(name) &&
-          LOADED_HREF.test(tag) &&
-          !/\srel\s*=\s*["']?canonical/i.test(attributes));
-      if (!loads) continue;
-      if (/^srcset$/i.test(name)) {
+  for (const { tag, attributes } of startTags(text)) {
+    const canonical = attributes.some(
+      ([name, value]) => name === "rel" && /^canonical/i.test(value),
+    );
+    for (const [name, value] of attributes) {
+      if (name === "srcset") {
         for (const each of value.split(",")) add(each.trim().split(/\s+/)[0] ?? "");
-      } else add(value);
+      } else if (
+        LOADED.test(name) ||
+        (/^(?:xlink:)?href$/.test(name) && LOADED_HREF.test(tag) && !canonical)
+      ) {
+        add(value);
+      }
     }
   }
   for (const [, double, single, bare] of text.matchAll(
@@ -149,7 +146,71 @@ export function ownFiles(html: string, hosts: readonly string[]): string[] {
   )) {
     add(double ?? single ?? bare ?? "");
   }
-  return found;
+  return [...found];
+}
+
+/** `html` without its comments; one that never ends takes the rest, as in a browser. */
+function withoutComments(html: string): string {
+  let text = "";
+  let at = 0;
+  for (;;) {
+    const start = html.indexOf("<!--", at);
+    if (start === -1) return text + html.slice(at);
+    text += html.slice(at, start);
+    const end = html.indexOf("-->", start + 4);
+    if (end === -1) return text;
+    at = end + 3;
+  }
+}
+
+/** The elements whose content a browser reads as text, not as tags. */
+const TEXT_ONLY = /^(?:script|style|textarea|title)$/;
+
+/**
+ * The start tags in `html`, names in lower case, read once from its start to its end: a page may be
+ * 512 KiB of anything, so nothing is read again. A tag that never ends is none, as in a browser.
+ */
+function* startTags(html: string): Generator<{ tag: string; attributes: [string, string][] }> {
+  let at = 0;
+  /** What `sticky` matches right at `at`, moving past it. */
+  const take = (sticky: RegExp): string => {
+    sticky.lastIndex = at;
+    const taken = sticky.exec(html)?.[0] ?? "";
+    at += taken.length;
+    return taken;
+  };
+  for (;;) {
+    const opens = /<[a-z][a-z0-9-]*/gi;
+    opens.lastIndex = at;
+    const open = opens.exec(html);
+    if (open === null) return;
+    at = opens.lastIndex;
+    const tag = open[0].slice(1).toLowerCase();
+    const attributes: [string, string][] = [];
+    for (;;) {
+      take(/[\s/]*/y);
+      if (at >= html.length) return;
+      if (html[at] === ">") break;
+      const name = take(/=?[^\s=>/]*/y).toLowerCase();
+      if (take(/\s*=\s*/y) === "") continue;
+      const quote = html[at];
+      if (quote !== '"' && quote !== "'") {
+        attributes.push([name, take(/[^\s>]*/y)]);
+        continue;
+      }
+      const end = html.indexOf(quote, at + 1);
+      if (end === -1) return;
+      attributes.push([name, html.slice(at + 1, end)]);
+      at = end + 1;
+    }
+    at += 1;
+    yield { tag, attributes };
+    if (!TEXT_ONLY.test(tag)) continue;
+    const closes = new RegExp(`</${tag}`, "gi");
+    closes.lastIndex = at;
+    if (closes.exec(html) === null) return;
+    at = closes.lastIndex;
+  }
 }
 
 /** What `opscrew maintenance page` did. */

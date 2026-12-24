@@ -140,4 +140,44 @@ describe("what a page loads from the app's own address (107)", () => {
       ),
     ).toEqual([]);
   });
+
+  it("reads the tags as a browser does: quotes, bare values, a script's own text and what never ends", () => {
+    const own = (html: string) => ownFiles(html, []);
+    expect(own("<IMG alt='a > b' SRC='a.png'><img src=b.png><img/src=\"c.png\"/>")).toEqual([
+      "a.png",
+      "b.png",
+      "c.png",
+    ]);
+    expect(own('<img src = "a.png"><img src="a.png"><img src="">')).toEqual(["a.png"]);
+    expect(own('<link rel="canonical" href="/"><link href="x.css" rel=stylesheet>')).toEqual([
+      "x.css",
+    ]);
+    expect(own('<script>if (a <b) c = "<img src=no.png>";</script><img src="a.png">')).toEqual([
+      "a.png",
+    ]);
+    expect(own('<img src="a.png"><!-- <img src="b.png">')).toEqual(["a.png"]);
+    expect(own('<img src="a.png"><img src="b.png')).toEqual(["a.png"]);
+  });
+
+  // 512 KiB of each took seconds to minutes while every tag was read again to the page's end.
+  it.each([
+    ["tags that never end", "<a "],
+    ["comments that never end", "<!--"],
+    ["comments that never end, a letter apart", "<!-- a"],
+    ["quotes that never end", '<a b="'],
+    ["scripts that never end", "<script>"],
+    ["attributes with no value", "<a b c "],
+    ["one tag of links", "<link href=a "],
+    ["equals signs", "<a ="],
+    ["addresses that never end", "url( "],
+    ["different addresses", undefined],
+  ])("reads a whole page of %s in no time", (_what, unit) => {
+    const page =
+      unit === undefined
+        ? Array.from({ length: 30_000 }, (_, at) => `<img src=${at}>`).join("")
+        : unit.repeat(Math.floor(MAX_PAGE_BYTES / unit.length));
+    const start = performance.now();
+    ownFiles(page, []);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
 });
