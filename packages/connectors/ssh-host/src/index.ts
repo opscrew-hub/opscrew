@@ -735,6 +735,16 @@ export {
   planMailcowRestore,
   withMailcowSnapshots,
 } from "./mailcow-data";
+export {
+  closedMarkerLines,
+  type MaintenanceFacts,
+  type MaintenanceSite,
+  type MaintenanceStep,
+  readMaintenance,
+  renderMaintenanceStep,
+  renderReadMaintenanceScript,
+  runMaintenanceStep,
+} from "./maintenance";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";

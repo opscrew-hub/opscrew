@@ -1291,7 +1291,7 @@ export function proxyHosts(plan: DeployPlan, localhost: LocalhostSite | undefine
 export const MAX_PAUSE_SECONDS = 90;
 
 /** `kamal-proxy <words>` in this app's own kamal-proxy, with no stdin (the script arrives on it). */
-function kamalProxy(words: string): string {
+export function kamalProxy(words: string): string {
   return `docker compose exec -T ${APP_KAMAL_PROXY_SERVICE} kamal-proxy ${words} < /dev/null`;
 }
 
@@ -1864,6 +1864,14 @@ function afterSwitch(plan: DeployPlan): string[] {
   ];
 }
 
+/** Hands the container `$name` to the app's own kamal-proxy, which checks it before it gets a request. */
+export function deployToProxy(plan: DeployPlan, hosts: string): string {
+  const { port } = requireWebProcess(plan, "the deploy switch");
+  return kamalProxy(
+    `deploy ${plan.app.name} --target "\${name#/}:${port}"${hosts} ${deployOptions(plan)}`,
+  );
+}
+
 /** The switch of {@link switchApp}, by `deploy.strategy`. */
 function switchLines(
   plan: DeployPlan,
@@ -1923,11 +1931,9 @@ function switchLines(
       ...(hooks.switched ?? []),
     ];
   }
-  const deployArgs = (target: string) =>
-    `deploy ${app} --target ${target}${hosts} ${deployOptions(plan)}`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
-    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
+    `if ! ${deployToProxy(plan, hosts)}; then`,
     ...failed.map((line) => `  ${line}`),
     '  docker rm -f "$new" > /dev/null',
     ...stopIfClosed(plan),
@@ -4015,11 +4021,9 @@ export function switchCopyApp(
   const { strategy } = plan.deploy;
   const drainSeconds = drainSecondsOf(plan);
   const app = plan.app.name;
-  const deployArgs = (target: string) =>
-    `deploy ${app} --target ${target}${hosts} ${deployOptions(plan)}`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
-    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
+    `if ! ${deployToProxy(plan, hosts)}; then`,
     ...failed.map((line) => `  ${line}`),
     '  docker rm -f "$new" > /dev/null',
     ...stopIfClosed(plan),

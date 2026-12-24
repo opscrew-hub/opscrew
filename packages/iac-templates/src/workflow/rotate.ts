@@ -10,6 +10,7 @@ import {
 } from "@opscrew/plan-schema";
 import { POSTGRES_OWNER_SECRET, POSTGRES_RUNTIME_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
+import { canClose } from "../edge";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { shellQuote } from "../runtime/services";
 import { agentReload } from "./agent";

@@ -91,7 +91,7 @@ const UptimeStateSchema = z.looseObject({
   hosts: z.record(
     z.string(),
     z.looseObject({
-      status: z.enum(["suspect", "down", "stopped"]),
+      status: z.enum(["suspect", "down", "stopped", "closed"]),
       since: z.string(),
       reason: z.string(),
     }),

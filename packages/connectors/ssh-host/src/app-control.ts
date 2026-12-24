@@ -194,7 +194,7 @@ function assertServiceName(service: string): string {
  *   on `awk` interval expressions;
  * - `_list_containers` lists non-one-off project containers sorted under `LC_ALL=C`.
  */
-const CONTAINER_HELPERS = [
+export const CONTAINER_HELPERS = [
   "_valid_service() {",
   '  case "$1" in',
   '    "" | [!a-z0-9]* | *[!a-z0-9_.-]*) return 1 ;;',

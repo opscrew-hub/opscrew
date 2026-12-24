@@ -37,13 +37,35 @@ export const CLOSED_RETRY_AFTER_SECONDS = 300;
 export const CLOSED_PAGE_MESSAGE =
   "This site is closed for planned maintenance. It will be back soon. Please try again later.";
 
-/** OpsCrew's page, without any file from outside: what `opscrew maintenance page` writes, on one line. */
+/** OpsCrew's page, without any file from outside. A proxy's settings hold it on one line. */
 export const CLOSED_PAGE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Closed for maintenance</title></head><body><h1>Closed for maintenance</h1><p>${CLOSED_PAGE_MESSAGE}</p></body></html>`;
+
+/** The same page as `opscrew maintenance page` writes it, for a person to change. */
+export const CLOSED_PAGE_SOURCE = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Closed for maintenance</title>
+  </head>
+  <body>
+    <h1>Closed for maintenance</h1>
+    <p>${CLOSED_PAGE_MESSAGE}</p>
+  </body>
+</html>
+`;
+
+/**
+ * The header by which the scheduled check, the uptime Worker and `opscrew verify` know this page from
+ * an app that is down (`check.mjs` and `worker.mjs` name it too).
+ */
+export const CLOSED_HEADER = "X-OpsCrew-Maintenance";
 
 /** The headers of the page, besides its content type. */
 const HEADERS = [
   ["Retry-After", String(CLOSED_RETRY_AFTER_SECONDS)],
   ["Cache-Control", "no-store"],
+  [CLOSED_HEADER, "on"],
 ] as const;
 const HTML = "text/html; charset=utf-8";
 

@@ -18,6 +18,7 @@ import { registerEnvironmentTools } from "./tools/environments";
 import { registerInitCheckTool } from "./tools/init";
 import { registerInterviewTools } from "./tools/interview";
 import { registerLogsTool } from "./tools/logs";
+import { registerMaintenanceTool } from "./tools/maintenance";
 import { registerPlacementTool } from "./tools/placement";
 import { registerPluginsTool } from "./tools/plugins";
 import { registerPortainerTools } from "./tools/portainer";
@@ -95,6 +96,7 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerCredentialsTool(server, resolved);
   registerEnvironmentTools(server, resolved);
   registerRollbackTool(server, resolved);
+  registerMaintenanceTool(server, resolved);
   registerAppTools(server, resolved);
   registerRunnerHostTools(server, resolved);
   registerPluginsTool(server, resolved);

@@ -243,6 +243,20 @@ export async function runUptime(env, io) {
     const reason = reasons[i];
     const current = e.old[hostname];
     const name = label(e.entry);
+    if (reason === CLOSED) {
+      // `opscrew maintenance on` closed the app, whatever it was before: said once, never as down.
+      if (current?.status === "closed" || budget === 0) continue;
+      budget--;
+      const message = {
+        down: false,
+        title: `OpsCrew uptime check: ${name} is closed for maintenance`,
+        text: `OpsCrew uptime check: ${name} is closed for maintenance on ${hostname} and shows its maintenance page there.`,
+      };
+      if (!(await post(e, message, io.fetch))) continue;
+      e.next[hostname] = { status: "closed", since: iso(now), reason };
+      e.changed = true;
+      continue;
+    }
     if (reason !== null) {
       if (current?.status === "down") continue;
       if (current?.status === "stopped") {
@@ -284,7 +298,7 @@ export async function runUptime(env, io) {
         e.changed = true;
         continue;
       }
-      if (current === undefined) {
+      if (current === undefined || current.status === "closed") {
         e.next[hostname] = { status: "suspect", since: iso(now), reason };
         e.changed = true;
         continue;
@@ -330,8 +344,8 @@ export async function runUptime(env, io) {
           }
         : {
             down: false,
-            title: `OpsCrew uptime check: ${name} is up again`,
-            text: `OpsCrew uptime check: ${name} is up again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
+            title: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again`,
+            text: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
           };
     if (!(await post(e, message, io.fetch))) continue;
     delete e.next[hostname];
@@ -371,10 +385,11 @@ export async function runUptime(env, io) {
     const states = [...e.tried].flatMap((hostname) => e.next[hostname] ?? []);
     const suspect = states.filter((s) => s.status === "suspect").length;
     const stoppedHosts = states.filter((s) => s.status === "stopped").length;
-    const down = states.length - suspect - stoppedHosts;
+    const closed = states.filter((s) => s.status === "closed").length;
+    const down = states.length - suspect - stoppedHosts - closed;
     const unchecked = e.entry.hosts.length - e.tried.size;
     console.log(
-      `${e.id}: ${e.tried.size - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
+      `${e.id}: ${e.tried.size - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${closed === 0 ? "" : `, ${closed} closed`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
     );
   }
 }
@@ -933,9 +948,13 @@ async function pool(items, fn) {
   return results;
 }
 
+/** What {@link tryHost} says of a hostname that shows the page of `opscrew maintenance on` (107). */
+const CLOSED = "closed for maintenance";
+
 /** One try, which never reads the answer's body: `null` when up, else the failure's reason. */
 async function tryHost({ hostname, healthPath }, fetch) {
   let status;
+  let closed = false;
   try {
     const response = await fetch(`https://${hostname}${healthPath}`, {
       redirect: "manual",
@@ -943,10 +962,12 @@ async function tryHost({ hostname, healthPath }, fetch) {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     status = response.status;
+    closed = response.headers.get("x-opscrew-maintenance") === "on";
     await response.body?.cancel();
   } catch {
     if (status === undefined) return "not reachable";
   }
+  if (closed) return CLOSED;
   if (status >= 200 && status < 400) return null;
   // Cloudflare's own errors: the origin's certificate, or the origin not answering.
   if (status === 525 || status === 526) return "an invalid certificate";
