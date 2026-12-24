@@ -824,6 +824,24 @@ describe("delete", () => {
     expect(ovh.names("sshKey")).toEqual([]);
   });
 
+  it.each<[string, string, string[]]>([
+    [
+      "keeps the key of a create after the server on the list",
+      "2026-12-24T12:20:01Z",
+      [`${PREFIX}-web-2`],
+    ],
+    ["deletes the key that a server was made with", "2026-12-24T12:20:00Z", []],
+  ])("%s", async (_what, keyMadeAt, keys) => {
+    const { pool, ovh } = setup();
+    ovh.addServer(`${PREFIX}-web-2`, { createdAt: "2026-12-24T12:20:00.123456Z" });
+    ovh.addKey("web-2", keyMadeAt);
+    expect(await pool.delete("web-2")).toHaveLength(1);
+    expect(ovh.names("sshKey")).toEqual(keys);
+    ovh.settle();
+    expect(await pool.delete("web-2")).toEqual([]);
+    expect(ovh.names("sshKey")).toEqual(keys);
+  });
+
   it("throws a refusal that waiting won't change, and keeps the key with the server", async () => {
     const ovh = new FakeOvhcloud();
     const { id } = ovh.addCopy("web-2");

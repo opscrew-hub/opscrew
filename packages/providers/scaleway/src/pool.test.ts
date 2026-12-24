@@ -929,6 +929,9 @@ const NEEDS_PROJECT = [
   "/cockpit/v1/regions/fr-par/data-sources",
 ];
 
+const CONSUMPTIONS = "/billing/v2beta1/consumptions";
+const AUDIT_EVENTS = "/audit-trail/v1alpha1/regions/fr-par/events";
+
 describe("probe", () => {
   const PROVISIONING = {
     SCW_ACCESS_KEY: fakeToken("SCW{{upper:17}}", "own access key"),
@@ -986,7 +989,9 @@ describe("probe", () => {
       const all = NEEDS_PROJECT.includes(path) ? known : [null, ...known];
       expect(asked(path, "project_id"), path).toEqual(new Set(all));
     }
-    expect(asked("/iam/v1alpha1/users", "organization_id")).toEqual(new Set([ORGANIZATION]));
+    for (const path of ["/iam/v1alpha1/users", CONSUMPTIONS, AUDIT_EVENTS]) {
+      expect(asked(path, "organization_id"), path).toEqual(new Set([ORGANIZATION]));
+    }
   });
 
   it.each([
@@ -1111,6 +1116,40 @@ describe("probe", () => {
   });
 
   it.each([
+    [CONSUMPTIONS, "billing"],
+    [AUDIT_EVENTS, "audit trail"],
+  ])("refuses a key with a right to the organization's %s", async (path, named) => {
+    const { scaleway } = withApp();
+    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: [path], filters: true };
+    expect(await reasonOf(setup({ scaleway }))).toContain(
+      `can read the ${named} of the Scaleway organization`,
+    );
+  });
+
+  it.each([
+    ["/datalab/v1beta1/regions/fr-par/datalabs", "data labs"],
+    [CONSUMPTIONS, "billing"],
+    [`/account/v3/projects/${POOL_PROJECT}`, "projects"],
+  ])(
+    "says that it couldn't check %s when Scaleway has no such list any more",
+    async (path, named) => {
+      for (const answer of [refusal(404, "not_found"), refusal(403, "locked")]) {
+        const { scaleway } = withApp();
+        const { pool } = setup({ scaleway, faults: { [`GET ${path}`]: [answer] } });
+        const { message, hint } = await failure(pool.probe(PROVISIONING));
+        expect(message).toContain(
+          `couldn't check whether OPSCREW_CONTROLLER_SCW_SECRET_KEY has a right to ${named}`,
+        );
+        expect(message).toContain(`(HTTP ${answer.status})`);
+        expect(hint).toMatch(/^Nothing was installed/);
+        expect(hint).toContain("update OpsCrew");
+        // The key isn't the trouble, nor is anything of the user's.
+        expect(hint).not.toMatch(/InstancesFullAccess|deleted/);
+      }
+    },
+  );
+
+  it.each([
     ["key", { SCW_SECRET_KEY: ` ${poolKey} ` }, "is the key OpsCrew itself uses"],
     ["project", { SCW_DEFAULT_PROJECT_ID: POOL_PROJECT }, "is the project OpsCrew itself uses"],
   ])("refuses OpsCrew's own %s without asking Scaleway", async (_what, same, said) => {
@@ -1192,6 +1231,8 @@ describe("probe", () => {
     "/rdb/v1/regions/fr-par/instances",
     "/domain/v2beta1/dns-zones",
     "/iam/v1alpha1/users",
+    CONSUMPTIONS,
+    AUDIT_EVENTS,
     `/account/v3/projects/${POOL_PROJECT}`,
   ])(
     "throws when GET %s is answered with neither what it asks nor that it may not",

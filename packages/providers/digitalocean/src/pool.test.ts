@@ -708,6 +708,49 @@ describe("delete", () => {
     expect(ocean.list(KEYS)).toEqual([]);
   });
 
+  describe("with a server on the list that may be an earlier one", () => {
+    const KEY_MADE_AT = "2026-12-24T12:29:00.000Z";
+
+    it.each<[string, string, number]>([
+      ["keeps the key of a create after it", "2026-12-24T12:28:59Z", 1],
+      ["deletes the key it was made with", "2026-12-24T12:29:00Z", 0],
+    ])("%s", async (_what, created_at, keys) => {
+      const { pool, ocean } = setup();
+      ocean.addFirewall();
+      ocean.addKey("web-2", KEY_MADE_AT);
+      ocean.addDroplet(`${PREFIX}-web-2`, { created_at });
+      expect(await pool.delete("web-2")).toEqual([]);
+      expect(ocean.names(DROPLETS)).toEqual([]);
+      expect(ocean.list(KEYS)).toHaveLength(keys);
+      expect(ocean.list(FIREWALLS)).toHaveLength(keys);
+    });
+
+    it("keeps a key that doesn't say when it was made", async () => {
+      const { pool, ocean } = setup();
+      ocean.addCopy("web-2");
+      for (const key of ocean.list(KEYS)) key.name = "whose is this";
+      expect(await pool.delete("web-2")).toEqual([]);
+      expect(ocean.names(KEYS)).toEqual(["whose is this"]);
+    });
+
+    it("dates a key by DigitalOcean's clock alone", async () => {
+      const ocean = new FakeDigitalOcean();
+      const firewalls = [ocean.addFirewall()];
+      /** An answer that doesn't say what time it is there. */
+      const timeless = (body: Item) => new Response(JSON.stringify(body));
+      const { pool } = setup({
+        ocean,
+        faults: {
+          [`GET ${DROPLETS}`]: [timeless({ droplets: [] })],
+          [`GET ${FIREWALLS}`]: [timeless({ firewalls })],
+          [`GET ${KEYS}`]: [timeless({ ssh_keys: [] })],
+        },
+      });
+      await pool.create(web2);
+      expect(String(ocean.names(KEYS)[0])).toContain(`${PREFIX}-web-2 unknown `);
+    });
+  });
+
   it("throws a refusal, and keeps the key with the server", async () => {
     const ocean = new FakeDigitalOcean();
     const { id } = ocean.addCopy("web-2");
