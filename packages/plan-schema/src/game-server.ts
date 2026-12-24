@@ -470,6 +470,9 @@ export const DEFAULT_GAME_BACKUP_MAX_COUNT = 10;
 /** Strictly allowed characters in each path segment (prevents `$` Compose interpolation, `:`, `,`, whitespace). */
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
+/** A folder of a `root: home` path: the same characters, with single spaces between them. */
+const SAFE_HOME_FOLDER = /^[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*$/;
+
 /** Directory names forbidden at ANY path segment (case-insensitive). */
 const FORBIDDEN_PATH_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
 
@@ -541,6 +544,15 @@ export const GAME_CONFIG_FORMAT_EXTENSIONS: Readonly<Record<GameConfigFormat, re
     toml: [".toml"],
     lua: [".lua", ".cfg"],
   };
+
+/**
+ * The folders a typed entry's `path` may start from (spec FR-8965): `data`, the game's data, and
+ * `home`, a native game user's home folder (`/srv/gamesrv/<app>`), for the games that keep their
+ * settings there. Read by the plan's schema and by both agents.
+ */
+export const GAME_CONFIG_ROOTS = ["data", "home"] as const;
+
+export type GameConfigRoot = (typeof GAME_CONFIG_ROOTS)[number];
 
 /** The formats with their own true and false, where a boolean takes no `text` (spec FR-8960). */
 const OWN_BOOLEAN_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["json", "toml", "lua"]);
@@ -1174,8 +1186,14 @@ export function gamePathsOverlap(a: string, b: string): boolean {
  * and sensitive files/directories.
  */
 export function gameServerPathIssue(rawPath: string): string | undefined {
+  return relativePathIssue(rawPath, "data");
+}
+
+/** {@link gameServerPathIssue} from either root: in `home`, a folder's name may hold single spaces. */
+function relativePathIssue(rawPath: string, root: GameConfigRoot): string | undefined {
+  const start = root === "home" ? "the game user's home folder" : "the game data root";
   if (rawPath.trim().length === 0) {
-    return "must be a non-empty relative path under the game data root";
+    return `must be a non-empty relative path under ${start}`;
   }
   if (/[\r\n\0]/.test(rawPath)) {
     return "must not contain line breaks or NUL characters";
@@ -1184,13 +1202,13 @@ export function gameServerPathIssue(rawPath: string): string | undefined {
     return "must use forward slashes (`/`), not backslashes (`\\`)";
   }
   if (rawPath.startsWith("/")) {
-    return "must be a relative path under the game data root, not an absolute path starting with `/`";
+    return `must be a relative path under ${start}, not an absolute path starting with \`/\``;
   }
   if (/^[A-Za-z]:/.test(rawPath)) {
     return "must be a relative path without a drive letter";
   }
   const segments = rawPath.split("/");
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     if (segment.length === 0) {
       return "must not contain empty path segments (`//`) or a trailing `/`";
     }
@@ -1200,7 +1218,11 @@ export function gameServerPathIssue(rawPath: string): string | undefined {
     if (segment === ".") {
       return "must not contain `.` path segments; write the canonical relative path directly";
     }
-    if (!SAFE_PATH_SEGMENT.test(segment)) {
+    if (root === "home" && index < segments.length - 1) {
+      if (!SAFE_HOME_FOLDER.test(segment)) {
+        return `contains disallowed characters in "${segment}" (a folder's name holds only letters, digits, '.', '_' and '-', with single spaces between them; '$', ':' and ',' are forbidden)`;
+      }
+    } else if (!SAFE_PATH_SEGMENT.test(segment)) {
       return `contains disallowed characters in "${segment}" (only letters, digits, '.', '_' and '-' are permitted; '$', ':', ',' and spaces are forbidden)`;
     }
   }
@@ -1305,6 +1327,48 @@ function formatExtensionIssue(rawPath: string, format: GameConfigFormat): string
   return `must end in ${extensions.join(", ")} for format: ${format}; choose the format that fits the file, or another file`;
 }
 
+/** Top-level folders of a native game user's home that hold no game settings (case-insensitive). */
+const HOME_FOLDERS_WITHOUT_SETTINGS: ReadonlySet<string> = new Set([
+  "log",
+  "backups",
+  "game-backups",
+]);
+
+/** The dotted folders games keep their settings in; every other dotted name in the home is refused. */
+const HOME_DOTTED_FOLDERS = [".config/", ".local/share/", ".klei/"] as const;
+
+/**
+ * Why `rawPath`, already a safe relative path, is no game's settings in its user's home folder
+ * (spec FR-8965, plan.md D13), or `undefined` when it may be. The agents check the same names again
+ * (`isHomeConfigPath` in the server agent).
+ */
+function homePathIssue(rawPath: string): string | undefined {
+  const segments = rawPath.split("/");
+  const first = (segments[0] ?? "").toLowerCase();
+  if (first === NATIVE_GAME_ROOT && segments.length > 1) {
+    return `starts with ${NATIVE_GAME_ROOT}/, the game's data, where a path without root already starts; write "${segments.slice(1).join("/")}" without root`;
+  }
+  if (first.startsWith("opscrew") || first.startsWith(".opscrew")) {
+    return `must not name \`${segments[0]}\`, because names starting with opscrew are OpsCrew's own; remove this writableConfigs entry`;
+  }
+  if (HOME_FOLDERS_WITHOUT_SETTINGS.has(first)) {
+    return `must not be inside the game user's \`${first}\` folder, which holds logs or backups, not settings; remove this writableConfigs entry`;
+  }
+  const dotted = segments.find((segment) => segment.startsWith("."));
+  if (dotted !== undefined && !HOME_DOTTED_FOLDERS.some((folder) => rawPath.startsWith(folder))) {
+    return `must not name \`${dotted}\`: in the game user's home folder, names starting with \`.\` belong to the system, except below .config, .local/share and .klei; remove this writableConfigs entry`;
+  }
+  if (first === ".config" && segments[1]?.toLowerCase() === "autostart") {
+    return "must not be inside `.config/autostart`, because the system reads those files as commands, not as a game config; remove this writableConfigs entry";
+  }
+  return undefined;
+}
+
+/** The folder `entry`'s path starts from: `data` unless a typed entry says `home`. */
+export function gameConfigRoot(entry: GameServerWritableConfig): GameConfigRoot {
+  return ("fields" in entry ? entry.root : undefined) ?? "data";
+}
+
 /**
  * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
  * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg`
@@ -1312,14 +1376,18 @@ function formatExtensionIssue(rawPath: string, format: GameConfigFormat): string
  * how it is edited. Without `format` (a legacy `allowedKeys` entry) that is a `key=value` extension
  * (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`), so structured formats like `.json`, `.yaml`, or
  * `.yml` are never corrupted by line edits (review-177 S5); with `format` (a typed entry) it is
- * that format's extensions.
+ * that format's extensions. With `root: home` (a typed native entry), the path starts in the game
+ * user's home folder and {@link homePathIssue} applies too.
  */
 export function gameServerWritableConfigPathIssue(
   rawPath: string,
   format?: GameConfigFormat,
+  root: GameConfigRoot = "data",
 ): string | undefined {
-  const baseIssue = gameServerPathIssue(rawPath);
+  const baseIssue = relativePathIssue(rawPath, root);
   if (baseIssue !== undefined) return baseIssue;
+  const home = root === "home" ? homePathIssue(rawPath) : undefined;
+  if (home !== undefined) return home;
   const own = notGameFileIssue(rawPath);
   if (own !== undefined) return `${own}; remove this writableConfigs entry`;
   if (format !== undefined) return formatExtensionIssue(rawPath, format);
@@ -1607,6 +1675,18 @@ export const GameServerTypedConfigSchema = z
      * where legacy paths are. Read by both agents, which open only this file for the entry.
      */
     path: z.string().min(1, "must be a non-empty relative config file path"),
+    /**
+     * Where `path` starts (spec FR-8965): `data` (the default), or, on bare-metal LinuxGSM alone,
+     * `home`, the game user's home folder, for a game that keeps its settings outside its data.
+     * There the path's folders may hold single spaces, and LinuxGSM's, OpsCrew's and the system's
+     * own files are refused. Read by the native agent.
+     */
+    root: z
+      .enum(GAME_CONFIG_ROOTS, {
+        error:
+          "root must be data (the game's data, the default) or home (the game user's home folder)",
+      })
+      .optional(),
     /** How the agents parse and patch the file. */
     format: z.enum(GAME_CONFIG_FORMATS, { error: formatError(GAME_CONFIG_FORMATS) }),
     /**
@@ -1627,7 +1707,7 @@ export const GameServerTypedConfigSchema = z
     requireStopped: z.boolean().optional(),
   })
   .superRefine((entry, ctx) => {
-    const pathIssue = gameServerWritableConfigPathIssue(entry.path, entry.format);
+    const pathIssue = gameServerWritableConfigPathIssue(entry.path, entry.format, entry.root);
     if (pathIssue !== undefined) {
       ctx.addIssue({ code: "custom", path: ["path"], message: pathIssue });
     }
@@ -1702,7 +1782,7 @@ function joinIssues(issues: readonly z.core.$ZodIssue[]): string {
 
 /**
  * One writable game config file: a legacy entry (`path`, `allowedKeys`) or a typed one (`path`,
- * `format`, `fields`, optional `requireStopped`), never both (spec FR-8901). Read by both agents'
+ * `format`, `fields`, optional `root` and `requireStopped`), never both (spec FR-8901). Read by both agents'
  * `config-edit` through the bounds manifest.
  */
 export const GameServerWritableConfigSchema = z.union(
@@ -2097,7 +2177,8 @@ function pointerKey(pointer: string): string {
 
 /**
  * Refuses a `writableConfigs` grant on a field or key a `linuxgsm.ports` target writes (spec
- * FR-9409): the agent never changes a port. Both paths are relative to `serverfiles`. For the
+ * FR-9409): the agent never changes a port. Both paths are relative to `serverfiles`, so a grant
+ * with `root: home` names another file. For the
  * plan's `gameServer` and the declared app's `game`; issue paths start there, with the list at `at`.
  */
 export function checkLinuxGsmPortGrants(
@@ -2109,6 +2190,7 @@ export function checkLinuxGsmPortGrants(
   const targets = fileTargetsOf(linuxgsm?.ports ?? []);
   if (targets.length === 0) return;
   for (const [index, grant] of (writableConfigs ?? []).entries()) {
+    if (gameConfigRoot(grant) === "home") continue;
     const file = normalizeGameRelativePath(grant.path);
     const written = targets.filter((target) => normalizeGameRelativePath(target.file) === file);
     const refuse = (path: (string | number)[], name: string, port: string, what: string) =>
@@ -2714,15 +2796,15 @@ export function checkGameWritableConfigs(
   if (writableConfigs === undefined) return;
   const seen = new Set<string>();
   for (const [index, entry] of writableConfigs.entries()) {
-    const normalized = normalizeGameRelativePath(entry.path);
-    if (seen.has(normalized)) {
+    const file = `${gameConfigRoot(entry)}:${normalizeGameRelativePath(entry.path)}`;
+    if (seen.has(file)) {
       ctx.addIssue({
         code: "custom",
         path: [...at, index, "path"],
         message: `repeats "${entry.path}" in writableConfigs; combine its ${"fields" in entry ? "fields" : "allowedKeys"} into a single entry`,
       });
     }
-    seen.add(normalized);
+    seen.add(file);
   }
   // Only with a typed entry, so every plan that parsed before still parses the same.
   const typed = writableConfigs.filter((entry) => "fields" in entry).length;
@@ -2934,7 +3016,11 @@ export const GameServerAgentSchema = z
       }
       if (agent.writableConfigs !== undefined) {
         for (const [index, entry] of agent.writableConfigs.entries()) {
-          if (gamePathsOverlap(agent.backupLimits.dir, entry.path)) {
+          // Backups are in the game's data, so a file in the home folder is never among them.
+          if (
+            gameConfigRoot(entry) === "data" &&
+            gamePathsOverlap(agent.backupLimits.dir, entry.path)
+          ) {
             ctx.addIssue({
               code: "custom",
               path: ["backupLimits", "dir"],
@@ -3304,6 +3390,17 @@ export const GameServerSchema = z
       });
     }
     checkLinuxGsmPortGrants(gameServer.linuxgsm, gameServer.agent?.writableConfigs, ctx);
+    if (runtime !== "linuxgsm") {
+      for (const [index, entry] of (gameServer.agent?.writableConfigs ?? []).entries()) {
+        if (!("fields" in entry) || entry.root === undefined) continue;
+        ctx.addIssue({
+          code: "custom",
+          path: ["agent", "writableConfigs", index, "root"],
+          message:
+            'is only for a bare-metal LinuxGSM game (runtime: "linuxgsm"); in Docker every path starts in the game\'s data, so remove root',
+        });
+      }
+    }
     // Spec FR-9403: the agent queries the game where its query port moved.
     const ports = gameServer.linuxgsm?.ports;
     const query = gameServer.agent?.query;

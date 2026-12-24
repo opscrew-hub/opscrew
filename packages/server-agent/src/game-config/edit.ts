@@ -43,8 +43,10 @@ import { yamlAdapter } from "./yaml";
 
 /** One typed `writableConfigs` entry of the bounds manifest (spec FR-8901). */
 export interface GameConfigEntry {
-  /** The file, relative to the data root, with `/` between folders. */
+  /** The file, relative to {@link root}, with `/` between folders. */
   readonly path: string;
+  /** Where the path starts (spec FR-8965): the data root, or natively the game user's home. */
+  readonly root?: "data" | "home";
   readonly format: GameConfigFormat;
   readonly fields: readonly GameConfigField[];
   /** The game writes the file back while it runs, so patches wait until it is stopped. */
@@ -55,8 +57,11 @@ export interface GameConfigEntry {
 // The file-system port.
 // ---------------------------------------------------------------------------------------------
 
-/** The data root, where the granted files live, or the recovery folder, which no grant can name. */
-export type ConfigRoot = "data" | "recovery";
+/**
+ * The roots of granted files, the data root and natively the game user's home folder, or the
+ * recovery folder, which no grant can name.
+ */
+export type ConfigRoot = "data" | "home" | "recovery";
 
 /** What the edit core needs of a file's or folder's metadata. */
 export interface ConfigFileStat {
@@ -147,6 +152,33 @@ export function isPlainConfigPath(path: string): boolean {
 const NOT_GAME_FILE =
   /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)\/|(?:^|\/)(?:secrets-|\.)[^/]*$/i;
 
+/** A home path's folders, whose names may hold single spaces, then its file. */
+const HOME_CHARACTERS = /^(?:[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*\/)*[A-Za-z0-9._-]+$/;
+/** The game's data, LinuxGSM's logs, the backups, OpsCrew's own names and autostarted commands. */
+const NOT_HOME_SETTINGS =
+  /^(?:serverfiles|log|backups|game-backups|\.config\/autostart)(?:\/|$)|^\.?opscrew/i;
+/** Folders and files that hold keys or secrets. */
+const SECRET_FILE =
+  /(?:^|\/)(?:\.ssh|\.git|secrets)(?:\/|$)|(?:^|\/)(?:\.netrc|authorized_keys|(?:\.env|secrets|id_rsa|id_ed25519|id_ecdsa)(?:\.[^/]*)?|[^/]*\.(?:env|pem|key|p12|pfx|jks))$/i;
+/** The dotted folders games keep their settings in. */
+const HOME_DOTTED = /^(?:\.config|\.local\/share|\.klei)\//;
+
+/**
+ * True when `path` may name a game's settings in its user's home folder (spec FR-8965): the same
+ * rule as plan-schema's `gameServerWritableConfigPathIssue` with `root: home`, except the format's
+ * extensions. Read by the edit core and by the native agent's check of its bounds.
+ */
+export function isHomeConfigPath(path: string): boolean {
+  return (
+    isPlainConfigPath(path) &&
+    HOME_CHARACTERS.test(path) &&
+    !NOT_GAME_FILE.test(path) &&
+    !NOT_HOME_SETTINGS.test(path) &&
+    !SECRET_FILE.test(path) &&
+    (!/(?:^|\/)\./.test(path) || HOME_DOTTED.test(path))
+  );
+}
+
 const errorCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
 
@@ -156,6 +188,8 @@ export interface NodeConfigFilesOptions {
   readonly dataRoot: string;
   /** The recovery folder, outside the data root. */
   readonly recoveryRoot: string;
+  /** Natively, the game user's home folder; without it every file there is a path escape. */
+  readonly homeRoot?: string;
   /**
    * The folder fsync and the `/proc/self/fd` checks, which need Linux. On by default on Linux
    * only, so tests can run the port elsewhere.
@@ -181,8 +215,9 @@ function statOf(stats: Stats): ConfigFileStat {
 
 /** The real port, on Node's `fs`. */
 export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFiles {
-  const roots: Record<ConfigRoot, string> = {
+  const roots: Record<ConfigRoot, string | undefined> = {
     data: options.dataRoot,
+    home: options.homeRoot,
     recovery: options.recoveryRoot,
   };
   const platformChecks = options.platformChecks ?? process.platform === "linux";
@@ -192,10 +227,12 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
    * behind one, as a mount point can).
    */
   async function rootPath(root: ConfigRoot): Promise<string> {
-    if (root === "recovery" && (await fsp.lstat(roots.recovery)).isSymbolicLink()) {
+    if (root === "recovery" && (await fsp.lstat(options.recoveryRoot)).isSymbolicLink()) {
       throw configPathEscape("The recovery folder must be a real folder, not a link.");
     }
-    return fsp.realpath(roots[root]);
+    const folder = roots[root];
+    if (folder === undefined) throw configPathEscape(`The agent has no ${root} folder.`);
+    return fsp.realpath(folder);
   }
 
   /**
@@ -320,11 +357,11 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
     },
     async prepareRecovery() {
       try {
-        await fsp.mkdir(roots.recovery, { mode: 0o700 });
+        await fsp.mkdir(options.recoveryRoot, { mode: 0o700 });
       } catch (error) {
         if (errorCode(error) !== "EEXIST") throw error;
       }
-      if (!(await fsp.lstat(roots.recovery)).isDirectory()) {
+      if (!(await fsp.lstat(options.recoveryRoot)).isDirectory()) {
         throw configPathEscape("The recovery folder must be a real folder, not a link.");
       }
     },
@@ -352,6 +389,8 @@ export interface GameConfigReadReply {
   readonly requestId?: string;
   readonly op: "read";
   readonly file: string;
+  /** Only `home`: the file is in the game user's home folder, not in the game's data. */
+  readonly root?: "home";
   readonly format: GameConfigFormat;
   /** `<id>@<version>` of the adapter that read the file. */
   readonly adapter: string;
@@ -395,6 +434,8 @@ export interface GameConfigAudit {
   readonly op?: GameConfigOp;
   /** The granted file; absent when the request named none. */
   readonly file?: string;
+  /** Only `home`, for a file there. */
+  readonly root?: "home";
   readonly adapter?: string;
   /** A patch's granted pointers, or the pointers a rollback changed; none for a read. */
   readonly pointers?: readonly string[];
@@ -422,23 +463,26 @@ export function isTypedConfigRequest(request: unknown): boolean {
 
 const OPS: readonly GameConfigOp[] = ["read", "patch", "rollback"];
 const KEYS: Record<GameConfigOp, readonly string[]> = {
-  read: ["requestId", "action", "op", "file"],
-  patch: ["requestId", "action", "op", "file", "revision", "set"],
-  rollback: ["requestId", "action", "op", "file", "revision"],
+  read: ["requestId", "action", "op", "file", "root"],
+  patch: ["requestId", "action", "op", "file", "root", "revision", "set"],
+  rollback: ["requestId", "action", "op", "file", "root", "revision"],
 };
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 /** The most fields one patch may set (spec FR-8923). */
 const MAX_PATCH_FIELDS = 50;
 
-type Request =
-  | { readonly op: "read"; readonly file: string }
+/** The folder a granted file's path starts from. */
+type EntryRoot = "data" | "home";
+
+type Request = { readonly file: string; readonly root: EntryRoot } & (
+  | { readonly op: "read" }
   | {
       readonly op: "patch";
-      readonly file: string;
       readonly revision: string;
       readonly set: ReadonlyMap<string, unknown>;
     }
-  | { readonly op: "rollback"; readonly file: string; readonly revision: string };
+  | { readonly op: "rollback"; readonly revision: string }
+);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -458,21 +502,22 @@ function parseRequest(raw: unknown): Request {
   if (!isRecord(raw)) throw new Refused("bad-request");
   const op = OPS.find((known) => known === raw.op);
   if (op === undefined) throw new Refused("bad-request");
-  const { requestId, action, file, revision, set } = raw;
+  const { requestId, action, file, root = "data", revision, set } = raw;
   const wellFormed =
     Object.keys(raw).every((key) => KEYS[op].includes(key)) &&
     action === "config-edit" &&
     (requestId === undefined || (typeof requestId === "string" && REQUEST_ID.test(requestId))) &&
     typeof file === "string" &&
     file.length > 0 &&
+    (root === "data" || root === "home") &&
     (op === "read" || typeof revision === "string");
   if (!wellFormed) throw new Refused("bad-request");
-  if (op === "read") return { op, file };
-  if (op === "rollback") return { op, file, revision: revision as string };
+  if (op === "read") return { op, file, root };
+  if (op === "rollback") return { op, file, root, revision: revision as string };
   if (!isRecord(set)) throw new Refused("bad-request");
   const entries = Object.entries(set);
   if (entries.length === 0 || entries.length > MAX_PATCH_FIELDS) throw new Refused("bad-request");
-  return { op, file, revision: revision as string, set: new Map(entries) };
+  return { op, file, root, revision: revision as string, set: new Map(entries) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -509,11 +554,11 @@ const MESSAGES: Record<RefusalCode, string> = {
   "stale-revision":
     "The file changed since you read it, or the agent restarted. Read it again, then repeat the change.",
   "bad-request":
-    "The request isn't a typed config request: op must be read, patch or rollback with a file, a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
+    "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
   "missing-file":
     "The file doesn't exist. Start the game once so it writes its config, then try again.",
   "path-escape":
-    "The file's path leaves the game's data folder or passes through a link, so the agent leaves it alone. Make every folder on the way a real folder, then try again.",
+    "The file's path leaves the folder it starts in or passes through a link, so the agent leaves it alone. Make every folder on the way a real folder, then try again.",
   "not-regular-file":
     "The file isn't a plain file with a single link (it is a link, a folder, a pipe, or has another hard link), so the agent leaves it alone. Make it a plain file, then try again.",
   "owner-mismatch":
@@ -545,15 +590,23 @@ function refusalOf(error: unknown): Refused {
 
 /**
  * Refuses an entry whose path isn't plain ({@link isPlainConfigPath}) or names a file a shell or
- * the system reads ({@link NOT_GAME_FILE}), whatever the plan's schema already refused.
+ * the system reads ({@link NOT_GAME_FILE}), or in the home folder anything but a game's settings
+ * ({@link isHomeConfigPath}), whatever the plan's schema already refused.
  */
-function checkEntryPath(path: string): void {
+function checkEntryPath({ path, root }: GameConfigEntry): void {
   if (!isPlainConfigPath(path)) throw new Refused("path-escape");
   if (NOT_GAME_FILE.test(path)) {
     throw new Refused(
       "path-escape",
       undefined,
       `${path} is read by LinuxGSM or the system as commands, settings or secrets, not as a game config, so the agent never reads or edits it. Remove it from the plan's writableConfigs, then apply the plan.`,
+    );
+  }
+  if (root === "home" && !isHomeConfigPath(path)) {
+    throw new Refused(
+      "path-escape",
+      undefined,
+      `${path} in the game user's home folder isn't a file the agent may read or edit: it belongs to the game's data, LinuxGSM, OpsCrew or the system, or may hold secrets. Remove it from the plan's writableConfigs, then apply the plan.`,
     );
   }
 }
@@ -610,12 +663,20 @@ interface OpenedFile {
   readonly stat: ConfigFileStat;
 }
 
-/** One file's recovery copy and record, in the recovery folder. */
-function recoveryNames(path: string): { copy: string; record: string } {
-  const key = createHash("sha256").update(path).digest("hex");
+/**
+ * One file's recovery copy and record, in the recovery folder. The name comes from its root too
+ * (plan.md D13), so the same path in the data and in the home folder never shares them.
+ */
+function recoveryNames(root: EntryRoot, path: string): { copy: string; record: string } {
+  const key = createHash("sha256")
+    .update(root === "home" ? `home\0${path}` : path)
+    .digest("hex");
   return { copy: `${key}.copy`, record: `${key}.record` };
 }
 
+const rootOf = (entry: GameConfigEntry): EntryRoot => entry.root ?? "data";
+/** What a reply, an audit entry and a record say of a file's root: nothing for the data. */
+const rootNote = (root: EntryRoot): { root?: "home" } => (root === "home" ? { root } : {});
 const folderOf = (path: string): string => {
   const slash = path.lastIndexOf("/");
   return slash < 0 ? "" : path.slice(0, slash);
@@ -674,7 +735,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
   async function unreadable(root: ConfigRoot, path: string): Promise<Refused> {
     const stat = await files.lstat(root, path).catch(() => undefined);
     if (stat === undefined) return new Refused("owner-mismatch");
-    const name = root === "data" ? path : "A recovery file";
+    const name = root === "recovery" ? "A recovery file" : path;
     return new Refused(
       "owner-mismatch",
       undefined,
@@ -697,7 +758,9 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const code = errorCode(error);
       if (code !== "EACCES" && code !== "EPERM") throw error;
       const folder =
-        root === "recovery" ? "the recovery folder" : folderOf(path) || "the data folder";
+        root === "recovery"
+          ? "the recovery folder"
+          : folderOf(path) || (root === "home" ? "the game user's home folder" : "the data folder");
       throw new Refused(
         "owner-mismatch",
         undefined,
@@ -741,13 +804,13 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
    * to keep; a rollback passes `"drop"`, which removes them once the file is in place.
    */
   async function replace(
-    path: string,
+    { root: from, path }: { root: EntryRoot; path: string },
     current: OpenedFile,
     bytes: Uint8Array,
     recovery: { copy: Uint8Array; record: Uint8Array } | "drop",
   ): Promise<void> {
     const folder = folderOf(path);
-    const names = recoveryNames(path);
+    const names = recoveryNames(from, path);
     const temps = new Map<string, [ConfigRoot, string]>();
     const tempOf = (key: string, root: ConfigRoot, name: string): string => {
       const temp = `${name}.tmp-${randomBytes(8).toString("hex")}`;
@@ -762,10 +825,10 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     let renamed = false;
     try {
       if (recovery !== "drop") await files.prepareRecovery();
-      await removeLeftovers("data", folder, [baseOf(path)]);
+      await removeLeftovers(from, folder, [baseOf(path)]);
       await removeLeftovers("recovery", "", [names.copy, names.record]);
-      const fileTemp = tempOf("file", "data", path);
-      await writeNew("data", fileTemp, bytes, current.stat.mode & 0o777, {
+      const fileTemp = tempOf("file", from, path);
+      await writeNew(from, fileTemp, bytes, current.stat.mode & 0o777, {
         file: path,
         stat: current.stat,
       });
@@ -778,7 +841,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
           0o600,
         );
       }
-      const latest = await files.lstat("data", path);
+      const latest = await files.lstat(from, path);
       const { dev, ino, size, ctimeMs } = current.stat;
       if (
         latest === undefined ||
@@ -791,7 +854,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       }
       await renameTemp("file", path);
       renamed = true;
-      await files.syncFolder("data", folder);
+      await files.syncFolder(from, folder);
       if (recovery === "drop") {
         await files.remove("recovery", names.record);
         await files.remove("recovery", names.copy);
@@ -807,7 +870,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       throw new Refused("write-failed");
     }
     // Read back: a game that wrote the file right after the rename keeps its bytes.
-    const back = await readFile("data", path, "changed-after-write").catch(() => undefined);
+    const back = await readFile(from, path, "changed-after-write").catch(() => undefined);
     if (back === undefined || !sameBytes(back.bytes, bytes))
       throw new Refused("changed-after-write");
   }
@@ -824,7 +887,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     requestId: string | undefined,
     state: GameConfigState,
   ): Promise<GameConfigReadReply> {
-    const current = await readFile("data", entry.path, "missing-file");
+    const current = await readFile(rootOf(entry), entry.path, "missing-file");
     const doc = parseDoc(adapter, current.bytes);
     const reads = adapter.read(doc, entry.fields);
     const fields = entry.fields.map((field): GameConfigReadField => {
@@ -839,6 +902,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       requestId,
       op: "read",
       file: entry.path,
+      ...rootNote(rootOf(entry)),
       format: entry.format,
       adapter: `${adapter.id}@${adapter.version}`,
       revision: revisionOf(current.bytes),
@@ -873,7 +937,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     }
     startChange(entry, state);
     try {
-      const current = await readFile("data", entry.path, "missing-file");
+      const current = await readFile(rootOf(entry), entry.path, "missing-file");
       if (revisionOf(current.bytes) !== request.revision) throw new Refused("stale-revision");
       const doc = parseDoc(adapter, current.bytes);
       const reads = adapter.read(doc, entry.fields);
@@ -902,6 +966,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const record = {
         version: 1,
         file: entry.path,
+        ...rootNote(rootOf(entry)),
         oldSha256: sha256(current.bytes),
         newSha256: sha256(next),
         time: now().toISOString(),
@@ -909,7 +974,10 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
         changed,
       };
       const recordBytes = new TextEncoder().encode(`${JSON.stringify(record)}\n`);
-      await replace(entry.path, current, next, { copy: current.bytes, record: recordBytes });
+      await replace({ root: rootOf(entry), path: entry.path }, current, next, {
+        copy: current.bytes,
+        record: recordBytes,
+      });
       return {
         ok: true,
         requestId,
@@ -923,8 +991,11 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     }
   }
 
-  /** The recovery record of `path`, or `no-recovery` when it isn't one the agent wrote for it. */
-  function parseRecord(bytes: Uint8Array, path: string): { oldSha256: string; newSha256: string } {
+  /** The recovery record of `entry`, or `no-recovery` when it isn't one the agent wrote for it. */
+  function parseRecord(
+    bytes: Uint8Array,
+    entry: GameConfigEntry,
+  ): { oldSha256: string; newSha256: string } {
     let record: unknown;
     try {
       record = JSON.parse(new TextDecoder().decode(bytes));
@@ -933,7 +1004,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     }
     if (
       !isRecord(record) ||
-      record.file !== path ||
+      record.file !== entry.path ||
+      record.root !== rootNote(rootOf(entry)).root ||
       typeof record.oldSha256 !== "string" ||
       !SHA256.test(record.oldSha256) ||
       typeof record.newSha256 !== "string" ||
@@ -954,12 +1026,12 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
   ): Promise<GameConfigChangeReply> {
     startChange(entry, state);
     try {
-      const current = await readFile("data", entry.path, "missing-file");
+      const current = await readFile(rootOf(entry), entry.path, "missing-file");
       if (revisionOf(current.bytes) !== request.revision) throw new Refused("stale-revision");
-      const names = recoveryNames(entry.path);
+      const names = recoveryNames(rootOf(entry), entry.path);
       const record = parseRecord(
         (await readFile("recovery", names.record, "no-recovery")).bytes,
-        entry.path,
+        entry,
       );
       // Only while the file is still exactly what the agent wrote, and the copy what it kept.
       if (sha256(current.bytes) !== record.newSha256) throw new Refused("no-recovery");
@@ -976,7 +1048,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
             JSON.stringify(readOf(before, pointer)) !== JSON.stringify(readOf(after, pointer)),
         );
       audit.pointers = changed;
-      await replace(entry.path, current, copy.bytes, "drop");
+      await replace({ root: rootOf(entry), path: entry.path }, current, copy.bytes, "drop");
       return {
         ok: true,
         requestId,
@@ -995,6 +1067,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const { requestId, op } = headOf(raw);
       const audit: {
         file?: string;
+        root?: "home";
         adapter?: string;
         pointers?: readonly string[];
       } = {};
@@ -1004,13 +1077,16 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
         if (request.op === "patch") {
           audit.pointers = [...request.set.keys()];
         }
-        const entry = entries.find((candidate) => candidate.path === request.file);
+        const entry = entries.find(
+          (candidate) => candidate.path === request.file && rootOf(candidate) === request.root,
+        );
         if (entry === undefined) {
           if (audit.pointers !== undefined) audit.pointers = [];
           throw new Refused("not-granted");
         }
         audit.file = entry.path;
-        checkEntryPath(entry.path);
+        Object.assign(audit, rootNote(request.root));
+        checkEntryPath(entry);
         if (audit.pointers !== undefined) {
           audit.pointers = audit.pointers.filter((pointer) =>
             entry.fields.some((field) => field.pointer === pointer),

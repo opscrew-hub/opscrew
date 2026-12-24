@@ -548,10 +548,13 @@ export function gameAgentManifestVersion(plan: Pick<DeployPlan, "gameServer">): 
 
 /**
  * The typed config grants in words, for the approval note and the design summary (spec FR-8940):
- * each typed file with its format and the fields owners may change. `undefined` without a typed
+ * each typed file with its format and the fields owners may change; a `root: home` file with its
+ * full path on the server (spec FR-8965). `undefined` without a typed
  * entry or without `config-edit`, which alone reads and changes them.
  */
-export function gameAgentTypedConfigLine(plan: Pick<DeployPlan, "gameServer">): string | undefined {
+export function gameAgentTypedConfigLine(
+  plan: Pick<DeployPlan, "app" | "gameServer">,
+): string | undefined {
   const typed = typedGameConfigs(plan);
   if (typed.length === 0 || !gameServerAgentOf(plan)?.allowedActions.includes("config-edit")) {
     return undefined;
@@ -568,7 +571,8 @@ export function gameAgentTypedConfigLine(plan: Pick<DeployPlan, "gameServer">): 
         : `owners may change ${writable.join(", ")}${readOnly === 0 ? "" : `; ${fields(readOnly)} more read-only`}`;
     const stopped =
       entry.requireStopped === true ? " (changed only while the game is stopped)" : "";
-    return `${entry.path} (${entry.format})${stopped}: ${grant}`;
+    const path = entry.root === "home" ? `/srv/gamesrv/${plan.app.name}/${entry.path}` : entry.path;
+    return `${path} (${entry.format})${stopped}: ${grant}`;
   });
   return (
     `Typed game config grants (ADR 0043, 2026-12-16 and 2026-12-24 amendments): config-edit reads the granted fields ` +

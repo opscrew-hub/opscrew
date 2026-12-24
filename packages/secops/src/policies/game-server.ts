@@ -8,6 +8,7 @@ import {
   GAME_CONFIG_BOOLEAN_TEXT_ISSUE,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
+  GAME_CONFIG_ROOTS,
   GAME_CONTROL_HANDLER_IDS,
   GAME_CONTROL_HANDLERS,
   GAME_RCON_DIALECT_IDS,
@@ -17,6 +18,7 @@ import {
   GAME_SERVER_ACTIONS,
   GameConfigFieldSchema,
   type GameConfigFormat,
+  type GameConfigRoot,
   type GameControlHandler,
   type GameControlHandlerId,
   GameControlParamSchema,
@@ -316,6 +318,11 @@ function typedFormat(entry: Record<string, unknown>): GameConfigFormat | undefin
   return GAME_CONFIG_FORMATS.find((format) => format === entry.format);
 }
 
+/** Where a raw entry's path starts: `home` for a typed entry that says so, else the game's data. */
+function entryRoot(entry: Record<string, unknown>): GameConfigRoot {
+  return isTypedEntry(entry) && entry.root === "home" ? "home" : "data";
+}
+
 /** How a block names a `writableConfigs` entry: its path, or its index without one. */
 function entryLabel(entry: Record<string, unknown>, index: number): string {
   return typeof entry.path === "string" ? JSON.stringify(entry.path) : `writableConfigs[${index}]`;
@@ -330,14 +337,17 @@ function tokensOverlap(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * The typed grants' rules (spec FR-8941), one block each: the entries' shape and size (FR-8901,
- * FR-8902, FR-8908), each field's type, limits and pointer (FR-8903, FR-8904), secret-shaped names
+ * FR-8902, FR-8908, FR-8965), each field's type, limits and pointer (FR-8903, FR-8904), secret-shaped names
  * (FR-8905, in XML selectors and packed members too), and read-write fields naming a port, address,
  * command, location or mod (FR-8906).
  * Each block names the fields and says to drop them or make them `read`. The paths (FR-8907) are
  * checked with the legacy ones, against each entry's format. Called only when a typed entry is
  * there, so a plan with only legacy entries gets the findings it always had.
  */
-function typedConfigPolicies(writableConfigs: Array<Record<string, unknown>>): PolicyResult[] {
+function typedConfigPolicies(
+  writableConfigs: Array<Record<string, unknown>>,
+  native: boolean,
+): PolicyResult[] {
   const entryViolations: string[] = [];
   const invalidFields: string[] = [];
   const secretFields: string[] = [];
@@ -354,11 +364,23 @@ function typedConfigPolicies(writableConfigs: Array<Record<string, unknown>>): P
         .some(
           (earlier) =>
             typeof earlier.path === "string" &&
+            entryRoot(earlier) === entryRoot(entry) &&
             normalizeGameRelativePath(earlier.path) === normalized,
         );
       if (repeated) {
         entryViolations.push(
           `${label} repeats an earlier writableConfigs entry; combine its fields into one entry`,
+        );
+      }
+    }
+    if (entry.root !== undefined) {
+      if (!GAME_CONFIG_ROOTS.some((root) => root === entry.root)) {
+        entryViolations.push(
+          `${label} has root ${JSON.stringify(String(entry.root).slice(0, 64))}; use ${GAME_CONFIG_ROOTS.join(" or ")}`,
+        );
+      } else if (!native) {
+        entryViolations.push(
+          `${label} has root: ${entry.root}, which is only for a bare-metal LinuxGSM game (runtime: "linuxgsm"); remove root`,
         );
       }
     }
@@ -791,6 +813,7 @@ export function evaluateGameServerPolicies(
     const issue = gameServerWritableConfigPathIssue(
       rawPath,
       isTypedEntry(entry) ? typedFormat(entry) : undefined,
+      entryRoot(entry),
     );
     if (issue !== undefined) {
       pathViolations.push(`"${rawPath}" (${issue})`);
@@ -833,7 +856,12 @@ export function evaluateGameServerPolicies(
           );
         }
         for (const entry of writableConfigs) {
-          if (typeof entry.path === "string" && gamePathsOverlap(backupDir, entry.path)) {
+          // Backups are in the game's data, so a file in the home folder is never among them.
+          if (
+            typeof entry.path === "string" &&
+            entryRoot(entry) === "data" &&
+            gamePathsOverlap(backupDir, entry.path)
+          ) {
             pathViolations.push(
               `backupLimits.dir "${backupDir}" overlaps writableConfigs path "${entry.path}"`,
             );
@@ -882,7 +910,9 @@ export function evaluateGameServerPolicies(
   );
 
   // 4b. Typed grants (spec FR-8941), only when a typed entry is there.
-  if (hasTyped) results.push(...typedConfigPolicies(writableConfigs));
+  if (hasTyped) {
+    results.push(...typedConfigPolicies(writableConfigs, rawGameServer?.runtime === "linuxgsm"));
+  }
 
   // 4c. Spec FR-9409: no grant names a field or key a linuxgsm.ports target writes, so the agent
   //     never changes a port.

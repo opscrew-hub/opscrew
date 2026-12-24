@@ -5360,6 +5360,10 @@
                         "type": "string",
                         "minLength": 1
                       },
+                      "root": {
+                        "type": "string",
+                        "enum": ["data", "home"]
+                      },
                       "format": {
                         "type": "string",
                         "enum": [
@@ -6029,6 +6033,10 @@
                               "path": {
                                 "type": "string",
                                 "minLength": 1
+                              },
+                              "root": {
+                                "type": "string",
+                                "enum": ["data", "home"]
                               },
                               "format": {
                                 "type": "string",

@@ -731,6 +731,9 @@ runs:
   Reforger file is `serverfiles/armarserver_config.json` in Docker. For a bare-metal game,
   `opscrew/declared.yaml` refuses a path that begins with `serverfiles/`, `worldDir` and
   `buildMarkerPath` included, and names the path to write instead.
+- **`root: home`** is for a bare-metal game that keeps its settings outside `serverfiles`, in its
+  user's home folder (see [Files in the home folder](#files-in-the-home-folder)). Without it, or
+  with `root: data`, the path starts as above.
 - **Where the grants come from.** On bare-metal LinuxGSM,
   [`opscrew/declared.yaml`](declared-app.md#game) can grant files in one of two fields, never both.
   `game.writableConfigs` replaces only the plan's list and allows `config-edit`; the agent's other
@@ -740,7 +743,7 @@ runs:
   approve grants them.
 - **What the approval shows.** The approval note and a line of the design summary list every
   typed file with its format and the fields owners may change, and say which files change only
-  while the game is stopped.
+  while the game is stopped. A file with `root: home` is listed with its full path on the server.
 - **`format`** must fit the path's extension (see [Formats](#formats)).
 - **`type`** and its limits:
   - `string` needs `maxLength`, 1 to 256 bytes of UTF-8, and may list up to 32 `enum` values of up
@@ -757,6 +760,36 @@ runs:
   [Restarts and files the game rewrites](#restarts-and-files-the-game-rewrites)).
 - **Limits:** at most 8 typed files per plan and 50 fields per file, and all of `writableConfigs`
   under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above).
+
+### Files in the home folder
+
+Some games write their settings in their user's home folder instead of the game's own: Euro Truck
+Simulator 2 in `.local/share`, Project Zomboid in `Zomboid`, Don't Starve Together in `.klei`. On
+bare-metal LinuxGSM that is `/srv/gamesrv/<app>`, and a typed entry with `root: home` grants one
+exact file there:
+
+```yaml
+writableConfigs:
+  - root: home
+    path: .local/share/Euro Truck Simulator 2/server_config.sii
+    format: sii
+    fields:
+      - { pointer: /server_config/max_players, type: integer, min: 1, max: 8 }
+```
+
+- **The path** is relative to `/srv/gamesrv/<app>`. Its folders' names may hold single spaces; the
+  file's own name may not.
+- **Refused:** `serverfiles` (leave `root` out for the game's data), `lgsm`, `config-lgsm`, `log`,
+  `backups`, `game-backups` and every name at the top that starts with `opscrew` or `.opscrew`; any
+  folder that starts with `.`, except inside `.config`, `.local/share` and `.klei`; the system's own
+  settings, such as `.config/systemd`, `.config/environment.d`, `.config/tmux` and
+  `.config/autostart`; and everything a path in the game's data refuses.
+- **The same checks apply** as in the game's data: links, owner, size, atomic writes and the
+  recovery copy.
+- **Requests name the root.** Send `"root": "home"` beside `file` in every read, patch and rollback.
+  Without it the agent looks for the path in the game's data and answers `not-granted`. A read
+  reply and the action log carry `"root": "home"` for such a file, and no `root` for others.
+- **Not for** `allowedKeys` entries, nor in Docker, where every path starts in `dataDir`.
 
 ### Formats
 
@@ -906,7 +939,8 @@ The reply lists every granted field of that file, in the plan's order, and nothi
 ```
 
 `"runsOtherFiles": true` is there only for a `cvars` file with an `exec` line (see
-[Formats](#formats)).
+[Formats](#formats)), and `"root": "home"` only for a file in the [home
+folder](#files-in-the-home-folder), whose requests name it too.
 
 A field's `state` is one of:
 
@@ -1008,7 +1042,7 @@ restart is needed. It never holds a value.
 | `stale-revision` | The file changed since you read it, or the agent restarted. | Read it again, then repeat the change. |
 | `bad-request` | The request's shape is wrong (see Strict shapes above). | Fix the request, then send it again. |
 | `missing-file` | The file doesn't exist. | Start the game once so it writes its config, then try again. |
-| `path-escape` | The path leaves the data folder, passes through a link, or names a file LinuxGSM or the system reads. | Make every folder on the way a real folder, or remove the entry from the plan. |
+| `path-escape` | The path leaves the folder it starts in, passes through a link, or names a file LinuxGSM or the system reads, or with `root: home` one that is no game's settings. | Make every folder on the way a real folder, or remove the entry from the plan. |
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
 | `too-large` | The file is over 1 MiB. | Make it smaller by hand, then try again. |
@@ -1069,7 +1103,8 @@ agent never shows or changes it.
     so no grant can name it. The data helper creates it at the first patch, as `gamesrv-<app>`,
     with mode `0700` and files `0600`.
   - Each file's copy is `<hash>.copy` with its record `<hash>.record`, where `<hash>` is the
-    SHA-256 of the file's path.
+    SHA-256 of the file's path, and for a file with `root: home` of `home`, a NUL character and the
+    path, so two files with the same path never share a copy.
 - **When the grants or the agent go,** the folder stays where it is. Its copies are bytes of the
   same files, with the same owner, on the same disk, so they add no exposure. It goes when
   the folder holding it goes:

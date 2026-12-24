@@ -24,6 +24,11 @@ const TYPED_BOUNDS = String.raw`${TYPED_FORMATS}
 const CONFIG_POINTER = /^(?:\/[\x20\x21\x23-\x5b\x5d-\x7e]*){1,8}$/;
 const CONFIG_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 const typedEntry = (cfg) => Object.hasOwn(cfg, "fields");
+const configRoot = (cfg) => cfg.root ?? "data";
+// Where a typed entry's path may lead: in the game user's home folder, only to a game's settings.
+const typedPath = (cfg) => configRoot(cfg) === "home"
+  ? typeof cfg.path === "string" && globalThis.OpsCrewGameConfig.isHomeConfigPath(cfg.path)
+  : relative(cfg.path) && !NOT_GAME_FILE.test(cfg.path);
 
 function validTypedField(f, format) {
   const int = (n) => Number.isSafeInteger(n);
@@ -44,7 +49,8 @@ function validTypedField(f, format) {
 
 // The manifest spells out every field's access (plan-schema's parsed output): none is assumed.
 function validTypedConfig(cfg) {
-  return Object.keys(cfg).every((key) => ["path", "format", "fields", "requireStopped"].includes(key)) &&
+  return Object.keys(cfg).every((key) => ["path", "root", "format", "fields", "requireStopped"].includes(key)) &&
+    ["data", "home"].includes(configRoot(cfg)) &&
     Object.hasOwn(CONFIG_FORMATS, cfg.format) &&
     CONFIG_FORMATS[cfg.format].some((extension) => cfg.path.toLowerCase().endsWith(extension)) &&
     (cfg.requireStopped === undefined || typeof cfg.requireStopped === "boolean") &&
@@ -53,15 +59,16 @@ function validTypedConfig(cfg) {
 }
 `;
 
-/** At most 8 typed files, each path granted once (spec FR-8908). */
+/** At most 8 typed files, each file granted once (spec FR-8908). */
 const TYPED_LIMITS = String.raw`    requireSafe(b.writableConfigs.filter(typedEntry).length <= 8 &&
-      new Set(b.writableConfigs.map((cfg) => cfg.path)).size === b.writableConfigs.length);
+      new Set(b.writableConfigs.map((cfg) => configRoot(cfg) + ":" + cfg.path)).size === b.writableConfigs.length);
 `;
 
 /**
  * The game user's side of a typed request (spec FR-8934): it loads the root-owned bounds again,
- * runs the edit core under `serverfiles` and keeps the recovery copy outside it. The agent sends
- * the revision key on standard input; the helper never sees the agent's token.
+ * runs the edit core under `serverfiles`, or for `root: home` files in the home folder (FR-8965),
+ * and keeps the recovery copy where no grant reaches. The agent sends the revision key on standard
+ * input; the helper never sees the agent's token.
  */
 const TYPED_DATA = String.raw`
 async function editTyped(data, b, input) {
@@ -73,6 +80,7 @@ async function editTyped(data, b, input) {
     entries: b.writableConfigs.filter(typedEntry),
     files: nodeConfigFiles({
       dataRoot: data,
+      homeRoot: path.dirname(data),
       recoveryRoot: path.join(path.dirname(data), ${JSON.stringify(NATIVE_CONFIG_RECOVERY_DIR)}),
     }),
     revisionKey: Buffer.from(input.revisionKey, "hex"),
@@ -189,10 +197,10 @@ function validateDataBounds(b) {
   const actions = b.allowedActions;
   if (actions.includes("config-edit")) {
     requireSafe(Array.isArray(b.writableConfigs) && b.writableConfigs.length &&
-      b.writableConfigs.every((cfg) => relative(cfg.path) && !NOT_GAME_FILE.test(cfg.path) &&
-${typed ? "        (typedEntry(cfg) ? validTypedConfig(cfg) :\n" : ""}        /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
+      b.writableConfigs.every((cfg) => ${typed ? "typedEntry(cfg) ? typedPath(cfg) && validTypedConfig(cfg) :\n        " : ""}relative(cfg.path) && !NOT_GAME_FILE.test(cfg.path) &&
+        /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
         Array.isArray(cfg.allowedKeys) && cfg.allowedKeys.length &&
-        cfg.allowedKeys.every((key) => typeof key === "string" && CONFIG_KEY.test(key))${typed ? ")" : ""}));
+        cfg.allowedKeys.every((key) => typeof key === "string" && CONFIG_KEY.test(key))));
 ${typed ? TYPED_LIMITS : ""}  }
   const validSpace = (mb) => Number.isSafeInteger(mb) && mb >= 100;
   if (actions.includes("world-backup") || actions.includes("game-update")) {

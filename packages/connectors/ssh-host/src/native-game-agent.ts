@@ -33,6 +33,7 @@ export interface DesiredNativeAgent {
  */
 const typedConfigSchema = z.strictObject({
   path: z.string().min(1),
+  root: z.enum(["data", "home"]).optional(),
   format: z.enum([
     "json",
     "ini",

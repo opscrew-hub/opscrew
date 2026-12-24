@@ -1,6 +1,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  gameConfigRoot,
   gameServerAgentOf,
   ghcrImageFor,
   linuxGsmOf,
@@ -230,6 +231,12 @@ export function deploySections(
             ...(agent.allowedActions.includes("config-edit")
               ? [
                   `Edit only approved keys in existing key=value files under \`/srv/gamesrv/${plan.app.name}/serverfiles\`. The game user writes these files.`,
+                  ...(agent.writableConfigs ?? [])
+                    .filter((entry) => gameConfigRoot(entry) === "home")
+                    .map(
+                      ({ path }) =>
+                        `The plan also grants fields of \`/srv/gamesrv/${plan.app.name}/${path}\`, in the game user's home folder.`,
+                    ),
                 ]
               : []),
             ...(agent.worldDir &&

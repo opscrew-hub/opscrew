@@ -261,7 +261,7 @@ const TYPED_ROUTES = `
 const CONFIG_REVISION_KEY = randomBytes(32);
 // A config-edit request's own keys: the typed ones, and the legacy path and updates, which the
 // edit core refuses beside op. Any other key of the message (its envelope) stays here.
-const CONFIG_REQUEST_KEYS = ["action", "op", "file", "revision", "set", "path", "updates"];
+const CONFIG_REQUEST_KEYS = ["action", "op", "file", "root", "revision", "set", "path", "updates"];
 const TYPED_OPS = ["read", "patch", "rollback"];
 const configEditors = new WeakMap();
 
@@ -298,7 +298,9 @@ async function handleTypedConfig(bounds, request, requestId, info) {
   for (const key of CONFIG_REQUEST_KEYS) {
     if (Object.hasOwn(request, key)) typed[key] = request[key];
   }
-  const entry = typedConfigEntries(bounds).find((candidate) => candidate.path === request.file);
+  // Every file here is in the game's data: a request for another root finds none.
+  const entry = (request.root ?? "data") !== "data" ? undefined
+    : typedConfigEntries(bounds).find((candidate) => candidate.path === request.file);
   const file = entry === undefined ? {} : { file: entry.path };
   if ((op === "patch" || op === "rollback") && updateInFlight) {
     appendAudit({ requestId, action: "config-edit", op, ...file, outcome: "refused", code: "busy" });

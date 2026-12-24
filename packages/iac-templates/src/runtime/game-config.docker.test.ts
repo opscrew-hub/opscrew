@@ -114,6 +114,8 @@ const GRANT = {
 };
 /** The fixture's grant and one of each format #565 added: the 8 typed files a plan may grant. */
 const GRANTS = [GRANT, ...FORMAT_FILES.map(({ grant }) => grant)];
+/** The format whose file the native game keeps in its user's home folder (`root: home`, T8918). */
+const HOME_FORMAT = "sii";
 const READ_FIELDS = [
   {
     pointer: "/game/name",
@@ -164,7 +166,9 @@ function nativePlan(): DeployPlan {
         enabled: true,
         console: "linuxgsm",
         allowedActions: ["status", "config-edit"],
-        writableConfigs: GRANTS,
+        writableConfigs: GRANTS.map((grant) =>
+          grant.format === HOME_FORMAT ? { ...grant, root: "home" } : grant,
+        ),
       },
     },
   });
@@ -268,6 +272,8 @@ interface Runtime {
   /** The granted file and its folder, as the agent's container sees them. */
   file: string;
   folder: string;
+  /** The native game user's home folder, where the `root: home` grant's file is. */
+  home?: string;
   recovery: string;
   audit: string;
   /** `uid:gid` of the user that writes the file. */
@@ -406,26 +412,30 @@ function scenario(
     it.each(FORMAT_FILES)(
       "reads, patches and rolls back a $grant.format file, changing only the granted values",
       async ({ grant, text, set, patched, runsOtherFiles }) => {
+        const inHome = grant.format === HOME_FORMAT && rt.home !== undefined;
+        const root = inHome ? { root: "home" } : {};
         const file = grant.path;
-        const own = `${rt.folder}/${file}`;
+        const folder = inHome ? rt.home : rt.folder;
+        const own = `${folder}/${file}`;
         const expectBytes = (bytes: string) => {
           expect(bytesOf(rt.container, own)).toBe(bytes);
           expect(ownerOf(rt.container, own)).toBe(`${rt.owner}:644`);
-          expect(namesIn(rt.container, `${rt.folder}/formats`)).toEqual(FORMAT_NAMES);
+          expect(namesIn(rt.container, `${folder}/formats`)).toEqual(FORMAT_NAMES);
         };
-        const read = await ask("read", { file });
+        const read = await ask("read", { file, ...root });
         expect(read).toMatchObject({
           ok: true,
           file,
+          ...root,
           format: grant.format,
           adapter: `${grant.format}@1`,
           fields: grant.fields.map(({ pointer }) => ({ pointer, state: "set" })),
         });
         expect(read.runsOtherFiles).toBe(runsOtherFiles ? true : undefined);
-        const patch = await ask("patch", { file, revision: read.revision, set });
+        const patch = await ask("patch", { file, ...root, revision: read.revision, set });
         expect(patch).toMatchObject({ ok: true, changed: Object.keys(set) });
         expectBytes(patched);
-        const rollback = await ask("rollback", { file, revision: patch.revision });
+        const rollback = await ask("rollback", { file, ...root, revision: patch.revision });
         expect(rollback).toMatchObject({ ok: true, revision: read.revision });
         expectBytes(text);
         expect(namesIn(rt.container, rt.recovery)).toEqual([]);
@@ -666,6 +676,8 @@ install -d -m 0755 -o ${user} -g ${user} ${home}/serverfiles
 install -m 0644 -o ${user} -g ${user} /t/${ARMA} ${home}/serverfiles/${ARMA}
 install -d -m 0755 -o ${user} -g ${user} ${home}/serverfiles/formats
 install -m 0644 -o ${user} -g ${user} /t/formats/* ${home}/serverfiles/formats/
+install -d -m 0755 -o ${user} -g ${user} ${home}/formats
+install -m 0644 -o ${user} -g ${user} /t/formats/* ${home}/formats/
 install -d -m 0755 -o root -g root /etc/opscrew /etc/opscrew/game-agent ${agentDir} /usr/local/libexec /opt/t8912
 install -m 0644 -o root -g root /t/agent.mjs ${agentDir}/agent.mjs
 install -m 0644 -o root -g root /t/bounds.json ${agentDir}/bounds.json
@@ -686,6 +698,7 @@ install -m 0600 -o deploy -g deploy /t/credentials /srv/apps/${app}/game-agent.e
     container,
     file: `${home}/serverfiles/${ARMA}`,
     folder: `${home}/serverfiles`,
+    home,
     recovery: `${home}/.opscrew-config-recovery`,
     audit: `/srv/apps/${app}/game-agent.audit.jsonl`,
     owner: ids(user),
