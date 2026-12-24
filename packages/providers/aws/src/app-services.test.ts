@@ -287,3 +287,109 @@ describe("which values SSM holds (#540)", () => {
     expect(asked.map((body) => body.WithDecryption)).toEqual([false, false]);
   });
 });
+
+describe("the variables of the running app on AWS (#540)", () => {
+  const app = { region: "eu-central-1", appName: "shop", environment: "prod" };
+
+  /** AWS as `answers` has it: by the API's operation, or by the path of a GET. */
+  function running(answers: (operation: string, body: Record<string, unknown>) => unknown) {
+    const literals: string[] = [];
+    const asked: string[] = [];
+    const fetch: FetchLike = async (url, init) => {
+      const target = new Headers(init?.headers as Record<string, string>).get("x-amz-target");
+      const operation = target?.split(".").at(-1) ?? new URL(url).pathname;
+      asked.push(operation);
+      const found = answers(operation, JSON.parse(String(init?.body ?? "") || "{}"));
+      return typeof found === "string"
+        ? new Response(JSON.stringify({ __type: found }), {
+            // Lambda's API says it by the status alone.
+            status: found === "ResourceNotFoundException" ? 404 : 400,
+          })
+        : answer(JSON.stringify(found));
+    };
+    const connector = createAwsConnector({ fetch, env, redactor: redactor(literals) });
+    return { connector, literals, asked };
+  }
+
+  it("come from the task definitions of the web service and the workers on ECS", async () => {
+    // A revision made by hand in the console, over the one 0.2.17's deploy registered.
+    const web = {
+      environment: [
+        { name: "DATABASE_URL", value: PASSWORD },
+        { name: "MAIL_KEY", value: "not-asked-for" },
+        { name: "QUEUE", value: "web" },
+        { name: "EMPTY", value: "" },
+      ],
+      secrets: [
+        {
+          name: "APP_SECRET",
+          valueFrom: "arn:aws:ssm:eu-central-1:1:parameter/opscrew/shop/prod/APP_SECRET",
+        },
+        { name: "MINE", valueFrom: "arn:aws:ssm:eu-central-1:1:parameter/mine" },
+      ],
+    };
+    const worker = { environment: [{ name: "QUEUE", value: "worker" }] };
+    const { connector, literals } = running((operation, body) =>
+      operation === "DescribeServices"
+        ? {
+            services: (body.services as string[]).map((serviceName) => ({
+              serviceName,
+              status: "ACTIVE",
+              taskDefinition: `arn:${serviceName}:7`,
+            })),
+          }
+        : {
+            taskDefinition: {
+              containerDefinitions: [String(body.taskDefinition).includes("mailer") ? worker : web],
+            },
+          },
+    );
+    const where = { ...app, computeKind: "ecs-fargate", workers: ["mailer"] };
+    expect(await connector.runningVariables?.(where)).toEqual([
+      "DATABASE_URL",
+      "MAIL_KEY",
+      "QUEUE",
+      "MINE",
+    ]);
+    // The web process and the worker disagree on QUEUE, so neither is the app's value.
+    const names = ["QUEUE", "MINE", "EMPTY"];
+    expect(
+      await connector.earlierSecrets?.({ ...where, names, overridden: ["DATABASE_URL"] }),
+    ).toEqual([{ name: "DATABASE_URL", value: PASSWORD }]);
+    expect(literals).toContain(PASSWORD);
+  });
+
+  it("come from the running deployment on Lightsail, whose stored ones are the deploy's", async () => {
+    const { connector } = running(() => ({
+      containerServices: [
+        { currentDeployment: { containers: { app: { environment: { A: "1", B: "2" } } } } },
+      ],
+    }));
+    const where = { ...app, computeKind: "lightsail-containers" };
+    expect(await connector.runningVariables?.(where)).toEqual(["A", "B"]);
+    expect(await connector.earlierSecrets?.({ ...where, names: ["A"], overridden: ["B"] })).toEqual(
+      [{ name: "A", value: "1" }],
+    );
+  });
+
+  it("come from the function's settings on Lambda, without where it reads its secrets", async () => {
+    const { connector, asked } = running(() => ({
+      Environment: { Variables: { OPSCREW_SSM_PARAMETER_PATH: "/opscrew/shop/prod", A: "1" } },
+    }));
+    const where = { ...app, computeKind: "lambda-web" };
+    expect(await connector.runningVariables?.(where)).toEqual(["A"]);
+    expect(asked).toEqual(["/2015-03-31/functions/opscrew-shop-prod/configuration"]);
+  });
+
+  it.each([
+    ["ecs-ec2", "ClusterNotFoundException"],
+    ["lightsail-containers", "NotFoundException"],
+    ["lambda-web", "ResourceNotFoundException"],
+  ])("are none where nothing runs on %s, and a refusal is said", async (computeKind, missing) => {
+    const where = { ...app, computeKind };
+    expect(await running(() => missing).connector.runningVariables?.(where)).toEqual([]);
+    await expect(
+      running(() => "AccessDeniedException").connector.runningVariables?.(where),
+    ).rejects.toThrow(/HTTP 400/);
+  });
+});

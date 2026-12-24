@@ -491,6 +491,45 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
     await expect(denied.storedSecrets?.({ ...app, names: ["A"] })).rejects.toThrow(/HTTP 403/);
   });
 
+  it("reads what the user set on the service, and says the names of the rest", async () => {
+    // As `gcloud run services update --update-env-vars` and the console leave it.
+    const env = [
+      { name: "DATABASE_URL", value: PASSWORD },
+      { name: "MAIL_KEY", value: "not-asked-for" },
+      { name: "EMPTY", value: "" },
+      { name: "MINE", valueSource: { secretKeyRef: { secret: "mine", version: "latest" } } },
+      {
+        name: "KEY",
+        valueSource: { secretKeyRef: { secret: "opscrew_shop_prod_KEY", version: "latest" } },
+      },
+    ];
+    const { connector, literals } = connect(() => ({
+      body: { template: { containers: [{ env }] } },
+    }));
+    const names = ["EMPTY"];
+    const overridden = ["DATABASE_URL", "KEY"];
+    expect(await connector.earlierSecrets?.({ ...app, names, overridden })).toEqual([
+      { name: "DATABASE_URL", value: PASSWORD },
+    ]);
+    expect(literals).toContain(PASSWORD);
+    const running = { ...app, computeKind: "cloud-run" };
+    // Neither an empty one, nor one that reads where OpsCrew keeps it now.
+    expect(await connector.runningVariables?.(running)).toEqual([
+      "DATABASE_URL",
+      "MAIL_KEY",
+      "MINE",
+    ]);
+    const none = connect(() => ({ status: 404 })).connector;
+    expect(await none.runningVariables?.(running)).toEqual([]);
+  });
+
+  it("makes a server only after what tells it from an earlier OpsCrew's", () => {
+    const { target } = design(["postgres"]);
+    expect(render(onServer(target))("compute.tf")).toContain(
+      "depends_on = [google_project_iam_member.deploy_reads_project]",
+    );
+  });
+
   it("reads what the running app still has under an earlier name, and hides it", async () => {
     const ref = (name: string, secret: string) => ({
       name,
@@ -512,6 +551,7 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
     );
     const names = ["PLAIN", "DATABASE_URL", "KEY", "EMPTY"];
     expect(await connector.earlierSecrets?.({ ...app, names })).toEqual([
+      { name: "PLAIN", value: "x" },
       { name: "DATABASE_URL", value: PASSWORD },
     ]);
     expect(literals).toContain(PASSWORD);

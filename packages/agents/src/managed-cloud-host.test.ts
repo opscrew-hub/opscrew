@@ -245,6 +245,20 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
       expect(settings()).toContain("redis://queue.example.com");
     });
 
+    it("keeps what that terminal named in a run that only planned", async () => {
+      const { deps, settings, provision } = await earlier(undefined, {
+        DATABASE_URL: OWN,
+        REDIS_URL: "redis://queue.example.com",
+      });
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).not.toContain("example.com");
+      const { DATABASE_URL: _url, REDIS_URL: _redis, ...env } = deps.env;
+      Object.assign(deps, { env });
+      await provision();
+      expect(settings()).toContain(OWN);
+      expect(settings()).toContain("redis://queue.example.com");
+    });
+
     it("gives no new password to it", async () => {
       const { deps, engine, provision, readPlan } = await earlier({
         APP_SECRET,
