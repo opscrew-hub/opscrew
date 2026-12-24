@@ -747,6 +747,19 @@ describe.skipIf(!SH_AVAILABLE)("a list that somebody ended by running the app", 
       "An earlier restore left db partly changed. If somebody ran the app after that restore, this also replaces everything it wrote there since. To keep that instead, refuse this, start the app's container in Portainer, then run `opscrew restart`.",
     );
   });
+
+  it("is bound into that approval's hash, so one given before the app ran does not count", async () => {
+    const hash = async (change: (s: Setup) => void) => {
+      const s = await ran();
+      change(s);
+      await s.restore(FIRST);
+      return s.world.handler.requests.at(-1)?.planHash;
+    };
+    const known = await hash(() => {});
+    expect(known).toMatch(/^[0-9a-f]{64}$/);
+    expect(await hash(() => {})).toBe(known);
+    expect(await hash(replace)).not.toBe(known);
+  });
 });
 
 describe.skipIf(!SH_AVAILABLE)("a copy that ends with exit 3", () => {
