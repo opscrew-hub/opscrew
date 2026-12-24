@@ -2544,8 +2544,8 @@ async function provisionFlow(
   // it, or, after a first apply that made it and stopped before it was recorded, when this run
   // records the deployment's first apply (031 US4).
   const created = createsServer(applied.plan?.changes ?? [], profile);
-  const firstRecord =
-    plan.deployment.lastApplyAt === undefined && (applied.applied || applyUnrecorded);
+  const firstApply = plan.deployment.lastApplyAt === undefined;
+  const firstRecord = firstApply && (applied.applied || applyUnrecorded);
   const setupFee =
     isCloudTarget(plan.target) && ((applied.applied && created) || firstRecord)
       ? await setupFeeOf(
@@ -3254,6 +3254,9 @@ async function provisionFlow(
     ...cloudflareHash,
     applied: applied.applied,
     ...(host !== undefined ? { hostPlanHash: host.hash, hostApplied: host.applied } : {}),
+    ...((applied.applied && created) || (firstApply && host?.applied === true)
+      ? { newServer: true }
+      : {}),
     ...(machines.length > 0 ? { runnerHostPlanHashes: machines.map((m) => m.hash) } : {}),
     ...serverHashes(serverPlans),
     ...(previewsHost !== undefined

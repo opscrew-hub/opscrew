@@ -1,13 +1,13 @@
 ---
 name: opscrew-troubleshoot
-description: Find out why an app OpsCrew deployed is failing, slow or using too much, from its status, resource figures, alerts and logs, all read-only with secrets masked, and when a recent release is the cause, how to roll it back (with `opscrew_rollback` in a dialog, or in the terminal); with self-hosted monitoring on, how to open its Grafana dashboards and what each shows; and what to change (a larger or smaller server, backups, security updates, tokens about to expire), each proposal with its figures and price. Use when the user asks "why is my app failing?", "why is it down?", "it's slow", "how much memory (or CPU, or disk) does it use?", "undo the last release", "roll back", "how do I see the logs (or figures) of last week?", "open Grafana", "is monitoring working?", "is it the right size?", "can it cost less?", "what should I change?", or about an OpsCrew alert issue.
+description: Find out why an app OpsCrew deployed is failing, slow or using too much, from its status, resource figures, alerts and logs, all read-only with secrets masked, and when a recent release is the cause, how to roll it back (with `opscrew_rollback` in a dialog, or in the terminal); with self-hosted monitoring on, how to open its Grafana dashboards and what each shows; and what to change (a larger or smaller server, backups, security updates, tokens about to expire), each proposal with its figures and price. Use when the user asks "why is my app failing?", "why is it down?", "it's slow", "how much memory (or CPU, or disk) does it use?", "undo the last release", "roll back", "how do I see the logs (or figures) of last week?", "open Grafana", "is monitoring working?", "is it the right size?", "how fast is my server?", "can it cost less?", "what should I change?", or about an OpsCrew alert issue.
 ---
 
 # Troubleshooting with OpsCrew
 
 The tools here only read, and change nothing on the server, in the Portainer or on Cloudflare,
-except `opscrew_rollback` and `opscrew_restore` (below): they change the app only after the user
-approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try to recover them.
+except `opscrew_rollback`, `opscrew_restore` and `opscrew_benchmark` (below): they run only after the
+user approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try to recover them.
 
 1. **Status first.** Call `opscrew_status` (with `app` and `environment` when the repository has
    several). Read, in this order:
@@ -82,6 +82,24 @@ monitoring, else one reading), its monthly price before and after, and how to ap
   user wants to know whether the server could be cheaper.
 - What it couldn't read is listed with why (a missing token, a server out of reach): say so rather
   than guessing.
+
+## How fast is the server: benchmark
+
+Call `opscrew_benchmark` when the user asks "how fast is my server?", "is this server good enough
+for my database (or game)?" or "is the provider slowing me down?", or when `opscrew_advise` and the
+figures in `opscrew_status` don't explain a slow app. It measures the CPU, memory, disk and a
+throwaway copy of each database, cache or queue there.
+
+- **Say first** that it takes about five minutes or more, and that the apps on the server stay
+  online but answer more slowly meanwhile. The user approves the plan in OpsCrew's dialog.
+- **Set `internet` only when the user asks for the internet speed:** M-Lab publishes that result
+  with the server's public IP address. The dialog says so too.
+- **Explain the figures with the report's own sentences.** It gives no grades, because no official
+  limits exist: don't call a figure good or bad on your own, or compare it with other providers from
+  memory.
+- When the call is cut off, the run goes on: call the tool again for its report. In a terminal it is
+  `npx opscrew benchmark`; `--stop` ends it and removes everything it brought.
+- A command that refuses because a benchmark runs says when it is planned to end: wait, or stop it.
 
 ## A release that deploys fine but is wrong
 

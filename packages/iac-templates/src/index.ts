@@ -202,6 +202,7 @@ export {
 } from "./runtime/game-agent";
 export { renderGameAgentScript } from "./runtime/game-agent-script";
 export {
+  appHealthcheck,
   commandHealthStartPeriodSeconds,
   commandHealthWaitSeconds,
 } from "./runtime/healthcheck";

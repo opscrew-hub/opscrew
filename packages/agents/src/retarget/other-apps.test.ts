@@ -2,7 +2,14 @@ import { findExecutable } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordServerAddress } from "../shared/server-record";
-import { firstAppLook, moveHarness, SERVER_IPV4, secondAppRecord } from "../testing";
+import {
+  BENCHMARK_START,
+  BenchmarkTestServer,
+  firstAppLook,
+  moveHarness,
+  SERVER_IPV4,
+  secondAppRecord,
+} from "../testing";
 import { caught, everythingPrinted, run } from "./__fixtures__/assert";
 
 /** A live Hetzner deployment whose server holds `records` (or fails to be inspected). */
@@ -57,6 +64,21 @@ describe.skipIf(!findExecutable("git"))(
       const skipped = await harness({ fails: new Error("unreachable") });
       expect(await run(skipped, { skipOtherAppsCheck: true })).toMatchObject({ step: "switched" });
       expect(skipped.reporter.text()).toContain("going on as you asked");
+    });
+
+    it("refuses to start the move while a benchmark is at work there (FR-10608)", async () => {
+      const h = await moveHarness();
+      const server = new BenchmarkTestServer();
+      server.working = { run: "0123456789ab", written: 1, ends: BENCHMARK_START };
+      h.services.remote = server.remote;
+      const mark = h.events.length;
+      const error = await caught(run(h));
+      expect(error.message).toContain(
+        "The benchmark 0123456789ab is at work on the server, so OpsCrew does not move the app now.",
+      );
+      expect(h.events.slice(mark)).toEqual([]);
+      expect(h.handler.requests).toEqual([]);
+      expect((await readArtifact("plan", h.paths.files.plan)).retarget).toBeUndefined();
     });
 
     it("doesn't look again once a move is under way", async () => {

@@ -90,6 +90,7 @@ describe("opscrew program", () => {
       "workflows",
       "wordpress",
       "game",
+      "benchmark",
     ]) {
       expect(ctx.output).toMatch(new RegExp(`^\\s+${name}\\b`, "m"));
     }

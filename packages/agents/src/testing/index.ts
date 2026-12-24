@@ -4,6 +4,7 @@
  * nothing here reaches the network, a real server or a real cloud.
  */
 export * from "./addons";
+export * from "./benchmark";
 export * from "./bucket-move";
 export * from "./catalog";
 export * from "./cloudflare-move";

@@ -11,6 +11,7 @@ import {
   onOneServer,
   readArtifact,
 } from "@opscrew/plan-schema";
+import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hostingFolder } from "../hosting/provision-plans";
@@ -92,8 +93,9 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
 /**
  * Stops (`PHASE_PRECONDITION`, nothing changed) before `what` (`take a snapshot`) while a move runs
  * (to another target, `opscrew retarget`, or of a service between the app's servers) or a run of
- * the environment's deploy workflow is queued or in progress, naming it. This computer without the
- * local runner deploys only through `opscrew provision`, whose lock the script waits for.
+ * the environment's deploy workflow is queued or in progress, naming it, or a benchmark is at work
+ * on one of the app's servers. This computer without the local runner deploys only through
+ * `opscrew provision`, whose lock the script waits for.
  * `opens`: `opscrew maintenance off`, the only way out of a closed app, so a service's move doesn't
  * stop it, nor GitHub when it can't say whether a deploy runs: `opens` is then called with the reason,
  * and the lock on each server keeps the two apart only while a step of either runs there.
@@ -121,7 +123,17 @@ export async function requireNoDeployOrMove(
       },
     );
   }
-  if (!deploysOnTheirOwn(plan)) return;
+  if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what, o);
+  await refuseBesideBenchmark(deps, plan, what, { services });
+}
+
+/** The part of {@link requireNoDeployOrMove} that asks GitHub. */
+async function requireNoDeploy(
+  run: SnapshotRun,
+  what: string,
+  o: { opens?: (why: string) => void },
+): Promise<void> {
+  const { deps, plan, environment, services } = run;
   const { owner, repo } = await githubCoordinates(gitClient(deps));
   const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
   if (!api) {
