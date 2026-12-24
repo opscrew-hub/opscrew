@@ -312,12 +312,12 @@ describe("the app on a Compute Engine server (#540)", () => {
 import base64, http.server, io, json, os, socket, subprocess, sys, threading, time, urllib.request
 calls = []
 asked = []
-answers = ${JSON.stringify(answers)}
+replies = ${JSON.stringify(answers)}
 looks = [0]
 clock = [0.0]
 class App(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        status = answers[min(len(asked), len(answers) - 1)]
+        status = replies[min(len(asked), len(replies) - 1)]
         asked.append(self.path)
         if status == "none": return
         self.send_response(status)

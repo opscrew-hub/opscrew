@@ -30,6 +30,8 @@ export interface RenderGcpWorkflowInput {
   readonly dockerfile?: string;
   /** Values the image's build reads and a browser gets anyway, by name. */
   readonly buildArgs?: Readonly<Record<string, string>>;
+  /** The app's health route, which a deploy to a Compute Engine server asks (default: `/health`). */
+  readonly healthPath?: string;
   /** The app's variables whose values Secret Manager holds, by name. */
   readonly secretNames?: readonly string[];
   /** The app's plain settings, on Cloud Run. */
@@ -49,6 +51,17 @@ function variableName(name: string): string {
     );
   }
   return name;
+}
+
+/** The app's health route, once it can't leave the quotes of the server's command. */
+function checkedHealthPath(healthPath = "/health"): string {
+  if (!/^\/[\w.~!$&()*+,;=:@%/?-]*$/.test(healthPath)) {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `The deploy can't ask the app's health route ${JSON.stringify(healthPath)}: it must start with a slash and hold no spaces, quotes or braces. Fix app.healthPath in opscrew/plan.yaml and try again.`,
+    );
+  }
+  return healthPath;
 }
 
 function yamlString(value: string): string {
@@ -136,6 +149,7 @@ export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedC
           REGION: ${yamlString(input.target.region)}
           PROJECT_ID: \${{ vars.${projectIdVar} }}
           IMAGE_REF: \${{ steps.build.outputs.image }}
+          HEALTH_PATH: ${yamlString(checkedHealthPath(input.healthPath))}
           # Names only: the server reads the values itself, with its own identity.
           APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
           PROGRAM: |
@@ -144,7 +158,7 @@ ${DEPLOY_PROGRAM.trimEnd()
   .map((line) => (line === "" ? "" : `            ${line}`))
   .join("\n")}
         run: |
-          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS'"`
+          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`
       : `      - name: Deploy container revision to Google Cloud Run
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
