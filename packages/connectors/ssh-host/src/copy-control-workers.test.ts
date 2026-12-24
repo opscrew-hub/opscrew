@@ -234,6 +234,8 @@ describe.skipIf(!BASH_AVAILABLE)("a worker command while something else is at wo
       const run = copyServer(harness);
       harness.stub("flock", 'exec /usr/bin/flock "$@"', { log: false });
       const lock = harness.posix("/srv/apps/shop/.start.lock");
+      // The stop waits for the command that started it to exit and free the lock; one that holds the
+      // lock itself waits in vain, and says "held" well within `until`'s 20 seconds.
       harness.stub(
         "docker",
         `case "$*" in

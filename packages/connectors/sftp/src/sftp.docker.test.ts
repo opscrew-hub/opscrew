@@ -183,7 +183,7 @@ describe.skipIf(reason !== undefined)("an OpenSSH SFTP-only host (alpine)", () =
       await files.remove("app");
       expect(await files.list(".")).toEqual([]);
     } finally {
-      docker("rm", "-f", name);
+      docker("rm", "-f", "-v", name);
       rmSync(dir, { recursive: true, force: true });
     }
   });

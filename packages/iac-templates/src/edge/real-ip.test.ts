@@ -120,7 +120,7 @@ describe.skipIf(reason !== undefined)("the visitor's address (OPSCREW_DOCKER_TES
 
   afterAll(() => {
     for (const name of ["echo", "nginx", "caddy"])
-      spawnSync("docker", ["rm", "-f", `${id}-${name}`]);
+      spawnSync("docker", ["rm", "-f", "-v", `${id}-${name}`]);
     spawnSync("docker", ["network", "rm", id]);
     if (work) rmSync(work, { recursive: true, force: true });
   }, 60_000);

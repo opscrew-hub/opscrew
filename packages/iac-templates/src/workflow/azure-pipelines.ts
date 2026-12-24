@@ -224,7 +224,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           ...guards(commitGuard),
           ...agentLogin,
           // Its trap replaces agent_logout's, so it runs agent_logout too.
-          ...dockerBuildLines(plan, commitTag, "agent_logout"),
+          ...dockerBuildLines(plan, commitTag, "agent_logout", "$BUILD_SOURCEVERSION"),
           `docker push "${commitTag}"`,
         ],
         secretEnv([...registry, ...build]),
@@ -324,14 +324,16 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       scriptStep(
         "deploy",
         "Deploy the image",
-        server.toServer({
-          before: [...unexpanded(toServerSecrets), ...sshDirLines],
-          guards: sshGuards,
-          checks: server.deployChecks("deploy.env"),
-          pulled: [],
-          args: '"$APP_IMAGE"',
-          report: "deploy.env",
-        }),
+        server
+          .toServer({
+            before: [...unexpanded(toServerSecrets), ...sshDirLines],
+            guards: sshGuards,
+            checks: server.deployChecks("deploy.env"),
+            pulled: [],
+            args: '"$APP_IMAGE"',
+            report: "deploy.env",
+          })
+          .concat(server.deployed('"$APP_IMAGE"')),
         { APP_IMAGE: "$(OPSCREW_BUILT_IMAGE)", ...toServerEnv },
       ),
       labelStep("deploy.env", true),
@@ -369,14 +371,16 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     scriptStep(
       "rollback",
       "Deploy the image rollback_to names again",
-      server.toServer({
-        before: [...unexpanded(toServerSecrets), ...sshDirLines],
-        guards: sshGuards,
-        checks: server.rollbackChecks("parameter"),
-        pulled: server.rollbackPulled("rollback.env"),
-        args: '"$TARGET_IMAGE" rollback',
-        report: "rollback.env",
-      }),
+      server
+        .toServer({
+          before: [...unexpanded(toServerSecrets), ...sshDirLines],
+          guards: sshGuards,
+          checks: server.rollbackChecks("parameter"),
+          pulled: server.rollbackPulled("rollback.env"),
+          args: '"$TARGET_IMAGE" rollback',
+          report: "rollback.env",
+        })
+        .concat(server.deployed('"$TARGET_IMAGE"')),
       { ...toServerEnv, OPSCREW_ROLLBACK_TO: "${{ parameters.rollback_to }}" },
     ),
     labelStep("rollback.env", false),

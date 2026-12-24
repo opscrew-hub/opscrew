@@ -860,7 +860,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       });
       expect(run.status, run.stderr).toBe(0);
       expect(run.calls).toContain(
-        `docker build --pull -f Dockerfile -t ${IMAGE}:${"c".repeat(40)} .`,
+        `docker build --pull -f Dockerfile --label dev.opscrew.commit=${"c".repeat(40)} -t ${IMAGE}:${"c".repeat(40)} .`,
       );
       expect(run.calls).not.toContain("--build-arg");
       expect(run.calls).toContain(`docker push ${IMAGE}:${"c".repeat(40)}`);

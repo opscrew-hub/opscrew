@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { CRYPT_PBKDF_MEMORY_KB } from "./crypt";
 import {
   cryptMarkerText,
   renderCryptConfig,
@@ -92,7 +93,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cryptsetup luksFormat --type luks2 --pbkdf argon2id --pbkdf-memory 65536 --batch-mode --key-file=- "$LOOP" < /t/key1
+cryptsetup luksFormat --type luks2 --pbkdf argon2id --pbkdf-memory ${CRYPT_PBKDF_MEMORY_KB} --batch-mode --key-file=- "$LOOP" < /t/key1
 cryptsetup open --type luks2 --key-file=- "$LOOP" "$MAPPER" < /t/key1
 mkfs.ext4 -q -L opscrew-crypt "/dev/mapper/$MAPPER"
 
@@ -115,9 +116,10 @@ case "$TABLE" in
   *) echo "DMSETUP_LEAKS_KEY=no" ;;
 esac
 
-# Point 7: luksAddKey with both keys on file descriptors, open --test-passphrase, luksKillSlot.
+# Point 7: luksAddKey with both keys on file descriptors, open --test-passphrase, luksKillSlot. The
+# new slot needs the memory cap too: it is the one every later unlock opens.
 exec 3</t/key1 4</t/key2
-cryptsetup luksAddKey --key-file=/dev/fd/3 "$LOOP" /dev/fd/4
+cryptsetup luksAddKey --pbkdf argon2id --pbkdf-memory ${CRYPT_PBKDF_MEMORY_KB} --batch-mode --key-file=/dev/fd/3 "$LOOP" /dev/fd/4
 exec 3<&- 4<&-
 cryptsetup open --test-passphrase --key-file=- "$LOOP" < /t/key2
 echo "TEST_PASSPHRASE_KEY2=ok"
@@ -146,10 +148,11 @@ cryptsetup close "$MAPPER"
 losetup -d "$LOOP"
 
 # Point 4: sshd restrict,command="sudo -n /usr/local/sbin/opscrew-unlock shop check" with no pty.
-ssh-keygen -t ed25519 -N '' -f /t/unlock_id >/dev/null
+# /t is mounted read-only, so the login's key lives in root's home.
+ssh-keygen -t ed25519 -N '' -f /root/unlock_id >/dev/null
 ssh-keygen -A >/dev/null
 mkdir -p /home/deploy/.ssh
-printf 'restrict,command="sudo -n /usr/local/sbin/opscrew-unlock shop check" %s opscrew-unlock:acme/shop:shop\\n' "$(cat /t/unlock_id.pub)" > /home/deploy/.ssh/authorized_keys
+printf 'restrict,command="sudo -n /usr/local/sbin/opscrew-unlock shop check" %s opscrew-unlock:acme/shop:shop\\n' "$(cat /root/unlock_id.pub)" > /home/deploy/.ssh/authorized_keys
 chown -R deploy:deploy /home/deploy/.ssh
 chmod 0700 /home/deploy/.ssh
 chmod 0600 /home/deploy/.ssh/authorized_keys
@@ -157,7 +160,7 @@ chmod 0600 /home/deploy/.ssh/authorized_keys
 printf '#!/bin/sh\\nexit 0\\n' > /usr/local/bin/systemctl
 chmod 0755 /usr/local/bin/systemctl
 /usr/sbin/sshd -p 2222
-ssh -T -i /t/unlock_id -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 2222 deploy@127.0.0.1 < /t/key2
+ssh -T -i /root/unlock_id -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 2222 deploy@127.0.0.1 < /t/key2
 mountpoint -q "$MNT" && echo "SSH_RESTRICT_UNLOCK=ok" || echo "SSH_RESTRICT_UNLOCK=failed"
 `;
 

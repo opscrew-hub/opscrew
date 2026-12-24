@@ -60,6 +60,11 @@ clouds' packages under `packages/providers`, and `packages/iac-templates` for th
     - **Refused before anything is made:** other services, MariaDB to MySQL and back, a newer engine
       version to an older one, extensions the other side doesn't have, and data folders where the
       cloud's compute has no disk. A cache starts empty, and the plan says so.
+12. **The release command runs as the data task does,** but in the app's own image and with the app's
+    identity and settings: a Fargate task, a Container Apps job, a Cloud Run job. The deploy workflow
+    starts it after the image is pushed and before the new version is live, and waits for it. On a
+    cloud server with Compose, the deploy runs it as on any server. Lambda has no such container:
+    there a function of its own runs the image once, or the kind refuses a release command.
 11. **Not built:** a scheduled drill (it would create paid instances with a standing approval), a
     restore of a cloud server's disk, and moves between two clouds. Each is refused in one sentence.
 

@@ -212,6 +212,11 @@
       refuse, also when the pool is already out of the plan and `provision` didn't run or failed.
     - From T10018's review: `status` calls an outage at the provider an isolation alert. A probe
       that couldn't be read is a note there, as in `drift`.
+    - From T10020's design: when `app` is dead, the created servers can be deleted from this
+      computer with the pool's token. `provision`, `destroy` and `opscrew retarget --server-lost app`
+      (feature 105) use it. `retarget` names them and what they cost in its first approval, deletes
+      them before it creates anything, and goes on without them. Today it refuses an app with
+      created copies and names `provision`, which needs `app`.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches
