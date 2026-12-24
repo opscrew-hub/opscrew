@@ -73,29 +73,18 @@ function continues(text: string): boolean {
   return count % 2 === 1;
 }
 
+const ESCAPES: Record<string, string> = { t: "\t", r: "\r", n: "\n", f: "\f" };
+
 /** `Properties.loadConvert`: resolves escapes, or `undefined` for a malformed `\u`. */
 function loadConvert(raw: string): string | undefined {
-  let out = "";
-  for (let at = 0; at < raw.length; at++) {
-    const char = raw[at] as string;
-    if (char !== "\\") {
-      out += char;
-      continue;
-    }
-    const next = raw[++at];
-    if (next === undefined) break;
-    if (next === "u") {
-      const hex = raw.slice(at + 1, at + 5);
-      if (!/^[0-9a-fA-F]{4}$/.test(hex)) return undefined;
-      out += String.fromCharCode(Number.parseInt(hex, 16));
-      at += 4;
-    } else if (next === "t") out += "\t";
-    else if (next === "r") out += "\r";
-    else if (next === "n") out += "\n";
-    else if (next === "f") out += "\f";
-    else out += next;
-  }
-  return out;
+  let known = true;
+  // One pass that builds the text whole: one character at a time would fill the agent's heap.
+  const out = raw.replace(/\\(?:u([0-9a-fA-F]{4})|([\s\S]?))/g, (_all, hex, char = "") => {
+    if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+    if (char === "u") known = false;
+    return ESCAPES[char] ?? char;
+  });
+  return known ? out : undefined;
 }
 
 /** Splits a logical line into its raw key, where its raw value starts and whether it's separated. */

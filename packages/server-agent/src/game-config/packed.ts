@@ -4,6 +4,8 @@
  * can change while every other keeps its bytes; the adapter never returns those.
  */
 
+import { MAX_CONFIG_ITEMS } from "./adapter";
+
 /** One member's value: its offsets in the packed text, quotes included. */
 export interface PackedMember {
   readonly name: string;
@@ -18,7 +20,8 @@ const BARE = /[^\s,()"=]*/y;
 
 /**
  * The members of `raw`, or `undefined` when it isn't exactly `(Name=Value,…)`. A `\"` makes that
- * unsure, because readers don't agree on whether it ends a string.
+ * unsure, because readers don't agree on whether it ends a string, and more members than the agent
+ * keeps of a file aren't read.
  */
 export function parsePacked(raw: string): PackedMember[] | undefined {
   if (!raw.startsWith("(") || !raw.endsWith(")") || raw.includes('\\"')) return undefined;
@@ -62,6 +65,7 @@ export function parsePacked(raw: string): PackedMember[] | undefined {
       BARE.lastIndex = at;
       at += BARE.exec(raw)?.[0].length ?? 0;
     }
+    if (members.length === MAX_CONFIG_ITEMS) return undefined;
     members.push({ name, start, end: at, form });
     blanks();
     if (at === last) return members;

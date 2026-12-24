@@ -3,7 +3,7 @@
  * value's offsets; a patch replaces only the changed values' spans and adds a missing leaf after
  * its object's last member, so every other byte stays.
  */
-import { applyEdits, type Edit, type Node, type ParseError, parseTree } from "jsonc-parser";
+import { applyEdits, type Edit, type Node, parseTree, visit } from "jsonc-parser";
 import {
   type ConfigRefusal,
   decodeConfigText,
@@ -14,7 +14,9 @@ import {
   type GameConfigField,
   isConfigRefusal,
   lineAt,
+  MAX_CONFIG_ITEMS,
   type ParsedConfig,
+  TooManyItems,
 } from "./adapter";
 import { formatGameConfigPointer, parseGameConfigPointer } from "./pointer";
 
@@ -49,26 +51,47 @@ const UNSUPPORTED: ConfigRefusal = { code: "unsupported-content" };
 /** True for the error a recursion too deep for the stack throws. */
 const isStackOverflow = (error: unknown): boolean => error instanceof RangeError;
 
+const STRICT = { disallowComments: true, allowTrailingComma: false, allowEmptyContent: false };
+
+/** Why the first pass over a JSON text stops: its first error. */
+class NotJson extends Error {
+  constructor(readonly offset: number) {
+    super("not JSON");
+  }
+}
+
 /**
  * Parses text as strict JSON: no comments, no trailing commas, nothing after the value. Nesting
- * too deep for the parser's recursion is refused on line 1.
+ * too deep for the parser's recursion is refused on line 1, and more values than the agent keeps
+ * are `too-large`: a first pass, which keeps nothing, counts them.
  */
 function parseStrict(text: string): Node | ConfigRefusal {
-  const errors: ParseError[] = [];
-  let root: Node | undefined;
+  let items = 0;
+  const count = () => {
+    if (++items > MAX_CONFIG_ITEMS) throw new TooManyItems();
+  };
   try {
-    root = parseTree(text, errors, {
-      disallowComments: true,
-      allowTrailingComma: false,
-      allowEmptyContent: false,
-    });
+    visit(
+      text,
+      {
+        onObjectBegin: count,
+        onArrayBegin: count,
+        onLiteralValue: count,
+        onError: (_error, offset) => {
+          throw new NotJson(offset);
+        },
+      },
+      STRICT,
+    );
+    return parseTree(text, [], STRICT) ?? { code: "unsupported-content", line: 1 };
   } catch (error) {
+    if (error instanceof TooManyItems) return { code: "too-large" };
+    if (error instanceof NotJson) {
+      return { code: "unsupported-content", line: lineAt(text, error.offset) };
+    }
     if (isStackOverflow(error)) return { code: "unsupported-content", line: 1 };
     throw error;
   }
-  const first = errors[0];
-  if (first !== undefined) return { code: "unsupported-content", line: lineAt(text, first.offset) };
-  return root ?? { code: "unsupported-content", line: 1 };
 }
 
 /** The key and value nodes of an object's member. */

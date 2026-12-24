@@ -75,6 +75,9 @@ export const GAME_QUERY_NETWORK = "game-query";
 /** Memory limit (MB) for the game-server action agent container. */
 export const GAME_AGENT_MEMORY_MB = 64;
 
+/** The agent's heap limit in that container; its config adapters cap what they keep to fit in it. */
+export const GAME_AGENT_HEAP = "--max-old-space-size=32";
+
 /** Memory limit (MB) for the game-server agent's scoped Docker proxy container. */
 export const GAME_AGENT_PROXY_MEMORY_MB = 32;
 
@@ -1019,7 +1022,7 @@ export function gameAgentServices(
 
   const service = {
     image: IMAGES.nodeAlpine.ref,
-    command: ["node", "--max-old-space-size=32", "/game-agent/game-agent.mjs"],
+    command: ["node", GAME_AGENT_HEAP, "/game-agent/game-agent.mjs"],
     restart: "unless-stopped",
     user: DEPLOY_USER_IDS,
     env_file: [{ path: GAME_AGENT_ENV_FILE, required: false }],

@@ -22,6 +22,7 @@ import {
   isConfigRefusal,
   lineAt,
   type ParsedConfig,
+  TooManyItems,
 } from "./adapter";
 import { textFromValue } from "./lines";
 
@@ -210,6 +211,16 @@ function movedMarks(
 export function spanAdapter<S extends Scan, V extends Mark>(
   format: SpanFormat<S, V>,
 ): GameConfigAdapter<SpanDoc<S>> {
+  /** The format's scan, or `too-large` for a file with more in it than the agent can hold. */
+  function scanned(text: string): S | ConfigRefusal {
+    try {
+      return format.scan(text);
+    } catch (error) {
+      if (error instanceof TooManyItems) return { code: "too-large" };
+      throw error;
+    }
+  }
+
   function readField(text: string, scan: S, field: GameConfigField): FieldRead {
     const { pointer } = field;
     const spot = format.locate(text, scan, pointer);
@@ -225,7 +236,7 @@ export function spanAdapter<S extends Scan, V extends Mark>(
     parse(bytes) {
       const loaded = loadText(bytes);
       if (isConfigRefusal(loaded)) return loaded;
-      const scan = format.scan(loaded.text);
+      const scan = scanned(loaded.text);
       return isConfigRefusal(scan) ? scan : { format: format.id, ...loaded, scan };
     },
 
@@ -268,18 +279,18 @@ export function spanAdapter<S extends Scan, V extends Mark>(
       // each only moved, and nothing else but the added values; each field reads back as set, and
       // every other granted field reads as it did.
       const after = applyEdits(text, replacements, insertions);
-      const scanned = format.scan(after);
-      if (isConfigRefusal(scanned)) return UNSUPPORTED;
+      const rescan = scanned(after);
+      if (isConfigRefusal(rescan)) return UNSUPPORTED;
       const expected = movedMarks(scan.marks, replacements, insertions);
       // An empty mark where the added text starts was there before it.
       const isAdded = (mark: Mark) =>
         expected.added.some(
           ({ start, end }) => mark.start >= start && mark.end <= end && mark.end > start,
         );
-      const kept = scanned.marks.filter((mark) => !isAdded(mark));
+      const kept = rescan.marks.filter((mark) => !isAdded(mark));
       if (!sameMarks(kept, expected.marks)) return UNSUPPORTED;
       for (const field of fields) {
-        const read = readField(after, scanned, field);
+        const read = readField(after, rescan, field);
         const want = set.has(field.pointer)
           ? { pointer: field.pointer, state: "set", value: set.get(field.pointer) }
           : readField(text, scan, field);

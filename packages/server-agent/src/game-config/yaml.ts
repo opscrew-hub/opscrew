@@ -9,7 +9,12 @@
  * scalars of several lines, and places no value in them. It keeps two forms the same way that YAML
  * refuses and SCP: Secret Laboratory writes: `::`, and a text that starts with `%`.
  */
-import type { ConfigRefusal, GameConfigAdapter, GameConfigField } from "./adapter";
+import {
+  type ConfigRefusal,
+  type GameConfigAdapter,
+  type GameConfigField,
+  ItemList,
+} from "./adapter";
 import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
@@ -141,7 +146,7 @@ function scan(text: string): YamlScan | ConfigRefusal {
 class Reader {
   /** The offset the next row is looked for from, always the start of a line or in an item's row. */
   private next: Row | undefined;
-  private readonly marks: Mark[] = [];
+  private readonly marks: Mark[] = new ItemList();
 
   constructor(private readonly text: string) {}
 

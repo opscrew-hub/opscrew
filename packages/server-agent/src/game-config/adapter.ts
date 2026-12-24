@@ -126,6 +126,32 @@ export function isConfigRefusal(value: object): value is ConfigRefusal {
 /** The largest config file any adapter parses (research.md R3). */
 export const MAX_CONFIG_BYTES = 1024 * 1024;
 
+/**
+ * The most lines, marks, settings or words an adapter keeps of one file. In Docker the agent has
+ * a 32 MiB heap, which a megabyte of one-character lines or tags would fill; no game's default file
+ * comes near this.
+ */
+export const MAX_CONFIG_ITEMS = 20_000;
+
+/** Why a scan stops: the file holds more than {@link MAX_CONFIG_ITEMS}. */
+export class TooManyItems extends Error {
+  constructor() {
+    super("too many items");
+  }
+}
+
+/** A list that throws {@link TooManyItems} rather than grow over {@link MAX_CONFIG_ITEMS}. */
+export class ItemList<T> extends Array<T> {
+  static override get [Symbol.species](): ArrayConstructor {
+    return Array;
+  }
+
+  override push(...items: T[]): number {
+    if (this.length + items.length > MAX_CONFIG_ITEMS) throw new TooManyItems();
+    return super.push(...items);
+  }
+}
+
 const UTF8_BOM = [0xef, 0xbb, 0xbf] as const;
 
 /** A file's text without its byte order mark, and whether it had one, so writing keeps it. */

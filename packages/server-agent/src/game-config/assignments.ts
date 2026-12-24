@@ -9,7 +9,14 @@
  * strings of several lines, a Lua call on one line and any other form are kept whole, and a field
  * on one is `invalid`.
  */
-import type { ConfigRefusal, GameConfigAdapter, GameConfigField } from "./adapter";
+import {
+  type ConfigRefusal,
+  type GameConfigAdapter,
+  type GameConfigField,
+  ItemList,
+  MAX_CONFIG_ITEMS,
+  TooManyItems,
+} from "./adapter";
 import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
@@ -56,6 +63,8 @@ interface Dialect {
   /** The marks a string may stand in, and how it holds one of them: `""`, `\"`, or as TOML does. */
   readonly quotes: string;
   readonly strings: "doubled" | "escaped" | "toml";
+  /** `//` right after a value is a division, not a comment. */
+  readonly divides?: boolean;
   /** Names match whatever their letter case. */
   readonly caseless: boolean;
   readonly document: (reader: Reader) => Block;
@@ -82,6 +91,8 @@ const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_]*/y;
 const WORD = /[A-Za-z0-9_.+-]+/y;
 /** The numbers every dialect writes the same way. */
 const NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
+/** Lua's comment of several lines. */
+const LONG_COMMENT = /--\[=*\[/y;
 const CLOSING: Record<string, string> = { "{": "}", "[": "]", "(": ")" };
 
 const isBlock = (value: Value | Block | undefined): value is Block =>
@@ -91,7 +102,10 @@ const newBlock = (): Block => ({ entries: new Map() });
 /** What the dialects' grammars read with: a place in the text, and the marks found so far. */
 class Reader {
   at = 0;
-  readonly marks: Mark[] = [];
+  readonly marks: Mark[] = new ItemList();
+  private added = 0;
+  /** The line {@link ownLine} last looked at: its start, its first character and its end. */
+  private line = { start: 0, first: 0, end: -1 };
 
   constructor(
     readonly text: string,
@@ -232,6 +246,7 @@ class Reader {
     else if (CLOSING[this.char] !== undefined) this.group();
     else {
       const word = this.take(WORD) ?? "";
+      if (this.dialect.divides && this.text.startsWith("//", this.at)) this.refuse(start);
       // Any other word stands for something else: a constant, a time, a number in another form.
       if (NUMBER.test(word) || /^(?:true|false)$/i.test(word) || this.dialect.bareText(word)) {
         value = { id: "value", start, end: this.at, quote: "" };
@@ -260,6 +275,7 @@ class Reader {
   }
 
   add(block: Block, name: string, entry: Omit<Entry, "name">): void {
+    if (++this.added > MAX_CONFIG_ITEMS) throw new TooManyItems();
     const key = this.dialect.caseless ? name.toLowerCase() : name;
     const same = block.entries.get(key);
     if (same) same.push({ name, ...entry });
@@ -271,14 +287,28 @@ class Reader {
    * the place where another setting's line can go after.
    */
   ownLine(start: number): Entry["line"] {
-    const lineStart = this.text.lastIndexOf("\n", start - 1) + 1;
-    const end = this.lineEnd();
-    const rest = this.text.slice(trimmed(this.text, this.at, end).start, end);
+    const { start: lineStart, first } = this.lineAt(start);
+    if (first !== start) return undefined;
+    const { end } = this.lineAt(this.at);
+    let next = this.at;
+    while (next < end && " \t".includes(this.text[next] ?? "")) next++;
+    LONG_COMMENT.lastIndex = next;
     const alone =
-      /^[ \t]*$/.test(this.text.slice(lineStart, start)) &&
-      (rest === "" || this.dialect.comments.some((mark) => rest.startsWith(mark))) &&
-      !/^--\[=*\[/.test(rest);
+      next === end ||
+      (this.dialect.comments.some((mark) => this.text.startsWith(mark, next)) &&
+        !LONG_COMMENT.test(this.text));
     return alone ? { start: lineStart, end } : undefined;
+  }
+
+  /** The line `offset` is on, looked up once for all the values on it. */
+  private lineAt(offset: number): { start: number; first: number; end: number } {
+    if (offset < this.line.start || offset > this.line.end) {
+      const start = this.text.lastIndexOf("\n", offset - 1) + 1;
+      let first = start;
+      while (" \t".includes(this.text[first] ?? "x")) first++;
+      this.line = { start, first, end: this.lineEnd(offset) };
+    }
+    return this.line;
   }
 }
 
@@ -758,6 +788,7 @@ const DIALECTS: Record<DialectId, Dialect> = {
     quotes: "\"'",
     strings: "escaped",
     caseless: false,
+    divides: true,
     document: luaDocument,
     decode: luaText,
     encode: escaped,
