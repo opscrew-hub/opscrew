@@ -4,8 +4,16 @@
  * cost & field diff before apply.
  */
 import type { GcpTarget } from "@opscrew/plan-schema";
+import { gcpCacheMonthlyUsd, gcpDatabaseMonthlyUsd, requireGcpAppServices } from "./app-services";
 import { GcpProviderError } from "./connector";
-import { estimateGcpMonthlyCost, GCP_UNIT_RATES_USD, regionalUsd, roundUsd } from "./pricing";
+import {
+  estimateGcpMonthlyCost,
+  GCP_UNIT_RATES_USD,
+  gcpComputeMonthlyUsd,
+  gcpRegionMultiplier,
+  regionalUsd,
+  roundUsd,
+} from "./pricing";
 import { StandaloneGcpTargetSchema } from "./schema";
 
 export interface GcpOverrideEntry {
@@ -43,7 +51,7 @@ export function parseGcpSetFlag(expr: string): GcpOverrideEntry {
   if (!/^[a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z][a-zA-Z0-9_-]*)*$/.test(path)) {
     throw new GcpProviderError(
       "INVALID_INPUT",
-      `Invalid --set path "${path}": use dot-separated field names such as database.regionalHa or observability.logsRetentionDays.`,
+      `Invalid --set path "${path}": use dot-separated field names such as database.regionalHa or compute.minInstances.`,
     );
   }
   return { path, rawValue, value: parseScalar(rawValue) };
@@ -65,26 +73,46 @@ function repriceComponent(
       : 0;
   }
   if (name === "compute") {
-    if (service === "compute-engine") {
-      return regionalUsd(GCP_UNIT_RATES_USD.computeEngineSmallMonthly, region);
-    }
-    const min = typeof config.minInstances === "number" ? config.minInstances : 0;
-    const base =
-      min >= 2
-        ? GCP_UNIT_RATES_USD.cloudRunHaMonthly
-        : min === 1
-          ? GCP_UNIT_RATES_USD.cloudRunBalancedMonthly
-          : GCP_UNIT_RATES_USD.cloudRunLeanMonthly;
-    return regionalUsd(base, region);
+    return gcpComputeMonthlyUsd(service, config, region);
   }
   if (name === "database" && service.startsWith("cloud-sql-")) {
-    const base =
-      config.tier === "db-f1-micro"
-        ? GCP_UNIT_RATES_USD.cloudSqlMicroMonthly
-        : GCP_UNIT_RATES_USD.cloudSqlDedicatedSingleMonthly;
-    return regionalUsd(base * (config.regionalHa === true ? 2 : 1), region);
+    return gcpDatabaseMonthlyUsd(config, region);
   }
+  if (name === "cache") return gcpCacheMonthlyUsd(config, region);
   return currentUsd;
+}
+
+/** Moves the app to `service`, with its price and what serves its HTTPS there. */
+function switchCompute(draft: GcpTarget, service: string): void {
+  (draft as unknown as Record<string, unknown>).compute = service;
+  const { compute, edge } = draft.components;
+  if (compute !== undefined) {
+    compute.service = service;
+    compute.why =
+      service === "compute-engine"
+        ? "One Compute Engine server that runs the app with Docker Compose."
+        : "Cloud Run v2 runs the app's container and scales it.";
+    compute.monthlyCostUsd = repriceComponent(
+      "compute",
+      service,
+      compute.config,
+      compute.monthlyCostUsd,
+      draft.region,
+    );
+  }
+  if (edge === undefined) return;
+  if (service === "compute-engine") {
+    edge.service = "caddy-tls";
+    edge.why =
+      "Caddy on the server gets the domain's certificate; without a domain it serves HTTP.";
+  } else if (edge.service === "caddy-tls") {
+    edge.service = "cloud-run-default-tls";
+    edge.why = "Built-in *.run.app HTTPS.";
+  } else {
+    return;
+  }
+  edge.monthlyCostUsd = 0;
+  edge.config = { globalAlb: false, cloudCdn: false };
 }
 
 export function applyGcpOverrides(
@@ -102,29 +130,12 @@ export function applyGcpOverrides(
 
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
-      (draft as unknown as Record<string, unknown>)[head] = entry.value;
-      if (
-        head === "compute" &&
-        typeof entry.value === "string" &&
-        draft.components.compute !== undefined
-      ) {
-        draft.components.compute.service = entry.value;
-        draft.components.compute.monthlyCostUsd = repriceComponent(
-          "compute",
-          entry.value,
-          draft.components.compute.config,
-          draft.components.compute.monthlyCostUsd,
-          draft.region,
-        );
-        if (
-          entry.value === "compute-engine" &&
-          draft.components.edge?.service === "global-alb-cloud-cdn"
-        ) {
-          draft.components.edge.service = "caddy-tls";
-          draft.components.edge.why =
-            "On-instance Caddy automatic HTTPS replaces Cloud Run's serverless NEG Global ALB on Compute Engine.";
-          draft.components.edge.monthlyCostUsd = 0;
-          draft.components.edge.config = { globalAlb: false, cloudCdn: false };
+      if (head === "compute") switchCompute(draft, String(entry.value));
+      else (draft as unknown as Record<string, unknown>)[head] = entry.value;
+      if (head === "region") {
+        const factor = gcpRegionMultiplier(String(entry.value)) / gcpRegionMultiplier(String(prev));
+        for (const component of Object.values(draft.components)) {
+          component.monthlyCostUsd = roundUsd(component.monthlyCostUsd * factor);
         }
       }
       changes.push(`${head}: ${String(prev)} -> ${String(entry.value)}`);
@@ -138,11 +149,11 @@ export function applyGcpOverrides(
       continue;
     }
 
-    if (head === "observability" && field !== undefined && parts.length === 2) {
-      const prev = (draft.observability as Record<string, unknown>)[field];
-      (draft.observability as Record<string, unknown>)[field] = entry.value;
-      changes.push(`observability.${field}: ${String(prev)} -> ${String(entry.value)}`);
-      continue;
+    if (head === "observability") {
+      throw new GcpProviderError(
+        "INVALID_INPUT",
+        `OpsCrew leaves the app's logs and alerts as Google Cloud sets them (30 days in Cloud Logging), so it doesn't take --set ${expr}. Change them in the Google Cloud console.`,
+      );
     }
 
     if (head === "guardrails" && field !== undefined && parts.length === 2) {
@@ -163,10 +174,8 @@ export function applyGcpOverrides(
       }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
+        if (head === "compute") switchCompute(draft, entry.value);
         comp.service = entry.value;
-        if (head === "compute") {
-          (draft as unknown as Record<string, unknown>).compute = entry.value;
-        }
         comp.monthlyCostUsd = repriceComponent(
           head,
           comp.service,
@@ -204,6 +213,7 @@ export function applyGcpOverrides(
     );
   }
 
+  requireGcpAppServices(parsed.data);
   const after = estimateGcpMonthlyCost(parsed.data);
   return {
     target: parsed.data,

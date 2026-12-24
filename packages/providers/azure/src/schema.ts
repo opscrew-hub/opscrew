@@ -99,6 +99,7 @@ export const StandaloneAzureTargetSchema = z
         }),
       )
       .default(() => []),
+    choices: z.array(z.string().regex(/^[^=\s]+=.+$/)).optional(),
     observability: z
       .strictObject({
         logsRetentionDays: z.number().int().min(30).max(730).default(30),

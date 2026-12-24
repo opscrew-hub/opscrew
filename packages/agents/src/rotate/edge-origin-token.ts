@@ -58,6 +58,7 @@ import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy
 import { generatedValuesFile } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
 import { infrastructureOutputs } from "../shared/engine";
+import { requireOwnPlace } from "../shared/managed-place";
 import { serverShell } from "../status/servers";
 import type { RotationEngineOptions } from "./infra";
 import { recordRotation } from "./record";
@@ -188,6 +189,9 @@ export async function rotateEdgeOriginToken(
     );
   }
 
+  if (isAwsEc2CloudFront) {
+    await requireOwnPlace(deps, plan, { command: "rotate edge-origin-token" });
+  }
   const existing = await readEdgeOriginToken(deps);
   if (existing === undefined) {
     throw new OpsCrewError(

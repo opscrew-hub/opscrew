@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolations, not JS templates.
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { applyAwsOverrides, designAwsTarget, renderAwsDeployWorkflow, renderAwsHcl } from "./index";
 
@@ -24,6 +25,57 @@ function lambdaTarget() {
     preset: "lean",
   });
   return applyAwsOverrides(target, ["compute.service=lambda-web"]).target;
+}
+
+function deployStep(): string {
+  const workflow = renderAwsDeployWorkflow({
+    appName: "shop",
+    environment: "prod",
+    workflowPath: ".github/workflows/opscrew-deploy.yml",
+    branch: "main",
+    target: lambdaTarget(),
+    healthPath: "/up",
+  }).content;
+  return workflow.slice(workflow.indexOf("Update Lambda Web Function revision"));
+}
+
+const BASH = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+const HAS_BASH = spawnSync(BASH, ["-c", "true"]).status === 0;
+
+/**
+ * Runs the deploy's step with stand-ins for AWS and the app, which answers with `status` after
+ * `seconds`.
+ */
+function runDeploy(status: string, seconds = 0) {
+  const step = deployStep();
+  const script = step.slice(step.indexOf("run: |") + "run: |".length).replace(/^ {10}/gm, "");
+  const standIns = `
+aws() {
+  echo "aws $*" >&2
+  case "$2" in
+    get-function) echo '{"Code":{"ImageUri":"repo@sha256:old"}}' ;;
+    get-function-url-config) echo "https://fn.example/" ;;
+  esac
+}
+jq() { cat > /dev/null; echo "repo@sha256:old"; }
+curl() {
+  echo "curl \${*: -1}" >&2
+  # In a file, as curl runs in a shell of its own there.
+  echo ${seconds} >> "$TOOK"
+  printf '%s' '${status}'; [ '${status}' != 000 ]
+}
+sleep() {
+  while read -r TAKEN; do SECONDS=$((SECONDS + TAKEN)); done < "$TOOK"
+  : > "$TOOK"
+  SECONDS=$((SECONDS + $1))
+}
+TOOK="$(mktemp)"
+trap 'rm -f "$TOOK"' EXIT
+SERVICE_NAME=opscrew-shop-prod HEALTH_PATH=/up IMAGE_URI=repo@sha256:new
+`;
+  const done = spawnSync(BASH, ["-c", standIns + script], { encoding: "utf8" });
+  const calls = done.stderr.split("\n").filter((line) => /update-function-code|curl/.test(line));
+  return { status: done.status, said: done.stdout, calls };
 }
 
 function render(appImage?: string): Map<string, string> {
@@ -73,14 +125,7 @@ describe("034 AWS lambda-web waits for the app's first image (#87)", () => {
   });
 
   it("the first deploy pushes the image and, with no function yet, says to run provision again", () => {
-    const workflow = renderAwsDeployWorkflow({
-      appName: "shop",
-      environment: "prod",
-      workflowPath: ".github/workflows/opscrew-deploy.yml",
-      branch: "main",
-      target: lambdaTarget(),
-    }).content;
-    const step = workflow.slice(workflow.indexOf("Update Lambda Web Function revision"));
+    const step = deployStep();
     expect(step).toContain('aws lambda get-function --function-name "$SERVICE_NAME"');
     expect(step).toContain("ResourceNotFoundException");
     expect(step).toContain(
@@ -89,4 +134,31 @@ describe("034 AWS lambda-web waits for the app's first image (#87)", () => {
     // The check comes before the update, which runs only when the function exists.
     expect(step.indexOf("get-function")).toBeLessThan(step.indexOf("update-function-code"));
   });
+
+  it.skipIf(!HAS_BASH)(
+    "puts the earlier image back when the new one never answers (#540)",
+    () => {
+      const update = (image: string) =>
+        `aws lambda update-function-code --function-name opscrew-shop-prod --image-uri repo@sha256:${image}`;
+      const ask = "curl https://fn.example/up";
+      // Any answer of the app's own is a start, also one that asks for a sign-in.
+      expect(runDeploy("401")).toEqual({ status: 0, said: "", calls: [update("new"), ask] });
+      for (const status of ["502", "000"]) {
+        const failed = runDeploy(status);
+        expect(failed.status).toBe(1);
+        expect(failed.calls.at(-1)).toBe(update("old"));
+        expect(failed.calls.filter((call) => call === ask)).toHaveLength(12);
+        expect(failed.said).toContain(
+          "so the version before it runs again. If the new version changed the database, that stays.",
+        );
+      }
+      // "For 2 minutes" is about that, also when each try takes as long as it may.
+      const slow = runDeploy("502", 30).calls.filter((call) => call === ask);
+      expect(slow).toHaveLength(3);
+      // The role may ask for the function's address, and for no other's.
+      const role = render().get("infra/iam-oidc.tf") ?? "";
+      expect(role).toMatch(/"lambda:GetFunctionUrlConfig"\s+\]\s+Resource = ".*resource_name}"/);
+    },
+    60_000,
+  );
 });

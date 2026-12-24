@@ -29,6 +29,7 @@ import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedDrift } from "../drift/managed";
 import type { DriftReport } from "../drift/types";
+import { forgetDatabaseLogin, managedStoreNames } from "../provision/managed-values";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -44,13 +45,14 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { nothingToDestroy } from "../shared/managed-place";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
-import { requireOwnSecrets, withOwnProject } from "./project";
+import { gcpSecretId, requireOwnSecrets, withOwnProject } from "./project";
 
 export interface GcpPlanInput extends GcpPluginOptions {
   readonly plan?: DeployPlan;
@@ -225,8 +227,12 @@ export async function runGcpDrift(
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  const { port } = requireWebProcess(plan, "the Google Cloud render");
   const plugin = await loadGcpPlugin(deps, options);
-  const secretNames = plan.app.env.filter((e) => e.secret).map((e) => e.name);
+  const own = await withOwnProject(deps, plan, options.engine);
+  const connector = resolveGcpConnector(plugin, own, options);
+  await requireManagedAccess(own, plugin, connector);
+  const secretNames = await managedStoreNames(deps, plan, connector, target.region);
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -235,13 +241,11 @@ export async function runGcpDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the Google Cloud render").port,
+    containerPort: port,
     ...(secretNames.length > 0 ? { secretNames } : {}),
     ...managedRenderInputs(plan),
   });
 
-  const own = await withOwnProject(deps, plan, options.engine);
-  await requireManagedAccess(own, plugin, resolveGcpConnector(plugin, own, options));
   return managedDrift(own, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
@@ -442,7 +446,10 @@ export async function runGcpRotateSecrets(
     connector,
     region: target.region,
     store,
-    writes: secrets,
+    writes: secrets.map((secret) => ({
+      ...secret,
+      name: gcpSecretId(plan.app.name, deps.paths.environment, secret.name),
+    })),
     names,
     action: "gcp-rotate-secrets",
     hash: planHash,
@@ -524,7 +531,7 @@ export async function runGcpDestroy(
     env: deps.env,
   });
   if (planSummary.changes.length === 0) {
-    deps.reporter.info("No GCP resources to destroy.");
+    await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
   // The outputs that name the domain's records, read before the destroy removes them.
@@ -545,6 +552,7 @@ export async function runGcpDestroy(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
+  await forgetDatabaseLogin(deps, plan);
 
   const applyResult = await options.engine.apply(
     infraDir,
@@ -630,7 +638,7 @@ export async function planGcpRetarget(
     target,
     estimatedMonthlyUsd: monthlyUsd,
     steps: [
-      `Install GCP plugin if absent (\`opscrew plugin add gcp\`) and authenticate with Google Cloud.`,
+      `Authenticate with Google Cloud.`,
       `Provision GCP ${target.preset} (${target.compute} in ${target.region}, ~$${monthlyUsd.toFixed(2)}/mo USD) alongside your existing ${options.currentPlan.target.provider} deployment.`,
       `Replicate data / restore latest backup into GCP and verify health via \`opscrew verify\`.`,
       `Switch DNS to GCP (keep Cloudflare \`_acme-challenge\` CNAME records DNS-only / proxied=false when using Certificate Manager).`,

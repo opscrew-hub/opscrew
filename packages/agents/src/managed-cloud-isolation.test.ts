@@ -3,13 +3,17 @@
  * with `--env staging` or `--app worker`, `rotate`, `snapshot` and `logs` reach that environment's
  * or app's own resources, also while the terminal's variables still name the other's.
  */
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ManagedCloudProviderId } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { appPaths } from "./apps/list";
 import { runDesign } from "./design/run";
 import { readLogs } from "./logs";
+import { deploySetupPullRequestBody } from "./provision/publish";
+import { runProvision } from "./provision/run";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
 import { listSnapshots, takeSnapshot } from "./snapshot";
 import {
@@ -17,6 +21,7 @@ import {
   managedCloudProject,
   provisionManagedCloud,
   type ScriptedApprovalHandler,
+  type TestPhaseDeps,
   withAppSecret,
 } from "./testing";
 
@@ -67,7 +72,7 @@ const RESOURCES: Record<
     logs: `workspace-${own}`,
   }),
   gcp: (name, environment) => ({
-    secret: "APP_SECRET",
+    secret: `opscrew_${name}_${environment}_APP_SECRET`,
     db: `opscrew-${name}-${environment}-db`,
     logs: `opscrew-${name}-${environment}`,
   }),
@@ -114,6 +119,77 @@ describe("provision on Google Cloud with another project than the terminal's", (
     });
     await provisionManagedCloud("gcp", deps, { plan, engine, secrets });
     expect(cloud.envs.at(-1)?.GOOGLE_CLOUD_PROJECT).toBe("project-given");
+  });
+});
+
+/** A further app's own record, as `opscrew app add` leaves it. */
+async function recordApp({ paths }: Pick<TestPhaseDeps, "paths">): Promise<void> {
+  if (paths.app === undefined) return;
+  const record = join(appPaths(paths, paths.app).artefactsDir, "app.yaml");
+  await writeArtifact("app", record, { schemaVersion: 1, dir: paths.app });
+}
+
+/** The variables GitHub Actions signs in with, for the first app's prod. */
+const VARIABLES: Record<ManagedCloudProviderId, readonly string[]> = {
+  aws: ["OPSCREW_AWS_DEPLOY_ROLE_ARN"],
+  azure: ["AZURE_CLIENT_ID", "AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID"],
+  gcp: ["GCP_DEPLOY_SERVICE_ACCOUNT", "GCP_PROJECT_ID", "GCP_WIF_PROVIDER"],
+};
+
+describe.each(MANAGED_CLOUDS)(
+  "the GitHub variables of two environments and two apps on %s",
+  (id) => {
+    it("have names of their own, and the first app's prod keeps its names", async () => {
+      const prod = await managedCloudProject(id, { outputs: outputs("prod"), deployed: false });
+      const root = prod.deps.paths.root;
+      const others = [
+        { of: { environment: "staging" }, prefix: "OPSCREW_STAGING_" },
+        { of: { app: "worker" }, prefix: "OPSCREW_WORKER_" },
+        { of: { app: "worker", environment: "staging" }, prefix: "OPSCREW_WORKER_STAGING_" },
+      ];
+      const all = [{ project: prod, prefix: "" }];
+      for (const { of, prefix } of others) {
+        const own = outputs(prefix.toLowerCase().replaceAll("_", "-"));
+        const made = await managedCloudProject(id, { ...of, root, outputs: own, deployed: false });
+        await recordApp(made.deps);
+        all.push({ project: made, prefix });
+      }
+      for (const { project, prefix } of all) {
+        const { deps, plan, engine } = project;
+        await provisionManagedCloud(id, deps, { plan, engine, secrets: [] });
+        const expected = VARIABLES[id].map((name) =>
+          prefix === "" ? name : `${prefix}${name.replace(/^OPSCREW_/, "")}`,
+        );
+        const workflow = await readFile(join(root, plan.cicd.workflowPath), "utf8");
+        const read = [...workflow.matchAll(/vars\.([A-Z0-9_]+)/g)].map((match) => match[1]);
+        expect([...new Set(read)].sort()).toEqual(expected);
+        const body = deploySetupPullRequestBody(plan, "0.2.18", { secretsStored: false });
+        const named = [...body.matchAll(/^- `([A-Z0-9_]+)`: from /gm)].map((match) => match[1]);
+        expect(named.sort()).toEqual(expected);
+        expect(body.includes("for the first app's prod")).toBe(prefix !== "");
+      }
+    });
+  },
+);
+
+describe.each(MANAGED_CLOUDS)("an app %s runs since before its plan had a key", (id) => {
+  it("gets variables of its own at its next provision", async () => {
+    const prod = await managedCloudProject(id, { outputs: outputs("prod") });
+    const { deps, services } = await managedCloudProject(id, {
+      root: prod.deps.paths.root,
+      app: "worker",
+      outputs: outputs("worker"),
+      deployed: false,
+      edit: ({ app: { key: _key, ...app }, ...plan }) => ({ ...plan, app }),
+    });
+    await recordApp(deps);
+    await runProvision(deps, { services, push: false });
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    expect(plan.app.key).toBe("worker");
+    const workflow = await readFile(join(deps.paths.root, plan.cicd.workflowPath), "utf8");
+    const read = [...workflow.matchAll(/vars\.([A-Z0-9_]+)/g)].map((match) => match[1]);
+    expect(read.every((name) => name?.startsWith("OPSCREW_WORKER_"))).toBe(true);
+    expect(read.length).toBeGreaterThan(0);
   });
 });
 
@@ -227,8 +303,7 @@ describe.each(MANAGED_CLOUDS)("a second environment or app on %s", (id) => {
         return { ...plan, app: { ...app, name: "shop-worker" } };
       },
     });
-    const record = join(deps.paths.artefactsDir, "app.yaml");
-    await writeArtifact("app", record, { schemaVersion: 1, dir: "worker" });
+    await recordApp(deps);
     const { plan } = await runDesign(deps, { optionId: `${id}-balanced` });
     expect(plan.app).toMatchObject({ name: "shop-worker", key: "worker" });
   });

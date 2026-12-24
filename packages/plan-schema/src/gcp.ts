@@ -139,6 +139,11 @@ export const GcpTargetSchema = z
       noGlobalAlbOnLean: true,
     })),
     exceptions: z.array(GcpGuardrailExceptionSchema).default(() => []),
+    /**
+     * What `opscrew design --set` chose beside `pins`, as `<path>=<value>`; each later design gives
+     * it again. Absent: nothing.
+     */
+    choices: z.array(z.string().regex(/^[^=\s]+=.+$/)).optional(),
     observability: GcpObservabilitySchema.default(() => ({
       logsRetentionDays: 30,
       cloudTrace: false,

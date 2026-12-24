@@ -25,6 +25,10 @@ export interface RenderAzureWorkflowInput {
   readonly clientIdVar?: string;
   readonly tenantIdVar?: string;
   readonly subscriptionIdVar?: string;
+  /** The Dockerfile's path from the repository's root, when it isn't `Dockerfile`. */
+  readonly dockerfile?: string;
+  /** Values the image's build reads and a browser gets anyway, by name. */
+  readonly buildArgs?: Readonly<Record<string, string>>;
 }
 
 /** Escapes a scalar for safe inclusion inside YAML double quotes. */
@@ -35,6 +39,27 @@ function yamlString(value: string): string {
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r")
     .replace(/\t/g, "\\t")}"`;
+}
+
+/** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
+function buildInputs(input: {
+  readonly dockerfile?: string;
+  readonly buildArgs?: Readonly<Record<string, string>>;
+}): { env: string; flags: string } {
+  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) =>
+    /^[A-Za-z_]\w*$/.test(name),
+  );
+  const file = input.dockerfile;
+  return {
+    env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
+      // `${{` in a value is the value's own text, not an expression of GitHub's.
+      .map(
+        ([name, value]) =>
+          `\n          ${name}: ${yamlString(value).replaceAll("${{", "${{ '${{' }}")}`,
+      )
+      .join(""),
+    flags: `${file === undefined ? "" : ' -f "$DOCKERFILE"'}${args.map(([name]) => ` --build-arg ${name}`).join("")}`,
+  };
 }
 
 /** Validates a GitHub Actions variable identifier so untrusted text cannot break `${{ vars.* }}`. */
@@ -51,6 +76,7 @@ export function renderAzureDeployWorkflow(
     input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID",
     "AZURE_SUBSCRIPTION_ID",
   );
+  const build = buildInputs(input);
   const rgName = azureResourceGroupName(input.appName, input.environment);
   const appResourceName = azureAppResourceName(input.appName, input.environment);
 
@@ -129,11 +155,11 @@ jobs:
       - name: Build and push container image
         id: build
         env:
-          IMAGE_NAME: ghcr.io/\${{ github.repository }}
+          IMAGE_NAME: ghcr.io/\${{ github.repository }}${build.env}
         run: |
           IMAGE_LOWER=$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
           IMAGE_TAG="$IMAGE_LOWER:\${{ github.sha }}"
-          docker build -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
