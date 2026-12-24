@@ -972,6 +972,21 @@ describe("a database of the user's own (#540)", () => {
     expect(approvalOf(deps)).not.toContain("remove target.components.database");
   });
 
+  it.each(["aws", "gcp"] as const)(
+    "isn't the database machine of the servers the app left for %s",
+    async (id) => {
+      // `opscrew destroy` keeps the app's values; the servers reached each other in 10.200.0.0/13.
+      const left = "postgresql://app@10.200.4.2:5432/app";
+      const { deps, store, provision, plan } = await project(id);
+      await writeAppValues(deps, plan, { app: { DATABASE_URL: left }, build: {} });
+      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+      const key = Buffer.alloc(32, 7).toString("base64");
+      await writeFile(generated(deps), JSON.stringify({ network: { app: key, db: key } }));
+      await provision();
+      expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
+    },
+  );
+
   it("isn't replaced by a move to a server, which can't read the store", async () => {
     const { deps, engine, store, provision, plan } = await project("aws", {
       setFlags: ["compute=ec2-compose"],
