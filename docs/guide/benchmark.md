@@ -205,4 +205,5 @@ The internet test is only asked for when you say so.
 - **Give a score or compare you with others.** It reports your server's figures and what they mean.
 - **Simulate players or listeners.** Each game has its own protocol; the status query while another
   core is busy is what OpsCrew can measure.
-- **Tune the server.** It changes no setting.
+- **Tune the server.** It changes no setting. [`opscrew advise`](tuning.md) proposes one when the server
+  shows that it needs it.

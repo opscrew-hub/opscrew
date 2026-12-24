@@ -116,6 +116,7 @@ catalogue. Its schema is
 - [Game-server action agent: bounded day-to-day actions](game-server-agent.md)
 - [Advice on size, cost and upkeep](advise.md)
 - [Measuring a server: `opscrew benchmark`](benchmark.md)
+- [Tuning a server for its job](tuning.md)
 - [Alerts: the scheduled check](alerts.md)
 - [When a deploy fails, and how to recover](when-a-deploy-fails.md)
 - [Rolling back a release](rollback.md)

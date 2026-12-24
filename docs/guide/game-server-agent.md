@@ -39,6 +39,10 @@ apps: see [Several games on one server](#several-games-on-one-server). Setting
 `gameServer.agent.enabled: false` is accepted anywhere and removes the agent and root-owned host
 bounds manifest cleanly.
 
+When players lag though the CPU has room, run `npx opscrew advise` while they play: it says whether
+the server drops the game's packets, or slows its CPU down between the game's steps, and proposes the
+setting for it ([Tuning a server](tuning.md)).
+
 ## Bare-metal LinuxGSM runtime (`gameServer.runtime: "linuxgsm"`)
 
 When `gameServer.runtime: "linuxgsm"` is declared (in `opscrew/declared.yaml` or `opscrew/plan.yaml`),
