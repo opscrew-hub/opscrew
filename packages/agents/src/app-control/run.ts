@@ -160,6 +160,7 @@ export async function controlApp(
         what: `${verb} the app`,
         environment,
         flags,
+        midMove: true,
       });
     }
     let facts: AppControlFacts;

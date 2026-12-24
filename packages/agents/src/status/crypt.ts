@@ -13,7 +13,7 @@ import { errorText, isUserFacingError } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { copiesText, type DataCopy, dataCopies, isDataEncrypted } from "../crypt";
+import { copiesText, type DataCopy, dataCopies, isDataEncrypted, staleCopies } from "../crypt";
 import { commandFlags } from "../environments/choice";
 import { hasDeployment } from "../shared";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
@@ -32,7 +32,9 @@ export interface CryptStatus {
   unlockLog: string[];
   /** The app's data that is still unencrypted on the server's disk, when there is any. */
   unencrypted?: DataCopy[];
-  /** `opscrew provision` for this environment, which finishes the move of {@link unencrypted}. */
+  /** A move of the app's data was interrupted, and what it left beside the data. */
+  interruptedMove?: { leftOver: DataCopy[] };
+  /** `opscrew provision` for this environment, which finishes the move of the data. */
   finishWith?: string;
 }
 
@@ -79,6 +81,10 @@ export function cryptStatusLines(status: CryptStatus): string[] {
   }
   if (status.unencrypted !== undefined && status.unencrypted.length > 0) {
     dataLine += `. But unencrypted data is still on the server's disk: ${copiesText(status.unencrypted)}. Run \`${status.finishWith ?? "opscrew provision"}\` to finish: it moves the data in, or says how to go on when the encrypted volume holds data too`;
+  }
+  if (status.interruptedMove !== undefined) {
+    const { leftOver } = status.interruptedMove;
+    dataLine += `. A move of the app's data was interrupted${leftOver.length === 0 ? "" : `, and left on the server's disk: ${copiesText(leftOver)}`}. Run \`${status.finishWith ?? "opscrew provision"}\` to finish it`;
   }
   if (status.unlockLog.length === 0) return [dataLine];
   return [dataLine, "Recent unlocks:", ...status.unlockLog.slice(-5).map((line) => `  ${line}`)];
@@ -168,10 +174,14 @@ export async function cryptStatusReport(
     // The folders and volumes left on the disk are root's.
     const left = await inspectCryptMoveInventory(remote, plan.app.name, "in", {
       rootImage: IMAGES.caddy.ref,
-    }).then(dataCopies, () => undefined);
-    if (left !== undefined && left.length > 0) {
+    }).catch(() => undefined);
+    const unencrypted = left === undefined ? [] : dataCopies(left);
+    const leftOver = left === undefined ? [] : staleCopies(left);
+    const interrupted = leftOver.length > 0 || left?.marker !== undefined;
+    if (unencrypted.length > 0 || interrupted) {
       const { root, environment, app } = deps.paths;
-      crypt.unencrypted = left;
+      if (unencrypted.length > 0) crypt.unencrypted = unencrypted;
+      if (interrupted) crypt.interruptedMove = { leftOver };
       crypt.finishWith = `opscrew provision${await commandFlags(root, environment, app)}`;
     }
     return {
