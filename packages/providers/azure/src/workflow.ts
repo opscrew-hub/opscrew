@@ -12,6 +12,7 @@
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
+  AzureProviderError,
   azureAppResourceName,
   azureResourceGroupName,
   azureRuntimeIdentityName,
@@ -36,6 +37,7 @@ export interface RenderAzureWorkflowInput {
   readonly branch: string;
   /** The app's domain, which a virtual machine's own web server answers. */
   readonly domain?: string;
+  /** The GitHub variables the deploy signs in with, where they aren't the first app's prod's. */
   readonly clientIdVar?: string;
   readonly tenantIdVar?: string;
   readonly subscriptionIdVar?: string;
@@ -83,9 +85,15 @@ function buildInputs(input: {
   };
 }
 
-/** Validates a GitHub Actions variable identifier so untrusted text cannot break `${{ vars.* }}`. */
-function safeVarName(name: string, fallback: string): string {
-  return /^[A-Z][A-Z0-9_]*$/.test(name) ? name : fallback;
+/** `name`, once it can only be a GitHub variable's: anything else could end the expression. */
+function variableName(name: string): string {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name)) {
+    throw new AzureProviderError(
+      "INVALID_INPUT",
+      `${JSON.stringify(name)} can't be the name of a GitHub variable.`,
+    );
+  }
+  return name;
 }
 
 /** A shell command over several lines, one argument of `args` on each. */
@@ -159,12 +167,9 @@ const CONTAINER_APP_FUNCTIONS = `          # The app's newest version, the newes
 export function renderAzureDeployWorkflow(
   input: RenderAzureWorkflowInput,
 ): ManagedCloudRenderedFile {
-  const clientIdVar = safeVarName(input.clientIdVar ?? "AZURE_CLIENT_ID", "AZURE_CLIENT_ID");
-  const tenantIdVar = safeVarName(input.tenantIdVar ?? "AZURE_TENANT_ID", "AZURE_TENANT_ID");
-  const subscriptionIdVar = safeVarName(
-    input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID",
-    "AZURE_SUBSCRIPTION_ID",
-  );
+  const clientIdVar = variableName(input.clientIdVar ?? "AZURE_CLIENT_ID");
+  const tenantIdVar = variableName(input.tenantIdVar ?? "AZURE_TENANT_ID");
+  const subscriptionIdVar = variableName(input.subscriptionIdVar ?? "AZURE_SUBSCRIPTION_ID");
   const build = buildInputs(input);
   const rgName = azureResourceGroupName(input.appName, input.environment);
   const appResourceName = azureAppResourceName(input.appName, input.environment);

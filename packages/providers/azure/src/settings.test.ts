@@ -514,6 +514,24 @@ describe("the deploy of an app on Azure (#540)", () => {
     expect(before).toContain("SECRETS = []");
   });
 
+  it("signs in with the GitHub variables of its own environment, everywhere it names them", () => {
+    const own = {
+      clientIdVar: "OPSCREW_STAGING_AZURE_CLIENT_ID",
+      tenantIdVar: "OPSCREW_STAGING_AZURE_TENANT_ID",
+      subscriptionIdVar: "OPSCREW_STAGING_AZURE_SUBSCRIPTION_ID",
+    };
+    for (const compute of ["container-apps", "app-service", "vm-compose"]) {
+      const target = design([], [`compute=${compute}`]);
+      const read = workflow(target, { secretNames, ...own }).matchAll(/vars\.(\w+)/g);
+      expect(new Set([...read].map(([, name]) => name)), compute).toEqual(
+        new Set(Object.values(own)),
+      );
+      expect(() => workflow(target, { ...own, tenantIdVar: "X }} evil" })).toThrow(
+        /GitHub variable/,
+      );
+    }
+  });
+
   it("sets no secret for an app without any", () => {
     expect(workflow(design([], ON_CONTAINER_APPS))).not.toMatch(/secret set|secretref|keyvaultref/);
   });
