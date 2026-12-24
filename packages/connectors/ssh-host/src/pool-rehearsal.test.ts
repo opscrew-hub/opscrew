@@ -524,7 +524,9 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
       const calls = app.calls(() => {
         const result = app.run(step);
         expect(result.status).toBe(1);
-        expect(result.stderr).toMatch(/scaling isn't on\. Nothing of it is left.*uniqueness_error/);
+        expect(result.stderr).toMatch(
+          /scaling isn't on\. Nothing of it is left.*name is already used/,
+        );
       });
       expect(calls).toEqual([]);
       app.minutes(2);
