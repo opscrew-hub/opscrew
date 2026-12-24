@@ -121,6 +121,7 @@ describe("isSecretConfigName", () => {
       `Secret.${name}`,
       `Session/${name}`,
       `My${name}`,
+      `/Script/Mordhau.Mordhau${name}`,
       `${name}Key`,
       `Engine.${name}Id`,
       `${name}s`,

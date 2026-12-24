@@ -303,6 +303,22 @@ describe("iniAdapter patching", () => {
     expect(patched(before, { "/ServerSettings/MaxPlayers": 70 })).toBe(before);
   });
 
+  it("sets the player limit in a section with a game's own GameSession name", () => {
+    const text =
+      "[/Script/Mordhau.MordhauGameSession]\r\nMaxSlots=64\r\n\r\n[TIGameSession]\r\nMaxSlots=8\r\n";
+    for (const [section, slots] of [
+      ["~1Script~1Mordhau.MordhauGameSession", 64],
+      ["TIGameSession", 8],
+    ] as const) {
+      const field = { ...MAX_PLAYERS, pointer: `/${section}/MaxSlots` };
+      const doc = parsed(text);
+      expect(iniAdapter.read(doc, [field])).toMatchObject([{ state: "set", value: slots }]);
+      const out = iniAdapter.patch(doc, new Map([[field.pointer, 20]]), [field]);
+      if ("code" in out) throw new Error(out.code);
+      expect(decode(out)).toBe(text.replace(`=${slots}\r`, "=20\r"));
+    }
+  });
+
   it("sets the server name and player limit where ARK keeps them", () => {
     const text = `[SessionSettings]
 SessionName=My ARK Server

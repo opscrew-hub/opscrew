@@ -34,6 +34,11 @@ const FILES: [string, unknown, string[]][] = [
   ],
   ["yaml/spigot.yml", yamlAdapter, ["/messages/restart", "/settings/debug", "/messages/new"]],
   ["yaml/waterfall.yml", yamlAdapter, ["/servers/lobby/motd", "/groups/new", "/new"]],
+  [
+    "yaml/scpsl.txt",
+    yamlAdapter,
+    ["/server_name", "/max_players", "/ipv6_bind_ip", "/ban_message", "/new"],
+  ],
   ["assignments/arma3.cfg", armacfgAdapter, ["/hostname", "/Missions/First/template", "/new"]],
   ["assignments/dayz.cfg", armacfgAdapter, ["/hostname", "/maxPlayers", "/Missions/DayZ/new"]],
   [
@@ -41,8 +46,12 @@ const FILES: [string, unknown, string[]][] = [
     siiAdapter,
     ["/server_config/lobby_name", "/server_config/description", "/server_config/new"],
   ],
-  ["assignments/pcars.cfg", siiAdapter, ["/name", "/logLevel", "/new"]],
-  ["assignments/jc2.lua", luaAdapter, ["/Server/Name", "/Server/Description", "/World/new"]],
+  ["assignments/pcars.cfg", siiAdapter, ["/name", "/logLevel", "/note", "/new"]],
+  [
+    "assignments/jc2.lua",
+    luaAdapter,
+    ["/Server/Name", "/Player/SpawnPosition", "/Player/Lives", "/Player/new", "/World/new"],
+  ],
   ["assignments/necesse.cfg", luaAdapter, ["/SERVER/slots", "/SERVER/language", "/SERVER/new"]],
   ["assignments/velocity.toml", tomlAdapter, ["/motd", "/advanced/kick/message", "/query/new"]],
 ];
@@ -50,7 +59,19 @@ const FILES: [string, unknown, string[]][] = [
 const PARTS = [
   ..."\"'\\{}[]()<>&;:,=#/-!*|%$@. \t\n\r",
   ...["//", "/*", "*/", "--", "--[[", "]]", "<!--", "-->", "]]>", '"""', "'''", "\r\n", "\u0085"],
-  ...["\u00a0", "class ", "set ", "x = 1", "x: 1\n", "@include "],
+  ...[
+    "\u00a0",
+    "f(1)",
+    "Vector3( 1, 2 )",
+    "::",
+    "%nick ",
+    '"q" : 1\n',
+    "class ",
+    "set ",
+    "x = 1",
+    "x: 1\n",
+    "@include ",
+  ],
 ];
 const VALUES: FieldValue[] = [
   ...[

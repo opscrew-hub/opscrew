@@ -300,6 +300,57 @@ describe("the harmless Session names (FR-8966)", () => {
     expect(isSecretGameConfigKey(name)).toBe(true);
   });
 
+  // A game names its own section after itself, and only a section: no key or member may.
+  it.each([
+    "GameSession",
+    "/Script/Mordhau.MordhauGameSession",
+    "/Script/Engine.GameSession",
+    "TIGameSession",
+    "SessionSettings",
+  ])("grants a setting in a section named %j", (section) => {
+    const at = `/${section.replaceAll("/", "~1")}`;
+    for (const access of ["read", "read-write"] as const) {
+      expect(gameConfigPointerIssue(`${at}/MaxSlots`, "ini", access)).toBeUndefined();
+      expect(gameConfigPointerIssue(`${at}/Packed/MaxSlots`, "ini", access)).toBeUndefined();
+    }
+    for (const key of [
+      ...["ServerPassword", "AdminPassword", "SessionId", "Session", "MyGameSession"],
+      ...["Packed/ServerPassword", "Packed/MyGameSession", "MyGameSession/Slots"],
+    ]) {
+      expect(gameConfigPointerIssue(`${at}/${key}`, "ini", "read"), key).toMatch(/looks like/);
+    }
+  });
+
+  it.each([
+    "SecretGameSession",
+    "AuthGameSession",
+    "ServerPWGameSession",
+    "SessionGameSession",
+    "SessionNameGameSession",
+    "Session.MyGameSession",
+    "/Script/Token.MyGameSession",
+    "MyGameSessionId",
+    "MyGameSessionKey",
+    "MyGameSessions",
+    "MyGameSession.Id",
+    "MygameSession",
+    "my_game_session",
+    "MySessionName",
+    "MySessionSettings",
+  ])("still refuses a section named %j", (section) => {
+    const pointer = `/${section.replaceAll("/", "~1")}/MaxSlots`;
+    expect(gameConfigPointerIssue(pointer, "ini", "read")).toMatch(/looks like a secret/);
+  });
+
+  it("allows a game's own GameSession name nowhere but in an ini section", () => {
+    expect(isSecretGameConfigKey("MordhauGameSession")).toBe(true);
+    expect(gameConfigPointerIssue("/MordhauGameSession", "ini", "read")).toMatch(/looks like/);
+    for (const format of ["json", "yaml", "toml", "lua", "armacfg", "sii", "xml"] as const) {
+      const issue = gameConfigPointerIssue("/MordhauGameSession/Slots", format, "read");
+      expect(issue, format).toMatch(/looks like/);
+    }
+  });
+
   it("grants ARK's server name and player limit", () => {
     const ark = "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini";
     const name = { pointer: "/SessionSettings/SessionName", type: "string", maxLength: 64 };

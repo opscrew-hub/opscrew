@@ -139,6 +139,23 @@ describe("each server's file", () => {
     }
   });
 
+  it("keeps an address of only colons and a text that starts with a percent sign", () => {
+    const text = fixture("scpsl.txt");
+    const kept = ["/ipv6_bind_ip", "/pd_exit_message", "/ban_message", "/kick_message"];
+    for (const pointer of kept) {
+      expect(reads(text, [string(pointer)]), pointer).toEqual(["<invalid>"]);
+      expect(patch(text, string(pointer), "x"), pointer).toEqual({ code: "unsupported-content" });
+    }
+    expect(reads(text, [string("/server_name"), flag("/idle_enabled")])).toEqual([
+      "OpsCrew fixture server",
+      true,
+    ]);
+    expect(patch(text, integer("/max_players"), 30)).toBe(text.replace(": 20\n", ": 30\n"));
+    expect(patch(text, flag("/idle_enabled"), false)).toBe(
+      text.replace("idle_enabled: true", "idle_enabled: false"),
+    );
+  });
+
   it("parses every fixture, and keeps what a value can't be placed in", () => {
     for (const name of readdirSync(new URL("./__fixtures__/yaml/", import.meta.url))) {
       expect("code" in yamlAdapter.parse(utf8(fixture(name))), name).toBe(false);
@@ -192,7 +209,24 @@ describe("what a file may hold", () => {
     ["an unclosed list", "a: 1\nb: [1, 2\n", 2],
     ["a reserved character", "a: 1\nb: @x\n", 2],
     ["a backtick", "a: 1\nb: `x`\n", 2],
-    ["a percent sign first", "a: 1\nb: %x\n", 2],
+    // A text that starts with % or is only :: is skipped, where it surely ends on its key's line.
+    ["a percent sign first in a list", "a:\n  - %x\n", 2],
+    ["a percent sign first in a flow list", "a: 1\nb: [%x]\n", 2],
+    ["a percent sign first below its key", "a: 1\nb:\n  %x\n", 3],
+    ["a percent sign first in a key", "a:\n  %b: 1\n", 2],
+    ["a percent sign first with a line below", "a: 1\nb: %x\n  y\n", 3],
+    ["a percent sign first with a key below", "a: 1\nb: %x\n  c: 1\n", 3],
+    ["a percent sign first with a list below", "a: 1\nb: %x\n- c\n", 3],
+    ["a percent sign first with a line after a comment", "a: 1\nb: %x # y\n\n  z\n", 4],
+    ["a percent sign first and a key on the line", "a: 1\nb: %x: 1\n", 2],
+    ["a percent sign first and a colon last", "a: 1\nb: %x:\n", 2],
+    ["colons in a list", "a:\n  - ::\n", 2],
+    ["colons in a flow list", "a: 1\nb: [::]\n", 2],
+    ["colons below their key", "a: 1\nb:\n  ::\n", 3],
+    ["colons with a line below", "a: 1\nb: ::\n  y\n", 3],
+    ["colons and more", "a: 1\nb: :: 1\n", 2],
+    ["other colons", "a: 1\nb: :::\n", 2],
+    ["an address that ends in colons", "a: 1\nb: fe80::\n", 2],
     ["a control character", "a: 1\nb: \u0007\n", 2],
     ["a line end of YAML 1.1", "a: 1\nb: x\u0085c: 1\n", 2],
     ["another line end of YAML 1.1", "a: 1\n# x\u2028b: 1\n", 2],
@@ -444,6 +478,9 @@ class Generator {
   value(indent: string, depth: number, inList: boolean): string {
     const deeper = `${indent}${this.pick(["  ", " ", "    "])}`;
     const roll = this.random();
+    if (!inList && roll < 0.05) {
+      return ` ${this.pick(["::", "%nick has left", "%a% b", "%"])}${this.comment()}\n`;
+    }
     if (roll < 0.4) return ` ${this.pick(PLAIN)}${this.comment()}\n`;
     if (roll < 0.55) return `${this.pick([" ", "   "])}${this.quoted()}${this.comment()}\n`;
     if (roll < 0.6) return `${this.comment()}\n`;
@@ -514,6 +551,17 @@ class Generator {
   }
 }
 
+/** The texts this format keeps though YAML refuses them, written as ones that YAML reads. */
+function withoutKept(text: string): string {
+  let out = text.replace(/^([^#\n]*:[ ]+)::(?=[ \t]*(?:[ \t]#.*)?\r?$)/gm, "$1\u00d7\u00d7");
+  for (;;) {
+    const { errors } = parseDocument(out, { uniqueKeys: false, prettyErrors: false });
+    const at = errors.find(({ code, pos }) => code === "BAD_SCALAR_START" && out[pos[0]] === "%");
+    if (at === undefined) return out;
+    out = `${out.slice(0, at.pos[0])}\u00d7${out.slice(at.pos[0] + 1)}`;
+  }
+}
+
 type Leaf = { value: unknown; oneLine: boolean; escapedSlash: boolean };
 
 /** Every key path of the document's mappings, as the library reads them in one version. */
@@ -530,7 +578,7 @@ function libraryReads(text: string, version: "1.1" | "1.2"): Map<string, Leaf[]>
       const raw = value?.range ? text.slice(value.range[0], value.range[1]) : "";
       const leaf: Leaf = {
         value: isScalar(value) ? value.value : isMap(value) || isSeq(value) ? node : null,
-        oneLine: isScalar(value) && !/\n/.test(raw) && !/^[|>]/.test(raw),
+        oneLine: isScalar(value) && !/\n/.test(raw) && !/^[|>\u00d7]/.test(raw),
         escapedSlash: /^".*\\\//.test(raw),
       };
       // On the key's own line, which is where this format places a value.
@@ -554,8 +602,9 @@ it("reads 5,000 random documents as the yaml library does in YAML 1.1 and 1.2, o
     const valid = count % 2 === 0;
     const text = valid ? make.document() : make.broken(make.document());
     const doc = yamlAdapter.parse(utf8(text));
-    const one = libraryReads(text, "1.1");
-    const two = libraryReads(text, "1.2");
+    const known = withoutKept(text);
+    const one = libraryReads(known, "1.1");
+    const two = libraryReads(known, "1.2");
     const where = JSON.stringify(text);
     if ("code" in doc) {
       // Every document made whole is one the scanner takes.
@@ -621,7 +670,7 @@ it("reads 5,000 random documents as the yaml library does in YAML 1.1 and 1.2, o
       ["1.1", one],
       ["1.2", two],
     ] as const) {
-      const after = libraryReads(decode(out), version);
+      const after = libraryReads(withoutKept(decode(out)), version);
       const at = `${pointer} = ${JSON.stringify(value)} in ${where}`;
       expect(after?.get(pointer)?.[0]?.value, at).toEqual(value);
       const others = (read: Map<string, Leaf[]> | undefined) =>

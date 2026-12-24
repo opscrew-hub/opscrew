@@ -22,6 +22,14 @@ SyncRate =
     OnFoot                      = 120
 }
 
+Player =
+{
+    -- Where a player starts, when no script says otherwise.
+    -- For example: Vector3( 1, 2, 3 )
+    SpawnPosition               = Vector3( -6550, 209.5, -3290 ),
+    Lives                       = 3
+}
+
 World =
 {
     Time = 0.5,

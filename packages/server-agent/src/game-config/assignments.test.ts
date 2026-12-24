@@ -181,6 +181,7 @@ describe("each game's file", () => {
       "'It\\'s \"ours\"'",
       "'It\\'s \\\\ -- \"x\"'",
     ],
+    ["jc2.lua", integer("/Player/Lives"), 3, 5, "= 3\n", "= 5\n"],
     ["jc2.lua", flag("/Server/IKnowWhatImDoing"), false, true, "= false\n", "= true\n"],
     ["jc2.lua", number("/World/TimeStep"), 1, 0.25, "TimeStep = 1;", "TimeStep = 0.25;"],
     ["jc2.lua", integer("/World/Weather"), 0, 2, '["Weather"] = 0', '["Weather"] = 2'],
@@ -223,7 +224,7 @@ describe("each game's file", () => {
       ["arma3.cfg", ["/Missions", "/Missions/First"]],
       ["server_config.sii", ["/server_config/spawn", "/server_config"]],
       ["pcars.cfg", ["/httpApiAccessLevels", "/sessionAttributes", "/blackList"]],
-      ["jc2.lua", ["/World/Gravity", "/World/Notes", "/World"]],
+      ["jc2.lua", ["/Player/SpawnPosition", "/World/Gravity", "/World/Notes", "/World"]],
       ["necesse.cfg", ["/SERVER/password", "/SERVER/language", "/SERVER/MOTD"]],
       ["velocity.toml", ["/servers/try", "/advanced/started", "/query/map", "/advanced/kick"]],
     ];
@@ -268,11 +269,68 @@ describe("what a file may hold", () => {
     ["sii", "SiiNunit\n{\nx : y {\n a: 1\n}\n}\nb: 1\n", 7],
     ["sii", "SiiNunit\n{\nx : y {\n z : w {\n}\n}\n}\n", 4],
     ["sii", "a : 1\n@include x\n", 2],
+    // A quoted name ends surely only without an escape, and a unit's names have no quotes.
+    ["sii", 'a : 1\n"b" 1\n', 2],
+    ["sii", 'a : 1\n"b : 1\n', 2],
+    ["sii", 'a : 1\n"b\nc" : 1\n', 2],
+    ["sii", 'a : 1\n"b\\" : 1\n', 2],
+    ["sii", 'a : 1\n"b\\n" : 1\n', 2],
+    ["sii", 'a : 1\n"" : 1\n', 2],
+    ["sii", 'a : 1\n"b"c : 1\n', 2],
+    ["sii", 'a : 1\n"b"[0] : 1\n', 2],
+    ["sii", 'a : 1\n"b"\n: 1\n', 2],
+    ["sii", "a : 1\n'b' : 1\n", 2],
+    ["sii", 'a : 1\n"b" :\n', 2],
+    ["sii", 'a : 1\n"b" : "x" y\n', 2],
+    ["sii", 'SiiNunit\n{\nx : y {\n "a": 1\n}\n}\n', 4],
+    ["sii", 'SiiNunit\n{\n"x" : y {\n a: 1\n}\n}\n', 3],
     ["lua", "local x = 1\n", 1],
     ["lua", "A = { b = 1 }\nprint(1)\n", 2],
     ["lua", "A = { b = 1 }\nA.b = 2\n", 2],
     ["lua", "A = { b = 1 }\nreturn A\n", 2],
-    ["lua", "A = {\n b = f(),\n}\n", 2],
+    // A call is only skipped when it surely ends: on its line, and with plain values in it.
+    ...[
+      "f(1",
+      "f(1) + 2",
+      "f(1) .. 'x'",
+      "f(1).x",
+      "f(1)(2)",
+      "f(1)[1]",
+      "f(1) // 2",
+      "f(1) and 2",
+      "-f(1)",
+      "f(1 + 2)",
+      "f(g(1))",
+      "f({1})",
+      "f(1,)",
+      "f(,)",
+      "f(1 2)",
+      "f(--[[x]] 1)",
+      "f(1 -- 2)",
+      "f([[x]])",
+      "f('x)",
+      "f(function() end)",
+      "f:g(1)",
+      "f 'x'",
+      "f{1}",
+      "f.(1)",
+      "f..g(1)",
+      "1f(1)",
+      "if(1)",
+      "not(1)",
+      "a.end(1)",
+      "function(x) end",
+    ].flatMap((call): [Id, string, number][] => [
+      ["lua", `A = {\n b = ${call},\n c = 1,\n}\n`, 2],
+      ["lua", `a = 1\nb = ${call}\n`, 2],
+    ]),
+    ["lua", "A = {\n b = f(1,\n 2),\n}\n", 2],
+    ["lua", "A = {\n b = f('x\\\n'),\n}\n", 2],
+    ["lua", "A = {\n b = f\n (1),\n}\n", 2],
+    ["lua", "A = {\n b = f(1)\n + 2,\n}\n", 2],
+    ["lua", "a = f(1)\n(2)\n", 2],
+    ["lua", "a = f(1)\n.b = 2\n", 2],
+    ["lua", "a = 1\nf(1)\n", 2],
     ["lua", "A = {\n b = 1 + 2,\n}\n", 2],
     ["lua", 'A = {\n b = "x" .. "y",\n}\n', 2],
     ["lua", "A = {\n b = function() end,\n}\n", 2],
@@ -342,6 +400,10 @@ describe("a value the format can't place", () => {
     ["lua", "a = 1e3\n"],
     ["lua", "a = nil\n"],
     ["lua", "a = other\n"],
+    ["lua", "a = Vector3( -6550, 209, -3290 )\n"],
+    ["lua", "a = Vector3 (1.5,x.y,nil,true) -- (\nb = 1\n"],
+    ["lua", "a = lib.make('it\\'s ) }', \"x, y\");\n"],
+    ["lua", "a = f()"],
     ["toml", "a = 0x1F\n"],
     ["toml", "a = 1_000\n"],
     ["toml", "a = +5\n"],
@@ -361,6 +423,26 @@ describe("a value the format can't place", () => {
     ] as const) {
       expect(patch(id, text, field, value)).toEqual({ code: "unsupported-content" });
     }
+  });
+
+  it("reads and patches what is around a call", () => {
+    const text = "A = {\n p = V( 1, 2 ), n = 1,\n q = V(3)\n}\nb = V(4)\nc = 2\n";
+    expect(reads("lua", text, ["/A/p", "/A/q", "/b"].map(string))).toEqual(
+      Array(3).fill("<invalid>"),
+    );
+    expect(patch("lua", text, integer("/A/n"), 7)).toBe(text.replace("n = 1", "n = 7"));
+    expect(patch("lua", text, integer("/c"), 7)).toBe(text.replace("c = 2", "c = 7"));
+    expect(patch("lua", text, integer("/A/p/x"), 7)).toEqual({ code: "unsupported-content" });
+  });
+
+  it("reads a quoted name as the same setting without its quotes", () => {
+    const text = '"//" : "a note"\n"//" : "another"\n"name" : "x" // y\nport: 1\n';
+    expect(reads("sii", text, [string("/name"), integer("/port")])).toEqual(["x", 1]);
+    expect(patch("sii", text, string("/name"), "z")).toBe(text.replace('"x"', '"z"'));
+    // Which of two the game reads isn't known, whatever their quotes.
+    const twice = `${text}name : "w"\n`;
+    expect(reads("sii", twice, [string("/name")])).toEqual(["<ambiguous>"]);
+    expect(patch("sii", twice, string("/name"), "z")).toEqual({ code: "ambiguous" });
   });
 
   it("reads only the escapes whose meaning is sure", () => {

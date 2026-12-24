@@ -1231,6 +1231,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
         entry("ini", "Pal.ini", "/S/OptionSettings/ServerPlayerMaxNum"),
         entry("ini", "Game.ini", "/~1Script~1Engine.GameSession/MaxPlayers"),
         entry("ini", "GameUserSettings.ini", "/SessionSettings/SessionName"),
+        entry("ini", "Game.ini", "/~1Script~1Mordhau.MordhauGameSession/MaxSlots"),
       ]) {
         const plan = rawPlanWithAgent({ writableConfigs: [one] });
         const failed = evaluateGameServerPolicies(plan).filter((r) => !r.passed);
@@ -1245,6 +1246,8 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
         entry("cvars", "server.cfg", "/rcon_password", { access: "read" }),
         entry("ini", "Game.ini", "/~1Script~1Engine.GameSessionKey/Id", { access: "read" }),
         entry("ini", "Game.ini", "/SessionSettings/SessionToken", { access: "read" }),
+        entry("ini", "Game.ini", "/TIGameSession/ServerPassword", { access: "read" }),
+        entry("ini", "Game.ini", "/TIGameSession/MyGameSession", { access: "read" }),
       ]) {
         expect(rules(one).secret?.passed).toBe(false);
         expect(rules(one).secret?.message).toContain(one.fields[0]?.pointer);
