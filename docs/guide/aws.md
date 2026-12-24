@@ -71,11 +71,15 @@ npx opscrew design --option aws-balanced --set compute.service=ec2-compose --set
 
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
-brings its own compute. An app that is deployed also stays in its region, where its network and data
-are, until you give `--set region=<region>`: that makes everything anew there and copies no data. It
-stays on its compute too, with its sizes, until you give `--set compute=<compute>` or another
-`--option`: design says which compute it would pick now. Moving deletes the service that runs, with
-its address, once you approve that plan.
+brings its own compute. An app that is deployed also stays on its compute, with its sizes, until you
+give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
+Moving deletes the service that runs, with its address, once you approve that plan.
+
+**A deployed app stays in its region and its AWS account,** where its network and data are. OpsCrew
+can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` stops
+before anything else, also with `--plan-only`, when the plan or the credentials in your terminal
+name another place than the one the state on this computer does. To start anew elsewhere, copy the
+data out yourself and run `npx opscrew destroy` first.
 
 ### The app's database and cache
 
@@ -585,13 +589,31 @@ compute receives them in its own way:
 | EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision takes the values as above and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
 
 **Variables you set outside OpsCrew,** in the AWS console or with its command line, go with the next
-deploy, which sets only those in `opscrew/plan.yaml`. On ECS and Lightsail, `provision` copies the
-value of each one the plan lists to the store. If the plan doesn't list one, `provision` stops and
-names it: run `npx opscrew design`, which lists what the app's code reads, or add it to `app.env`
-yourself. On Lambda, `provision` stops for each one, because the apply would remove it from the
+deploy, which sets only what is in `opscrew/plan.yaml` and in the store. Each `provision` compares
+the running app's variables with those and names what differs, never a value. On ECS and Lightsail:
+
+- **In the plan, with no value in the store:** `provision` copies the value to the store.
+- **In the plan, with another value in the store:** the store's stays, and the next deploy puts it
+  back. The approval names the variable, and says how to use the value on the service instead: for a
+  secret of yours, set the variable to it in your terminal and run `npx opscrew provision` again.
+- **One that OpsCrew sets itself,** such as Laravel's `APP_ENV` or `LOG_CHANNEL`: the next deploy sets
+  OpsCrew's value, and the approval names the variable. To keep yours, put `source: user` and
+  `secret: true` on it under `app.env`: `provision` then copies the value to the store.
+- **Not in the plan:** `provision` stops and names it. Run `npx opscrew design`, which lists what the
+  app's code reads, or add it to `app.env` yourself. One that OpsCrew set or stored for an earlier
+  plan doesn't stop it: the approval says that the next deploy removes it.
+- **From a file in S3** (`environmentFiles` in an ECS task definition): `provision` stops, because
+  OpsCrew can't read the names in it. List them under `app.env`, set their values in your terminal and
+  take the file out of the task definition.
+
+On Lambda, `provision` stops for each variable you set, because the apply would remove it from the
 function and OpsCrew can't give it back as a variable: put its value in the store and have the app
-read it there. To see them, OpsCrew's credentials need `ecs:DescribeTaskDefinition`,
-`lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`.
+read it there.
+
+For this, the credentials in your terminal need `ecs:DescribeServices` and
+`ecs:DescribeTaskDefinition`, `lightsail:GetContainerServices` or `lambda:GetFunctionConfiguration`,
+and for the store `ssm:GetParametersByPath` with `kms:Decrypt`, or `secretsmanager:GetSecretValue`.
+When AWS refuses one, `provision` stops, names it, and has changed nothing.
 
 **What the store takes:** Parameter Store takes values up to 4 KB, without `{{` in them. Secrets
 Manager takes any text, up to 64 KB for all of the app's values together. OpsCrew checks this before it

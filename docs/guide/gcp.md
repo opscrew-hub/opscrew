@@ -52,11 +52,15 @@ opscrew design --option gcp-balanced --set compute.minInstances=2 --set database
 
 A later `design` keeps the choices you made with `--set`, and says which. Give another value to change
 one, or remove it from `target.pins` or `target.choices` in `opscrew/plan.yaml`. Another `--option`
-brings its own compute. An app that is deployed also stays in its region, where its network and data
-are, until you give `--set region=<region>`: that makes everything anew there and copies no data. It
-stays on its compute too, with its sizes, until you give `--set compute=<compute>` or another
-`--option`: design says which compute it would pick now. Moving deletes the service that runs, with
-its address, once you approve that plan.
+brings its own compute. An app that is deployed also stays on its compute, with its sizes, until you
+give `--set compute=<compute>` or another `--option`: design says which compute it would pick now.
+Moving deletes the service that runs, with its address, once you approve that plan.
+
+**A deployed app stays in its region and its Google Cloud project,** where its network and data are.
+OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>` and
+`--set pins.projectId=<project id>`, and `provision` stops before anything else, also with
+`--plan-only`, when the plan names another place than the state on this computer does. To start anew
+elsewhere, copy the data out yourself and run `npx opscrew destroy` first.
 
 Supported compute kinds: `cloud-run` (default) and `compute-engine` (one server with Docker Compose:
 `e2-small`, or `e2-micro`, `e2-medium` or `e2-standard-2` with `--set compute.machineType=<type>`; its
@@ -153,12 +157,30 @@ one that any Redis client can use, and leaves the old one (its name starts with 
 project, where it **still costs**: delete it in the console after the deploy.
 
 **Variables you set outside OpsCrew** (in the console, with `gcloud`, on the server) go with the next
-deploy, which sets only those in `opscrew/plan.yaml`:
+deploy, which sets only what is in `opscrew/plan.yaml` and in Secret Manager.
 
-- **Cloud Run:** `provision` copies the value of each one the plan lists to Secret Manager. If the
-  plan doesn't list one, `provision` stops and names it. Run `npx opscrew design`, which lists what
-  the app's code reads, or add it to `app.env` yourself. If the app needs it no longer, remove it from
-  the service.
+On Cloud Run, each `provision` compares the running app's variables with those and names what differs,
+never a value:
+
+- **In the plan, with no value in Secret Manager:** `provision` copies the value there.
+- **In the plan, with another value in Secret Manager:** Secret Manager's stays, and the next deploy
+  puts it back. The approval names the variable, and says how to use the value on the service
+  instead: for a secret of yours, set the variable to it in your terminal and run
+  `npx opscrew provision` again.
+- **One that OpsCrew sets itself,** such as Laravel's `APP_ENV` or `LOG_CHANNEL`: the next deploy sets
+  OpsCrew's value, and the approval names the variable. To keep yours, put `source: user` and
+  `secret: true` on it under `app.env`: `provision` then copies the value to Secret Manager.
+- **Not in the plan:** `provision` stops and names it. Run `npx opscrew design`, which lists what the
+  app's code reads, or add it to `app.env` yourself. If the app needs it no longer, remove it from the
+  service. One that OpsCrew set or stored for an earlier plan doesn't stop it: the approval says that
+  the next deploy removes it.
+
+For this, the account you sign in with needs `run.services.get`, `secretmanager.versions.get` and
+`secretmanager.versions.access`. When Google Cloud refuses one, `provision` stops, names it, and has
+changed nothing.
+
+On a server:
+
 - **A Compute Engine server that OpsCrew 0.2.17 or older made:** OpsCrew can't read
   `/opt/opscrew/compose.yml` there, and the next deploy replaces it. `provision` stops until the plan
   lists what the code reads, and asks for the values again.
