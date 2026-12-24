@@ -19,13 +19,18 @@ import { placeWords } from "../retarget/sides";
 import { hasDeployment } from "../shared/server-address";
 import type { SavedPlan } from "./types";
 
-/** True when `saved` creates the app's own server again, after the app ran on one with its data. */
-export function remakesLostServer(plan: DeployPlan, saved: Pick<SavedPlan, "changes">): boolean {
+/** True when the app ran on a server OpsCrew created, with data of its own there. */
+export function heldData(plan: DeployPlan): boolean {
   const { deployment, target } = plan;
   if (!isCloudTarget(target) || !hasDeployment(plan)) return false;
   // Nothing was ever deployed there, or nothing of the app was kept there.
   if (deployment.firstDeployAt === undefined && deployment.placement === undefined) return false;
-  if (lostParts(plan).length === 0) return false;
+  return lostParts(plan).length > 0;
+}
+
+/** True when `saved` creates the app's own server again, after the app ran on one with its data. */
+export function remakesLostServer(plan: DeployPlan, saved: Pick<SavedPlan, "changes">): boolean {
+  if (!heldData(plan)) return false;
   const server = serverResourceAddress(plan, APP_SERVER);
   return saved.changes.some(({ action, address }) => action === "create" && address === server);
 }

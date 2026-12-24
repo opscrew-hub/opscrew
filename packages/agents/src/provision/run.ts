@@ -310,7 +310,7 @@ import {
   verifyReadyToDestroyLoadBalancer,
   withLoadBalancerRecord,
 } from "./load-balancer";
-import { lostServerNotes, remakesLostServer } from "./lost-guard";
+import { heldData, lostServerNotes, remakesLostServer } from "./lost-guard";
 import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
@@ -1287,6 +1287,8 @@ async function provisionFlow(
   let leavingHome: LeavingHome | undefined;
   /** A server OpsCrew creates with the server's runner: the repository, checked before any change. */
   let runnerRepository: RunnerRepository | undefined;
+  /** Why that server couldn't be read, when it may be gone: only a plan that makes it again goes on. */
+  let runnerUnread: { error: unknown } | undefined;
   // The extra servers the user owns, before anything is applied: connected (their host keys pinned
   // at design), inspected read-only, and stopped on blocking findings, as the app's server is.
   const extraOwn: ExtraOwnServerRun[] = [];
@@ -1423,11 +1425,18 @@ async function provisionFlow(
   } else {
     // A server OpsCrew creates with the server's runner, before any change: an existing server's
     // first-boot parts the runner needs, and the repository's check (a public one needs its own
-    // approval, FR-1527).
+    // approval, FR-1527). One that can't be read may be gone: the plan says so further on.
     runnerRepository = await checkCloudRunner(deps, beforeApply(plan), services, {
       phase,
       command,
       planOnly: options.planOnly === true,
+      ...(heldData(plan)
+        ? {
+            unread: (error: unknown) => {
+              runnerUnread = { error };
+            },
+          }
+        : {}),
     });
   }
   // A runner machine (`runner: host`), before any change: recorded here, not the environment's own
@@ -1832,6 +1841,8 @@ async function provisionFlow(
             ? await readStorageRemovalContext(deps, plan, services)
             : undefined;
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
+        // The server is still there, so what couldn't be read of it stops this run as before.
+        if (runnerUnread !== undefined && !remakesLostServer(plan, saved)) throw runnerUnread.error;
         return [
           ...lostServerNotes(plan, saved, flags),
           ...first.hooks.approvalNotes(saved),
@@ -2012,6 +2023,10 @@ async function provisionFlow(
       appPending = true;
       deps.reporter.info(
         "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
+      );
+    } else if (applied.plan !== undefined && remakesLostServer(plan, applied.plan)) {
+      deps.reporter.info(
+        "What OpsCrew sets up on the new server itself (a runner, restore drills, a game's own runtime) has host plans of its own, shown once that server exists.",
       );
     } else if (sharedRun === undefined) {
       // The server's runner on a server OpsCrew created: its own host plan, shown and saved.

@@ -15,6 +15,7 @@ import {
   createTestPhaseDeps,
   FakeEngine,
   FakeGitHub,
+  FakeRunnerGitHub,
   fakeSharedCloudflare,
   projectRunner,
   readyRemote,
@@ -179,6 +180,49 @@ describe.skipIf(!findExecutable("git"))("opscrew provision after the app's serve
     expect(asked).toMatchObject({ confirmPhrase: "shop" });
     expect(asked?.details).toContain("What was on it starts empty: db");
     expect(engine.applied).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    "gets as far when its runner is on the server that is gone (plan only: %s)",
+    async (planOnly) => {
+      const app = DeployPlanSchema.parse({ ...migrated(), environment: { runner: "server" } });
+      const { deps, handler, engine, services } = await setup(app);
+      await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+      await writeFile(generatedValuesFile(deps), JSON.stringify(migratedValues()));
+      const run = runProvision(deps, {
+        services: { ...services, runnerGitHub: new FakeRunnerGitHub() },
+        planOnly,
+      });
+      if (planOnly) {
+        expect((await run).planHash).toBeDefined();
+        expect(deps.reporter.text()).toContain("shown once that server exists");
+      } else {
+        await run.catch(() => undefined);
+        expect(handler.requests.find((r) => r.kind === "iac-apply")).toMatchObject({
+          confirmPhrase: "shop",
+        });
+      }
+      expect(engine.applied).toHaveLength(planOnly ? 0 : 1);
+    },
+  );
+
+  it("stops at a runner it can't read on a server that is still there", async () => {
+    const { deps, handler, engine, services } = await setup(
+      DeployPlanSchema.parse({ ...planWith(DEPLOYED), environment: { runner: "server" } }),
+    );
+    // The plan changes a record, and makes no server.
+    engine.scenario.changes = CREATES.changes.map((server) => ({
+      ...server,
+      address: "module.server.hcloud_firewall.this",
+      type: "hcloud_firewall",
+      action: "update" as const,
+    }));
+    const error = await runProvision(deps, {
+      services: { ...services, runnerGitHub: new FakeRunnerGitHub() },
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: "OpsCrew could not read the runner on the server." });
+    expect(engine.applied).toEqual([]);
+    expect(handler.requests.filter((r) => r.kind === "iac-apply")).toEqual([]);
   });
 
   it("asks nothing more of an app that was never deployed", async () => {
