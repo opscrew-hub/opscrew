@@ -10,6 +10,7 @@ import { SCALEWAY_CREDENTIALS_HINT, SCALEWAY_ENV, SCALEWAY_KEYS_URL } from "./cl
 import { SCALEWAY_CREDENTIALS, scalewayConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import { scalewayServerPool } from "./pool";
 import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
@@ -111,6 +112,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     apiPattern: /api\.scaleway\.com|scaleway_/i,
   },
   connector: (deps) => scalewayConnector(deps),
+  serverPool: scalewayServerPool,
   regions: {
     locations: {
       "eu-central": ["fr-par-1", "fr-par-2", "nl-ams-1", "nl-ams-2", "pl-waw-1", "pl-waw-2"],

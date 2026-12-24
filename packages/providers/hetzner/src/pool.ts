@@ -9,19 +9,27 @@ import type {
   ServerPoolApi,
   ServerPoolOptions,
 } from "@opscrew/contracts";
-import { listText, OpsCrewError, Redactor, realSleep } from "@opscrew/core";
+import {
+  createOnce,
+  DeleteSteps,
+  fewText,
+  isPoolRefusal,
+  listText,
+  OpsCrewError,
+  PoolRequestError,
+  Redactor,
+  realSleep,
+  requireAsked,
+  stillDeleting,
+} from "@opscrew/core";
 import { z } from "zod";
 import declaration from "../declaration.json";
-import { decimal, HETZNER_OTHER_API_URL, HetznerClient, HetznerRequestError } from "./client";
+import { decimal, HETZNER_OTHER_API_URL, HetznerClient } from "./client";
 
 /** The variable that holds the token of the pool's own project. */
 const [TOKEN_VAR = ""] = declaration.controllerToken.envVars;
 
 const TOKEN_HINT = `Create a Read & Write API token in the pool's own project in the Hetzner Cloud Console (that project → Security → API tokens) and set it as ${TOKEN_VAR}.`;
-
-/** How often a server or an address is looked for after a lost answer, and the wait before each. */
-const LOOKS = 3;
-const LOOK_DELAY_MS = 5_000;
 
 /** Hetzner's codes for a delete it refuses only until something else has finished. */
 const NOT_YET = ["conflict", "locked", "must_be_unassigned"];
@@ -220,27 +228,19 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
     return (await addresses()).find((ip) => nameOf(ip) === name);
   }
 
-  /**
-   * Creates something with one request. When that fails, it may have been made all the same (a lost
-   * answer), or by someone else at the same time (the name is taken), so it is looked for before
-   * the failure is passed on.
-   */
-  async function createOnce<T>(
-    create: () => Promise<T>,
-    find: () => Promise<T | undefined>,
-  ): Promise<T> {
+  /** Creates something once, and says it when something that isn't the pool's has the name. */
+  async function make<T>(create: () => Promise<T>, find: () => Promise<T | undefined>): Promise<T> {
+    let looked = false;
+    const look = async () => {
+      const found = await find();
+      looked = true;
+      return found;
+    };
     try {
-      return await create();
+      return await createOnce({ create, find: look, sleep });
     } catch (error) {
-      if (isRefused(error)) {
-        const found = await find();
-        if (found !== undefined) return found;
-        throw error.apiCode === "uniqueness_error" ? nameTaken(error) : error;
-      }
-      for (let look = 0; look < LOOKS; look += 1) {
-        await sleep(LOOK_DELAY_MS);
-        const found = await find();
-        if (found !== undefined) return found;
+      if (isPoolRefusal(error) && error.apiCode === "uniqueness_error") {
+        throw nameTaken(error, looked);
       }
       throw error;
     }
@@ -250,7 +250,7 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   async function addressFor(name: string): Promise<HetznerAddress> {
     const address =
       (await findAddress(name)) ??
-      (await createOnce(
+      (await make(
         async () =>
           (
             await client.create(
@@ -280,15 +280,13 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   async function create(request: CreateServerRequest): Promise<CreatedServer> {
     const { name, serverType } = request;
     const standing = await findServer(name);
-    if (standing?.status === "deleting") {
-      throw new OpsCrewError("PROVIDER_ERROR", `Hetzner is still deleting the server ${name}.`, {
-        hint: "Try again in a minute.",
-      });
-    }
-    if (standing !== undefined) return asAsked(standing, request);
+    if (standing?.status === "deleting") throw stillDeleting("Hetzner", name);
+    const asAsked = (server: HetznerServer) =>
+      requireAsked("Hetzner", createdServer(server), request, location);
+    if (standing !== undefined) return asAsked(standing);
     const address = await addressFor(name);
     // When this fails the address stays: the next create uses it, and a delete removes it.
-    const server = await createOnce(
+    const server = await make(
       async () =>
         (
           await client.create(
@@ -308,34 +306,13 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
         ).server,
       () => findServer(name),
     );
-    return asAsked(server, request);
-  }
-
-  function asAsked(server: HetznerServer, { name, serverType }: CreateServerRequest) {
-    const created = createdServer(server);
-    if (created.serverType !== serverType || created.location !== location) {
-      throw new OpsCrewError(
-        "PROVIDER_ERROR",
-        `The pool already has a server ${name} at Hetzner, a ${created.serverType} in ${created.location}, not a ${serverType} in ${location}.`,
-        { hint: "It has to be deleted before one of another type or location is created." },
-      );
-    }
-    return created;
+    return asAsked(server);
   }
 
   async function deleteAll(name: string): Promise<readonly PoolResource[]> {
     const mine = async () => (await resources()).filter((resource) => resource.name === name);
-    let unanswered: unknown;
-    const remove = async (path: string) => {
-      try {
-        await client.delete(path);
-      } catch (error) {
-        if (!(error instanceof HetznerRequestError)) throw error;
-        // No clear answer: the list below says whether it is gone.
-        if (!error.refused) unanswered = error;
-        else if (error.status !== 404 && !NOT_YET.includes(error.apiCode ?? "")) throw error;
-      }
-    };
+    const steps = new DeleteSteps(NOT_YET);
+    const remove = (path: string) => steps.run(() => client.delete(path));
     let left = await mine();
     const standing = left.filter((resource) => resource.kind === "server");
     for (const { id } of standing) await remove(`/servers/${id}`);
@@ -344,7 +321,7 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
       for (const { id } of left) await remove(`/primary_ips/${id}`);
       left = await mine();
     }
-    if (left.length > 0 && unanswered !== undefined) throw unanswered;
+    if (left.length > 0 && steps.problem !== undefined) throw steps.problem;
     return left;
   }
 
@@ -402,9 +379,8 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
     const { namesakes, others } = await outsidePool();
     const outside: string[] = [];
     if (others.length > 0) {
-      const more = others.length - MAX_NAMED;
       outside.push(
-        `The Hetzner project of ${TOKEN_VAR} holds more than the servers of this pool: ${others.slice(0, MAX_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}. Whoever has that token could delete them. Create a project for this pool alone, and a token in it.`,
+        `The Hetzner project of ${TOKEN_VAR} holds more than the servers of this pool: ${fewText(others, MAX_NAMED)}. Whoever has that token could delete them. Create a project for this pool alone, and a token in it.`,
       );
     }
     if (namesakes.length > 0) {
@@ -422,7 +398,7 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
     try {
       await client.read(`/servers/${server.id}`, z.unknown());
     } catch (error) {
-      if (isRefused(error) && ["not_found", "forbidden"].includes(error.apiCode ?? "")) {
+      if (isPoolRefusal(error) && ["not_found", "forbidden"].includes(error.apiCode ?? "")) {
         return { ok: true };
       }
       throw error;
@@ -446,14 +422,15 @@ export function hetznerServerPool(options: ServerPoolOptions): ServerPoolApi {
   };
 }
 
-function isRefused(error: unknown): error is HetznerRequestError {
-  return error instanceof HetznerRequestError && error.refused;
-}
-
-/** The name is taken in the pool's project by something without the pool's id. */
-function nameTaken(error: HetznerRequestError): HetznerRequestError {
-  return new HetznerRequestError("PROVIDER_ERROR", error.message, {
-    hint: "The pool's Hetzner project has something of that name that isn't the pool's. Look at it in the Hetzner Cloud Console, and rename or delete it there.",
+/**
+ * The name is taken in the pool's project: by something without the pool's id if OpsCrew `looked`, and
+ * else by what may be the pool's own.
+ */
+function nameTaken(error: PoolRequestError, looked: boolean): PoolRequestError {
+  return new PoolRequestError("PROVIDER_ERROR", error.message, {
+    hint: looked
+      ? "The pool's Hetzner project has something of that name that isn't the pool's. Look at it in the Hetzner Cloud Console, and rename or delete it there."
+      : "The pool's Hetzner project has something of that name, and OpsCrew couldn't look at what it is: try again in a minute.",
     status: error.status,
     apiCode: error.apiCode,
   });

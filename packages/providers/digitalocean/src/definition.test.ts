@@ -4,11 +4,16 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { collectProviderModule } from "../../../../scripts/gen-provider-modules";
 import { definition } from "./index";
+import { digitaloceanServerPool } from "./pool";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REGIONS = ["eu-central", "eu-north", "us-east", "us-west", "ap-southeast"];
 
 describe("DigitalOcean's definition", () => {
+  it("has servers on demand", () => {
+    expect(definition.serverPool).toBe(digitaloceanServerPool);
+  });
+
   it("has every part of contract version 1", () => {
     expect(definition.contractVersion).toBe(1);
     expect(definition.id).toBe("digitalocean");

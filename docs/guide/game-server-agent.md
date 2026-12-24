@@ -694,8 +694,8 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   keys/certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa`, `id_ed25519`,
   `authorized_keys`), `.netrc`, `.git/`, `secrets/`, `opscrew/*`, and secret-shaped key names
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
-  `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
-  are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
+  `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`,
+  except ordinary words such as `BYPASS`, `COMPASS` or `TRESPASS`) are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
   reads can't be granted, nor named as `buildMarkerPath`: anything in an `lgsm`, `config-lgsm`,
   `tmux`, `environment.d`, `systemd`, `user-tmpfiles.d`, `.config/containers`, `pip`, `.pip`, `gnupg`
   or `.gnupg` folder, `pip.conf`, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
@@ -854,8 +854,77 @@ runs:
   never changed.
 - **`requireStopped: true`** marks a file the game writes back while it runs or when it stops (see
   [Restarts and files the game rewrites](#restarts-and-files-the-game-rewrites)).
-- **Limits:** at most 8 typed files per plan and 50 fields per file, and all of `writableConfigs`
+- **Limits:** at most 8 typed files per plan and 200 fields per file, and all of `writableConfigs`
   under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above).
+
+### Finding a game's settings (`opscrew game settings`)
+
+You don't have to know a game's files or write the fields by hand. This works for any game, also one no
+template describes:
+
+```bash
+npx opscrew game settings
+npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini
+npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini \
+  --allow ServerSettings/DifficultyOffset --allow ServerSettings/ServerPVE
+```
+
+1. **Without a file** it lists the files that could hold settings: at most 500, up to eight folders deep.
+   For a bare-metal game it looks in the game user's home folder too and marks those files `--root home`.
+   Pass that flag with them.
+2. **With a file** it lists the settings in it: the name a grant uses, the type, and whether a plan may let
+   owners change it or only see it. It never shows a value. Settings that are named or shaped like a
+   secret are only counted, and so are lists and blocks. **A name without a value is only counted too**,
+   because any stray word in a file, such as a password, looks the same. To grant one you know, name it:
+   `--allow Server/Use_FakeIP`. It is granted as text. These count as names without a value:
+   - in `unturned`, `miniyaml` and `properties` files, a name alone;
+   - in `ini`, `keyvalue` and `properties` files, a name with only `=` signs after it, such as the end of
+     a Base64 text (`abc==`), and `name=` when nothing in the file has a value. `MOTD=` beside other
+     settings is listed.
+
+   In `.properties`, `.cfg` and `.con` files a line of words can be a setting by the format's own rules:
+   the first word is its name. So the list can show the first word of a text in such a file.
+
+   For the names without a value:
+   - **`--show-empty`** lists those names too, marked `no value`. Such a word can be part of a text that
+     isn't a setting, so grant only the ones the game has. Names shaped like a secret stay hidden.
+   - It needs a file whose format is certain: something in it is in a block, or you pass `--format`. A
+     `.properties` file has no blocks, so it always needs `--format properties`.
+   - `--allow-all` takes these names only together with `--show-empty`. A plan grants at most 200
+     settings of one file, so for a longer list choose with `--allow`.
+3. **`--allow <setting>`** (repeat it for more) or **`--allow-all`** adds the chosen settings to your
+   configuration by name, with their types. Write a setting as the list does, without the pointer's leading
+   `/`: Git Bash on Windows makes a folder of the `/`. The form with it works in other shells. There is no grant for a whole file: a setting that a game's
+   update adds needs a new grant.
+
+Nothing changes on the server until the next plan, which lists each setting for you to approve:
+
+- **Bare-metal LinuxGSM:** the grant goes into `opscrew/declared.yaml`. Run `opscrew design`, then
+  `opscrew provision`.
+- **Docker:** it goes into `opscrew/plan.yaml`. Run `opscrew provision`. The game needs the agent
+  (`gameServer.agent`) first, because its `dataDir` says where the files are.
+
+**Names that aren't safe in a command.** A file or a setting can have a name that a shell would run, such
+as `$(id)`, or read as something else, such as `{a,b}` or `list[1]`. The command never prints one in a
+command to copy, nor a name so long that Windows can't run the line. Write such a setting into
+`writableConfigs` by hand.
+
+**What it does on the server.** It reads the file once, as the game's own user, in a small container that
+has no network, can't write, and is removed at once. Nothing of the app or the game changes. The first time,
+the server downloads the container's image, and the command says so. A file over 1 MiB, a link, or a file
+that belongs to another user is refused, as the agent would refuse it.
+
+**The limits it writes** are wide, because nobody described the game: text up to 256 bytes, and any
+number the format keeps exactly. Narrow `maxLength`, `min` and `max` in the entry when you know better.
+Add `requireStopped: true` yourself for a file [the game writes back](#restarts-and-files-the-game-rewrites).
+
+When a file fits several formats that read it differently, the command names them, and you choose with
+`--format`. `unturned` and `miniyaml`, the formats of one game each, are found only where no other format
+reads the file and at least one setting in it is in a block, so a plain list of words is never taken for
+one. An OpenRA file whose blocks are nested by spaces may show as `yaml`: pass
+`--format miniyaml` for it. `--json` prints the list for programs. In an AI assistant, the MCP tool
+`opscrew_game_settings` gives the same list and never grants anything; names without a value are only
+counted there.
 
 ### Files in the home folder
 
@@ -902,6 +971,8 @@ writableConfigs:
 | `sii` | `.sii`, `.cfg` | `name: value` lines, in a `class : id { … }` block or in none | Euro Truck Simulator 2, American Truck Simulator, Project CARS |
 | `toml` | `.toml` | TOML | Velocity |
 | `lua` | `.lua`, `.cfg` | `Name = { key = value, … }` tables | Just Cause 2, Necesse |
+| `unturned` | `.txt` | `Name Value` lines, and blocks in `{ }` with each brace on a line of its own | Unturned |
+| `miniyaml` | `.yaml` | `Name: Value` lines, nested by tabs or by four spaces | OpenRA |
 
 The agent reads a file as data. It never runs it, follows a line that names another file, or fills in
 a variable.
@@ -925,6 +996,19 @@ can't place exactly:
 - **Lua:** anything but tables of plain values, such as a function, a calculation or a condition. A
   call on one line with plain values in it, such as `Vector3( 1, 2, 3 )`, only reads as `invalid`.
 - **TOML:** a line that isn't TOML.
+- **`unturned`:** what the game reads another way than it looks: a `{` or `[` on the name's own line, a blank
+  or comment line between a name and its bracket, anything else on a bracket's line but a comment, and a
+  line that ends in `\`, which joins the next one. A `//` starts a comment only at the start of a line or
+  after a value in double quotes; in `Name some // text` it is part of the value.
+- **`miniyaml`:** a line two levels deeper than the one before it, or indented by spaces that aren't fours, and
+  a line that a blank or comment line cuts off from its block. OpenRA ends a block at a blank line that isn't
+  indented. A `#` starts a comment anywhere, unless it is written `\#`.
+
+**Unturned's file** is `Servers/<server id>/Config.txt` from Unturned 3.25.8.0. Before that
+version, and on a server that still has its old `Config.json`, it is `Config_<Difficulty>Difficulty.txt` in the
+same folder, such as `Config_NormalDifficulty.txt`. Grant the one that is there: once there is a `Config.txt`, the game reads
+that one and no longer the other. The game rewrites the file at each start and keeps your values, and a
+name without a value uses the game's own default.
 
 INI values follow the same rules as the other formats. A key reads as `invalid` on or right after a
 line that ends in `\`, in a `{ }` over several lines, anywhere after a `//` in an open `{`, on a line
@@ -955,9 +1039,10 @@ array, an object or a whole file.
   `/1/ExpRatio` in a file whose objects are named with numbers. A pointer never leads into an array:
   `/game/mods/0/name` reads as `invalid` and can't be changed, so Arma Reforger's `admins` and `mods`
   stay as they are.
-- **YAML, TOML, Lua and `armacfg`:** the names from the top, 1 to 8 of them:
+- **YAML, TOML, Lua, `armacfg`, `unturned` and `miniyaml`:** the names from the top, 1 to 8 of them:
   `/world-settings/default/mob-spawn-range`, `/advanced/compression-threshold`,
-  `/Server/MaxPlayers`, `/Missions/First/difficulty`.
+  `/Server/MaxPlayers`, `/Missions/First/difficulty`, `/Browser/Desc_Hint`. In `unturned`, names match
+  whatever their letter case. In `miniyaml` a name can't hold `:` or `#`.
 - **`sii`:** `/<class>/<name>` (`/server_config/max_players`), or `/<name>` in a file without blocks,
   where the file may have the name in quotes.
 - **XML:** the elements from the root, then the attribute as `@name`, or nothing more for the
@@ -994,24 +1079,29 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   above). In XML every element, attribute and `[@attribute=value]` value on the way counts. Three
   names of ARK's hold the word Session and are fine, spelled exactly like this: `SessionSettings`,
   `SessionName` (the server's name) and `GameSession` (whose `MaxPlayers` is the player limit).
-  An INI section may also end in `GameSession` after the game's own name, such as
-  `/Script/Mordhau.MordhauGameSession` or `TIGameSession`; the keys in it are checked as everywhere.
+  An INI section may also end in `GameSession` or `SaveSession` after the game's own name, such as
+  `/Script/Mordhau.MordhauGameSession`, `TIGameSession` or `/Script/FactoryGame.FGSaveSession`; the keys in it are checked as everywhere.
   `SessionId`, `SessionKey` and every other such name stay refused.
-- **Read-write fields may not name a port, an address, code, a location or loaded content.**
+- **Read-write fields may not name a port, an address, code, a location, loaded content, an admin, a
+  moderator or a database.**
   Only the field's own key counts, never its section or parent. Its name is split at punctuation,
   capital letters and digits, and a field is kept to `access: read` when a part is one of:
 
   | Group | Name parts |
   |---|---|
   | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
-  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT` |
-  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
-  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV`, and `OPTIONS` right after `LAUNCH`, `JAVA`, `JVM` or `STARTUP` |
+  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` (as in `fs_game`) |
+  | Content loaded | `MOD`, `PLUGIN`, `ADDON`, `MODULE`, `WORKSHOP` |
+  | Connections | `PROXY`, `DATABASE`, `CONNECTION` right before `STRING` |
 
-  A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd` or `file`
-  counts too, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
-  above it counts, also in the plural or with `admin` in it: `/ports/1`, `/plugins/0`,
-  `/adminIds/1`. Common words such as `Support`, `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
+  Each part counts in the plural too, such as `startupCommands`. A part ending in `port`, `host`,
+  `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`, `filename`, `exe`, `dll`, `args` or `script`
+  counts as well, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
+  above it counts: `/ports/1`, `/plugins/0`, `/adminIds/1`. Who is an admin or a moderator isn't a setting
+  either: `admin` counts as a name's last word (`serverAdmins`), before a word for a list (`admin_ids`,
+  `adminlist`) and for every name in such a list (`/admins/bob`), but not in `only_admins_can_pause`. `moderator` counts in the
+  same way. Common words such as `Support`, `Teleport`, `Ghost`, `Profile` or `Transcript` don't count, and `hostname` stays editable. In `armacfg` the event handlers,
   which hold code, are kept to `access: read` too: `regularCheck`, `doubleIdDetected` and every name
   like `onUserConnected`. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
@@ -1059,16 +1149,29 @@ The reply lists every granted field of that file, in the plan's order, and nothi
 [Formats](#formats)), and `"root": "home"` only for a file in the [home
 folder](#files-in-the-home-folder), whose requests name it too.
 
+A file with more than 50 granted fields doesn't fit one reply, so its reads name the fields they want in
+`pointers`, 1 to 50 different ones:
+
+```json
+{ "requestId": "r-1", "action": "config-edit", "op": "read", "file": "armarserver_config.json",
+  "pointers": ["/game/maxPlayers", "/bindPort"] }
+```
+
+The reply has those fields in the order asked. The revision covers the whole file, so it is the same in
+every part of an unchanged file. Without `pointers`, such a file answers `too-many-fields`. A smaller file
+takes the list too.
+
 A field's `state` is one of:
 
 - `set`: the value is there and fits its type and limits. Only this state carries a `value`.
-- `missing`: the file doesn't have it. A patch may add it (below).
+- `missing`: the file doesn't have it, or in `unturned` and `miniyaml` has the name without a value. A patch
+  may add it (below).
 - `invalid`: the value isn't of the field's type, or is outside its limits (too long, out of
   range, not in `enum`, or an integer past 2^53). A patch may overwrite it. In an INI file it is also
   a key on a line the agent leaves as it is ([above](#formats)), or a `|` before a `[` higher up.
 - `ambiguous`: the field appears twice, so the agent can't tell which one the game reads. In JSON,
-  that is a key repeated in any object along the pointer; in YAML, TOML, Lua, `armacfg` and `sii`, a
-  name repeated in its block; in XML, two elements the pointer matches. In INI, it is the key twice
+  that is a key repeated in any object along the pointer; in YAML, TOML, Lua, `armacfg`, `sii`, `unturned`
+  and `miniyaml`, a name repeated in its block; in XML, two elements the pointer matches. In INI, it is the key twice
   in its section, again with other letter case, or present only with other letter case
   (`maxplayers` for a granted `MaxPlayers`). In `cvars`, it is also a setting on a line that holds
   several commands (`a 1; b 2`). Other fields of the file still work.
@@ -1098,21 +1201,43 @@ in memory only, so a revision changes whenever the file changes or the agent res
   A string may hold no control character or line break.
 - The whole patch is refused when one field is refused. Nothing is half-written.
 - A missing field is added when its parent is there: a member of its JSON object or Lua table, a line
-  in its YAML mapping, INI section, TOML table or `armacfg` or `sii` block, or a line at the end of a
-  flat file. A missing parent or section is refused, and so is a missing XML attribute or element: add
-  it by hand once.
+  in its YAML mapping, INI section, TOML table or `armacfg`, `sii`, `unturned` or `miniyaml` block, or a line
+  at the end of a flat file. A name without a value gets it on its own line. A missing INI section is added too, at the end of the file, but not when a header there names it
+  another way (`[ Server ]`, `[Server] ; note`), which the game may read as the same section. A missing
+  top-level `miniyaml` block is added the same way, for a setting directly in it: `/Server/Name` adds `Server:`
+  with `Name` under it. Any
+  other missing parent is refused, and so is a missing XML attribute or element: add it by hand once.
+- A patch creates a file that isn't there (see [Files that aren't there yet](#files-that-arent-there-yet)).
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
 - **What the agent keeps and refuses.** It keeps how a value is written: quotes stay, and a text a
   YAML, XML or Lua file would read as something else is quoted or escaped. It refuses a character its
   format can't hold there, so a value can never end early or start another setting. In `cvars` that
   is `"`, `;`, `//`, `\`, `%` and `$`, and a leading `#`; in `armacfg` and `sii`, `\`, `//` and `/*`, and in `sii` also `"`;
-  in a packed INI value, `\`. In `armacfg`, `sii`, Lua and TOML a number stays a number and a text
+  in a packed INI value, `\`. A `miniyaml` value can't be empty. In `armacfg`, `sii`, Lua and TOML a number stays a number and a text
   a text.
 - **INI, properties and `key=value`:** an INI value in double quotes stays in
   quotes. A properties value is escaped as Java reads it, with non-ASCII text as `\uXXXX`. An INI
   value may not hold `"`, `;` or `#`, or start or end with a space. A `key=value` value is at most
   1024 characters, may not start or end with a space, and may not hold `$`, `` ` `` or `;`, or end
   with `\`.
+
+#### Files that aren't there yet
+
+Some games never write the settings file they read, or start with an empty one. A read of a granted file that
+isn't there gives every field as `missing`, with `"fileMissing": true` and a revision that stands for no
+file. A patch against that revision creates the file:
+
+- It holds only the settings of that patch, and the sections or blocks they are in.
+- Its folder must exist, belong to the user the agent writes as, and be reached without a link. The agent
+  creates no folder: without one, the read answers `missing-folder`. Start the game once so it makes the
+  folder.
+- It belongs to that same user, with the folder's permissions but no right to run it.
+- A file that appears meanwhile is never replaced: the patch answers `stale-revision`.
+- A rollback of that patch removes the file, only while it is still exactly what the agent wrote.
+
+`json`, `xml`, `lua` and `sii` files need a structure around their settings, so a missing one answers
+`missing-file`. In a file that is there, the agent adds a missing section only in the `ini`
+format, and a missing top-level block only in `miniyaml`.
 
 **Rollback** puts back the file as it was before the agent's last patch of it (see
 [Recovery and rollback](#recovery-and-rollback)):
@@ -1131,14 +1256,16 @@ rollback changed.
 error concerns a line. The `error` is plain English and names the next step. It never holds any of
 the file's content.
 
-**Strict shapes.** A typed request carries only `requestId`, `action`, `op`, `file`, and the
-`revision` and `set` its `op` needs. A request with `op` and also `path` or `updates`, or with
+**Strict shapes.** A typed request carries only `requestId`, `action`, `op`, `file`, `root`, and the
+`pointers`, `revision` and `set` its `op` takes. A request with `op` and also `path` or `updates`, or with
 `file` or `set` but no `op`, is a `bad-request`. A legacy request (`path` and `updates`) works only
 on legacy entries, and a typed request only on typed entries.
 
 **The hello.** An agent serving typed grants announces them when it connects:
-`config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1, cvars: 1, … } }`,
-with every format above. The numbers are each format reader's version, which every reply names too
+`config: { protocol: 1, formats: { json: 1, ini: 2, properties: 1, keyvalue: 1, cvars: 1, … }, readPointers: 50, newFiles: ["ini", …] }`,
+with every format above. `readPointers` is the most fields a read may name; an agent that leaves it out
+takes no `pointers`. `newFiles` has the formats whose missing file a patch creates; an agent that leaves it
+out creates none. From version 2, `ini` adds missing sections. The numbers are each format reader's version, which every reply names too
 (`"adapter": "json@1"`). A caller sends typed requests only to an agent that announces them, and
 only for files whose format is in the list.
 
@@ -1151,7 +1278,7 @@ restart is needed. It never holds a value.
 | Code | What it means | What to do |
 |---|---|---|
 | `unsupported-format` | The agent has no reader for this format. | Apply the newest plan with an OpsCrew version that supports it. |
-| `unsupported-content` | The file holds something its format's reader doesn't accept (a comment in JSON, an anchor in YAML, an INI line that is neither a section, a comment nor `key=value`, a granted key on a continued properties line; see [Formats](#formats)), or a field to add has no parent object, block or section. The reply gives the line. | Fix the file by hand at that line, then read it again. |
+| `unsupported-content` | The file holds something its format's reader doesn't accept (a comment in JSON, an anchor in YAML, an INI line that is neither a section, a comment nor `key=value`, a granted key on a continued properties line; see [Formats](#formats)), or a field to add has no parent object or block. The reply gives the line. | Fix the file by hand at that line, then read it again. |
 | `ambiguous` | A granted field appears more than once, in INI with other letter case, or in `cvars` on a line with several commands. | Remove the extra one by hand, then read the file again. |
 | `not-granted` | The plan doesn't grant this file or field. | Use a granted one, or grant it in `writableConfigs` and apply the plan. |
 | `read-only` | The plan grants this field `access: read`. | Change it by hand, or grant it read-write in a new plan. |
@@ -1159,11 +1286,13 @@ restart is needed. It never holds a value.
 | `invalid-value` | A new value has the wrong type, is outside its limits, or holds a control character, a line break or a character its format can't write. | Send a value within the field's limits. |
 | `stale-revision` | The file changed since you read it, or the agent restarted. | Read it again, then repeat the change. |
 | `bad-request` | The request's shape is wrong (see Strict shapes above). | Fix the request, then send it again. |
-| `missing-file` | The file doesn't exist. | Start the game once so it writes its config, then try again. |
+| `missing-file` | The file doesn't exist, and its format can't start from nothing. | Start the game once so it writes its config, then try again. |
+| `missing-folder` | The file doesn't exist, and its folder isn't there or belongs to another user. | Start the game once so it makes the folder, or make the folder belong to the user the agent writes as, then try again. |
 | `path-escape` | The path leaves the folder it starts in, passes through a link, or names a file LinuxGSM or the system reads, or with `root: home` one that is no game's settings. | Make every folder on the way a real folder, or remove the entry from the plan. |
 | `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
 | `too-large` | The file is over 1 MiB, or has more than about 8,000 settings, 16,000 lines or 16,000 escapes such as `\n`. | Make it smaller by hand, then try again. |
+| `too-many-fields` | The plan grants more than 50 fields of this file, and the read named none. | Name up to 50 of them in `pointers`, then read again. |
 | `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
 | `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
 | `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |
@@ -1175,6 +1304,10 @@ A file that isn't UTF-8, holds a NUL or a lone carriage return, or has a line th
 place is `unsupported-content`. A `write-failed` reply that says the agent wrote the file but
 couldn't finish syncing it or keeping its recovery copy means the file did change: read it again
 before another change.
+
+One more case leaves the game's file under another name: the game wrote it while a rollback removed the file
+a patch had created, and the agent couldn't put it back (a full disk, say). The `write-failed` reply gives
+that name, which ends in `.tmp-` and 16 characters. Rename it by hand before the next change.
 
 A reply with `ok: false` and no `code` means the agent couldn't answer at all. Read the file again
 before another change, and see [Recovery and rollback](#recovery-and-rollback).
@@ -1264,6 +1397,9 @@ ADR 0043's amendments of 2026-12-16 and 2026-12-24 state it:
 - **A leaked token** can now read the granted fields' values, read-only fields included, not only
   set allowlisted keys. It can also undo the agent's last write to a file. Values it sets are typed
   and bounded.
+- **It can also bring a granted file, a missing section of an INI file, or a missing top-level block of a
+  `miniyaml` file into being.** It can't choose the path, the section, the block or the setting: the plan
+  names them.
 - **In Docker,** the agent gets one more writable folder. It holds copies of config files, which
   may contain the game's secrets, and the game can't reach it. A tampered agent's reach is
   otherwise unchanged: it could already write the data folder.

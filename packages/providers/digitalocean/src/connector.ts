@@ -16,16 +16,18 @@ import { errorText, OpsCrewError, Redactor, realSleep } from "@opscrew/core";
 import { DigitalOceanCatalog, StaticDigitalOceanCatalog } from "./catalog";
 import {
   DIGITALOCEAN_SCOPES,
+  DIGITALOCEAN_TOKEN_ENV,
   DIGITALOCEAN_TOKEN_URL,
   type DigitalOceanAccount,
   DigitalOceanClient,
   type DigitalOceanSnapshot,
+  readToken,
   SCOPE_HINT,
 } from "./client";
 
 /** Credentials OpsCrew needs for DigitalOcean: one custom-scoped API token. */
 export const DIGITALOCEAN_CREDENTIALS: CredentialRequirement = {
-  envVars: ["DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN"],
+  envVars: [...DIGITALOCEAN_TOKEN_ENV],
   description:
     "A DigitalOcean personal access token with custom scopes (only the ones listed), created in the team that should hold your Droplets.",
   scopes: [...DIGITALOCEAN_SCOPES],
@@ -126,16 +128,6 @@ export function digitaloceanConnector(
       return redactor.redactDeep(accountCheck(account));
     },
   };
-}
-
-function readToken(
-  env: Record<string, string | undefined>,
-): { token: string; envVar: string } | undefined {
-  for (const envVar of DIGITALOCEAN_CREDENTIALS.envVars) {
-    const token = env[envVar]?.trim();
-    if (token) return { token, envVar };
-  }
-  return undefined;
 }
 
 /** Turns the account into a credential check; never mentions the account's email address. */

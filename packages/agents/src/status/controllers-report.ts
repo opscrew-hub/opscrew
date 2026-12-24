@@ -28,6 +28,7 @@ import { type PoolCredentialOptions, reprobeAutoscalePoolToken } from "../provis
 import { shortImage } from "../rollback/versions";
 import { recordAutoscaleAudit, recordCrashLoopAudit } from "../scaling";
 import { readValidJson } from "../shared/files";
+import { poolPlace } from "../shared/pool-place";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import {
   CONTROLLERS_MARK,
@@ -208,8 +209,19 @@ const CONTROLLER_TITLES: Record<ControllerName, string> = {
   pool: "Servers on demand",
 };
 
-/** Formats the human-readable `Controllers` section for `opscrew status` and `opscrew_status`. */
-export function controllerStatusLines(status: ControllersStatus, flags: string): string[] {
+/** The line on a pool's token that reaches more than the pool, which `place` holds. */
+const isolationAlertLine = (alert: string, place: string, flags: string): string =>
+  `  Pool token isolation alert: ${alert} Remove the foreign resource(s) from the pool ${place} or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`;
+
+/**
+ * Formats the human-readable `Controllers` section for `opscrew status` and `opscrew_status`.
+ * `place`: what holds the pool alone, as its provider names it.
+ */
+export function controllerStatusLines(
+  status: ControllersStatus,
+  flags: string,
+  place = "project",
+): string[] {
   if (
     status.controllers.length === 0 &&
     status.poolIsolationAlert === undefined &&
@@ -320,9 +332,7 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
     }
   }
   if (status.poolIsolationAlert !== undefined) {
-    lines.push(
-      `  Pool token isolation alert: ${status.poolIsolationAlert} Remove the foreign resource(s) from the pool project or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`,
-    );
+    lines.push(isolationAlertLine(status.poolIsolationAlert, place, flags));
   } else if (status.poolIsolationNote !== undefined) {
     lines.push(`  Pool token isolation: ${status.poolIsolationNote}`);
   }
@@ -371,13 +381,13 @@ export async function unreadPoolReport(
   const read = await unreadPoolLine(deps, plan);
   if (read === undefined) return { lines: [] };
   const line = deps.redactor.redact(read);
-  const isolation = await poolIsolation(deps, plan, options.pool);
+  const { place, ...isolation } = await poolIsolation(deps, plan, options.pool);
   const { poolIsolationAlert, poolIsolationNote } = isolation;
   // A damaged record says the same in both.
   if ((poolIsolationAlert ?? poolIsolationNote ?? line) === line) return { lines: [line] };
   const status: ControllersStatus = { controllers: [], syncedAuditCount: 0, ...isolation };
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  const [, ...isolationLines] = controllerStatusLines(status, flags);
+  const [, ...isolationLines] = controllerStatusLines(status, flags, place);
   return {
     lines: [line, ...isolationLines.map((each) => deps.redactor.redact(each))],
     controllers: status,
@@ -393,9 +403,13 @@ async function poolIsolation(
   plan: DeployPlan,
   pool: PoolCredentialOptions["pool"],
   poolId?: string,
-): Promise<Pick<ControllersStatus, "poolIsolationAlert" | "poolIsolationNote">> {
+): Promise<
+  Pick<ControllersStatus, "poolIsolationAlert" | "poolIsolationNote"> & { place?: string }
+> {
   const probed = await reprobeAutoscalePoolToken(deps, plan, { pool, poolId });
-  if (probed?.status === "failed") return { poolIsolationAlert: probed.detail };
+  if (probed?.status === "failed") {
+    return { poolIsolationAlert: probed.detail, place: probed.place };
+  }
   if (probed?.status === "skipped") return { poolIsolationNote: probed.reason };
   // A provider that can't be asked says nothing about the token (T10021).
   if (probed?.status === "error") return { poolIsolationNote: probed.detail };
@@ -418,7 +432,11 @@ async function readControllerStatus(
     approvedHashes.autoscale !== undefined ||
     approvedHashes.pool !== undefined;
 
-  const { poolIsolationAlert, poolIsolationNote } = await poolIsolation(
+  const {
+    poolIsolationAlert,
+    poolIsolationNote,
+    place = "project",
+  } = await poolIsolation(
     deps,
     plan,
     poolOptions?.pool ??
@@ -450,11 +468,7 @@ async function readControllerStatus(
         ];
         if (poolIsolationAlert !== undefined) {
           const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-          errLines.push(
-            deps.redactor.redact(
-              `  Pool token isolation alert: ${poolIsolationAlert} Remove the foreign resource(s) from the pool project or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`,
-            ),
-          );
+          errLines.push(deps.redactor.redact(isolationAlertLine(poolIsolationAlert, place, flags)));
           return {
             lines: errLines,
             controllers: { controllers: [], syncedAuditCount: 0, poolIsolationAlert },
@@ -471,11 +485,7 @@ async function readControllerStatus(
       ];
       if (poolIsolationAlert !== undefined) {
         const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-        errLines.push(
-          deps.redactor.redact(
-            `  Pool token isolation alert: ${poolIsolationAlert} Remove the foreign resource(s) from the pool project or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`,
-          ),
-        );
+        errLines.push(deps.redactor.redact(isolationAlertLine(poolIsolationAlert, place, flags)));
         return {
           lines: errLines,
           controllers: { controllers: [], syncedAuditCount: 0, poolIsolationAlert },
@@ -502,7 +512,7 @@ async function readControllerStatus(
     };
     const extraLines =
       poolIsolationAlert !== undefined || poolIsolationNote !== undefined
-        ? controllerStatusLines(status, flags).slice(1)
+        ? controllerStatusLines(status, flags, place).slice(1)
         : [];
     return {
       lines: [
@@ -534,7 +544,7 @@ async function readControllerStatus(
     ...(poolIsolationNote !== undefined ? { poolIsolationNote } : {}),
   };
   return {
-    lines: controllerStatusLines(status, flags).map((line) => deps.redactor.redact(line)),
+    lines: controllerStatusLines(status, flags, place).map((line) => deps.redactor.redact(line)),
     controllers: status,
   };
 }

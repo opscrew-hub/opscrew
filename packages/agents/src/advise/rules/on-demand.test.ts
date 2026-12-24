@@ -10,10 +10,10 @@ import { makeRequirements, testPlan } from "../../testing";
 import { createsOnDemand } from "../on-demand";
 import type { Proposal, Readings, ServerHistory } from "../types";
 import {
-  digitaloceanTable,
   hetznerTable,
   history,
   ids,
+  linodeTable,
   reading,
   readingsOf,
   server,
@@ -40,7 +40,7 @@ async function readings(
   const { plan: planned = plan, past = PEAKS, ...rest } = o;
   return readingsOf(planned, {
     servers: { app: server(reading({ cpus: 2 }), history(past)) },
-    prices: [await hetznerTable(), await digitaloceanTable()],
+    prices: [await hetznerTable(), await linodeTable()],
     requirements: makeRequirements({ region: "eu-central" }),
     ...rest,
   });
@@ -107,16 +107,16 @@ describe("onDemandRules", () => {
       ...plan,
       target: {
         ...plan.target,
-        provider: "digitalocean",
-        location: "fra1",
-        serverType: "s-2vcpu-4gb",
+        provider: "linode",
+        location: "eu-central",
+        serverType: "g6-standard-2",
       },
     } as DeployPlan;
     const [proposal] = onDemand(await readings({ plan: elsewhere }));
     expect(proposal?.id).toBe("cost.app.servers-on-demand");
     const why = texts(proposal);
     expect(why).toContain("OpsCrew can create servers on demand only at Hetzner");
-    expect(why).toContain("The app stays at DigitalOcean and nothing has to move");
+    expect(why).toContain("The app stays at Linode and nothing has to move");
     expect(why).toContain("`opscrew retarget --to hetzner` would move the whole app there");
     expect(proposal?.price?.currency).toBe("USD");
   });
