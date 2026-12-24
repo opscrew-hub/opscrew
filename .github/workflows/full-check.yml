@@ -53,10 +53,9 @@ jobs:
           - { name: iac-templates 3/3, filter: "--filter=@opscrew/iac-templates", args: "--shard=3/3" }
           - { name: cli 1/2, filter: "--filter=opscrew", args: "--shard=1/2" }
           - { name: cli 2/2, filter: "--filter=opscrew", args: "--shard=2/2" }
-          - name: ssh-host, mcp-server and iac-engine
-            filter: >-
-              --filter=@opscrew/connector-ssh-host --filter=@opscrew/mcp-server
-              --filter=@opscrew/iac-engine
+          - { name: ssh-host, filter: "--filter=@opscrew/connector-ssh-host" }
+          - name: mcp-server and iac-engine
+            filter: "--filter=@opscrew/mcp-server --filter=@opscrew/iac-engine"
           - name: the rest
             filter: >-
               --filter=!@opscrew/agents --filter=!@opscrew/iac-templates --filter=!opscrew
