@@ -169,6 +169,7 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
       conclusion: waiting ? null : this.conclusion,
       htmlUrl: DEPLOY_RUN_URL,
       headSha: STAGING_COMMIT,
+      attempt: this.attempt,
     };
   }
 
@@ -178,18 +179,26 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
     return this.pages.get(workflowFile) ?? [];
   }
 
-  /** The Pages runs whose publish job was skipped (pushed while deploys were paused), by id. */
+  /** The runs whose deploy job was skipped (the deploys were paused), by id. */
   readonly skippedRuns = new Set<number>();
   /** The runs whose jobs were read, in order. */
   readonly jobReads: number[] = [];
-  async runAttemptJobs(_owner: string, _repo: string, runId: number, _attempt: number) {
+  /** The attempt of each read of {@link jobReads}. */
+  readonly attemptReads: number[] = [];
+  /** Thrown by `runAttemptJobs`. */
+  jobsError: Error | undefined;
+  /** The run's deploy job, by the name it has in the workflow of each target. */
+  async runAttemptJobs(_owner: string, _repo: string, runId: number, attempt: number) {
     this.jobReads.push(runId);
+    this.attemptReads.push(attempt);
+    if (this.jobsError !== undefined) throw this.jobsError;
+    const conclusion = this.skippedRuns.has(runId) ? "skipped" : "success";
     return [
-      {
-        name: PAGES_PUBLISH_JOB,
-        conclusion: this.skippedRuns.has(runId) ? "skipped" : "success",
-      },
-    ];
+      PAGES_PUBLISH_JOB,
+      "Deploy to the server",
+      "Deploy to Portainer",
+      "Deploy to Cloudflare",
+    ].map((name) => ({ name, conclusion }));
   }
 
   /** The artifacts of each workflow run, by its id (none listed: GitHub has no such run). */

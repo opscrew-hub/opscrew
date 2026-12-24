@@ -531,6 +531,39 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       expect(w.trail).toEqual([]);
     });
 
+    const PINNED = JSON.stringify({
+      "shop/prod": {
+        reason: "rollback",
+        since: "2026-10-11T11:00:00.000Z",
+        image: `sha256:${"a".repeat(64)}`,
+        commit: "b".repeat(40),
+      },
+    });
+
+    it("doesn't start on a server while a rollback pins the app: the window's deploy would be skipped", async () => {
+      const w = await bucketWorld("cloud", { command: FINISH_COMMAND });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, PINNED);
+      const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("for a rollback, and the maintenance window needs them.");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toBe(
+        "End it with `opscrew rollback --resume`. Then run `opscrew cloudflare move --finish` again.",
+      );
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(PINNED);
+      expect(w.trail).toEqual([]);
+      expect(w.handler.requests).toEqual([]);
+    });
+
+    it("keeps a rollback's pause through a window in Portainer, where no workflow deploys", async () => {
+      const w = await bucketWorld("portainer", { command: FINISH_COMMAND });
+      w.github.variables.set(DEPLOY_PAUSED_VARIABLE, PINNED);
+      expect(await bucketWindow(w.session, w.environment, stepOne(w))).toBeUndefined();
+      expect(w.trail.at(-1)).toMatch(/^deploy/);
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(PINNED);
+      expect((await windowOf(w))?.endedAt).toEqual(expect.any(String));
+    });
+
     it("says after a refused window that the copies stopped by hand stay stopped", async () => {
       const w = await bucketWorld("cloud", { command: FINISH_COMMAND, copies: "worker" });
       w.copies.clear();

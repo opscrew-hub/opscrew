@@ -726,6 +726,28 @@ describe("opscrew rollback on a server", () => {
       },
     );
 
+    it("puts the pause back when the run skipped its deploy job", async () => {
+      const { world } = await prodWorld();
+      world.github.skippedRuns.add(777);
+      const error = await failure(world.run());
+      expect(error.code).toBe("COMMAND_FAILED");
+      expect(error.message).toContain(
+        `The rollback of prod did not succeed (deploy job skipped): ${DEPLOY_RUN_URL}.`,
+      );
+      expect(paused(world)).toBeUndefined();
+      expect(await readRollback(world.deps.paths)).toBeUndefined();
+    });
+
+    it("keeps the pause when it can't tell whether the run's deploy job ran", async () => {
+      const { world, b } = await prodWorld();
+      world.github.jobsError = new OpsCrewError("PROVIDER_ERROR", "GitHub answered 502.");
+      const error = await failure(world.run());
+      expect(error.code).toBe("PROVIDER_ERROR");
+      expect(error.message).toContain("prod's deploys stay paused");
+      expect(paused(world)).toMatchObject({ "shop/prod": { image: b.digest } });
+      expect(await readRollback(world.deps.paths)).toBeUndefined();
+    });
+
     it("puts the pause back when GitHub refused the dispatch", async () => {
       const { world } = await prodWorld();
       world.github.dispatchError = new OpsCrewError(
@@ -824,6 +846,23 @@ describe("opscrew rollback on a server", () => {
       });
       expect(await readPendingRollback(world.deps.paths)).toBeUndefined();
       expect(paused(world)).toMatchObject({ "shop/prod": { image: b.digest } });
+    });
+
+    it("is not recorded when the run's deploy job was skipped: its pause goes back", async () => {
+      const { world } = await prodWorld();
+      world.github.reviewer = "pending";
+      await world.run();
+      world.github.reviewer = "none";
+      world.github.skippedRuns.add(777);
+      // The new rollback's run is skipped too, so nothing is ever recorded.
+      await failure(world.run());
+      expect(world.deps.reporter.text()).toContain(
+        `did not succeed (deploy job skipped): ${DEPLOY_RUN_URL}. OpsCrew put prod's deploy pause back as it was, and goes on with a new rollback.`,
+      );
+      expect(world.github.dispatches).toHaveLength(2);
+      expect(await readRollback(world.deps.paths)).toBeUndefined();
+      expect(await readPendingRollback(world.deps.paths)).toBeUndefined();
+      expect(paused(world)).toBeUndefined();
     });
 
     it("is kept when its pause can't be put back after it failed", async () => {
@@ -1263,6 +1302,19 @@ describe("opscrew rollback --resume", () => {
     expect(await world.run(options)).toMatchObject({ deployed: { status: "deployed" } });
     expect(world.events.filter((event) => event === "pause")).toHaveLength(1);
     expect((await failure(world.run(options))).code).toBe("PLAN_NOT_APPROVED");
+  });
+
+  it("with --deploy takes no run whose deploy job was skipped for a deploy", async () => {
+    const { world } = await pausedWorld();
+    world.github.skippedRuns.add(777);
+    const error = await failure(world.run({ resume: true, deploy: true }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      `prod's deploy run skipped its deploy job (${DEPLOY_RUN_URL}), so prod still runs what it ran.`,
+    );
+    expect(error.hint).toContain(`Then run \`${COMMAND} --resume --deploy\` again.`);
+    // The pause this resume ended stays ended.
+    expect(paused(world)).toBeUndefined();
   });
 
   it("with --deploy deploys the branch even when the deploys are on", async () => {

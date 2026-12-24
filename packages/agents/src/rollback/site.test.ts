@@ -625,8 +625,8 @@ describe("opscrew rollback on GitHub Pages", () => {
     const second = await world.run();
     expect(second).toMatchObject({ target: { version: "800" }, from: { version: "1100" } });
     expect(world.github.reruns).toEqual([800, 800]);
-    // The rollback's own walk only: the re-run reads no run's jobs again.
-    expect(world.github.jobReads).toEqual([1100, 1000, 800]);
+    // The rollback's own walk only, then the re-run's publish job.
+    expect(world.github.jobReads).toEqual([1100, 1000, 800, 800]);
   });
 
   it("while paused, re-runs the push's skipped run --to names, and refuses the pinned one, which serves the site", async () => {

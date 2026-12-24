@@ -260,6 +260,29 @@ describe("promote", () => {
     });
   });
 
+  it("doesn't record an image whose deploy job was skipped, nor one it can't tell of", async () => {
+    const world = await promoteWorld();
+    world.github.skippedRuns.add(777);
+    world.github.attempt = 2;
+    const skipped = await failure(
+      promote(world.deps, { target: "prod", services: world.services }),
+    );
+    expect(skipped.code).toBe("PHASE_PRECONDITION");
+    expect(skipped.message).toBe(
+      `prod's deploy run skipped its deploy job (${DEPLOY_RUN_URL}), so OpsCrew did not record the image as running.`,
+    );
+    expect(skipped.hint).toContain("Then run `opscrew promote --to prod` again.");
+    // The attempt that ended, not the first.
+    expect(world.github.attemptReads).toEqual([2]);
+
+    world.github.skippedRuns.clear();
+    world.github.jobsError = new OpsCrewError("PROVIDER_ERROR", "GitHub answered 502.");
+    const unread = await failure(promote(world.deps, { target: "prod", services: world.services }));
+    expect(unread.code).toBe("PROVIDER_ERROR");
+    expect(unread.message).toContain("could not read whether its deploy job ran");
+    expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
+  });
+
   it("accepts the source's digest given explicitly", async () => {
     const world = await promoteWorld();
     const result = await promote(world.deps, {
@@ -1283,6 +1306,25 @@ describe("promote", () => {
       expect(await readPendingPromotion(world.deps.paths)).toMatchObject({
         runId: 777,
       });
+    });
+
+    it("forgets a pending run whose deploy job was skipped, and keeps one it can't tell of", async () => {
+      const world = await leftWaiting();
+      world.github.reviewer = "none";
+      world.github.jobsError = new OpsCrewError("PROVIDER_ERROR", "GitHub answered 502.");
+      await failure(promote(world.deps, { target: "prod", services: world.services }));
+      expect(await readPendingPromotion(world.deps.paths)).toMatchObject({ runId: 777 });
+      expect(world.github.dispatches).toHaveLength(1);
+
+      world.github.jobsError = undefined;
+      world.github.skippedRuns.add(777);
+      await failure(promote(world.deps, { target: "prod", services: world.services }));
+      expect(world.deps.reporter.text()).toContain(
+        `prod's deploy run that waited for a reviewer did not succeed (deploy job skipped): ${DEPLOY_RUN_URL}. OpsCrew forgot it and goes on with a new promotion.`,
+      );
+      expect(world.github.dispatches).toHaveLength(2);
+      expect(await readPendingPromotion(world.deps.paths)).toBeUndefined();
+      expect(await recordedPromotion(world.deps.paths)).toBeUndefined();
     });
 
     it("forgets a pending run that was cancelled, and lets a new promotion go ahead", async () => {
