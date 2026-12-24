@@ -290,6 +290,7 @@ describe("which values SSM holds (#540)", () => {
 
 describe("the variables of the running app on AWS (#540)", () => {
   const app = { region: "eu-central-1", appName: "shop", environment: "prod" };
+  const set = { settings: {}, former: {} };
 
   /** AWS as `answers` has it: by the API's operation, or by the path of a GET. */
   function running(answers: (operation: string, body: Record<string, unknown>) => unknown) {
@@ -345,51 +346,134 @@ describe("the variables of the running app on AWS (#540)", () => {
           },
     );
     const where = { ...app, computeKind: "ecs-fargate", workers: ["mailer"] };
-    expect(await connector.runningVariables?.(where)).toEqual([
-      "DATABASE_URL",
-      "MAIL_KEY",
-      "QUEUE",
-      "MINE",
-    ]);
+    expect(await connector.runningVariables?.({ ...where, ...set })).toEqual(
+      ["DATABASE_URL", "MAIL_KEY", "QUEUE", "MINE"].map((name) => ({ name, state: "only-there" })),
+    );
     // The web process and the worker disagree on QUEUE, so neither is the app's value.
-    const names = ["QUEUE", "MINE", "EMPTY"];
-    expect(
-      await connector.earlierSecrets?.({ ...where, names, overridden: ["DATABASE_URL"] }),
-    ).toEqual([{ name: "DATABASE_URL", value: PASSWORD }]);
+    const names = ["QUEUE", "MINE", "EMPTY", "DATABASE_URL"];
+    expect(await connector.earlierSecrets?.({ ...where, names })).toEqual([
+      { name: "DATABASE_URL", value: PASSWORD },
+    ]);
     expect(literals).toContain(PASSWORD);
   });
 
-  it("come from the running deployment on Lightsail, whose stored ones are the deploy's", async () => {
-    const { connector } = running(() => ({
-      containerServices: [
-        { currentDeployment: { containers: { app: { environment: { A: "1", B: "2" } } } } },
-      ],
-    }));
-    const where = { ...app, computeKind: "lightsail-containers" };
-    expect(await connector.runningVariables?.(where)).toEqual(["A", "B"]);
-    expect(await connector.earlierSecrets?.({ ...where, names: ["A"], overridden: ["B"] })).toEqual(
-      [{ name: "A", value: "1" }],
+  it.each(["ssm", "secretsmanager"])("are compared here with the store in %s", async (store) => {
+    const values = { SAME: "kept-in-the-store", CHANGED: "newer-in-the-store" };
+    const { connector, literals, asked } = running((operation) => {
+      if (operation === "DescribeServices") return { services: [{ taskDefinition: "arn:shop:7" }] };
+      if (operation === "GetSecretValue") return { SecretString: JSON.stringify(values) };
+      if (operation === "GetParametersByPath") {
+        const path = "/opscrew/shop/prod/";
+        return {
+          Parameters: Object.entries(values).map(([name, Value]) => ({
+            Name: `${path}${name}`,
+            Value,
+          })),
+        };
+      }
+      const environment = {
+        ...{ SAME: "kept-in-the-store", CHANGED: "older-on-the-service", MINE: "x" },
+        ...{ APP_ENV: "staging", LOG_CHANNEL: "stderr", OCTANE_SERVER: "swoole" },
+      };
+      const list = Object.entries(environment).map(([name, value]) => ({ name, value }));
+      return { taskDefinition: { containerDefinitions: [{ environment: list }] } };
+    });
+    const found = await connector.runningVariables?.({
+      ...app,
+      computeKind: "ecs-fargate",
+      settings: { APP_ENV: "production", LOG_CHANNEL: "stderr" },
+      former: { OCTANE_SERVER: ["frankenphp", "swoole"] },
+      ...(store === "ssm" ? {} : { bundle: "opscrew/shop/prod/app-env" }),
+    });
+    expect(found).toEqual([
+      { name: "SAME", state: "stored" },
+      { name: "CHANGED", state: "differs" },
+      { name: "MINE", state: "only-there" },
+      { name: "APP_ENV", state: "differs" },
+      { name: "OCTANE_SERVER", state: "former" },
+    ]);
+    expect(literals).toEqual(expect.arrayContaining(["newer-in-the-store"]));
+    expect(asked.at(-1)).toBe(store === "ssm" ? "GetParametersByPath" : "GetSecretValue");
+  });
+
+  it("can't be named when a task definition reads them from a file", async () => {
+    const { connector } = running((operation) =>
+      operation === "DescribeServices"
+        ? { services: [{ taskDefinition: "arn:shop:7" }] }
+        : {
+            taskDefinition: {
+              containerDefinitions: [
+                { environmentFiles: [{ value: "arn:aws:s3:::mine/app.env", type: "s3" }] },
+              ],
+            },
+          },
     );
+    await expect(
+      connector.runningVariables?.({ ...app, ...set, computeKind: "ecs-fargate" }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/file in S3.*can't read the names/s),
+      hint: expect.stringMatching(/app\.env/),
+    });
+  });
+
+  it("come from the running deployment on Lightsail, whose stored ones are the deploy's", async () => {
+    const { connector } = running((operation) =>
+      operation === "GetParametersByPath"
+        ? { Parameters: [{ Name: "/opscrew/shop/prod/B", Value: "2" }] }
+        : {
+            containerServices: [
+              { currentDeployment: { containers: { app: { environment: { A: "1", B: "2" } } } } },
+            ],
+          },
+    );
+    const where = { ...app, computeKind: "lightsail-containers" };
+    expect(await connector.runningVariables?.({ ...where, ...set })).toEqual([
+      { name: "A", state: "only-there" },
+      { name: "B", state: "stored" },
+    ]);
+    expect(await connector.earlierSecrets?.({ ...where, names: ["A"] })).toEqual([
+      { name: "A", value: "1" },
+    ]);
   });
 
   it("come from the function's settings on Lambda, without where it reads its secrets", async () => {
     const { connector, asked } = running(() => ({
       Environment: { Variables: { OPSCREW_SSM_PARAMETER_PATH: "/opscrew/shop/prod", A: "1" } },
     }));
-    const where = { ...app, computeKind: "lambda-web" };
-    expect(await connector.runningVariables?.(where)).toEqual(["A"]);
-    expect(asked).toEqual(["/2015-03-31/functions/opscrew-shop-prod/configuration"]);
+    const where = { ...app, ...set, computeKind: "lambda-web" };
+    expect(await connector.runningVariables?.(where)).toEqual([{ name: "A", state: "only-there" }]);
+    expect(asked[0]).toBe("/2015-03-31/functions/opscrew-shop-prod/configuration");
   });
 
   it.each([
-    ["ecs-ec2", "ClusterNotFoundException"],
-    ["lightsail-containers", "NotFoundException"],
-    ["lambda-web", "ResourceNotFoundException"],
-  ])("are none where nothing runs on %s, and a refusal is said", async (computeKind, missing) => {
-    const where = { ...app, computeKind };
-    expect(await running(() => missing).connector.runningVariables?.(where)).toEqual([]);
-    await expect(
-      running(() => "AccessDeniedException").connector.runningVariables?.(where),
-    ).rejects.toThrow(/HTTP 400/);
+    ["ecs-ec2", "ClusterNotFoundException", "ecs:DescribeServices"],
+    ["lightsail-containers", "NotFoundException", "lightsail:GetContainerServices"],
+    ["lambda-web", "ResourceNotFoundException", "lambda:GetFunctionConfiguration"],
+  ])(
+    "aren't read as none on %s: not found and refused are said",
+    async (computeKind, missing, permission) => {
+      const where = { ...app, ...set, computeKind };
+      expect(await running(() => missing).connector.runningVariables?.(where)).toBeUndefined();
+      await expect(
+        running(() => "AccessDeniedException").connector.runningVariables?.(where),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/HTTP 400/),
+        hint: expect.stringMatching(new RegExp(`${permission}.*IAM user or role`)),
+      });
+      // Expired credentials aren't a missing permission.
+      await expect(
+        running(() => "ExpiredTokenException").connector.runningVariables?.(where),
+      ).rejects.not.toMatchObject({ hint: expect.stringContaining(permission) });
+    },
+  );
+
+  it("aren't read as none when only the app's service is gone from its cluster", async () => {
+    const where = { ...app, ...set, computeKind: "ecs-fargate", workers: ["mailer"] };
+    const gone = [{ serviceName: "opscrew-shop-prod", status: "INACTIVE" }];
+    const worker = { serviceName: "opscrew-shop-prod-mailer", status: "ACTIVE" };
+    for (const services of [[], gone, [...gone, worker]]) {
+      const { connector } = running(() => ({ services }));
+      expect(await connector.runningVariables?.(where)).toBeUndefined();
+    }
   });
 });

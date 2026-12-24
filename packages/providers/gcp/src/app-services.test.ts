@@ -491,6 +491,23 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
     await expect(denied.storedSecrets?.({ ...app, names: ["A"] })).rejects.toThrow(/HTTP 403/);
   });
 
+  it("says which permission is missing, and where to add it", async () => {
+    const refusal = (message: string) =>
+      connect(() => ({ status: 403, body: { error: { status: "PERMISSION_DENIED", message } } }));
+    const where = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
+    const denied = refusal("Permission 'run.services.get' denied on resource");
+    await expect(denied.connector.runningVariables?.(where)).rejects.toMatchObject({
+      message: expect.stringMatching(/HTTP 403/),
+      hint: expect.stringMatching(/run\.services\.get.*IAM.*acme-123/),
+    });
+    const off = refusal(
+      "Cloud Run Admin API has not been used in project 1 before or it is disabled",
+    );
+    await expect(off.connector.runningVariables?.(where)).rejects.not.toMatchObject({
+      hint: expect.stringContaining("run.services.get"),
+    });
+  });
+
   it("reads what the user set on the service, and says the names of the rest", async () => {
     // As `gcloud run services update --update-env-vars` and the console leave it.
     const env = [
@@ -503,24 +520,41 @@ describe("Google Cloud's connector for the app's values (#540)", () => {
         valueSource: { secretKeyRef: { secret: "opscrew_shop_prod_KEY", version: "latest" } },
       },
     ];
-    const { connector, literals } = connect(() => ({
-      body: { template: { containers: [{ env }] } },
-    }));
-    const names = ["EMPTY"];
-    const overridden = ["DATABASE_URL", "KEY"];
-    expect(await connector.earlierSecrets?.({ ...app, names, overridden })).toEqual([
+    const stored: Record<string, string> = {
+      opscrew_shop_prod_MAIL_KEY: "another-one",
+      opscrew_shop_prod_MINE: "of-mine",
+      mine: "of-mine",
+    };
+    const { connector, literals } = connect((_method, url) => {
+      if (url.includes("run.googleapis.com"))
+        return { body: { template: { containers: [{ env }] } } };
+      const value = stored[/secrets\/([^/]+)\//.exec(url)?.[1] ?? ""];
+      if (value === undefined) return { status: 404 };
+      return url.endsWith(":access")
+        ? { body: { payload: { data: Buffer.from(value).toString("base64") } } }
+        : { body: { state: "ENABLED" } };
+    });
+    expect(await connector.earlierSecrets?.({ ...app, names: ["EMPTY", "DATABASE_URL"] })).toEqual([
       { name: "DATABASE_URL", value: PASSWORD },
     ]);
     expect(literals).toContain(PASSWORD);
-    const running = { ...app, computeKind: "cloud-run" };
+    const running = { ...app, computeKind: "cloud-run", settings: {}, former: {} };
     // Neither an empty one, nor one that reads where OpsCrew keeps it now.
     expect(await connector.runningVariables?.(running)).toEqual([
-      "DATABASE_URL",
-      "MAIL_KEY",
-      "MINE",
+      { name: "DATABASE_URL", state: "only-there" },
+      { name: "MAIL_KEY", state: "differs" },
+      { name: "MINE", state: "stored" },
     ]);
+    expect(literals).toEqual(expect.arrayContaining(["another-one", "not-asked-for"]));
+    const settings = { MAIL_KEY: "not-asked-for", MINE: "x" };
+    const former = { DATABASE_URL: ["a", PASSWORD] };
+    expect(await connector.runningVariables?.({ ...running, settings, former })).toEqual([
+      { name: "DATABASE_URL", state: "former" },
+      { name: "MINE", state: "differs" },
+    ]);
+    // The state says that it runs: the wrong region or project, say.
     const none = connect(() => ({ status: 404 })).connector;
-    expect(await none.runningVariables?.(running)).toEqual([]);
+    expect(await none.runningVariables?.(running)).toBeUndefined();
   });
 
   it("makes a server only after what tells it from an earlier OpsCrew's", () => {

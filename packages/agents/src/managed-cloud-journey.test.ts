@@ -17,6 +17,7 @@ import { runAzureDestroy } from "./azure/operations";
 import { previewDesignOptions, runDesign } from "./design";
 import { databaseTlsText, withDatabaseTls } from "./design/database-tls";
 import { runGcpDestroy } from "./gcp/operations";
+import { networkRange } from "./network/allocate";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
 import type { AppEnvironment } from "./shared/app-env";
 import type { ScriptedApprovalHandler } from "./testing/deps";
@@ -323,6 +324,7 @@ describe.each(["aws", "gcp"] as const)("a new design of an app on %s (#540)", (i
     await writeArtifact("requirements", file, { ...requirements, region: "us-east" });
     expect((await runDesign(deps, { optionId })).plan.target).toMatchObject({ region });
     expect(deps.reporter.text()).toContain(`The app stays in ${region}`);
+    expect(deps.reporter.text()).toMatch(/another region isn't possible yet/);
   });
 
   it("names a kept choice that no longer fits", async () => {
@@ -333,6 +335,110 @@ describe.each(["aws", "gcp"] as const)("a new design of an app on %s (#540)", (i
     await expect(runDesign(deps, { optionId })).rejects.toMatchObject({
       code: "INVALID_INPUT",
       hint: expect.stringMatching(/database\.service=oracle.*target\.choices/),
+    });
+  });
+});
+
+/** A state as each compute leaves it, with where it is: AWS's says so in the ARNs. */
+const PLACES = {
+  "ecs-fargate": {
+    outputs: { ecr_repository_url: "111122223333.dkr.ecr.eu-central-1.amazonaws.com/shop" },
+  },
+  "ec2-compose": {
+    outputs: { instance_public_ip: "203.0.113.7" },
+    resources: [
+      {
+        // CloudFront's certificate is in us-east-1 for every app.
+        mode: "managed",
+        type: "aws_acm_certificate",
+        provider: 'provider["registry.opentofu.org/hashicorp/aws"].us_east_1',
+        instances: [{ attributes: { arn: "arn:aws:acm:us-east-1:111122223333:certificate/1" } }],
+      },
+      {
+        mode: "managed",
+        type: "aws_instance",
+        provider: 'provider["registry.opentofu.org/hashicorp/aws"]',
+        instances: [{ attributes: { arn: "arn:aws:ec2:eu-central-1:111122223333:instance/i-1" } }],
+      },
+    ],
+  },
+  "cloud-run": {
+    outputs: { artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images" },
+  },
+  "compute-engine": {
+    outputs: { artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images" },
+  },
+} as const;
+
+describe.each([
+  ["aws", "ecs-fargate", "eu-central-1", "us-east-1"],
+  ["aws", "ec2-compose", "eu-central-1", "us-east-1"],
+  ["gcp", "cloud-run", "europe-west1", "us-central1"],
+  ["gcp", "compute-engine", "europe-west1", "us-central1"],
+] as const)("where an app on %s (%s) runs (#540)", (id, compute, here, there) => {
+  async function deployed(options: ManagedCloudProjectOptions = {}) {
+    const made = await project(id, { setFlags: [`compute=${compute}`], ...options });
+    const { deps, plan, engine } = made;
+    await writeManagedState(deps, plan, PLACES[compute] as Parameters<typeof writeManagedState>[2]);
+    engine.outputs = { ...PLACES[compute].outputs };
+    engine.resources = ["example.app"];
+    const change = async (target: Record<string, unknown>) =>
+      writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        target: { ...plan.target, ...target },
+      } as typeof plan);
+    return { ...made, change };
+  }
+
+  it("stays: design refuses another region, and puts the old one back", async () => {
+    const { deps, change } = await deployed();
+    const { message, hint } = await stopOf(runDesign(deps, { setFlags: [`region=${there}`] }));
+    expect(message).toMatch(new RegExp(`runs in .*${here}.*${there}.*Nothing was changed`, "s"));
+    expect(hint).toMatch(/isn't possible yet.*opscrew destroy/s);
+    // A design of 0.2.17 moved the plan, and lists the region as the user's choice.
+    await change({ region: there, choices: [`region=${there}`] });
+    expect((await runDesign(deps, {})).plan.target).toMatchObject({ region: here });
+    await change({ region: there });
+    const back = await runDesign(deps, { setFlags: [`region=${here}`] });
+    expect(back.plan.target).toMatchObject({ region: here });
+  });
+
+  it.each([true, false])(
+    "stops provision before anything else (plan only: %s)",
+    async (planOnly) => {
+      const { cloud, engine, provision, change } = await deployed();
+      await change({ region: there });
+      const { message, hint } = await stopOf(provision({ planOnly }));
+      expect(message).toMatch(new RegExp(`runs in .*${here}.*${there}.*Nothing was changed`, "s"));
+      expect(hint).toMatch(
+        new RegExp(`opscrew design --set region=${here}.*isn't possible yet`, "s"),
+      );
+      expect(cloud.calls).toEqual([]);
+      expect(engine.planned).toEqual([]);
+    },
+  );
+
+  it("is in its account or project, too", async () => {
+    if (id === "aws") {
+      const { cloud, engine, provision } = await deployed();
+      const { message, hint } = await stopOf(provision());
+      expect(message).toMatch(/runs in the AWS account 111122223333.*account-1.*Nothing was/s);
+      expect(hint).toMatch(/Sign in to 111122223333/);
+      expect(cloud.calls.map(({ method }) => method)).toEqual(["verifyCredentials"]);
+      expect(engine.planned).toEqual([]);
+      return;
+    }
+    const { deps, cloud, provision, change, plan } = await deployed();
+    const flag = "pins.projectId=other-project";
+    const refused = await stopOf(runDesign(deps, { setFlags: [flag] }));
+    expect(refused.message).toMatch(/runs in .*shop-project.*other-project/s);
+    await change({ pins: { ...(plan.target as GcpTarget).pins, projectId: "other-project" } });
+    const { message, hint } = await stopOf(provision({ planOnly: true }));
+    expect(message).toMatch(/shop-project.*other-project.*Nothing was changed/s);
+    expect(hint).toContain("--set pins.projectId=shop-project");
+    expect(cloud.calls).toEqual([]);
+    expect((await runDesign(deps, {})).plan.target).toMatchObject({
+      pins: { projectId: "shop-project" },
     });
   });
 });
@@ -628,18 +734,25 @@ async function from0217(
 ) {
   const id = runs === "compute-engine" || runs === "cloud-run" ? "gcp" : "aws";
   const made = await project(id, { setFlags: [`compute=${runs}`], ...options });
-  const { deps, plan, cloud, engine } = made;
+  const { deps, plan, cloud, engine, store } = made;
   const earlier = {
     ...plan,
     target: { ...plan.target, choices: undefined },
     app: { ...plan.app, env: id === "gcp" ? [] : plan.app.env },
   };
   await writeArtifact("plan", deps.paths.files.plan, JSON.parse(JSON.stringify(earlier)));
-  cloud.runningVariables = async () => Object.keys(set);
-  cloud.earlierSecrets = async ({ names, overridden = [] }) =>
-    Object.entries(set).flatMap(([name, value]) =>
-      [...names, ...overridden].includes(name) ? { name, value } : [],
-    );
+  // As the connectors compare: a setting of OpsCrew's, its value of an earlier plan, the store.
+  cloud.runningVariables = async ({ settings, former }) =>
+    Object.entries(set).flatMap(([name, value]) => {
+      if (settings[name] === value) return [];
+      const stored = store.values.get(name);
+      if (Object.hasOwn(settings, name)) return { name, state: "differs" as const };
+      if (former[name]?.includes(value)) return { name, state: "former" as const };
+      if (stored === undefined) return { name, state: "only-there" as const };
+      return { name, state: stored === value ? ("stored" as const) : ("differs" as const) };
+    });
+  cloud.earlierSecrets = async ({ names }) =>
+    Object.entries(set).flatMap(([name, value]) => (names.includes(name) ? { name, value } : []));
   await writeManagedState(deps, plan);
   engine.resources = [...MADE_BY_0217[runs]];
   const after = engine.outputs;
@@ -714,6 +827,7 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
 
   it("can't be seen on a Compute Engine server, so what the code reads is named", async () => {
     const { deps, engine, provision, env } = await from0217("compute-engine", {});
+    const held = [...engine.resources];
     const { message, hint } = await stopOf(provision());
     expect(message).toMatch(
       /can't see.*APP_SECRET, AUTH_SECRET, DATABASE_URL.*doesn't list.*Nothing was changed/s,
@@ -723,11 +837,27 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect((await stopOf(provision())).message).toMatch(/can't tell.*DATABASE_URL and REDIS_URL/s);
     expect(engine.planned).toEqual([]);
     Object.assign(env, { DATABASE_URL: OWN, REDIS_URL: "redis://queue.example.com" });
-    await provision();
+    const replaced = /next deploy replaces \/opt\/opscrew\/compose\.yml.*PAGE_SIZE/s;
+    // An apply that stops halfway has already made what only this OpsCrew's servers have.
+    const { apply } = engine;
+    engine.resources = held;
+    engine.apply = async () => {
+      engine.resources = [...held, "google_project_iam_member.deploy_reads_project"];
+      return { ok: false, outputs: {}, log: "the line dropped" };
+    };
+    await expect(provision()).rejects.toThrow();
     // One that has a default in the code may have been set there, too.
-    expect(approvalOf(deps)).toMatch(
-      /next deploy replaces \/opt\/opscrew\/compose\.yml.*PAGE_SIZE/s,
-    );
+    expect(approvalOf(deps)).toMatch(replaced);
+    engine.apply = apply;
+    const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+    requests.length = 0;
+    await provision();
+    expect(approvalOf(deps)).toMatch(replaced);
+    requests.length = 0;
+    Object.assign(env, { APP_SECRET: "a-new-one" });
+    await provision();
+    expect(approvalOf(deps)).toMatch(/writes APP_SECRET/);
+    expect(approvalOf(deps)).not.toMatch(replaced);
   });
 
   it.each(["ecs-fargate", "ecs-ec2", "lightsail-containers"] as const)(
@@ -752,16 +882,88 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     },
   );
 
-  it("replace what the store has, as they do in the running app", async () => {
-    const set = { SENTRY_DSN: "set-by-hand" };
-    const { store, provision } = await from0217("ecs-fargate", set, reads("SENTRY_DSN"));
-    store.values.set("SENTRY_DSN", "the-stored-one");
-    await provision();
-    expect(store.values.get("SENTRY_DSN")).toBe("set-by-hand");
-    // Until the next deploy the app still runs with it: a later value stays.
-    store.values.set("SENTRY_DSN", "a-later-one");
-    await provision();
-    expect(store.values.get("SENTRY_DSN")).toBe("a-later-one");
+  it.each(["ecs-fargate", "lightsail-containers", "cloud-run"] as const)(
+    "never replace what the store has on %s: the approval names them, and how to keep them",
+    async (runs) => {
+      const set = { SENTRY_DSN: "set-by-hand" };
+      const { deps, store, provision, list, env, said } = await from0217(
+        runs,
+        set,
+        reads("SENTRY_DSN"),
+      );
+      await list("SENTRY_DSN");
+      // Such as one rotated in the cloud's console, on a computer without a record of it.
+      store.values.set("SENTRY_DSN", "the-stored-one");
+      await provision();
+      expect(store.values.get("SENTRY_DSN")).toBe("the-stored-one");
+      expect(approvalOf(deps)).toMatch(
+        /SENTRY_DSN has another value on the app's .*next deploy replaces it.*set SENTRY_DSN to it in this terminal/s,
+      );
+      expect(said()).not.toContain("set-by-hand");
+      Object.assign(env, { SENTRY_DSN: "set-by-hand" });
+      await provision();
+      expect(store.values.get("SENTRY_DSN")).toBe("set-by-hand");
+    },
+  );
+
+  const LARAVEL = {
+    facts: {
+      ...appFacts(["APP_ENV", "LOG_CHANNEL"], []),
+      languages: ["php"],
+      frameworks: [{ name: "laravel", path: "." }],
+    },
+    appServices: {},
+    env: {},
+  };
+
+  it.each(["ecs-fargate", "cloud-run"] as const)(
+    "are named when OpsCrew sets them itself, such as APP_ENV on %s",
+    async (runs) => {
+      const set = { APP_ENV: "staging-by-hand", LOG_CHANNEL: "stderr", OCTANE_WORKERS: "9" };
+      const { deps, provision, list, said } = await from0217(runs, set, LARAVEL);
+      await runDesign(deps, {});
+      expect((await stopOf(provision())).message).toMatch(/^OCTANE_WORKERS is set on/);
+      await list("OCTANE_WORKERS");
+      await provision();
+      const text = approvalOf(deps);
+      expect(text).toMatch(/APP_ENV has another value on .*`source: user`/s);
+      expect(text).not.toMatch(/LOG_CHANNEL has/);
+      expect(said()).not.toContain("staging-by-hand");
+      // Made the user's, it moves like any other.
+      await list("APP_ENV");
+      const again = await stopOf(provision());
+      expect(again.message).toBe("it didn't stop");
+    },
+  );
+
+  it("are no reason to stop when OpsCrew set them for an earlier plan", async () => {
+    const set = { APP_ENV: "production", LOG_CHANNEL: "stderr", OCTANE_SERVER: "swoole" };
+    const { deps, provision } = await from0217("ecs-fargate", set, reads());
+    await expect(provision()).resolves.toMatchObject({ applied: true });
+    expect(approvalOf(deps)).toMatch(/APP_ENV, LOG_CHANNEL, and OCTANE_SERVER.*removes them/s);
+  });
+
+  it("can't be read when the running app isn't where the state says", async () => {
+    const { cloud, engine, provision } = await from0217("ecs-fargate", {}, reads("SENTRY_DSN"));
+    cloud.runningVariables = async () => undefined;
+    const { message, hint } = await stopOf(provision({ planOnly: true }));
+    expect(message).toMatch(/ECS service.*AWS has none in eu-central-1.*Nothing was changed/s);
+    expect(hint).toMatch(/state rm aws_ecs_service\.app/);
+    expect(engine.planned).toEqual([]);
+  });
+
+  it("stop provision when the cloud refuses to show them, and nothing was changed", async () => {
+    const { cloud, engine, provision } = await from0217("cloud-run", {}, reads("SENTRY_DSN"));
+    cloud.runningVariables = async () => {
+      throw Object.assign(new Error("Cloud Run didn't show the app's settings (HTTP 403)"), {
+        code: "COMMAND_FAILED",
+        hint: "Add run.services.get.",
+      });
+    };
+    const { message, hint } = await stopOf(provision());
+    expect(message).toMatch(/HTTP 403\)\. Nothing was changed\.$/);
+    expect(hint).toContain("run.services.get");
+    expect(engine.planned).toEqual([]);
   });
 
   it("aren't the address OpsCrew gave the app with a domain it no longer has", async () => {
@@ -975,15 +1177,24 @@ describe("a database of the user's own (#540)", () => {
   it.each(["aws", "gcp"] as const)(
     "isn't the database machine of the servers the app left for %s",
     async (id) => {
-      // `opscrew destroy` keeps the app's values; the servers reached each other in 10.200.0.0/13.
-      const left = "postgresql://app@10.200.4.2:5432/app";
-      const { deps, store, provision, plan } = await project(id);
-      await writeAppValues(deps, plan, { app: { DATABASE_URL: left }, build: {} });
-      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+      // `opscrew destroy` keeps the app's values, and the keys of the servers' own network.
       const key = Buffer.alloc(32, 7).toString("base64");
-      await writeFile(generated(deps), JSON.stringify({ network: { app: key, db: key } }));
-      await provision();
-      expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
+      const with10200 = async (host: (range: string) => string) => {
+        const { deps, store, provision, plan } = await project(id);
+        const address = `postgresql://app@${host(networkRange(plan))}:5432/app`;
+        await writeAppValues(deps, plan, { app: { DATABASE_URL: address }, build: {} });
+        await mkdir(deps.paths.projectHomeDir, { recursive: true });
+        await writeFile(generated(deps), JSON.stringify({ network: { app: key, db: key } }));
+        await provision();
+        return { address, now: store.values.get("DATABASE_URL"), said: approvalOf(deps) };
+      };
+      const left = await with10200((range) => range.replace(/0\/24$/, "2"));
+      expect(left.now).toContain("@db.internal");
+      // Another machine in 10.200.0.0/13, where the servers' networks are, is the user's.
+      const own = await with10200((range) =>
+        range.startsWith("10.200.9.") ? "10.201.9.2" : "10.200.9.2",
+      );
+      expect(own.said).toContain("DATABASE_URL stays as it is");
     },
   );
 

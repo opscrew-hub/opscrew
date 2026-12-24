@@ -256,14 +256,18 @@ export async function provisionManagedCloud(
   return runGcpProvision(deps, { ...common, secrets: values });
 }
 
-/** The state `opscrew provision` leaves beside the plan's infrastructure files. */
+/** The state `opscrew provision` leaves beside the plan's infrastructure files, with `holds`. */
 export async function writeManagedState(
   deps: Pick<TestPhaseDeps, "paths">,
   plan: Pick<DeployPlan, "infra">,
+  holds: { outputs?: Record<string, unknown>; resources?: unknown[] } = {},
 ): Promise<void> {
   const dir = join(deps.paths.root, plan.infra.dir);
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "terraform.tfstate"), '{"version":4,"resources":[{}]}\n');
+  const { outputs = {}, resources = [{}] } = holds;
+  const values = Object.entries(outputs).map(([name, value]) => [name, { value, type: "string" }]);
+  const state = { version: 4, outputs: Object.fromEntries(values), resources };
+  await writeFile(join(dir, "terraform.tfstate"), `${JSON.stringify(state)}\n`);
 }
 
 export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
