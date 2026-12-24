@@ -86,7 +86,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "promote/run.ts": { elsewhere: 1 },
   "promote/site.ts": { elsewhere: 1 },
   "provision/autoscale-pool.ts": { elsewhere: 1 },
-  "provision/autoscale.ts": { planned: 4 },
+  "provision/autoscale.ts": { planned: 5 },
   "provision/crash-loop.ts": { planned: 1 },
   "provision/data-encryption.ts": { planned: 5 },
   "provision/deploy-branch.ts": { applying: 1 },
@@ -103,6 +103,9 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/own-swarm.ts": { planned: 1 },
   "provision/own.ts": { planned: 4 },
   "provision/plan-apply.ts": { planned: 1 },
+  // The servers on demand that left the plan: one plan, by the program on `app` or from here.
+  "provision/pool-from-here.ts": { planned: 1 },
+  "provision/pool-removal.ts": { planned: 2 },
   "provision/portainer-flow.ts": { planned: 1 },
   "provision/postgres-enable-extension.ts": { planned: 1 },
   "provision/postgres-logins.ts": { planned: 1 },
