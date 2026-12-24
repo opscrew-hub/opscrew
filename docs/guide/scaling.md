@@ -700,7 +700,7 @@ work as in the two sections above, and both modes check the same things before t
    | [Hetzner](hetzner.md#servers-on-demand) | A project, and a **Read & Write** token in it | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
    | [DigitalOcean](digitalocean.md#servers-on-demand) | A team, and a token in it with **custom scopes** | `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` |
    | [Scaleway](scaleway.md#servers-on-demand) | A project, and an API key that has **InstancesFullAccess** on it and nothing else | `OPSCREW_CONTROLLER_SCW_SECRET_KEY`, `OPSCREW_CONTROLLER_SCW_PROJECT_ID` |
-   | [OVHcloud](ovhcloud.md#servers-on-demand) | A Public Cloud project, and a service account whose policy names that project and nothing else | `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET`, `OPSCREW_CONTROLLER_OVH_PROJECT_ID` |
+   | [OVHcloud](ovhcloud.md#servers-on-demand) | A Public Cloud project, and a service account whose policy has that project and **the listed actions** alone | `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET`, `OPSCREW_CONTROLLER_OVH_PROJECT_ID` |
 
    ```bash
    npx opscrew credentials set OPSCREW_CONTROLLER_HCLOUD_TOKEN   # and each other variable
