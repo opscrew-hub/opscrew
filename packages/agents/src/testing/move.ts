@@ -532,6 +532,8 @@ export class FakeMoveEngine implements IacEngine {
   /** Makes `provider`'s server at module `m`, as an apply does, also one that stops afterwards. */
   create(m: ModuleName, provider: CloudProvider): void {
     this.#write(this.#without(m));
+    // Where a server's id is its name, the new one answers to the lost one's.
+    this.gone.delete(NEW_SERVERS[provider].id);
     this.state.servers[m] = {
       ...NEW_SERVERS[provider],
       provider,
