@@ -1,6 +1,7 @@
 import {
   appDirs,
   hostPlanHash,
+  isTuningStep,
   linuxGsmHomeDir,
   otherActiveApps,
   planTeardown,
@@ -46,6 +47,7 @@ import {
 } from "../../shared/own-server";
 import { servesWeb } from "../../shares/first-app";
 import { removedSiteLines } from "../../status/other-apps";
+import { TUNING_BY_HAND } from "../../tuning";
 import { oldPrimaries, oldPrimaryLeftOut } from "../old-primary";
 import type { MoveServer } from "../removal";
 import { type MoveSession, recordNewServer } from "../session";
@@ -285,8 +287,11 @@ async function remove(
           (await login(deps.paths))?.shares,
         );
   const changes = teardown.steps.filter((step) => step.state === "change");
-  for (const { id, params, reason } of teardown.steps) {
-    if (id === "sysctl" && params.keep === true && reason) deps.reporter.warn(reason);
+  // The plan points, or will point, at the other side, so no command puts these back here.
+  for (const step of teardown.steps) {
+    if (isTuningStep(step) && step.params.keep === true) {
+      deps.reporter.warn(`${step.reason} ${TUNING_BY_HAND}`);
+    }
   }
   if (changes.length === 0) {
     deps.reporter.info(`Nothing of ${app} is left on ${words}.`);

@@ -130,9 +130,17 @@ folders in the order of their names, and the last one wins:
 
 **Settings of a newer OpsCrew.** When a newer version set something there that yours doesn't know,
 or a line in OpsCrew's files isn't one it writes, provision and `destroy --undo-host` change
-nothing and name it. Update OpsCrew, then run the command again. `status`, `drift` and `verify` name
-it too. `npx opscrew destroy` still removes your app; it leaves the server's settings and says how
-to finish.
+nothing, and name it and its file. Update OpsCrew, then run the command again. If you wrote that
+line yourself, move it to a file of your own in `/etc/sysctl.d`. `status`, `drift` and `verify` name
+it too. An app that asks for no settings isn't held up.
+
+Removing the app then leaves the server's settings:
+
+- **`npx opscrew destroy`** removes the app and says how to finish. On an extra server of yours it
+  stops before that server's first change instead: update OpsCrew, then run it again.
+- **A move away from the server, or an app on another app's server:** no command puts the settings
+  back later. The values from before are in `/etc/opscrew/tuning/state` on that server, to put back
+  by hand.
 
 ## Undoing it
 
@@ -141,6 +149,7 @@ Take the entry out of `tuning` in `opscrew/plan.yaml` (or remove `tuning` altoge
 approve. A container's setting goes with the next deploy.
 
 - **You changed the value since:** it stays as you set it, and the plan names it.
+- **A `sysctl` file of yours sets the value it has now:** it stays too.
 - **Another app still asks for it:** it stays for that app.
 - **`npx opscrew destroy`** takes back what only that app asked for, on
   [a server you already had](own-server.md#removing-the-app-and-undoing-opscrews-changes).

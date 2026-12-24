@@ -7,13 +7,18 @@ import {
   applyHostPlan,
   type DesiredTuning,
   dropRootImage,
+  type HostFacts,
   type HostPrivilege,
   inspectTuning,
   lookForTuning,
+  otherActiveApps,
   planTuning,
   probePrivilege,
   rootImageMissing,
+  TUNING_DIR,
   TUNING_LOOK_SECONDS,
+  TUNING_SYSCTL_FILE,
+  TUNING_UNIT,
   type TuningFacts,
   type TuningLook,
   tuningDifferences,
@@ -104,6 +109,27 @@ export function tuningAfterMove(
   const rest = (plan.tuning ?? []).filter((entry) => !servers.includes(entry));
   const { kept, dropped } = tuningThatFits({ ...plan, target }, rest);
   return { ...(kept === undefined ? {} : { kept }), dropped: [...servers, ...dropped] };
+}
+
+/**
+ * The way on for a server that keeps tuning only a newer OpsCrew knows, once no command of this
+ * project reaches it any more: after a move, or for an app on another app's server.
+ */
+export const TUNING_BY_HAND = `The values from before OpsCrew are in ${TUNING_DIR}/state on that server, to put back by hand. A restart sets OpsCrew's again as long as ${TUNING_SYSCTL_FILE} and ${TUNING_UNIT} are there.`;
+
+/**
+ * What stops the app's removal from an extra server of the user's: tuning that only a newer OpsCrew
+ * knows, when the app has some there or its removal would undo OpsCrew's whole setup. Afterwards no
+ * command would finish it. Undefined when nothing does.
+ */
+export function tuningStopsRemoval(
+  facts: Pick<HostFacts, "apps" | "tuning">,
+  app: string,
+): ReturnType<typeof tuningNewer> {
+  const asks = facts.tuning?.apps.some((entry) => entry.app === app) === true;
+  return asks || otherActiveApps(facts.apps, app).length === 0
+    ? tuningNewer(facts.tuning)
+    : undefined;
 }
 
 const serverWords = (plan: DeployPlan, name: string): string =>

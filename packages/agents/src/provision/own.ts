@@ -12,7 +12,6 @@ import {
   planHost,
   planTeardown,
   planUndo,
-  tuningNewer,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine, PhaseName } from "@opscrew/contracts";
 import {
@@ -139,7 +138,7 @@ import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
 import { siteServing, webPortsBeside } from "../shares/web-ports";
 import { portsNotShared, sharedPortsStep } from "../status/other-apps";
-import { desiredTuning } from "../tuning";
+import { desiredTuning, tuningStopsRemoval } from "../tuning";
 import { hasAppInterface } from "../vpn/dashboards";
 import { planCopiesOf } from "./autoscale";
 import {
@@ -2040,7 +2039,7 @@ export async function removeExtraOwnServer(
   const { plan, name, command } = input;
   const run = await connectExtraOwnServer(deps, input);
   // The server leaves the plan for good, so nothing there may be left that a newer version set.
-  const newer = tuningNewer(run.facts.tuning);
+  const newer = tuningStopsRemoval(run.facts, plan.app.name);
   if (newer !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

@@ -12,10 +12,9 @@ import {
   otherActiveApps,
   planTeardown,
   planUndo,
-  tuningNewer,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, RemoteExec, ResourceChange } from "@opscrew/contracts";
-import { listText, plural, readTextIfExists } from "@opscrew/core";
+import { listText, OpsCrewError, plural, readTextIfExists } from "@opscrew/core";
 import { STORAGE_MOUNT, shellQuote, storageFolder } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -52,6 +51,7 @@ import {
 import { scriptCommand } from "../snapshot/hosts";
 import { offsiteLines, readListing } from "../snapshot/store";
 import { serverShell } from "../status/servers";
+import { tuningStopsRemoval } from "../tuning";
 import { deletesServer, serverData, serverIdsInPlan } from "./checks";
 import { COMMAND, SHOWS_PLAN_AGAIN } from "./common";
 import {
@@ -807,6 +807,15 @@ export async function removeExtraOwnServers(
     };
     deps.reporter.step(`Reading server ${name}`);
     const facts: HostFacts = await adapter.inspect(shell.remote);
+    // Before this server's first change, so that one run after the update finishes all of it.
+    const newer = tuningStopsRemoval(facts, app);
+    if (newer !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew can't remove ${app} from server ${name} yet, so it changed nothing on it. ${newer.message}`,
+        { hint: newer.hint },
+      );
+    }
     const teardown = planTeardown(
       facts,
       { deleteData: options.deleteData, app, projectId: deps.paths.projectId, ...repository },
@@ -836,13 +845,6 @@ export async function removeExtraOwnServers(
     if (others.length > 0) {
       deps.reporter.info(
         `OpsCrew's setup stays on server ${name}: the OpsCrew ${others.length === 1 ? "app" : "apps"} ${listText(others.map((other) => `"${other}"`))} still ${others.length === 1 ? "uses" : "use"} it.`,
-      );
-      continue;
-    }
-    const newer = tuningNewer(after.tuning);
-    if (newer !== undefined) {
-      deps.reporter.warn(
-        `OpsCrew's setup stays on server ${name}. ${newer.message} ${app} is removed from it. /etc/opscrew/tuning/state there lists each setting with its value from before, to put back by hand.`,
       );
       continue;
     }
