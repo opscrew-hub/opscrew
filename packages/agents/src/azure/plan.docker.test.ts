@@ -369,6 +369,12 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     }
     await planned({ ...existing, sets: [pin] });
 
+    // One of that name in another subscription is another network.
+    const elsewhere = pin.replace(ID, OTHER_SUBSCRIPTION);
+    await expect(planned({ ...existing, sets: [elsewhere] })).rejects.toThrow(
+      new RegExp(`subscription\\s+${OTHER_SUBSCRIPTION}[\\s\\S]*AZURE_SUBSCRIPTION_ID`),
+    );
+
     const second = { ...existing, name: "blog" };
     await expect(planned({ ...second, sets: [pin] })).rejects.toThrow(
       /network\.appSubnetCidr[\s\S]*snet-app-shop-api-prod/,
@@ -383,6 +389,18 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     await expect(
       planned({ ...second, sets: [pin, ...free, "network.dbSubnetCidr=10.9.0.0/24"] }),
     ).rejects.toThrow(/network\.dbSubnetCidr/);
+
+    // What Azure refuses to Container Apps only once it makes the environment.
+    for (const [range, says] of [
+      ["100.100.4.0/23", /100\.100\.0\.0\/17/],
+      ["10.42.30.0/28", /\/27\s+or\s+larger/],
+    ] as const) {
+      const sets = [pin, ...free, `network.appSubnetCidr=${range}`];
+      await expect(planned({ ...second, sets })).rejects.toThrow(says);
+      if (says.source.includes("27")) {
+        await planned({ ...second, compute: "app-service", sets });
+      }
+    }
     expect(unanswered).toEqual([]);
   }, 1_200_000);
 });

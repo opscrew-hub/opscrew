@@ -90,6 +90,8 @@ class FakeAzure {
   readonly asked: string[] = [];
   /** How often the vault still refuses the role that the apply gave a moment ago. */
   roleDelay = 1;
+  /** What the app on the server answers with. */
+  appStatus = 200;
   private polls = 0;
 
   readonly fetch = async (input: unknown, init: RequestInit = {}): Promise<Response> => {
@@ -112,6 +114,7 @@ class FakeAzure {
   /** Azure as the app's own server sees it: its sign-in, the vault and the registry. */
   server(url: URL, method: string, headers: Headers, body: string): Response {
     this.asked.push(`${method} ${url} ${body}`);
+    if (url.pathname.startsWith("/the-app/")) return json({}, this.appStatus);
     if (url.hostname === "169.254.169.254") {
       const identity = url.searchParams.get("msi_res_id");
       return headers.get("metadata") === "true" && identity === RUNTIME_IDENTITY
@@ -299,8 +302,19 @@ interface Deployed {
   env: Record<string, string>;
 }
 
-/** The server's `docker`, which keeps what it is asked and fails at the command `FAILS` names. */
+/**
+ * The server's `docker`, which keeps what it is asked and fails at the command `FAILS` names. What
+ * it says of the app's container: since when it runs, and its address.
+ */
 const FAKE_DOCKER = `#!/bin/sh
+if [ "$1" = inspect ]; then
+  echo x >> "$FAKE/inspected"
+  start=1
+  # One that stops by itself is started again each time.
+  if [ "$NEW_VERSION" = crashes ]; then start=$(wc -l < "$FAKE/inspected"); fi
+  echo "2026-12-24T00:00:0$start 172.18.0.2"
+  exit 0
+fi
 printf '%s\\n' "$*" >> "$FAKE/docker"
 case "$*" in
   login*) cat > "$FAKE/registry-password" ;;
@@ -314,7 +328,15 @@ const FAKE_PYTHON = `#!/bin/sh
 exec "$(PATH="\${PATH#*:}" command -v python3)" "$FAKE/bin/run.py"
 `;
 const RUN_PY = `import os, sys, tempfile, time
+from http import client
 from urllib import request
+class App(client.HTTPConnection):
+    def __init__(self, address, port, **named):
+        assert (address, port) == ("172.18.0.2", 3000), (address, port)
+        super().__init__(os.environ["AT"].split("//")[1], **named)
+    def request(self, method, path):
+        super().request(method, "/the-app" + path)
+client.HTTPConnection = App
 real, folder = request.OpenerDirector.open, tempfile.TemporaryDirectory
 def local(self, asked, *rest, **named):
     asked.full_url = os.environ["AT"] + "/" + asked.full_url.replace("://", "/", 1)
@@ -330,7 +352,7 @@ async function listen(azure: FakeAzure) {
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
-    const url = new URL((request.url ?? "").replace(/^\/(https?)\//, "$1://"));
+    const url = new URL((request.url ?? "").replace(/^\/(https?)\//, "$1://"), "http://server");
     const headers = new Headers(request.headers as Record<string, string>);
     const answer = azure.server(url, request.method ?? "GET", headers, body);
     response.writeHead(answer.status);
@@ -340,12 +362,16 @@ async function listen(azure: FakeAzure) {
   return { at: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
 }
 
+/** The app's new version: it starts, never does, or stops by itself soon after. */
+type NewVersion = "starts" | "never starts" | "crashes";
+
 /** Runs the deploy workflow's steps in a shell, up to one that fails. */
 async function deploy(
   root: string,
   workflow: string,
   azure: FakeAzure,
   fails = "nothing",
+  newVersion: NewVersion = "starts",
 ): Promise<Deployed> {
   const { jobs } = parse(workflow) as {
     jobs: { deploy: { steps: { id?: string; run?: string; env?: Record<string, string> }[] } };
@@ -381,9 +407,25 @@ async function deploy(
       });
     const output = `${folder}/step-${index}`;
     await writeFile(output, "");
-    // Azure answers alike for a script that failed on the server.
+    // Azure answers alike for a script that failed on the server. A new version takes a while, and
+    // until then Azure says so (Container Apps), or answers for it (App Service).
     const script = `az() {
   { printf '%s\\037' "$@"; printf '\\036'; } >> "$FAKE/az"
+  case "$1 $2 $3" in
+    "containerapp show "*)
+      ready=shop--1
+      if [ -e "$FAKE/updated" ]; then
+        latest=shop--2
+        echo x >> "$FAKE/waited"
+        if [ "$NEW_VERSION" = starts ] && [ "$(wc -l < "$FAKE/waited")" -gt 2 ]; then ready=shop--2; fi
+      fi
+      echo "\${latest:-shop--1} $ready" ;;
+    "containerapp update "*) touch "$FAKE/updated" ;;
+    "containerapp revision show") echo "Failed The container stopped with exit code 1" ;;
+    "webapp stop "*) rm -f "$FAKE/serves" ;;
+    "webapp start "*) touch "$FAKE/serves" ;;
+    "webapp show "*) echo shop.example.azure ;;
+  esac
   case "$1 $2" in
     "network public-ip") echo "${SERVER_NAME}" ;;
     "vm run-command")
@@ -393,6 +435,19 @@ async function deploy(
   esac
 }
 docker() { :; }
+sleep() { :; }
+curl() {
+  echo "$*" >> "$FAKE/curl"
+  while [ "$1" != --output ]; do shift; done
+  status=503
+  if [ ! -e "$FAKE/serves" ]; then status=403; echo "Error 403 - This web app is stopped." > "$2"
+  elif echo x >> "$FAKE/waited"; [ "$(wc -l < "$FAKE/waited")" -gt 2 ]; then
+    if [ "$NEW_VERSION" = starts ]; then status=404; fi
+    if [ "$NEW_VERSION" = crashes ] && [ "$(( $(wc -l < "$FAKE/waited") % 2 ))" = 0 ]; then status=200; fi
+    echo hello > "$2"
+  fi
+  printf %s "$status"
+}
 ${filled(step.run)}`;
     const env = Object.entries(step.env ?? {}).map(([name, value]) => [
       name,
@@ -405,6 +460,7 @@ ${filled(step.run)}`;
         AT: at,
         FAKE: folder,
         FAILS: fails,
+        NEW_VERSION: newVersion,
         GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: "77",
         GITHUB_RUN_ATTEMPT: "2",
@@ -670,6 +726,16 @@ describe("an app on Azure (#540)", () => {
     expect(azureEngineEnv(own)).toEqual({ ...own, ARM_SUBSCRIPTION_ID: "s" });
   });
 
+  it("stops before anything when two subscriptions are named", async () => {
+    const other = { env: { ARM_SUBSCRIPTION_ID: "00000000-0000-4000-8000-00000000000e" } };
+    const { azure, engine, provision } = await project(other);
+    await expect(provision()).rejects.toThrow(/ARM_SUBSCRIPTION_ID and AZURE_SUBSCRIPTION_ID/);
+    expect([azure.asked, engine.planned]).toEqual([[], []]);
+    // The same one in other letters is the same.
+    const same = await project({ env: { ARM_SUBSCRIPTION_ID: SUBSCRIPTION.toLowerCase() } });
+    expect((await same.provision()).applied).toBe(true);
+  });
+
   it("stops before anything when no token opens the Key Vault", async () => {
     const { engine, provision } = await project({
       env: { AZURE_CLIENT_SECRET: "", AZURE_ACCESS_TOKEN: `for ${ARM}/.default` },
@@ -718,6 +784,31 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
     ]);
   });
 
+  it("is deployed only once it answers, and keeps running", async () => {
+    const { deps, azure, provision, workflow } = await project(vm);
+    await provision();
+    const run = async (version: NewVersion) =>
+      deploy(deps.paths.root, await workflow(), azure, "nothing", version);
+    azure.asked.length = 0;
+    expect((await run("starts")).failed).toBe(false);
+    expect(azure.asked.filter((one) => one.includes("/the-app"))).toEqual(
+      Array(3).fill("GET http://server/the-app/api/health "),
+    );
+    // Its health route may want a sign-in or not be there: the app answers all the same.
+    azure.appStatus = 404;
+    expect((await run("starts")).failed).toBe(false);
+    for (const [version, status] of [
+      ["crashes", 200],
+      ["starts", 500],
+    ] as const) {
+      azure.appStatus = status;
+      const { failed, log } = await run(version);
+      expect(failed).toBe(true);
+      expect(log).toMatch(/didn't keep answering.*the app is down until.*docker logs/s);
+      expect(log).toContain("::error::");
+    }
+  });
+
   it("stays as it was when a value is gone from the vault, and the run says which", async () => {
     const { deps, azure, provision, workflow } = await project(vm);
     await provision();
@@ -735,6 +826,59 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
     expect(failed).toBe(true);
     expect(log).toContain("docker failed");
     expect(log).toContain(command === "pull" ? "The app stays as it was" : "The app didn't start");
+  });
+});
+
+describe("a new version that doesn't start on Azure (#540)", () => {
+  it.each([
+    ["container-apps", "never starts", /shop--2.*old version.*az containerapp logs show/],
+    ["app-service", "never starts", /503.*the app is down until.*az webapp log tail/],
+    ["app-service", "crashes", /the app is down until.*az webapp log tail/],
+  ] as const)(
+    "fails the run on %s when it %s, and says where to look",
+    async (compute, version, says) => {
+      const { deps, azure, provision, workflow } = await project({
+        setFlags: [`compute=${compute}`],
+      });
+      await provision();
+      const { failed, log } = await deploy(
+        deps.paths.root,
+        await workflow(),
+        azure,
+        "nothing",
+        version,
+      );
+      expect(failed).toBe(true);
+      expect(log).toMatch(/^::error::/m);
+      expect(log).toMatch(says);
+    },
+  );
+
+  it("passes on App Service only with an answer from after the old version was stopped", async () => {
+    const { deps, azure, provision, workflow } = await project({
+      setFlags: ["compute=app-service"],
+    });
+    await provision();
+    const { calls, failed, log } = await deploy(deps.paths.root, await workflow(), azure);
+    expect(failed, log).toBe(false);
+    const done = calls.filter(([first]) => first === "webapp").map((call) => call.slice(1, 3));
+    expect(done.map((call) => call.filter((word) => !word.startsWith("--")).join(" "))).toEqual([
+      "config appsettings",
+      "config container",
+      "show",
+      "stop",
+      "start",
+    ]);
+  });
+
+  it("reads its values from the Key Vault again on App Service, whatever was deployed before", async () => {
+    const { deps, azure, provision, workflow } = await project({
+      setFlags: ["compute=app-service"],
+    });
+    await provision();
+    const deployed = await deploy(deps.paths.root, await workflow(), azure);
+    // The run's own number: Azure keeps the values for a day while no setting changes.
+    expect(running("app-service", deployed, azure).env.OPSCREW_DEPLOY).toBe("77-2");
   });
 });
 

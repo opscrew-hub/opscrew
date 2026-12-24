@@ -23,10 +23,12 @@ import {
 import {
   type Architecture,
   type AzureTarget,
+  type DeclaredApp,
   DeclaredAppSchema,
   type DeployPlan,
   type ProjectFacts,
   type Requirements,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -364,12 +366,122 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     );
     expect(said).not.toMatch(/services from \S+ is not used on Azure/);
 
-    // The command's own choice goes first.
-    const chosen = await design(declared(["vector"]), ["database.extensions=citext"]);
-    expect(extensions(chosen)).toBe("citext");
     const off = await design(declared(["vector"], false));
     expect(extensions(off)).toBeUndefined();
     expect(off.lines.join("\n")).toMatch(/services from \S+ is not used on Azure/);
+    // The command's own choice goes first.
+    const chosen = await design(declared(["vector"]), ["database.extensions=citext"]);
+    expect(extensions(chosen)).toBe("citext");
+  });
+
+  describe("a later design (#540)", () => {
+    const VNET =
+      "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/core";
+    const FLAGS = [
+      `pins.existingVnetId=${VNET}`,
+      "network.config.appSubnetCidr=10.42.20.0/23",
+      "network.dbSubnetCidr=10.42.22.0/24",
+      "database.extensions=vector",
+      "database.sku=B_Standard_B2ms",
+      "compute.service=app-service",
+      "compute.sku=P0v3",
+      "observability.logsRetentionDays=60",
+      // The second needs the first.
+      "pins.region=northeurope",
+      "region=northeurope",
+    ];
+    const setUp = async () => {
+      const { deps } = await createTestDeps();
+      const design = (setFlags: string[] = [], declared?: DeclaredApp) =>
+        runAzureDesign(deps, {
+          optionId: "azure-lean",
+          setFlags,
+          allowWorkspaceFallback: true,
+          ...(declared === undefined ? {} : { declared }),
+        });
+      return { deps, design };
+    };
+    /** Everything the design decides, without who decided it. */
+    const decided = ({ target }: { target: AzureTarget }) => {
+      const { overrides: _overrides, ...rest } = target;
+      return rest;
+    };
+
+    it("keeps everything --set gave, and says so", async () => {
+      const { deps, design } = await setUp();
+      const first = await design(FLAGS);
+      expect(first.target).toMatchObject({
+        compute: "app-service",
+        region: "northeurope",
+        pins: { existingVnetId: VNET, region: "northeurope" },
+        observability: { logsRetentionDays: 60 },
+      });
+      const second = await design();
+      expect(decided(second)).toEqual(decided(first));
+      expect(second.lines.join("\n")).toMatch(
+        /Kept from the earlier design: .*network\.dbSubnetCidr=10\.42\.22\.0\/24.*target\.overrides/,
+      );
+      expect(decided(await design())).toEqual(decided(first));
+
+      // A plan from before OpsCrew wrote the settings down.
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+      delete plan.target.overrides;
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      expect(decided(await design())).toEqual(decided(first));
+    });
+
+    it("takes a new value over a kept one, by any name of the setting", async () => {
+      const { design } = await setUp();
+      await design(FLAGS);
+      const changed = await design([
+        "network.appSubnetCidr=10.42.40.0/23",
+        "compute=container-apps",
+      ]);
+      expect(changed.target.compute).toBe("container-apps");
+      expect(changed.target.components.network?.config).toMatchObject({
+        appSubnetCidr: "10.42.40.0/23",
+        dbSubnetCidr: "10.42.22.0/24",
+      });
+      const overrides = changed.target.overrides ?? [];
+      expect(overrides.filter((one) => one.includes("appSubnetCidr"))).toEqual([
+        "network.appSubnetCidr=10.42.40.0/23",
+      ]);
+      expect(overrides.filter((one) => one.startsWith("compute"))).toEqual([
+        "compute.sku=P0v3",
+        "compute=container-apps",
+      ]);
+    });
+
+    it("takes the declared file's extensions over the kept ones", async () => {
+      const { design } = await setUp();
+      await design(["database.extensions=vector"]);
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        services: [{ kind: "postgres", options: { extensions: ["pg_trgm"] } }],
+      });
+      const { target } = await design([], declared);
+      expect(target.components.database?.config.extensions).toBe("pg_trgm");
+      expect(target.overrides).toEqual([]);
+    });
+
+    it("leaves out what no longer fits, and names what is in a new setting's way", async () => {
+      const { deps, design } = await setUp();
+      await design(["database.extensions=vector", "pins.noNat=true"]);
+      await expect(design(["network.natGateway=true"])).rejects.toThrow(
+        /noNat.*also keeps .*pins\.noNat=true/,
+      );
+      const architecture = await readArtifact("architecture", deps.paths.files.architecture);
+      const services = architecture.facts.services.filter(({ kind }) => kind !== "postgres");
+      await writeArtifact("architecture", deps.paths.files.architecture, {
+        ...architecture,
+        facts: { ...architecture.facts, services },
+      });
+      const without = await design();
+      expect(without.target.components).not.toHaveProperty("database");
+      expect(without.target.overrides).toEqual(["pins.noNat=true"]);
+      expect(without.warnings.join("\n")).toMatch(/database\.extensions=vector.*left it out/);
+    });
   });
 
   it("says what to do when a name at Azure is taken (#540)", async () => {

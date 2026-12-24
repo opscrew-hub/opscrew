@@ -149,11 +149,12 @@ describe("the infrastructure of an app on Azure (#540)", () => {
       const { database } = design(["mysql"], sets).components;
       return database?.monthlyCostUsd;
     };
-    const single = AZURE_UNIT_RATES_USD.flexibleMysqlD2adsSingleMonthly;
-    expect(priced(["database.sku=GP_Standard_D2ads_v5"])).toBe(single);
+    const { flexibleMysqlD2adsSingleMonthly: single, privateDnsZoneMonthly: zone } =
+      AZURE_UNIT_RATES_USD;
+    expect(priced(["database.sku=GP_Standard_D2ads_v5"])).toBe(single + zone);
     // Two servers, on the smallest size that can have a second.
     const redundant = ["database.zoneRedundant=true"];
-    expect(priced(redundant)).toBe(2 * single);
+    expect(priced(redundant)).toBe(2 * single + zone);
     expect(files(design(["mysql"], redundant))["database.tf"]).toContain('"GP_Standard_D2ads_v5"');
   });
 
@@ -170,6 +171,12 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(cache).toMatch(/clusteringPolicy\s+= "NoCluster"/);
     // Its keys are read after the apply, never by the engine.
     expect(cache).not.toMatch(/listKeys|primaryKey/);
+  });
+
+  it("lets nobody sign in to an App Service with a password", () => {
+    const { "compute.tf": service } = files(design([], ["compute=app-service"]));
+    expect(service).toMatch(/ftp_publish_basic_authentication_enabled\s+= false/);
+    expect(service).toMatch(/webdeploy_publish_basic_authentication_enabled\s+= false/);
   });
 
   it("leaves to the deploys what they set, and nothing else", () => {
@@ -205,6 +212,44 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(image(8080)).toContain("dotnet/samples:aspnetapp");
     // That sample may not open port 80; this one opens no other.
     expect(image(80)).toContain("containerapps-helloworld");
+  });
+});
+
+describe("the price of an app on Azure (#540)", () => {
+  /** What Azure bills a month beside the app, the database, the cache and the storage themselves. */
+  const PRIVATE_ADDRESS = 7.3 + 0.5;
+  const SHARED = 5 + 0.5 + 2;
+
+  it.each([
+    // The load balancer and the two addresses of an environment in the app's own network.
+    ["container-apps", 8 + 25.55],
+    ["app-service", 13],
+    ["vm-compose", 11],
+  ])("has every part of the private network, on %s", (compute, app) => {
+    const total = (services: string[], sets: string[] = []) => {
+      const { components } = design(services, [`compute=${compute}`, ...sets]);
+      return Object.values(components).reduce((sum, one) => sum + one.monthlyCostUsd, 0);
+    };
+    expect(total([])).toBeCloseTo(app + SHARED);
+    const all = ["postgres", "redis", "s3"];
+    const priced = app + SHARED + (15 + 0.5) + (12 + PRIVATE_ADDRESS) + (1 + PRIVATE_ADDRESS);
+    expect(total(all)).toBeCloseTo(priced);
+    // A setting that costs nothing changes nothing, and one that does counts.
+    expect(total(all, ["cache.sku=Balanced_B0", "storage.publicAccess=false"])).toBeCloseTo(priced);
+    expect(total(all, ["cache.highAvailability=true", "storage.replication=GRS"])).toBeCloseTo(
+      priced + 12 + 1,
+    );
+  });
+
+  it("is said to have the parts that come with Container Apps, and only there", () => {
+    const why = (sets: string[]) => design([], sets).components.compute?.why;
+    expect(why([])).toMatch(/\$26 a month.*load balancer/);
+    expect(why(["compute=app-service"])).not.toMatch(/load balancer|Container Apps/);
+  });
+
+  it("is the other region's when the region is chosen", () => {
+    const there = design(["redis"], ["region=westeurope"]).components;
+    expect(there.cache?.monthlyCostUsd).toBeCloseTo((12 + PRIVATE_ADDRESS) * 1.08);
   });
 });
 
@@ -347,7 +392,7 @@ describe("an app in a network that is there already (#540)", () => {
       expect(network).toContain(`"snet-${name}-shop-prod"`);
     }
     expect(network).toContain('data "azurerm_subnet" "others"');
-    expect(network.match(/precondition \{/g)).toHaveLength(2);
+    expect(network.match(/precondition \{/g)).toHaveLength(3);
     expect(variables).toContain('default     = "10.1.4.0/23"');
     // A network of the app's own needs none of it.
     const own = files(design(["postgres", "redis"]))["network.tf"] ?? "";
