@@ -124,6 +124,7 @@ function continuesLines(file, text) {
       else if (char === '"') quoted = !quoted;
       else if (!quoted && char === "{") depth++;
       else if (!quoted && char === "}" && depth > 0) depth--;
+      else if (!quoted && depth > 0 && char === "/" && line[at + 1] === "/") return true;
     }
     return depth > 0;
   });

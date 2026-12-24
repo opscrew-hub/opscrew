@@ -3,8 +3,9 @@
  * section header `[name]` or `key=value`; anything else is refused with its line number. Keys
  * before the first section are global. Section names match without regard to case, and a section
  * that appears again continues the same one. A value written as `(Name=Value,…)` can be read and
- * patched one member at a time (spec FR-8964). A key whose line may be one with another
- * ({@link joinedLines}) is `invalid`, and a section header on such a line refuses the file.
+ * patched one member at a time (spec FR-8964). A key on a line the agent leaves as it is
+ * ({@link joinedLines}, or one with a section or a key behind a `|`) is `invalid`, and a section
+ * header on the first kind of line refuses the file.
  */
 import {
   type ConfigRefusal,
@@ -12,12 +13,15 @@ import {
   type GameConfigAdapter,
   isConfigRefusal,
   MAX_CONFIG_SETTINGS,
+  TooManyItems,
 } from "./adapter";
 import {
+  afterBars,
   INI_NOT_WRITABLE,
   joinedLines,
   type LineDoc,
   type LineEntry,
+  type LineFile,
   type LineFormat,
   type LineSpot,
   patchLines,
@@ -33,8 +37,8 @@ import { isSecretConfigName } from "./values";
 export interface IniDoc extends LineDoc {
   /**
    * Per lower-case section (`""` for the globals): the line index a missing key goes before, right
-   * after the last header or key line of the section's last block; `undefined` when that line may
-   * go on in the next one.
+   * after the last header or key line of the section's last block; `undefined` when that line
+   * is one the agent leaves as it is.
    */
   ends: Map<string, number | undefined>;
 }
@@ -50,27 +54,53 @@ const WORD = /^[A-Za-z0-9_.+-]+$/;
 function parse(bytes: Uint8Array): IniDoc | ConfigRefusal {
   const file = scanLines(bytes);
   if (isConfigRefusal(file)) return file;
+  try {
+    return parseLines(file);
+  } catch (error) {
+    if (error instanceof TooManyItems) return { code: "too-large" };
+    throw error;
+  }
+}
+
+function parseLines(file: LineFile): IniDoc | ConfigRefusal {
   const entries: LineEntry[] = [];
   const ends = new Map<string, number | undefined>([["", 0]]);
   const joined = joinedLines(file.lines);
   let scope = "";
+  /** The section behind a `|` since the last header: the keys after it may be in either. */
+  let other: string | undefined;
+  const add = (entry: Omit<LineEntry, "scope" | "joined">, sure: boolean) => {
+    entries.push({ ...entry, scope, joined: !sure || other !== undefined });
+    if (other !== undefined) entries.push({ ...entry, scope: other, joined: true });
+    if (entries.length > MAX_CONFIG_SETTINGS) throw new TooManyItems();
+  };
   for (const [index, { text }] of file.lines.entries()) {
     const trimmed = text.trim();
-    if (trimmed === "" || trimmed.startsWith(";") || trimmed.startsWith("#")) continue;
-    const header = SECTION.exec(trimmed);
-    if (header?.[1]) {
-      if (joined[index]) return { code: "unsupported-content", line: index + 1 };
-      scope = header[1].toLowerCase();
-      ends.set(scope, index + 1);
-      continue;
+    const parts = afterBars(text).filter((part) => /^\s*\[|=/.test(part));
+    const sure = joined[index] !== true && parts.length === 0;
+    if (trimmed !== "" && !trimmed.startsWith(";") && !trimmed.startsWith("#")) {
+      const header = SECTION.exec(trimmed);
+      if (header?.[1]) {
+        if (joined[index]) return { code: "unsupported-content", line: index + 1 };
+        scope = header[1].toLowerCase();
+        other = undefined;
+        ends.set(scope, index + 1);
+      } else {
+        const span = splitKeyValue(text);
+        if (!span) return { code: "unsupported-content", line: index + 1 };
+        const raw = text.slice(span.valueStart, span.valueEnd);
+        const quoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"');
+        add({ ...span, line: index, quoted }, sure);
+        ends.set(scope, sure && other === undefined ? index + 1 : undefined);
+      }
     }
-    const span = splitKeyValue(text);
-    if (!span) return { code: "unsupported-content", line: index + 1 };
-    const raw = text.slice(span.valueStart, span.valueEnd);
-    const quoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"');
-    if (entries.length === MAX_CONFIG_SETTINGS) return { code: "too-large" };
-    entries.push({ ...span, line: index, scope, quoted, joined: joined[index] === true });
-    ends.set(scope, joined[index] ? undefined : index + 1);
+    for (const part of parts) {
+      const section = /^\s*\[([^\]]*)/.exec(part)?.[1];
+      const key = part.slice(0, part.indexOf("=")).trim();
+      if (section !== undefined) other = section.toLowerCase();
+      else add({ key, line: index, valueStart: 0, valueEnd: 0, quoted: false }, false);
+      ends.set(scope, undefined);
+    }
   }
   return { format: "ini", file, entries, ends };
 }

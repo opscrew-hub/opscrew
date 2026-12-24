@@ -82,9 +82,9 @@ interface CvarValue extends Mark {
 }
 
 interface CvarScan extends Scan {
-  /** Per setting (its name in lower case): its values, `undefined` for one that can't be placed. */
+  /** Per setting (its {@link known} name): its values, `undefined` for one that can't be placed. */
   readonly settings: ReadonlyMap<string, readonly (CvarValue | undefined)[]>;
-  /** Words, in lower case, of lines with `;` and of commands: a setting among them is ambiguous. */
+  /** Words, as {@link known} names, of lines with `;` and of commands: a setting among them is ambiguous. */
   readonly loose: ReadonlySet<string>;
   readonly runsOtherFiles: boolean;
   /** The file quotes a value somewhere, so its engine reads quotes. */
@@ -151,7 +151,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
     if (several) {
       count(line);
       // Some engines end a command at `;` even in a comment or in quotes, so every word counts.
-      for (const word of line.split(/[\s;"]+/)) loose.add(word.toLowerCase());
+      for (const word of line.split(/[\s;"]+/)) loose.add(known(word));
     }
     if (line.startsWith("//", indent) || line.startsWith("#", indent)) {
       mark("comment", indent, line.length);
@@ -180,14 +180,14 @@ function scan(text: string): CvarScan | ConfigRefusal {
     if (!sets && CVARS_COMMANDS.has(command)) {
       if (RUNS_FILE.test(command)) runsOtherFiles = true;
       for (const { text: word } of words) {
-        for (const part of word.split(/\s+/)) loose.add(part.toLowerCase());
+        for (const part of word.split(/\s+/)) loose.add(known(part));
       }
       mark(`command ${command}`, indent, line.length);
       continue;
     }
     const name = sets ? second : first;
     const value = valueIn(line, name.to, end, at);
-    const key = name.text.toLowerCase();
+    const key = known(name.text);
     const values = settings.get(key);
     if (values) values.push(value);
     else settings.set(key, [value]);
@@ -219,8 +219,8 @@ function locate(text: string, found: CvarScan, pointer: string): SpanSpot<CvarVa
   if (rest.length > 0 || !NAME.test(name)) {
     throw new Error(`"${pointer}" is not a cvars pointer: use /<setting>.`);
   }
-  const key = name.toLowerCase();
-  if (CVARS_COMMANDS.has(known(name))) return { kind: "opaque" };
+  const key = known(name);
+  if (CVARS_COMMANDS.has(key)) return { kind: "opaque" };
   const values = found.settings.get(key) ?? [];
   if (found.loose.has(key) || values.length > 1) return { kind: "ambiguous" };
   if (values.length === 0) {

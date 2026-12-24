@@ -12,6 +12,7 @@
 import {
   type ConfigRefusal,
   type ConfigText,
+  checkEscapes,
   decodeConfigText,
   encodeConfigText,
   type FieldRead,
@@ -214,6 +215,7 @@ export function spanAdapter<S extends Scan, V extends Mark>(
   /** The format's scan, or `too-large` for a file with more in it than the agent can hold. */
   function scanned(text: string): S | ConfigRefusal {
     try {
+      checkEscapes(text);
       return format.scan(text);
     } catch (error) {
       if (error instanceof TooManyItems) return { code: "too-large" };

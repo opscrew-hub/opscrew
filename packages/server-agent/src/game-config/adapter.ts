@@ -155,6 +155,15 @@ export class ItemList<T> extends Array<T> {
   }
 }
 
+/**
+ * Throws {@link TooManyItems} for a text with more escapes (`\\`, `''` or `""`) than
+ * {@link MAX_CONFIG_ITEMS}: resolving one takes many times the memory of its characters.
+ */
+export function checkEscapes(text: string): void {
+  let left = MAX_CONFIG_ITEMS;
+  for (const _ of text.matchAll(/\\|''|""/g)) if (--left < 0) throw new TooManyItems();
+}
+
 const UTF8_BOM = [0xef, 0xbb, 0xbf] as const;
 
 /** A file's text without its byte order mark, and whether it had one, so writing keeps it. */

@@ -15,6 +15,7 @@ import {
   isConfigRefusal,
   MAX_CONFIG_ITEMS,
   type ParsedConfig,
+  TooManyItems,
 } from "./adapter";
 
 /** One physical line, without its ending. Only the last line may have no ending. */
@@ -86,17 +87,19 @@ export function rewriteLines(
 }
 
 /**
- * For each line of an INI file, whether it may be one with a line beside it, so that no value on it
- * has a sure end: a line that ends in `\`, comments included, or leaves a `{` open outside double
- * quotes, and the lines after it up to the one that closes it.
+ * For each line of an INI file, whether the agent leaves it as it is: a line that ends in `\`,
+ * comments included, or leaves a `{` open outside double quotes, and the lines after it up to the
+ * one that closes it. After a `//` in an open brace that is every line.
  */
 export function joinedLines(lines: readonly { readonly text: string }[]): boolean[] {
   const joined: boolean[] = [];
   let depth = 0;
   let quoted = false;
   let open = false;
+  let unsure = false;
   for (const { text } of lines) {
     const before = open;
+    let slashes = false;
     if (!before) quoted = false;
     for (let at = 0; at < text.length; at++) {
       const char = text[at];
@@ -104,18 +107,33 @@ export function joinedLines(lines: readonly { readonly text: string }[]): boolea
       else if (char === '"') quoted = !quoted;
       else if (!quoted && char === "{") depth++;
       else if (!quoted && char === "}" && depth > 0) depth--;
+      else if (!quoted && char === "/" && text[at + 1] === "/") {
+        slashes = true;
+        if (depth > 0) unsure = true;
+      }
     }
-    open = depth > 0 || text.endsWith("\\");
+    if (slashes && depth > 0) unsure = true;
+    open = unsure || depth > 0 || text.endsWith("\\");
     joined.push(before || open);
   }
   return joined;
 }
 
-/**
- * What a new value on an INI line may not hold, whatever quotes are around it, so that it has a sure
- * end on its line, as in the other formats: what {@link joinedLines} looks for, and a `|` before a
- * `=` or a `[`.
- */
+/** The parts of an INI line after each `|` outside double quotes. */
+export function afterBars(text: string): string[] {
+  if (!text.includes("|")) return [];
+  const bars: number[] = [];
+  let quoted = false;
+  for (let at = 0; at < text.length; at++) {
+    if (quoted && text[at] === "\\" && /["\\]/.test(text[at + 1] ?? "")) at++;
+    else if (text[at] === '"') quoted = !quoted;
+    else if (!quoted && text[at] === "|") bars.push(at);
+    if (bars.length > MAX_CONFIG_ITEMS) throw new TooManyItems();
+  }
+  return bars.map((bar, index) => text.slice(bar + 1, bars[index + 1]));
+}
+
+/** What a new value on an INI line may not hold, whatever quotes are around it. */
 export const INI_NOT_WRITABLE = /[{}]|\\$|\|(?:\s*\[|[^|]*=)/;
 
 /** Where a `key=value` line's key and value are; the spacing around `=` lies outside both. */
@@ -198,7 +216,7 @@ export interface LineEntry extends KeyValueSpan {
   quoted: boolean;
   /** Only one member of the line's value, a packed one (INI only). */
   member?: boolean;
-  /** The line may be one with another ({@link joinedLines}), so its value isn't sure (INI only). */
+  /** The agent leaves the line as it is ({@link joinedLines}, {@link afterBars}; INI only). */
   joined?: boolean;
 }
 

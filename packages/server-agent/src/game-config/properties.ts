@@ -23,7 +23,7 @@ import {
   type GameConfigAdapter,
   type GameConfigField,
   isConfigRefusal,
-  MAX_CONFIG_SETTINGS,
+  MAX_CONFIG_ITEMS,
   type ParsedConfig,
 } from "./adapter";
 import {
@@ -133,6 +133,8 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
   if (isConfigRefusal(file)) return file;
   const { lines } = file;
   const entries: PropertiesEntry[] = [];
+  // Names and values, and the escapes in them.
+  let items = 0;
   for (let index = 0; index < lines.length; index++) {
     const first = (lines[index] as Line).text;
     const lead = skipWhitespace(first, 0);
@@ -145,13 +147,15 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
       content = content.slice(0, -1) + next.slice(skipWhitespace(next, 0));
     }
     if (continues(content)) content = content.slice(0, -1);
+    items += 2;
+    for (let at = 0; at < content.length; at++) if (content[at] === "\\") items++;
+    if (items > MAX_CONFIG_ITEMS) return { code: "too-large" };
     const { rawKey, valueStart, separated } = splitEntry(content);
     const key = loadConvert(rawKey);
     const value = loadConvert(content.slice(valueStart));
     if (key === undefined || value === undefined) {
       return { code: "unsupported-content", line: start + 1 };
     }
-    if (entries.length === MAX_CONFIG_SETTINGS) return { code: "too-large" };
     entries.push({
       key,
       value,

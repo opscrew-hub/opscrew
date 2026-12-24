@@ -269,18 +269,26 @@ function plainText(text: string, value: XmlValue | undefined): string | undefine
 const NAMING =
   /^(?:name|key|id|title|label|caption|type|kind|property|setting|option|field|variable|var|param|parameter)$/i;
 
+/** Words that say how a server is listed, or what a plain element holds, as often as a secret. */
+const NOT_ALWAYS_SECRET = /^(?:private|keys?|session|auth)$/i;
+/** The longest text checked for a secret's name; a longer single word counts as one. */
+const MAX_NAME = 1024;
+
 /**
  * True when the file itself names `element`, or something next to `read` in it, as a secret:
  * `<property name="ServerPassword" value="…"/>`, say, reached without a selector. What a naming
  * attribute or child holds may have spaces (`Server Password`); any other attribute counts when it
- * holds a single word, so a sentence for players isn't taken for a name. The root's own `name` is
- * the server's title in most games, not a setting's.
+ * holds a single word, so a sentence for players isn't taken for a name, and there and in a `type`
+ * or `kind` the words of {@link NOT_ALWAYS_SECRET} alone don't count. The root's own `name` is the
+ * server's title in most games, not a setting's.
  */
 function namesSecret(text: string, element: XmlElement, read: XmlValue, isRoot: boolean): boolean {
   const secret = (name: string, value: XmlValue | undefined, naming: boolean): boolean => {
     if (value === undefined || value === read || (isRoot && /^name$/i.test(name))) return false;
     const plain = plainText(text, value)?.trim() ?? "";
-    return (naming ? /^[\w.:/ -]+$/ : /^[\w.:/-]+$/).test(plain) && isSecretConfigName(plain);
+    if (!(naming ? /^[\w.:/ -]+$/ : /^[\w.:/-]+$/).test(plain)) return false;
+    if ((!naming || /^(?:type|kind)$/i.test(name)) && NOT_ALWAYS_SECRET.test(plain)) return false;
+    return plain.length > MAX_NAME || isSecretConfigName(plain);
   };
   for (const [name, value] of element.attributes) {
     if (secret(name, value, NAMING.test(name))) return true;

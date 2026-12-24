@@ -709,7 +709,7 @@ const SECRET_KEY_SUBSTRINGS = [
 function keyTokens(key: string): string[] {
   return key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
     .filter((token) => token.length > 0)
     .map((token) => token.toUpperCase());
@@ -837,7 +837,7 @@ function readOnlyNameParts(key: string): string[] {
   return key
     .replace(/IPv/g, "Ipv")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
     .flatMap((token) => token.split(/(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])/))
     .filter((part) => part.length > 0)
@@ -1203,7 +1203,10 @@ export function gameConfigPointerIssue(
   }
   if (access !== "read-write") return undefined;
   for (const name of ownNames(tokens, format)) {
-    if (format === "armacfg" && (ARMACFG_CODE.has(name.toLowerCase()) || /^on[A-Z]/.test(name))) {
+    if (
+      format === "armacfg" &&
+      (ARMACFG_CODE.has(name.toLowerCase()) || /^(?:on[A-Z]|oN|O[nN])/.test(name))
+    ) {
       return `names "${name}", which holds code the game server runs and which owners may not change; set access: read, or drop this field`;
     }
     const part = readOnlyNamePart(name);
