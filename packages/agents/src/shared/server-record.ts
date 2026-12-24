@@ -683,6 +683,11 @@ const ServerAddressesSchema = z.strictObject({
       gaveUp: z
         .strictObject({ mode: z.enum(["run", "finish", "abort"]), confirmedAt: z.iso.datetime() })
         .optional(),
+      /**
+       * The `oldAppStoppedAt` of the maintenance window whose copy on the new side was complete when
+       * OpsCrew went back to start the old app again (feature 105), until that app runs.
+       */
+      copied: z.iso.datetime().optional(),
       /** The old side's login when it is a server the user owns (its `own`, set aside). */
       fromOwn: OwnServerSchema.optional(),
       /** The old side's connection when it is the user's Portainer (its `portainer`, set aside). */

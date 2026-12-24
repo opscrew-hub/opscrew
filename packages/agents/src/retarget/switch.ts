@@ -19,6 +19,7 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { noteWholeCopy } from "./copied";
 import {
   dnssrvMove,
   lowerDnssrvTtl,
@@ -26,7 +27,7 @@ import {
   switchDnssrvRecords,
   TTL_DRAIN_MS,
 } from "./dnssrv";
-import { giveUpCommand } from "./gave-up";
+import { giveUpCommand, needsOldSide } from "./gave-up";
 import { oldSideTarget } from "./layouts";
 import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
 import { LOST_FLAG } from "./lost-refusals";
@@ -162,10 +163,13 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
       },
     );
   }
+  const { oldAppStoppedAt } = moveOf(session);
+  // That copy stays whole until the old app runs: noted first, in case that app never starts.
+  if (copied && oldAppStoppedAt !== undefined) await noteWholeCopy(session.deps, oldAppStoppedAt);
   await saveMove(session, { ...moveOf(session), step: "deployed" });
   await auditStep(session, "deployed", "back to the step before the maintenance window");
   try {
-    await restartOldApp(session, `${what}, and `, copied);
+    await needsOldSide(session, () => restartOldApp(session, `${what}, and `, copied));
   } catch (error) {
     return asOpsCrewError(error);
   }
@@ -329,12 +333,7 @@ async function switchManagedDns(
             `The app on ${old} is stopped (its data was copied to ${fresh}), so your users are offline until this switch is applied. Apply it soon, or run \`${ABORT_COMMAND}\` to start the old app again and undo the move.`,
           ]
         : [];
-    return pendingStop(
-      session,
-      prepared.planHash,
-      windowAhead ? ["--allow-downtime"] : [],
-      offline,
-    );
+    return pendingStop(session, prepared, windowAhead ? ["--allow-downtime"] : [], offline);
   }
   if (windowAhead) {
     if (prepared.kind === "ready" && deps.interactive) {

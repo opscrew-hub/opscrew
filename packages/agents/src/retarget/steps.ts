@@ -79,7 +79,7 @@ import { isLostMove, lostImage, newSideExists, requireStillLost, rolledBackTo } 
 import { endLostLeftovers } from "./lost-leftovers";
 import { beforeLostPlan, lostPlanCheck, requireServerCreated } from "./lost-plan";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
-import { type PlanSession, planBounded, planThenApply } from "./plans";
+import { type PendingPlan, type PlanSession, planBounded, planThenApply } from "./plans";
 import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
 import { sameAddress } from "./servers";
@@ -107,20 +107,25 @@ import { copiesData, stepBefore } from "./window";
 
 const WORKFLOW_WAIT_MS = 30 * 60_000;
 
-/** A non-interactive run stopped before an apply: the plan's hash and the command that applies it. */
+/**
+ * A non-interactive run stopped before an apply: the plan's hash and the command that applies it,
+ * with `flags` and those the plan itself asks for.
+ */
 export function pendingStop(
   session: Pick<MoveSession, "plan" | "command">,
-  planHash: string,
+  plan: string | PendingPlan,
   flags: readonly string[] = [],
   before: readonly string[] = [],
 ): RetargetResult {
+  const { planHash, flags: named = [] } = typeof plan === "string" ? { planHash: plan } : plan;
+  const all = flags.includes("--confirm") ? flags : [...named, ...flags];
   return {
     step: moveOf(session).step,
     done: false,
     pendingPlanHash: planHash,
     next: [
       ...before,
-      `Review the plan above, then run \`${approveCommand(session.command, planHash, flags)}\` to apply it and continue.`,
+      `Review the plan above, then run \`${approveCommand(session.command, planHash, all)}\` to apply it and continue.`,
     ],
   };
 }
@@ -186,8 +191,9 @@ export async function renameStep(session: MoveSession): Promise<RetargetResult |
     notes: [
       `This only renames the current ${old.noun} from module.server to module.server_previous in OpsCrew's infrastructure state, so that the new server can take its place. Nothing changes in your cloud.`,
     ],
+    costDelta: null,
   });
-  if (outcome.kind === "pending") return pendingStop(session, outcome.planHash);
+  if (outcome.kind === "pending") return pendingStop(session, outcome);
   if (outcome.kind === "unchanged") {
     deps.reporter.info("The infrastructure state already uses the move's names.");
   }
@@ -320,7 +326,7 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
       : `Run \`${ABORT_COMMAND}\` (your app keeps running on ${old}), then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --option <id>\`. Nothing that was already created is removed until you abort.`,
   });
   if (outcome.kind === "pending") {
-    return pendingStop(session, outcome.planHash, [
+    return pendingStop(session, outcome, [
       ...(leaves ? ["--confirm", session.plan.app.name] : []),
       ...(session.confirmedOff === true ? ["--confirm-off", APP_SERVER] : []),
     ]);

@@ -11,6 +11,7 @@ import { moveProvider } from "../shared/vps-target";
 import { listedAgain, lookById } from "./lost";
 import {
   askProvider,
+  forgetGivenUp,
   isLeftoverResource,
   isServerOf,
   isServerResource,
@@ -45,6 +46,8 @@ export async function beforeLostPlan(session: MoveSession): Promise<void> {
     const seen = await lookById(deps, target.provider, async () => session, { confirmedOff });
     if (seen.kind !== "lost") throw await listedAgain(session, seen);
   }
+  // Before the state is noted as it is without the lost server.
+  await forgetGivenUp(session, true);
   await forgetLost(session);
 }
 

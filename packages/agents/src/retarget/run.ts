@@ -22,6 +22,7 @@ import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
 import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
+import { byItsData } from "./copied";
 import { dnssrvMove } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import {
@@ -49,7 +50,7 @@ import {
   RUN_COMMAND,
 } from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
-import { recoverInterruptedWindow, stepBefore } from "./window";
+import { recoverInterruptedWindow, startOnWholeCopy, stepBefore } from "./window";
 
 /** Opens the run for a move that is already recorded in `opscrew/plan.yaml`. */
 async function continueMove(
@@ -78,7 +79,7 @@ async function continueMove(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   // The old side of a move that began with it died since: with the data copied the move goes on.
-  const gone = givesUp(move, "run", options, flags);
+  const gone = givesUp(await byItsData(deps, move), "run", options, flags);
   requireRestoreOptions(options, move.lost !== undefined);
   if (options.option !== undefined) {
     deps.reporter.warn(
@@ -111,7 +112,7 @@ async function continueMove(
   // only needs the deploy key (and the infrastructure state when the local record is gone; the
   // Portainer token for the user's Portainer), so a missing cloud token cannot keep it offline.
   let current = plan;
-  if (move.oldAppStoppedAt !== undefined && stepBefore(move.step, "migrated")) {
+  if (!gone && move.oldAppStoppedAt !== undefined && stepBefore(move.step, "migrated")) {
     const base = await moveBase(deps, plan, {
       command: RUN_COMMAND,
       services,
@@ -123,7 +124,7 @@ async function continueMove(
   // The app serves on the old side, with nothing of a window left: the move goes no further while
   // the app has copies on other servers (100, decision 11), and an abort undoes it.
   // A lost old side (105) serves nothing, so copies elsewhere have nothing left to write to there.
-  if (move.lost === undefined && stepBefore(move.step, "migrated")) {
+  if (move.lost === undefined && !gone && stepBefore(move.step, "migrated")) {
     await requireNoCopiesElsewhere(deps, current, {
       what: MOVE_WHAT,
       again: `${RUN_COMMAND}${flags}`,
@@ -149,7 +150,11 @@ async function continueMove(
   });
   if (options.confirmOff !== undefined) session.confirmedOff = true;
   if (options.identity !== undefined) session.identity = options.identity;
-  if (gone) await giveUpOldSide(session, "run", options);
+  if (gone) {
+    await giveUpOldSide(session, "run", options);
+    // The way back to the old side had stopped the new app and held it for another copy.
+    if (stepBefore(moveOf(session).step, "migrated")) await startOnWholeCopy(session);
+  }
   await lookAtOldSide(session);
   await changeSources(session, options, flags);
   return session;

@@ -23,6 +23,7 @@ import { lostWritesNote } from "../move/copies";
 import { readServerAddresses, serverOfProvider, updateServerAddresses } from "../shared";
 import { codeOf } from "../shared/errors";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
+import { byItsData, hasWholeCopy } from "./copied";
 import { oldSideTarget } from "./layouts";
 import { comesBackText, giveUpAnswer, notLost, requireConfirmOff, rotationText } from "./lost";
 import { forgetOldServer } from "./lost-provider";
@@ -54,7 +55,8 @@ export function giveUpCommand(move: Pick<Retarget, "step" | "abort">): string {
 }
 
 /**
- * Checks `--server-lost` and `--confirm-off` against the recorded `move` before anything is asked:
+ * Checks `--server-lost` and `--confirm-off` against the recorded `move`, as its data stands
+ * ({@link byItsData}), before anything is asked:
  * whether this run gives the old side up. A move that began without it needs no word for that.
  * @throws OpsCrewError `INVALID_INPUT` for another name, `PHASE_PRECONDITION` where the move goes on
  * with another command.
@@ -82,7 +84,7 @@ export function givesUp(
       ? "Traffic goes to the new side already, so the move only has to be finished."
       : move.step === "migrated"
         ? "The new side has all of the app's data already, so the move goes on without the old one."
-        : "The app's data was not copied yet, so this move can't go on without the old side.";
+        : "The app's data was not copied in full yet, so this move can't go on without the old side.";
   const then =
     move.step === "switched" || move.step === "migrated"
       ? ""
@@ -99,7 +101,7 @@ async function oldServerId(session: MoveSession): Promise<string | undefined> {
 }
 
 /** What giving the old side up means for this command, line by line. */
-function consequences(session: MoveSession, mode: GiveUpMode): string[] {
+function consequences(session: MoveSession, mode: GiveUpMode, wentBack: boolean): string[] {
   const { plan } = session;
   const move = moveOf(session);
   const from = oldSideTarget(move);
@@ -122,6 +124,11 @@ function consequences(session: MoveSession, mode: GiveUpMode): string[] {
     mode === "run"
       ? `The move of ${name} to ${placeWords(plan.target)} goes on: ${fresh} has all the data the maintenance window copied. There is no way back to ${old}.`
       : `The move of ${name} to ${placeWords(plan.target)} is finished without ${old}.`,
+    ...(wentBack
+      ? [
+          `OpsCrew was starting the app on ${old} again when that server stopped answering. If the app did run there, what was written there after that copy is lost.`,
+        ]
+      : []),
     ...(missed === undefined ? [] : [`${missed} It is lost with ${old}.`]),
     ...primaries.map(
       ({ name: db, folder }) => `What the stopped old primary of ${db} left in ${folder} is lost.`,
@@ -182,7 +189,7 @@ export async function giveUpOldSide(
       "What OpsCrew asked, and what answered:",
       ...answer.lines.map((line) => `  - ${line}`),
       "",
-      ...consequences(session, mode),
+      ...consequences(session, mode, await hasWholeCopy(deps, moveOf(session))),
       ...(comesBack ? ["", comesBackText(plan, from)] : []),
       ...rotationText(plan, flags),
     ].join("\n");
@@ -262,7 +269,7 @@ export async function needsOldSide<T>(
     const old = sideWords(move.from.target, "old");
     const way =
       move.lost === undefined
-        ? `If ${old} is gone for good, run \`${giveUpCommand(move)}${flags}\`: it asks whether it still exists, and goes on without it.`
+        ? `If ${old} is gone for good, run \`${giveUpCommand(await byItsData(session.deps, move))}${flags}\`: it asks whether it still exists, and goes on without it.`
         : `Or switch that server off, which counts as gone, and run \`${FINISH_COMMAND}${flags}\` again: OpsCrew then only forgets it.`;
     throw new OpsCrewError(codeOf(error), error.message, {
       hint: `${error.hint === undefined ? "" : `${error.hint} `}${way}`,

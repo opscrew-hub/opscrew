@@ -36,7 +36,7 @@ import { shortImage } from "../rollback/versions";
 import { pollUntil, readServerAddresses, readValidJson, type ServerAddress } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf, rotationPauseRefusal } from "../shared/deploy-pause";
-import { codeOf, hintOf } from "../shared/errors";
+import { codeOf, continued, hintOf } from "../shared/errors";
 import {
   type BucketKeys,
   bucketKeys,
@@ -46,6 +46,7 @@ import {
   movingBucket,
   syncMinutes,
 } from "./bucket";
+import { dropWholeCopy, noteWholeCopy } from "./copied";
 import { type MountDelta, mountDelta } from "./delta";
 import { oldPrimaries } from "./old-primary";
 import type { MoveServer } from "./removal";
@@ -1442,7 +1443,9 @@ function startByHand(session: MoveBase): string {
  * Once the old app takes writes again, a copy made before is stale. So when the copy is done
  * (`migrated`), the move first goes back to `deployed` (keeping the mark) and only then is the app
  * started: whatever happens next (a failed start, the user starting it by hand, the process
- * dying), the next run repeats the maintenance window before any switch.
+ * dying), the next run repeats the maintenance window before any switch. Until the old app runs,
+ * this computer's record says that the copy is whole (`copied.ts`), so with the old side gone for
+ * good `--server-lost app` goes on from it ({@link startOnWholeCopy}).
  */
 export async function restartOldApp(
   session: MoveBase,
@@ -1456,6 +1459,8 @@ export async function restartOldApp(
   const words = sideWords(move.from.target, "old");
   const stale = move.step === "migrated";
   if (stale) {
+    // The copy stays whole until the old app runs: noted first, in case that app never starts.
+    await noteWholeCopy(deps, move.oldAppStoppedAt);
     await saveMove(session, { ...move, step: "deployed" });
     await auditMove(session, {
       kind: "phase",
@@ -1501,6 +1506,7 @@ export async function restartOldApp(
   }
   const { oldAppStoppedAt: _stopped, ...rest } = move;
   await saveMove(session, rest);
+  await dropWholeCopy(deps);
   await auditMove(session, {
     kind: "remote-exec",
     action: "start app",
@@ -1516,6 +1522,45 @@ export async function restartOldApp(
       `The copy of the data on ${sideWords(session.plan.target, "new")} is out of date now; \`${RUN_COMMAND}\` copies it again (maintenance window) before switching.`,
     );
   }
+}
+
+/**
+ * With the old side given up: starts the app the move held on the new side ({@link holdNewApp}) on
+ * the whole copy there, and the move is `migrated` again. The window ran the release command on that
+ * data, but a deploy may have put a newer version there since, so it runs again first.
+ */
+export async function startOnWholeCopy(session: MoveSession): Promise<void> {
+  const { deps, plan } = session;
+  const fresh = moveSide(session, "new");
+  const words = sideWords(plan.target, "new");
+  deps.reporter.step(`Starting the app on ${words} on the data copied there`);
+  const kept = {
+    said: `The copy of the data on ${words} is whole and stays there, but it is the last one, so don't delete it. Your app is offline until this goes through.`,
+    next: `Then run \`${session.command}\` again.`,
+  };
+  await audited(session, "start the app on its copied data", words, async () => {
+    try {
+      await fresh.startServices(session, statefulServices(plan));
+      // Its own words speak of the old side's data, and of a size nobody can measure any more.
+      await fresh.release(session, Number.POSITIVE_INFINITY).catch((error: unknown) => {
+        throw new OpsCrewError(
+          codeOf(error),
+          `The release command (app.releaseCommand in opscrew/plan.yaml) failed on ${words}.`,
+          {
+            hint: "Look at its output there, and push a version whose release command runs on that data.",
+            cause: error,
+          },
+        );
+      });
+      await fresh.startApp(session);
+      await waitHealthy(session, fresh);
+      await fresh.markMove?.(session, undefined);
+    } catch (error) {
+      throw continued(error, { ...kept, fallback: `Check that ${words} answers. ` });
+    }
+  });
+  await saveMove(session, { ...moveOf(session), step: "migrated" });
+  await auditStep(session, "migrated", `the app runs on ${words}, on the data copied there`);
 }
 
 /**

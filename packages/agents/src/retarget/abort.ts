@@ -31,6 +31,7 @@ import {
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
+import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { givesUp, giveUpOldSide, needsOldSide } from "./gave-up";
 import { oldSideTarget, previousTarget } from "./layouts";
@@ -210,7 +211,7 @@ async function pointDnsBack(
     ],
   };
   const prepared = await prepareInfraPlan(session, input);
-  if (prepared.kind === "pending") return pendingStop(session, prepared.planHash, flags);
+  if (prepared.kind === "pending") return pendingStop(session, prepared, flags);
   if (prepared.kind === "unchanged") return undefined;
   await recordAbort(session);
   const applied = await applyInfraPlan(session, input, prepared.planHash);
@@ -247,9 +248,10 @@ async function renameBack(
     notes: [
       `This only renames ${old} from module.server_previous back to module.server in OpsCrew's infrastructure state. Nothing changes in your cloud.`,
     ],
+    costDelta: null,
   };
   const prepared = await prepareInfraPlan(session, input);
-  if (prepared.kind === "pending") return pendingStop(session, prepared.planHash, flags);
+  if (prepared.kind === "pending") return pendingStop(session, prepared, flags);
   if (prepared.kind === "ready") {
     await recordAbort(session);
     const applied = await applyInfraPlan(session, input, prepared.planHash);
@@ -551,7 +553,7 @@ export async function abortRetarget(
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
-  const gone = givesUp(move, "abort", options, flags);
+  const gone = givesUp(await byItsData(deps, move), "abort", options, flags);
   if (move.step === "switched" && move.lost !== undefined) throw noWayBack(flags);
   if (move.step === "switched") {
     const from = move.from.target;

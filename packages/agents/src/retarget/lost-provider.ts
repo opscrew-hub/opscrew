@@ -2,17 +2,17 @@
  * A lost server that OpsCrew created (feature 105, T10502): its provider's list says whether it
  * still exists, also when it is switched off (`lost-state.ts` looks for it by its id too), and the
  * infrastructure state says what it left behind. Reads only, except for what {@link forgetServers}
- * takes out of OpsCrew's own state.
+ * and {@link forgetGivenUp} take out of OpsCrew's own state.
  */
-import type { AppServer } from "@opscrew/contracts";
-import { exists, isUserFacingError, OpsCrewError, tfstateFile } from "@opscrew/core";
+import type { AppServer, ResourceChange } from "@opscrew/contracts";
+import { exists, isUserFacingError, listText, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { cancelTerm, destroyTexts, snapshotsOutlive } from "../destroy/texts";
 import { vpsConnector } from "../providers";
 import { checkProvider } from "../provision";
-import { readServerAddresses } from "../shared";
+import { readServerAddresses, serverWords } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { type MoveSession, moveOf, useLayout } from "./session";
 import { providerWords } from "./texts";
@@ -184,6 +184,91 @@ export async function forgetServers(
   const servers = resources.filter(isServerResource).map(({ address }) => address);
   if (servers.length === 0) return;
   await session.engine.stateRemove(session.dir, servers, { env: session.env });
+}
+
+type GivenUpSession = Pick<MoveSession, "deps" | "plan" | "engine" | "env" | "dir">;
+
+/** The app's other servers that the user gave up (`provision --server-lost <name>`). */
+export async function givenUpServers(
+  session: Pick<GivenUpSession, "deps" | "plan">,
+): Promise<string[]> {
+  const { lostServers = [] } = await readServerAddresses(session.deps.paths);
+  const planned = new Set((session.plan.servers ?? []).map(({ name }) => name));
+  return lostServers.filter((name) => !planned.has(name));
+}
+
+/** The server among `names` whose rest `change` deletes, none of which holds data. */
+export const leftBy = (
+  names: readonly string[],
+  change: Pick<ResourceChange, "action" | "address" | "type">,
+): string | undefined =>
+  change.action === "delete" && isLeftoverResource(change)
+    ? names.find((name) => change.address.startsWith(`module.server_${name}.`))
+    : undefined;
+
+/** The provider whose server module has every one of `resources`, when it is the only one. */
+function providerOf(resources: readonly ModuleResource[]): CloudProvider | undefined {
+  const types = resources.map(({ type }) => type).filter((type) => type !== "terraform_data");
+  if (types.length === 0) return undefined;
+  const all = CLOUD_PROVIDERS.map(({ id }) => id).filter(isCloudProvider);
+  const found = all.filter((id) => {
+    const known = moduleTypes(id);
+    return types.every((type) => known.has(type));
+  });
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** True when the engine has `provider`'s credentials, without which it can delete nothing there. */
+function hasToken({ env }: Pick<GivenUpSession, "env">, provider: CloudProvider): boolean {
+  const { envVars, mode } = cloudProvider(provider).credentials;
+  const set = envVars.filter((name) => (env[name] ?? "").trim() !== "");
+  return mode === "all" ? set.length === envVars.length : set.length > 0;
+}
+
+/**
+ * Before a move's plan: what OpsCrew's state still has of each server in {@link givenUpServers}. The
+ * `opscrew provision` that deletes it can't run during a move, nor while the app's own server is
+ * lost, so the move's plans meet it. With `keepLeftovers` its key, firewall and address stay, for
+ * such a plan to delete by its own approval. Anything else, the server itself first of all, only
+ * leaves the state: nobody may have proven that it is gone, and it may hold data. Without
+ * `keepLeftovers`, or without its provider's token, all of it does. The user reads what to delete.
+ */
+export async function forgetGivenUp(
+  session: GivenUpSession,
+  keepLeftovers: boolean,
+): Promise<void> {
+  const { deps } = session;
+  for (const name of await givenUpServers(session)) {
+    const held = await moduleResources(session, `module.server_${name}.`);
+    const provider = providerOf(held);
+    const token = provider === undefined || hasToken(session, provider);
+    const rest = held.filter((each) => !(keepLeftovers && token && isLeftoverResource(each)));
+    if (rest.length === 0) continue;
+    await session.engine.stateRemove(
+      session.dir,
+      rest.map(({ address }) => address),
+      { env: session.env },
+    );
+    // Some providers' servers are a built-in resource, whose type says nothing.
+    const names = rest.flatMap((each) =>
+      each.type !== "terraform_data" ? [each.type] : isServerResource(each) ? ["server"] : [],
+    );
+    if (names.length === 0) continue;
+    const what = listText([...new Set(names)]);
+    await deps.audit.append({
+      kind: "phase",
+      actor: "opscrew",
+      phase: "retarget",
+      action: "forget a server given up",
+      target: `${session.plan.app.name} ${serverWords(name)}`,
+      detail: `left OpsCrew's infrastructure state, deleted nowhere: ${what}`,
+    });
+    const where =
+      provider === undefined ? "its provider's console" : destroyTexts(provider).console;
+    deps.reporter.warn(
+      `You gave server ${name} up, so its ${what} left OpsCrew's records, and OpsCrew deleted nothing of it. Look in ${where}: if any of it is still there and you don't need it, delete it there, as it can cost money.`,
+    );
+  }
 }
 
 /**

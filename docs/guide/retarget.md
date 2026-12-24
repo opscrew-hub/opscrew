@@ -538,7 +538,8 @@ no data, and you name each part that starts empty.
 First try the way that loses nothing: if your provider has a backup or a snapshot of the whole
 server, restore it in its console. Then you don't need this move. For
 [another server of the app](split-placement.md#when-an-extra-server-is-lost) than its own, use
-`npx opscrew provision --server-lost <name>` instead.
+`npx opscrew provision --server-lost <name>` instead. If both are lost, run that first, then this
+move: its plan also removes what the other server left at its provider.
 
 ### What must be true first
 
@@ -668,6 +669,10 @@ If the old server dies during an ordinary move, what helps depends on how far th
 Each asks first whether the server is really gone, and you type `app` to give it up. A wrong one says
 which to run. Read the abort's approval: when the window had begun, the new server may hold the last
 copy of the data, and the abort removes it.
+
+If you ran `--abort`, or a switch failed, after the data was copied, OpsCrew starts the app on the old
+server again. When that server is gone, the copy on the new one stays whole:
+`npx opscrew retarget --server-lost app` starts the app there on that copy, and the move goes on.
 
 ### What this version can't replace
 

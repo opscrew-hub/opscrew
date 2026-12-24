@@ -7,7 +7,7 @@ import type {
   ResourceChange,
   ResourceMove,
 } from "@opscrew/contracts";
-import { isUserFacingError, OpsCrewError, upperFirst } from "@opscrew/core";
+import { isUserFacingError, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import { engineLabel, hashFile } from "@opscrew/iac-engine";
 import { DNS_STATE_RENAMES, type RenderedFile } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
@@ -28,6 +28,7 @@ import { savedPlanOf, writePlanSidecar } from "../provision/plan-apply";
 import { planStop } from "../shared";
 import { syncFirewalls } from "../shared/firewalls";
 import { applyServerFirewallUpdates, type ServerFirewallRun } from "../shared/server-firewall";
+import { forgetGivenUp, givenUpServers, leftBy } from "./lost-provider";
 import {
   clearPending,
   type MoveAction,
@@ -59,12 +60,20 @@ export type PlanStep =
       approval?: ApprovalRecord;
     }
   | { kind: "unchanged"; outputs: Record<string, unknown> }
-  | { kind: "pending"; planHash: string };
+  | PendingPlan;
+
+/** A plan that waits for `--approve <hash>`, with the flags that go with it. */
+export interface PendingPlan {
+  kind: "pending";
+  planHash: string;
+  /** `--confirm <app>`, for a plan that also deletes what a server given up left. */
+  flags?: readonly string[];
+}
 
 /** A plan ready to apply (its hash), one waiting for `--approve <hash>`, or nothing to change. */
 export type PreparedPlan =
   | { kind: "ready"; planHash: string }
-  | { kind: "pending"; planHash: string }
+  | PendingPlan
   | { kind: "unchanged"; outputs: Record<string, unknown> };
 
 export interface InfraPlanInput {
@@ -154,7 +163,39 @@ function serverFirewallRun(session: PlanSession, input: InfraPlanInput): ServerF
   };
 }
 
-function planAndApplyOptions(session: PlanSession, input: InfraPlanInput): PlanAndApplyOptions {
+/**
+ * `input` of a move whose app gave other servers up (`names`): the plan may also delete what those
+ * left, which its check doesn't see and its approval names. Without such a server it stays as it is.
+ */
+function withGivenUp(input: InfraPlanInput, names: readonly string[]): InfraPlanInput {
+  if (names.length === 0) return input;
+  return {
+    ...input,
+    check: (saved) =>
+      input.check({
+        ...saved,
+        changes: saved.changes.filter((change) => leftBy(names, change) === undefined),
+      }),
+  };
+}
+
+/** The approval's line for each server given up whose rest `saved` deletes. */
+function givenUpNotes(saved: Pick<SavedPlan, "changes">, names: readonly string[]): string[] {
+  return names.flatMap((name) => {
+    const left = saved.changes.filter((change) => leftBy([name], change) !== undefined);
+    if (left.length === 0) return [];
+    return [
+      `It also deletes what server ${name} left when you gave it up: ${listText(left.map(({ address }) => address))}. None of that holds data.`,
+    ];
+  });
+}
+
+function planAndApplyOptions(
+  session: PlanSession,
+  input: InfraPlanInput,
+  names: readonly string[],
+): PlanAndApplyOptions {
+  const { notes = [] } = input;
   return {
     engine: session.engine,
     dir: session.dir,
@@ -165,7 +206,11 @@ function planAndApplyOptions(session: PlanSession, input: InfraPlanInput): PlanA
     phase: "retarget",
     firewalls: session.services.firewalls,
     serverFirewall: serverFirewallRun(session, input),
-    ...(input.notes && input.notes.length > 0 ? { approvalNotes: input.notes } : {}),
+    ...(names.length > 0
+      ? { approvalNotes: (saved: SavedPlan) => [...notes, ...givenUpNotes(saved, names)] }
+      : notes.length > 0
+        ? { approvalNotes: notes }
+        : {}),
     ...(input.costDelta !== undefined ? { costDelta: input.costDelta } : {}),
     ...(input.redesignHint !== undefined ? { redesignHint: input.redesignHint } : {}),
     ...(input.beforeApply !== undefined ? { beforeApply: input.beforeApply } : {}),
@@ -246,13 +291,16 @@ async function approvedPending(
  */
 export async function prepareInfraPlan(
   session: PlanSession,
-  input: InfraPlanInput,
+  given: InfraPlanInput,
 ): Promise<PreparedPlan> {
   const { deps } = session;
+  const names = await givenUpServers(session);
+  const input = withGivenUp(given, names);
   const approved = await approvedPending(session, input.action, input.check);
   if (approved !== undefined) return { kind: "ready", planHash: approved.planHash };
+  await forgetGivenUp(session, true);
   const planned = await planAndApply(deps.interactive ? quietly(deps) : deps, {
-    ...planAndApplyOptions(session, input),
+    ...planAndApplyOptions(session, input, names),
     planOnly: true,
   });
   const saved = planned.plan;
@@ -293,9 +341,14 @@ export async function prepareInfraPlan(
     throw error;
   }
   await writePending(deps, input.action, saved.planHash);
-  return deps.interactive
-    ? { kind: "ready", planHash: saved.planHash }
-    : { kind: "pending", planHash: saved.planHash };
+  if (deps.interactive) return { kind: "ready", planHash: saved.planHash };
+  const notes = givenUpNotes(saved, names);
+  for (const note of notes) deps.reporter.info(note);
+  return {
+    kind: "pending",
+    planHash: saved.planHash,
+    ...(notes.length > 0 ? { flags: ["--confirm", session.plan.app.name] } : {}),
+  };
 }
 
 /**
@@ -314,7 +367,7 @@ export async function applyInfraPlan(
 }> {
   try {
     const result = await planAndApply(session.deps, {
-      ...planAndApplyOptions(session, input),
+      ...planAndApplyOptions(session, input, await givenUpServers(session)),
       approvePlanHash: planHash,
     });
     await clearPending(session.deps);

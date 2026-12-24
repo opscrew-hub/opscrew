@@ -230,6 +230,9 @@ In a script, the first run prints a hash: go on with `--approve <hash> --confirm
   database has a standby on another server, promote that (`npx opscrew db promote <name>`). Otherwise
   put a new server in its place under the same name, then restore the
   [copy off the server](snapshots.md#an-encrypted-copy-off-the-server). The refusal lists the steps.
+- **A storage server is refused as well:** the app's private files were on it. Put a new server in its
+  place under the same name, then restore the files from the copy off the server. Without such a copy
+  they are lost.
 - **When OpsCrew can't tell,** for example because [public SSH](public-ssh.md) is closed on your
   servers, look in your provider's console first. When the server is gone there, add
   `--confirm-off worker1`.
@@ -237,7 +240,10 @@ In a script, the first run prints a hash: go on with `--approve <hash> --confirm
   disk. Keep it off, or wipe it. The approval lists the commands that clear it.
 - **The app's own server** is lost: see
   [When the old server is lost](retarget.md#when-the-old-server-is-lost). If both are lost, give the
-  extra server up first.
+  extra server up first, then run `npx opscrew retarget --to <target> --server-lost app`, not
+  `provision`, which needs the app's server. What the extra server left at its provider, such as its
+  firewall and its key, goes with that move's plan. The approval lists it, and you type the app's
+  name.
 
 ## What can go wrong
 

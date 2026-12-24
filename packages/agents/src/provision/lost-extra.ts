@@ -30,6 +30,7 @@ import {
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { readStorageServers, type StorageServerEntry } from "../design/storage-server";
 import { destroyTexts } from "../destroy/texts";
 import { commandFlags } from "../environments/choice";
 import { clearByHand, lookById, notLost, requireConfirmOff, rotationText } from "../retarget/lost";
@@ -52,6 +53,8 @@ import type { ServerAddresses } from "../shared/server-record";
 import { cloudServerName } from "../shared/servers";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import type { ProvisionOptions } from "./types";
+
+type StorageServerKind = StorageServerEntry["kind"];
 
 /** Three tries over about a minute before silence counts. */
 const TRIES = 3;
@@ -101,9 +104,12 @@ export async function giveUpExtraServer(
     deps.reporter.info(
       `Server ${name} is given up already. Run \`opscrew provision${flags}\`: it removes what is left of it.`,
     );
+    sayAppToo(deps, plan, flags);
     return;
   }
   requireNoData(plan, lost, flags);
+  const storage = await storageKind(deps, plan, name);
+  if (storage !== undefined) throw storageServerLost(lost, storage, flags);
   requireOutOfPlan(plan, name, { file: toPosixRelative(root, deps.paths.files.plan), flags });
 
   const words = serverWords(name);
@@ -141,6 +147,18 @@ export async function giveUpExtraServer(
   });
   deps.reporter.success(`OpsCrew gave ${words} up and no longer asks it anything.`);
   for (const line of rotationText(plan, flags)) deps.reporter.info(line);
+  sayAppToo(deps, plan, flags);
+}
+
+/**
+ * What is next when the app's own server is lost too: provision, which would take what this server
+ * left out of the state, needs that one. A move already under way goes on with its own command.
+ */
+function sayAppToo(deps: PhaseDeps, plan: DeployPlan, flags: string): void {
+  if (plan.retarget !== undefined) return;
+  deps.reporter.info(
+    `If the app's own server is lost too, run \`${RUN_COMMAND} --to <target> ${LOST_FLAG}${flags}\` next, not \`opscrew provision${flags}\`, which needs that server. It also removes what this one left.`,
+  );
 }
 
 /** The server by the login or the infrastructure state this computer has of it. */
@@ -200,6 +218,32 @@ async function stateEngine(
 const runsOn = (plan: DeployPlan, service: PlanService): string =>
   plan.deployment.placement?.[service.name] ?? service.server ?? APP_SERVER;
 
+/** How another machine takes the lost server's place in the plan. */
+const anew = ({ name, provider }: LostServer, flags: string): string =>
+  provider === undefined
+    ? `Set up another machine, remove ownServers.${name} from .opscrew/server.json, and run \`opscrew design${flags}\`, which asks for its address and login`
+    : `Delete the server in ${destroyTexts(provider).console} if it is still listed there`;
+
+/** What the server stores when it is a storage server, by the plan or, once out of it, the record. */
+async function storageKind(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  name: string,
+): Promise<StorageServerKind | undefined> {
+  const planned = (plan.servers ?? []).find((server) => server.name === name)?.storage?.kind;
+  return planned ?? (await readStorageServers(deps.paths))?.servers[name]?.kind;
+}
+
+/** The refusal for a storage server: forgetting it would lose the app's private files unsaid. */
+function storageServerLost(lost: LostServer, kind: StorageServerKind, flags: string): OpsCrewError {
+  const { name } = lost;
+  const only = kind === "sftp-links" ? ` --only ${name}` : "";
+  return refused(
+    `${upperFirst(serverWords(name))} is the app's storage server: the app's private files were on it, so OpsCrew doesn't take it out. Without it they are lost, unless a copy of them was kept off that server.`,
+    `Put a new server in its place, under the same name. ${anew(lost, flags)}. Leave ${name} in the plan as it was (put it back if you took it out), run \`opscrew provision${flags}\`, and deploy. Then \`opscrew restore <id> --from offsite --key-file <file>${only}${flags}\` brings the files back from a copy kept off the server; \`opscrew snapshot list${flags}\` names the copies.`,
+  );
+}
+
 /** Stops while a service with data runs on the server: forgetting it would start that one empty. */
 function requireNoData(plan: DeployPlan, { name, provider }: LostServer, flags: string): void {
   const there = plan.services.filter(
@@ -214,13 +258,9 @@ function requireNoData(plan: DeployPlan, { name, provider }: LostServer, flags: 
       `Run \`opscrew db promote ${promoted.name}${flags}\` first: the app goes on with that copy. Then take \`replica\` out of ${promoted.name} and ${name} out of the plan, and run the same command again.`,
     );
   }
-  const anew =
-    provider === undefined
-      ? `Set up another machine, remove ownServers.${name} from .opscrew/server.json, and run \`opscrew design${flags}\`, which asks for its address and login`
-      : `Delete the server in ${destroyTexts(provider).console} if it is still listed there`;
   throw refused(
     `${upperFirst(serverWords(name))} ran ${parts}, with ${there.length === 1 ? "its" : "their"} data, so OpsCrew doesn't take it out: ${there.length === 1 ? "it" : "they"} would start empty elsewhere.`,
-    `Put a new server in its place, under the same name. ${anew}. Leave ${name} in the plan as it was, run \`opscrew provision${flags}\`, and deploy. Then ${putCopyBack(plan, flags)}; \`opscrew snapshot list${flags}\` names the copies.`,
+    `Put a new server in its place, under the same name. ${anew({ name, provider }, flags)}. Leave ${name} in the plan as it was, run \`opscrew provision${flags}\`, and deploy. Then ${putCopyBack(plan, flags)}; \`opscrew snapshot list${flags}\` names the copies.`,
   );
 }
 
