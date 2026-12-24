@@ -97,6 +97,8 @@ const SCOPES = [
 
 /** DigitalOcean, as far as a pool's calls see it: two teams with a token each. */
 class FakeDigitalOcean {
+  /** Its documentation doesn't say what comes of a key that the team has already. */
+  takesKeysTwice = false;
   /** What each team has, by the team and the path that lists it. */
   readonly lists = new Map<string, Item[]>();
   /** The team and the scopes of each token. `all` is Full Access. */
@@ -220,7 +222,8 @@ class FakeDigitalOcean {
 
   #create(path: string, team: string, body: Item): Response {
     if (path === "/v2/account/keys") {
-      if (this.list(path, team).some((key) => key.public_key === body.public_key)) {
+      const taken = this.list(path, team).some((key) => key.public_key === body.public_key);
+      if (taken && !this.takesKeysTwice) {
         return refusal(422, "unprocessable_entity", "SSH Key is already in use on your account");
       }
       return json(201, { ssh_key: this.add(path, body, team) });
@@ -538,6 +541,14 @@ describe("create", () => {
       expect(made(`POST ${DROPLETS}`)).toEqual([]);
       // Another copy doesn't wait for it.
       await pool.create({ ...web2, name: "web-3" });
+    });
+
+    it("makes no second one either if DigitalOcean took the same SSH key again", async () => {
+      const { pool, ocean, made } = await late();
+      ocean.takesKeysTwice = true;
+      expect((await failure(pool.create(web2))).message).toContain("doesn't show it yet");
+      expect(made(`POST ${DROPLETS}`)).toEqual([]);
+      expect(ocean.list(KEYS)).toHaveLength(1);
     });
 
     it.each([429, 401, 403])("holds its name when each look for it gets a %i", async (status) => {
