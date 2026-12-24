@@ -502,23 +502,75 @@ export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
 ] as const;
 
 /**
- * The file formats a typed `writableConfigs` entry may name (spec FR-8902; ADR 0043, 2026-12-16
- * amendment). Read by the plan's schema and by both game agents' config adapters, one per format.
+ * The file formats a typed `writableConfigs` entry may name (spec FR-8902 and FR-8960; ADR 0043,
+ * 2026-12-16 and 2026-12-24 amendments). Read by the plan's schema and by both game agents' config
+ * adapters, one per format.
  */
-export const GAME_CONFIG_FORMATS = ["json", "ini", "properties", "keyvalue"] as const;
+export const GAME_CONFIG_FORMATS = [
+  "json",
+  "ini",
+  "properties",
+  "keyvalue",
+  "cvars",
+  "xml",
+  "yaml",
+  "armacfg",
+  "sii",
+  "toml",
+  "lua",
+] as const;
 
 export type GameConfigFormat = (typeof GAME_CONFIG_FORMATS)[number];
 
 /**
- * The extensions each typed format fits (spec FR-8902). Read by the plan's schema, which checks a
- * typed entry's path against its format.
+ * The extensions each typed format fits (spec FR-8902 and FR-8960). Read by the plan's schema,
+ * which checks a typed entry's path against its format; exported so the game agents' own copy is
+ * tested against it.
  */
-const GAME_CONFIG_FORMAT_EXTENSIONS: Readonly<Record<GameConfigFormat, readonly string[]>> = {
-  json: [".json"],
-  ini: [".ini", ".cfg", ".conf"],
-  properties: [".properties"],
-  keyvalue: [".properties", ".ini", ".cfg", ".conf", ".txt"],
-};
+export const GAME_CONFIG_FORMAT_EXTENSIONS: Readonly<Record<GameConfigFormat, readonly string[]>> =
+  {
+    json: [".json", ".eco", ".config"],
+    ini: [".ini", ".cfg", ".conf"],
+    properties: [".properties"],
+    keyvalue: [".properties", ".ini", ".cfg", ".conf", ".txt"],
+    cvars: [".cfg", ".con"],
+    xml: [".xml", ".conf"],
+    yaml: [".yml", ".yaml", ".txt"],
+    armacfg: [".cfg"],
+    sii: [".sii", ".cfg"],
+    toml: [".toml"],
+    lua: [".lua", ".cfg"],
+  };
+
+/** The formats with their own true and false, where a boolean takes no `text` (spec FR-8960). */
+const OWN_BOOLEAN_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["json", "toml", "lua"]);
+
+/**
+ * True when a boolean field of a `format` file may give its two spellings in `text`. Read by the
+ * plan's schema and SecOps.
+ */
+export function gameConfigTakesBooleanText(format: GameConfigFormat): boolean {
+  return !OWN_BOOLEAN_FORMATS.has(format);
+}
+
+/** Why `text` is refused where {@link gameConfigTakesBooleanText} is false. */
+export const GAME_CONFIG_BOOLEAN_TEXT_ISSUE =
+  "is not for json, toml and lua files, which have their own true and false; remove text";
+
+/** The formats whose names a game, or its engine, matches without regard to letter case. */
+const CASELESS_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["ini", "cvars", "armacfg", "sii"]);
+
+/**
+ * A pointer's tokens as the overlap checks compare them: in lower case for `ini`, `cvars`,
+ * `armacfg` and `sii`, whose names match without regard to case. Read by the plan's schema and
+ * SecOps.
+ */
+export function comparedGameConfigTokens(
+  tokens: readonly string[],
+  format: GameConfigFormat,
+): string[] {
+  return tokens.map((token) => (CASELESS_FORMATS.has(format) ? token.toLowerCase() : token));
+}
 
 /**
  * The typed grants' limits (spec FR-8903, FR-8904, FR-8908; research.md R9). They keep the bounds
@@ -532,8 +584,8 @@ export const GAME_CONFIG_LIMITS = {
   fieldsPerFile: 50,
   /** Characters (printable ASCII, so also bytes) per pointer. */
   pointerLength: 256,
-  /** Tokens per `json` pointer. */
-  jsonPointerTokens: 8,
+  /** Tokens per pointer into nested members, elements or blocks. */
+  pointerTokens: 8,
   /** A `string` field's largest `maxLength`, in UTF-8 bytes. */
   stringBytes: 256,
   /** Values per `enum`. */
@@ -650,6 +702,21 @@ function keyTokens(key: string): string[] {
     .map((token) => token.toUpperCase());
 }
 
+/**
+ * The names whose word Session alone doesn't make them secret-shaped (spec FR-8966): ARK's server
+ * name and player limit are in them. A name may end in one after a `/` or a `.`, as Unreal's section
+ * `/Script/Engine.GameSession` does. Exported so the server agent's copy is tested against it.
+ */
+export const HARMLESS_SESSION_NAMES = ["SessionName", "SessionSettings", "GameSession"] as const;
+
+/** `key` without a harmless Session name at its end, so the rest of it is still checked. */
+function withoutHarmlessSession(key: string): string {
+  const name = HARMLESS_SESSION_NAMES.find((harmless) => key.endsWith(harmless));
+  if (name === undefined) return key;
+  const rest = key.slice(0, -name.length);
+  return rest === "" || rest.endsWith("/") || rest.endsWith(".") ? rest : key;
+}
+
 /** The words {@link isSecretGameConfigKey} reads, exported so the server agent's copy is tested against them. */
 export const SECRET_GAME_CONFIG_KEY_TOKENS: ReadonlySet<string> = SECRET_KEY_TOKENS;
 /** The substrings {@link isSecretGameConfigKey} reads, exported for the same parity test. */
@@ -659,11 +726,12 @@ export const SECRET_GAME_CONFIG_KEY_SUBSTRINGS: readonly string[] = SECRET_KEY_S
  * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`,
  * `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`,
  * `CERT`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`, or any name part ending in `PASS` or `PW`).
+ * The names of {@link HARMLESS_SESSION_NAMES} are not.
  */
 export function isSecretGameConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
   if (SECRET_KEY_SUBSTRINGS.some((sub) => lower.includes(sub))) return true;
-  return keyTokens(key).some(
+  return keyTokens(withoutHarmlessSession(key)).some(
     (token) => SECRET_KEY_TOKENS.has(token) || token.endsWith("PASS") || token.endsWith("PW"),
   );
 }
@@ -792,17 +860,255 @@ export function formatGameConfigPointer(tokens: readonly string[]): string {
 }
 
 /**
+ * Names a `cvars` pointer may not have (spec FR-8963), in lower case: console commands of the
+ * engines that run a `server.cfg` (Source, GoldSrc, Quake, Battlefield, FiveM, SA-MP, Rust,
+ * Teeworlds), which do something rather than hold a setting, and two settings that hold a
+ * credential under a harmless name. Exported so the server agent's copy, which refuses them again,
+ * is tested against it.
+ */
+export const GAME_CONFIG_CVARS_COMMANDS: ReadonlySet<string> = new Set([
+  // Running other files, commands and code.
+  ...["exec", "execifexists", "exec_async", "execwithwhitelist", "include", "run", "vstr"],
+  ...["alias", "unalias", "bind", "unbind", "unbindall", "bindtoggle", "cmd", "wait", "defer"],
+  ...["script", "script_execute", "script_reload_code", "lua_run", "lua_openscript", "ent_fire"],
+  ...["plugin", "plugin_load", "plugin_unload", "meta", "sm", "loadfs", "reloadfs", "unloadfs"],
+  ...["ensure", "start", "stop", "refresh", "restart", "quit", "exit", "killserver", "shutdown"],
+  // Setting others.
+  ...["set", "seta", "sets", "setu", "setr", "setinfo", "serverinfo", "localinfo", "toggle"],
+  ...["incrementvar", "multvar", "cycle", "reset", "unset", "cvar_reset", "cvar_restart"],
+  // Maps.
+  ...["map", "devmap", "gamemap", "spmap", "spdevmap", "changelevel", "changelevel2", "changemap"],
+  ...["map_restart", "map_rotate", "fast_restart", "nextmap", "maps", "load", "save", "loadgame"],
+  // Players.
+  ...["say", "say_team", "tell", "kick", "kickid", "kickall", "clientkick", "onlykick", "tempban"],
+  ...["tempbanuser", "tempbanclient", "ban", "banid", "banuser", "banclient", "banip", "banaddr"],
+  ...["unban", "unbanid", "unbanuser", "addip", "removeip", "removeid", "ownerid", "moderatorid"],
+  ...["removeowner", "removemoderator", "god", "give", "status", "users", "stats"],
+  ...["add_ace", "add_principal", "remove_ace", "remove_principal"],
+  // Files, logs and connections.
+  ...["writeid", "writeip", "writeconfig", "host_writeconfig", "listid", "listip", "condump"],
+  ...["log", "logaddress_add", "logaddress_add_http", "logaddress_del", "logaddress_delall"],
+  ...["record", "stoprecord", "play", "screenshot", "echo", "echoln", "rem", "heartbeat"],
+  ...["rcon", "connect", "reconnect", "disconnect", "endpoint_add_tcp", "endpoint_add_udp"],
+  ...["load_server_icon", "add_vote", "clear_votes"],
+  // Not commands: Steam's game server login token, and a database address with its password.
+  ...["sv_setsteamaccount", "mysql_connection_string"],
+]);
+
+/** One element step of an `xml` pointer: the element's name, and the attribute that picks it. */
+export interface GameConfigXmlStep {
+  readonly element: string;
+  readonly where?: { readonly attribute: string; readonly value: string };
+}
+
+/** What an `xml` pointer names: an element's text, or with `attribute` that attribute's value. */
+export interface GameConfigXmlPath {
+  readonly steps: readonly GameConfigXmlStep[];
+  readonly attribute?: string;
+}
+
+const XML_ELEMENT_STEP =
+  /^([A-Za-z_][A-Za-z0-9_.:-]*)(?:\[@([A-Za-z_][A-Za-z0-9_.:-]*)=([^[\]]+)\])?$/;
+const XML_ATTRIBUTE_STEP = /^@([A-Za-z_][A-Za-z0-9_.:-]*)$/;
+
+/**
+ * Reads an `xml` pointer's tokens (spec FR-8962): element steps from the root, each `name` or
+ * `name[@attribute=value]`, and at the end optionally `@attribute`; or `undefined` when they
+ * aren't that. The server agent has the same function, tested against this one.
+ */
+export function parseGameConfigXmlTokens(tokens: readonly string[]): GameConfigXmlPath | undefined {
+  const attribute = XML_ATTRIBUTE_STEP.exec(tokens[tokens.length - 1] ?? "")?.[1];
+  const elements = attribute === undefined ? tokens : tokens.slice(0, -1);
+  const steps: GameConfigXmlStep[] = [];
+  for (const token of elements) {
+    const [, element, by, value] = XML_ELEMENT_STEP.exec(token) ?? [];
+    if (element === undefined) return undefined;
+    steps.push({
+      element,
+      ...(by !== undefined && value !== undefined ? { where: { attribute: by, value } } : {}),
+    });
+  }
+  if (steps.length === 0) return undefined;
+  return { steps, ...(attribute !== undefined ? { attribute } : {}) };
+}
+
+/**
+ * Every name in a pointer: its tokens, and in `xml` each step's element, attribute and value (the
+ * whole tokens when a step isn't well formed, so it can't hide a name).
+ */
+function pointerNames(tokens: readonly string[], format: GameConfigFormat): string[] {
+  const path = format === "xml" ? parseGameConfigXmlTokens(tokens) : undefined;
+  if (path === undefined) return [...tokens];
+  const names = path.steps.flatMap(({ element, where }) =>
+    where === undefined ? [element] : [element, where.attribute, where.value],
+  );
+  return path.attribute === undefined ? names : [...names, path.attribute];
+}
+
+/**
+ * The secret-shaped name in a pointer's tokens, wherever it is (spec FR-8905, FR-8962 and FR-8964):
+ * a member, a section, a key, a packed value's member, or an XML element, attribute or selected
+ * value. Read by {@link gameConfigPointerIssue} and SecOps.
+ */
+export function secretGameConfigName(
+  tokens: readonly string[],
+  format: GameConfigFormat,
+): string | undefined {
+  return pointerNames(tokens, format).find((name) => isSecretGameConfigKey(name));
+}
+
+/**
+ * The names that say what a field is, for the read-only check (spec FR-8906): the last token, or in
+ * `xml` the last element, the value that selects it and the attribute.
+ */
+function ownNames(tokens: readonly string[], format: GameConfigFormat): string[] {
+  const path = format === "xml" ? parseGameConfigXmlTokens(tokens) : undefined;
+  if (path === undefined) return tokens.slice(-1);
+  const last = path.steps[path.steps.length - 1];
+  return [last?.element, last?.where?.value, path.attribute].filter((name) => name !== undefined);
+}
+
+/** A name in a file of assignments: `armacfg`, `lua` and a packed value's member. */
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A name in a `sii` file, whose attributes may hold dots. */
+const SII_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+/** A setting's name in a `cvars` file. */
+const CVARS_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+
+/** The most tokens a pointer of each format has, and how it is written. */
+function pointerDepthIssue(
+  tokens: readonly string[],
+  format: GameConfigFormat,
+): string | undefined {
+  switch (format) {
+    case "json":
+    case "yaml":
+    case "toml":
+    case "lua":
+    case "armacfg":
+    case "xml":
+      return tokens.length > GAME_CONFIG_LIMITS.pointerTokens
+        ? `names ${tokens.length} nested ${format === "json" ? "members" : "names"}, over the ${GAME_CONFIG_LIMITS.pointerTokens} ${format === "armacfg" ? "an" : "a"} ${format} pointer may name; drop this field`
+        : undefined;
+    case "ini":
+      return tokens.length > 3
+        ? "must be /<key>, /<section>/<key>, or /<section>/<key>/<member> for one member of a packed value, in an ini file"
+        : undefined;
+    case "sii":
+      return tokens.length > 2 ? "must be /<class>/<name> or /<name> in a sii file" : undefined;
+    case "properties":
+    case "keyvalue":
+      return tokens.length > 1 ? `must be /<key> in a ${format} file` : undefined;
+    case "cvars":
+      return tokens.length > 1 ? "must be /<setting> in a cvars file" : undefined;
+  }
+}
+
+/** Why `key` can't be a key on a line of an `ini`, `properties` or `keyvalue` file. */
+function lineKeyIssue(key: string): string | undefined {
+  return /[=:\s[\];#]/.test(key)
+    ? `names the key "${key}", which holds =, :, a space, [, ], ; or #, so no line of a text file can set it; drop this field`
+    : undefined;
+}
+
+/** The first token `allowed` doesn't match, as an issue. */
+function nameIssue(
+  tokens: readonly string[],
+  allowed: RegExp,
+  format: GameConfigFormat,
+  characters: string,
+): string | undefined {
+  const bad = tokens.find((token) => !allowed.test(token));
+  if (bad === undefined) return undefined;
+  return /\[.*\]$/.test(bad)
+    ? `names "${bad}", an array, and a field names one value; drop this field`
+    : `names "${bad}", which isn't a name a ${format} file can hold (${characters}); fix the name, or drop this field`;
+}
+
+/** Why the tokens' names can't be in a `format` file, or `undefined` when they can. */
+function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): string | undefined {
+  const key = tokens[tokens.length - 1] ?? "";
+  switch (format) {
+    case "json": {
+      const index = tokens.find((token) => /^(?:\d+|-)$/.test(token));
+      return index === undefined
+        ? undefined
+        : `names "${index}", an array index; a field names an object member, never an array element, so drop this field`;
+    }
+    case "ini": {
+      const [section, name] = tokens.length === 1 ? ["", key] : [tokens[0] ?? "", tokens[1] ?? ""];
+      const issue = lineKeyIssue(name);
+      if (issue !== undefined) return issue;
+      if (section.includes("]")) {
+        return `names the section "${section}", which holds ], so no [section] line can name it; drop this field`;
+      }
+      if (/^[+\-.!]/.test(name)) {
+        return `names "${name}", whose leading ${name[0]} marks an Unreal list line rather than one value; drop this field`;
+      }
+      return tokens.length === 3
+        ? nameIssue([key], IDENTIFIER, "ini", "a packed value's member has letters, digits and _")
+        : undefined;
+    }
+    case "properties": {
+      const issue = lineKeyIssue(key);
+      if (issue !== undefined) return issue;
+      return key.startsWith("!")
+        ? `names "${key}", whose leading ! makes the line a comment in a properties file; drop this field`
+        : undefined;
+    }
+    case "keyvalue": {
+      const issue = lineKeyIssue(key);
+      if (issue !== undefined) return issue;
+      return key.startsWith("//")
+        ? `names "${key}", whose leading // makes the line a comment in a keyvalue file; drop this field`
+        : undefined;
+    }
+    case "cvars":
+      if (GAME_CONFIG_CVARS_COMMANDS.has(key.toLowerCase())) {
+        return `names "${key}", which a game server runs as a console command or which holds a credential, so it can't be granted; drop this field`;
+      }
+      return nameIssue(tokens, CVARS_NAME, format, "letters, digits, _, ., : and -");
+    case "xml": {
+      const path = parseGameConfigXmlTokens(tokens);
+      if (path === undefined) {
+        return "must go from the root element to an attribute or an element's text, such as /ServerSettings/property[@name=ServerMaxPlayerCount]/@value or /config/maxplayers; fix the pointer, or drop this field";
+      }
+      const where = path.steps[path.steps.length - 1]?.where;
+      return where !== undefined && where.attribute === path.attribute
+        ? `selects its element by @${where.attribute}, the attribute it names, so a change would lose the element; select by another attribute, or drop this field`
+        : undefined;
+    }
+    case "yaml":
+      return tokens.includes("<<")
+        ? 'names "<<", a merge key rather than one value; drop this field'
+        : undefined;
+    case "armacfg":
+      return nameIssue(tokens, IDENTIFIER, format, "letters, digits and _");
+    case "lua":
+      return nameIssue(tokens, IDENTIFIER, format, "letters, digits and _");
+    case "sii":
+      return nameIssue(tokens, SII_NAME, format, "letters, digits, _ and .");
+    case "toml":
+      return undefined;
+  }
+}
+
+/**
  * Why `pointer` can't name a field of a typed `format` file with `access`, or `undefined` when it
- * can (spec FR-8904 to FR-8906). Read by the plan's schema; SecOps and the agents rely on it.
+ * can (spec FR-8904 to FR-8906, FR-8961 to FR-8964 and FR-8969). Read by the plan's schema; SecOps
+ * and the agents rely on it.
  * - every pointer: at most 256 characters of printable ASCII, without `"` or `\`, starting with
  *   `/`, with valid escapes and no empty token;
- * - its depth: `json` 1 to 8 tokens, `ini` `/<key>` or `/<section>/<key>`, `properties` and
- *   `keyvalue` exactly `/<key>`; an `ini` key never starts with `+`, `-`, `.` or `!`;
- * - no secret-shaped token anywhere ({@link isSecretGameConfigKey}), even with `access: read`;
- * - with `access: read-write`, no name part of the field's own key (the last token; never a
- *   section or parent name) that marks a port, an address, a command, a file location or loaded
- *   content, nor a compound part ending in `port`, `host`, `address`, `url`, `path`, `dir`,
- *   `command` or `cmd`.
+ * - its depth: `json`, `yaml`, `toml`, `lua`, `armacfg` and `xml` 1 to 8 tokens; `ini` `/<key>`,
+ *   `/<section>/<key>` or, for one member of a packed value, `/<section>/<key>/<member>`; `sii`
+ *   `/<class>/<name>` or `/<name>`; `properties`, `keyvalue` and `cvars` exactly one name;
+ * - its names: ones a file of the format can hold as one value, so no array element, no Unreal list
+ *   key, no merge key, and in `cvars` no console command ({@link GAME_CONFIG_CVARS_COMMANDS});
+ * - no secret-shaped name anywhere ({@link secretGameConfigName}), even with `access: read`;
+ * - with `access: read-write`, no part of the field's own name (the last token, never a section or
+ *   parent name; in `xml` the last element, the value that selects it and the attribute) that marks
+ *   a port, an address, a command, a file location or loaded content, nor a compound part ending in
+ *   `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd`.
  */
 export function gameConfigPointerIssue(
   pointer: string,
@@ -821,43 +1127,18 @@ export function gameConfigPointerIssue(
   if (tokens.some((token) => token.length === 0)) {
     return "must not have an empty name (// or a trailing /); name each member, section or key";
   }
-  if (format === "json" && tokens.length > GAME_CONFIG_LIMITS.jsonPointerTokens) {
-    return `names ${tokens.length} nested members, over the ${GAME_CONFIG_LIMITS.jsonPointerTokens} a json pointer may name; drop this field`;
-  }
-  if (format === "ini" && tokens.length > 2) {
-    return "must be /<key> or /<section>/<key> in an ini file";
-  }
-  if ((format === "properties" || format === "keyvalue") && tokens.length !== 1) {
-    return `must be /<key> in a ${format} file`;
-  }
-  const key = tokens[tokens.length - 1] ?? "";
-  if (format === "json") {
-    const index = tokens.find((token) => /^(?:\d+|-)$/.test(token));
-    if (index !== undefined) {
-      return `names "${index}", an array index; a field names an object member, never an array element, so drop this field`;
-    }
-  } else {
-    if (/[=:\s[\];#]/.test(key)) {
-      return `names the key "${key}", which holds =, :, a space, [, ], ; or #, so no line of a text file can set it; drop this field`;
-    }
-    const section = tokens.length === 2 ? (tokens[0] ?? "") : "";
-    if (section.includes("]")) {
-      return `names the section "${section}", which holds ], so no [section] line can name it; drop this field`;
-    }
-  }
-  if (format === "properties" && key.startsWith("!")) {
-    return `names "${key}", whose leading ! makes the line a comment in a properties file; drop this field`;
-  }
-  if (format === "ini" && /^[+\-.!]/.test(key)) {
-    return `names "${key}", whose leading ${key[0]} marks an Unreal list line rather than one value; drop this field`;
-  }
-  const secret = tokens.find((token) => isSecretGameConfigKey(token));
+  const shape = pointerDepthIssue(tokens, format) ?? pointerNameIssue(tokens, format);
+  if (shape !== undefined) return shape;
+  const secret = secretGameConfigName(tokens, format);
   if (secret !== undefined) {
     return `names "${secret}", which looks like a secret or credential, so not even access: read may grant it (ADR 0043 D6); drop this field`;
   }
-  const part = access === "read-write" ? readOnlyNamePart(key) : undefined;
-  if (part !== undefined) {
-    return `names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
+  if (access !== "read-write") return undefined;
+  for (const name of ownNames(tokens, format)) {
+    const part = readOnlyNamePart(name);
+    if (part !== undefined) {
+      return `names "${name}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
+    }
   }
   return undefined;
 }
@@ -1280,9 +1561,9 @@ export const GameConfigFieldSchema = z.discriminatedUnion(
       ...gameConfigFieldBase,
       type: z.literal("boolean"),
       /**
-       * The spellings of true and false in `ini`, `properties` and `keyvalue` files (when absent,
-       * `true` and `false`), refused in `json` files, which keep JSON's own booleans. Read by both
-       * agents' config adapters, which read and write only these two spellings.
+       * The spellings of true and false (when absent, `true` and `false`), refused in `json`,
+       * `toml` and `lua` files, which have their own booleans. Read by both agents' config
+       * adapters, which read and write only these two spellings.
        */
       text: z
         .tuple([GameConfigBooleanSpellingSchema, GameConfigBooleanSpellingSchema])
@@ -1306,10 +1587,18 @@ function pointerTokensOverlap(a: readonly string[], b: readonly string[]): boole
   return shorter.every((token, index) => token === longer[index]);
 }
 
+/** What a `format` outside `formats` is told: each one with its extensions. */
+function formatError(formats: readonly GameConfigFormat[]): string {
+  const each = formats.map(
+    (format) => `${format} (${GAME_CONFIG_FORMAT_EXTENSIONS[format].join(", ")})`,
+  );
+  return `format must be ${each.slice(0, -1).join(", ")} or ${each.at(-1)}`;
+}
+
 /**
  * A typed writable game config file: its format and the fields owners may read or change (spec
- * FR-8901 to FR-8907; ADR 0043, 2026-12-16 amendment). Read by both agents, which read and patch
- * it through the format's adapter.
+ * FR-8901 to FR-8907 and FR-8960 to FR-8969; ADR 0043, 2026-12-16 and 2026-12-24 amendments). Read
+ * by both agents, which read and patch it through the format's adapter.
  */
 export const GameServerTypedConfigSchema = z
   .strictObject({
@@ -1319,13 +1608,7 @@ export const GameServerTypedConfigSchema = z
      */
     path: z.string().min(1, "must be a non-empty relative config file path"),
     /** How the agents parse and patch the file. */
-    format: z.enum(GAME_CONFIG_FORMATS, {
-      error: `format must be ${GAME_CONFIG_FORMATS.map(
-        (format) => `${format} (${GAME_CONFIG_FORMAT_EXTENSIONS[format].join(", ")})`,
-      )
-        .join(", ")
-        .replace(/, (?=[^,]+\([^)]*\)$)/, " or ")}`,
-    }),
+    format: z.enum(GAME_CONFIG_FORMATS, { error: formatError(GAME_CONFIG_FORMATS) }),
     /**
      * The granted fields: 1 to 50, no two the same or one inside another. Read by both agents'
      * config adapters, which read and patch only these.
@@ -1350,12 +1633,15 @@ export const GameServerTypedConfigSchema = z
     }
     const seen: { readonly pointer: string; readonly tokens: readonly string[] }[] = [];
     for (const [index, field] of entry.fields.entries()) {
-      if (field.type === "boolean" && field.text !== undefined && entry.format === "json") {
+      if (
+        field.type === "boolean" &&
+        field.text !== undefined &&
+        !gameConfigTakesBooleanText(entry.format)
+      ) {
         ctx.addIssue({
           code: "custom",
           path: ["fields", index, "text"],
-          message:
-            "is only for ini, properties and keyvalue files; json keeps its own true and false, so remove text",
+          message: GAME_CONFIG_BOOLEAN_TEXT_ISSUE,
         });
       }
       // The field's own schema already refused a pointer too long or with other characters.
@@ -1370,10 +1656,7 @@ export const GameServerTypedConfigSchema = z
         ctx.addIssue({ code: "custom", path: ["fields", index, "pointer"], message: issue });
         continue;
       }
-      // INI sections and keys are matched without letter case.
-      const tokens = parseGameConfigPointer(field.pointer).map((token) =>
-        entry.format === "ini" ? token.toLowerCase() : token,
-      );
+      const tokens = comparedGameConfigTokens(parseGameConfigPointer(field.pointer), entry.format);
       const other = seen.find((earlier) => pointerTokensOverlap(earlier.tokens, tokens));
       if (other !== undefined) {
         ctx.addIssue({
@@ -1486,6 +1769,12 @@ function portFileIssue(file: string, format: GameConfigFormat): string | undefin
 }
 
 /**
+ * The formats a port target may name: feature 094's four. The formats #565 added are for
+ * `writableConfigs` alone, so the ports helper and the `linuxgsm` host step stay as they were.
+ */
+const LINUXGSM_PORT_FORMATS = ["json", "ini", "properties", "keyvalue"] as const;
+
+/**
  * A port written into one field of the game's own config file. Read by the ports helper, which
  * patches the field through feature 089's adapters.
  */
@@ -1498,8 +1787,8 @@ const LinuxGsmFileTargetSchema = z
         1,
         "must name the game's config file relative to serverfiles, such as armarserver_config.json",
       ),
-    /** How the ports helper parses and patches the file: a typed grant's formats. */
-    format: GameServerTypedConfigSchema.shape.format,
+    /** How the ports helper parses and patches the file. */
+    format: z.enum(LINUXGSM_PORT_FORMATS, { error: formatError(LINUXGSM_PORT_FORMATS) }),
     /** RFC 6901 pointer to the port's field, checked as a typed grant's is, port names allowed. */
     pointer: gameConfigFieldBase.pointer,
   })
@@ -1513,6 +1802,15 @@ const LinuxGsmFileTargetSchema = z
       target.pointer.length > GAME_CONFIG_LIMITS.pointerLength ||
       !POINTER_CHARACTERS.test(target.pointer)
     ) {
+      return;
+    }
+    if (target.format === "ini" && target.pointer.split("/").length > 3) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pointer"],
+        message:
+          "must be /<key> or /<section>/<key> in an ini file: OpsCrew doesn't write a port inside a packed value; point this target at a key of its own, or write a LinuxGSM setting with { lgsm: <name> }",
+      });
       return;
     }
     // A port's field has a port's name, which 089 keeps read-only: only a key whose own name (its
@@ -1784,7 +2082,7 @@ export const LinuxGsmConfigSchema = z
   });
 export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
 
-/** True when two pointers are equal or one names a member of the other (`ignoreCase` for ini). */
+/** True when two pointers are equal or one names a member of the other. */
 function pointersOverlap(a: string, b: string, ignoreCase: boolean): boolean {
   const x = ignoreCase ? a.toLowerCase() : a;
   const y = ignoreCase ? b.toLowerCase() : b;
@@ -1822,7 +2120,7 @@ export function checkLinuxGsmPortGrants(
     if ("fields" in grant) {
       for (const [at, field] of grant.fields.entries()) {
         const target = written.find((one) =>
-          pointersOverlap(one.pointer, field.pointer, grant.format === "ini"),
+          pointersOverlap(one.pointer, field.pointer, CASELESS_FORMATS.has(grant.format)),
         );
         if (target !== undefined) {
           refuse(["fields", at, "pointer"], field.pointer, target.port, "field");

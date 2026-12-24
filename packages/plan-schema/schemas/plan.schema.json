@@ -5362,7 +5362,19 @@
                       },
                       "format": {
                         "type": "string",
-                        "enum": ["json", "ini", "properties", "keyvalue"]
+                        "enum": [
+                          "json",
+                          "ini",
+                          "properties",
+                          "keyvalue",
+                          "cvars",
+                          "xml",
+                          "yaml",
+                          "armacfg",
+                          "sii",
+                          "toml",
+                          "lua"
+                        ]
                       },
                       "fields": {
                         "minItems": 1,
@@ -6020,7 +6032,19 @@
                               },
                               "format": {
                                 "type": "string",
-                                "enum": ["json", "ini", "properties", "keyvalue"]
+                                "enum": [
+                                  "json",
+                                  "ini",
+                                  "properties",
+                                  "keyvalue",
+                                  "cvars",
+                                  "xml",
+                                  "yaml",
+                                  "armacfg",
+                                  "sii",
+                                  "toml",
+                                  "lua"
+                                ]
                               },
                               "fields": {
                                 "minItems": 1,
