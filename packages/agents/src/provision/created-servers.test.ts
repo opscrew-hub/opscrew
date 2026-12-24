@@ -32,7 +32,7 @@ import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { updateServerAddresses } from "../shared/server-record";
-import { readApprovedControllerHashes } from "../status/controllers";
+import { readApprovedControllerHashes, recordApprovedControllerHash } from "../status/controllers";
 import {
   createProject,
   createTestPhaseDeps,
@@ -227,6 +227,8 @@ describe("installing the pool", () => {
       release: false,
       rehearsed: false,
       scaling: false,
+      /** The controller of an earlier plan, whose copies ran on servers that stay. */
+      kept: false,
       /** Whether it was ever asked for a server, and what it listed at the provider. */
       asked: false,
       slots: "",
@@ -242,7 +244,9 @@ describe("installing the pool", () => {
         bundle: null,
         service: null,
         timer: null,
-        instances: [],
+        instances: on.kept
+          ? [{ app: "shop", dropIn: {}, recipe: {}, timer: { enabled: true, active: true } }]
+          : [],
         pool: {
           files: on.files,
           timers: { shop: on.program !== undefined },
@@ -385,7 +389,10 @@ describe("installing the pool", () => {
                 options.onProgress?.("Asking your provider for the server web-9.");
                 on.rehearsed = true;
               }
-              if (step.id === "autoscale") on.scaling = true;
+              if (step.id === "autoscale") {
+                on.scaling = step.params.remove !== true;
+                on.kept = false;
+              }
               done.push(step.id);
               trail.push(`app: ${step.id}`);
               cut([step], done);
@@ -459,6 +466,32 @@ describe("installing the pool", () => {
     });
   });
 
+  it("takes the controller of the kept copies away in the first run, and says that nothing scales", async () => {
+    const w = await world();
+    w.on.kept = true;
+    await recordApprovedControllerHash(w.deps.paths, "autoscale", "d".repeat(64));
+    const shown = await w.install(poolPlan(), { planOnly: true });
+    expect(shown.said).toMatch(/Remove bounded autoscaling controller.*Until then scaling is off/s);
+    expect(w.on.kept).toBe(true);
+
+    const { error, trail, requests, next, plan } = await w.install(poolPlan());
+    expect(error).toBeUndefined();
+    // Before the program is there, which that controller could ask for a server.
+    expect(trail.slice(0, 3)).toEqual(["app: autoscale", "app: autoscale-pool", "app: pool"]);
+    expect(requests[0]).toMatchObject({
+      title: 'Remove bounded autoscaling controller for "shop"',
+      confirmPhrase: "shop-prod",
+      details: expect.stringMatching(/after the next deploy.*Until then scaling is off/s),
+    });
+    expect(next.join()).toMatch(/no server is made, and scaling is off/);
+    expect([w.on.kept, w.on.scaling]).toEqual([false, false]);
+    expect(await readApprovedControllerHashes(w.deps.paths)).not.toHaveProperty("autoscale");
+    // Once is enough, and the second run turns the new one on.
+    expect((await w.install(plan)).trail).toEqual([]);
+    w.on.release = true;
+    expect((await w.install(plan)).trail).toEqual(["app: pool-rehearsal", "app: autoscale"]);
+  });
+
   it("installs it in one run when app has a release for it, and counts what follows", async () => {
     const w = await world();
     w.on.release = true;
@@ -473,7 +506,7 @@ describe("installing the pool", () => {
       "app: autoscale",
     ]);
     expect(requests).toHaveLength(4);
-    expect(requests[0]?.details).toMatch(/first of up to 4 approvals/);
+    expect(requests[0]?.details).toMatch(/Up to 3 more approvals follow/);
   });
 
   it("says in the first approval what it is for, what can be lost and what still follows", async () => {
@@ -485,7 +518,9 @@ describe("installing the pool", () => {
     expect(details).toContain("beyond your monthlyBudgetCap");
     // The program is lost with app, and its servers go on (point 16).
     expect(details).toMatch(/If app is lost.*web-9 and job-9.*cost money until/s);
-    expect(details).toMatch(/up to 3 approvals.*app and data.*After the next deploy/s);
+    expect(details).toMatch(/Up to 2 more approvals.*app and data.*After the next deploy/s);
+    // The pool's token is on app, so it may not say that no cloud credential is.
+    expect(details).not.toContain("no cloud");
     // The credential goes to app alone, on standard input.
     expect(sent.map((text) => JSON.parse(text ?? "{}"))).toEqual([
       { OPSCREW_CONTROLLER_HCLOUD_TOKEN: TOKEN },
@@ -499,7 +534,7 @@ describe("installing the pool", () => {
     w.on.release = true;
     const { requests, said } = await w.install(withSlotKeys(poolPlan(), KEYS));
     expect(requests).toHaveLength(2);
-    expect(requests[0]?.details).toMatch(/first of up to 2 approvals/);
+    expect(requests[0]?.details).toMatch(/One more approval follows/);
     expect(requests[1]?.details).toMatch(/Try one server on demand.*0\.01 EUR/s);
     expect(said).toContain("Asking your provider for the server web-9.");
   });

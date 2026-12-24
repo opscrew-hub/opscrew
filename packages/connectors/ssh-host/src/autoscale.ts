@@ -120,9 +120,19 @@ export const AUTOSCALE_TIMER_UNIT = "/etc/systemd/system/opscrew-autoscale@.time
 /** The user the controller service runs as (ADR 0042 D1). */
 export const AUTOSCALE_USER = CRASH_LOOP_USER;
 
+/** What the autoscaler reaches, whatever it holds. */
+const AUTOSCALE_REACH =
+  "On `app` it can use Docker, which reaches every container and file on that server; with copies, a key on `app` lets it run only OpsCrew's copy command for this app on each copy. It can reach this app's containers in this environment on these servers, and nothing of another app or environment. Anyone with root on these servers, or in their docker group, can use that access beyond the recipe's limits. That includes the deploy runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the deploy key in the repository's secrets.";
+
 /** Disclosure text required by Constitution I & ADR 0042 D4 in plan, design summary, and guide. */
-export const AUTOSCALE_CREDENTIAL_DISCLOSURE =
-  "The autoscaler runs on your server `app` as its deploy user. It holds no cloud, GitHub or registry credential. On `app` it can use Docker, which reaches every container and file on that server; with copies, a key on `app` lets it run only OpsCrew's copy command for this app on each copy. It can reach this app's containers in this environment on these servers, and nothing of another app or environment. Anyone with root on these servers, or in their docker group, can use that access beyond the recipe's limits. That includes the deploy runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the deploy key in the repository's secrets.";
+export const AUTOSCALE_CREDENTIAL_DISCLOSURE = `The autoscaler runs on your server \`app\` as its deploy user. It holds no cloud, GitHub or registry credential. ${AUTOSCALE_REACH}`;
+
+/** {@link AUTOSCALE_CREDENTIAL_DISCLOSURE}, or with servers on demand where their token is too (100). */
+export function autoscaleCredentialDisclosure(pool: boolean): string {
+  return pool
+    ? `The autoscaler runs on your server \`app\` as its deploy user. It holds no GitHub or registry credential. The token of the pool's own project at your provider is on \`app\` too, in a file that only root can read: OpsCrew's program for servers on demand makes and deletes them with it, and the autoscaler only tells that program which ones it needs. ${AUTOSCALE_REACH}`
+    : AUTOSCALE_CREDENTIAL_DISCLOSURE;
+}
 
 /** Plain-English cost disclosure required by ADR 0042 D3 & Consequences for version 1 kept pools. */
 export const AUTOSCALE_V1_NO_SAVINGS_NOTICE =

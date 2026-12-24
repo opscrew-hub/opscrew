@@ -11,12 +11,12 @@
  */
 import { relative } from "node:path";
 import {
-  AUTOSCALE_CREDENTIAL_DISCLOSURE,
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
   AUTOSCALE_V1_NO_SAVINGS_NOTICE,
   AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   type AutoscaleFacts,
   applyHostPlan,
+  autoscaleCredentialDisclosure,
   autoscaleRecipeText,
   COPY_CONTROL_KEY_COMMENT,
   COPY_CONTROL_PRIVATE_KEY_REL,
@@ -383,12 +383,9 @@ export function autoscaleApprovalDetails(
   const workerLines = workerApprovalDetails(plan, interval, options.nowIso);
   const destructive =
     "Destructive scale-in enabled (`allowScaleInRemoval: true`): this approval requires destructive confirmation (`allowDestroy`) with the typed phrase.";
+  const disclosure = autoscaleCredentialDisclosure(plan.scaling?.pool !== undefined);
   if (policy === undefined) {
-    return [
-      AUTOSCALE_CREDENTIAL_DISCLOSURE,
-      ...workerLines,
-      ...(allowsScaleIn(plan) ? [destructive] : []),
-    ];
+    return [disclosure, ...workerLines, ...(allowsScaleIn(plan) ? [destructive] : [])];
   }
   const { pricing } = autoscalePricingOf(plan, options.nowIso);
   const triggersSummary = policy.triggers
@@ -401,7 +398,7 @@ export function autoscaleApprovalDetails(
       ? `kept pool ${pricing.monthlyTotal.toFixed(2)} ${pricing.currency}/mo (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`
       : `${pricing.unitMonthlyCost.toFixed(2)} ${pricing.currency}/copy/mo + ${pricing.fixedMonthlyCost.toFixed(2)} fixed (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})${policy.poolMode === "on-demand" ? convertedCostNote(plan, pricing.currency) : ""}`;
   const lines = [
-    AUTOSCALE_CREDENTIAL_DISCLOSURE,
+    disclosure,
     ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
     `Autoscaler bounds for ${policy.app} (${policy.environment}) on server "${APP_SERVER}": minCopies=${policy.minCopies}, maxCopies=${policy.maxCopies}, statelessCopies=[${policy.statelessCopies.join(", ")}], triggers=[${triggersSummary}], cooldownSeconds=${policy.cooldownSeconds}s, monthlyBudgetCap=${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}/mo, allowScaleInRemoval=${policy.allowScaleInRemoval}, timerInterval=${interval}s, pricing=${priceSummary}.`,
   ];
@@ -992,7 +989,7 @@ function poolApprovalDetails(
   const peers = pool.slots.every((slot) => slot.publicKey !== undefined)
     ? []
     : createdServerPeers(plan);
-  const count = 1 + peers.length + (now.released ? 1 : 0);
+  const more = peers.length + (now.released ? 1 : 0);
   const following = [
     ...(peers.length === 0
       ? []
@@ -1006,10 +1003,10 @@ function poolApprovalDetails(
   return [
     ...(now.credentialChanges ? [AUTOSCALE_V2_CREDENTIAL_DISCLOSURE] : []),
     `If app is lost, the program that deletes these servers is lost with it: those that exist then, of ${servers}, go on and cost money until \`opscrew provision\` or \`opscrew destroy\` runs with the token, or you delete them at ${displayName}.`,
-    ...(count === 1
+    ...(more === 0
       ? []
       : [
-          `This is the first of up to ${count} approvals. ${count === 2 ? "The other is" : "The others are"} for ${listText(following)}.`,
+          `${more === 1 ? "One more approval follows" : `Up to ${more} more approvals follow`} this one, for ${listText(following)}.`,
         ]),
     ...(now.released
       ? []
@@ -1242,25 +1239,20 @@ export async function applyAutoscaleController(
     );
   }
 
-  if (!enabled) {
-    const installed = appCtx.autoscaleFacts?.instances.some(
-      (item) =>
-        item.app === plan.app.name &&
-        (item.dropIn !== null || item.recipe !== null || item.timer.enabled || item.timer.active),
-    );
-    if (!installed) {
-      // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
-      if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
-      return [...outcomes, ...(await removeLeftCopyKeys(deps, input, copyShell, apply))];
-    }
-    const removePlan = planAutoscale({
-      app: plan.app.name,
-      remove: true,
-      facts: appCtx.autoscaleFacts,
-      planCopies: planCopiesOf(plan),
-    });
+  const installed = appCtx.autoscaleFacts?.instances.some(
+    (item) =>
+      item.app === plan.app.name &&
+      (item.dropIn !== null || item.recipe !== null || item.timer.enabled || item.timer.active),
+  );
+  /** Takes the controller away that is installed, with the reason for people when it comes back later. */
+  const removeController = async (why?: string) => {
     const outcome = await approveAndApplyHostPlan(deps, {
-      plan: removePlan,
+      plan: planAutoscale({
+        app: plan.app.name,
+        remove: true,
+        facts: appCtx.autoscaleFacts,
+        planCopies: planCopiesOf(plan),
+      }),
       remote: appRemote,
       apply,
       verifyLogin: async () => true,
@@ -1268,6 +1260,7 @@ export async function applyAutoscaleController(
       server: "the app server",
       planOf: "the bounded autoscaling controller",
       upToDate: `No bounded autoscaling controller is installed for "${plan.app.name}".`,
+      ...(why === undefined ? {} : { intro: [why] }),
       command: input.command,
       phase: input.phase,
       // Removal starts stopped copies and restores upstreams; it destroys nothing (ADR 0042 D10).
@@ -1276,10 +1269,18 @@ export async function applyAutoscaleController(
       secrets: async () => ({}),
       applying: `Removing bounded autoscaling controller for "${plan.app.name}"`,
     });
-    if (outcome.applied) {
-      await clearApprovedControllerHash(deps.paths, "autoscale");
-    }
+    if (outcome.applied) await clearApprovedControllerHash(deps.paths, "autoscale");
     outcomes.push(outcome);
+    return outcome;
+  };
+
+  if (!enabled) {
+    if (!installed) {
+      // Nothing to remove: forget the recorded recipe, so later runs don't look for it again.
+      if (input.planOnly !== true) await clearApprovedControllerHash(deps.paths, "autoscale");
+      return [...outcomes, ...(await removeLeftCopyKeys(deps, input, copyShell, apply))];
+    }
+    const outcome = await removeController();
     if (outcome.applied || input.planOnly === true) {
       outcomes.push(...(await removeLeftCopyKeys(deps, input, copyShell, apply)));
     }
@@ -1473,6 +1474,13 @@ export async function applyAutoscaleController(
     if (link === undefined && input.planOnly !== true) {
       throw new Error("A pool needs the app's servers to link to.");
     }
+    // The controller of an earlier plan scales copies that this one doesn't have, and it could ask the
+    // new program for a server that nobody tried.
+    if (installed && !hasPoolRelease(facts, plan.app.name)) {
+      await removeController(
+        `${plan.app.name}'s copies run on servers on demand from now on, and the controller that is installed can't scale those. The new one comes after the next deploy, when \`${input.command}\` runs again and has tried a server. Until then scaling is off: the copies that the plan has on servers that stay all run.`,
+      );
+    }
     // The program first, on its own: it makes the servers' keys on `app`, and the app's servers
     // learn those before anything can ask for the first server.
     const { hostPlan, step } = poolProgramStep({
@@ -1558,7 +1566,7 @@ export async function applyAutoscaleController(
         prepared?.earlier === undefined
           ? ""
           : ` ${prepared.access.provider.displayName} still has ${prepared.earlier} from before app was made anew: that run names them for your approval and deletes them first, and until then they cost money.`;
-      const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling stays as it is.${before}`;
+      const waits = `Servers on demand wait for a release of this plan: merge OpsCrew's pull request if it is open, and let it deploy. Then run \`${input.command}\` again: it tries one server on demand and then turns scaling on. Until then no server is made, and scaling is off.${before}`;
       if (input.planOnly === true) follows(deps, input.later, waits);
       else if (input.next !== undefined) input.next.push(waits);
       else deps.reporter.info(waits);

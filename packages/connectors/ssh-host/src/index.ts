@@ -102,6 +102,7 @@ export {
   AutoscaleInstallParamsSchema,
   AutoscaleRemoveParamsSchema,
   autoscaleControllersDir,
+  autoscaleCredentialDisclosure,
   autoscaleFileHashes,
   autoscaleRecipePath,
   autoscaleRecipeText,
