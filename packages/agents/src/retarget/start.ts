@@ -1264,7 +1264,6 @@ export async function startMove(
     await endMoveServers(deps, undefined);
   }
   const oldAddress = await liveOldSide(deps, plan, options);
-  if (options.serverLost === undefined) await requireOpenApp(deps, plan, options);
   const to = await newTargetId(deps, plan, options);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
   if (to === "portainer" && options.portainer?.swarm === true) throw swarmNoMove(plan, "new");
@@ -1473,6 +1472,7 @@ export async function startMove(
         ],
       });
     } else {
+      await requireOpenApp(deps, plan, options);
       deps.reporter.step(`Measuring the app's data on ${sideWords(plan.target, "old")}`);
       const volumes = await old.volumes(session);
       const left = await oldPrimariesOn(session, old);

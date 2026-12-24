@@ -71,6 +71,7 @@ import type { PortainerServices } from "../provision/types";
 import { isMaintenanceWindowRequest } from "../retarget/texts";
 import type { RetargetGitHubApi, RetargetServices } from "../retarget/types";
 import { ensureDeployKey, ensureStatePassphrase, isNewServerRepairRequest } from "../shared";
+import { CLOSED_READ_PAGE, CLOSED_READ_PRESENT } from "../shared/closed";
 import { doEuCatalog, euCatalog, makeRequirements, writeArchitecture } from "./catalog";
 import {
   createProject,
@@ -959,6 +960,8 @@ export interface FakeHost {
    * services; `copied`, they deploy the app and skip the check from outside.
    */
   marker?: "waiting" | "copied";
+  /** `opscrew maintenance on` closed the app there (feature 107). */
+  closed?: boolean;
   /** The image the last deploy wrote to `.env`. */
   image?: string;
   /** What the last deploy's start script recorded (`.start.outcome`). */
@@ -1008,6 +1011,7 @@ function opOf(command: string): string {
   if (command === `rm -f /srv/apps/${APP}/.move.waiting`) return "remove marker";
   if (command.includes("printf 'image=%s")) return "deployed?";
   if (command.endsWith(`cat ${MOVE_WAITING} 2> /dev/null || echo none`)) return "marker?";
+  if (command.includes(CLOSED_READ_PRESENT)) return "closed?";
   if (command.includes("docker compose ps --status running --services")) return "services up?";
   return command;
 }
@@ -1460,6 +1464,8 @@ export class FakeHosts {
         return ok();
       case "marker?":
         return ok(h.marker === undefined ? "none\n" : h.marker === "copied" ? "copied\n" : "");
+      case "closed?":
+        return ok(h.closed === true ? `\n${CLOSED_READ_PAGE}\n` : "");
       case "deployed?":
         return ok(
           `image=${h.image ?? ""}\nmarker=${h.marker === undefined ? "none" : h.marker === "copied" ? "copied" : ""}\n`,
