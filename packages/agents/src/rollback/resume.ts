@@ -224,7 +224,7 @@ function deploysOn(run: RollbackRun): string {
  * Clears the pause of the server's crash-loop controller and re-arms it, then removes the
  * environment's `rollback` entry from `OPSCREW_DEPLOY_PAUSED` (both audited), after one approval of
  * all of it by its hash; other environments' entries stay. With `deploy`, the approval also
- * names the commit the newest run of its workflow on its branch built, and the workflow is then
+ * names the commit at its branch's head, and the workflow is then
  * started there with no inputs (it builds and deploys, with its release command) and followed;
  * that works whether or not the deploys were paused. Refusals, before any change: a rollback
  * run left waiting for a reviewer (the next `opscrew rollback` records it first), a move's window
@@ -328,7 +328,19 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       "Other environments' entries stay as they are.",
     );
   }
+  let head: string | undefined;
   if (deploy) {
+    // The branch itself: a push can start no run (`[skip ci]`), or its run isn't listed yet.
+    head = await github.api.branchHead(owner, repo, branch);
+    if (head === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `GitHub has no branch ${branch} in ${owner}/${repo}, so --deploy has nothing to build. ${NOTHING_CHANGED}`,
+        {
+          hint: `Push ${branch}, or run \`${command} --resume\` without --deploy.`,
+        },
+      );
+    }
     const [newest] = await github.api.listWorkflowRuns(owner, repo, {
       workflowFile,
       branch,
@@ -339,12 +351,13 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       workflow: workflowFile,
       branch,
       ...(releaseCommand !== undefined ? { releaseCommand } : {}),
-      ...(newest !== undefined ? { newestRun: newest.id, commit: newest.headSha } : {}),
+      ...(newest !== undefined ? { newestRun: newest.id } : {}),
+      commit: head,
     };
-    const built =
-      newest === undefined
-        ? `${branch}'s latest commit`
-        : commitWords(newest.headSha, messageOf(deps, newest.headCommit));
+    const built = commitWords(
+      head,
+      newest?.headSha === head ? messageOf(deps, newest.headCommit) : undefined,
+    );
     lines.push(
       `It also starts ${workflowFile} on ${branch} now: it builds ${built} and deploys it${releaseCommand !== undefined ? ", with its release command" : ""}.`,
     );
@@ -356,8 +369,9 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     given !== undefined && (await isRestOfResume(deps.paths, given, parts)) ? given : current;
   lines.push(`Resume hash: ${hash}`);
   const details = lines.join("\n");
+  // Before the hash is checked, as `promote` does: a script asks nobody, so nothing else shows it.
+  deps.reporter.info(details);
   if (given !== undefined && (given !== hash || rearm?.part.record === null)) {
-    deps.reporter.info(details);
     throw new OpsCrewError(
       "PLAN_NOT_APPROVED",
       given === hash
@@ -451,12 +465,18 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     waits: `${environment} still runs what it ran`,
     unknown: "OpsCrew doesn't count it as deployed",
     next: `Then run \`${again}\` again.`,
+    sleep: services.sleep,
   }).catch(async (error: unknown) => {
     // Only a start GitHub refused surely deployed nothing: any other needs a new approval.
     if (deployRunFailure(error).kind !== "refused") await done();
     throw error;
   });
   await done();
+  if (head !== undefined && headSha !== head) {
+    deps.reporter.warn(
+      `The run builds ${headSha.slice(0, 7)}, not the commit you approved (${head.slice(0, 7)}): somebody pushed to ${branch} before it started.`,
+    );
+  }
   if (status === "waiting") {
     deps.reporter.warn(
       `${environment}'s deploy run waits in GitHub for a required reviewer: ${runUrl}. Once they approve it, it deploys ${headSha.slice(0, 7)}.`,

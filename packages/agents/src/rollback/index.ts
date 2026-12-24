@@ -62,10 +62,10 @@ export async function rollback(deps: PhaseDeps, options: RollbackOptions): Promi
 
 /**
  * The GitHub and GHCR calls a rollback needs: the versions' (a `GitHubClient` or a test fake), and
- * the pause variable's writes.
+ * the pause variable's writes and the branch `--resume --deploy` deploys.
  */
 export type RollbackGitHubApi = VersionsGitHubApi &
-  Pick<GitHubClient, "setRepoVariable" | "deleteRepoVariable">;
+  Pick<GitHubClient, "setRepoVariable" | "deleteRepoVariable" | "branchHead">;
 
 /**
  * Collaborators that talk to the outside world. Each defaults to the real implementation built
