@@ -169,6 +169,7 @@ import {
   appEnvWrite,
   appFolder,
   appHoldCommands,
+  CLOSED_NOTICE_PREFIX,
   CONTROLLERS_DIR,
   canaryRollbackCommands,
   copyServerPrepullCommands,
@@ -921,6 +922,9 @@ function scriptShell(reach: Reach, ctx: RuntimeContext): string {
 /** The health step's condition: this run started the app here, not held by or moving in a move. */
 const APP_STARTED = "steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'";
 
+/** Also the health step's: a closed app (107) shows its page; the start scripts checked the version. */
+const NOT_CLOSED = " && steps.start.outputs.closed != 'true'";
+
 /**
  * The health step of a Docker game server without a web process, under the web apps' name and
  * condition, so a reader of the run can tell a started game from one that waits for a move's data
@@ -948,7 +952,8 @@ function dockerGameHealthStep(plan: DeployPlan): string[] {
  * ({@link MOVE_COPIED_NOTICE}), `moved` is. Either skips the health check, which would find no
  * app, or the server the app moves from: the move checks the app on the server itself. A Docker
  * game server without a web process sets only `waiting`: on copied data it starts and is checked
- * here ({@link dockerGameHealthStep}).
+ * here ({@link dockerGameHealthStep}). When `opscrew maintenance on` keeps the app closed, `closed` is
+ * `true` and only the health check from outside is left out: the new version runs, but isn't open.
  */
 function startStep(
   plan: DeployPlan,
@@ -1034,6 +1039,11 @@ function startStep(
           // The move can still go back: until it settles, the version isn't live (#509).
           ...(said ? [`      ${inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move))}`] : []),
           "    fi",
+          ...(canClose(plan)
+            ? [
+                `    if grep ${shellQuote(`^${CLOSED_NOTICE_PREFIX}`)} "$RUNNER_TEMP/opscrew-start.out" >> "$GITHUB_STEP_SUMMARY"; then echo "closed=true" >> "$GITHUB_OUTPUT"; fi`,
+              ]
+            : []),
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
           (plan.app.servers?.length ?? 0) > 0
@@ -2748,7 +2758,7 @@ function renderVpsFiles(
           "- id: health",
           "  name: Check that the app is healthy",
           // A move to the server started only the app's services: the app starts after the copy.
-          `  if: ${APP_STARTED}`,
+          `  if: ${APP_STARTED}${canClose(plan) ? NOT_CLOSED : ""}`,
           "  env:",
           `    URL: ${healthUrl(plan, local)}`,
           ...(homeDnsOnly(plan) && onRunnerMachine(plan)

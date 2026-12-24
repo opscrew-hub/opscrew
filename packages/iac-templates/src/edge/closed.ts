@@ -122,49 +122,46 @@ function nginxQuoted(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
+/** Where nginx's own redirect finds the page: a request from outside gets nothing else there. */
+const NGINX_CLOSED = "/opscrew-closed-page";
+
 /**
  * nginx's lines at the server's level, before anything else answers: the inner status 554 leads only
- * to the page. A static file answers no POST, and one that can't be read is no page: then OpsCrew's. With
+ * to the page. By a path, since nginx then reads the page as for a GET, whatever was asked. With
  * `acme`, certbot's challenges still pass, for a certificate first asked for while the app is closed.
  */
 export function nginxClosedLines(app: string, acme = false): string[] {
   const root = "/etc/nginx/sites";
-  const marker = `${root}/${closedPageName(app)}`;
+  const name = closedPageName(app);
   const headers = [
     "\t\tauth_basic off;",
     ...HEADERS.map(([header, value]) => `\t\tadd_header ${header} "${value}" always;`),
+    `\t\tdefault_type "${HTML}";`,
   ];
   return [
     `\t${CLOSED_SITE_NOTE}`,
-    "\terror_page 554 =503 @opscrew_closed;",
-    ...(acme
-      ? [
-          "\tset $opscrew_closed 0;",
-          `\tif (-f ${marker}) {`,
-          "\t\tset $opscrew_closed 1;",
-          "\t}",
-          "\tif ($uri ~ ^/\\.well-known/acme-challenge/) {",
-          "\t\tset $opscrew_closed 0;",
-          "\t}",
-          "\tif ($opscrew_closed) {",
-        ]
-      : [`\tif (-f ${marker}) {`]),
+    `\terror_page 554 =503 ${NGINX_CLOSED};`,
+    "\tset $opscrew_closed 0;",
+    `\tif (-f ${root}/${name}) {`,
+    "\t\tset $opscrew_closed 1;",
+    "\t}",
+    `\tif ($uri ${acme ? `~ ^(${NGINX_CLOSED}$|/\\.well-known/acme-challenge/)` : `= ${NGINX_CLOSED}`}) {`,
+    "\t\tset $opscrew_closed 0;",
+    "\t}",
+    "\tif ($opscrew_closed) {",
     "\t\treturn 554;",
+    "\t}",
+    `\tlocation = ${NGINX_CLOSED} {`,
+    "\t\tinternal;",
+    ...headers,
+    "\t\ttypes { }",
+    "\t\tif_modified_since off;",
+    "\t\tmax_ranges 0;",
+    `\t\troot ${root};`,
+    `\t\ttry_files /${name} @opscrew_closed;`,
     "\t}",
     "\tlocation @opscrew_closed {",
     ...headers,
-    `\t\troot ${root};`,
-    "\t\ttypes { }",
-    `\t\tdefault_type "${HTML}";`,
-    "\t\tif_modified_since off;",
-    "\t\tmax_ranges 0;",
-    "\t\trecursive_error_pages on;",
-    "\t\terror_page 403 404 405 500 =503 @opscrew_closed_text;",
-    `\t\trewrite ^ /${closedPageName(app)} break;`,
-    "\t}",
-    "\tlocation @opscrew_closed_text {",
-    ...headers,
-    `\t\tdefault_type "${HTML}";`,
     `\t\treturn 503 ${nginxQuoted(CLOSED_PAGE_HTML)};`,
     "\t}",
   ];

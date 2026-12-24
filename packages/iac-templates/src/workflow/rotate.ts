@@ -39,6 +39,7 @@ import {
   scaledWorkers,
   serverWords,
   startProcesses,
+  stayClosed,
   switchApp,
   switchCopyApp,
   writeEnvKeepingExisting,
@@ -346,7 +347,9 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
         `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
       ],
       scaledWorkers(plan, server).length > 0,
+      canClose(plan),
     ),
+    ...(isWeb ? stayClosed(plan, false) : []),
     ...(envCompanions.length > 0
       ? [`docker compose up -d --force-recreate --no-deps --wait ${envCompanions.join(" ")}`]
       : []),
