@@ -1,0 +1,341 @@
+/**
+ * The grants of #565's formats (spec FR-8960 to FR-8964, FR-8966 and FR-8969): what each format
+ * takes as a file and a pointer, and which names it refuses. `game-server.test.ts` covers feature
+ * 089's first four formats and the plan's shape.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  DeclaredAppSchema,
+  GAME_CONFIG_CVARS_COMMANDS,
+  type GameConfigFormat,
+  GameServerAgentSchema,
+  gameConfigPointerIssue,
+  isSecretGameConfigKey,
+  parseGameConfigXmlTokens,
+  secretGameConfigName,
+} from "./index";
+
+/** One file each new format takes, in the shape a catalog game names it. */
+const FILES: Partial<Record<GameConfigFormat, string>> = {
+  json: "Configs/Network.eco",
+  ini: "PalWorldSettings.ini",
+  keyvalue: "SquadGame/ServerConfig/Server.cfg",
+  cvars: "csgo/cfg/csgoserver.cfg",
+  xml: "sdtdserver.xml",
+  yaml: "spigot.yml",
+  armacfg: "cfg/arma3server.server.cfg",
+  sii: "server_config.sii",
+  toml: "velocity.toml",
+  lua: "config.lua",
+};
+
+const int = (pointer: string, extra: Record<string, unknown> = {}) => ({
+  pointer,
+  type: "integer",
+  min: 0,
+  max: 100,
+  ...extra,
+});
+
+/** Every issue of an agent granting `fields` of one file. */
+function issues(
+  format: GameConfigFormat,
+  fields: readonly unknown[],
+  path = FILES[format] ?? "",
+): string[] {
+  const parsed = GameServerAgentSchema.safeParse({
+    enabled: true,
+    allowedActions: ["status", "config-edit"],
+    writableConfigs: [{ path, format, fields }],
+  });
+  return (parsed.error?.issues ?? []).map(
+    (issue) => `${issue.path.join(".").replace("writableConfigs.0.", "")}: ${issue.message}`,
+  );
+}
+
+describe("the files each format takes (FR-8960)", () => {
+  it.each<[GameConfigFormat, readonly string[]]>([
+    ["json", ["a.json", "Configs/Network.eco", "storage/starbound_server.config"]],
+    ["cvars", ["server.cfg", "mods/bf1942/settings/serversettings.con"]],
+    ["xml", ["sdtdserver.xml", "mods/deathmatch/mtaserver.conf"]],
+    ["yaml", ["spigot.yml", "a.yaml", "config_gameplay.txt"]],
+    ["armacfg", ["cfg/dayzserver.server.cfg"]],
+    ["sii", ["server_config.sii", "pcserver.cfg"]],
+    ["toml", ["velocity.toml"]],
+    ["lua", ["config.lua", "cfg/server.cfg"]],
+  ])("takes a %s file at %j", (format, paths) => {
+    for (const path of paths) expect(issues(format, [int("/a")], path), path).toEqual([]);
+  });
+
+  it.each<[GameConfigFormat, string, string]>([
+    ["cvars", "autoexec.txt", ".cfg, .con for format: cvars"],
+    ["xml", "a.cfg", ".xml, .conf for format: xml"],
+    ["yaml", "a.json", ".yml, .yaml, .txt for format: yaml"],
+    ["armacfg", "a.conf", ".cfg for format: armacfg"],
+    ["sii", "a.ini", ".sii, .cfg for format: sii"],
+    ["toml", "a.cfg", ".toml for format: toml"],
+    ["lua", "a.txt", ".lua, .cfg for format: lua"],
+    ["json", "a.cfg", ".json, .eco, .config for format: json"],
+  ])("refuses a %s file at %j, saying which it takes", (format, path, takes) => {
+    expect(issues(format, [int("/a")], path)).toEqual([
+      `path: must end in ${takes}; choose the format that fits the file, or another file`,
+    ]);
+  });
+
+  it("keeps LinuxGSM's and the system's files refused in every format", () => {
+    for (const [format, path] of [
+      ["cvars", "lgsm/config-lgsm/csgoserver/common.cfg"],
+      ["cvars", "secrets-csgoserver.cfg"],
+      ["yaml", ".config.yml"],
+      ["xml", "systemd/user/a.conf"],
+      ["lua", "config-lgsm/a.lua"],
+    ] as const) {
+      expect(issues(format, [int("/a")], path), path).toEqual([
+        expect.stringContaining("remove this writableConfigs entry"),
+      ]);
+    }
+  });
+
+  it("takes a boolean's spellings in every format without its own true and false", () => {
+    const flag = (pointer: string) => ({ pointer, type: "boolean", text: ["1", "0"] });
+    for (const format of ["ini", "keyvalue", "cvars", "xml", "yaml", "armacfg", "sii"] as const) {
+      expect(issues(format, [flag("/a")]), format).toEqual([]);
+    }
+    for (const format of ["json", "toml", "lua"] as const) {
+      expect(issues(format, [flag("/a")]), format).toEqual([
+        "fields.0.text: is not for json, toml and lua files, which have their own true and false; remove text",
+      ]);
+    }
+  });
+});
+
+describe("the shape of each format's pointer", () => {
+  it.each<[GameConfigFormat, string]>([
+    ["cvars", "/sv_lan"],
+    ["cvars", "/game.serverName"],
+    ["cvars", "/server.maxplayers"],
+    ["xml", "/ServerSettings/property[@name=ServerMaxPlayerCount]/@value"],
+    ["xml", "/serversettings/@maxplayers"],
+    ["xml", "/config/maxplayers"],
+    ["yaml", "/settings/save-user-cache-on-stop-only"],
+    ["yaml", "/world-settings/default/view-distance"],
+    ["armacfg", "/hostname"],
+    ["armacfg", "/Missions/DayZ/template"],
+    ["sii", "/server_config/lobby_name"],
+    ["sii", "/name"],
+    ["toml", "/motd"],
+    ["toml", "/advanced/compression-threshold"],
+    ["lua", "/Server/Name"],
+    ["ini", "/~1Script~1Pal.PalGameWorldSettings/OptionSettings/ServerName"],
+  ])("takes the %s pointer %s", (format, pointer) => {
+    expect(issues(format, [int(pointer)])).toEqual([]);
+  });
+
+  it.each<[GameConfigFormat, string, string]>([
+    ["cvars", "/a/b", "must be /<setting> in a cvars file"],
+    ["sii", "/a/b/c", "must be /<class>/<name> or /<name> in a sii file"],
+    ["ini", "/a/b/c/d", "must be /<key>, /<section>/<key>, or /<section>/<key>/<member>"],
+    ["yaml", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a yaml pointer may name"],
+    ["xml", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a xml pointer may name"],
+    ["lua", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a lua pointer may name"],
+    ["toml", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 a toml pointer may name"],
+    ["armacfg", "/a/b/c/d/e/f/g/h/i", "names 9 nested names, over the 8 an armacfg pointer"],
+    // Names a file of the format can't hold as one value.
+    ["cvars", "/a b", 'names "a b", which isn\'t a name a cvars file can hold'],
+    ["cvars", "/a;quit", 'names "a;quit", which isn\'t a name'],
+    ["cvars", "/~1~1a", 'names "//a", which isn\'t a name'],
+    ["cvars", "/+map", 'names "+map", which isn\'t a name'],
+    ["armacfg", "/motd[]", 'names "motd[]", an array, and a field names one value'],
+    ["armacfg", "/a-b", 'names "a-b", which isn\'t a name'],
+    ["sii", "/server_config/server_logon[0]", 'names "server_logon[0]", an array'],
+    ["sii", "/a b", 'names "a b", which isn\'t a name'],
+    ["lua", "/Server/a.b", 'names "a.b", which isn\'t a name'],
+    ["ini", "/S/OptionSettings/a b", 'names "a b", which isn\'t a name'],
+    ["ini", "/S/Opt=x/Name", 'names the key "Opt=x"'],
+    ["ini", "/S/+List/Name", 'names "+List", whose leading + marks an Unreal list line'],
+    ["yaml", "/a/<<", 'names "<<", a merge key'],
+    ["keyvalue", "/~1~1ServerName", 'names "//ServerName", whose leading // makes the line a'],
+    // XML.
+    ["xml", "/@name", "must go from the root element to an attribute or an element's text"],
+    ["xml", "/a/@b/c", "must go from the root element"],
+    ["xml", "/a[1]/b", "must go from the root element"],
+    ["xml", "/a[@b]/c", "must go from the root element"],
+    ["xml", "/a[@b=c]d/@e", "must go from the root element"],
+    ["xml", "/a[@b=]/@c", "must go from the root element"],
+    ["xml", "/a/b[@name=x]/@name", "selects its element by @name, the attribute it names"],
+  ])("refuses the %s pointer %s", (format, pointer, why) => {
+    const found = issues(format, [int(pointer)]);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain(`fields.0.pointer: ${why}`);
+    // Every refusal says what to do.
+    if (!/must (be|go)/.test(why)) expect(found[0]).toMatch(/drop this field$/);
+  });
+
+  it("compares cvars, armacfg and sii names without letter case, and the others with it", () => {
+    for (const format of ["cvars", "armacfg", "sii", "ini"] as const) {
+      expect(issues(format, [int("/Name"), int("/name")]), format).toEqual([
+        "fields.1.pointer: repeats /Name; keep one field for it",
+      ]);
+    }
+    for (const format of ["yaml", "toml", "lua", "xml"] as const) {
+      expect(issues(format, [int("/Name"), int("/name")]), format).toEqual([]);
+    }
+  });
+
+  it("refuses a packed value granted whole beside one of its members", () => {
+    expect(
+      issues("ini", [
+        { pointer: "/S/OptionSettings", type: "string", maxLength: 64 },
+        int("/s/optionsettings/ServerPlayerMaxNum"),
+      ]),
+    ).toEqual([expect.stringContaining("fields.1.pointer: overlaps /S/OptionSettings")]);
+  });
+
+  it("reads an XML pointer's steps", () => {
+    expect(parseGameConfigXmlTokens(["a", "b[@k=x=y/z]", "@v"])).toEqual({
+      steps: [{ element: "a" }, { element: "b", where: { attribute: "k", value: "x=y/z" } }],
+      attribute: "v",
+    });
+    expect(parseGameConfigXmlTokens(["a"])).toEqual({ steps: [{ element: "a" }] });
+    expect(parseGameConfigXmlTokens([])).toBeUndefined();
+  });
+});
+
+describe("the names no format grants", () => {
+  it.each<[GameConfigFormat, string, string]>([
+    ["cvars", "/rcon_password", "rcon_password"],
+    ["cvars", "/sv_licenseKey", "sv_licenseKey"],
+    ["ini", "/S/OptionSettings/AdminPassword", "AdminPassword"],
+    ["ini", "/S/AdminPassword/ServerName", "AdminPassword"],
+    ["xml", "/ServerSettings/property[@name=ServerPassword]/@value", "ServerPassword"],
+    ["xml", "/ServerSettings/property[@name=ServerPassword]/@other", "ServerPassword"],
+    ["xml", "/serversettings/@password", "password"],
+    ["xml", "/config/serverpassword", "serverpassword"],
+    ["xml", "/secrets/a/@b", "secrets"],
+    ["xml", "/a[@password=x]/@b", "password"],
+    ["yaml", "/settings/velocity-support/secret", "secret"],
+    ["armacfg", "/passwordAdmin", "passwordAdmin"],
+    ["sii", "/server_config/server_logon_token", "server_logon_token"],
+    ["toml", "/forwarding-secret-file", "forwarding-secret-file"],
+    ["lua", "/Server/Password", "Password"],
+  ])("refuses the secret-shaped name in the %s pointer %s", (format, pointer, name) => {
+    for (const access of ["read", "read-write"]) {
+      const field = { pointer, type: "string", maxLength: 64, access };
+      expect(issues(format, [field])).toEqual([
+        `fields.0.pointer: names "${name}", which looks like a secret or credential, so not even access: read may grant it (ADR 0043 D6); drop this field`,
+      ]);
+    }
+    expect(secretGameConfigName(pointer.slice(1).split("/"), format)).toBe(name);
+  });
+
+  it("finds a secret-shaped name in an XML step that isn't well formed", () => {
+    expect(secretGameConfigName(["a", "b[@name=ServerPassword"], "xml")).toBeDefined();
+  });
+
+  it.each<[GameConfigFormat, string, string]>([
+    ["cvars", "/net_port", "PORT"],
+    ["cvars", "/server.ip", "IP"],
+    ["ini", "/S/OptionSettings/PublicPort", "PORT"],
+    ["xml", "/ServerSettings/property[@name=ServerPort]/@value", "PORT"],
+    ["xml", "/ServerSettings/property[@name=UserDataFolder]/@value", "FOLDER"],
+    ["xml", "/config/serverport", "SERVERPORT"],
+    ["xml", "/config/a/@httpport", "HTTPPORT"],
+    ["armacfg", "/steamQueryPort", "QUERY"],
+    ["toml", "/bind", "BIND"],
+  ])("grants the %s field %s only for reading", (format, pointer, part) => {
+    expect(issues(format, [int(pointer, { access: "read" })])).toEqual([]);
+    expect(issues(format, [int(pointer)])).toEqual([
+      expect.stringMatching(new RegExp(`whose ${part} marks a port.*set access: read, or drop`)),
+    ]);
+  });
+
+  it("checks only an XML field's last element for a port's or a location's name", () => {
+    expect(issues("xml", [int("/path/port/maxplayers/@value")])).toEqual([]);
+  });
+
+  it("refuses every console command as a cvars setting, in any letter case", () => {
+    for (const name of [...["exec", "alias", "bind", "map", "say", "kick"], "SV_SetSteamAccount"]) {
+      expect(GAME_CONFIG_CVARS_COMMANDS.has(name.toLowerCase()), name).toBe(true);
+    }
+    for (const name of [...GAME_CONFIG_CVARS_COMMANDS, "EXEC", "ChangeLevel"]) {
+      expect(gameConfigPointerIssue(`/${name}`, "cvars", "read"), name).toMatch(
+        /runs as a console command or which holds a credential, so it can't be granted; drop this/,
+      );
+    }
+    for (const name of GAME_CONFIG_CVARS_COMMANDS) expect(name).toBe(name.toLowerCase());
+    // Only there: another format's `map` is a value.
+    expect(gameConfigPointerIssue("/map", "yaml", "read-write")).toBeUndefined();
+  });
+});
+
+describe("the harmless Session names (FR-8966)", () => {
+  it.each([
+    "SessionName",
+    "SessionSettings",
+    "GameSession",
+    "/Script/Engine.GameSession",
+    "ShooterGame.SessionSettings",
+  ])("doesn't take %j as secret-shaped", (name) => {
+    expect(isSecretGameConfigKey(name)).toBe(false);
+  });
+
+  it.each([
+    "Session",
+    "SessionId",
+    "SessionKey",
+    "SessionToken",
+    "SessionNames",
+    "sessionName",
+    "session_name",
+    "MySessionName",
+    "GameSessionId",
+    "GameSession.Id",
+    "Secret.GameSession",
+    "Session.GameSession",
+    "Session-SessionName",
+    "/Script/Session",
+  ])("still takes %j as secret-shaped", (name) => {
+    expect(isSecretGameConfigKey(name)).toBe(true);
+  });
+
+  it("grants ARK's server name and player limit", () => {
+    const ark = "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini";
+    const name = { pointer: "/SessionSettings/SessionName", type: "string", maxLength: 64 };
+    expect(issues("ini", [name, int("/~1Script~1Engine.GameSession/MaxPlayers")], ark)).toEqual([]);
+  });
+});
+
+it("takes the new formats in a declared native game's writableConfigs", () => {
+  const parsed = DeclaredAppSchema.safeParse({
+    schemaVersion: 1,
+    game: {
+      runtime: "linuxgsm",
+      linuxgsm: { serverScript: "csgoserver" },
+      writableConfigs: [
+        { path: "csgo/cfg/csgoserver.cfg", format: "cvars", fields: [int("/mp_timelimit")] },
+      ],
+    },
+  });
+  expect(parsed.error?.issues ?? []).toEqual([]);
+});
+
+it("keeps a linuxgsm port's target to feature 094's formats and to a key of its own", () => {
+  const ported = (target: unknown) =>
+    DeclaredAppSchema.safeParse({
+      schemaVersion: 1,
+      game: {
+        runtime: "linuxgsm",
+        linuxgsm: {
+          serverScript: "pwserver",
+          ports: [{ name: "game", protocol: "udp", default: 8211, set: [target] }],
+        },
+      },
+    }).error?.issues.map((issue) => issue.message) ?? [];
+  expect(ported({ file: "a.cfg", format: "cvars", pointer: "/net_port" })).toEqual([
+    expect.stringContaining("format must be json (.json, .eco, .config), ini"),
+  ]);
+  expect(ported({ file: "a.ini", format: "ini", pointer: "/S/OptionSettings/PublicPort" })).toEqual(
+    [expect.stringContaining("OpsCrew doesn't write a port inside a packed value")],
+  );
+  expect(ported({ file: "a.ini", format: "ini", pointer: "/S/Port" })).toEqual([]);
+});

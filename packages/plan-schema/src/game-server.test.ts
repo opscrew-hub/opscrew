@@ -1475,7 +1475,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
                       {
                         additionalProperties: false,
                         required: ["file", "format", "pointer"],
-                        properties: { format: { enum: [...GAME_CONFIG_FORMATS] } },
+                        properties: { format: { enum: ["json", "ini", "properties", "keyvalue"] } },
                       },
                     ],
                   },
@@ -1613,7 +1613,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
 
     it("refuses a format whose extension doesn't fit the path", () => {
       expect(issuesOf(agentWith(typed("json", "server.cfg", [intField("/a")])))).toEqual([
-        "writableConfigs.0.path: must end in .json for format: json; choose the format that fits the file, or another file",
+        "writableConfigs.0.path: must end in .json, .eco, .config for format: json; choose the format that fits the file, or another file",
       ]);
       expect(issuesOf(agentWith(typed("properties", "a.json", [intField("/a")])))[0]).toContain(
         "must end in .properties for format: properties",
@@ -1713,7 +1713,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
   describe("refusals of the pointer", () => {
     it.each([
       ["json", "/a/b/c/d/e/f/g/h/i", "names 9 nested members, over the 8 a json pointer may name"],
-      ["ini", "/Section/Sub/Key", "must be /<key> or /<section>/<key> in an ini file"],
+      ["ini", "/Section/Key/Member/More", "must be /<key>, /<section>/<key>, or"],
       ["properties", "/a/b", "must be /<key> in a properties file"],
       ["keyvalue", "/a/b", "must be /<key> in a keyvalue file"],
     ])("refuses the wrong depth for %s: %j", (format, pointer, message) => {
@@ -2120,7 +2120,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     it("refuses text on a json boolean, which keeps JSON's own true and false", () => {
       const bool = { pointer: "/pvp", type: "boolean", text: ["1", "0"] };
       expect(pointerIssues("json", "a.json", bool)).toEqual([
-        "writableConfigs.0.fields.0.text: is only for ini, properties and keyvalue files; json keeps its own true and false, so remove text",
+        "writableConfigs.0.fields.0.text: is not for json, toml and lua files, which have their own true and false; remove text",
       ]);
       expect(pointerIssues("ini", "a.ini", bool)).toEqual([]);
     });
@@ -2129,9 +2129,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(pointerIssues("json", "a.json", { pointer: "/a", type: "text" })).toEqual([
         expect.stringContaining("type must be string, integer, number or boolean"),
       ]);
-      expect(issuesOf(agentWith(typed("yaml", "a.yaml", [intField("/a")])))).toEqual([
+      expect(issuesOf(agentWith(typed("csv", "a.csv", [intField("/a")])))).toEqual([
         expect.stringContaining(
-          "format must be json (.json), ini (.ini, .cfg, .conf), properties (.properties) or keyvalue (.properties, .ini, .cfg, .conf, .txt)",
+          "format must be json (.json, .eco, .config), ini (.ini, .cfg, .conf), properties (.properties), keyvalue (.properties, .ini, .cfg, .conf, .txt), cvars (.cfg, .con), xml (.xml, .conf), yaml (.yml, .yaml, .txt), armacfg (.cfg), sii (.sii, .cfg), toml (.toml) or lua (.lua, .cfg)",
         ),
       ]);
       expect(pointerIssues("json", "a.json", intField("/a", { max: 1.5 }))).toEqual([
@@ -3519,7 +3519,7 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
     it("refuses a format whose extension doesn't fit", () => {
       const properties = file("server.properties", "json");
       expect(gameIssues({ ports: [port("game", 2456, properties)] })).toEqual([
-        "linuxgsm.ports.0.set.0.file: must end in .json for format: json; choose the format that fits the file, or another file",
+        "linuxgsm.ports.0.set.0.file: must end in .json, .eco, .config for format: json; choose the format that fits the file, or another file",
       ]);
     });
 

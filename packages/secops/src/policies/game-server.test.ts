@@ -1148,7 +1148,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
   });
 
   it.each([
-    ["an ini pointer three deep", { ...ARK, fields: [{ ...ARK.fields[0], pointer: "/a/b/c" }] }],
+    ["an ini pointer four deep", { ...ARK, fields: [{ ...ARK.fields[0], pointer: "/a/b/c/d" }] }],
     [
       "a duplicate pointer",
       { ...ARMA, fields: [ARMA.fields[0], { ...ARMA.fields[0], maxLength: 32 }] },
@@ -1187,7 +1187,7 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
     const both = entries([{ ...ARMA, allowedKeys: ["motd"] }]);
     expect(both?.passed).toBe(false);
     expect(both?.message).toContain('"serverfiles/armarserver_config.json"');
-    expect(entries([{ ...ARMA, format: "yaml" }])?.passed).toBe(false);
+    expect(entries([{ ...ARMA, format: "csv" }])?.passed).toBe(false);
     expect(entries([{ ...ARMA, requireStopped: "yes" }])?.passed).toBe(false);
     const nine = Array.from({ length: 9 }, (_, i) => ({ ...ARMA, path: `c${i}.json` }));
     expect(entries(nine)?.message).toMatch(/9 typed files/);
@@ -1205,6 +1205,72 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
       })),
     }));
     expect(entries(big)?.message).toMatch(/40 KiB/);
+  });
+
+  describe("the formats of #565", () => {
+    const entry = (format: string, path: string, pointer: string, extra = {}) => ({
+      path,
+      format,
+      fields: [{ pointer, type: "integer", min: 0, max: 64, ...extra }],
+    });
+    const rules = (one: unknown) => ({
+      secret: typedRule([one], "game-server-typed-config-fields-non-secret"),
+      valid: typedRule([one], "game-server-typed-config-fields-valid"),
+      readOnly: typedRule([one], "game-server-typed-config-fields-read-only"),
+    });
+
+    it("passes one field of each", () => {
+      for (const one of [
+        entry("cvars", "csgo/cfg/csgoserver.cfg", "/mp_timelimit"),
+        entry("xml", "sdtdserver.xml", "/ServerSettings/property[@name=MaxPlayers]/@value"),
+        entry("yaml", "spigot.yml", "/world-settings/default/view-distance"),
+        entry("armacfg", "cfg/dayz.cfg", "/maxPlayers"),
+        entry("sii", "server_config.sii", "/server_config/max_players"),
+        entry("toml", "velocity.toml", "/show-max-players"),
+        entry("lua", "config.lua", "/Server/MaxPlayers"),
+        entry("ini", "Pal.ini", "/S/OptionSettings/ServerPlayerMaxNum"),
+        entry("ini", "Game.ini", "/~1Script~1Engine.GameSession/MaxPlayers"),
+      ]) {
+        const plan = rawPlanWithAgent({ writableConfigs: [one] });
+        const failed = evaluateGameServerPolicies(plan).filter((r) => !r.passed);
+        expect(failed, one.path).toEqual([]);
+      }
+    });
+
+    it("blocks a secret-shaped selector, packed member and setting, even read-only", () => {
+      for (const one of [
+        entry("xml", "a.xml", "/s/property[@name=ServerPassword]/@value", { access: "read" }),
+        entry("ini", "Pal.ini", "/S/OptionSettings/AdminPassword", { access: "read" }),
+        entry("cvars", "server.cfg", "/rcon_password", { access: "read" }),
+      ]) {
+        expect(rules(one).secret?.passed).toBe(false);
+        expect(rules(one).secret?.message).toContain(one.fields[0]?.pointer);
+      }
+    });
+
+    it("blocks a console command, and text where the format has its own booleans", () => {
+      expect(rules(entry("cvars", "server.cfg", "/exec")).valid?.message).toContain(
+        "runs as a console command",
+      );
+      const flag = { type: "boolean", min: undefined, max: undefined, text: ["1", "0"] };
+      expect(rules(entry("toml", "a.toml", "/a", flag)).valid?.passed).toBe(false);
+      expect(rules(entry("cvars", "a.cfg", "/a", flag)).valid?.passed).toBe(false);
+      const bool = (format: string, path: string) => ({
+        path,
+        format,
+        fields: [{ pointer: "/a", type: "boolean", text: ["1", "0"] }],
+      });
+      expect(rules(bool("cvars", "a.cfg")).valid?.passed).toBe(true);
+      expect(rules(bool("lua", "a.lua")).valid?.message).toContain("text is not for json, toml");
+    });
+
+    it("blocks a read-write port behind an XML selector, and a repeat in other letter case", () => {
+      const port = entry("xml", "a.xml", "/s/property[@name=ServerPort]/@value");
+      expect(rules(port).readOnly?.passed).toBe(false);
+      const twice = entry("cvars", "a.cfg", "/sv_lan");
+      twice.fields.push({ ...twice.fields[0], pointer: "/SV_LAN" } as (typeof twice.fields)[0]);
+      expect(rules(twice).valid?.message).toContain("repeats /sv_lan");
+    });
   });
 
   it("adds no typed rule to a plan with only legacy entries", () => {
