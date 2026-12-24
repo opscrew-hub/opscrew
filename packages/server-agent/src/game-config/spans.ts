@@ -49,6 +49,8 @@ export interface SpanDoc<S extends Scan> extends ParsedConfig, ConfigText {
 export interface Insertion {
   readonly at: number;
   readonly text: string;
+  /** The line that opens the new block, at the end of the file, that the line `text` goes in. */
+  readonly block?: string;
 }
 
 /** Where a pointer leads. `value` is one of the scan's marks. */
@@ -136,6 +138,14 @@ export function appendedLine(text: string, line: string): Insertion {
   const eol = eolOf(text);
   const ended = text === "" || text.endsWith("\n");
   return { at: text.length, text: ended ? `${line}${eol}` : `${eol}${line}` };
+}
+
+/** Text that adds `blocks` at the end of the file, each its lines, with a blank line before each. */
+function appendedBlocks(text: string, blocks: readonly (readonly string[])[]): Insertion {
+  const eol = eolOf(text);
+  const apart = text === "" || /(?:^|\n)[ \t\r]*[\n \t\r]$/.test(text);
+  const added = blocks.map((lines) => lines.join(eol)).join(eol + eol);
+  return appendedLine(text, apart ? added : eol + added);
 }
 
 /** Text that adds `line` after the line that ends at `end`. */
@@ -363,6 +373,7 @@ export function spanAdapter<S extends Scan, V extends Mark>(
       const { text, scan } = doc;
       const replacements: Replacement[] = [];
       const insertions: Insertion[] = [];
+      const blocks = new Map<string, string[]>();
       for (const [pointer, next] of set) {
         const field = settable(fields, pointer);
         if ("code" in field) return field;
@@ -383,9 +394,12 @@ export function spanAdapter<S extends Scan, V extends Mark>(
         } else {
           const insertion = spot.kind === "missing" ? spot.add?.(encoded) : undefined;
           if (insertion === undefined) return UNSUPPORTED;
-          insertions.push(insertion);
+          const { block, text: line } = insertion;
+          if (block === undefined) insertions.push(insertion);
+          else blocks.set(block, [...(blocks.get(block) ?? [block]), line]);
         }
       }
+      if (blocks.size > 0) insertions.push(appendedBlocks(text, [...blocks.values()]));
 
       // The self-check (spec FR-8911): scanned again, the output has every mark of the file before,
       // each only moved, and nothing else but the added values; each field reads back as set, and

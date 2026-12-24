@@ -101,6 +101,17 @@ function treeAdapter(format: TreeFormat): GameConfigAdapter<SpanDoc<TreeScan>> {
       const [found, second] = block?.get(caseless ? token.toLowerCase() : token) ?? [];
       if (second !== undefined) return { kind: "ambiguous" };
       if (found === undefined) {
+        // OpenRA gets a missing block of its first level (spec FR-8990), and no deeper one.
+        const [, name] = tokens;
+        if (id === "miniyaml" && index === 0 && name !== undefined && tokens.length === 2) {
+          const unit = /^ {4}/m.test(text) && !/^\t/m.test(text) ? "    " : "\t";
+          const add = (encoded: string) => ({
+            at: text.length,
+            text: unit + line(name, encoded),
+            block: `${token}:`,
+          });
+          return { kind: "missing", add };
+        }
         // A line can add a setting, not the block it is in.
         const holds = block !== undefined || (id === "miniyaml" && slot !== undefined);
         return holds && index === tokens.length - 1

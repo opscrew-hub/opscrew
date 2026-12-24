@@ -577,17 +577,21 @@ export function gameAgentTypedConfigLine(
     const path = entry.root === "home" ? `/srv/gamesrv/${plan.app.name}/${entry.path}` : entry.path;
     return `${path} (${entry.format})${stopped}: ${grant}`;
   });
-  const creates = typed.some(
-    (entry) =>
-      (GAME_CONFIG_CAPABILITY.newFiles as readonly string[]).includes(entry.format) &&
-      entry.fields.some((field) => field.access !== "read"),
+  const writable = typed.filter((entry) => entry.fields.some((field) => field.access !== "read"));
+  const creates = writable.some((entry) =>
+    (GAME_CONFIG_CAPABILITY.newFiles as readonly string[]).includes(entry.format),
   );
+  const addsBlocks = writable.some((entry) => entry.format === "miniyaml");
   return (
     `Typed game config grants (ADR 0043, 2026-12-16 and 2026-12-24 amendments): config-edit reads the granted fields ` +
     `of these files and changes only the read-write ones, within their types and limits, and can ` +
     `undo its last change to each: ${files.join("; ")}.${
       creates
-        ? " Where one of these files (other than json, xml, lua and sii) isn't there, a change creates it with only the settings it sets; where an ini file has no section for a setting, a change adds it."
+        ? ` Where one of these files (other than json, xml, lua and sii) isn't there, a change creates it with only the settings it sets; where an ini file has no section for a setting, a change adds it${
+            addsBlocks
+              ? "; so it does where a miniyaml file has no top-level block for a setting directly in it"
+              : ""
+          }.`
         : ""
     }`
   );

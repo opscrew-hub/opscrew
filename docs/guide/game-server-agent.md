@@ -1200,8 +1200,9 @@ in memory only, so a revision changes whenever the file changes or the agent res
 - A missing field is added when its parent is there: a member of its JSON object or Lua table, a line
   in its YAML mapping, INI section, TOML table or `armacfg`, `sii`, `unturned` or `miniyaml` block, or a line
   at the end of a flat file. A name without a value gets it on its own line. A missing INI section is added too, at the end of the file, but not when a header there names it
-  another way (`[ Server ]`, `[Server] ; note`), which the game may read as the same section. Any other missing parent is
-  refused, and so is a missing XML attribute or element: add it by hand once.
+  another way (`[ Server ]`, `[Server] ; note`), which the game may read as the same section. So is a missing top-level
+  `miniyaml` block, for a setting directly in it: `/Server/Name` adds `Server:` with `Name` under it. Any
+  other missing parent is refused, and so is a missing XML attribute or element: add it by hand once.
 - A patch creates a file that isn't there (see [Files that aren't there yet](#files-that-arent-there-yet)).
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
 - **What the agent keeps and refuses.** It keeps how a value is written: quotes stay, and a text a
@@ -1231,7 +1232,8 @@ file. A patch against that revision creates the file:
 - A rollback of that patch removes the file, only while it is still exactly what the agent wrote.
 
 `json`, `xml`, `lua` and `sii` files need a structure around their settings, so a missing one answers
-`missing-file`. In a file that is there, the agent adds a missing section only in the `ini` format.
+`missing-file`. In a file that is there, the agent adds a missing section only in the `ini`
+format, and a missing top-level block only in `miniyaml`.
 
 **Rollback** puts back the file as it was before the agent's last patch of it (see
 [Recovery and rollback](#recovery-and-rollback)):
@@ -1391,8 +1393,9 @@ ADR 0043's amendments of 2026-12-16 and 2026-12-24 state it:
 - **A leaked token** can now read the granted fields' values, read-only fields included, not only
   set allowlisted keys. It can also undo the agent's last write to a file. Values it sets are typed
   and bounded.
-- **It can also bring a granted file, or a missing section of an INI file, into being.** It can't choose the
-  path, the section or the setting: the plan names them.
+- **It can also bring a granted file, a missing section of an INI file, or a missing top-level block of a
+  `miniyaml` file into being.** It can't choose the path, the section, the block or the setting: the plan
+  names them.
 - **In Docker,** the agent gets one more writable folder. It holds copies of config files, which
   may contain the game's secrets, and the game can't reach it. A tampered agent's reach is
   otherwise unchanged: it could already write the data folder.
