@@ -307,6 +307,9 @@ export async function rotateLocalServices(
       },
       async writeValues(which, values) {
         await rewrite(values, which);
+        if (which === "new") await compose(recreated(values));
+      },
+      async recreate(values) {
         await compose(recreated(values));
       },
       // The app's folder's generations file, which its snapshots name (T2514), as on a server.

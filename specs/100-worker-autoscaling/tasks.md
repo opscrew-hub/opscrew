@@ -199,6 +199,9 @@
       server.
     - After `opscrew rotate deploy-key`, no created copy accepts the old key: it is replaced, or
       the rotation refuses until it can be.
+    - From #552's review: whatever starts a copy on a created server (deploy, start, restore,
+      rotation) first has its name in `pool.wanted`, and reads `pool.slots` again after that.
+      Otherwise the program may delete the server under it.
   - **Effort:** xhigh.
 - [ ] T10021 Removal, `destroy`, `status` and `drift` (after T10019)
   - **Accept:** points 15 and 16. A deletion that fails keeps the token and names what remains.
@@ -217,6 +220,8 @@
       (feature 105) use it. `retarget` names them and what they cost in its first approval, deletes
       them before it creates anything, and goes on without them. Today it refuses an app with
       created copies and names `provision`, which needs `app`.
+    - From #552's review: taking the pool away starts no copy on a server that is about to be
+      deleted, and "The servers on demand are being taken away" opens no alert.
   - **Effort:** high.
 - [ ] T10008 Web and worker servers on demand (after T10017 to T10021)
   - **Accept:** decision 9, FR-10010 and point 14. `on-demand` is accepted. The rehearsal also catches
@@ -224,7 +229,10 @@
     OpsCrew also reaches `api.hetzner.com`. The live test at
     Hetzner comes after the release (the founder, 2026-12-23): its steps and cost are in the pull
     request, and `docs/e2e-coverage.md` says "Not tested live". Until then the rehearsal (point 14)
-    proves on each user's own account that a server can be made and deleted.
+    proves on each user's own account that a server can be made and deleted. From #552's review: the
+    install refuses when the pool's project already has servers with this app's labels that neither
+    this computer's record nor `app`'s knows. Two projects with the same app name and environment
+    would otherwise delete each other's.
   - **Effort:** high.
 
 ## Wave 3: servers on demand at every hourly provider (for 0.2.18; the founder, 2026-12-23)
@@ -248,7 +256,8 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
     refused. The live tests come
     after the release (the founder, 2026-12-23): their steps and cost are in the pull request, and
     each provider gets its "Not tested live" row in `docs/e2e-coverage.md`, as usual. The probe is what protects the
-    user until then, so any answer it doesn't expect stops the install.
+    user until then, so any answer it doesn't expect stops the install. From #552's review: where names
+    aren't unique and the list can lag, the package itself rules out a second server for a name.
   - **Order (research.md):** Scaleway, OVHcloud and UpCloud, which have a boundary inside the user's
     account; then DigitalOcean with a team of its own for the pool, and IONOS with a data centre of
     its own. Linode, Vultr and Kamatera get no pool of their own: an app there uses a pool at a
