@@ -290,7 +290,9 @@ Then run `npx opscrew provision`. It shows a Cloudflare plan with its hash for y
   never in the plan, a log or a file.
 
 There is one Worker per Cloudflare account, shared by every app that chooses it. A second app's
-plan adds only its own entry and secret, and names the other apps' entries it keeps.
+plan adds only its own entry and secret, and names the other apps' entries it keeps. Run
+`npx opscrew provision` with the same OpsCrew version for all of them: an older one puts its own
+Worker back, which refuses a server's report when it holds an alert that this Worker doesn't know.
 
 A new schedule can take up to 15 minutes to start at Cloudflare, so the first run may come that
 late.
