@@ -311,12 +311,17 @@ export async function startStates(
   return states;
 }
 
+/** How to go on with a rotation that began with another plan or version of OpsCrew. */
+function asItBegan(again: string): string {
+  return `Put opscrew/ back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` again.`;
+}
+
 /**
  * Refuses, before any change, a rotated service that does not run on its server while the
  * rotation has not `begun` (one that began goes on, and its switch starts the service again;
  * provision refuses while it is unfinished), or one that runs on a start command other than the
- * catalog's ({@link startStates}): a deploy first starts it on the new one. Read-only, one
- * command per server.
+ * catalog's ({@link startStates}): a deploy first starts it on the new one, or once the rotation
+ * began, the version of OpsCrew it began with goes on. Read-only, one command per server.
  */
 async function requireCurrentStarts(
   deps: PhaseDeps,
@@ -357,7 +362,10 @@ async function requireCurrentStarts(
         "PHASE_PRECONDITION",
         `${service.name} (${spec.title}) on ${host.words} still runs on a start command from before this version of OpsCrew, which keeps no copy of its value in the container: a restart would bring the old value back. Nothing was changed.`,
         {
-          hint: `Run \`opscrew provision${flags}\` and let its deploy finish, which starts ${service.name} on its new start command, then run \`${again}\` again.`,
+          // Provision refuses while a rotation is unfinished.
+          hint: begun
+            ? asItBegan(again)
+            : `Run \`opscrew provision${flags}\` and let its deploy finish, which starts ${service.name} on its new start command, then run \`${again}\` again.`,
         },
       );
     }
@@ -997,9 +1005,7 @@ async function runRotation(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The rotation of ${listText(named)} began under another plan (the plan, its servers or the version of OpsCrew changed since), and its servers hold that rotation's state. Nothing was changed.`,
-      {
-        hint: `Put opscrew/ back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` again.`,
-      },
+      { hint: asItBegan(again) },
     );
   }
   const from = reused?.step ?? "planned";
