@@ -261,7 +261,7 @@ holds_data() {
   case "$1" in "$SNAP" | "$VSNAP") _hold="$1/.held" ;; esac
   [ -d "$1" ] || return 1
   _rc=0
-  _found=$(find "$1" -ignore_readdir_race -type f ! -path "$_hold" -print -quit 2>/dev/null) || _rc=1
+  _found=$(find "$1" -ignore_readdir_race -type f ! -path "$_hold" ! -path "$_hold.new" -print -quit 2>/dev/null) || _rc=1
   [ -z "$_found" ] || return 0
   [ "$_rc" = 0 ] || fail "OpsCrew could not read $1 on the server, so it can't tell whether it holds data. Check the server's disk or volume, then run the command again."
   return 1
@@ -484,7 +484,10 @@ start_app() {
 # The app's data is in the volume, but the branch may still have the workflow that knows nothing of
 # it, and its deploy would start the app empty. This holds the app until the encrypted plan's.
 write_hold() {
-  printf '%s\\n' "$2" > "$1/.held.new" && chmod 0644 "$1/.held.new" && mv -f "$1/.held.new" "$1/.held"
+  printf '%s\\n' "$2" > "$1/.held.new" && chmod 0644 "$1/.held.new" && mv -f "$1/.held.new" "$1/.held" || {
+    rm -f "$1/.held.new"
+    return 1
+  }
 }
 # \`.snapshots\` leads into the volume, so while that is locked, the hold has to be found below its
 # mount point: there, on the server's disk, it stays as long as there is a volume.
@@ -497,7 +500,7 @@ hold_below() { # write | clear
   if [ "$1" = write ]; then
     mkdir -p "$_below/$APP/snapshots" && write_hold "$_below/$APP/snapshots" "${holdLine("encryption", LOCKED_HOLD_ID)}" || _rc=1
   else
-    rm -f "$_below/$APP/snapshots/.held" || _rc=1
+    rm -f "$_below/$APP/snapshots/.held" "$_below/$APP/snapshots/.held.new" || _rc=1
     rmdir "$_below/$APP/snapshots" 2>/dev/null || true
   fi
   chattr +i "$_below/$APP" >/dev/null 2>&1 || _rc=1
@@ -733,7 +736,7 @@ fi`;
  */
 export function removeMountPoint(name: string): string {
   return `chattr -i "$${name}" >/dev/null 2>&1 || true
-rm -f "$${name}/snapshots/.held" 2>/dev/null || true
+rm -f "$${name}/snapshots/.held" "$${name}/snapshots/.held.new" 2>/dev/null || true
 rmdir "$${name}/snapshots" "$${name}" >/dev/null 2>&1 || true`;
 }
 
@@ -966,6 +969,10 @@ if [ "$_other_crypt" = no ]; then
   rm -f "$TMPFILES_PATH"
 fi
 
+# A move in that was cut off may have left this (\`hold_below\`).
+_below="\${LOCK_FILE%/*}/crypt-$APP.below"
+umount "$_below" >/dev/null 2>&1 || true
+rmdir "$_below" >/dev/null 2>&1 || true
 ${removeMountPoint("MOUNT_POINT")}
 systemctl daemon-reload >/dev/null 2>&1 || true
 rm -f "$CONFIG_PATH" "$LOCK_FILE"

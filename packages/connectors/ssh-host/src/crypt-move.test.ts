@@ -152,7 +152,13 @@ exit 0`,
   );
   stub("fstrim", "exit 0");
   stub("systemctl", "exit 0");
-  stub("umount", `name="\${1##*/}"; rm -f "$S/mounted-$name" "$1/.opscrew-crypt"; exit 0`);
+  // What is below the volume's mount point, for the hold there.
+  stub("mount", `mkdir -p "$3/shop"`);
+  stub(
+    "umount",
+    `case "$1" in *.below) rm -rf "$1/shop"; exit 0 ;; esac
+name="\${1##*/}"; rm -f "$S/mounted-$name" "$1/.opscrew-crypt"; exit 0`,
+  );
   stub("cryptsetup", "exit 0");
   stub(
     "losetup",
@@ -652,7 +658,7 @@ exit 0
       expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("the newer rows");
       expect(h.read("/srv/apps/shop/compose.yaml")).toBe("services: {}\n");
       // The app was never stopped.
-      expect(h.calls()).toEqual([]);
+      expect(h.calls().filter((call) => !call.startsWith("docker ps "))).toEqual([]);
     }
   });
 
@@ -729,7 +735,7 @@ exit 0
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain("changed since");
     expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("the newer rows");
-    expect(h.calls()).toEqual([]);
+    expect(h.calls().filter((call) => !call.startsWith("docker ps "))).toEqual([]);
 
     // Data nobody planned to move out would go with the volume.
     h.write("/srv/apps/shop/.crypt-move", "opscrew-crypt-move 1 out copying\ndata/db\n");
@@ -737,7 +743,7 @@ exit 0
     const out = h.run(renderCryptMoveOutScript(dbOut()), OLD_COMPOSE);
     expect(out.status).not.toBe(0);
     expect(out.stderr).toContain("/srv/crypt/shop/data/search");
-    expect(h.calls()).toEqual([]);
+    expect(h.calls().filter((call) => !call.startsWith("docker ps "))).toEqual([]);
   });
 
   it("empties what an interrupted move left in the destination, so its retry succeeds (Finding 23)", () => {

@@ -873,7 +873,7 @@ esac
 if ! mountpoint -q "$MOUNT_POINT"; then
   install -d -m 0755 "$MOUNT_POINT"
   # The hold of the data's move is there too, for a deploy that finds the volume locked.
-  [ -z "$(find "$MOUNT_POINT" -mindepth 1 ! -path "$MOUNT_POINT/snapshots" ! -path "$MOUNT_POINT/snapshots/.held" | head -n 1)" ] || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "$MOUNT_POINT already holds files on the root disk, so OpsCrew changed nothing."; }
+  [ -z "$(find "$MOUNT_POINT" -mindepth 1 ! -path "$MOUNT_POINT/snapshots" ! -path "$MOUNT_POINT/snapshots/.held" ! -path "$MOUNT_POINT/snapshots/.held.new" | head -n 1)" ] || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "$MOUNT_POINT already holds files on the root disk, so OpsCrew changed nothing."; }
   chattr +i "$MOUNT_POINT" || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "OpsCrew could not make the empty folder $MOUNT_POINT immutable (chattr +i), so it did not mount the encrypted container. Check that the root file system supports file attributes (ext4 and xfs do), then run the command again."; }
   mount -o ${CRYPT_MOUNT_OPTIONS} "$MAPPER_DEV" "$MOUNT_POINT" || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "Could not mount $MAPPER_DEV at $MOUNT_POINT."; }
   mountpoint -q "$MOUNT_POINT" || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "$MOUNT_POINT is not mounted after mount."; }
