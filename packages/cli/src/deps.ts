@@ -401,6 +401,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
   const confirmInstall = sdkInstallConsent(ctx, options.assumeYes === true);
   const runtime = new ClaudeAgentRuntime({
     ...shared,
+    runner: deps.runner,
     fetch: deps.fetch,
     onSecret,
     sdk: {

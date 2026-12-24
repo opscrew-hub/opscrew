@@ -5,7 +5,13 @@ import { pathToFileURL } from "node:url";
 import type { CommandRunner, Reporter } from "@opscrew/contracts";
 import { exists, findExecutable, isRecord, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { dependencies } from "../package.json";
+import type { BashServerSdk } from "./bash-tool";
 import type { QueryFn } from "./runtime";
+
+/** What the runtime uses of the SDK. */
+export interface ClaudeSdk extends Partial<BashServerSdk> {
+  query: QueryFn;
+}
 
 /** The Claude Agent SDK's package name. */
 export const CLAUDE_AGENT_SDK = "@anthropic-ai/claude-agent-sdk";
@@ -31,7 +37,7 @@ export interface ClaudeAgentSdkOptions {
 }
 
 /**
- * The SDK's `query`: from a copy Node.js resolves (the monorepo, or one installed beside the
+ * The SDK: from a copy Node.js resolves (the monorepo, or one installed beside the
  * CLI), else from OpsCrew's own copy in `<homeDir>/claude-agent-sdk` at
  * {@link CLAUDE_AGENT_SDK_VERSION}, which it installs with npm (no install scripts) after asking.
  * `env` is used to find npm.
@@ -39,10 +45,10 @@ export interface ClaudeAgentSdkOptions {
 export async function loadClaudeAgentSdk(
   options: ClaudeAgentSdkOptions,
   env: Record<string, string | undefined>,
-): Promise<QueryFn> {
+): Promise<ClaudeSdk> {
   const importModule = options.importModule ?? ((specifier: string) => import(specifier));
   try {
-    return queryOf(await importModule(CLAUDE_AGENT_SDK));
+    return sdkOf(await importModule(CLAUDE_AGENT_SDK));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
   }
@@ -50,7 +56,7 @@ export async function loadClaudeAgentSdk(
   const unusable = await unusableCopy(dir);
   if (unusable !== undefined) await install(options, dir, env, unusable);
   const entry = createRequire(path.join(dir, "package.json")).resolve(CLAUDE_AGENT_SDK);
-  return queryOf(await importModule(pathToFileURL(entry).href));
+  return sdkOf(await importModule(pathToFileURL(entry).href));
 }
 
 async function install(
@@ -131,9 +137,9 @@ async function unusableCopy(dir: string): Promise<string | undefined> {
   return `and the copy in ${dir} has no Claude Code binary for this computer`;
 }
 
-function queryOf(sdk: unknown): QueryFn {
+function sdkOf(sdk: unknown): ClaudeSdk {
   if (!isRecord(sdk) || typeof sdk.query !== "function") {
     throw new Error(`${CLAUDE_AGENT_SDK} does not export query().`);
   }
-  return sdk.query as QueryFn;
+  return sdk as unknown as ClaudeSdk;
 }
