@@ -635,3 +635,41 @@ plan has `scaling.autoscale.poolMode: on-demand`, which earlier versions accepte
 creating a server, change it to `kept` and name servers from `app.servers` in `statelessCopies`, or
 remove `scaling.autoscale`. Until then most commands stop and say so. `npx opscrew status` and
 `npx opscrew destroy` still work: they leave that setting out and tell you.
+
+### How created servers will follow your app
+
+This part is built, and applies once on-demand servers can be turned on.
+
+- **What a created server has:** Docker, a firewall that lets in only `app` over the
+  [private network](private-network.md), and the web process or one worker. It never has your deploy
+  key, a registry login or a database. `app` sends it the image, the Compose file and the settings
+  over the private network, through one SSH command that only created servers have.
+- **What your provider can read:** the server's first-boot file, for as long as the server exists. It
+  holds the server's own private network key and none of your app's settings. With that key someone
+  could reach your services' ports on the private network, which still ask for their passwords.
+  `npx opscrew rotate network` replaces it.
+- **A deploy, a rollback or `values set`** ends by asking `app` to bring each created copy to the new
+  release, one at a time and in at most 15 minutes for all of them. It never fails for a copy that
+  can't be brought along: the workflow run shows a warning, that copy gets no requests or new jobs,
+  and `app` tries again every minute.
+- **A server that stops answering** gets no requests. If it wasn't on the current release and settings,
+  `app` gives it up after 3 minutes and deletes it, with whatever job it was doing. While the private
+  network of `app` itself is down, no server is given up.
+- **`npx opscrew rotate`** gives created copies a new password or secret before the old one stops
+  working. After `rotate network` the load brings new servers in place of the old ones. `rotate
+  deploy-key` has nothing to change on them.
+- **`npx opscrew db promote`** points them at the new primary too, also while the old primary's server
+  is down. If that was the app's own server, nothing can update them any more, so OpsCrew takes them
+  off the private network: delete them in your provider's console.
+- **`npx opscrew stop` and `restart`** stop created copies and delete their servers, a worker's once its
+  job is done. The load brings new ones when the app runs again.
+- **A canary can't start while a created web copy gets requests**, since its visitors would get the
+  current release only. Wait until the load is lower and `npx opscrew status` shows none, or end them:
+  set `scaling.autoscale.maxCopies` to 1 with `allowScaleInRemoval: true`, run
+  `npx opscrew provision`, start the canary once they are gone, and set `maxCopies` back after it.
+  While a canary runs, no web copy is created.
+- **Restoring a snapshot, moving the app or a service, and upgrading PostgreSQL to a new major version**
+  need every copy stopped, so they refuse while the plan has servers on demand and say what to take
+  out of it first.
+- **Pipelines on GitLab, Azure DevOps and Bitbucket** deploy to one server, so a plan with one of
+  them can't have servers on demand.

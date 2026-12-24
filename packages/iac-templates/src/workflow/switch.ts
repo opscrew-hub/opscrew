@@ -1532,8 +1532,8 @@ function canaryPercentCheck(): string[] {
 }
 
 /**
- * No canary while a created web copy gets traffic (feature 100): the deploy never reaches created
- * servers, so a visitor sent there would keep the running version whatever the split says. Before
+ * No canary while a created web copy gets traffic (feature 100): a created server runs one release,
+ * so a visitor sent there would keep the running version whatever the split says. Before
  * anything is pulled or changed. While a canary runs the controller adds no copy.
  */
 function createdCopiesRefusal(plan: DeployPlan): string[] {

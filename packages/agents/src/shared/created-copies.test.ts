@@ -1,5 +1,19 @@
 // Feature 100 (T10017): the commands that can't reach the app's copies on servers created on
 // demand (ADR 0042, amendment of 2026-12-23, point 12).
+import {
+  CREATED_COPIES_SCRIPT,
+  CREATED_RUN_DIR,
+  renderCreatedCopiesScript,
+  renderCreatedCopyScript,
+} from "@opscrew/connector-ssh-host";
+import {
+  CREATED_COPIES_PROGRAM,
+  CREATED_GATE,
+  CREATED_SERVER_ADDRESS,
+  CREATED_SERVER_NAME,
+  CREATED_SET,
+  CREATED_WHY,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { moveWorld } from "../move/__fixtures__/world";
@@ -36,6 +50,22 @@ beforeEach(() => {
 });
 
 const caught = (promise: Promise<unknown>) => promise.catch((error: unknown) => error);
+
+describe("what the deploy and the servers' own scripts agree on", () => {
+  // Neither package imports the other, so each has its own.
+  it("is the same in both packages", () => {
+    expect(CREATED_COPIES_PROGRAM).toBe(CREATED_COPIES_SCRIPT);
+    expect(CREATED_GATE).toBe(`${CREATED_RUN_DIR}/on`);
+    const onApp = renderCreatedCopiesScript();
+    expect(onApp).toContain(`s/${CREATED_SERVER_NAME}/$NAME/g`);
+    expect(onApp).toContain(`s/${CREATED_SERVER_ADDRESS}/$ADDRESS/g`);
+    expect(`$CTRL_DIR/${CREATED_SET.split("/").at(-1)}`).toBe(
+      /^SET_DIR="([^"]+)"$/m.exec(onApp)?.[1],
+    );
+    expect(CREATED_SET.split("/")[0]).toBe(".controllers");
+    expect(renderCreatedCopyScript()).toContain(`s/^${CREATED_WHY}//p`);
+  });
+});
 
 describe("requireNoCreatedCopies", () => {
   it("names the servers, what to take out of the plan and the command to run again", async () => {

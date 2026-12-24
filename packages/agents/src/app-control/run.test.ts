@@ -1,4 +1,8 @@
-import { type AppControlContainer, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
+import {
+  type AppControlContainer,
+  STOPPED_MARKER,
+  type StoppedMarker,
+} from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, registerEnvSecrets } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -13,7 +17,7 @@ import {
   stagingPlan,
 } from "../snapshot/__fixtures__/world";
 import { OWN_IPV4, ownPlan, portainerPlan, SERVER_IPV4 } from "../testing";
-import { makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
+import { type FakeServerState, makeFakeHostFactory, otherAppsStub } from "./__fixtures__/hosts";
 import { appControlHash } from "./plan";
 import { controlApp } from "./run";
 
