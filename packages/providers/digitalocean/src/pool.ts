@@ -477,12 +477,19 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
       }
     });
     const needless = (
-      await inBatches(NEEDLESS, 4, async ({ what, path }) => ((await reads(path)) ? [what] : []))
+      await inBatches(NEEDLESS, 4, async ({ what, path }) =>
+        (await reads(client, path)) ? [what] : [],
+      )
     ).flat();
 
-    const [outside] = await listWhole(ownClient, DROPLETS, "droplets", dropletSchema);
-    if (outside !== undefined && (await reads(`${DROPLETS}/${outside.id}`))) {
-      found.add({ what: "Droplet", id: outside.id, name: outside.name });
+    let tried = false;
+    for (const { id, name } of await listWhole(ownClient, DROPLETS, "droplets", dropletSchema)) {
+      const path = `${DROPLETS}/${id}`;
+      const read = await reads(client, path);
+      if (read) found.add({ what: "Droplet", id, name });
+      // The list has a deleted Droplet for a while, and that one is refused to everybody.
+      tried = read || (await reads(ownClient, path));
+      if (tried) break;
     }
 
     const reasons: string[] = [];
@@ -495,7 +502,7 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     const reason = found.reason(words);
     if (reason !== undefined) reasons.push(reason);
     if (reasons.length > 0) return refuse(reasons.join(" "));
-    if (outside === undefined) {
+    if (!tried) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `The DigitalOcean team of OpsCrew's own token has no Droplet, so nothing can show that ${TOKEN_VAR} is refused there.`,
@@ -516,10 +523,10 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
       throw error;
     }
   }
-  /** Whether the pool's token gets an answer to `path`, rather than that it may not or that there is none. */
-  async function reads(path: string): Promise<boolean> {
+  /** Whether a token gets an answer to `path`, rather than that it may not or that there is none. */
+  async function reads(one: PoolClient, path: string): Promise<boolean> {
     try {
-      await client.read(path, z.unknown());
+      await one.read(path, z.unknown());
       return true;
     } catch (error) {
       if (isForbidden(error) || isGone(error)) return false;

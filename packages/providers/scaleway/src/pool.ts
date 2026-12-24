@@ -650,8 +650,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
   }
 
   /** The servers outside the pool that OpsCrew's own key sees: in every project, or else in its own. */
-  async function outsideServers(key: string, project: string) {
-    const own = clientOf(key, SCALEWAY_CREDENTIALS_HINT);
+  async function outsideServers(own: PoolClient, project: string) {
     const all = (filter: Record<string, string> = {}) =>
       listEverywhere(own, SERVERS, ownServerSchema, filter);
     const listed = await all().catch((error: unknown) => {
@@ -689,7 +688,8 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     }
     // The key has to reach the pool itself: a key without any rights is refused everything too.
     const mine = new Set((await servers()).map((server) => server.id));
-    const outside = await outsideServers(own.secretKey, own.projectId);
+    const ownClient = clientOf(own.secretKey, SCALEWAY_CREDENTIALS_HINT);
+    const outside = await outsideServers(ownClient, own.projectId);
 
     const found = new OutsidePool();
     // Without a project, Scaleway may refuse the list to a key that reaches some of them, so each
@@ -728,14 +728,14 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     await inBatches(looks, 4, (look) => look());
 
     // One server of each project. All of it is refused, or the key reaches more than the pool.
-    for (const server of new Map(outside.map((one) => [one.project, one])).values()) {
-      try {
-        await client.read(`/instance/v1/zones/${server.zone}/servers/${server.id}`, z.unknown());
-      } catch (error) {
-        if (isHidden(error)) continue;
-        throw error;
-      }
-      found.add({ what: "server", id: server.id, name: server.name }, isNamesake(server.tags));
+    const tried = new Set<string>();
+    for (const { id, name, project, tags, zone } of outside) {
+      if (tried.has(project)) continue;
+      const path = `/instance/v1/zones/${zone}/servers/${id}`;
+      const read = await reads(client, path);
+      if (read) found.add({ what: "server", id, name }, isNamesake(tags));
+      // The list may still have a server that is gone, and that one is refused to everybody.
+      if (read || (await reads(ownClient, path))) tried.add(project);
     }
 
     const reasons: string[] = [];
@@ -755,7 +755,7 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
     });
     if (more !== undefined) reasons.push(more);
     if (reasons.length > 0) return refuse(reasons.join(" "));
-    if (outside.length === 0) {
+    if (tried.size === 0) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `OpsCrew's own Scaleway key sees no server outside this pool, so nothing can show that ${SECRET_VAR} is refused there.`,
@@ -765,6 +765,17 @@ export function scalewayServerPool(options: ServerPoolOptions): ServerPoolApi {
       );
     }
     return { ok: true };
+  }
+
+  /** Whether a key gets an answer to `path`, rather than that it may not or that there is none. */
+  async function reads(one: PoolClient, path: string): Promise<boolean> {
+    try {
+      await one.read(path, z.unknown());
+      return true;
+    } catch (error) {
+      if (isHidden(error)) return false;
+      throw error;
+    }
   }
 
   /** What of the organizations' own the pool's key reads: nothing, unless it administers one. */

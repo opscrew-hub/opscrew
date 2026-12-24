@@ -588,13 +588,15 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     await findInProject(found);
 
     // OVHcloud's own answers above are what it says about rights. This is what it does.
-    const [outside] = await listWhole(
-      ownClient,
-      `${projectPath(own.projectId)}/${SERVERS}`,
-      serverSchema,
-    );
-    if (outside !== undefined && (await reads(outside, own.projectId))) {
-      found.add({ what: "server", id: outside.id, name: outside.targetSpec.name });
+    const ownServers = `${projectPath(own.projectId)}/${SERVERS}`;
+    let tried = false;
+    for (const { id, targetSpec } of await listWhole(ownClient, ownServers, serverSchema)) {
+      const path = `${ownServers}/${id}`;
+      const read = await reads(client, path);
+      if (read) found.add({ what: "server", id, name: targetSpec.name });
+      // The list may still have a server that is gone, and that one is refused to everybody.
+      tried = read || (await reads(ownClient, path));
+      if (tried) break;
     }
 
     const token = `The service account in ${ID_VAR}`;
@@ -608,7 +610,7 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     const reason = found.reason({ token, app, environment, poolId, marks: "names", fix: FIX });
     if (reason !== undefined) reasons.push(reason);
     if (reasons.length > 0) return refuse(reasons.join(" "));
-    if (outside === undefined) {
+    if (!tried) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `OpsCrew's own OVHcloud project has no server, so nothing can show that the service account in ${ID_VAR} is refused there.`,
@@ -620,10 +622,10 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     return { ok: true };
   }
 
-  /** Whether the pool's account reads a server of OpsCrew's own project. */
-  async function reads(server: OvhcloudServer, ownProject: string): Promise<boolean> {
+  /** Whether an account gets an answer to `path`, rather than that it may not or that there is none. */
+  async function reads(one: PoolClient, path: string): Promise<boolean> {
     try {
-      await client.read(`${projectPath(ownProject)}/${SERVERS}/${server.id}`, z.unknown());
+      await one.read(path, z.unknown());
       return true;
     } catch (error) {
       if (isDenied(error) || isGone(error)) return false;
