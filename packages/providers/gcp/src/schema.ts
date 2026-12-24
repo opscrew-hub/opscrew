@@ -105,6 +105,7 @@ export const StandaloneGcpTargetSchema = z
         }),
       )
       .default(() => []),
+    choices: z.array(z.string().regex(/^[^=\s]+=.+$/)).optional(),
     observability: z
       .strictObject({
         logsRetentionDays: z.number().int().min(1).max(3650).default(30),

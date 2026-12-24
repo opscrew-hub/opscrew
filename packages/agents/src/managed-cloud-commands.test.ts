@@ -175,6 +175,7 @@ describe("opscrew status on ECS with workers", () => {
 describe("opscrew status on an AWS compute whose state isn't read", () => {
   it("doesn't call it healthy", async () => {
     const { deps, plan, services, cloud } = await managedCloudProject("aws", {
+      facts: { services: [] },
       setFlags: ["compute.service=lambda-web"],
     });
     expect(plan.target).toMatchObject({ compute: "lambda-web" });
@@ -230,7 +231,17 @@ describe("a cloud variable of the terminal that differs from the environment's o
       ["azure", "AZURE_LOG_ANALYTICS_WORKSPACE_ID"],
       ["gcp", "GOOGLE_CLOUD_PROJECT"],
     ] as const) {
-      const project = await managedCloudProject(id, { env, outputs, edit: withAppSecret });
+      const project = await managedCloudProject(id, {
+        env,
+        outputs,
+        // Designed in another terminal, whose project the plan would name.
+        edit: (made) => {
+          const plan = withAppSecret(made);
+          if (plan.target.provider !== "gcp") return plan;
+          const { projectId: _named, ...pins } = plan.target.pins;
+          return { ...plan, target: { ...plan.target, pins } };
+        },
+      });
       const { deps, plan, cloud, engine, services } = project;
       engine.output = async () => {
         throw Object.assign(new Error("No OpenTofu here."), { code: "ENGINE_NOT_FOUND" });
@@ -394,6 +405,7 @@ describe.each(MANAGED_CLOUDS)("opscrew logs on %s", (id) => {
 describe("opscrew logs on AWS's other computes", () => {
   it("reads Lambda's own log group", async () => {
     const { deps, plan, cloud } = await managedCloudProject("aws", {
+      facts: { services: [] },
       setFlags: ["compute.service=lambda-web"],
     });
     await readLogs(deps, plan);
@@ -402,6 +414,7 @@ describe("opscrew logs on AWS's other computes", () => {
 
   it("names Lightsail's own place", async () => {
     const { deps, plan, cloud } = await managedCloudProject("aws", {
+      facts: { services: [] },
       setFlags: ["compute.service=lightsail-containers"],
     });
     await expect(readLogs(deps, plan)).rejects.toMatchObject({
@@ -706,7 +719,7 @@ describe("opscrew advise with a cloud's own advice on the plan", () => {
 const SECRET_AT: Record<ManagedCloudProviderId, { store: string; name: string }> = {
   aws: { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET" },
   azure: { store: "key-vault", name: "APP_SECRET" },
-  gcp: { store: "secret-manager", name: "APP_SECRET" },
+  gcp: { store: "secret-manager", name: "opscrew_shop-api_prod_APP_SECRET" },
 };
 
 /** `plan` with `APP_SECRET` and the secrets `more`. */
@@ -856,7 +869,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   });
 
   it("binds the approval to the account", async () => {
-    const hashes: string[] = [];
+    const hashes: (string | undefined)[] = [];
     for (const accountId of ["account-1", "account-2"]) {
       const { deps, plan, engine } = await managedCloudProject(id, {
         outputs,
@@ -870,7 +883,7 @@ describe.each(MANAGED_CLOUDS)("opscrew rotate on %s", (id) => {
   });
 
   it("binds the approval to the value", async () => {
-    const hashes: string[] = [];
+    const hashes: (string | undefined)[] = [];
     for (const secret of [value, `${value}2`]) {
       const { deps, plan, engine } = await managedCloudProject(id, {
         outputs,
@@ -939,11 +952,11 @@ describe("opscrew rotate on Google Cloud", () => {
     });
     const asked = asks(deps).length;
     const rotate = () => rotateCloudAppSecrets(deps, plan, ["app:APP_SECRET"], { engine });
-    engine.resources = ['google_secret_manager_secret.app["OTHER_KEY"]'];
+    engine.resources = ['google_secret_manager_secret.env["OTHER_KEY"]'];
     await expect(rotate()).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/APP_SECRET.*another environment.*Nothing was changed\./),
-      hint: expect.stringContaining("pins.projectId"),
+      message: expect.stringMatching(/no secret for APP_SECRET yet.*Nothing was changed\./),
+      hint: expect.stringContaining("opscrew provision"),
     });
     engine.stateResources = async () => {
       throw Object.assign(new Error("The state is damaged."), { code: "ENGINE_FAILED" });

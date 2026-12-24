@@ -8,6 +8,7 @@ import { commandFlags } from "../environments/choice";
 import { runGcpDrift } from "../gcp/operations";
 import { chooseEngine } from "../shared";
 import { managedDeployed, managedGithubRepo, noManagedState } from "../shared/managed-cloud";
+import { placedEngine } from "../shared/managed-place";
 import type { DriftOptions, DriftReport } from "./types";
 import { workflowDrift } from "./workflow";
 
@@ -29,7 +30,11 @@ export async function cloudDrift(
     throw await noManagedState(deps, plan, "there is nothing here to compare it with");
   }
   const services = options.services ?? {};
-  const engine = await chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine);
+  const engine = placedEngine(
+    deps,
+    plan,
+    await chooseEngine(deps, options.engine ?? plan.infra.engine, services.engine),
+  );
   const input = { plan, engine, githubRepo: (await managedGithubRepo(deps, plan)).name };
   const report =
     plan.target.provider === "aws"

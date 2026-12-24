@@ -3,9 +3,10 @@
  * #531): the cloud's name, whether the app is deployed there, its account's check and the plain
  * refusal of what OpsCrew doesn't do there.
  */
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  IacEngine,
   ManagedCloudConnector,
   ManagedCloudProviderDefinition,
   ManagedCloudProviderId,
@@ -171,7 +172,7 @@ export async function requireManagedAccess(
 }
 
 /** {@link requireManagedAccess} for a change, whose approval names the account: it must be known. */
-async function requireManagedAccount(
+export async function requireManagedAccount(
   deps: Pick<PhaseDeps, "redactor" | "reporter">,
   plugin: Pick<ManagedCloudProviderDefinition, "id" | "credentials">,
   connector: Pick<ManagedCloudConnector, "verifyCredentials">,
@@ -429,6 +430,61 @@ export async function writeManagedSecrets(
       },
     );
   }
+}
+
+/**
+ * The outputs of the app's last apply, before this run changes anything: empty without a local
+ * `terraform.tfstate` (none yet, or a remote backend).
+ */
+export async function previousOutputs(
+  engine: Pick<IacEngine, "output">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<Record<string, unknown>> {
+  const exists = await stat(join(infraDir, "terraform.tfstate")).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+  return exists ? await engine.output(infraDir, { env }) : {};
+}
+
+/**
+ * What `read` gives, which comes before any change: an error of the cloud's then says so, with its
+ * own way out.
+ */
+export async function beforeChanges<T>(
+  deps: Pick<PhaseDeps, "redactor">,
+  read: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof OpsCrewError) throw error;
+    const said = error instanceof Error ? error.message : String(error);
+    const text = deps.redactor.redact(said).replace(/\.$/, "");
+    const { hint } = error as { hint?: unknown };
+    throw new OpsCrewError("PHASE_PRECONDITION", `${text}. Nothing was changed.`, {
+      ...(typeof hint === "string" ? { hint } : {}),
+      cause: error,
+    });
+  }
+}
+
+/**
+ * The addresses in the app's local `terraform.tfstate`; `undefined` without one (none yet, or a
+ * remote backend).
+ */
+export async function stateAddresses(
+  engine: Pick<IacEngine, "stateResources">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<readonly string[] | undefined> {
+  const state = join(infraDir, "terraform.tfstate");
+  const exists = await stat(state).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+  return exists ? await engine.stateResources(state, { env }) : undefined;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   type AwsTarget,
   AwsTargetSchema,
 } from "@opscrew/plan-schema";
+import { requireAwsAppServices } from "./app-services";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
 import { awsEdgeDecision } from "./design";
@@ -22,7 +23,9 @@ import {
   AWS_CLOUDFRONT_TRAFFIC,
   AWS_UNIT_RATES_USD,
   awsComputeMonthlyPrice,
+  awsRegionMultiplier,
   estimateAwsMonthlyCost,
+  natMonthlyUsd,
   regionalUsd,
   roundUsd,
 } from "./pricing";
@@ -44,12 +47,20 @@ export interface AwsOverrideResult {
 
 /**
  * Switches the target's compute service. On EC2 or Lightsail the hardware decides the architecture,
- * so the old compute's designed `compute.architecture` (Fargate's or Lambda's) goes.
+ * so the old compute's designed `compute.architecture` (Fargate's or Lambda's) goes. So does the
+ * instance type `designed` for one server with Compose, too small for two copies of an ECS task.
  */
-function switchCompute(draft: AwsTarget, service: string): void {
+function switchCompute(draft: AwsTarget, service: string, designed: AwsTarget): void {
   (draft as unknown as Record<string, unknown>).compute = service;
   const comp = draft.components.compute;
   if (comp === undefined) return;
+  if (
+    service === "ecs-ec2" &&
+    designed.compute === "ec2-compose" &&
+    comp.config.instanceType === designed.components.compute?.config.instanceType
+  ) {
+    delete comp.config.instanceType;
+  }
   comp.service = service;
   if (FIXED_ARCHITECTURE_COMPUTES.includes(service)) delete comp.config.architecture;
 }
@@ -90,25 +101,15 @@ function repriceComponent(
   currentUsd: number,
   region: string,
 ): number {
-  if (name === "network") {
-    if (config.natGateway === false) return 0;
-    const azs = typeof config.natAzs === "number" && config.natAzs > 0 ? config.natAzs : 1;
-    return regionalUsd(AWS_UNIT_RATES_USD.natGatewayPerAzMonthly * azs, region);
-  }
-  if (name === "database" && service === "rds-postgres") {
+  if (name === "database" && (service === "rds-postgres" || service === "rds-mysql")) {
     const base =
       config.instanceClass === "db.t4g.small"
         ? AWS_UNIT_RATES_USD.rdsSmallSingleAzMonthly
         : AWS_UNIT_RATES_USD.rdsMicroSingleAzMonthly;
-    return regionalUsd(base * (config.multiAz === true ? 2 : 1), region);
-  }
-  if (name === "database" && service === "aurora-postgres-serverless-v2") {
-    return regionalUsd(
-      config.minAcu === 0
-        ? AWS_UNIT_RATES_USD.auroraServerlessPauseMonthly
-        : AWS_UNIT_RATES_USD.auroraServerlessHalfAcuMonthly,
-      region,
-    );
+    const { storageGb } = config;
+    const more = typeof storageGb === "number" ? Math.max(0, storageGb - 20) : 0;
+    const disk = more * AWS_UNIT_RATES_USD.rdsGp3GbMonthly;
+    return regionalUsd((base + disk) * (config.multiAz === true ? 2 : 1), region);
   }
   return currentUsd;
 }
@@ -159,9 +160,19 @@ export function applyAwsOverrides(
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
       if (head === "compute" && typeof entry.value === "string") {
-        switchCompute(draft, entry.value);
+        switchCompute(draft, entry.value, target);
       } else {
         (draft as unknown as Record<string, unknown>)[head] = entry.value;
+      }
+      if (head === "region") {
+        // The compute is priced below, and a domain's edge and one secret cost the same everywhere.
+        computeChanged = true;
+        const factor = awsRegionMultiplier(String(entry.value)) / awsRegionMultiplier(String(prev));
+        for (const name of ["database", "cache"]) {
+          const component = draft.components[name];
+          if (component === undefined) continue;
+          component.monthlyCostUsd = roundUsd(component.monthlyCostUsd * factor);
+        }
       }
       changes.push(`${head}: ${String(prev)} → ${String(entry.value)}`);
       continue;
@@ -172,6 +183,17 @@ export function applyAwsOverrides(
       (draft.pins as Record<string, unknown>)[field] = entry.value;
       changes.push(`pins.${field}: ${String(prev ?? "unset")} → ${String(entry.value)}`);
       continue;
+    }
+
+    if (
+      head === "observability" &&
+      field !== "logsRetentionDays" &&
+      ![false, "none"].includes(entry.value as false)
+    ) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `OpsCrew sets up CloudWatch's logs and nothing more to watch the app, so it doesn't take --set ${expr}. Turn it on in the AWS console, or set observability.logsRetentionDays.`,
+      );
     }
 
     if (head === "observability" && field !== undefined && parts.length === 2) {
@@ -200,7 +222,7 @@ export function applyAwsOverrides(
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
         if (head === "compute") {
-          switchCompute(draft, entry.value);
+          switchCompute(draft, entry.value, target);
         } else {
           comp.service = entry.value;
         }
@@ -283,8 +305,12 @@ export function applyAwsOverrides(
       ecsAutoscaleInitialDesiredCount(parsed.data, autoscale);
     }
   }
+  // A database or cache OpsCrew doesn't make, or has no price for, or the compute can't reach.
+  requireAwsAppServices(parsed.data);
   // And an ECS on EC2 task size two copies of which don't fit one instance.
   checkEcsEc2Fit(parsed.data);
+  const { network } = parsed.data.components;
+  if (network !== undefined) network.monthlyCostUsd = natMonthlyUsd(parsed.data);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
   const compute = parsed.data.components.compute;
   const repriced = computeChanged ? awsComputeMonthlyPrice(parsed.data) : undefined;

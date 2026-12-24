@@ -20,6 +20,9 @@ export interface ManagedApplyOutcome {
   readonly result: IacApplyResult;
 }
 
+/** What S3 and Cloud Storage answer when another customer has the bucket's name. */
+const BUCKET_NAME_TAKEN = /BucketAlreadyExists|requested bucket name is not available/;
+
 /** The last `count` lines of an engine log. */
 function lastLines(text: string, count = 8): string {
   return text.trim().split(/\r?\n/).slice(-count).join("\n");
@@ -64,8 +67,12 @@ export async function requireManagedApplySucceeded(
       hint: `Check in the ${provider} console what is still running. Fix the cause shown above, then run \`opscrew destroy\` again; it plans the removal of what remains and asks for your typed confirmation again.`,
     });
   }
+  // Only an app designed before issue #540 has a bucket in its plan.
+  const bucket = BUCKET_NAME_TAKEN.test(result.log)
+    ? " Another customer of the cloud has a bucket with the name the plan gives the app's. OpsCrew no longer makes buckets: remove `components.storage` from `target` in opscrew/plan.yaml, and give the app a bucket you have through its own variables."
+    : "";
   const head = `Applying the approved ${provider} plan for ${appName} failed part-way. ${provider} may already have created, changed or deleted some of its resources, and what it created is billed.`;
   throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {
-    hint: `OpsCrew stopped there and wrote no secrets and no DNS records. OpsCrew does not undo what the apply already changed: check it in the ${provider} console. Fix the cause shown above, then run \`opscrew provision\` again; it plans the remaining changes and asks for your approval again.`,
+    hint: `OpsCrew stopped there and wrote no secrets and no DNS records. OpsCrew does not undo what the apply already changed: check it in the ${provider} console.${bucket} Fix the cause shown above, then run \`opscrew provision\` again; it plans the remaining changes and asks for your approval again.`,
   });
 }

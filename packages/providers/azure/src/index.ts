@@ -172,6 +172,8 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.subscriptionIdVar === undefined
         ? {}
         : { subscriptionIdVar: input.subscriptionIdVar }),
+      ...(input.dockerfile === undefined ? {} : { dockerfile: input.dockerfile }),
+      ...(input.buildArgs === undefined ? {} : { buildArgs: input.buildArgs }),
     }),
   workflowTemplate: { id: "azure-deploy", revision: 1 },
 };

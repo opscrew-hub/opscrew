@@ -103,6 +103,19 @@ export const GeneratedValuesSchema = z.object({
   /** The app's storage server's values; damaged ones read as none (writing them stops). */
   storage: StorageValuesSchema.optional().catch(undefined),
   /**
+   * Every host of the database and the cache OpsCrew connected the app to at its cloud (#540): one
+   * the app has another address of is the user's own, and stays the app's.
+   */
+  managedHosts: z
+    .object({ database: z.array(z.string()).optional(), cache: z.array(z.string()).optional() })
+    .optional()
+    .catch(undefined),
+  /**
+   * An apply began to update a server of OpsCrew 0.2.17 or before, whose settings the user put
+   * there by hand (#540); gone once that provision is through.
+   */
+  earlierServer: z.literal(true).optional().catch(undefined),
+  /**
    * A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312); `pending`
    * while its install hasn't said it finished.
    */
@@ -120,6 +133,7 @@ export const GeneratedValuesSchema = z.object({
  * into `network` must be WireGuard keys.
  */
 const GeneratedFileSchema = z.looseObject({
+  env: GeneratedValuesSchema.shape.env,
   services: GeneratedValuesSchema.shape.services,
   network: z.record(z.string(), WireGuardKeySchema).optional(),
   networkPresharedKeys: z.record(z.string(), WireGuardKeySchema).optional(),

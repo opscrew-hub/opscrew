@@ -9,7 +9,8 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { gcpServiceName } from "./connector";
+import { DEPLOY_PROGRAM } from "./compute-engine";
+import { GcpProviderError, gcpSecretId, gcpServiceName } from "./connector";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
 export const GCP_WORKFLOW_ACTIONS = {
@@ -25,6 +26,42 @@ export interface RenderGcpWorkflowInput {
   readonly workflowPath: string;
   readonly target: GcpTarget;
   readonly branch: string;
+  /** The Dockerfile's path from the repository's root, when it isn't `Dockerfile`. */
+  readonly dockerfile?: string;
+  /** Values the image's build reads and a browser gets anyway, by name. */
+  readonly buildArgs?: Readonly<Record<string, string>>;
+  /** The app's health route, which a deploy to a Compute Engine server asks (default: `/health`). */
+  readonly healthPath?: string;
+  /** The app's variables whose values Secret Manager holds, by name. */
+  readonly secretNames?: readonly string[];
+  /** The app's plain settings, on Cloud Run. */
+  readonly appEnv?: Readonly<Record<string, string>>;
+  /** The GitHub variables the deploy signs in with, where they aren't the first app's prod's. */
+  readonly wifProviderVar?: string;
+  readonly deployServiceAccountVar?: string;
+  readonly projectIdVar?: string;
+}
+
+/** `name`, once it can only be a GitHub variable's: anything else could end the expression. */
+function variableName(name: string): string {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(name)) {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `${JSON.stringify(name)} can't be the name of a GitHub variable.`,
+    );
+  }
+  return name;
+}
+
+/** The app's health route, once it can't leave the quotes of the server's command. */
+function checkedHealthPath(healthPath = "/health"): string {
+  if (!/^\/[\w.~!$&()*+,;=:@%/?-]*$/.test(healthPath)) {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `The deploy can't ask the app's health route ${JSON.stringify(healthPath)}: it must start with a slash and hold no spaces, quotes or braces. Fix app.healthPath in opscrew/plan.yaml and try again.`,
+    );
+  }
+  return healthPath;
 }
 
 function yamlString(value: string): string {
@@ -36,27 +73,102 @@ function yamlString(value: string): string {
     .replace(/\t/g, "\\t")}"`;
 }
 
+/** One line of a step's `env`; `${{` in a value is the value's own text, not an expression. */
+function envLine(name: string, value: string): string {
+  return `\n          ${name}: ${yamlString(value).replaceAll("${{", "${{ '${{' }}")}`;
+}
+
+/** `entries` as one flag's value for gcloud, split at a text that no value has. */
+function gcloudList(entries: readonly string[]): string {
+  let separator = "@@";
+  while (entries.some((entry) => `${entry}${separator}`.indexOf(separator) < entry.length)) {
+    separator = `[${separator}]`;
+  }
+  return `^${separator}^${entries.join(separator)}`;
+}
+
+/** Each of the app's variables with its secret's id, by name. */
+function secretIds(input: RenderGcpWorkflowInput): [name: string, id: string][] {
+  return [...new Set(input.secretNames ?? [])].sort().map((name) => {
+    if (!/^[A-Za-z_]\w*$/.test(name)) {
+      throw new GcpProviderError(
+        "INVALID_INPUT",
+        `The environment variable name "${name}" can't name a variable: use letters, digits and underscores, not starting with a digit. Fix app.env in opscrew/plan.yaml and try again.`,
+      );
+    }
+    return [name, gcpSecretId(input.appName, input.environment, name)];
+  });
+}
+
+/** What the image's build gets beside the repository: lines of the step's `env`, and its flags. */
+function buildInputs(input: {
+  readonly dockerfile?: string;
+  readonly buildArgs?: Readonly<Record<string, string>>;
+}): { env: string; flags: string } {
+  const args = Object.entries(input.buildArgs ?? {}).filter(([name]) =>
+    /^[A-Za-z_]\w*$/.test(name),
+  );
+  const file = input.dockerfile;
+  return {
+    env: [...(file === undefined ? [] : [["DOCKERFILE", file] as const]), ...args]
+      .map(([name, value]) => envLine(name, value))
+      .join(""),
+    flags: `${file === undefined ? "" : ' -f "$DOCKERFILE"'}${args.map(([name]) => ` --build-arg ${name}`).join("")}`,
+  };
+}
+
 export function renderGcpDeployWorkflow(input: RenderGcpWorkflowInput): ManagedCloudRenderedFile {
   const serviceName = gcpServiceName(input.appName, input.environment);
+  const wifProviderVar = variableName(input.wifProviderVar ?? "GCP_WIF_PROVIDER");
+  const serviceAccountVar = variableName(
+    input.deployServiceAccountVar ?? "GCP_DEPLOY_SERVICE_ACCOUNT",
+  );
+  const projectIdVar = variableName(input.projectIdVar ?? "GCP_PROJECT_ID");
+  const build = buildInputs(input);
+  const secrets = secretIds(input);
+  const settings = Object.entries(input.appEnv ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+  // All of the app's settings each time, so one the plan no longer has goes.
+  const variables = [
+    settings.length === 0 ? "--clear-env-vars" : '--set-env-vars "$APP_SETTINGS"',
+    secrets.length === 0 ? "--clear-secrets" : '--set-secrets "$APP_SECRETS"',
+  ];
+  const variableLines = [
+    settings.length === 0
+      ? ""
+      : envLine("APP_SETTINGS", gcloudList(settings.map(([name, value]) => `${name}=${value}`))),
+    // Names only: Cloud Run reads the values itself, with the app's own identity.
+    secrets.length === 0
+      ? ""
+      : envLine("APP_SECRETS", secrets.map(([name, id]) => `${name}=${id}:latest`).join(",")),
+  ].join("");
   const deployStep =
     input.target.compute === "compute-engine"
       ? `      - name: Deploy container revision to Compute Engine via IAP SSH
         env:
           INSTANCE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
+          PROJECT_ID: \${{ vars.${projectIdVar} }}
           IMAGE_REF: \${{ steps.build.outputs.image }}
+          HEALTH_PATH: ${yamlString(checkedHealthPath(input.healthPath))}
+          # Names only: the server reads the values itself, with its own identity.
+          APP_SECRETS: '${JSON.stringify(Object.fromEntries(secrets))}'
+          PROGRAM: |
+${DEPLOY_PROGRAM.trimEnd()
+  .split("\n")
+  .map((line) => (line === "" ? "" : `            ${line}`))
+  .join("\n")}
         run: |
-          gcloud compute ssh "$INSTANCE_NAME" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo gcloud auth configure-docker \${REGION}-docker.pkg.dev --quiet && sudo env OPSCREW_IMAGE='$IMAGE_REF' docker compose -f /opt/opscrew/compose.yml up -d"`
+          printf '%s\\n' "$PROGRAM" | gcloud compute ssh "$INSTANCE_NAME" --project "$PROJECT_ID" --zone "\${REGION}-a" --tunnel-through-iap --quiet --command "sudo python3 - '$IMAGE_REF' '$PROJECT_ID' '$APP_SECRETS' '$HEALTH_PATH'"`
       : `      - name: Deploy container revision to Google Cloud Run
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           REGION: ${yamlString(input.target.region)}
-          IMAGE_REF: \${{ steps.build.outputs.image }}
+          IMAGE_REF: \${{ steps.build.outputs.image }}${variableLines}
         run: |
           gcloud run deploy "$SERVICE_NAME" \\
             --region "$REGION" \\
             --image "$IMAGE_REF" \\
-            --quiet`;
+${variables.map((flag) => `            ${flag} \\\n`).join("")}            --quiet`;
 
   const content = `# Generated by OpsCrew (@opscrew/provider-gcp, Feature 039)
 # Keyless Workload Identity Federation: zero static Service Account JSON keys stored in GitHub.
@@ -87,8 +199,8 @@ jobs:
       - name: Authenticate to Google Cloud via Workload Identity Federation (keyless)
         uses: ${GCP_WORKFLOW_ACTIONS.auth}
         with:
-          workload_identity_provider: \${{ vars.GCP_WIF_PROVIDER }}
-          service_account: \${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: \${{ vars.${wifProviderVar} }}
+          service_account: \${{ vars.${serviceAccountVar} }}
 
       - name: Set up Cloud SDK
         uses: ${GCP_WORKFLOW_ACTIONS.setupGcloud}
@@ -103,12 +215,12 @@ jobs:
         id: build
         env:
           REGION: ${yamlString(input.target.region)}
-          PROJECT_ID: \${{ vars.GCP_PROJECT_ID }}
+          PROJECT_ID: \${{ vars.${projectIdVar} }}
           REPO_NAME: ${yamlString(serviceName)}
-          SERVICE_NAME: ${yamlString(serviceName)}
+          SERVICE_NAME: ${yamlString(serviceName)}${build.env}
         run: |
           IMAGE_TAG="\${REGION}-docker.pkg.dev/\${PROJECT_ID}/\${REPO_NAME}/\${SERVICE_NAME}:\${{ github.sha }}"
-          docker build -t "$IMAGE_TAG" .
+          docker build${build.flags} -t "$IMAGE_TAG" .
           docker push "$IMAGE_TAG"
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
