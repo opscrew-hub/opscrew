@@ -1189,23 +1189,27 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           gameServer: { agent: VALID_FULL_AGENT },
         }),
       );
-      now["legacy declared"] = sha256(
-        DeclaredAppSchema.parse({
-          schemaVersion: 1,
-          game: {
-            runtime: "linuxgsm",
-            linuxgsm: { serverScript: "armarserver" },
-            console: "linuxgsm",
-            agent: {
-              enabled: true,
-              allowedActions: ["status", "config-edit"],
-              writableConfigs: [
-                { path: "serverfiles/server.cfg", allowedKeys: ["hostname", "maxplayers"] },
-              ],
-            },
+      const entry = { path: "server.cfg", allowedKeys: ["hostname", "maxplayers"] };
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          console: "linuxgsm",
+          agent: {
+            enabled: true,
+            allowedActions: ["status", "config-edit"],
+            writableConfigs: [entry],
           },
-        }),
-      );
+        },
+      });
+      // The recorded value named serverfiles/server.cfg, which a declared app may no longer do
+      // (#559): only the path is put back, so the hash still covers everything else.
+      const agent = declared.game?.agent;
+      const parsed = agent && "writableConfigs" in agent ? agent.writableConfigs?.[0] : undefined;
+      expect(parsed).toEqual(entry);
+      if (parsed !== undefined) parsed.path = "serverfiles/server.cfg";
+      now["legacy declared"] = sha256(declared);
       const expected = Object.fromEntries(
         Object.entries(BEFORE).filter(([name]) => !name.startsWith("schema ")),
       );
@@ -1221,13 +1225,15 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const linuxGsmFields: Record<string, unknown[]> = { diskGb: [], ports: [], portOffset: [] };
       const sharedPorts: unknown[] = [];
       const migrations: unknown[] = [];
+      const declaredConfigs: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
        * `protocol` and `dialect` (feature 091) left out, `gameServer.migration` (feature 092)
        * left out, feature 088's optional compiled build fields and feature 086's `jsRuntime` and
        * `denoPermissions` left out, and each linuxgsm's optional `diskGb`, `ports` and
-       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out.
+       * `portOffset` and each cloud target's optional `sharedPorts` (feature 094) left out, and
+       * the declared app's optional `game.writableConfigs` (#559) left out.
        */
       const laterBuildKeys = new Set([
         "jvmMaxRamPercentage",
@@ -1243,6 +1249,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const out: Record<string, unknown> = {};
         const gameServerProperties = "linuxgsm" in node && "agent" in node && "migration" in node;
         const agentProperties = "allowedActions" in node && "query" in node;
+        const declaredGameProperties =
+          "linuxgsm" in node && "agent" in node && "writableConfigs" in node;
         const rconProperties = "passwordVar" in node && "protocol" in node;
         const linuxGsmProperties = "serverScript" in node && "ports" in node;
         const cloudTargetProperties = "serverType" in node && "sharedPorts" in node;
@@ -1263,6 +1271,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (gameServerProperties && key === "migration") {
             migrations.push(value);
+            continue;
+          }
+          if (declaredGameProperties && key === "writableConfigs") {
+            declaredConfigs.push(value);
             continue;
           }
           if (agentProperties && key === "query") {
@@ -1366,6 +1378,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           requireStopped: { type: "boolean" },
           fields: { minItems: 1, maxItems: 50, items: { oneOf: expect.any(Array) } },
         },
+      });
+      // #559: only the declared app's game gains the list on its own, with the agent's entries.
+      expect(declaredConfigs).toHaveLength(1);
+      expect(declaredConfigs[0]).toMatchObject({
+        type: "array",
+        items: { anyOf: [expect.any(Object), typedBranches[0]] },
       });
       // Feature 090: the plan's gameServer.agent and the declared app's game.agent each gain the
       // same optional query, and nothing else changes.
@@ -1972,7 +1990,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           runtime: "linuxgsm",
           linuxgsm: { serverScript: "armarserver" },
           console: "linuxgsm",
-          agent: agentWith(typed("json", "serverfiles/a.json", [intField(pointer)])),
+          agent: agentWith(typed("json", "a.json", [intField(pointer)])),
         },
       });
     expect(declared("/game/maxPlayers").success).toBe(true);
@@ -2139,9 +2157,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           runtime: "linuxgsm",
           linuxgsm: { serverScript: "armarserver" },
           console: "linuxgsm",
-          agent: agentWith(
-            typed("json", "serverfiles/a.json", [{ pointer: "/a", type: "string" }]),
-          ),
+          agent: agentWith(typed("json", "a.json", [{ pointer: "/a", type: "string" }])),
         },
       });
       expect(

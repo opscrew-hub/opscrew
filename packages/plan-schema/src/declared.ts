@@ -32,12 +32,16 @@ import {
   checkGameRcon,
   checkGameRconRuntime,
   checkGameRuntime,
+  checkGameWritableConfigs,
   checkLinuxGsmPortGrants,
   GameServerAgentSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
   GameServerRuntimeSchema,
+  type GameServerWritableConfig,
+  GameServerWritableConfigSchema,
   LinuxGsmConfigSchema,
+  nativeGameRootIssue,
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { JS_BUILD_FIELDS, jsBuildIssues } from "./js-runtime";
@@ -412,6 +416,35 @@ function declaredGameAgentError(issue: z.core.$ZodRawIssue): string | undefined 
 }
 
 /**
+ * Refuses a declared native agent's paths that name `serverfiles` again, where they already start:
+ * `agent`'s files, world and build marker, or `game.writableConfigs`' files.
+ */
+function checkNativeGamePaths(
+  game: {
+    readonly agent?:
+      | z.output<typeof GameServerAgentSchema>
+      | { readonly enabled: false }
+      | undefined;
+    readonly writableConfigs?: readonly GameServerWritableConfig[] | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  const check = (value: string | undefined, path: (string | number)[]) => {
+    const message = value === undefined ? undefined : nativeGameRootIssue(value);
+    if (message !== undefined) ctx.addIssue({ code: "custom", path, message });
+  };
+  for (const [index, entry] of (game.writableConfigs ?? []).entries()) {
+    check(entry.path, ["writableConfigs", index, "path"]);
+  }
+  if (game.agent === undefined || !("allowedActions" in game.agent)) return;
+  for (const [index, entry] of (game.agent.writableConfigs ?? []).entries()) {
+    check(entry.path, ["agent", "writableConfigs", index, "path"]);
+  }
+  check(game.agent.worldDir, ["agent", "worldDir"]);
+  check(game.agent.updateLimits?.buildMarkerPath, ["agent", "updateLimits", "buildMarkerPath"]);
+}
+
+/**
  * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
  * by field; lists merge by name.
  */
@@ -470,6 +503,12 @@ export const DeclaredAppSchema = z
           .describe(
             "Native LinuxGSM only. Declare the complete action agent bounds, set { enabled: false } to remove the agent, or omit to keep the plan’s choice.",
           ),
+        writableConfigs: z
+          .array(GameServerWritableConfigSchema)
+          .optional()
+          .describe(
+            "Native LinuxGSM only, and never beside game.agent. The config files and fields the action agent may change, replacing the plan's list and keeping its other bounds: a non-empty list allows config-edit (creating an agent with status and config-edit when the plan has none), [] takes the grants away, and leaving it out keeps the plan's.",
+          ),
         console: GameServerConsoleSchema.optional().describe(
           'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON, Docker runtime only), or "attach" (Docker container stdin, Docker runtime only).',
         ),
@@ -488,6 +527,29 @@ export const DeclaredAppSchema = z
             : undefined,
           ctx,
         );
+        if (game.writableConfigs !== undefined) {
+          checkGameWritableConfigs(game.writableConfigs, ctx, ["writableConfigs"]);
+          checkLinuxGsmPortGrants(game.linuxgsm, game.writableConfigs, ctx, ["writableConfigs"]);
+          if (game.runtime !== "linuxgsm") {
+            ctx.addIssue({
+              code: "custom",
+              path: ["writableConfigs"],
+              message:
+                'is only supported with game.runtime: "linuxgsm"; for a Docker game, grant files in gameServer.agent.writableConfigs of opscrew/plan.yaml',
+            });
+          }
+          if (game.agent !== undefined) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["writableConfigs"],
+              message:
+                "allowedActions" in game.agent
+                  ? "can't be set beside game.agent, which already declares every bound; keep game.agent and list the files in game.agent.writableConfigs, or remove game.agent to change only the files and keep the plan's other bounds"
+                  : "can't be set beside game.agent: { enabled: false }, which removes the agent; keep game.agent and remove writableConfigs for no agent, or remove game.agent to grant these files",
+            });
+          }
+        }
+        if (game.runtime === "linuxgsm") checkNativeGamePaths(game, ctx);
         if (game.agent !== undefined) {
           if (game.runtime !== "linuxgsm") {
             ctx.addIssue({

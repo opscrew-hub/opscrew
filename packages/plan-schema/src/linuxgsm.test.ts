@@ -90,6 +90,157 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
     ).toBe(false);
   });
 
+  describe("game.writableConfigs (#559)", () => {
+    const native = { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } };
+    const legacy = { path: "server.cfg", allowedKeys: ["motd"] };
+    const typed = (path: string, pointer = "/game/maxPlayers") => ({
+      path,
+      format: "json",
+      fields: [{ pointer, type: "integer", min: 1, max: 128 }],
+    });
+    const issues = (game: object) =>
+      (DeclaredAppSchema.safeParse({ schemaVersion: 1, game }).error?.issues ?? []).map(
+        (issue) => `${issue.path.join(".")}: ${issue.message}`,
+      );
+
+    it("accepts the agent's entries, and an empty list, for a native game", () => {
+      const list = [legacy, typed("armarserver_config.json")];
+      const parsed = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: { ...native, writableConfigs: list },
+      });
+      expect(parsed.game?.writableConfigs).toMatchObject(list);
+      expect(issues({ ...native, writableConfigs: [] })).toEqual([]);
+    });
+
+    it("refuses a Docker game, saying where its grants go", () => {
+      expect(issues({ runtime: "docker", console: "attach", writableConfigs: [legacy] })).toEqual([
+        'game.writableConfigs: is only supported with game.runtime: "linuxgsm"; for a Docker game, grant files in gameServer.agent.writableConfigs of opscrew/plan.yaml',
+      ]);
+    });
+
+    it("refuses it beside game.agent in any form, saying which one to keep", () => {
+      const agent = { enabled: true, allowedActions: ["status"] };
+      for (const writableConfigs of [[legacy], []]) {
+        for (const enabled of [true, false]) {
+          expect(issues({ ...native, writableConfigs, agent: { ...agent, enabled } })).toEqual([
+            "game.writableConfigs: can't be set beside game.agent, which already declares every bound; keep game.agent and list the files in game.agent.writableConfigs, or remove game.agent to change only the files and keep the plan's other bounds",
+          ]);
+        }
+        expect(issues({ ...native, writableConfigs, agent: { enabled: false } })).toEqual([
+          "game.writableConfigs: can't be set beside game.agent: { enabled: false }, which removes the agent; keep game.agent and remove writableConfigs for no agent, or remove game.agent to grant these files",
+        ]);
+      }
+    });
+
+    it("applies the plan's limits, each with the path to its field", () => {
+      expect(issues({ ...native, writableConfigs: [legacy, legacy] })).toEqual([
+        'game.writableConfigs.1.path: repeats "server.cfg" in writableConfigs; combine its allowedKeys into a single entry',
+      ]);
+      const nine = Array.from({ length: 9 }, (_, index) => typed(`${index}.json`));
+      expect(issues({ ...native, writableConfigs: nine })).toEqual([
+        "game.writableConfigs: has 9 typed files, over the 8 a plan may grant; drop some, or move their fields into fewer files",
+      ]);
+      const large = Array.from({ length: 8 }, (_, file) => ({
+        path: `${file}.json`,
+        format: "json",
+        fields: Array.from({ length: 50 }, (_, field) => ({
+          pointer: `/${"x".repeat(200)}${field}`,
+          type: "boolean",
+        })),
+      }));
+      expect(issues({ ...native, writableConfigs: large })).toEqual([
+        expect.stringMatching(
+          /^game\.writableConfigs: takes \d+ bytes as JSON, reaching the 40 KiB/,
+        ),
+      ]);
+      expect(
+        issues({ ...native, writableConfigs: [{ path: "server.cfg", allowedKeys: ["password"] }] }),
+      ).toEqual([expect.stringMatching(/^game\.writableConfigs\.0\.allowedKeys\.0: /)]);
+      const set = [{ file: "armarserver_config.json", format: "json", pointer: "/bindPort" }];
+      const ports = [{ name: "game", protocol: "udp", default: 2001, set }];
+      const port = {
+        ...typed("armarserver_config.json"),
+        fields: [{ pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" }],
+      };
+      expect(
+        issues({
+          ...native,
+          linuxgsm: { ...native.linuxgsm, ports },
+          writableConfigs: [port],
+        }),
+      ).toEqual([
+        "game.writableConfigs.0.fields.0.pointer: names /bindPort of armarserver_config.json, which linuxgsm.ports' game port writes, and the agent never changes a port; remove this field",
+      ]);
+    });
+  });
+
+  describe("a declared native path that starts with serverfiles/ (#559)", () => {
+    const native = { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } };
+    const agent = {
+      enabled: true,
+      allowedActions: ["status", "config-edit", "world-backup", "game-update"],
+      worldDir: "world",
+      writableConfigs: [{ path: "cfg/server.cfg", allowedKeys: ["motd"] }],
+      updateLimits: { requireBackupFirst: true, buildMarkerPath: "build.txt" },
+      backupLimits: { dir: "copies", maxCount: 3, minFreeDiskMb: 1024 },
+    };
+    const issues = (game: object) =>
+      (
+        DeclaredAppSchema.safeParse({ schemaVersion: 1, game: { ...native, ...game } }).error
+          ?.issues ?? []
+      ).map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+    const says = (path: string) =>
+      `starts with serverfiles/, but a native game's paths already start in its serverfiles folder; write "${path}" instead`;
+    const file = (path: string) => [{ path, allowedKeys: ["motd"] }];
+
+    it("is refused in both writableConfigs, with the corrected path", () => {
+      expect(issues({ writableConfigs: file("serverfiles/cfg/server.cfg") })).toEqual([
+        `game.writableConfigs.0.path: ${says("cfg/server.cfg")}`,
+      ]);
+      expect(issues({ writableConfigs: file("serverfiles/serverfiles/server.cfg") })).toEqual([
+        `game.writableConfigs.0.path: ${says("server.cfg")}`,
+      ]);
+      expect(
+        issues({ agent: { ...agent, writableConfigs: file("serverfiles/cfg/server.cfg") } }),
+      ).toEqual([`game.agent.writableConfigs.0.path: ${says("cfg/server.cfg")}`]);
+      // Another folder whose name only begins that way, or one further down, is the game's own.
+      for (const path of ["serverfiles2/a.cfg", "cfg/serverfiles/a.cfg"]) {
+        expect(issues({ writableConfigs: file(path) })).toEqual([]);
+      }
+    });
+
+    it("is refused in game.agent's worldDir and buildMarkerPath, which start in the same folder", () => {
+      expect(issues({ agent })).toEqual([]);
+      expect(
+        issues({
+          agent: {
+            ...agent,
+            worldDir: "serverfiles/world",
+            updateLimits: { ...agent.updateLimits, buildMarkerPath: "serverfiles/build.txt" },
+          },
+        }),
+      ).toEqual([
+        `game.agent.worldDir: ${says("world")}`,
+        `game.agent.updateLimits.buildMarkerPath: ${says("build.txt")}`,
+      ]);
+      expect(issues({ agent: { ...agent, worldDir: "serverfiles" } })).toEqual([
+        "game.agent.worldDir: names the serverfiles folder, where a native game's paths already start; name the folder or file inside it",
+      ]);
+      // Backups live in a folder of their own, beside serverfiles.
+      const backupLimits = { ...agent.backupLimits, dir: "serverfiles/copies" };
+      expect(issues({ agent: { ...agent, backupLimits } })).toEqual([]);
+    });
+
+    it("still loads in a plan's gameServer, so today's plan.yaml keeps working", () => {
+      const writableConfigs = file("serverfiles/cfg/server.cfg");
+      const planned = { ...agent, console: "linuxgsm", worldDir: "serverfiles/world" };
+      expect(
+        GameServerSchema.safeParse({ ...native, agent: { ...planned, writableConfigs } }).success,
+      ).toBe(true);
+    });
+  });
+
   it("accepts a universal Custom LinuxGSM Game declared.yaml with runtime: linuxgsm and dynamic publicPorts", () => {
     const parsed = DeclaredAppSchema.parse({
       schemaVersion: 1,
