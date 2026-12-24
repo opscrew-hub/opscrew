@@ -166,9 +166,9 @@ services:
     image: <pin:IMAGES.mysql>
     restart: unless-stopped
     command:
-      - sh
+      - bash
       - -c
-      - '{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s "$$MYSQL_ROOT_PASSWORD" > /tmp/opscrew-root-password); } && exec docker-entrypoint.sh mysqld'
+      - "{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s \\"$$MYSQL_ROOT_PASSWORD\\" > /tmp/opscrew-root-password); } && { [ -f /tmp/opscrew-password ] || (umask 077 && printf %s \\"$$MYSQL_PASSWORD\\" > /tmp/opscrew-password); } && { (until mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-password)\\" -uapp -h 127.0.0.1 ping; do sleep 0.5; done; [ ! -f /tmp/opscrew-old-password ] || mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-old-password)\\" -uapp -h 127.0.0.1 ping) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }"
     env_file:
       - mysql.env
     volumes:
@@ -179,10 +179,9 @@ services:
     healthcheck:
       test:
         - CMD
-        - mysqladmin
-        - ping
-        - -h
-        - 127.0.0.1
+        - bash
+        - -c
+        - "[ ! -f /tmp/opscrew-old-password ] || mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-old-password)\\" -uapp -h 127.0.0.1 ping; exec mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-password)\\" -uapp -h 127.0.0.1 ping"
       interval: 10s
       timeout: 5s
       retries: 6
@@ -763,9 +762,9 @@ services:
     image: <pin:IMAGES.mysql>
     restart: unless-stopped
     command:
-      - sh
+      - bash
       - -c
-      - '{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s "$$MYSQL_ROOT_PASSWORD" > /tmp/opscrew-root-password); } && exec docker-entrypoint.sh mysqld'
+      - "{ [ -f /tmp/opscrew-root-password ] || (umask 077 && printf %s \\"$$MYSQL_ROOT_PASSWORD\\" > /tmp/opscrew-root-password); } && { [ -f /tmp/opscrew-password ] || (umask 077 && printf %s \\"$$MYSQL_PASSWORD\\" > /tmp/opscrew-password); } && { (until mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-password)\\" -uapp -h 127.0.0.1 ping; do sleep 0.5; done; [ ! -f /tmp/opscrew-old-password ] || mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-old-password)\\" -uapp -h 127.0.0.1 ping) > /dev/null 2>&1 & exec docker-entrypoint.sh mysqld; }"
     env_file:
       - mysql.env
     volumes:
@@ -776,10 +775,9 @@ services:
     healthcheck:
       test:
         - CMD
-        - mysqladmin
-        - ping
-        - -h
-        - 127.0.0.1
+        - bash
+        - -c
+        - "[ ! -f /tmp/opscrew-old-password ] || mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-old-password)\\" -uapp -h 127.0.0.1 ping; exec mysqladmin --defaults-extra-file=/dev/fd/3 3<<< $$'[client]\\\\npassword='\\"$$(cat /tmp/opscrew-password)\\" -uapp -h 127.0.0.1 ping"
       interval: 10s
       timeout: 5s
       retries: 6
