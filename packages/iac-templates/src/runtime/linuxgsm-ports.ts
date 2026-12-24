@@ -92,7 +92,7 @@ const FORMATS = ${JSON.stringify(Object.fromEntries(PORT_FILE_FORMATS.map((forma
 const POINTER_RE = /^(?:\/[\x20\x21\x23-\x5b\x5d-\x7e]*){1,8}$/;
 const BAD_POINTER_ESCAPE = /~(?![01])/;
 const NOT_GAME_FILE =
-  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg|secrets-[^/]*|\.[^/]*)(?:\/|$)/i;
+  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg|secrets-[^/]*|\.[^/]*)(?:\/|$)|(?:^|\/)(?:user-tmpfiles\.d\/|pip\.conf$)/i;
 const RECOVERY_DIR = ${JSON.stringify(NATIVE_CONFIG_RECOVERY_DIR)};
 
 // Static messages keyed by refusal code: never forward raw adapter or parser errors,
@@ -102,7 +102,7 @@ const STATIC_REASONS = {
   "path-escape": "the path leaves serverfiles or passes through a link.",
   "not-regular-file": "the target is not a regular file with a single link.",
   "owner-mismatch": "the file owner does not match the game user.",
-  "too-large": "the file exceeds the 1 MiB limit.",
+  "too-large": "the file is over 1 MiB or has too many settings.",
   "unsupported-format": "the config format is not supported.",
   "unsupported-content": "the file could not be parsed safely.",
   ambiguous: "the field appears more than once.",

@@ -3,7 +3,8 @@
  * section header `[name]` or `key=value`; anything else is refused with its line number. Keys
  * before the first section are global. Section names match without regard to case, and a section
  * that appears again continues the same one. A value written as `(Name=Value,…)` can be read and
- * patched one member at a time (spec FR-8964).
+ * patched one member at a time (spec FR-8964). A key whose line may be one with another
+ * ({@link joinedLines}) is `invalid`, and a section header on such a line refuses the file.
  */
 import {
   type ConfigRefusal,
@@ -12,6 +13,8 @@ import {
   isConfigRefusal,
 } from "./adapter";
 import {
+  INI_NOT_WRITABLE,
+  joinedLines,
   type LineDoc,
   type LineEntry,
   type LineFormat,
@@ -29,9 +32,10 @@ import { isSecretConfigName } from "./values";
 export interface IniDoc extends LineDoc {
   /**
    * Per lower-case section (`""` for the globals): the line index a missing key goes before, right
-   * after the last header or key line of the section's last block.
+   * after the last header or key line of the section's last block; `undefined` when that line may
+   * go on in the next one.
    */
-  ends: Map<string, number>;
+  ends: Map<string, number | undefined>;
 }
 
 const SECTION = /^\[([^\]]+)\]$/;
@@ -46,13 +50,15 @@ function parse(bytes: Uint8Array): IniDoc | ConfigRefusal {
   const file = scanLines(bytes);
   if (isConfigRefusal(file)) return file;
   const entries: LineEntry[] = [];
-  const ends = new Map<string, number>([["", 0]]);
+  const ends = new Map<string, number | undefined>([["", 0]]);
+  const joined = joinedLines(file.lines);
   let scope = "";
   for (const [index, { text }] of file.lines.entries()) {
     const trimmed = text.trim();
     if (trimmed === "" || trimmed.startsWith(";") || trimmed.startsWith("#")) continue;
     const header = SECTION.exec(trimmed);
     if (header?.[1]) {
+      if (joined[index]) return { code: "unsupported-content", line: index + 1 };
       scope = header[1].toLowerCase();
       ends.set(scope, index + 1);
       continue;
@@ -61,8 +67,8 @@ function parse(bytes: Uint8Array): IniDoc | ConfigRefusal {
     if (!span) return { code: "unsupported-content", line: index + 1 };
     const raw = text.slice(span.valueStart, span.valueEnd);
     const quoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"');
-    entries.push({ ...span, line: index, scope, quoted });
-    ends.set(scope, index + 1);
+    entries.push({ ...span, line: index, scope, quoted, joined: joined[index] === true });
+    ends.set(scope, joined[index] ? undefined : index + 1);
   }
   return { format: "ini", file, entries, ends };
 }
@@ -149,7 +155,8 @@ function locateKey(doc: IniDoc, section: string, key: string): LineSpot {
   );
   const [only] = matches;
   if (!only) return { scope, key, at: doc.ends.get(scope) };
-  return matches.length === 1 && only.key === key ? only : "ambiguous";
+  if (matches.length > 1 || only.key !== key) return "ambiguous";
+  return only.joined ? "opaque" : only;
 }
 
 const lineRules: LineFormat<IniDoc> = {
@@ -158,6 +165,7 @@ const lineRules: LineFormat<IniDoc> = {
   writable: (text, _doc, spot) =>
     text === text.trim() &&
     !NOT_WRITABLE.test(text) &&
+    !INI_NOT_WRITABLE.test(text) &&
     // In a packed value a bare word stays one, and a `\` may be an escape.
     (typeof spot === "string" ||
       !("line" in spot) ||

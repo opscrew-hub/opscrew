@@ -13,6 +13,7 @@ import {
   type FieldValue,
   type GameConfigField,
   isConfigRefusal,
+  MAX_CONFIG_ITEMS,
   type ParsedConfig,
 } from "./adapter";
 
@@ -31,7 +32,8 @@ export interface LineFile {
 
 /**
  * Splits `bytes` into physical lines, after {@link decodeConfigText}'s checks. Refuses a NUL or a
- * CR not followed by LF as `unsupported-content` with its line number. Lines added later take the
+ * CR not followed by LF as `unsupported-content` with its line number, and a file with more than
+ * {@link MAX_CONFIG_ITEMS} lines as `too-large`. Lines added later take the
  * file's first line ending, LF when it has none.
  */
 export function scanLines(bytes: Uint8Array): LineFile | ConfigRefusal {
@@ -47,6 +49,7 @@ export function scanLines(bytes: Uint8Array): LineFile | ConfigRefusal {
     if (body.includes("\0") || body.includes("\r")) {
       return { code: "unsupported-content", line: lines.length + 1 };
     }
+    if (lines.length === MAX_CONFIG_ITEMS) return { code: "too-large" };
     lines.push({ text: body, eol: lf === -1 ? "" : crlf ? "\r\n" : "\n" });
     start = end + 1;
   }
@@ -81,6 +84,39 @@ export function rewriteLines(
   const text = out.map((line) => line.text + line.eol).join("");
   return encodeConfigText({ text, bom: file.bom });
 }
+
+/**
+ * For each line of an INI file, whether it may be one with a line beside it, so that no value on it
+ * has a sure end: a line that ends in `\`, comments included, or leaves a `{` open outside double
+ * quotes, and the lines after it up to the one that closes it.
+ */
+export function joinedLines(lines: readonly { readonly text: string }[]): boolean[] {
+  const joined: boolean[] = [];
+  let depth = 0;
+  let quoted = false;
+  let open = false;
+  for (const { text } of lines) {
+    const before = open;
+    if (!before) quoted = false;
+    for (let at = 0; at < text.length; at++) {
+      const char = text[at];
+      if (quoted && char === "\\" && /["\\]/.test(text[at + 1] ?? "")) at++;
+      else if (char === '"') quoted = !quoted;
+      else if (!quoted && char === "{") depth++;
+      else if (!quoted && char === "}" && depth > 0) depth--;
+    }
+    open = depth > 0 || text.endsWith("\\");
+    joined.push(before || open);
+  }
+  return joined;
+}
+
+/**
+ * What a new value on an INI line may not hold, whatever quotes are around it, so that it has a sure
+ * end on its line, as in the other formats: what {@link joinedLines} looks for, and a `|` before a
+ * `=` or a `[`.
+ */
+export const INI_NOT_WRITABLE = /[{}]|\\$|\|(?:\s*\[|[^|]*=)/;
 
 /** Where a `key=value` line's key and value are; the spacing around `=` lies outside both. */
 export interface KeyValueSpan {
@@ -162,6 +198,8 @@ export interface LineEntry extends KeyValueSpan {
   quoted: boolean;
   /** Only one member of the line's value, a packed one (INI only). */
   member?: boolean;
+  /** The line may be one with another ({@link joinedLines}), so its value isn't sure (INI only). */
+  joined?: boolean;
 }
 
 /** A parsed `key=value` line-format file. */

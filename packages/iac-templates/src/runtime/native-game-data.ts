@@ -223,7 +223,7 @@ function validEdit(b, request) {
   if (!allowed || !values || typeof values !== "object" || Array.isArray(values)) return false;
   const entries = Object.entries(values);
   return entries.length > 0 && entries.length <= 50 && entries.every(([key, value]) =>
-    allowed.allowedKeys.includes(key) && validConfigValue(value));
+    allowed.allowedKeys.includes(key) && validConfigValue(request.path, value));
 }
 
 function directory(root, name = "", create = false) {
@@ -261,7 +261,7 @@ function editConfig(data, bounds, request) {
   const { target, st, bytes } = readData(data, request.path);
   const current = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   // Appending or rewriting one line of a continued assignment could change a different key.
-  requireSafe(!CONFIG_CONTINUED.test(current));
+  requireSafe(!continuesLines(request.path, current));
   const updates = request.updates;
 ${GAME_CONFIG_PATCH.slice(1)}
   const temp = target + ".tmp-" + randomBytes(8).toString("hex");

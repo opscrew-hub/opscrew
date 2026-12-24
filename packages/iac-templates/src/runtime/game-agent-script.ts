@@ -88,24 +88,45 @@ function maskKeyLines(lines) {
  *
  * The path rule keeps files that a shell, tmux or the system reads out of the grants: LinuxGSM
  * sources its `lgsm` and `config-lgsm` folders and keeps secrets in `secrets-*` files, and in a
- * LinuxGSM image the data folder is the game user's home, where dotfiles and the `tmux`,
- * `environment.d`, `systemd`, `pip`/`.pip` and `gnupg`/`.gnupg` folders are read as commands or settings. Such a file is never
- * edited or read as a build marker.
+ * LinuxGSM image the data folder is the game user's home, where dotfiles, `pip.conf` and the
+ * `tmux`, `environment.d`, `systemd`, `user-tmpfiles.d`, `.config/containers`, `pip`/`.pip` and
+ * `gnupg`/`.gnupg` folders are read as commands or settings. Such a file is never edited or read as
+ * a build marker.
  *
  * The value rule keeps an edit on its one line and keeps `$` and backticks from expanding: text or
  * a finite number (written with `String(n)`), at most 1024 characters, no control characters or
  * line separators, no `;` (Source `.cfg` files run what follows it as another console command),
- * and no backslash at the end, which would continue the line. It doesn't make a
+ * and no backslash at the end, which would continue the line. In an `.ini` file a value also
+ * follows the server agent's rules for INI values (`INI_NOT_WRITABLE` and `joinedLines` there). It doesn't make a
  * value safe for a shell; the path rule keeps shell-read files out.
  */
 export const GAME_CONFIG_EDIT_CHECKS = String.raw`
-const NOT_GAME_FILE = /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)\/|(?:^|\/)(?:secrets-|\.)[^\/]*$/i;
+const NOT_GAME_FILE = /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|user-tmpfiles\.d|\.config\/containers|\.?pip|\.?gnupg)\/|(?:^|\/)(?:(?:secrets-|\.)[^\/]*|pip\.conf)$/i;
 const CONFIG_CONTINUED = /\0|\\(?:\r?\n|$)|\r(?!\n)/;
 const CONFIG_VALUE_REFUSED = /[\x00-\x1f\x7f-\x9f\u2028\u2029$\`;]|\\$/;
-const CONFIG_VALUE_RULE = "text or a finite number of up to 1024 characters on one line, without control characters, $, \` or ;, and not ending in \\";
-function validConfigValue(value) {
+const INI_VALUE_REFUSED = /[{}]|\\$|\|(?:\s*\[|[^|]*=)/;
+const CONFIG_VALUE_RULE = "text or a finite number of up to 1024 characters on one line, without control characters, $, \` or ;, and not ending in \\ (in an .ini file also without { or }, and without = or [ after a |)";
+const isIniFile = (file) => /\.ini$/i.test(file);
+function validConfigValue(file, value) {
   const text = typeof value === "number" && Number.isFinite(value) ? String(value) : value;
-  return typeof text === "string" && text.length <= 1024 && !CONFIG_VALUE_REFUSED.test(text);
+  return typeof text === "string" && text.length <= 1024 && !CONFIG_VALUE_REFUSED.test(text) &&
+    !(isIniFile(file) && INI_VALUE_REFUSED.test(text));
+}
+// Whether a line continues on the next one; in an .ini file also by a { outside quotes.
+function continuesLines(file, text) {
+  if (CONFIG_CONTINUED.test(text)) return true;
+  return isIniFile(file) && text.split("\n").some((line) => {
+    let depth = 0;
+    let quoted = false;
+    for (let at = 0; at < line.length; at++) {
+      const char = line[at];
+      if (quoted && char === "\\" && /["\\]/.test(line[at + 1] || "")) at++;
+      else if (char === '"') quoted = !quoted;
+      else if (!quoted && char === "{") depth++;
+      else if (!quoted && char === "}" && depth > 0) depth--;
+    }
+    return depth > 0;
+  });
 }`;
 
 /**
@@ -1362,7 +1383,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   const allowed = new Set(rule.allowedKeys || []);
   for (const [key, value] of entries) {
     if (!allowed.has(key)) throw new Error(\`Config key not allowlisted: \${key}\`);
-    if (!validConfigValue(value)) {
+    if (!validConfigValue(relPath, value)) {
       throw new Error(\`Config value for "\${key}" must be \${CONFIG_VALUE_RULE}.\`);
     }
   }
@@ -1397,7 +1418,7 @@ function applyConfigEdit(bounds, relPath, updates) {
     throw err;
   }
   // Rewriting one line of a continued assignment could change a different key.
-  if (CONFIG_CONTINUED.test(current)) {
+  if (continuesLines(relPath, current)) {
     throw new Error(\`Config file \${relPath} has continued lines or stray line breaks; the agent edits only plain key=value lines.\`);
   }
 ${GAME_CONFIG_PATCH.slice(1)}

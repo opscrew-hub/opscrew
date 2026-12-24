@@ -36,6 +36,7 @@ import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { jsonAdapter } from "./json";
 import { keyValueAdapter } from "./keyvalue";
+import { INI_NOT_WRITABLE } from "./lines";
 import { propertiesAdapter } from "./properties";
 import { checkNewValue, checkRead, type FieldState, type ValueChecks } from "./values";
 import { xmlAdapter } from "./xml";
@@ -146,11 +147,12 @@ export function isPlainConfigPath(path: string): boolean {
  * Files a shell, tmux or the system reads, never a game's config: the legacy rule
  * (`NOT_GAME_FILE` in iac-templates' game agent), the same in both runtimes. LinuxGSM sources its
  * `lgsm` and `config-lgsm` folders and keeps secrets in `secrets-*` files; in a LinuxGSM image the
- * data folder is the game user's home, where dotfiles and the `tmux`, `environment.d`, `systemd`,
- * `pip`/`.pip` and `gnupg`/`.gnupg` folders are read as commands or settings.
+ * data folder is the game user's home, where dotfiles, `pip.conf` and the `tmux`, `environment.d`,
+ * `systemd`, `user-tmpfiles.d`, `.config/containers`, `pip`/`.pip` and `gnupg`/`.gnupg` folders are
+ * read as commands or settings.
  */
 const NOT_GAME_FILE =
-  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)\/|(?:^|\/)(?:secrets-|\.)[^/]*$/i;
+  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|user-tmpfiles\.d|\.config\/containers|\.?pip|\.?gnupg)\/|(?:^|\/)(?:(?:secrets-|\.)[^/]*|pip\.conf)$/i;
 
 /** A home path's folders, whose names may hold single spaces, then its file. */
 const HOME_CHARACTERS = /^(?:[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*\/)*[A-Za-z0-9._-]+$/;
@@ -550,7 +552,7 @@ const MESSAGES: Record<RefusalCode, string> = {
   sensitive:
     "The value holds a secret-shaped setting or a known secret, so the agent neither shows nor changes it. Change it by hand, or with a new plan.",
   "invalid-value":
-    "A value doesn't fit its field: the wrong type, outside the limits the plan grants, or with a control character or a line break. Send a value within the field's limits.",
+    "A value doesn't fit its field: the wrong type, outside the limits the plan grants, or with a character or a line break the file can't hold there. Send a plain value within the field's limits.",
   "stale-revision":
     "The file changed since you read it, or the agent restarted. Read it again, then repeat the change.",
   "bad-request":
@@ -564,7 +566,7 @@ const MESSAGES: Record<RefusalCode, string> = {
   "owner-mismatch":
     "The agent may not read or write this file as its owner. Make the file belong to the user the agent writes as, then try again.",
   "too-large":
-    "The file is over 1 MiB; the agent edits only small config files. Make the file smaller by hand, then try again.",
+    "The file is over 1 MiB or has too many lines or settings; the agent edits only small config files. Make the file smaller by hand, then try again.",
   "game-running":
     "The game rewrites this file while it runs, so the agent changes it only while the game is stopped. Stop the game, then try again.",
   busy: "Another change to the game's files is in progress. Try again when it ends.",
@@ -675,6 +677,9 @@ function recoveryNames(root: EntryRoot, path: string): { copy: string; record: s
 }
 
 const rootOf = (entry: GameConfigEntry): EntryRoot => entry.root ?? "data";
+/** An `.ini` file follows the rules of INI values whatever format its entry names. */
+const isIni = ({ path, format }: GameConfigEntry): boolean =>
+  format === "ini" || /\.ini$/i.test(path);
 /** What a reply, an audit entry and a record say of a file's root: nothing for the data. */
 const rootNote = (root: EntryRoot): { root?: "home" } => (root === "home" ? { root } : {});
 const folderOf = (path: string): string => {
@@ -932,7 +937,10 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const field = fieldOf(pointer);
       if (field === undefined) throw new Refused("not-granted");
       if (field.access !== "read-write") throw new Refused("read-only");
-      const problem = checkNewValue(field, value, checks);
+      const problem =
+        typeof value === "string" && isIni(entry) && INI_NOT_WRITABLE.test(value)
+          ? "invalid-value"
+          : checkNewValue(field, value, checks);
       if (problem !== undefined) throw new Refused(problem);
     }
     startChange(entry, state);
