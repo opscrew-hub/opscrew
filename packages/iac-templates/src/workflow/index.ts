@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash, Compose and GitHub Actions syntax, not JavaScript templates.
 
-import { OpsCrewError } from "@opscrew/core";
+import { NOT_DEPLOYED_REASONS, OpsCrewError } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
@@ -68,6 +68,14 @@ import {
 } from "./cloudflare-workers";
 import { cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
+import {
+  deployedStep,
+  inSummary,
+  sayHeld,
+  sayNotDeployed,
+  saysDeployed,
+  summaryFrom,
+} from "./deployed-line";
 import { edgeCheckStep } from "./edge-check";
 import {
   APP_ENV_FILE,
@@ -946,6 +954,7 @@ function startStep(
 ): string[] {
   const restored = others.length > 0;
   const canary = canaryOnServer(plan);
+  const said = saysDeployed(plan);
   const savePreviousLines = [
     `previous="$(${reach.savePrevious})"`,
     // An image built on this computer (provision's first start of an environment on the local
@@ -994,11 +1003,19 @@ function startStep(
       ...switchCommands(plan, initStepsFor(plan), edgeFiles, {
         serverAgent: ctx.serverAgent,
         gameAgent: ctx.gameAgent,
+        deployedLine: said,
       }),
     ]),
+    ...(said ? ["    failed=0"] : []),
     "    {",
     `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
-    '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
+    ...(said
+      ? [
+          '    } | tee "$RUNNER_TEMP/opscrew-start.out" || failed=$?',
+          `    ${summaryFrom(plan, '"$RUNNER_TEMP/opscrew-start.out"')}`,
+          '    if (( failed )); then exit "$failed"; fi',
+        ]
+      : ['    } | tee "$RUNNER_TEMP/opscrew-start.out"']),
     ...(webProcessOf(plan) !== undefined || plan.gameServer?.runtime === "docker"
       ? [
           `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
@@ -1007,7 +1024,11 @@ function startStep(
     ...(webProcessOf(plan) === undefined
       ? []
       : [
-          `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
+          `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then`,
+          '      echo "moved=true" >> "$GITHUB_OUTPUT"',
+          // The move can still go back: until it settles, the version isn't live (#509).
+          ...(said ? [`      ${inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.move))}`] : []),
+          "    fi",
           ...(hasRemoteAppCopies(plan) &&
           !usesManagedLoadBalancer(plan) &&
           (plan.app.servers?.length ?? 0) > 0
@@ -1636,6 +1657,7 @@ function heldCheck(plan: DeployPlan, held: string): string[] {
     `    hold="$(${held})"`,
     '    if [[ "$hold" == held* ]]; then',
     `      ${heldSaid(plan, "hold", HELD_STOP)}`,
+    ...(saysDeployed(plan) ? [`      ${inSummary(sayHeld(plan, "hold"))}`] : []),
     "      exit 1",
     "    fi",
   ];
@@ -1653,7 +1675,15 @@ function pauseCheck(plan: DeployPlan, paused: string): string[] {
     `      _paused="$(${paused})"`,
     '      case "$_paused" in',
     "        paused*)",
-    ...pausedRefusalLines(plan, { variable: "_paused" }).map((line) => `          ${line}`),
+    ...pausedRefusalLines(
+      plan,
+      { variable: "_paused" },
+      {
+        say: saysDeployed(plan)
+          ? inSummary(sayNotDeployed(plan, NOT_DEPLOYED_REASONS.paused))
+          : undefined,
+      },
+    ).map((line) => `          ${line}`),
     "          ;;",
     "      esac",
     "    fi",
@@ -1762,7 +1792,14 @@ function othersStep(
     `      echo "::error::The app's server names no version by its image digest, so OpsCrew can't save the data on its other servers before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is."`,
     "      exit 1",
     "    fi",
-    `    ${reach.sh} -s -- hold ${THIS_RUN} < "$RUNNER_TEMP/opscrew-hold.sh"`,
+    ...(saysDeployed(plan)
+      ? [
+          `    if ! ${reach.sh} -s -- hold ${THIS_RUN} < "$RUNNER_TEMP/opscrew-hold.sh" | tee "$RUNNER_TEMP/opscrew-hold.out"; then`,
+          `      ${summaryFrom(plan, '"$RUNNER_TEMP/opscrew-hold.out"')}`,
+          "      exit 1",
+          "    fi",
+        ]
+      : [`    ${reach.sh} -s -- hold ${THIS_RUN} < "$RUNNER_TEMP/opscrew-hold.sh"`]),
     '    restored=""',
     "    for entry in $got; do",
     '      server="${entry%%:*}"',
@@ -2651,6 +2688,7 @@ function renderVpsFiles(
             local,
           ),
         ]),
+    ...deployedStep(plan, APP_STARTED),
     ...rolledBackStep(plan),
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
