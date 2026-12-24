@@ -2023,6 +2023,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ...["/logFilename", "/world_filename", "/FileNames"],
       // Whom the server trusts, and what it connects to.
       ...["/admin", "/adminIds", "/superadmins", "/admins/bob", "/server/Admins/bob/level"],
+      ...["/serverAdmins", "/admin1", "/adminlist", "/admin_ids", "/adminSteamIDs", "/admins_file"],
+      ...["/adminlist/bob", "/admin_users"],
       ...["/proxy", "/database", "/databases", "/connectionString", "/ConnectionStrings"],
       ...["/db_connection_string", "/connectionstring"],
     ])("keeps %j read-only", (pointer) => {
@@ -2037,6 +2039,23 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ...["/connectionTimeout", "/connections", "/strings", "/cargoSize", "/targets", "/largest"],
       ...["/chips", "/ships", "/clips", "/administration", "/approximate", "/baseDamage"],
       ...["/exempt", "/execution", "/models", "/fsaa", "/skills", "/difficultyOffset"],
+      ...["/g_talkingghosts", "/ghost", "/talkingghost", "/only_admins_can_pause_the_game"],
+      ...["/admins_only", "/AdminLogging", "/adminNameColor", "/badminton", "/fastteleport"],
+      // Words that end like a short part, in the singular and the plural.
+      ...["/tips", "/equips", "/trips", "/flipSpeed", "/reflexes", "/indexes", "/complexes"],
+      ...[
+        "/hexes",
+        "/axes",
+        "/passports",
+        "/seaport",
+        "/nadirs",
+        "/empaths",
+        "/hurls",
+        "/headdresses",
+        "/footpaths",
+        "/girls",
+      ],
+      ...["/missiles", "/tiles", "/graphs", "/ghostSpeed", "/crossplaysupport", "/targetSkulls"],
       ...["/commands/home", "/plugins/0/slots", "/admin/level", "/AdminSettings/slots"],
     ])("keeps the ordinary setting %j editable", (pointer) => {
       expect(gameConfigPointerIssue(pointer, "json", "read-write")).toBeUndefined();

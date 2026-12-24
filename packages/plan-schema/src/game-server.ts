@@ -806,10 +806,22 @@ const READ_ONLY_NAME_PARTS = new Set([
   "PLUGIN",
   "PLUGINS",
   "WORKSHOP",
-  ...["EXE", "EXECUTABLE", "DLL", "LIBRARY", "ADDON", "MODULE", "ARG", "ARGS", "ARGV", "FILENAME"],
+  ...[
+    "EXE",
+    "EXES",
+    "EXECUTABLE",
+    "DLL",
+    "LIBRARY",
+    "ADDON",
+    "MODULE",
+    "ARG",
+    "ARGS",
+    "ARGV",
+    "FILENAME",
+  ],
   // The variables of Quake's file system: where it reads from, and the mod it loads (`fs_game`).
   "FS",
-  ...["ADMIN", "PROXY", "DATABASE", "CONNECTIONSTRING"],
+  ...["PROXY", "DATABASE", "CONNECTIONSTRING"],
 ]);
 
 /**
@@ -818,8 +830,10 @@ const READ_ONLY_NAME_PARTS = new Set([
  */
 const READ_ONLY_NAME_ENDINGS = [
   ...["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD", "FILE"],
-  ...["EXE", "DLL", "ARGS", "FILENAME", "ADMIN"],
+  ...["EXE", "DLL", "ARGS", "FILENAME"],
 ];
+
+const DIGITS = /^[0-9]+$/;
 
 /** Common game words the endings would catch, which stay editable (`crossplaySupport`). */
 const EDITABLE_NAME_PARTS = new Set([
@@ -834,7 +848,23 @@ const EDITABLE_NAME_PARTS = new Set([
   "SPORT",
   "AIRPORT",
   "NADIR",
+  ...["PASSPORT", "SEAPORT", "SPACEPORT", "HELIPORT", "SKYPORT", "HOVERPORT", "CARPORT"],
+  ...["DEPORT", "RAPPORT", "HEADDRESS", "FOOTPATH", "EMPATH", "SOCIOPATH", "PSYCHOPATH"],
+  ...["HURL", "FURL", "UNFURL", "DEFILE"],
 ]);
+/** The same for the end of a longer part (`talkingghosts`), where nothing else ends like them. */
+const EDITABLE_NAME_ENDINGS = ["PROFILE", "GHOST", "SUPPORT", "TELEPORT", "TRANSPORT", "VIEWPORT"];
+
+/**
+ * A name that says who the admins are: `admin` as its last word, or before a word for a list. In the
+ * middle of a sentence (`only_admins_can_pause`) it is a setting like another.
+ */
+const ADMINS =
+  /ADMINS?(?: ?(?:STEAM|USER|PLAYER))?(?:$| ?(?:LIST|IDS?|UIDS?|GUIDS?|NAMES|USERS|PLAYERS|GROUPS|ACCOUNTS|FILES?)(?: |$))/;
+const wordsOf = (name: string): string =>
+  readOnlyNameParts(name)
+    .filter((part) => !DIGITS.test(part))
+    .join(" ");
 
 /**
  * Settings of an `armacfg` file that hold code the server runs, in lower case: Arma 3's and DayZ's
@@ -849,11 +879,13 @@ const ARMACFG_CODE = new Set([
 
 /**
  * `key`'s name parts for the read-only check: split at punctuation, camelCase and between letters
- * and digits (`QueryPort2` is QUERY, PORT, 2), with `IPv4`, `IPv6` and other `IPv` parts read as IP.
+ * and digits (`QueryPort2` is QUERY, PORT, 2), with `IPv4`, `IPv6` and other `IPv` parts read as IP, and
+ * `IPs` as one word.
  */
 function readOnlyNameParts(key: string): string[] {
   return key
     .replace(/IPv/g, "Ipv")
+    .replace(/(?<=[A-Z]{2})s(?![a-z])/g, "S")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
@@ -867,21 +899,21 @@ function isReadOnlyPart(part: string): boolean {
   return (
     READ_ONLY_NAME_PARTS.has(part) ||
     (!EDITABLE_NAME_PARTS.has(part) &&
-      !part.endsWith("PROFILE") &&
+      !EDITABLE_NAME_ENDINGS.some((end) => part.endsWith(end)) &&
       READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end)))
   );
 }
 
 /** A name part without the ending of a plural: `PATHS`, `ADDRESSES` and `DIRECTORIES` too. */
 const singular = (part: string): string =>
-  part.replace(/IES$/, "Y").replace(/(?<=SS)ES$|(?<!S)S$/, "");
+  part.replace(/IES$/, "Y").replace(/(?<=SS|X)ES$|(?<!S)S$/, "");
 
 /** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
 function readOnlyNamePart(key: string): string | undefined {
-  // `IPs` and `URLs` are one word, not two.
-  const parts = readOnlyNameParts(key.replace(/(?<=[A-Z]{2})s(?![a-z])/g, "S"));
+  const parts = readOnlyNameParts(key);
   const found = parts.map((part) => [part, singular(part)].find(isReadOnlyPart)).find(Boolean);
   if (found !== undefined) return found;
+  if (ADMINS.test(wordsOf(key))) return "ADMIN";
   const pair = parts.some(
     (part, at) => part === "CONNECTION" && singular(parts[at + 1] ?? "") === "STRING",
   );
@@ -890,8 +922,6 @@ function readOnlyNamePart(key: string): string | undefined {
 
 const READ_ONLY_REASON =
   "marks a port, address, command, code, file location, mod, admin or database that owners may not change";
-
-const DIGITS = /^[0-9]+$/;
 
 /**
  * The name above a field that keeps it read-only whatever its own name is, and the part that does:
@@ -902,7 +932,11 @@ function readOnlyCollection(
   tokens: readonly string[],
 ): { readonly name: string; readonly part: string } | undefined {
   const above = tokens.slice(0, -1);
-  const admins = above.find((token) => readOnlyNameParts(token).at(-1)?.endsWith("ADMINS"));
+  // A block of one admin (`/admin/level`) isn't a list of them.
+  const admins = above.find((token) => {
+    const words = wordsOf(token);
+    return ADMINS.test(words) && !words.endsWith("ADMIN");
+  });
   if (admins !== undefined) return { name: admins, part: "ADMIN" };
   if (!DIGITS.test(tokens[tokens.length - 1] ?? "")) return undefined;
   const name = above.findLast((token) => !DIGITS.test(token));
