@@ -18,7 +18,7 @@ describe("OVHcloud's declaration", () => {
           "OPSCREW_CONTROLLER_OVH_CLIENT_SECRET",
           "OPSCREW_CONTROLLER_OVH_PROJECT_ID",
         ],
-        setup: expect.stringContaining("publicCloudProject:apiovh:* as its only action"),
+        setup: expect.stringContaining("only the actions that OpsCrew's guide on OVHcloud lists"),
       },
       volume: {
         minGb: 10,

@@ -27,6 +27,10 @@ const urn = (type: string, id: string) => `urn:v1:eu:resource:${type}:${id}`;
 const ACCOUNT_URN = urn("account", ACCOUNT);
 const POOL_URN = urn("publicCloudProject", POOL_PROJECT);
 const OWN_URN = urn("publicCloudProject", OWN_PROJECT);
+/** What the guide has the account's policy allow. An action may end with a `*`. */
+const POLICY = ["get", "instance/*", "reference/*", "securityGroup/*", "sshKey/*"].map(
+  (action) => `publicCloudProject:apiovh:${action}`,
+);
 
 interface Resource {
   urn: string;
@@ -48,9 +52,9 @@ interface Instance extends Item {
 class FakeOvhcloud {
   /** What each project has, by the project and the path that lists it. */
   readonly lists = new Map<string, Item[]>();
-  /** The rights of a service account: by the resource's URN, all of its actions or some. */
+  /** The rights of a service account: by the resource's URN, all of its actions or a policy's. */
   readonly rights: Record<string, Record<string, "all" | string[]>> = {
-    [POOL_CLIENT]: { [POOL_URN]: "all" },
+    [POOL_CLIENT]: { [POOL_URN]: POLICY },
     [OWN_CLIENT]: { [OWN_URN]: "all" },
   };
   /** What IAM lists to everyone who asks. */
@@ -61,14 +65,13 @@ class FakeOvhcloud {
   ];
   actions: Record<string, string[]> = {
     account: ["account:apiovh:me/bill/get", "account:apiovh:me/api/oauth2/client/create"],
-    publicCloudProject: ["get", "instance/get", "instance/create", "instance/delete"].map(
-      (action) => `publicCloudProject:apiovh:${action}`,
-    ),
+    publicCloudProject: [
+      ...["get", "instance/get", "instance/create", "reference/instance/flavor/get"],
+      ...["securityGroup/create", "sshKey/create", "volume/get", "user/create"],
+    ].map((action) => `publicCloudProject:apiovh:${action}`),
     vps: ["vps:apiovh:reboot"],
   };
   pageSize = 100;
-  /** Whether the project may use OVHcloud's AI products. */
-  ai = true;
   flavors = [flavor("d2-4", "flavor-d2-4"), flavor("b3-8", "flavor-b3-8")];
   images: Item[] = [
     image("image-old", "Ubuntu 24.04", "2026-10-01T00:00:00Z"),
@@ -153,7 +156,9 @@ class FakeOvhcloud {
 
   may(client: string, on: string, action: string): boolean {
     const granted = this.rights[client]?.[on];
-    return granted === "all" || granted?.includes(action) === true;
+    const covers = (one: string) =>
+      one === action || (one.endsWith("*") && action.startsWith(one.slice(0, -1)));
+    return granted === "all" || granted?.some(covers) === true;
   }
 
   answer(method: string, url: URL, client: string, body: unknown, headers: Headers): Response {
@@ -189,11 +194,10 @@ class FakeOvhcloud {
       );
     }
     const [, project = "", rest = ""] =
-      path.match(/^\/(?:v2\/publicCloud|v1\/cloud)\/project\/([^/]+)\/(.+)$/) ?? [];
+      path.match(/^\/v2\/publicCloud\/project\/([^/]+)\/(.+)$/) ?? [];
     if (project === "") return refusal(404, "Client::NotFound", "no such route");
-    const right = `publicCloudProject:apiovh:${rest.startsWith("compute/instance") ? "instance/get" : "get"}`;
+    const right = rightOf(method, rest);
     if (!this.may(client, urn("publicCloudProject", project), right)) return denied(right);
-    if (rest === "ai/authorization") return json(200, { authorized: this.ai });
     if (rest === "reference/instance/flavor") return page(this.flavors);
     if (rest === "reference/instance/image") return page(this.images);
     const one = rest.match(/^(compute\/instance|securityGroup|sshKey)\/(.+)$/);
@@ -277,6 +281,16 @@ const running = (powerState = "ACTIVE") => ({
     { id: null, addresses },
   ],
 });
+
+/** The right that a call in a project needs, by OVHcloud's own description of its API. */
+function rightOf(method: string, path: string): string {
+  const kind = path
+    .replace(/^(compute\/instance|securityGroup|sshKey)\/.+$/, "$1")
+    .replace("compute/instance", "instance")
+    .replace("compute/snapshot", "instance/snapshot");
+  const verb = { POST: "create", DELETE: "delete" }[method] ?? "get";
+  return `publicCloudProject:apiovh:${kind}/${verb}`;
+}
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -823,7 +837,7 @@ describe("probe", () => {
     expect(new Set(changes())).toEqual(new Set([CHECK]));
   });
 
-  it("asks for every action on everything that OVHcloud knows of, but the pool's project", async () => {
+  it("asks for every action on everything that OVHcloud knows of", async () => {
     const { ovh } = withApp();
     ovh.pageSize = 2;
     const vps = Array.from({ length: 45 }, (_, i) => `vps-${i}`);
@@ -847,6 +861,7 @@ describe("probe", () => {
     expect(asked).toEqual(
       new Map([
         [ACCOUNT_URN, new Set(account)],
+        [POOL_URN, new Set(publicCloudProject)],
         [OWN_URN, new Set(publicCloudProject)],
         ...vps.map((name) => [urn("vps", name), new Set(ofVps)] as const),
       ]),
@@ -856,17 +871,30 @@ describe("probe", () => {
   it("asks about the account itself even when IAM doesn't list it", async () => {
     const { ovh } = withApp();
     ovh.resources = ovh.resources.filter(({ type }) => type !== "account");
-    ovh.rights[POOL_CLIENT] = { [POOL_URN]: "all", [ACCOUNT_URN]: "all" };
+    ovh.rights[POOL_CLIENT] = { [POOL_URN]: POLICY, [ACCOUNT_URN]: "all" };
     expect(await reasonOf(setup({ ovh }))).toContain("account itself");
   });
 
   it("refuses a service account that has rights on the account itself", async () => {
     const { ovh } = withApp();
     const right = "account:apiovh:me/api/oauth2/client/create";
-    ovh.rights[POOL_CLIENT] = { [POOL_URN]: "all", [ACCOUNT_URN]: [right] };
+    ovh.rights[POOL_CLIENT] = { [POOL_URN]: POLICY, [ACCOUNT_URN]: [right] };
     const reason = await reasonOf(setup({ ovh }));
     expect(reason).toContain(`has rights on your OVHcloud account itself (${right})`);
-    expect(reason).toContain("publicCloudProject:apiovh:*");
+    for (const action of POLICY) expect(reason).toContain(action);
+  });
+
+  it.each<[string, "all" | string[]]>([
+    ["every right", "all"],
+    ["one right too many", [...POLICY, "publicCloudProject:apiovh:user/create"]],
+  ])("refuses one that has %s in the pool's own project", async (_what, rights) => {
+    const { ovh } = withApp();
+    ovh.rights[POOL_CLIENT] = { [POOL_URN]: rights };
+    const reason = await reasonOf(setup({ ovh }));
+    expect(reason).toContain("has more rights in its project than a pool needs (");
+    expect(reason).toContain("publicCloudProject:apiovh:user/create)");
+    expect(reason).toContain("make a user there");
+    for (const action of POLICY) expect(reason).toContain(action);
   });
 
   it("refuses one that has a single right on anything else, and names that", async () => {
@@ -874,7 +902,7 @@ describe("probe", () => {
     const name = "vps-5b48d78b.vps.ovh.net";
     ovh.resources.push({ urn: urn("vps", name), type: "vps", name, displayName: "mail" });
     ovh.rights[POOL_CLIENT] = {
-      [POOL_URN]: "all",
+      [POOL_URN]: POLICY,
       [urn("vps", name)]: ["vps:apiovh:reboot"],
       [OWN_URN]: ["publicCloudProject:apiovh:instance/create"],
     };
@@ -888,7 +916,7 @@ describe("probe", () => {
     const { ovh, app } = withApp();
     ovh.resources = ovh.resources.filter((one) => one.urn !== OWN_URN);
     ovh.rights[POOL_CLIENT] = {
-      [POOL_URN]: "all",
+      [POOL_URN]: POLICY,
       [OWN_URN]: ["publicCloudProject:apiovh:instance/get"],
     };
     expect(await reasonOf(setup({ ovh }))).toContain(`server shop (id ${app.id})`);
@@ -897,16 +925,8 @@ describe("probe", () => {
   it.each<[string, Record<string, unknown>, string]>([
     ["compute/instance", {}, "server thing"],
     ["compute/snapshot", { targetSpec: { name: "thing" } }, "snapshot thing"],
-    ["storage/block/volume", { targetSpec: { name: "thing" } }, "volume thing"],
-    ["storage/object/bucket", { id: "GRA_thing" }, "bucket GRA_thing"],
-    ["managedDatabase/service", { targetSpec: { description: "thing" } }, "database "],
-    ["managedKubernetes", { targetSpec: { name: "thing" } }, "Kubernetes cluster thing"],
-    ["loadbalancer", { targetSpec: { name: "thing" } }, "load balancer thing"],
-    ["publicIp/floating", { id: "192.0.2.9" }, "floating IP address 192.0.2.9"],
-    ["keyManager/secret", { targetSpec: { name: "thing" } }, "secret thing"],
     ["securityGroup", { targetSpec: { name: "thing" } }, "security group thing"],
     ["sshKey", { id: undefined, name: "thing" }, "SSH key thing"],
-    ["ai/app", { spec: { name: "thing" } }, "AI app thing"],
   ])("refuses a project with something else in %s", async (path, fields, named) => {
     const { ovh } = withApp();
     if (path === "compute/instance") ovh.addServer("thing");
@@ -918,14 +938,6 @@ describe("probe", () => {
     const { ovh } = withApp();
     ovh.rights[POOL_CLIENT] = { [POOL_URN]: ["publicCloudProject:apiovh:instance/get"] };
     expect(await setup({ ovh }).pool.probe(PROVISIONING)).toEqual({ ok: true });
-  });
-
-  it("asks for AI products only where the project may use them", async () => {
-    const { ovh } = withApp();
-    ovh.ai = false;
-    const list = `GET /v1/cloud/project/${POOL_PROJECT}/ai/app`;
-    const { pool } = setup({ ovh, faults: { [list]: [refusal(403, "Client::Forbidden")] } });
-    expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
   });
 
   it("names the servers of another pool of this app apart", async () => {
@@ -974,7 +986,7 @@ describe("probe", () => {
 
   it.each<[string, string, Response]>([
     ["the pool's own list is refused", `GET ${SERVERS}`, denied("instance/get")],
-    ["a kind isn't known any more", "GET /storage/block/volume", refusal(404, "Client::NotFound")],
+    ["a kind isn't known any more", "GET /compute/snapshot", refusal(404, "Client::NotFound")],
     ["a refusal names no right", "GET /sshKey", refusal(403, "Client::Forbidden")],
     ["IAM lists nothing it can read", "GET /v2/iam/resource", json(200, {})],
     ["IAM knows of no action", "GET /v2/iam/reference/action", json(200, [])],
