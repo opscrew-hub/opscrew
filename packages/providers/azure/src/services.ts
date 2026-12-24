@@ -11,6 +11,23 @@ export function hasOwnRegistry(target: AzureTarget): boolean {
   return target.components.registry !== undefined;
 }
 
+/**
+ * Whether the database takes only connections with TLS; `undefined` for one that OpsCrew made before
+ * it knew the choice, which stays as Azure has it. From the internet always, whatever the plan says.
+ * @throws AzureProviderError when the plan's value isn't true or false.
+ */
+export function azureDatabaseTls(target: AzureTarget): boolean | undefined {
+  const { requireTls } = target.components.database?.config ?? {};
+  if (requireTls === undefined) return undefined;
+  if (typeof requireTls !== "boolean") {
+    throw new AzureProviderError(
+      "INVALID_INPUT",
+      `database.requireTls is ${JSON.stringify(requireTls)}, and it can only be true or false.`,
+    );
+  }
+  return requireTls || target.guardrails.privateDatabase === false;
+}
+
 /** The managed database and cache OpsCrew connects the app to. */
 export function azureAppServices(target: AzureTarget): ManagedCloudAppServices {
   const { database, cache } = target.components;

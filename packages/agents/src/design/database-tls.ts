@@ -61,7 +61,11 @@ export function withDatabaseTls<T extends CloudTarget>(
     warnings.push(
       `${WITHOUT}${takes ? "" : `: ${cannot}`}. Once the app uses TLS, \`opscrew design --set database.requireTls=true\` refuses the others.`,
     );
-  } else if (!takes && (requireTls === true || engine === "postgres")) {
+  } else if (
+    !takes &&
+    // RDS alone lets MySQL connect without TLS where nobody chose it.
+    (requireTls === true || engine === "postgres" || input.set === undefined)
+  ) {
     warnings.push(
       `The database takes only connections with TLS, and ${cannot}. Turn it on in the app's code${
         isPublic || (requireTls === undefined && input.set !== undefined)

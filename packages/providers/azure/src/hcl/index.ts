@@ -29,7 +29,7 @@ import {
   azureUniqueNames,
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
-import { hasOwnRegistry } from "../services";
+import { azureDatabaseTls, hasOwnRegistry } from "../services";
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
 
@@ -996,6 +996,7 @@ function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   const mysql = db.service === "flexible-mysql";
   const serverName = uniqueNames(ctx).database;
   const extensions = azurePostgresExtensions(ctx.target);
+  const requireTls = azureDatabaseTls(ctx.target);
   const publicAccess = ctx.target.guardrails.privateDatabase === false;
   const zoneRedundant = db.config.zoneRedundant === true;
   const geoRedundant =
@@ -1080,7 +1081,19 @@ resource "azurerm_mysql_flexible_database" "app" {
   charset             = "utf8mb4"
   collation           = "utf8mb4_0900_ai_ci"
 }
-`;
+${
+  requireTls === undefined
+    ? ""
+    : `
+# ON refuses connections without TLS. Azure takes a change of it without a restart.
+resource "azurerm_mysql_flexible_server_configuration" "tls" {
+  name                = "require_secure_transport"
+  resource_group_name = azurerm_resource_group.app.name
+  server_name         = azurerm_mysql_flexible_server.app.name
+  value               = "${requireTls ? "ON" : "OFF"}"
+}
+`
+}`;
   }
 
   return `${firstPassword}resource "azurerm_postgresql_flexible_server" "app" {
@@ -1139,6 +1152,17 @@ resource "azurerm_postgresql_flexible_server_configuration" "extensions" {
   name      = "azure.extensions"
   server_id = azurerm_postgresql_flexible_server.app.id
   value     = ${hclString(extensions.map((one) => one.toUpperCase()).join(","))}
+}
+`
+}${
+  requireTls === undefined
+    ? ""
+    : `
+# "on" refuses connections without TLS. Azure takes a change of it without a restart.
+resource "azurerm_postgresql_flexible_server_configuration" "tls" {
+  name      = "require_secure_transport"
+  server_id = azurerm_postgresql_flexible_server.app.id
+  value     = "${requireTls ? "on" : "off"}"
 }
 `
 }`;

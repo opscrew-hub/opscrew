@@ -27,13 +27,13 @@ import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { applyCloudChoices } from "../design/cloud-choices";
 import { cronName, workerName } from "../design/components";
+import { withDatabaseTls } from "../design/database-tls";
 import { withManagedApp } from "../design/managed-app";
 import { managedPhpBuild, managedPhpNotes, planPhpFieldsNotUsed } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { appPortFor, noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { managedDeployed } from "../shared/managed-cloud";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
@@ -147,39 +147,38 @@ function designedThen(now: AzureTarget | undefined): AzureTarget | undefined {
   return { ...now, compute: "container-apps", components };
 }
 
+/** What a database is made with, beside its engine: each preset has its own. */
+const DATABASE_SETTINGS = ["sku", "zoneRedundant", "backupRetentionDays"] as const;
+
 /**
- * What a deployed app keeps though OpsCrew chooses another now: another compute has another address,
- * and a smaller database is the user's decision. `given` is what was chosen anyway.
+ * The settings that the database of the `deployed` app has, where `target` has others that nobody
+ * chose: `chosen` is what the user did, by `--set` or by another option (`presetGiven`). Its compute
+ * stays by {@link applyCloudChoices}.
  */
-function keptAsDeployed(
-  earlier: AzureTarget,
-  now: AzureTarget,
-  given: readonly string[],
-): { choices: string[]; lines: string[] } {
-  const choices: string[] = [];
-  const lines: string[] = [];
-  // Another option is a choice of its own.
-  if (earlier.preset !== now.preset) return { choices, lines };
-  if (earlier.compute !== now.compute && !given.some((one) => /^compute(\.service)?=/.test(one))) {
-    choices.push(`compute=${earlier.compute}`);
-    lines.push(
-      `The app is deployed on ${earlier.compute}, so it stays there. OpsCrew now starts an app like it on ${now.compute}: \`--set compute=${now.compute}\` moves it, which gives it another address at Azure and takes it down until its next deploy.`,
-    );
-  }
-  const [had, has] = [earlier.components.database, now.components.database];
-  const sku = had?.config.sku;
-  if (
-    sku !== undefined &&
-    had?.service === has?.service &&
-    sku !== has?.config.sku &&
-    !given.some((one) => /^database\.(config\.)?sku=/.test(one))
-  ) {
-    choices.push(`database.sku=${sku}`);
-    lines.push(
-      `The app's database is deployed on ${sku}, so it keeps that size. OpsCrew now starts one on ${has?.config.sku}: \`--set database.sku=${has?.config.sku}\` changes it, and the database restarts.`,
-    );
-  }
-  return { choices, lines };
+function databaseAsDeployed(
+  deployed: AzureTarget,
+  target: AzureTarget,
+  chosen: readonly string[],
+  presetGiven: boolean,
+): { stays: string[]; now: string[] } {
+  const [had, has] = [deployed.components.database, target.components.database];
+  if (had === undefined || had.service !== has?.service) return { stays: [], now: [] };
+  if (presetGiven && deployed.preset !== target.preset) return { stays: [], now: [] };
+  const known = chosen.map((flag) => flag.split("=", 1)[0]?.replace(".config.", "."));
+  const names = DATABASE_SETTINGS.filter(
+    (name) =>
+      had.config[name] !== undefined &&
+      had.config[name] !== has.config[name] &&
+      !known.includes(`database.${name}`),
+  );
+  const flags = ({ config }: typeof had) => names.map((name) => `database.${name}=${config[name]}`);
+  return { stays: flags(had), now: flags(has) };
+}
+
+/** Whether the database's backups are kept in another region too, as the infrastructure has it. */
+function geoRedundant({ components }: AzureTarget): boolean {
+  const { geoRedundantBackup, zoneRedundant } = components.database?.config ?? {};
+  return typeof geoRedundantBackup === "boolean" ? geoRedundantBackup : zoneRedundant === true;
 }
 
 /** What another option than the deployed app's changes there: `target` instead of `earlier`. */
@@ -191,9 +190,14 @@ function movedByOption(earlier: AzureTarget, target: AzureTarget): string | unde
       `its compute goes from ${earlier.compute} to ${target.compute}, which gives it another address at Azure and takes it down until its next deploy`,
     );
   }
-  const [had, has] = [earlier, target].map(({ components }) => components.database?.config.sku);
-  if (had !== undefined && has !== undefined && had !== has) {
-    changes.push(`its database goes from ${had} to ${has} and restarts`);
+  const [had, has] = [earlier.components.database, target.components.database];
+  if (had !== undefined && has !== undefined && had.config.sku !== has.config.sku) {
+    changes.push(`its database goes from ${had.config.sku} to ${has.config.sku} and restarts`);
+  }
+  if (had !== undefined && has !== undefined && geoRedundant(earlier) !== geoRedundant(target)) {
+    changes.push(
+      `its database is deleted and made anew without its data, as Azure turns geo-redundant backups on or off only for a new one (\`--set database.geoRedundantBackup=${geoRedundant(earlier)}\` leaves them as they are)`,
+    );
   }
   if (changes.length === 0) return undefined;
   return `The app is deployed, and the option azure-${target.preset} changes it: ${changes.join("; ")}. The option azure-${earlier.preset} keeps it as it is.`;
@@ -265,7 +269,8 @@ function withChoices(
       return before === undefined ? [] : differing(name, config, before);
     }),
   ];
-  const choices = (target.choices ?? fromValues()).filter(
+  const values = () => fromValues().filter((flag) => !flag.startsWith("database.requireTls="));
+  const choices = (target.choices ?? values()).filter(
     (flag) => extensions.length === 0 || !/^database\.(config\.)?extensions=/.test(flag),
   );
   return { ...previous, target: { ...target, choices } };
@@ -407,25 +412,17 @@ export async function runAzureDesign(
     (preset) => designedByPreset.get(preset)?.target,
     extensions,
   );
-  const deployed =
-    earlier?.target.provider === "azure" && (await managedDeployed(deps.paths, earlier))
-      ? earlier.target
-      : undefined;
-  if (deployed !== undefined) {
-    const { choices: listed = [] } = deployed;
-    const stays = keptAsDeployed(deployed, finalTarget, [...listed, ...setFlags]);
-    deployed.choices = [...stays.choices, ...listed];
-    lines.push(...stays.lines);
-    for (const line of stays.lines) deps.reporter.info(line);
-  }
+  const presetGiven = options.optionId !== undefined || options.choose !== undefined;
   const {
     overridden = named,
     choices,
+    deployed: running,
     lines: kept,
   } = await applyCloudChoices(deps, {
     previous: earlier,
     target: finalTarget,
     setFlags,
+    presetGiven,
     applyOverrides: (input) => plugin.applyOverrides(input),
   });
   lines.push(...kept);
@@ -446,8 +443,28 @@ export async function runAzureDesign(
       `Applied ${appliedOverrides.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
+  const deployed = running?.provider === "azure" ? running : undefined;
+  if (deployed !== undefined) {
+    const { stays, now } = databaseAsDeployed(deployed, finalTarget, choices.choices, presetGiven);
+    if (stays.length > 0) {
+      finalTarget = AzureTargetSchema.parse(
+        plugin.applyOverrides({ target: finalTarget, setFlags: stays }).target,
+      );
+      const line = `The app's database stays as it is deployed, with ${listText(stays)}. OpsCrew would choose ${listText(now)} for it now: give that with \`--set\` to change it. The database restarts for another size.`;
+      lines.push(line);
+      deps.reporter.info(line);
+    }
+  }
   // Always there, so that a plan without it is known as one from before.
-  finalTarget = { ...finalTarget, choices: choices.choices ?? [] };
+  finalTarget = { ...finalTarget, ...choices };
+  // Azure takes a change of it while the database runs, without a restart.
+  const tls = withDatabaseTls(finalTarget, {
+    services: managedAppServices(plugin, finalTarget),
+    facts,
+    deployed,
+  });
+  finalTarget = tls.target;
+  warnings.push(...tls.warnings);
   const moved = deployed === undefined ? undefined : movedByOption(deployed, finalTarget);
   const idle = idleProcesses(rawFacts, rawDeclared);
   warnings.push(...[moved, idle].filter((one) => one !== undefined));

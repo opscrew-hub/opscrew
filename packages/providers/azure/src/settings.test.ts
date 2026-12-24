@@ -167,6 +167,28 @@ describe("the infrastructure of an app on Azure (#540)", () => {
     expect(outputs).not.toMatch(/database_|opscrew_after_apply/);
   });
 
+  it("asks for TLS to the database as the plan says, and always from the internet", () => {
+    for (const [kind, on, off] of [
+      ["postgres", "on", "off"],
+      ["mysql", "ON", "OFF"],
+    ] as const) {
+      const asked = (sets: string[], open = {}) =>
+        /name\s+= "require_secure_transport"[^}]*value\s+= "(\w+)"/.exec(
+          files({ ...design([kind], sets), ...open })["database.tf"] ?? "",
+        )?.[1];
+      // One that OpsCrew made before it knew the choice stays as Azure has it.
+      expect(asked([])).toBeUndefined();
+      expect(asked(["database.requireTls=true"])).toBe(on);
+      expect(asked(["database.requireTls=false"])).toBe(off);
+      const open = {
+        guardrails: { ...design([kind]).guardrails, privateDatabase: false },
+        exceptions: [{ guardrail: "privateDatabase" as const, reason: "a BI tool reads it" }],
+      };
+      expect(asked(["database.requireTls=false"], open)).toBe(on);
+      expect(() => design([kind], ["database.requireTls=1"])).toThrow(/true or false/);
+    }
+  });
+
   it("puts the cache in the app's network, over TLS, where any client can use it", () => {
     const { "cache.tf": cache = "" } = files(design(["redis"]));
     expect(cache).toMatch(/publicNetworkAccess = "Disabled"/);

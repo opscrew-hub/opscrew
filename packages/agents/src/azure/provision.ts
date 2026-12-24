@@ -32,6 +32,7 @@ import {
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { databaseTlsText } from "../design/database-tls";
 import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
@@ -41,12 +42,13 @@ import {
   managedBuildInputs,
   managedValuesText,
   storeManagedValues,
+  tooLong,
 } from "../provision/managed-values";
 import { managedCloudVariableInputs } from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { previousOutputs, provisionCommand } from "../shared/managed-cloud";
+import { previousOutputs, provisionCommand, stateAddresses } from "../shared/managed-cloud";
 import {
   appRecord,
   type ManagedDnsRecord,
@@ -58,6 +60,7 @@ import {
   zoneHolds,
 } from "../shared/managed-dns";
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { managedAddresses } from "../shared/managed-services";
 import {
   type AzurePluginOptions,
   azureEngineEnv,
@@ -111,6 +114,9 @@ export interface AzureProvisionResult {
 
 /** Where the app's values go. */
 const STORE = "Azure Key Vault";
+
+/** The cache of OpsCrew 0.2.17 in the infrastructure's state. */
+const EARLIER_CACHE = "azurerm_managed_redis.app";
 
 /** Where the app's values go: `connector` writes them. */
 export function azureValueStore(connector: ManagedCloudConnector, region: string): ManagedStore {
@@ -250,14 +256,21 @@ export async function runAzureProvision(
           envOverrides: { AZURE_KEY_VAULT_URL: outputs.key_vault_uri },
         })
       : connector;
+  const before = await previousOutputs(options.engine, infraDir, deps.env);
+  // 0.2.17's infrastructure said nothing of the cache it made.
+  const cacheMade =
+    managedAddresses(before).cache !== undefined ||
+    (await stateAddresses(options.engine, infraDir, deps.env))?.includes(EARLIER_CACHE) === true;
   const values = await gatherManagedValues(deps, {
     plan,
     plugin,
-    connector: vaultOf(await previousOutputs(options.engine, infraDir, deps.env)),
+    connector: vaultOf(before),
+    cacheMade,
     region: target.region,
     appUrl: ({ app_fqdn: host }) =>
       typeof host === "string" && host !== "" ? `https://${host}` : undefined,
     planOnly: options.planOnly === true,
+    refuses: (list) => tooLong(list, 25 * 1024, STORE, `Shorten it, then run \`${again}\` again.`),
     ...(options.valueServices === undefined ? {} : { services: options.valueServices }),
     ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
     again,
@@ -422,7 +435,7 @@ export async function runAzureProvision(
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${binding ? "" : await managedValuesText(values, earlier, STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, earlier, STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

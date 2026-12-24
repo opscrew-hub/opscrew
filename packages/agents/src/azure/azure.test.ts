@@ -33,6 +33,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { applyCloudChoices } from "../design/cloud-choices";
 import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
@@ -507,12 +508,12 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       for (const listed of [undefined, []]) {
         await before("lean", listed);
         const kept = await design("lean");
-        const choices = ["compute=container-apps"];
-        expect(kept).toMatchObject({ compute: "container-apps", choices });
+        // Nobody chose it, so the plan doesn't list it as a choice.
+        expect(kept).toMatchObject({ compute: "container-apps", choices: [] });
         expect(kept.lines.join("\n")).toMatch(
-          /The app is deployed on container-apps.*--set compute=app-service.*another address/,
+          /The app stays on container-apps.*--set compute=app-service.*with its address/,
         );
-        expect(await design("lean")).toMatchObject({ compute: "container-apps", choices });
+        expect(await design("lean")).toMatchObject({ compute: "container-apps", choices: [] });
         expect(await design("lean", "compute=app-service")).toMatchObject({
           compute: "app-service",
           choices: ["compute=app-service"],
@@ -520,11 +521,15 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
 
         await before("balanced", listed);
         const database = await design("balanced");
-        expect(database).toMatchObject({
-          sku: "B_Standard_B2ms",
-          choices: ["database.sku=B_Standard_B2ms"],
+        expect(database).toMatchObject({ sku: "B_Standard_B2ms", choices: [] });
+        expect(database.lines.join("\n")).toMatch(
+          /database\.sku=B_Standard_B2ms.*would choose database\.sku=B_Standard_B2s for it now/,
+        );
+        expect(await design("balanced")).toMatchObject({ sku: "B_Standard_B2ms", choices: [] });
+        expect(await design("balanced", "database.sku=B_Standard_B2s")).toMatchObject({
+          sku: "B_Standard_B2s",
+          choices: ["database.sku=B_Standard_B2s"],
         });
-        expect(database.lines.join("\n")).toMatch(/--set database\.sku=B_Standard_B2s/);
         // Another option is a choice of its own.
         await before("balanced", listed);
         const moved = await design("lean");
@@ -540,6 +545,61 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         expect(deps.reporter.warn).toHaveBeenCalledWith(moved.moves[0]);
         expect([kept, database].flatMap(({ moves }) => moves)).toEqual([]);
       }
+    });
+
+    it("moves nothing of a deployed app when OpsCrew picks the option itself", async () => {
+      const { deps } = await setUp();
+      const options = { allowWorkspaceFallback: true };
+      const flags = ["compute.minReplicas=2"];
+      const optionId = "azure-production-ha";
+      const first = await runAzureDesign(deps, { ...options, optionId, setFlags: flags });
+      await writeManagedState(deps, await readArtifact("plan", deps.paths.files.plan));
+      const { target, warnings } = await runAzureDesign(deps, options);
+      expect(target.preset).not.toBe(first.target.preset);
+      expect(target.compute).toBe(first.target.compute);
+      expect(target.components.compute?.config).toMatchObject({ minReplicas: 2 });
+      expect(target.components.database?.config).toEqual(first.target.components.database?.config);
+      expect(warnings.join("\n")).not.toContain("The app is deployed, and");
+    });
+
+    it("warns that another option makes the database anew when its backups change regions", async () => {
+      const { deps, design } = await setUp();
+      await design();
+      await writeManagedState(deps, await readArtifact("plan", deps.paths.files.plan));
+      const warned = async (...setFlags: string[]) => {
+        const options = { optionId: "azure-production-ha", preview: true as const, setFlags };
+        const { warnings } = await runAzureDesign(deps, {
+          ...options,
+          allowWorkspaceFallback: true,
+        });
+        return warnings.join("\n");
+      };
+      expect(await warned()).toMatch(
+        /made anew without its data.*--set database\.geoRedundantBackup=false/,
+      );
+      expect(await warned("database.geoRedundantBackup=false")).not.toContain("made anew");
+    });
+
+    it("never leaves out a cache that a deployed app has, whatever doesn't fit", async () => {
+      const { deps, design } = await setUp();
+      await design(["compute=container-apps"]);
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+      expect(plan.target.components.cache).toBeDefined();
+      const target = { ...plan.target, choices: [] };
+      await writeManagedState(deps, plan);
+      const chosen = applyCloudChoices(deps, {
+        previous: { ...plan, target },
+        target: { ...target, compute: "app-service" },
+        setFlags: [],
+        presetGiven: true,
+        applyOverrides: ({ target: given }) => {
+          if ("cache" in given.components)
+            throw new OpsCrewError("INVALID_INPUT", "No cache here.");
+          throw new Error("the cache left the plan");
+        },
+      });
+      await expect(chosen).rejects.toThrow("No cache here.");
     });
 
     it("says nothing of moving an app that isn't deployed", async () => {

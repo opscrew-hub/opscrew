@@ -79,6 +79,8 @@ export interface ManagedValues {
   record(written: readonly ManagedValue[]): Promise<void>;
   /** With a cache in the plan: the user's own Redis variables, which stay as they are, if any. */
   readonly ownRedis?: readonly string[];
+  /** The infrastructure had a cache before this run, which `ownRedis` may name. */
+  readonly cacheMade?: boolean;
   /** Whether the app gets the address of the cloud's cache, for {@link storeManagedValues}. */
   readonly cacheConnected?: boolean;
   /** All of the app's settings, for a host whose deploy workflow writes them there. */
@@ -113,6 +115,8 @@ export interface GatherManagedValues {
   /** The app's own address among the infrastructure's outputs, with its scheme. */
   appUrl: (outputs: Readonly<Record<string, unknown>>) => string | undefined;
   planOnly: boolean;
+  /** The infrastructure already has a cache, so a Redis variable may name that one. */
+  cacheMade?: boolean;
   /** What stops the store from taking `values`, naming the variable, never its value. */
   refuses?: (
     values: readonly ManagedValue[],
@@ -338,7 +342,7 @@ export async function gatherManagedValues(
       hint: refused.hint,
     });
   }
-  if (ownRedis.length > 0) deps.reporter.warn(ownRedisText(ownRedis));
+  if (ownRedis.length > 0) deps.reporter.warn(ownRedisText(ownRedis, input.cacheMade));
   // The user's own Redis has a sentence of its own.
   const staying = held.filter((name) => !ownRedis.includes(name));
   if (staying.length > 0) {
@@ -418,6 +422,7 @@ export async function gatherManagedValues(
     names,
     buildArgs: Object.fromEntries(build.filter(isPublic)),
     ...(ownRedis.length === 0 ? {} : { ownRedis }),
+    ...(input.cacheMade === true ? { cacheMade: true } : {}),
     cacheConnected: connected.cache !== undefined,
     changes: async (outputs, { recordOnly = false } = {}) => {
       const changed = (await complete(outputs)).filter(
@@ -508,8 +513,11 @@ export async function managedCacheConnected(deps: Pick<PhaseDeps, "paths">): Pro
 }
 
 /** What the plan's cache means for an app with a Redis of the user's own. */
-function ownRedisText(names: readonly string[]): string {
+function ownRedisText(names: readonly string[], cacheMade = false): string {
   const one = names.length === 1;
+  if (cacheMade) {
+    return `${listText(names)} ${one ? "stays as it is" : "stay as they are"}. The app's infrastructure already has a cache, and OpsCrew can't tell whether the app uses that one or a Redis of your own. \`opscrew design --set cache.connect=true\` gives the app the address of the plan's cache.`;
+  }
   return `${listText(names)} ${one ? "stays as it is" : "stay as they are"}: the app keeps the Redis it uses now, and nothing uses the plan's cache. \`opscrew design --set cache.connect=true\` moves the app to that cache, which starts empty: jobs and sessions in the old one aren't copied. To pay for no cache, remove target.components.cache from opscrew/plan.yaml.`;
 }
 
@@ -529,7 +537,8 @@ export async function managedValuesText(
         ]),
     ...(names.length === 0 ? [] : [`writes ${listText(names)} to ${store}`]),
   ];
-  const own = values.ownRedis === undefined ? "" : ` ${ownRedisText(values.ownRedis)}`;
+  const own =
+    values.ownRedis === undefined ? "" : ` ${ownRedisText(values.ownRedis, values.cacheMade)}`;
   return `${steps.length === 0 ? "" : ` After the apply, OpsCrew ${steps.join(", and ")}.`}${own}`;
 }
 

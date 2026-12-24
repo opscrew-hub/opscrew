@@ -70,11 +70,16 @@ and `target.choices` in `opscrew/plan.yaml`:
 - When a kept setting doesn't fit any more, `design` stops and names it.
 - A deployed app also stays in its region until you give `--set region=...`. That makes everything anew in
   the new region, and doesn't copy the data.
-- A deployed app keeps its compute and its database's size too, also when OpsCrew's own choice for the
-  preset is another now. `design` says so and names the `--set` that changes it. Another compute gives
-  the app another address at Azure, and the app is down until its next deploy.
-- Another preset isn't held back like that: it can change a deployed app's compute and its database's
-  size. `design` warns you and says what changes from what to what.
+- A deployed app keeps its compute with its sizes, and its database's size, also when OpsCrew's own
+  choice is another now, or it would pick another preset. `design` says so and names the `--set` that
+  changes it. Another compute gives the app another address at Azure, and the app is down until its next
+  deploy.
+- A preset that you choose yourself (`--option`) isn't held back like that: it can change a deployed app's
+  compute and its database's size. `design` warns you and says what changes from what to what. Between
+  `azure-production-ha` and the others, the database's backups also change between one region and two,
+  which Azure does only for a new database: it would be made anew, **without its data**. `design` says that
+  too, and `--set database.geoRedundantBackup=false` (or `true`) keeps the backups, and the database, as
+  they are.
 - A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
   there.
 
@@ -119,7 +124,8 @@ before it changes anything and names it; set `optional: true` on a variable the 
 The approval lists the names it will write. After the apply, OpsCrew writes the values to the app's Key Vault,
 never into the infrastructure's plan or state, and the next run writes only what changed. A run that
 stopped in between is finished by the next one. On a computer that has none of the values, those
-Azure already has stay as they are.
+Azure already has stay as they are. An empty value counts as missing, and Key Vault takes values up to
+25 KB: OpsCrew checks both before it plans anything.
 
 Each deploy then gives the app its settings. For every value in the Key Vault, the deploy workflow has
 only a reference, as an environment variable of the same name: the app's managed identity reads the
@@ -133,8 +139,17 @@ kind of compute.
 - **Database:** OpsCrew makes a database `app` and a login `opscrew`, sets that login's password after
   the apply, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
   managed identity can sign in without a password too, as before.
-- **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis, over TLS. The
-  cache has one endpoint without sharding, so any Redis client works.
+- **Connections to the database are encrypted when the app's driver does it** from what OpsCrew gives
+  it. Then the database refuses any other. Where OpsCrew can't make the driver use TLS (an app with
+  `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
+  without it, only from the app's private network. `design` and the approval say which one it is.
+  `npx opscrew design --set database.requireTls=true` (or `false`) changes it, without a restart.
+- **Cache:** the app gets `REDIS_URL` with the access key of its Azure Managed Redis. The cache takes only
+  connections with TLS, and has one endpoint without sharding, so any Redis client with TLS works.
+- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
+  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
+  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
+  copied.
 - Both are reachable only from inside the app's network.
 
 ### When a deploy counts as done

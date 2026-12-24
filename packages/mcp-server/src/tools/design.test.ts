@@ -259,15 +259,16 @@ describe("the design tools for an app that is deployed on Azure (#540)", () => {
     const plan = await readArtifact("plan", path.join(lastRoot, "opscrew", "plan.yaml"));
     // biome-ignore lint/suspicious/noExplicitAny: only the root counts.
     await writeManagedState({ paths: { root: lastRoot } } as any, plan);
-    // It recommends lean for these answers.
+    // It recommends lean for these answers, and moves nothing until the user chooses it.
     const offered = await call("opscrew_design_options");
     const chosen = await call("opscrew_select_design", { optionId: "azure-lean" });
     for (const result of [offered, chosen]) {
-      const text = textOf(result);
-      expect(result.isError, text).toBeFalsy();
-      expect(text).toMatch(/azure-lean .*from container-apps to app-service.*another address/);
-      expect(text).toMatch(/mailer.*won't run/);
+      expect(result.isError, textOf(result)).toBeFalsy();
+      expect(textOf(result)).toMatch(/mailer.*won't run/);
     }
+    const moves = /azure-lean .*from container-apps to app-service.*another address/;
+    expect(textOf(offered)).not.toMatch(moves);
+    expect(textOf(chosen)).toMatch(moves);
   });
 });
 

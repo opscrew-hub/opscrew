@@ -76,18 +76,24 @@ function unlistedChoices(
 }
 
 /**
- * `target` without what the compute of a deployed app may not reach: the cache, which OpsCrew never
- * made for such a compute, and a database that the app has none of at the cloud yet.
+ * `target` without what the compute of a deployed app may not reach: a cache and a database that the
+ * app has none of at the cloud yet. On AWS, 0.2.17 planned a cache and never made it.
  */
 function withoutUnreached(target: CloudTarget, deployed: CloudTarget | undefined) {
   const { cache, database, ...others } = target.components;
   const keepsDatabase = database !== undefined && deployed?.components.database !== undefined;
+  const keepsCache =
+    cache !== undefined && deployed?.components.cache !== undefined && deployed.provider !== "aws";
   const left = [
-    ...(cache === undefined ? [] : ["cache"]),
+    ...(cache === undefined || keepsCache ? [] : ["cache"]),
     ...(database === undefined || keepsDatabase ? [] : ["database"]),
   ];
   if (left.length === 0) return undefined;
-  const components = { ...others, ...(keepsDatabase ? { database } : {}) };
+  const components = {
+    ...others,
+    ...(keepsCache ? { cache } : {}),
+    ...(keepsDatabase ? { database } : {}),
+  };
   return { left: orText(left), target: { ...target, components } as CloudTarget };
 }
 

@@ -361,7 +361,7 @@ const approvalOf = (deps: { approvalHandler: unknown }) =>
     .map(({ details = "" }) => details)
     .join("\n");
 
-describe.each(["aws", "gcp"] as const)("TLS to the app's database on %s (#540)", (id) => {
+describe.each(MANAGED_CLOUDS)("TLS to the app's database on %s (#540)", (id) => {
   const optionId = `${id}-balanced`;
   const mysql: ManagedCloudAppServices = { database: { engine: "mysql" } };
   const php = appFacts(["DB_HOST", "DB_PASSWORD"], [["mysql", "ext-pdo_mysql"]]);
@@ -419,12 +419,32 @@ describe.each(["aws", "gcp"] as const)("TLS to the app's database on %s (#540)",
     await writeManagedState(deps, plan);
     expect(requireTls((await runDesign(deps, { optionId })).plan)).toBeUndefined();
     const set = runDesign(deps, { optionId, setFlags: ["database.requireTls=false"] });
-    if (id === "gcp") expect(requireTls((await set).plan)).toBe(false);
+    if (id !== "aws") expect(requireTls((await set).plan)).toBe(false);
     // RDS reads it from a parameter group, which a running database takes only at a restart.
     else
       await expect(set).rejects.toMatchObject({ hint: expect.stringContaining("rds.force_ssl") });
   });
 });
+
+it.each(["azure", "gcp"] as const)(
+  "a MySQL database that an earlier OpsCrew made on %s refuses a driver without TLS, and design says so (#540)",
+  async (id) => {
+    const facts = appFacts(["DB_HOST", "DB_PASSWORD"], [["mysql", "ext-pdo_mysql"]]);
+    const { deps, plan } = await project(id, {
+      facts,
+      appServices: { database: { engine: "mysql" } },
+      env: {},
+    });
+    const before = JSON.parse(JSON.stringify(plan));
+    delete before.target.components.database.config.requireTls;
+    await writeArtifact("plan", deps.paths.files.plan, before);
+    await writeManagedState(deps, plan);
+    const { warnings } = await runDesign(deps, { optionId: `${id}-balanced` });
+    expect(warnings.join("\n")).toMatch(
+      /takes only connections with TLS, and OpsCrew can't.*--set database\.requireTls=false/,
+    );
+  },
+);
 
 describe("a cache with TLS (#540)", () => {
   const said = async (reads: string[], languages?: "php"[]) => {
@@ -451,28 +471,51 @@ describe("a cache with TLS (#540)", () => {
 describe("a Redis of the user's own (#540)", () => {
   const OWN = "redis://queue.example.com:6379";
 
-  it.each(["aws", "gcp"] as const)(
-    "stays the app's on %s, and the approval names it",
-    async (id) => {
-      const { deps, store, provision } = await project(id);
-      store.values.set("REDIS_URL", OWN);
-      await provision();
-      expect(store.values.get("REDIS_URL")).toBe(OWN);
-      // The database was never the user's.
-      expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
-      expect(approvalOf(deps)).toMatch(/REDIS_URL stays as it is.*--set cache\.connect=true/s);
-      // And in the next run, with the cache made.
-      await provision();
-      expect(store.values.get("REDIS_URL")).toBe(OWN);
-    },
-  );
-
-  it("goes when the user chooses the plan's cache", async () => {
-    const { store, provision } = await project("aws", { setFlags: ["cache.connect=true"] });
+  it.each(MANAGED_CLOUDS)("stays the app's on %s, and the approval names it", async (id) => {
+    const { deps, store, provision } = await project(id);
     store.values.set("REDIS_URL", OWN);
     await provision();
-    expect(store.values.get("REDIS_URL")).toBe("rediss://cache.internal:6380");
+    expect(store.values.get("REDIS_URL")).toBe(OWN);
+    // The database was never the user's.
+    expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
+    expect(approvalOf(deps)).toMatch(/REDIS_URL stays as it is.*--set cache\.connect=true/s);
+    // And in the next run, with the cache made.
+    await provision();
+    expect(store.values.get("REDIS_URL")).toBe(OWN);
   });
+
+  it("isn't called that on Azure when the infrastructure already has a cache", async () => {
+    const said = async (state: "outputs" | "resources") => {
+      const { deps, engine, plan, store, provision } = await project("azure");
+      store.values.set("REDIS_URL", OWN);
+      await writeManagedState(deps, plan);
+      if (state === "resources") {
+        const { cache_host: _host, ...others } = engine.outputs;
+        engine.outputs = others;
+        engine.resources = ["azurerm_managed_redis.app"];
+      }
+      await provision();
+      expect(store.values.get("REDIS_URL")).toBe(OWN);
+      return approvalOf(deps);
+    };
+    for (const state of ["outputs", "resources"] as const) {
+      const approval = await said(state);
+      expect(approval).toMatch(
+        /can't tell whether the app uses that one.*--set cache\.connect=true/,
+      );
+      expect(approval).not.toContain("remove target.components.cache");
+    }
+  });
+
+  it.each(["aws", "azure"] as const)(
+    "goes on %s when the user chooses the plan's cache",
+    async (id) => {
+      const { store, provision } = await project(id, { setFlags: ["cache.connect=true"] });
+      store.values.set("REDIS_URL", OWN);
+      await provision();
+      expect(store.values.get("REDIS_URL")).toBe("rediss://cache.internal:6380");
+    },
+  );
 
   it("isn't what an unfinished run wrote of OpsCrew's own cache", async () => {
     const { deps, engine, store, provision, plan } = await project("aws");
@@ -516,9 +559,15 @@ const EARLIER_COMPUTE = {
     now: "cloud-run",
     config: { machineType: "e2-medium" },
   },
+  azure: {
+    optionId: "azure-lean",
+    before: "container-apps",
+    now: "app-service",
+    config: { minReplicas: 0, maxReplicas: 3, cpu: 0.5, memoryGb: 1 },
+  },
 } as const;
 
-describe.each(["aws", "gcp"] as const)("the compute of an app deployed on %s (#540)", (id) => {
+describe.each(MANAGED_CLOUDS)("the compute of an app deployed on %s (#540)", (id) => {
   const { optionId, before, now, config } = EARLIER_COMPUTE[id];
 
   /** The app as an earlier OpsCrew deployed it: no list of choices, no cache. */
@@ -563,6 +612,8 @@ describe.each(["aws", "gcp"] as const)("the compute of an app deployed on %s (#5
 
   it("changes with another option", async () => {
     const { deps } = await deployed();
+    // Azure's own tests have it: its other options run on Container Apps too.
+    if (id === "azure") return;
     const moved = await runDesign(deps, { optionId: `${id}-production-ha` });
     expect(moved.plan.target).not.toMatchObject({ compute: before });
   });
@@ -613,6 +664,7 @@ describe("a value a cloud's store doesn't take (#540)", () => {
     ["aws", "x".repeat(4097), /SENTRY_DSN is longer than the 4 KB/],
     ["aws", "a{{b}}c", /SENTRY_DSN has a text in double braces/],
     ["gcp", "x".repeat(65_537), /SENTRY_DSN is longer than the 64 KB/],
+    ["azure", "x".repeat(25_601), /SENTRY_DSN is longer than the 25 KB that Azure Key Vault/],
   ] as const)("stops on %s before anything is planned, naming it", async (id, value, message) => {
     const { engine, provision } = await withValue(id, value);
     const failure = await provision().then(

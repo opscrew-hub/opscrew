@@ -126,6 +126,7 @@ describe.skipIf(!IT_ENABLED)(
       const appService = applyAzureOverrides(base, [
         "compute=app-service",
         "database.extensions=vector",
+        "database.requireTls=false",
       ]).target;
       const appServiceResult = await runTofuValidate(
         renderAzureHcl({
