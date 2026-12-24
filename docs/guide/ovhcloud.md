@@ -191,8 +191,19 @@ app that runs somewhere else: see
   1. Create another Public Cloud project, for these servers alone, and activate the region they are made
      in: your project → Settings → Quota & Regions.
   2. Create a service account for it, as in [Before you start](#before-you-start).
-  3. Give that account an IAM policy with the new project as its only resource and
-     `publicCloudProject:apiovh:*` as its only action. Put no condition in the policy.
+  3. Give that account an IAM policy with the new project as its only resource, no condition, and these
+     actions alone. The `*` at the end is part of the action:
+
+     ```text
+     publicCloudProject:apiovh:get
+     publicCloudProject:apiovh:instance/*
+     publicCloudProject:apiovh:reference/*
+     publicCloudProject:apiovh:securityGroup/*
+     publicCloudProject:apiovh:sshKey/*
+     ```
+
+     All actions of the project would be too many: with them, whoever takes the account from your app's
+     server could make an OpenStack user in the project, which still works after you delete the account.
   4. Set `OPSCREW_CONTROLLER_OVH_CLIENT_ID` and `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` to the account's
      client ID and secret, and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` to the new project's id.
 
@@ -201,12 +212,13 @@ app that runs somewhere else: see
   [Two environments, two tokens](scaling.md#two-environments-two-tokens).
 - **What OpsCrew checks,** without changing anything:
   - **The account's rights.** OpsCrew asks OVHcloud's IAM about your OVHcloud account itself and about
-    everything that IAM lists in it. Any right outside the new project stops the install.
+    everything that IAM lists in it. Any right outside the new project stops the install, and so does one
+    in the project that isn't in the list above.
   - **A real server of yours,** in the project of `OVH_CLOUD_PROJECT_SERVICE`, which the account has to be
     refused. You need one there, such as the one your app runs on. Without one OpsCrew can't show that the
     account is held to its project, and stops.
-  - **The new project,** which may have nothing in it but this pool's servers. OpsCrew doesn't look at its
-    networks, its OpenStack users and its servers' public addresses: they cost nothing.
+  - **The new project,** whose servers, snapshots of servers, security groups and SSH keys may only be this
+    pool's. The account has no right to anything else that you may have there.
 - **Billed by the second,** with a one-minute minimum. So OpsCrew deletes a server as soon as it isn't
   needed any more, and doesn't wait for a paid hour to end.
 - **In the control panel** each server is named `<app>-<environment>-<id>-<copy>`, such as

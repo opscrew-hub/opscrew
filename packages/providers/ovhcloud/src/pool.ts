@@ -15,6 +15,7 @@ import {
   inBatches,
   isPoolRefusal,
   keyWithoutServer,
+  listText,
   NAME_HELD_MS,
   OpsCrewError,
   OutsidePool,
@@ -44,8 +45,18 @@ import {
 /** The variables of the pool's service account, and of the project it is for. */
 const [ID_VAR = "", SECRET_VAR = "", PROJECT_VAR = ""] = declaration.controllerToken.envVars;
 
-const FIX =
-  "Make a Public Cloud project for this pool alone, and a service account whose IAM policy has that project as its only resource and publicCloudProject:apiovh:* as its only action.";
+/**
+ * What the pool's account may do in its project, as an IAM policy has it, by the right that OVHcloud's
+ * description of its API gives for each call. With more, whoever takes the account from the app's
+ * server could make an OpenStack user there, which still works after the account is deleted.
+ */
+const ACTIONS = ["get", "instance/*", "reference/*", "securityGroup/*", "sshKey/*"].map(
+  (action) => `publicCloudProject:apiovh:${action}`,
+);
+const isNeeded = (action: string) =>
+  ACTIONS.some((one) => (one.endsWith("*") ? action.startsWith(one.slice(0, -1)) : action === one));
+
+const FIX = `Make a Public Cloud project for this pool alone, and a service account whose IAM policy has that project as its only resource and these as its only actions: ${listText(ACTIONS)}.`;
 const HINT = `${FIX} Then set ${ID_VAR} and ${SECRET_VAR} to the account's ID and secret, and ${PROJECT_VAR} to the project's ID.`;
 
 /** OVHcloud's codes for a delete that has to wait until something else is done. */
@@ -64,7 +75,7 @@ const IN_PROGRESS = ["CREATING", "CREATION_PLANNED", "UPDATING"];
 /** What one call may ask IAM about. OVHcloud states no limit. */
 const URNS_A_CHECK = 20;
 const ACTIONS_A_CHECK = 100;
-/** How many rights on the account itself a reason names. */
+/** How many rights a reason names. */
 const MAX_RIGHTS = 5;
 
 const named = z.object({ id: z.string(), name: z.string() });
@@ -133,11 +144,9 @@ const thingSchema = z
     targetSpec: z
       .object({
         name: z.string().nullish(),
-        description: z.string().nullish(),
         sshKeyName: z.string().nullish(),
       })
       .nullish(),
-    spec: z.object({ name: z.string().nullish() }).nullish(),
   })
   .refine((thing) => thing.id !== undefined || thing.name, {
     message: "has neither an id nor a name",
@@ -161,9 +170,9 @@ const checkSchema = z.array(
 );
 
 /**
- * What a Public Cloud project can hold, by OVHcloud's own description of its API
- * (`eu.api.ovh.com/v2/publicCloud.json`, read on 2026-12-24). Not here: networks, OpenStack users and
- * the servers' own public addresses, which are free and which OVHcloud may make by itself.
+ * What the pool's account may look at in its project, by OVHcloud's own description of its API
+ * (`eu.api.ovh.com/v2/publicCloud.json`, read on 2026-12-24). All of it has to be the pool's. To
+ * anything else that the project may have, IAM says that the account has no right.
  */
 const SERVERS = "compute/instance";
 const SECURITY_GROUPS = "securityGroup";
@@ -171,31 +180,8 @@ const SSH_KEYS = "sshKey";
 const KINDS: readonly { what: string; path: string }[] = [
   { what: "server", path: SERVERS },
   { what: "server snapshot", path: "compute/snapshot" },
-  { what: "volume", path: "storage/block/volume" },
-  { what: "volume snapshot", path: "storage/block/snapshot" },
-  { what: "volume backup", path: "storage/block/backup" },
-  { what: "file storage", path: "storage/file/share" },
-  { what: "file storage snapshot", path: "storage/file/snapshot" },
-  { what: "bucket", path: "storage/object/bucket" },
-  { what: "storage container", path: "storage/swift/container" },
-  { what: "database", path: "managedDatabase/service" },
-  { what: "analytics service", path: "managedAnalytics/service" },
-  { what: "Kubernetes cluster", path: "managedKubernetes" },
-  { what: "container registry", path: "managedRegistry" },
-  { what: "Rancher", path: "rancher" },
-  { what: "load balancer", path: "loadbalancer" },
-  { what: "gateway", path: "gateway" },
-  { what: "additional IP address", path: "publicIp/additional" },
-  { what: "floating IP address", path: "publicIp/floating" },
-  { what: "secret", path: "keyManager/secret" },
   { what: "security group", path: SECURITY_GROUPS },
   { what: "SSH key", path: SSH_KEYS },
-];
-/** What the older version of the API lists (`eu.api.ovh.com/v1/cloud.json`). */
-const AI_KINDS: typeof KINDS = [
-  { what: "AI app", path: "ai/app" },
-  { what: "AI training job", path: "ai/job" },
-  { what: "AI notebook", path: "ai/notebook" },
 ];
 
 /** The two types of resource that the probe can't do without. */
@@ -584,7 +570,7 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     for (const { id, name } of await reached("/v2/publicCloud/project", thingSchema)) {
       if (id !== projectId) found.add({ what: "project", id, name });
     }
-    const accountRights = await rightsOutside(ownClient, own.projectId, found);
+    const rights = await rightsBeyond(ownClient, own.projectId, found);
     await findInProject(found);
 
     // OVHcloud's own answers above are what it says about rights. This is what it does.
@@ -601,10 +587,14 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
 
     const token = `The service account in ${ID_VAR}`;
     const reasons: string[] = [];
-    if (accountRights.length > 0) {
-      const more = accountRights.length - MAX_RIGHTS;
+    if (rights.onAccount.length > 0) {
       reasons.push(
-        `${token} has rights on your OVHcloud account itself (${accountRights.slice(0, MAX_RIGHTS).join(", ")}${more > 0 ? ` and ${more} more` : ""}). ${FIX}`,
+        `${token} has rights on your OVHcloud account itself (${rightsText(rights.onAccount)}). ${FIX}`,
+      );
+    }
+    if (rights.inPool.length > 0) {
+      reasons.push(
+        `${token} has more rights in its project than a pool needs (${rightsText(rights.inPool)}). It may have none of them, so that whoever has it can't make a user there that outlives it. ${FIX}`,
       );
     }
     const reason = found.reason({ token, app, environment, poolId, marks: "names", fix: FIX });
@@ -634,15 +624,16 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
   }
 
   /**
-   * Asks OVHcloud's IAM for every right that the pool's account has outside the pool's project, on
-   * everything that IAM lists for it and for OpsCrew's own account. Rights on other things are added
-   * to `found`. Returns the rights on the customer account itself, which an administrator has.
+   * Asks OVHcloud's IAM for every right of the pool's account, on everything that IAM lists for it and
+   * for OpsCrew's own account. What it has rights on outside its project is added to `found`. Returns
+   * its rights on the customer account itself, which an administrator has, and those in its project
+   * that a pool doesn't need.
    */
-  async function rightsOutside(
+  async function rightsBeyond(
     ownClient: PoolClient,
     ownProject: string,
     found: OutsidePool,
-  ): Promise<string[]> {
+  ): Promise<{ onAccount: string[]; inPool: string[] }> {
     const resources = new Map<string, Resource>();
     const add = (type: string, name: string) => {
       const urn = urnOf(type, name);
@@ -651,7 +642,7 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     for (const one of [client, ownClient]) {
       add(ACCOUNT, (await one.read("/v1/auth/details", z.object({ account: z.string() }))).account);
     }
-    add(PROJECT, ownProject);
+    for (const id of [projectId, ownProject]) add(PROJECT, id);
     for (const one of [client, ownClient]) {
       for (const resource of await listWhole(one, "/v2/iam/resource", resourceSchema)) {
         resources.set(resource.urn, resource);
@@ -660,7 +651,7 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     const pools = urnOf(PROJECT, projectId);
     const byType = new Map<string, string[]>();
     for (const { urn, type } of resources.values()) {
-      if (urn === pools || urn.startsWith(`${pools}/`)) continue;
+      if (urn.startsWith(`${pools}/`)) continue;
       byType.set(type, [...(byType.get(type) ?? []), urn]);
     }
 
@@ -678,7 +669,8 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
         for (const some of chunks(actions, ACTIONS_A_CHECK)) checks.push({ urns, actions: some });
       }
     }
-    const accountRights = new Set<string>();
+    const onAccount = new Set<string>();
+    const inPool = new Set<string>();
     await inBatches(checks, 4, async ({ urns, actions }) => {
       const { data } = await client.send("POST", "/v2/iam/authorization/check", checkSchema, {
         body: { resourceURNs: urns, actions },
@@ -691,32 +683,31 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
           throw unclear("doesn't say about everything whether the service account may do it");
         }
         const { type, name, displayName } = resources.get(urn) as Resource;
-        if (granted.length === 0) continue;
-        if (type === ACCOUNT) for (const action of granted) accountRights.add(action);
-        else {
+        if (urn === pools) {
+          for (const action of granted) if (!isNeeded(action)) inPool.add(action);
+        } else if (type === ACCOUNT) {
+          for (const action of granted) onAccount.add(action);
+        } else if (granted.length > 0) {
           const what = type === PROJECT ? "project" : type;
           found.add({ what, id: name, name: displayName === name ? undefined : displayName });
         }
       }
     });
-    return [...accountRights];
+    return { onAccount: [...onAccount], inPool: [...inPool] };
   }
 
   /** Adds what the pool's project has besides the pool's own. */
   async function findInProject(found: OutsidePool): Promise<void> {
-    const look = (base: string) => async (kind: (typeof KINDS)[number]) => {
-      for (const thing of await reached(`${base}/${kind.path}`, thingSchema)) {
+    await inBatches(KINDS, 4, async ({ what, path }) => {
+      for (const thing of await reached(`${project}/${path}`, thingSchema)) {
         const name = nameOf(thing);
-        if (isPools(kind.path, thing)) continue;
+        if (isPools(path, thing)) continue;
         const namesake = [thing.targetSpec?.sshKeyName, name].some((one) =>
           anyPools.test(one ?? ""),
         );
-        found.add({ what: kind.what, id: thing.id, name }, namesake);
+        found.add({ what, id: thing.id, name }, namesake);
       }
-    };
-    await inBatches(KINDS, 4, look(project));
-    const older = `/v1/cloud/project/${encodeURIComponent(projectId)}`;
-    if (await mayHaveAi(older)) await inBatches(AI_KINDS, 4, look(older));
+    });
   }
   function isPools(path: string, thing: Thing): boolean {
     const name = nameOf(thing);
@@ -724,16 +715,6 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     if (path === SSH_KEYS) return copyOf({ name }) !== undefined;
     // Every project has a group called default in each region.
     return path === SECURITY_GROUPS && (name === prefix || name === "default");
-  }
-  /** Whether the project may use OVHcloud's AI products, which has to be turned on for each project. */
-  async function mayHaveAi(base: string): Promise<boolean> {
-    try {
-      const schema = z.object({ authorized: z.boolean() });
-      return (await client.read(`${base}/ai/authorization`, schema)).authorized;
-    } catch (error) {
-      if (isDenied(error)) return true;
-      throw error;
-    }
   }
 
   return {
@@ -765,8 +746,11 @@ const letsSomethingIn = ({ targetSpec, currentState }: SecurityGroup) =>
 /** The key itself in a line of OpenSSH's format, without its type and comment. */
 const keyPart = (publicKey: string) => publicKey.trim().split(/\s+/)[1];
 
-const nameOf = ({ name, targetSpec, spec }: Thing) =>
-  name || targetSpec?.name || targetSpec?.description || spec?.name || undefined;
+const nameOf = ({ name, targetSpec }: Thing) => name || targetSpec?.name || undefined;
+
+/** The first of some rights, and how many more there are. */
+const rightsText = (rights: readonly string[]) =>
+  `${rights.slice(0, MAX_RIGHTS).join(", ")}${rights.length > MAX_RIGHTS ? ` and ${rights.length - MAX_RIGHTS} more` : ""}`;
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
