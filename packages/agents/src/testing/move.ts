@@ -439,7 +439,11 @@ export class FakeMoveEngine implements IacEngine {
       // A side that is an address: what the engine is given as its TF_VAR.
       const target =
         config.dns !== undefined
-          ? servers[config.dns]?.id
+          ? // A server this plan creates: its address is known after the apply.
+            (servers[config.dns]?.id ??
+            effect.creates
+              .filter(([m]) => m === config.dns)
+              .map(([, provider]) => NEW_SERVERS[provider].id)[0])
           : env[`TF_VAR_${config.dnsVariable}_ipv4`];
       if (target !== undefined && target !== this.state.dns) {
         effect.dnsTo = target;

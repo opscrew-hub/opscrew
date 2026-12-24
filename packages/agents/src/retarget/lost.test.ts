@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -90,7 +91,10 @@ describe.skipIf(!git)("a promoted app whose own server is lost", () => {
     const applies = w.events.flatMap((e) => (e.type === "apply" ? [e] : []));
     expect(applies).toHaveLength(1);
     expect(applies[0]?.creates.every((address) => address.startsWith("module.server."))).toBe(true);
-    expect(applies[0]?.updates.every((address) => address.startsWith("module.dns."))).toBe(true);
+    expect(applies[0]?.updates).toEqual([
+      "module.dns.cloudflare_dns_record.a",
+      "module.dns.cloudflare_dns_record.aaaa",
+    ]);
     expect(applies[0]?.deletes).toEqual([]);
     expect(w.engine.dnsServer()?.ipv4).toBe(w.newServer.ipv4);
     // The server that stays links to the new app server only.
@@ -370,9 +374,12 @@ describe.skipIf(!git)("one more run after each place the move can break off", ()
       w.net.adapter.apply = apply;
       throw new Error("connection reset");
     };
-    await broken(w, w.lose);
+    expect(await broken(w, w.lose)).toContain("connection reset");
+    expect(appliesOf(w.net, "network", DATA_IPV4)).toEqual([]);
     expect(await w.settle({})).toMatchObject({ done: true });
-    expect(appliesOf(w.net, "network", DATA_IPV4)).toHaveLength(1);
+    // The same plan each time (the fake server doesn't remember its peers between runs).
+    const applied = appliesOf(w.net, "network", DATA_IPV4);
+    expect(new Set(applied.map((each) => each.options.approvedHash)).size).toBe(1);
     expect(w.touched).toEqual([]);
   });
 
@@ -415,7 +422,9 @@ describe.skipIf(!git)("one more run after each place the move can break off", ()
     const { fetch } = w.deps;
     const down = { yes: true };
     w.deps.fetch = async (input, init) =>
-      down.yes ? new Response("bad gateway", { status: 502 }) : fetch(input, init);
+      down.yes && w.engine.dnsServer()?.ipv4 === w.newServer.ipv4
+        ? new Response("bad gateway", { status: 502 })
+        : fetch(input, init);
     await expect(w.settle()).rejects.toThrow("does not serve the app yet");
     expect((await planOf(w)).retarget?.step).toBe("switched");
     const early = await caught(finish(w));
@@ -462,6 +471,7 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
     w.services.portainer = portainerServices(w.hosts.docker(PORTAINER));
     w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
     w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+    w.deps.env.OPSCREW_GHCR_READ_TOKEN = fakeSecret("github-token", "ghcr read token");
     // Nothing builds the app for a Portainer, so it starts with the version recorded last.
     await writePromotion(w.paths, {
       digest: `sha256:${"a".repeat(64)}`,
@@ -471,7 +481,7 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
       services: ["db"],
     });
     crashOn(w, "point deploy secrets");
-    await broken(w, {
+    const stopped = await broken(w, {
       ...w.lose,
       to: "portainer",
       portainer: {
@@ -485,6 +495,7 @@ describe.skipIf(!git)("going back, and an old server that comes back", () => {
       },
       portainerAddress: { ipv4: NEW_IPV4 },
     });
+    expect(stopped).toContain("interrupted");
     expect((await planOf(w)).retarget?.step).toBe("created");
     expect(await abort(w)).toMatchObject({ step: "aborted", done: true });
     expect(w.github.secrets.get("OPSCREW_HOST")).toBe(OLD_IPV4);

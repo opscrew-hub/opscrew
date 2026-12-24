@@ -505,9 +505,9 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
 
     const given = m.context();
     const code = await run(given, ...args, "--yes", "--approve", hash, "--confirm", "app");
-    expect(code, given.errors).toBe(0);
+    // It stops again on purpose, at the new server's plan, which has a hash of its own.
+    expect(code, given.errors).toBe(1);
     expect((await plan()).retarget).toMatchObject({ lost: { proof: "silent" }, empty: ["db"] });
-    // The new server's plan is a plan of its own: it stops with its own hash.
     expect(m.engine.applied).toEqual([]);
     const create = hashOf(given.output);
     expect(create).toHaveLength(64);
