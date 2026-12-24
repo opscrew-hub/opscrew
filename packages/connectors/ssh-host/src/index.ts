@@ -783,8 +783,7 @@ export {
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
-export { type ListedServer, listedServerText, serversNotAskedFor } from "./pool-empty";
-export { POOL_REHEARSAL_FILE, POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
+export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 export { hasPoolRelease, poolRehearsed, rehearsalOf } from "./pool-rehearsal";
 export {
   hasPoolProgram,

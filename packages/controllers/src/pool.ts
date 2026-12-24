@@ -23,12 +23,16 @@ import { z } from "zod";
 
 const text = z.string().min(1).max(100);
 
+/** A pool's own id (`ServerPoolOptions.poolId`): what makes a server at the provider this pool's. */
+export const PoolIdSchema = z.string().regex(/^[0-9a-f]{12}$/);
+
 /** The approved bounds (`.controllers/pool.json`), whose hash is in root's drop-in. */
 export const PoolRecipeSchema = z.strictObject({
   schemaVersion: z.literal(1),
   controller: z.literal("pool"),
   app: text,
   environment: text,
+  poolId: PoolIdSchema,
   provider: text,
   location: text,
   /** Whether the provider bills each started hour whole. */

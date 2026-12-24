@@ -8,10 +8,6 @@
  * it until the list is empty, and only then removes the credential and the program. When something is
  * left it fails and removes nothing: the program goes on by itself, and the same step finishes later.
  *
- * The program finds the pool's servers by the app's labels, which another project of the user may have
- * too. So while nothing on `app` ever asked for one, the step deletes only those that the approval named
- * as the lost `app`'s own, and leaves any other ({@link serversNotAskedFor}).
- *
  * The settings of the copies go too, which a credential rotation that has begun still reads. So the step
  * refuses while one is unfinished, unless the whole app goes. What it writes or deletes of the copies'
  * files is under the app's lock, like everything else that changes them.
@@ -43,16 +39,11 @@ import {
   APP_LOCK_FNS,
   EMPTY_POOL_FN,
   EMPTY_POOL_SEC,
-  LISTED_SERVERS_RE,
   LOCK_WITHIN_SEC,
-  listedServersParam,
-  listedServerText,
-  NOT_ASKED_FN,
   poolEmptyParams,
   SCALING_WAITS_FN,
   STOP_CREATED_FN,
   STOP_CREATED_SEC,
-  serversNotAskedFor,
 } from "./pool-empty";
 import { POOL_REHEARSAL_FILE, POOL_SLOTS_FILE } from "./pool-files";
 import { buildScript } from "./shell";
@@ -84,10 +75,6 @@ const PoolRemovalParamsSchema = z.strictObject({
   shared: z.boolean(),
   /** The app itself goes next, so an unfinished rotation of its credentials doesn't matter. */
   wholeApp: z.literal(true).optional(),
-  /** What it may delete although nothing on `app` asked for it: `<name>/<server's id>`, or `-` as the id. */
-  earlier: z.string().regex(LISTED_SERVERS_RE).optional(),
-  /** The approval says that it deletes no server, as what the provider lists isn't known to be the app's. */
-  leaves: z.literal(true).optional(),
 });
 
 /** Whether `app` has the program that makes and deletes servers on demand. */
@@ -98,13 +85,12 @@ export function hasPoolProgram(facts: AutoscaleFacts | undefined, app: string): 
 /**
  * The step that takes `app`'s servers on demand away, or undefined when nothing of a pool is there. The
  * settings of its copies alone count too: a removal that was cut off leaves them, or a deploy that
- * started before it. `wholeApp`: the app itself goes next. `earlierServers`: the caller knows that what
- * the provider lists, though nothing on `app` asked for it, is this app's, from before `app` was made anew.
+ * started before it. `wholeApp`: the app itself goes next.
  */
 export function poolRemovalStep(
   facts: AutoscaleFacts | undefined,
   app: string,
-  options: { wholeApp?: boolean | undefined; earlierServers?: boolean | undefined } = {},
+  options: { wholeApp?: boolean | undefined } = {},
 ): HostStep | undefined {
   const pool = facts?.pool;
   if (pool === undefined) return undefined;
@@ -114,39 +100,29 @@ export function poolRemovalStep(
   const token = pool.tokens?.includes(app) === true;
   if (!program && !left && !token && pool.timers[app] !== true) return undefined;
   const drop = poolDropInPath(app);
-  const elsewhere = Object.keys(pool.files).some(
+  const others = Object.keys(pool.files).some(
     (path) => path !== drop && path.endsWith(".service.d/recipe.conf"),
   );
   const names = pool.recipes?.[app]?.slots ?? [];
-  const listed = program ? serversNotAskedFor(facts, app) : [];
-  const earlier = options.earlierServers === true ? listed : [];
-  const texts = listed.map(listedServerText).join(", ");
-  const others = listed.length > earlier.length;
   return {
     id: "pool",
-    title: others
-      ? `Remove the program that makes ${app}'s servers on demand`
-      : program
-        ? `Delete ${app}'s servers on demand and remove the program that makes them`
-        : left
-          ? `Remove what is left on app of ${app}'s servers on demand`
-          : `Delete the credential of ${app}'s on-demand pool from app`,
+    title: program
+      ? `Delete ${app}'s servers on demand and remove the program that makes them`
+      : left
+        ? `Remove what is left on app of ${app}'s servers on demand`
+        : `Delete the credential of ${app}'s on-demand pool from app`,
     scope: "app",
     state: "change",
-    reason: others
-      ? `Removes the program, its timer and the pool's credential. No server was ever made from here. The provider has ${texts} with the names of this app and its environment, which another project of yours may have made, so that is left as it is.`
-      : program
-        ? `${earlier.length === 0 ? "" : `From before app was made anew the provider still has ${texts}. `}Stops the copies on the servers made on demand${names.length === 0 ? "" : ` (at most ${names.join(", ")})`}, has the program delete every server, address and disk of the pool at the provider, and waits until the provider's list is empty. Only then it removes the program, its timer and the pool's credential. If anything is left, they stay and the program goes on trying.`
-        : left
-          ? "The program that made them isn't there any more. OpsCrew removes what is left there: its recipe, its credential, and the settings that the copies ran with. Nothing uses them. If the program's last list says that a server may still exist, nothing is removed."
-          : "An earlier version of OpsCrew put it there. No server was made with it, and nothing uses it.",
+    reason: program
+      ? `Stops the copies on the servers made on demand${names.length === 0 ? "" : ` (at most ${names.join(", ")})`}, has the program delete every server, address and disk of the pool at the provider, and waits until the provider's list is empty. Only then it removes the program, its timer and the pool's credential. If anything is left, they stay and the program goes on trying.`
+      : left
+        ? "The program that made them isn't there any more. OpsCrew removes what is left there: its recipe, its credential, and the settings that the copies ran with. Nothing uses them. If the program's last list says that a server may still exist, nothing is removed."
+        : "An earlier version of OpsCrew put it there. No server was made with it, and nothing uses it.",
     params: {
       remove: true,
       app,
-      shared: (program || recipe) && !elsewhere,
+      shared: (program || recipe) && !others,
       ...(options.wholeApp === true ? { wholeApp: true } : {}),
-      ...(earlier.length === 0 ? {} : { earlier: listedServersParam(earlier) }),
-      ...(others ? { leaves: true } : {}),
     },
   };
 }
@@ -171,8 +147,6 @@ export function planPoolRemoval(options: {
   facts: AutoscaleFacts | undefined;
   /** The app itself goes next ({@link poolRemovalStep}). */
   wholeApp?: boolean | undefined;
-  /** What the provider lists already is this app's ({@link poolRemovalStep}). */
-  earlierServers?: boolean | undefined;
 }): HostPlan | undefined {
   const step = poolRemovalStep(options.facts, AppNameSchema.parse(options.app), options);
   if (step === undefined) return undefined;
@@ -235,7 +209,7 @@ export function poolRemovalStepScripts(step: HostStep): StepScripts {
   if (!parsed.success) {
     throw new OpsCrewError("INVALID_INPUT", 'The "pool" removal step is invalid.');
   }
-  const { app, shared, wholeApp, earlier, leaves } = parsed.data;
+  const { app, shared, wholeApp } = parsed.data;
   const sharedParams = { SHARED: shared ? "yes" : "no", SHARED_FILES: SHARED_FILES.join(" ") };
   if (app === undefined) return sharedFilesScripts(sharedParams);
   const ctrl = controllersDir(app);
@@ -243,8 +217,6 @@ export function poolRemovalStepScripts(step: HostStep): StepScripts {
     ...sharedParams,
     ...poolEmptyParams(app),
     APPS_DIR,
-    EARLIER: earlier ?? "",
-    LEAVES: leaves === true ? "yes" : "no",
     WHOLE_APP: wholeApp === true ? "yes" : "no",
     APP_HOLD: `${APPS_DIR}/${app}/${HOLD_FILE}`,
     SET_DIR: `${ctrl}/created`,
@@ -265,7 +237,7 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
     apply: buildScript(
       "pool.remove.apply",
       params,
-      `${FAIL_FN}${RESTORE_SCALED_FN}${APP_LOCK_FNS}${ROTATION_BEGAN_FN}${EMPTY_POOL_FN}${NOT_ASKED_FN}${STOP_CREATED_FN}${LEAVE_TRAFFIC_FN}use_recipe "$APP"
+      `${FAIL_FN}${RESTORE_SCALED_FN}${APP_LOCK_FNS}${ROTATION_BEGAN_FN}${EMPTY_POOL_FN}${STOP_CREATED_FN}${LEAVE_TRAFFIC_FN}use_recipe "$APP"
 [ ! -L "$ctrl" ] || fail "$ctrl must not be a symlink."
 [ ! -L "$APP_LOCK" ] || fail "$APP_LOCK must not be a symlink."
 if { [ -e "$DROPIN_FILE" ] || [ -e "$SET_DIR" ]; } && rotation_began; then
@@ -274,72 +246,51 @@ fi
 ${SCALING_WAITS_FN}before="Nothing was removed:"
 if [ ! -e "$DROPIN_FILE" ]; then
   # Without its program nothing here can look at the provider or delete anything.
-  if [ -e "$SLOTS_FILE" ] && ! never_asked && ! pool_free "$SLOTS_FILE"; then
+  if [ -e "$SLOTS_FILE" ] && ! pool_free "$SLOTS_FILE"; then
     fail "The program for servers on demand isn't on app any more, but .controllers/${POOL_SLOTS_FILE} says that servers may exist. Nothing was removed. Put the pool back in the plan and run provision, then remove it again"
   fi
 else
   stop_scaling
-  others=""
-  if never_asked; then
-    if ! run_pool; then
-      scale_again
-      what_is_left
-      fail "app couldn't ask your provider what the pool has, so nothing was removed\${WHY:+. $WHY}"
-    fi
-    if ! pool_free "$SLOTS_FILE" "$BOOT"; then others=$(not_approved); fi
-    if [ -n "$others" ] && [ -n "$EARLIER" ]; then
-      scale_again
-      fail "Your provider has $others with the names of this app, which you didn't approve, so nothing was deleted. Run this again: it shows what is there now"
-    fi
-  elif [ "$LEAVES" = yes ]; then
+  POOL_NAMES=$({ ${POOL_NAMES_SED} "$POOL_RECIPE" 2>/dev/null; sed -n 's/^\\([a-z][a-z0-9-]*\\) [a-z]* .*$/\\1/p' "$SLOTS_FILE" 2>/dev/null; } | sort -u)
+  if ! leave_traffic; then
     scale_again
-    fail "Another run asked for a server on demand after this plan was made, so nothing was removed. Run this again: it shows what is there now"
+    fail "A deploy, a snapshot or another command is at work on app, so no server was deleted. Nothing was changed. Try again in a few minutes"
   fi
-  if [ -n "$others" ] || [ "$LEAVES" = yes ]; then
-    [ -z "$others" ] || note "Your provider has $others with the names of this app and its environment. No server was ever made from here, so OpsCrew left that as it is: another project of yours may have made it. If nothing needs it, delete it there: it costs money."
-    before="The program for servers on demand is off, but"
-  else
-    POOL_NAMES=$({ ${POOL_NAMES_SED} "$POOL_RECIPE" 2>/dev/null; sed -n 's/^\\([a-z][a-z0-9-]*\\) [a-z]* .*$/\\1/p' "$SLOTS_FILE" 2>/dev/null; } | sort -u)
-    if ! leave_traffic; then
-      scale_again
-      fail "A deploy, a snapshot or another command is at work on app, so no server was deleted. Nothing was changed. Try again in a few minutes"
-    fi
-    if [ "$TOLD" = yes ]; then
-      drain
-    elif [ -e "$ctrl/${FRONT_DUE_FILE}" ]; then
-      note "The web copies on servers made on demand couldn't be taken out of the traffic first, so a few requests may have failed when they stopped."
-    fi
-    stop_created
-    # With the lock: the start of a copy that has it now would ask for its server again after this.
-    if ! take_lock; then
-      scale_again
-      fail "Another command kept the app's lock for ${LOCK_WITHIN_SEC / 60} minutes after the copies on the servers on demand had stopped, so no server was deleted. Run this again in a few minutes"
-    fi
-    if rotation_began; then
-      leave_lock
-      scale_again
-      fail "A ${POOL_ROTATION_TEXT} of $APP began while the copies on the servers on demand stopped, so no server was deleted. Finish the rotation or undo it, then run this again"
-    fi
-    write_wanted "remove 1 $BOOT"
-    # An install that still tries a server sees it, and leaves the rest to this.
-    rm -f "$ctrl/${POOL_REHEARSAL_FILE}"
+  if [ "$TOLD" = yes ]; then
+    drain
+  elif [ -e "$ctrl/${FRONT_DUE_FILE}" ]; then
+    note "The web copies on servers made on demand couldn't be taken out of the traffic first, so a few requests may have failed when they stopped."
+  fi
+  stop_created
+  # With the lock: the start of a copy that has it now would ask for its server again after this.
+  if ! take_lock; then
+    scale_again
+    fail "Another command kept the app's lock for ${LOCK_WITHIN_SEC / 60} minutes after the copies on the servers on demand had stopped, so no server was deleted. Run this again in a few minutes"
+  fi
+  if rotation_began; then
     leave_lock
-    if empty_pool; then
-      # Whatever goes on, no request goes to a server that is gone.
-      leave_traffic || true
-      before="${POOL_EMPTIED_TEXT}, but"
-    else
-      scale_again
-      what_is_left
-      # The provider's reason comes last: a long message is cut at its end.
-      fail "The servers on demand aren't all gone\${LEFT:+: $LEFT}. Their program and credential stay on app, and it goes on deleting them every minute\${WHY:+. $WHY}"
-    fi
+    scale_again
+    fail "A ${POOL_ROTATION_TEXT} of $APP began while the copies on the servers on demand stopped, so no server was deleted. Finish the rotation or undo it, then run this again"
   fi
-  # A computer that didn't see this reads it here, once the program and the token are gone.
-  tmp=$(mktemp "$ctrl/.gone.XXXXXX")
-  echo gone > "$tmp"
-  chmod 0644 "$tmp"
-  mv -f "$tmp" "$ctrl/${POOL_GONE_FILE}"
+  write_wanted "remove 1 $BOOT"
+  # An install that still tries a server sees it, and leaves the rest to this.
+  rm -f "$ctrl/${POOL_REHEARSAL_FILE}"
+  leave_lock
+  if empty_pool; then
+    # Whatever goes on, no request goes to a server that is gone.
+    leave_traffic || true
+    # A computer that didn't see this reads it here, once the program and the token are gone.
+    tmp=$(mktemp "$ctrl/.gone.XXXXXX")
+    echo gone > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$ctrl/${POOL_GONE_FILE}"
+    before="${POOL_EMPTIED_TEXT}, but"
+  else
+    scale_again
+    what_is_left
+    # The provider's reason comes last: a long message is cut at its end.
+    fail "The servers on demand aren't all gone\${LEFT:+: $LEFT}. Their program and credential stay on app, and it goes on deleting them every minute\${WHY:+. $WHY}"
+  fi
 fi
 systemctl disable --now --quiet "$TIMER_NAME" 2>/dev/null || true
 systemctl stop "$SERVICE_NAME" 2>/dev/null || true

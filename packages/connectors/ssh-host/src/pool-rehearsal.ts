@@ -7,12 +7,9 @@
  * not under the first load.
  *
  * `opscrew-pool@<app>` makes and deletes the server, as it does for the scaling controller, which isn't
- * there yet or waits. This step only asks for it in `pool.wanted`.
- *
- * What the provider lists before that has the app's labels, and nothing else says whose it is: another
- * project of the user may have the same names. So the step deletes it only when an earlier try left its
- * mark, or when the approval named it by its id as the lost `app`'s own ({@link serversNotAskedFor}). Any
- * other stops the step.
+ * there yet or waits. This step only asks for it in `pool.wanted`. The program lists and deletes only
+ * what carries the pool's id, so what is there before the try is the pool's too: an earlier try left it,
+ * or it is from before `app` was made anew. Then it is deleted first.
  *
  * It costs money while it exists, so nothing may leave it behind. The step deletes it however the try
  * ends, also when the connection to it is lost. For a step that is killed, or a server that restarts,
@@ -32,19 +29,15 @@ import {
   APP_LOCK_FNS,
   EMPTY_POOL_FN,
   EMPTY_POOL_SEC,
-  LISTED_SERVERS_RE,
   LOCK_WITHIN_SEC,
-  listedServersParam,
-  listedServerText,
-  NOT_ASKED_FN,
   POOL_RUN_SEC,
   poolEmptyParams,
   SCALING_WAITS_FN,
   STOP_CREATED_FN,
   STOP_CREATED_SEC,
   STOP_ONE_SEC,
-  serversNotAskedFor,
 } from "./pool-empty";
+import { POOL_REHEARSAL_FILE } from "./pool-files";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import { AppNameSchema, type DesiredAutoscale, type HostStep } from "./types";
@@ -91,6 +84,20 @@ function tryCostText(
   return `${cost} It costs more only if your provider doesn't delete it or app goes off meanwhile.`;
 }
 
+/**
+ * What the provider had of the pool at the program's last look, for people. The try deletes it first:
+ * while nothing scales yet, no copy of the app that serves is on it.
+ */
+function leftBeforeText(facts: AutoscaleFacts | undefined, app: string): string {
+  const scales = facts?.instances.some((one) => one.app === app && one.timer.active) === true;
+  const listed = scales ? [] : (facts?.pool?.listed?.[app] ?? []);
+  if (listed.length === 0) return "";
+  const names = listed.map(({ name, id }) =>
+    id === undefined ? `what is left of ${name}` : `${name} (id ${id})`,
+  );
+  return `First it deletes what your provider still has of this pool, with addresses and disks, as that costs money: ${names.join(", ")}. `;
+}
+
 /** The start of a line that says how far the step is ({@link ApplyOptions.onProgress}). */
 export const HOST_PROGRESS_PREFIX = "opscrew.progress=";
 
@@ -106,8 +113,6 @@ const RehearsalParamsSchema = z.strictObject({
     .regex(/^[a-z][a-z0-9-]*\/\d+\.\d+\.\d+\.\d+( [a-z][a-z0-9-]*\/\d+\.\d+\.\d+\.\d+)*$/),
   healthPath: z.string().startsWith("/").optional(),
   host: z.string().min(1).optional(),
-  /** What it deletes first, from before `app` was made anew: `<name>/<server's id>`, or `-` as the id. */
-  earlier: z.string().regex(LISTED_SERVERS_RE).optional(),
 });
 
 /** Whether a server was made, ran `app` and was deleted, where the recipe has its servers. */
@@ -150,15 +155,11 @@ export function rehearsalOf(desired: DesiredAutoscale):
   };
 }
 
-/**
- * The step that tries one server; undefined for copies on servers that stay. `earlier`: the caller knows
- * that what the provider lists already is this app's, from before `app` was made anew.
- */
+/** The step that tries one server; undefined for copies on servers that stay. */
 export function poolRehearsalStep(
   facts: AutoscaleFacts | undefined,
   app: string,
   desired: DesiredAutoscale,
-  options: { earlier?: boolean | undefined } = {},
 ): HostStep | undefined {
   const tries = rehearsalOf(desired);
   const { pool } = desired;
@@ -166,7 +167,6 @@ export function poolRehearsalStep(
   const { service, servers, serverType, hourlyPrice } = tries;
   const inPlace = poolRehearsed(facts, app, pool);
   const web = "copies" in desired ? desired : undefined;
-  const earlier = options.earlier === true && !inPlace ? serversNotAskedFor(facts, app) : [];
   return {
     id: "pool-rehearsal",
     title: `Try one server on demand: make it (${serverType} at ${pool.provider} in ${pool.location}), start ${service === "app" ? app : `${app}'s worker ${service}`} there, check it and delete it`,
@@ -174,7 +174,7 @@ export function poolRehearsalStep(
     state: inPlace ? "in-place" : "change",
     reason: inPlace
       ? "A server was made there, ran the app and was deleted."
-      : `${earlier.length === 0 ? "" : `First it deletes what the provider still has from before app was made anew, with addresses and disks, as that costs money: ${earlier.map(listedServerText).join(", ")}. `}${tryCostText(hourlyPrice, pool.startedHours)} This shows that the pool's credential can make and delete servers, that a new one reaches app over the private network, and that this release starts there. ${service === "app" ? "It gets no request of a visitor." : `The worker may do a few of its jobs there, and ends them before the server is deleted.`} Scaling is only turned on when all of it worked. The server is deleted however the try ends, also if this computer loses its connection to app.`,
+      : `${leftBeforeText(facts, app)}${tryCostText(hourlyPrice, pool.startedHours)} This shows that the pool's credential can make and delete servers, that a new one reaches app over the private network, and that this release starts there. ${service === "app" ? "It gets no request of a visitor." : `The worker may do a few of its jobs there, and ends them before the server is deleted.`} Scaling is only turned on when all of it worked. The server is deleted however the try ends, also if this computer loses its connection to app.`,
     params: {
       app,
       provider: pool.provider,
@@ -187,7 +187,6 @@ export function poolRehearsalStep(
             healthPath: web.healthCheckPath,
             ...(web.primaryHost === undefined ? {} : { host: web.primaryHost }),
           }),
-      ...(earlier.length === 0 ? {} : { earlier: listedServersParam(earlier) }),
     },
   };
 }
@@ -269,49 +268,29 @@ done
 if in_the_way; then fail "No server was tried, as $WAY. Run this again once that is over"; fi
 [ -f "$ctrl/created/image" ] || fail "No server was tried: app has no release for one yet. Merge OpsCrew's pull request, let it deploy, then run this again"
 
-BUSY="Another run of OpsCrew is trying a server on demand right now. Run this again once it is done, which can take more than two hours"
-exec 5< "$DROPIN_FILE"
-flock -n 5 || fail "$BUSY"
 # With the program's lock, which only then looks at the mark: no run of it sees a mark that nobody holds.
-program_waits() {
-  exec 8< "$POOL_LOCK"
-  flock -w ${LOCK_WITHIN_SEC} 8 || fail "The program for servers on demand is still at work. No server was tried. Run this again in a few minutes"
-}
-hold_mark() {
-  exec 6<> "$MARK_FILE"
-  chmod 0644 "$MARK_FILE"
-  flock -n 6 || fail "$BUSY"
-  touch -c "$MARK_FILE"
-}
-program_waits
+exec 8< "$POOL_LOCK"
+flock -w ${LOCK_WITHIN_SEC} 8 || fail "The program for servers on demand is still at work. No server was tried. Run this again in a few minutes"
 left_over=no
-if [ -e "$MARK_FILE" ]; then left_over=yes; hold_mark; fi
+if [ -e "$MARK_FILE" ]; then left_over=yes; fi
+exec 6<> "$MARK_FILE"
+chmod 0644 "$MARK_FILE"
+flock -n 6 || fail "Another run of OpsCrew is trying a server on demand right now. Run this again once it is done, which can take more than two hours"
 exec 8<&-
+touch -c "$MARK_FILE"
 ${SCALING_WAITS_FN}trap scale_again EXIT
 if [ "$timer_was" = active ]; then stop_scaling; fi
 
 LEFT="" WHY=""
 if ! run_pool; then
   what_is_left
+  if [ "$left_over" = no ]; then rm -f "$MARK_FILE"; fi
   fail "No server was tried, as app couldn't ask your provider what the pool has\${WHY:+. $WHY}"
 fi
-if ! pool_free "$SLOTS_FILE" "$BOOT"; then left=yes; else left=no; fi
-if [ "$left" = yes ] && [ "$left_over" = no ]; then
+if ! pool_free "$SLOTS_FILE" "$BOOT"; then
   # The scaling controller has servers there: this credential made them, and they run the app.
-  if [ "$timer_was" = active ] && ! never_asked; then done_with; exit 0; fi
-  others=$(not_approved)
-  if [ -n "$others" ]; then
-    fail "No server was tried. Your provider has $others with the names of this app and its environment, and nothing on app made that: another project of yours may have. Nothing was deleted"
-  fi
-fi
-# From here on the program deletes whatever it lists once nobody holds this.
-if [ "$left_over" = no ]; then
-  program_waits
-  hold_mark
-  exec 8<&-
-fi
-if [ "$left" = yes ]; then
-  if [ "$left_over" = yes ]; then say "Deleting what an earlier try left behind."; else say "Deleting what is left from before app was made anew."; fi
+  if [ "$left_over" = no ] && [ "$timer_was" = active ]; then done_with; exit 0; fi
+  say "Deleting what is left from an earlier try, or from before app was made anew."
   if ! clean_up; then still_there ""; fi
 fi
 
@@ -432,7 +411,7 @@ export function poolRehearsalStepScripts(step: HostStep): StepScripts {
   ) {
     throw new OpsCrewError("INVALID_INPUT", 'The "pool-rehearsal" step is invalid.');
   }
-  const { app, provider, location, service, servers, healthPath, host, earlier } = parsed.data;
+  const { app, provider, location, service, servers, healthPath, host } = parsed.data;
   const params = {
     ...poolEmptyParams(app),
     APPS_DIR,
@@ -443,8 +422,8 @@ export function poolRehearsalStepScripts(step: HostStep): StepScripts {
     SERVERS: servers,
     HEALTH_PATH: healthPath ?? "",
     PRIMARY_HOST: host ?? "",
-    EARLIER: earlier ?? "",
     POOL_LOCK: `${controllersDir(app)}/${POOL_LOCK_FILE}`,
+    MARK_FILE: `${controllersDir(app)}/${POOL_REHEARSAL_FILE}`,
     DONE_FILE: rehearsedFile(app),
   };
   const done = `[ "$(head -n 1 "$DONE_FILE" 2>/dev/null)" = "$PROVIDER $LOCATION" ]`;
@@ -457,7 +436,7 @@ export function poolRehearsalStepScripts(step: HostStep): StepScripts {
     apply: buildScript(
       "pool-rehearsal.apply",
       params,
-      `${FAIL_FN}${APP_WAITS_FNS}${LOOK_FNS}${APP_LOCK_FNS}${EMPTY_POOL_FN}${NOT_ASKED_FN}${STOP_CREATED_FN}${END_FNS}${MAIN}`,
+      `${FAIL_FN}${APP_WAITS_FNS}${LOOK_FNS}${APP_LOCK_FNS}${EMPTY_POOL_FN}${STOP_CREATED_FN}${END_FNS}${MAIN}`,
     ),
     verify: buildScript(
       "pool-rehearsal.verify",
@@ -465,10 +444,10 @@ export function poolRehearsalStepScripts(step: HostStep): StepScripts {
       `${FAIL_FN}${done} || fail "No server on demand was tried for $APP." 5`,
     ),
     doing: `trying a server on demand for ${app}`,
-    // Three waits for a lock and one more run of the program at the start, what an earlier try left, both
+    // Two waits for a lock and one more run of the program at the start, what an earlier try left, both
     // waits with what each may begin right before its end, the health check, and the end.
     timeoutMs:
-      (4 * LOCK_WITHIN_SEC +
+      (3 * LOCK_WITHIN_SEC +
         POOL_RUN_SEC +
         2 * (STOP_CREATED_SEC + LOCK_WITHIN_SEC + EMPTY_POOL_SEC) +
         MADE_WITHIN_SEC +

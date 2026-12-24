@@ -1762,8 +1762,6 @@ export interface PlanAutoscaleOptions {
   only?: "pool" | undefined;
   /** The pool's credential, when this plan puts it on `app` too: its step comes before the pool's. */
   credential?: string | undefined;
-  /** The try deletes what the provider lists already, by name and id (`serversNotAskedFor`): it is this app's. */
-  earlierServers?: boolean | undefined;
 }
 
 /** Builds a standalone hash-bindable {@link HostPlan} installing, updating, or removing `autoscale`. */
@@ -1779,7 +1777,7 @@ export function planAutoscale(options: PlanAutoscaleOptions): HostPlan {
     // Then one server is made and deleted again, before the controller can ask for any.
     options.only === "pool" || desired === undefined
       ? undefined
-      : poolRehearsalStep(options.facts, options.app, desired, { earlier: options.earlierServers }),
+      : poolRehearsalStep(options.facts, options.app, desired),
     options.only === "pool"
       ? undefined
       : autoscaleStep(options.facts, options.app, desired, options.planCopies),
