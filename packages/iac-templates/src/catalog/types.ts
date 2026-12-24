@@ -146,7 +146,9 @@ export interface SecretRotation {
   /**
    * The commands that make the new value work, with `OPSCREW_OLD` the value the service has and
    * `OPSCREW_NEW` the one it gets; those of several secrets (Garage's key) use no value. Empty in
-   * `restart` mode.
+   * `restart` mode. Without an {@link SecretRotation.undo}, an undo runs them with the two swapped,
+   * also when they never ran or were cut off: they work whichever of the two the service has, and
+   * change nothing when it has `OPSCREW_NEW` already.
    * @throws OpsCrewError `INVALID_INPUT` where the service can't rotate as planned (Garage's key
    * when the plan keeps no bucket there).
    */
@@ -157,8 +159,9 @@ export interface SecretRotation {
    * The commands that put the old value back before `finish`, wherever the rotation stopped, where
    * `begin` and `finish` with `OPSCREW_OLD` and `OPSCREW_NEW` swapped would not: Garage's key,
    * which is named rather than given, and MySQL's passwords, whose retained old one makes the
-   * swapped `begin` skip and its `finish` discard it. Then the service is created again from its
-   * old env file. Undefined for every other secret.
+   * swapped `begin` skip and its `finish` discard it. It takes the values as `begin` does
+   * (`OPSCREW_OLD` the one to put back), and changes nothing when `begin` never ran. Undefined for
+   * every other secret.
    */
   undo?: (ctx: ServiceContext) => RotationStep[];
 }
