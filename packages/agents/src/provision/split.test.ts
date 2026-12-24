@@ -121,7 +121,7 @@ function cloudHosts(facts: Record<string, HostFacts>) {
     inspected,
     applies,
     adapter: {
-      async inspect(remote: RemoteExec, options?: { rootImage: string }) {
+      async inspect(remote: RemoteExec, options?: { rootImage?: string }) {
         inspected.push({ host: remote.host, rootImage: options?.rootImage ?? "" });
         return facts[remote.host] ?? cloudFacts();
       },
