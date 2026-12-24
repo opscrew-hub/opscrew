@@ -4,6 +4,7 @@ import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeGitHub, testPlan } from "../testing";
 import {
+  accessTokenPauseHash,
   clearDeployPause,
   type DeployPause,
   deployPauseOf,
@@ -214,8 +215,9 @@ describe("a rotation's pause in words", () => {
 
   it("a pause no rotation on this computer names is a rotation begun on another computer", async () => {
     const w = await world();
-    expect(await rotationWindowText(w.deps, " --env prod", HASH)).toBe(ELSEWHERE);
+    expect(await rotationWindowText(w.deps, w.plan, " --env prod", HASH)).toBe(ELSEWHERE);
     const error = await rotationPauseRefusal(w.deps, {
+      plan: w.plan,
       environment: "prod",
       pause: { reason: "rotation", since: SINCE, hash: HASH },
       flags: " --env prod",
@@ -230,15 +232,37 @@ describe("a rotation's pause in words", () => {
     });
   });
 
+  it("an Access token's pause names its own command, which has no --undo", async () => {
+    const w = await world();
+    const { environment } = w.deps.paths;
+    const hash = accessTokenPauseHash(environment, w.plan.app.name);
+    const window =
+      "the Cloudflare Access token's rotation: `opscrew rotate access-token --env prod` ends it";
+    expect(await rotationWindowText(w.deps, w.plan, " --env prod", hash)).toBe(window);
+    const error = await rotationPauseRefusal(w.deps, {
+      plan: w.plan,
+      environment: "prod",
+      pause: { reason: "rotation", since: SINCE, hash },
+      flags: " --env prod",
+      why: "so it waits. Nothing was changed.",
+      command: "opscrew promote --to prod",
+    });
+    expect(error.message).toContain(window);
+    expect(error.hint).toBe(
+      "Finish the rotation first, then run `opscrew promote --to prod` again.",
+    );
+  });
+
   it("a whole-server restore's pause is the restore's window, which its command ends", async () => {
     const w = await world();
     const restore = { server: "shop-prod-20261108" };
     const window =
       "a whole-server restore's window: `opscrew restore --server shop-prod-20261108 --env prod` ends it";
-    expect(await rotationWindowText(w.deps, " --env prod", HASH, restore)).toBe(window);
+    expect(await rotationWindowText(w.deps, w.plan, " --env prod", HASH, restore)).toBe(window);
     const pause = { reason: "rotation" as const, since: SINCE, hash: HASH, restore };
     const refusal = (command?: string) =>
       rotationPauseRefusal(w.deps, {
+        plan: w.plan,
         environment: "prod",
         pause,
         flags: " --env prod",
@@ -255,6 +279,7 @@ describe("a rotation's pause in words", () => {
   it("without a command to run again, the hint says the rotation's end resumes the deploys", async () => {
     const w = await world();
     const error = await rotationPauseRefusal(w.deps, {
+      plan: w.plan,
       environment: "prod",
       pause: { reason: "rotation", since: SINCE, hash: HASH },
       flags: "",

@@ -163,7 +163,10 @@ instead of `/srv/apps` and `/srv/edge`. OpsCrew never runs it as root.
   it is promoted, the image of the environment it is promoted from), by the rules above. When it
   pulls that image, its build, components and port come from that environment's plan. A promoted
   environment always pulls it, under emulation on another CPU: promotion runs its source's exact
-  image, so `provision` refuses `target.image: local-build` for it.
+  image, so `provision` refuses `target.image: local-build` for it. When that environment's server
+  went back to an earlier release by its
+  [crash-loop rollback](rollback.md#automatic-rollback-on-a-crash-loop), this computer gets that
+  earlier one; when the server can't be asked, `provision` warns and takes the last one deployed there.
 - **With the [local runner](runners.md#the-local-runner)**, an environment that follows a branch
   runs its own image: its workflow builds it on GitHub on each push, labels it `opscrew-<env>`, and
   the runner deploys it here. Its build, components and port come from its own design. Until its

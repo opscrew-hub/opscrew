@@ -550,6 +550,14 @@ export function valuesOnlyRollout(plan: DeployPlan): boolean {
 }
 
 /**
+ * True when a values-only rollout could deploy a release the server's crash-loop rollback took back
+ * (#557): the rollout takes the image `opscrew-<env>` names, which that rollback doesn't move.
+ */
+export function valuesOnlyMayGoBack(plan: DeployPlan): boolean {
+  return valuesOnlyRollout(plan) && plan.scaling?.crashLoopRollback !== undefined;
+}
+
+/**
  * True, in an environment that follows a branch, in a run that deploys a digest without a build
  * (an expression): {@link DEPLOYS_DIGEST}, or a values-only rollout given the running image's
  * digest by the `changes` job, when the image reads nothing changed since its commit. A workflow

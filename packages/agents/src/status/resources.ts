@@ -36,6 +36,7 @@ import { gitClient, portainerClientFor } from "../shared";
 import { createdCopiesLeftOut } from "../shared/created-copies";
 import { detectProjectGitPlatform } from "../shared/git-platform";
 import { connectOwnServer } from "../shared/own-server";
+import { asAdmin, sections } from "../shared/server-output";
 import { hasExtraServers } from "../shared/servers";
 import { deployShell } from "./certificates";
 import { containerService, oneShotServices, plannedComponents } from "./components";
@@ -137,31 +138,6 @@ export function serverFiguresCommand(project: string): string {
     `if [ -n "$ids" ]; then echo '${MARK}stats'; docker stats --no-stream --format '{{json .}}' $ids; echo '${MARK}inspect'; docker inspect --format '${INSPECT_FORMAT}' $ids; fi`,
     "true",
   ].join("; ");
-}
-
-/**
- * `command` as root where the admin login of the user's own server can be (it is root, or has
- * passwordless sudo), else as the login itself, as the host adapter's inspection runs it.
- */
-function asAdmin(command: string): string {
-  const quoted = shellQuote(command);
-  return `if [ "$(id -u)" = 0 ]; then sh -c ${quoted}; elif sudo -n true 2>/dev/null </dev/null; then sudo -n sh -c ${quoted}; else sh -c ${quoted}; fi`;
-}
-
-/** The output's non-empty lines under each mark (`==opscrew-figures:<part>`, or `mark`), by part. */
-export function sections(stdout: string, mark = MARK): Map<string, string[]> {
-  const found = new Map<string, string[]>();
-  let current: string[] | undefined;
-  for (const raw of stdout.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line.startsWith(mark)) {
-      current = [];
-      found.set(line.slice(mark.length), current);
-    } else if (line !== "") {
-      current?.push(line);
-    }
-  }
-  return found;
 }
 
 const Count = z.coerce.number().int().nonnegative();
@@ -390,7 +366,7 @@ async function figuresOver(
       },
     );
   }
-  const parts = sections(result.stdout);
+  const parts = sections(result.stdout, MARK);
   const server = parseServer(parts);
   const oneShot = oneShotServices(plan);
   const containers = parseContainers(

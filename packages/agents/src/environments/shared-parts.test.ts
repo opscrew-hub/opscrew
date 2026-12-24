@@ -21,6 +21,8 @@ import {
   type PromoteWorldOptions,
   promoteWorld,
 } from "../promote/__fixtures__/world";
+import { recordServerAddress } from "../shared";
+import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import {
   createTestPhaseDeps,
   euCatalog,
@@ -29,6 +31,7 @@ import {
   nextPostgresFacts,
   ownPlan,
   ScriptedRunner,
+  SERVER_IPV4,
   type TestPhaseDepsOptions,
 } from "../testing";
 import { addEnvironment } from "./add";
@@ -114,7 +117,7 @@ const promoteTo = (world: PromoteWorld, target: string) =>
 
 /** GHCR's labels in the promote world, as design reads them. */
 const labelsOf = (world: PromoteWorld): Pick<RunDesignOptions, "registry"> => ({
-  registry: { taggedDigest: async (tag) => world.github.tags.get(tag) },
+  registry: { image: "ghcr.io/acme/shop", taggedDigest: async (tag) => world.github.tags.get(tag) },
 });
 
 describe("the shared parts follow the image (FR-1539)", () => {
@@ -207,6 +210,56 @@ describe("the shared parts follow the image (FR-1539)", () => {
     expect(prod.warnings).toContain(
       "The prod environment keeps the service cache, which staging's plan no longer has: prod does not run staging's image yet, and the image it runs may still use it. Once `opscrew promote --to prod` has deployed staging's image, the next `opscrew design --env prod` removes it.",
     );
+  });
+
+  it("keeps it after either's crash-loop rollback, whatever the labels say (#557)", async () => {
+    const { world, design } = await promotionFirst({
+      dev: DB_ONLY,
+      staging: WITH_CACHE,
+      prod: WITH_CACHE,
+    });
+    world.github.tags.set("opscrew-staging", DEV_IMAGE);
+    const paths = environmentPaths(world.deps.paths, "staging");
+    const plan = await readArtifact("plan", paths.files.plan);
+    await world.writePlan("staging", withCrashLoop(plan));
+    await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
+    const server = new CrashLoopServer(DEV_IMAGE);
+    server.goBack(DEV_IMAGE, digestOf("older"));
+    const kept = await design("staging", { ...labelsOf(world), remote: server.remote });
+    expect(names(kept.plan)).toEqual(["db", "cache"]);
+    expect(kept.warnings.join("\n")).toContain("staging's crash-loop rollback went back from");
+
+    server.exitCode = 255;
+    const unread = await design("staging", { ...labelsOf(world), remote: server.remote });
+    expect(names(unread.plan)).toEqual(["db", "cache"]);
+    expect(unread.warnings.join("\n")).toContain("OpsCrew cannot tell whether staging runs");
+  });
+
+  it("keeps it after the source's rollback, and after both went back to one release (#557)", async () => {
+    for (const both of [false, true]) {
+      const { world, design } = await promotionFirst({
+        dev: DB_ONLY,
+        staging: WITH_CACHE,
+        prod: WITH_CACHE,
+      });
+      world.github.tags.set("opscrew-staging", DEV_IMAGE);
+      const servers = new Map<string, CrashLoopServer>();
+      for (const [name, ipv4] of [
+        ["dev", SERVER_IPV4],
+        ["staging", "203.0.113.99"],
+      ] as const) {
+        const paths = environmentPaths(world.deps.paths, name);
+        await world.writePlan(name, withCrashLoop(await readArtifact("plan", paths.files.plan)));
+        await recordServerAddress(paths, { ipv4 });
+        const server = new CrashLoopServer(DEV_IMAGE);
+        if (both || name === "dev") server.goBack(DEV_IMAGE, digestOf("older"));
+        servers.set(ipv4, server);
+      }
+      const remote = (host: string) => (servers.get(host) as CrashLoopServer).remote(host);
+      const kept = await design("staging", { ...labelsOf(world), remote });
+      expect(names(kept.plan)).toEqual(["db", "cache"]);
+      expect(kept.warnings.join("\n")).toContain("crash-loop rollback went back from");
+    }
   });
 
   describe("keeps the service when it cannot tell which image the environment runs", () => {
