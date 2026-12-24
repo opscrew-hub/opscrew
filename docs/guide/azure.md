@@ -68,18 +68,36 @@ and `target.choices` in `opscrew/plan.yaml`:
 - Another preset (`--option`) or another `compute` comes with a compute of its own, so the settings of the
   old one don't count any more. The rest stay.
 - When a kept setting doesn't fit any more, `design` stops and names it.
-- A deployed app keeps its compute with its sizes, and its database's size, also when OpsCrew's own
-  choice is another now, or it would pick another preset. `design` says so and names the `--set` that
-  changes it. Another compute deletes the service that runs now, with its address at Azure, and the app is
-  down until its next deploy.
-- A preset that you choose yourself (`--option`) isn't held back like that: it can change a deployed app's
-  compute and its database's size. `design` warns you and says what changes from what to what. Between
-  `azure-production-ha` and the others, the database's backups also change between one region and two,
-  which Azure does only for a new database: it would be made anew, **without its data**. `design` says that
-  too, and `--set database.geoRedundantBackup=false` (or `true`) keeps the backups, and the database, as
-  they are.
 - A plan from before OpsCrew kept this list has the settings in its values, and `design` reads them
   there.
+
+**A deployed app keeps what it is deployed with** until you choose something else, also when OpsCrew's own
+choice is another now, or it would pick another preset: its compute with its sizes and zone redundancy,
+its database's size, standby and backups, its cache's size and high availability, its storage's
+replication and its days of logs. `design` says what it kept and names the `--set` that changes it. A
+standby for the database (`--set database.zoneRedundant=true`) doesn't bring backups in a second region to
+one that has none, because that would delete the database.
+
+What you choose yourself, with `--set` or another preset (`--option`), isn't held back. `design` compares
+it with what is deployed and warns you each time until you apply it, and the approval of `provision` says
+the same from the infrastructure's plan, whatever caused it. Most warnings name the `--set` that leaves
+the app as it is:
+
+- **The database is deleted with its data** when its backups change between one region and two
+  (`database.geoRedundantBackup`, and `azure-production-ha` or back), when it opens or closes to the
+  internet, when it moves to another network, or when the app no longer has a database: Azure does the
+  first three only for a new server. OpsCrew can't copy the data out on Azure yet, so copy it yourself
+  first, with `pg_dump` or `mysqldump` from a machine in the app's network. The backups go with the
+  server, also those of `opscrew snapshot`. Azure can often
+  [restore a deleted server](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/how-to-restore-deleted-server)
+  for five days, and doesn't promise it.
+- **The app is made anew,** with another address at Azure and down until its next deploy, on another
+  compute, and on Container Apps also when zone redundancy changes (`azure-production-ha` or back) or the
+  app moves to another network.
+- **The cache, the storage, the Key Vault, the container registry or the logs** are named too when a plan
+  deletes them, with what is in them.
+- **What gets smaller** is named with both values: a size, the database's standby or its days of backups,
+  the cache's second copy, the storage's copy in another region, the days of logs.
 
 **A deployed app stays in its region, its Azure subscription and its resource group,** where its network
 and data are. OpsCrew can't move it to another one yet: `design` refuses `--set region=<region>`, and
@@ -144,7 +162,7 @@ After a value changes in the Key Vault, start a deploy: the app gets the new val
 kind of compute.
 
 - **Database:** OpsCrew makes a database `app` and a login `opscrew`, sets that login's password after
-  the apply, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
+  the apply, also on a server that replaces an earlier one, and gives the app `DATABASE_URL`. The password is in no plan and in no state. The app's
   managed identity can sign in without a password too, as before.
 - **Connections to the database are encrypted when the app's driver does it** from what OpsCrew gives
   it. Then the database refuses any other. Where OpsCrew can't make the driver use TLS (an app with
@@ -352,16 +370,18 @@ At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by
 find both records in the zone with the values Azure gave, whoever wrote them, and keep the binding in
 the first plan. When the domain goes, OpsCrew removes `custom-domain.tf` and says so, and the same
 run's plan shows the binding's removal for your approval.
-A run that replaces the Container Apps environment or the app (a region change, for example) can
-fail its first apply on the binding, because the new app has no domain yet; the next run binds it again
-on its own.
+An app that moves to another compute, or is made anew, gets its binding in the second plan too: until
+OpsCrew has changed the domain's records, the domain points at the old app, and Azure makes no
+certificate for the new one.
 
 If your DNS isn't on Cloudflare, OpsCrew lists the records for you to create yourself. It can't tell a
 root domain (`example.com`) from a subdomain there, so for a Container App it also lists the `A`
 record to the environment's IP to create instead of the `CNAME` when the domain is the root. App
 Service at a root domain needs an `A` record to the app's inbound IP address, which you create
 outside Cloudflare yourself. Once the records are in place, turn on the binding with
-`npx opscrew design --set compute.customDomain=true`.
+`npx opscrew design --set compute.customDomain=true`. When the app then moves to another compute, or is
+made anew, `provision` leaves the binding out and says so: change the records to the new ones it lists and
+run it again.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
 Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. The infrastructure plan is saved too: `--approve` with its hash applies exactly the plan you reviewed, without planning again. A hash whose plan was already applied plans afresh, and that new plan needs its own approval.
