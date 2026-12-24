@@ -963,6 +963,19 @@ export function otherActiveApps(apps: HostFacts["apps"], app: string): AppRecord
   return readableRecords(apps).filter((record) => record.app !== app && record.state === "active");
 }
 
+/**
+ * Whether an app takes part in the way the apps on its server are served (spec 108, D4): it serves
+ * the web, or has public ports, so callers use the server's own address. An app with neither, such
+ * as a bot or a worker, fits every way of serving. `web` is `false` only for an app that serves no
+ * web, in its record (`AppRecord.web`), its host plan and the first app's description alike.
+ */
+export function takesPartInServing(app: {
+  web?: boolean | undefined;
+  publicPorts?: readonly string[] | undefined;
+}): boolean {
+  return app.web !== false || (app.publicPorts?.length ?? 0) > 0;
+}
+
 /** What a plan assumes about the other apps (`HostPlan.otherApps`): by name, sorted. */
 export function assumedApps(others: readonly AppRecord[]): { app: string; deployKey: string }[] {
   return others

@@ -2787,7 +2787,7 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
 /**
  * A second app's refusals before any change, each naming the other app: the reserved name, the
  * first app's name, a name OpsCrew reads as a preview (`<other>-pr-<n>`) of the first app or of a
- * recorded app, an app with web on a first app with none, then what {@link claimFindings} finds
+ * recorded app, then what {@link claimFindings} finds
  * over the records and the first app's description as if it were one (its hostnames, its public
  * and LinuxGSM ports, how it is served, whether it serves the web, and an app without a domain),
  * for the app's hostnames and its public and LinuxGSM ports (feature 094).
@@ -2808,7 +2808,9 @@ function secondAppConflicts(
     new RegExp(`^${other}-pr-[1-9][0-9]{0,5}$`).test(desired.app),
   );
   if (previewOf !== undefined) found.push(findings.previewName(desired.app, previewOf));
-  // The first app has no record: its plan describes it, its LinuxGSM ports among its ports.
+  // The first app has no record: its plan describes it. The LinuxGSM ports it keeps for itself
+  // are apart from its public ones, which decide whether it takes part in the way of serving.
+  const publicPorts = first.publicPorts ?? [];
   const firstRecord = appRecord({
     app: first.app,
     projectId: "",
@@ -2817,16 +2819,14 @@ function secondAppConflicts(
     services: [],
     memoryMb: first.memoryMb,
     deployKey: "",
-    publicPorts: [...(first.publicPorts ?? []), ...(first.linuxGsmPorts ?? [])],
+    publicPorts,
+    loopbackPorts: (first.linuxGsmPorts ?? []).filter((port) => !publicPorts.includes(port)),
     web: first.web,
   });
   const apps =
     desired.app === first.app
       ? facts.apps
       : [...facts.apps, { name: first.app, record: firstRecord }];
-  const web = webOf(desired);
-  // Neither the first app's cloud firewall nor its server's ufw opens the web ports (Later).
-  if (first.web === false && web !== false) found.push(findings.firstAppWithoutWeb(first.app));
   const claim = {
     app: desired.app,
     projectId: desired.projectId,
@@ -2834,7 +2834,7 @@ function secondAppConflicts(
     hostnames: desired.hostnames,
     publicPorts: desired.publicPorts,
     linuxGsmPorts: desired.linuxGsmPorts,
-    web,
+    web: webOf(desired),
   };
   found.push(...claimFindings(apps, [], claim, findings, nativeGames(facts)));
   return found.length > before ? "See the findings." : undefined;

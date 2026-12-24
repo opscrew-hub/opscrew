@@ -7,7 +7,7 @@ import {
   runnerDir,
   TUNNEL_APP_PORT,
 } from "./constants";
-import { type HostFacts, otherActiveApps, readableRecords } from "./facts";
+import { type HostFacts, otherActiveApps, readableRecords, takesPartInServing } from "./facts";
 import { DOCKER_POOLS, hostAddress } from "./network";
 import type { AccessMode, HomeMode, HostFinding } from "./types";
 
@@ -67,8 +67,9 @@ export function damagedRecords(
  * or next to it an app with web and without a domain (it answers every name on port 80, so it
  * must be alone; an app with no web, `web: false`, holds no port 80 and is skipped on both sides,
  * feature 094), or an access mode other than theirs (the apps share the firewall, and each mode
- * needs its own stance: open, Cloudflare only, or closed), or a `home` other than theirs (at home
- * or not, and over which address families). `games`: the apps with a native LinuxGSM game on the
+ * needs its own stance: open, Cloudflare only, or closed; an app that serves no web and has no
+ * public ports fits each of them and is skipped on both sides, {@link takesPartInServing}), or a
+ * `home` other than theirs (at home or not, and over which address families). `games`: the apps with a native LinuxGSM game on the
  * server, whose record without `web` predates 094, so its finding says to provision it again.
  */
 export function claimFindings(
@@ -121,7 +122,12 @@ export function claimFindings(
       );
     }
   }
-  const differs = others.find((record) => record.access !== null && record.access !== claim.access);
+  const differs = takesPartInServing(claim)
+    ? others.find(
+        (record) =>
+          takesPartInServing(record) && record.access !== null && record.access !== claim.access,
+      )
+    : undefined;
   if (differs?.access) {
     found.push(findings.accessModeConflict(differs.app, differs.access, claim.access));
   }
@@ -392,19 +398,13 @@ export function hostFindings(command: string) {
     appWithoutDomain: (app: string): HostFinding => ({
       code: "no-domain-shared",
       message: `The OpsCrew app "${app}" on this server has no domain, so it answers every request on port 80, and another app cannot share the server with it.`,
-      hint: `Give "${app}" a domain (opscrew interview and opscrew provision in its project), or use another server for this app, ${rerun}.`,
+      hint: `Give "${app}" a domain (opscrew interview and opscrew provision in its project), or use another server for this app, ${rerun}. If "${app}" serves no web (a bot or a worker), run opscrew provision again in its project instead: an older OpsCrew wrote its record, which doesn't say so.`,
     }),
     /** A native game's record written before records said whether an app serves the web (094). */
     gameRecordWithoutWeb: (app: string): HostFinding => ({
       code: "no-domain-shared",
       message: `The OpsCrew app "${app}" on this server is a native game without a domain, but its record was written by an older OpsCrew and doesn't say that it serves no web, so OpsCrew reads it as a site that answers every request on port 80, which another app cannot share the server with.`,
       hint: `Run opscrew provision again in the project of "${app}", which rewrites its record, ${rerun}.`,
-    }),
-    /** A second app with web on a server whose first app serves none (094, FR-9423). */
-    firstAppWithoutWeb: (first: string): HostFinding => ({
-      code: "first-app-no-web",
-      message: `This app serves the web, and "${first}", the app whose server this is, serves none: neither its cloud firewall nor this server's firewall opens ports 80 and 443 there.`,
-      hint: `Give this app a server of its own (opscrew interview), or share a server whose first app serves the web, ${rerun}.`,
     }),
     tunnelProjectTaken: (project: string): HostFinding => ({
       code: "tunnel-project-taken",

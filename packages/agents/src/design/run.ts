@@ -202,8 +202,10 @@ import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
 import { releaseText, runningRelease } from "../shared/running-release";
+import { servesWeb } from "../shares/first-app";
 import type { OtherAppsServices } from "../shares/guard";
 import { firstAppSharedPorts } from "../shares/ports";
+import type { ServingThere } from "../shares/serving";
 import { vercelAdditions } from "./additions";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
@@ -286,6 +288,7 @@ import {
 import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
+  besidePortsText,
   buildOwnServerOption,
   hostServerNote,
   mayHavePublicIpv4,
@@ -531,14 +534,27 @@ export interface OwnServerDesignInput {
 /** What design reads of a server to move a native game's ports: its topology, never a credential. */
 export type GameHostFacts = GamePortFacts & Pick<HostFacts, "apps" | "linuxGsm">;
 
-/** A second app's server as design reads it ({@link OwnServerDesignInput.shares}). */
-export interface SharedServerDesignInput {
+/** The server a second app joins, as its fit is checked (`requireSecondAppFits`). */
+export interface SharedServerFitInput {
   /** The first app's plan, from its repository folder on this computer. */
   first: DeployPlan;
   /** The server as the deploy login inspected it, root through Docker: the other apps' records. */
   facts: HostFacts;
   /** That login: the host plan design looks ahead at describes its port and host key. */
   session: OwnServerSession;
+}
+
+/** A second app's server as design reads it ({@link OwnServerDesignInput.shares}). */
+export interface SharedServerDesignInput extends SharedServerFitInput {
+  /**
+   * What decides how a website is served there (feature 108); absent when nothing does, so the app
+   * is served as on a server of its own, behind Cloudflare's proxy or with DNS only.
+   */
+  there?: ServingThere;
+  /** The app's own plan keeps its Cloudflare domain on DNS only; counts only without `there`. */
+  dnsOnly?: true;
+  /** The reverse proxy every website there shares; absent while none runs. */
+  edge?: EdgeProxy;
 }
 
 export interface DesignResult {
@@ -873,6 +889,12 @@ async function ownServerAccess(
     return "dns-only";
   }
   if (input?.serving !== undefined) return input.serving;
+  // A second app no other app there decides for: as on a server OpsCrew creates for it alone.
+  if (input?.shares !== undefined) {
+    return hasCloudflareDomain(requirements) && input.shares.dnsOnly !== true
+      ? "proxy"
+      : "dns-only";
+  }
   if (input?.access === "tunnel") return "tunnel";
   const recorded = await serverAnswers(deps, requirements);
   const home = recorded?.home !== undefined;
@@ -969,7 +991,17 @@ async function priceOwnServer(
     ...(agent === undefined ? {} : { agent }),
     ...(previews === undefined ? {} : { previewCap: previews.cap }),
     ...(previews?.host === undefined ? {} : { previewHost: previews.host }),
-    ...(first === undefined ? {} : { shares: sharedServerOption(first, input?.apps ?? []) }),
+    ...(first === undefined
+      ? {}
+      : {
+          shares: sharedServerOption(
+            first,
+            input?.apps ?? [],
+            noWeb === undefined
+              ? { proxied: serving === "proxy", there: input?.shares?.there }
+              : undefined,
+          ),
+        }),
     ...(extraDiskGb === undefined || extraDiskGb <= 0 ? {} : { extraDiskGb }),
   });
   for (const warning of own.warnings) warn(warning);
@@ -1468,9 +1500,7 @@ async function priceOptions(
     previous === undefined ||
     isServerlessProvider(previous.target.provider) ||
     isHostingTarget(previous.target)
-      ? ownServer?.shares === undefined
-        ? "caddy"
-        : edgeProxy(ownServer.shares.first)
+      ? (ownServer?.shares?.edge ?? "caddy")
       : edgeProxy(previous);
   // The app's server holds what plan.yaml does not place on another server.
   const components = {
@@ -1928,9 +1958,9 @@ async function design(
   const flags = await commandFlags(paths.root, name, paths.app);
   // A server OpsCrew creates is served as one the user owns (ADR 0029, D15).
   if (inputs.requirements.provider === "own" || setsUpByHostPlan(inputs.requirements.provider)) {
-    // A second app is served as the app whose server it shares is (plan 7., step 3).
+    // A second app is served as the websites on the server it shares are (plan 7., step 3).
     if (noWeb === undefined && ownServer?.shares !== undefined) {
-      requireSharedServing(ownServer.shares.first, inputs.requirements, flags);
+      requireSharedServing(ownServer.shares, inputs.requirements, flags);
     }
     // A tunnel without a Cloudflare domain cannot be provisioned: stop before writing anything.
     const serving = await ownServerAccess(
@@ -2628,7 +2658,11 @@ async function design(
   const shaped =
     shares !== undefined
       ? withGamePortOffset(
-          sharedPlan(atHome, shares.first, previous !== undefined && "edge" in previous.target),
+          sharedPlan(
+            atHome,
+            shares.first,
+            previous !== undefined && "edge" in previous.target ? undefined : shares.edge,
+          ),
           shares,
           `opscrew design${flags}`,
         )
@@ -2667,8 +2701,8 @@ async function design(
           },
         }),
   });
-  if (shares !== undefined) {
-    requireSharedEdge(plan, shares.first, {
+  if (shares?.edge !== undefined && (servesWeb(plan) || servesWeb(shares.first))) {
+    requireSharedEdge(plan, shares.first.app.name, shares.edge, {
       planFile: toPosixRelative(paths.root, paths.files.plan),
       flags,
     });
@@ -2700,10 +2734,13 @@ async function design(
   } else if (chosen.target.provider === "own" && mail === undefined) {
     // On the user's own server, its memory must hold this app next to the other OpsCrew apps,
     // and the previews another environment runs there.
+    // The first website brings the reverse proxy: an app without one counts it only while a
+    // website runs there (feature 108).
+    const noWebThere =
+      shares === undefined ||
+      (ownServer?.apps ?? []).every((app) => app.name === plan.app.name || app.proxy === false);
     const ownEdgeMb =
-      noWeb !== undefined && (shares === undefined || webProcessOf(shares.first) === undefined)
-        ? 0
-        : edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan));
+      noWeb !== undefined && noWebThere ? 0 : edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan));
     const memory = ownServerMemory(
       chosen.target.memoryGb * 1024,
       appMemoryMb(onApp),
@@ -3136,6 +3173,13 @@ async function design(
   // A server at home: the address found, the router's lines, the terms and the updater's token.
   const homeLines = (home?.lines ?? []).map(say);
   for (const line of homeLines) reporter.info(line);
+  // A website next to an app with public ports: why it is served with DNS only (feature 108).
+  const beside = shares?.there;
+  const sharedSiteLines =
+    beside?.why === "ports" && servesWeb(plan)
+      ? [say(`This site is served with DNS only: ${besidePortsText(beside.app)}.`)]
+      : [];
+  for (const line of sharedSiteLines) reporter.info(line);
   const headroom = memoryHeadroom(serverMb, onAppMb + (sharedPreviews?.memoryMb ?? 0), edgeMb);
   if (!ownsServer && !noServer && mail === undefined && headroom.low) {
     warn(lowHeadroomText(chosen.target.serverType, headroom.free));
@@ -3266,6 +3310,7 @@ async function design(
       ...snapshotLines,
       ...placementLines,
       ...homeLines,
+      ...sharedSiteLines,
       ...supplyLines,
       ...additionLines,
       ...checkLines,

@@ -499,6 +499,7 @@ export {
   readableRecords,
   runnerOf,
   type StorageDevice,
+  takesPartInServing,
   tunnelOf,
   type UptimeReportFacts,
 } from "./facts";

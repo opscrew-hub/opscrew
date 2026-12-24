@@ -125,6 +125,7 @@ import {
   type FirstAppView,
   firstAppView,
   hostDescription,
+  servesWeb,
 } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
@@ -452,7 +453,7 @@ export async function desiredHost(
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
-    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps, plan)));
+    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
   if (plan.mailServer !== undefined) {
     // mailcow is its own web server and firewall manager: the server's setup opens nothing for it.
     return {
@@ -473,6 +474,8 @@ export async function desiredHost(
     services: plan.services.filter((service) => service.enabled).map((service) => service.name),
     memoryMb: appMemoryMb(plan),
     access: run.target.access,
+    // A bot, a worker or a game: its record says so, and the firewall opens no web ports for it.
+    ...(servesWeb(plan) ? {} : { web: false as const }),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
     ...(linuxGsmPorts.length > 0 ? { linuxGsmPorts } : {}),
@@ -501,19 +504,17 @@ export async function desiredHost(
 }
 
 /**
- * The first app of the second app `plan` (of `deps.paths`), read through its reference
- * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it, which compares
- * the two apps' web and games.
+ * The first app of the second app of `deps.paths`, read through its reference
+ * (`own.shares`, its folder or the server's facts) as {@link firstAppView} reads it.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no reference, or from
  * `firstAppView`.
  */
 async function readFirst(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
-  plan: DeployPlan,
 ): Promise<FirstAppView> {
   const ref = await readShares(deps.paths);
   if (ref === undefined) throw sharesUnknown();
-  return firstAppView(deps, ref, plan);
+  return firstAppView(deps, ref);
 }
 
 /**
