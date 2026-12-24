@@ -958,15 +958,16 @@ describe("the game-server agent's config-edit", () => {
       expect(read(`game-data/${ini}`)).toBe(text);
     });
 
-    it.each(["[S]\nName=old\nX={\nOther=1\n}\n", "[S]\n; {\nName=old\n"])(
-      "leaves %j, whose lines continue, as it is",
-      async (text) => {
-        const reply = await send(text, "new");
-        expect(reply.ok).toBe(false);
-        expect(reply.error).toContain("has continued lines");
-        expect(read(`game-data/${ini}`)).toBe(text);
-      },
-    );
+    it.each([
+      "[S]\nName=old\nX={\nOther=1\n}\n",
+      "[S]\n; {\nName=old\n",
+      "[S]\nX={ // }\nName=old\n",
+    ])("leaves %j, whose lines continue, as it is", async (text) => {
+      const reply = await send(text, "new");
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("has continued lines");
+      expect(read(`game-data/${ini}`)).toBe(text);
+    });
 
     it("still sets a plain value beside braces that close on their line", async () => {
       expect(await send('[S]\nName=old\nX={1}\nY="{"\n', "[EU] A | B")).toMatchObject({ ok: true });

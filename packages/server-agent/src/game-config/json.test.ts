@@ -137,22 +137,29 @@ describe("the JSON adapter", () => {
       }
     });
 
-    it("refuses, never throws, a patch of a file nested as deep as the parser takes", () => {
-      const nested = (depth: number) =>
-        encode(`{"x": 1, "d": ${"[".repeat(depth)}${"]".repeat(depth)}}`);
-      // The deepest the parser took in this search; the stack's limit varies from run to run.
-      let doc = parsed(nested(1));
-      let low = 1;
-      let high = 200_000;
-      while (low < high) {
-        const middle = Math.ceil((low + high) / 2);
-        const result = jsonAdapter.parse(nested(middle));
-        if (isConfigRefusal(result)) high = middle - 1;
-        else [low, doc] = [middle, result];
+    it("takes 200 levels, and refuses one more with its line", () => {
+      for (const [open, close] of [
+        ["[", "]"],
+        ['{"a":', "}"],
+      ] as const) {
+        const nested = (depth: number) =>
+          encode(`{"x": 1,\n"d": ${open.repeat(depth)}1${close.repeat(depth)}}`);
+        const out = jsonAdapter.patch(parsed(nested(199)), new Map([["/x", 2]]), [int("/x")]);
+        expect(out instanceof Uint8Array).toBe(true);
+        expect(jsonAdapter.parse(nested(200))).toEqual({ code: "unsupported-content", line: 2 });
       }
-      const field = int("/x");
-      const out = jsonAdapter.patch(doc, new Map([["/x", 2]]), [field]);
-      expect(out instanceof Uint8Array || out.code === "unsupported-content").toBe(true);
+    });
+
+    it("refuses very long runs of spaces and very many escapes as too-large", () => {
+      for (const text of [
+        `{"a": 1${" ".repeat(16_001)}}`,
+        `{"a":${"\t ".repeat(8_001)}1}`,
+        `{"a": "${"\\n".repeat(16_001)}"}`,
+      ]) {
+        expect(jsonAdapter.parse(encode(text))).toEqual({ code: "too-large" });
+      }
+      const fine = `{"a": 1,${" ".repeat(15_000)}\n${" ".repeat(15_000)}"b": "${"\\n".repeat(15_000)}"}`;
+      expect("code" in jsonAdapter.parse(encode(fine))).toBe(false);
     });
 
     it("refuses bytes that aren't UTF-8 and a file over 1 MiB", () => {

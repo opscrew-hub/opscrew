@@ -272,17 +272,27 @@ describe("the names no format grants", () => {
     ...["onUserConnected", "onUserDisconnected", "onUserKicked", "doubleIdDetected"],
     ...["onHackedData", "onUnsignedData", "onDifferentData", "regularCheck", "REGULARCHECK"],
     ...["onPlayerJoinAttempt", "OnAutoSelectRole", "OnPlayerSelectRole", "onuserconnected"],
-    "onSomethingNew",
+    ...["onSomethingNew", "Onfoo", "ONfoo", "oNfoo", "OnFoo"],
   ])("grants the armacfg event handler %s, which holds code, only for reading", (name) => {
     expect(issues("armacfg", [int(`/${name}`, { access: "read" })])).toEqual([]);
     expect(issues("armacfg", [int(`/${name}`)])).toEqual([
       expect.stringMatching(/which holds code the game server runs.*set access: read, or drop/),
     ]);
-    expect(issues("armacfg", [int("/online"), int("/onlineMode")])).toEqual([]);
+    expect(issues("armacfg", [int("/online"), int("/onlineMode"), int("/onesync")])).toEqual([]);
   });
 
   it("checks only an XML field's last element for a port's or a location's name", () => {
     expect(issues("xml", [int("/path/port/maxplayers/@value")])).toEqual([]);
+  });
+
+  it("checks a megabyte of any letters quickly", () => {
+    for (const unit of ["A", "Aa", "aA", "AAAa"]) {
+      const name = unit.repeat(Math.floor(2 ** 20 / unit.length));
+      const start = performance.now();
+      expect(isSecretGameConfigKey(name), unit).toBe(false);
+      expect(issues("json", [int(`/${name}`)]).length, unit).toBeLessThan(2);
+      expect(performance.now() - start, unit).toBeLessThan(5000);
+    }
   });
 
   it("refuses every console command as a cvars setting, in any letter case", () => {

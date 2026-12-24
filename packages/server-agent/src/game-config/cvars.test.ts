@@ -235,6 +235,18 @@ describe("a command with `global.` in front", () => {
   });
 });
 
+it("takes a setting with `global.` in front and one without for the same", () => {
+  for (const pointer of ["/hostname", "/global.hostname"]) {
+    expect(reads("hostname A\nglobal.hostname B\n", [string(pointer)])).toEqual(["<ambiguous>"]);
+    expect(patch("Global.hostname A\nhostname B\n", string(pointer), "C")).toEqual({
+      code: "ambiguous",
+    });
+    expect(reads("global.hostname B\n", [string(pointer)])).toEqual(["B"]);
+    expect(reads("say global.hostname\nhostname B\n", [string(pointer)])).toEqual(["<ambiguous>"]);
+  }
+  expect(patch("global.hostname A\n", string("/hostname"), "C")).toBe("global.hostname C\n");
+});
+
 describe("a missing setting", () => {
   it.each([
     ["", "sv_lan 1\n"],

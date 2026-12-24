@@ -29,13 +29,35 @@ const long = (
   return head + units.join("") + tail;
 };
 
-/** Per format: a field to set, files that hold too much, and files the agent must take. */
-const CASES: [GameConfigFormat, string, string[], string[]][] = [
+/** `depth` levels of `open` and `close` around a 1, in an object with `z`. */
+const nested = (open: string, close: string, depth: number) =>
+  `{"z":1,"a":${open.repeat(depth)}1${close.repeat(depth)}}`;
+
+/**
+ * Per format: a field to set, files that hold too much, files the agent must take, and files that
+ * are refused for another reason.
+ */
+const CASES: [GameConfigFormat, string, string[], string[], string[]?][] = [
   [
     "json",
     "/z",
-    [full("1,", '{"z":1,"b":[', "1]}"), full("{},", '{"z":1,"b":[', "1]}"), full("[],", "[")],
-    [long((name, value) => `"${name}":"${value}",`, "{", '"z":1}')],
+    [
+      ...[full("1,", '{"z":1,"b":[', "1]}"), full("{},", '{"z":1,"b":[', "1]}"), full("[],", "[")],
+      ...[
+        full(" ", '{"z":1', "}"),
+        full("\t", '{"z":1,"b":', "1}"),
+        full(" ", '{"z":1,"b":[', "1]}"),
+      ],
+      ...[full("\\n", '{"z":1,"b":"', '"}'), full('\\"', '{"', '":1,"z":1}')],
+    ],
+    [
+      long((name, value) => `"${name}":"${value}",`, "{", '"z":1}'),
+      ...[full("/", '{"', '":1,"z":1}'), full("\n  ", '{"z":1', "}"), nested("[", "]", 190)],
+    ],
+    [
+      ...[nested("[", "]", 2_000), nested('{"a":', "}", 2_000)],
+      ...[nested("[", "]", 250_000), nested('{"a":', "}", 150_000)],
+    ],
   ],
   [
     "ini",
@@ -47,7 +69,12 @@ const CASES: [GameConfigFormat, string, string[], string[]][] = [
   [
     "properties",
     "/z",
-    [full("\n", "z=1\n"), full("a\n", "z=1\n"), full("\\\n", "z=1\n")],
+    [full("\n", "z=1\n"), full("a\n", "z=1\n"), full("\\\n", "z=1\n")].concat(
+      ["\\u0041", "\\:", "\\\\", "\\n"].flatMap((unit) => [
+        full(unit, "z=1\na="),
+        full(unit, "z=1\n"),
+      ]),
+    ),
     [long((name, value) => `${name}=${value}\n`, "z=1\n")],
   ],
   [
@@ -69,12 +96,18 @@ const CASES: [GameConfigFormat, string, string[], string[]][] = [
     [
       long((name, value) => `<${name}>${value}</${name}>`, '<s z="1">', "</s>"),
       full("&amp;", '<s z="1"><a>', "</a></s>"),
+      ...["A", "&#65;"].map((unit) => full(unit, '<s z="1"><p a="', '"/></s>')),
+      ...["aA", "Pw"].map((unit) => full(unit, '<s z="1"><p a="', '"/></s>')),
     ],
   ],
   [
     "yaml",
     "/z",
-    [full("a:\n", "z: 1\n"), full("#\n", "z: 1\n")],
+    [
+      ...[full("a:\n", "z: 1\n"), full("#\n", "z: 1\n")],
+      ...["\\n", "\\u0041", '\\"'].map((unit) => full(unit, 'z: 1\na: "', '"')),
+      full("''", "z: 1\na: '", "'"),
+    ],
     [
       long((name, value) => `${name}: ${value}\n`, "z: 1\n"),
       full("1,", "z: 1\nb: [", "1]\n"),
@@ -84,7 +117,9 @@ const CASES: [GameConfigFormat, string, string[], string[]][] = [
   [
     "armacfg",
     "/z",
-    [full("a=1;", "z=1;\n"), full("class a{};", "z=1;\n"), full("//\n", "z=1;\n")],
+    [full("a=1;", "z=1;\n"), full("class a{};", "z=1;\n"), full("//\n", "z=1;\n")].concat(
+      full('""', 'z=1;\na="', '";'),
+    ),
     [long((name, value) => `${name}=${value};\n`, "z=1;\n"), full("1,", "z=1;\nb[]={", "1};\n")],
   ],
   [
@@ -96,13 +131,17 @@ const CASES: [GameConfigFormat, string, string[], string[]][] = [
   [
     "toml",
     "/z",
-    [full("[a]\n", "z=1\n"), full("[a.b.c.d.e.f.g.h.i.j.k]\n", "z=1\n")],
+    [full("[a]\n", "z=1\n"), full("[a.b.c.d.e.f.g.h.i.j.k]\n", "z=1\n")].concat(
+      ["\\n", "\\u0041"].map((unit) => full(unit, 'z=1\na="', '"')),
+    ),
     [long((name, value) => `${name} = "${value}"\n`, "z=1\n"), full("1,", "z=1\nb=[", "1]\n")],
   ],
   [
     "lua",
     "/s/z",
-    [full("a=1,", "s={z=1,", "}"), full("{},", "s={z=1,", "}"), full("1,", "s={z=1,", "}")],
+    [full("a=1,", "s={z=1,", "}"), full("{},", "s={z=1,", "}"), full("1,", "s={z=1,", "}")].concat(
+      ["\\n", "\\\\"].map((unit) => full(unit, 's={z=1,a="', '"}')),
+    ),
     [long((name, value) => `${name}="${value}",\n`, "s={z=1,\n", "}\n")],
   ],
 ];
@@ -130,10 +169,10 @@ for (const { file, format, pointer } of cases) {
 describe("the Docker agent's heap and its config adapters", () => {
   it.each(CASES)(
     "is enough for any %s file of up to 1 MiB",
-    async (format, pointer, over, fits) => {
+    async (format, pointer, over, fits, refused = []) => {
       const root = (await tempDir("opscrew-game-config-heap-")).replaceAll("\\", "/");
       mkdirSync(join(root, "data"));
-      const files = [...over, ...fits].map((text, index) => {
+      const files = [...over, ...fits, ...refused].map((text, index) => {
         expect(Buffer.byteLength(text)).toBeLessThanOrEqual(SIZE);
         const file = `${format}-${index}.txt`;
         writeFileSync(join(root, "data", file), text);
@@ -153,6 +192,9 @@ describe("the Docker agent's heap and its config adapters", () => {
       expect(run.stdout.trim().split("\n")).toEqual([
         ...over.map((_, index) => `${format}-${index}.txt too-large`),
         ...fits.map((_, index) => `${format}-${over.length + index}.txt ok`),
+        ...refused.map(
+          (_, index) => `${format}-${over.length + fits.length + index}.txt unsupported-content`,
+        ),
       ]);
       expect([run.status, run.stderr]).toEqual([0, ""]);
     },

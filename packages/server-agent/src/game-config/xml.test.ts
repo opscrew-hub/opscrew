@@ -264,6 +264,32 @@ describe("which element a pointer names", () => {
     }
   });
 
+  it("isn't sensitive for a word that says how a server is listed", () => {
+    for (const file of [
+      '<server visibility="Private" slots="8"/>',
+      '<server type="private" slots="8"/>',
+      '<server access="private" motd="Keys" mode="session" slots="8"/>',
+      '<server slots="8"><type>private</type><kind>key</kind></server>',
+      '<server login="auth" slots="8"/>',
+    ]) {
+      expect(reads(file, [integer("/server/@slots")]), file).toEqual([8]);
+    }
+    const file = '<server motd="x" slots="8"/>';
+    for (const value of ["private", "Keys"]) {
+      expect(patch(file, string("/server/@motd"), value)).toBe(file.replace("x", value));
+    }
+    for (const file of [
+      '<server type="password" slots="8"/>',
+      '<server for="token" slots="8"/>',
+      '<server type="private_key" slots="8"/>',
+      '<server name="Private" slots="8"><key>key</key></server>',
+      '<server slots="8"><name>private</name></server>',
+      `<server a="${"a".repeat(2000)}" slots="8"/>`,
+    ]) {
+      expect(reads(file, [integer("/server/@slots")]), file).toEqual(["<sensitive>"]);
+    }
+  });
+
   it("reads a pointer's steps as the plan's schema does", () => {
     for (const pointer of [
       "/a",

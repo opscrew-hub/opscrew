@@ -339,6 +339,15 @@ ServerPassword=${fakeSecret("generic-password", "joined")}
     ["a brace that never closes", "[S]\nA=1\nB=(x={)\nC=3\n", ["B", "C"], ["A"]],
     ["braces that close on their line", "[S]\nA={1}\nB={{}}\n", [], ["A", "B"]],
     ["a brace in quotes", '[S]\nA="{"\nB="\\"{"\nC=3\n', [], ["A", "B", "C"]],
+    ["a `//` in open braces", "[S]\nX={ // }\nB=2\nC=}\n", ["X", "B", "C"], []],
+    ["a `//` before an open brace", "[S]\nA=1\nX=1 // {\nB=2\n", ["X", "B"], ["A"]],
+    ["a `//` in braces on one line", "[S]\nA=1\nX={//}\nB=}\nC=1\n", ["X", "B", "C"], ["A"]],
+    ["a `//` outside braces", '[S]\nA=http://x\nB={1} // x\nC="{//"\n', [], ["A", "B", "C"]],
+    ["a bar before a section", "[S]\nZ=1\nA=x|[T]\nB=2\n[U]\nC=3\n", ["A", "B"], ["Z"]],
+    ["a bar before `[` with spaces", "[S]\nA=x | [T\nB=2\n", ["A", "B"], []],
+    ["a comment with a bar before a section", "[S]\n; x|[T]\nB=2\n", ["B"], []],
+    ["a bar before a key", "[S]\nA=x|D=3\nB=2\n", ["A", "D"], ["B"]],
+    ["a bar in quotes or before a word", '[S]\nA="x|[T]"\nB=x | y\nC=2\n', [], ["A", "B", "C"]],
     ["a backslash before a blank line", "[S]\nA=1\n; x\\\n\nB=2\n", [], ["A", "B"]],
   ])("reads each key around %s only where its line stands alone", (_what, text, joined, alone) => {
     for (const eol of ["\n", "\r\n"]) {
@@ -357,15 +366,32 @@ ServerPassword=${fakeSecret("generic-password", "joined")}
     }
   });
 
+  it("reads a key that is also behind a bar as ambiguous", () => {
+    const at = (pointer: string) => ({ ...fields[1], pointer }) as GameConfigField;
+    for (const text of ["[S]\nB=2\nA=x|B=3\n", "[S]\n;x|b=3\nB=2\n"]) {
+      expect(iniAdapter.read(parsed(text), [at("/S/B")])).toMatchObject([{ state: "ambiguous" }]);
+    }
+    const text = "[S]\nA=x|[T]\nB=2\n[T]\nB=3\nC=4\n";
+    expect(iniAdapter.read(parsed(text), [at("/T/B"), at("/T/C")])).toMatchObject([
+      { state: "ambiguous" },
+      { state: "set", value: "4" },
+    ]);
+  });
+
   it("refuses a section header on a line that may continue the one before", () => {
-    for (const text of ["[A]\nx=1\\\n[B]\n", "[A]\n;\\\n[B]\n", "[A]\nx={\n[B]\ny=}\n"]) {
+    for (const text of [
+      "[A]\nx=1\\\n[B]\n",
+      "[A]\n;\\\n[B]\n",
+      "[A]\nx={\n[B]\ny=}\n",
+      "[A]\nx={//}\n[B]\n",
+    ]) {
       expect(iniAdapter.parse(utf8(text))).toEqual({ code: "unsupported-content", line: 3 });
     }
   });
 
   it("adds no key right after a line that may go on", () => {
     const field = { ...fields[1], pointer: "/S/New" } as GameConfigField;
-    for (const text of ["[S]\nA=x\\\n", "[S]\nA={\n"]) {
+    for (const text of ["[S]\nA=x\\\n", "[S]\nA={\n", "[S]\nA=x|[T]\n", "[S]\nA=x|b=1\n"]) {
       const out = iniAdapter.patch(parsed(text), new Map([["/S/New", "y"]]), [field]);
       expect(out).toEqual({ code: "unsupported-content" });
     }

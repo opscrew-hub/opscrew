@@ -3,15 +3,19 @@ import { SHARED_FIXTURES } from "./__fixtures__/shared";
 import {
   decodeConfigText,
   encodeConfigText,
+  type GameConfigAdapter,
+  type GameConfigField,
   isConfigRefusal,
   lineAt,
   MAX_CONFIG_BYTES,
   MAX_CONFIG_SETTINGS,
+  type ParsedConfig,
 } from "./adapter";
 import { iniAdapter } from "./ini";
 import { jsonAdapter } from "./json";
 import { keyValueAdapter } from "./keyvalue";
 import { propertiesAdapter } from "./properties";
+import { xmlAdapter } from "./xml";
 
 describe("decodeConfigText", () => {
   it("sets a byte order mark aside and writes it back", () => {
@@ -53,6 +57,32 @@ describe("lineAt", () => {
     expect(lineAt("a\r\nb\r\nc", 6)).toBe(3);
   });
 });
+
+it("reads and patches a file with a megabyte of capitals quickly", async () => {
+  const letters = "A".repeat(1_000_000);
+  for (const [adapter, text, pointer] of [
+    [xmlAdapter, `<s z="1" a="${letters}"/>`, "/s/@z"],
+    [xmlAdapter, `<s z="1"><name>${letters}</name></s>`, "/s/@z"],
+    [iniAdapter, `z=1\na=${letters}\n`, "/z"],
+    [iniAdapter, `z=1\n${letters}=1\n`, "/z"],
+    [jsonAdapter, `{"z":1,"a":"${letters}"}`, "/z"],
+    [jsonAdapter, `{"z":1,"${letters}":1}`, "/z"],
+  ] as [GameConfigAdapter<ParsedConfig>, string, string][]) {
+    const field: GameConfigField = {
+      pointer,
+      access: "read-write",
+      type: "integer",
+      min: 0,
+      max: 9,
+    };
+    const start = performance.now();
+    const doc = adapter.parse(new TextEncoder().encode(text));
+    if (isConfigRefusal(doc)) throw new Error(doc.code);
+    adapter.read(doc, [field]);
+    adapter.patch(doc, new Map([[pointer, 2]]), [field]);
+    expect(performance.now() - start, text.slice(0, 20)).toBeLessThan(3000);
+  }
+}, 30_000);
 
 describe("the most settings of a file", () => {
   it.each([

@@ -56,6 +56,15 @@ const set = (field: GameConfigField, value: string | number | boolean): FieldRea
 });
 
 describe("isSecretConfigName", () => {
+  it("checks a megabyte of any letters quickly", () => {
+    for (const unit of ["A", "a", "Aa", "aA", "AAAa", "A1", "_"]) {
+      const text = unit.repeat(Math.floor(2 ** 20 / unit.length));
+      const start = performance.now();
+      expect(isSecretConfigName(text), unit).toBe(false);
+      expect(performance.now() - start, unit).toBeLessThan(3000);
+    }
+  });
+
   it("matches the names the plan's schema refuses as secret-shaped", () => {
     for (const name of [
       "AdminPassword",
