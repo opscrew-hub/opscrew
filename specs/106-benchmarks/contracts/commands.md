@@ -156,7 +156,8 @@ The plan's fields up to `hardware`, then:
   tool's version or a test's settings, not with a new build of the same image.
 - `previous`: the figure in the newest earlier report of this server that can be compared, from this
   computer's records and `--previous`; absent when there is none.
-- `stealPercent`: the CPU time the host gave to others during the whole run; `null` when unknown.
+- `stealPercent`: the share of the CPU time the CPU tests asked for that the host gave to others while they ran;
+  `null` when unknown. A host that doesn't report it reads as 0.
 - `cleanup.left`: `files`, `containers`, `the run itself`. When it isn't empty, `--stop` tries again.
 
 ## `opscrew-benchmark-error`
