@@ -40,6 +40,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "cloudflare-move/connector.ts": { elsewhere: 1 },
   "cloudflare-move/deploy-secrets.ts": { elsewhere: 1 },
   "cloudflare-move/finish-point.ts": { elsewhere: 2 },
+  "cloudflare-move/lost.ts": { elsewhere: 1 },
   "cloudflare-move/switch.ts": { elsewhere: 1 },
   "cloudflare-move/zone.ts": { elsewhere: 1 },
   "crypt/unlock.ts": { elsewhere: 1 },
@@ -97,6 +98,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/linuxgsm.ts": { planned: 1 },
   // The certificate's upload stops a --plan-only run; its deletion and the filters are planned.
   "provision/load-balancer.ts": { planned: 2, stops: 1 },
+  // `provision --server-lost <name>`, a command of its own that takes no --plan-only.
+  "provision/lost-extra.ts": { elsewhere: 1 },
   "provision/mail-server.ts": { planned: 1 },
   "provision/monitoring.ts": { planned: 1 },
   "provision/network.ts": { planned: 1 },
@@ -127,6 +130,9 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "replica/left-over.ts": { elsewhere: 1 },
   "replica/promote.ts": { elsewhere: 2 },
   "replica/rebuild.ts": { elsewhere: 1 },
+  "retarget/gave-up.ts": { elsewhere: 1 },
+  "retarget/lost-restore.ts": { elsewhere: 1 },
+  "retarget/lost.ts": { elsewhere: 2 },
   "retarget/network.ts": { elsewhere: 1 },
   "retarget/plans.ts": { elsewhere: 1 },
   "retarget/sides/own.ts": { elsewhere: 1 },
