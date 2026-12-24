@@ -1233,6 +1233,17 @@ export async function deploySecretsStoredFor(
 }
 
 /**
+ * From now on the deploy secrets count as stored for no server ({@link deploySecretsStoredFor}):
+ * the one they were for is gone, and another at its address has its own host key.
+ */
+export async function forgetDeploySecretsServer(deps: Pick<PhaseDeps, "paths">): Promise<void> {
+  const record = await readSecretsRecord(deps);
+  if (record?.host === undefined) return;
+  const { host: _gone, ...rest } = record;
+  await writeFileAtomic(deps.paths.files.deploySecrets, `${JSON.stringify(rest)}\n`);
+}
+
+/**
  * Where each of {@link deploySecretNames} lives: in `environment` (the plan environment's GitHub
  * environment, when its secrets live in one), apart from the build values, which are always
  * repository secrets. Sorted by name.

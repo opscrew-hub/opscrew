@@ -4,6 +4,7 @@
  * its API). Written by the lead (T2301); T2307 implements the SSH sides, T2308 Portainer's.
  */
 import type { DockerClient, VolumeCarrier } from "@opscrew/connector-docker";
+import type { RemoteExec } from "@opscrew/contracts";
 import type { DestroyPreview } from "../../destroy/types";
 import type { DeployedState, MoveMarker } from "../server-ops";
 import type { MoveBase, MoveSession } from "../session";
@@ -89,6 +90,8 @@ export interface MoveSide {
    * Portainer's side has none.
    */
   markMove?(session: MoveBase, marker: MoveMarker): Promise<void>;
+  /** A server's side: the deploy user's shell there. */
+  shell?(session: MoveBase): Promise<RemoteExec>;
   /** A server's side: what its last deploy left in the app's folder. */
   deployed?(session: MoveBase): Promise<DeployedState>;
   /** Stops the app, its workers and its cron (not its stateful services, not the edge). */

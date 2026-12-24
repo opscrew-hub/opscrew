@@ -64,8 +64,10 @@ terminal. The options below are terminal-only.
   `--allow-other-version` restores the data alone; suggest it only when the user knows the schema
   didn't change in between.
 - `--from offsite --key-file <age key file>` restores the encrypted copy off the server (below), for
-  example onto a new server after the old one was lost: this computer downloads and decrypts it, so
-  the server never holds the key.
+  example onto a server put in place of a lost extra one: this computer downloads and decrypts it, so
+  the server never holds the key. When the app's own server is gone for good, the user runs
+  `npx opscrew retarget --to <target> --server-lost app --key-file <age key file>` instead: it sets
+  the app up on a new server and brings the newest copy back in the same run.
 
 ## Proving one restores (a drill)
 

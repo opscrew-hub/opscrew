@@ -1,7 +1,8 @@
 # `pnpm check` (lint, typecheck and every test) split over parallel Linux runners, for the lead's
 # check before a merge or a release when the local machine is busy. It starts only by hand, on any
 # branch: `gh workflow run full-check.yml --ref <branch>`. Tests that need OPSCREW_DOCKER_TESTS=1
-# skip here, as in a local `pnpm check`: the runtimes' own workflows run those.
+# skip here, as in a local `pnpm check`: the runtimes' own workflows run those. Of the tests that need
+# OPSCREW_IT=1, the last job runs the ones whose plans no other test can stand in for.
 name: Full check
 
 on:
@@ -90,3 +91,30 @@ jobs:
           read -ra filter <<< "$FILTER"
           read -ra args <<< "$ARGS"
           pnpm turbo run test --only --concurrency=1 --continue "${filter[@]}" -- "${args[@]}"
+
+  engine-plans:
+    name: Moves planned by OpenTofu and Terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.1
+          tofu_wrapper: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.5
+          terraform_wrapper: false
+      # Named by its file, so a renamed or missing test fails here instead of passing unrun.
+      - env:
+          OPSCREW_IT: "1"
+        run: pnpm --filter @opscrew/iac-templates exec vitest run src/infra/shared-moves.it.test.ts

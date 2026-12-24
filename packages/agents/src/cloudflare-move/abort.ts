@@ -38,6 +38,7 @@ import { emptyBuckets, forgetBucketKeys, moveBuckets } from "./buckets";
 import { removeBesideConnector, waitForNoConnection } from "./connector";
 import { dropNewCredentials } from "./deploy-secrets";
 import { deleteUpdaterCopies } from "./home";
+import { giveUpLostServers } from "./lost";
 import { appMark, deleteMark, markName, parseMarks } from "./marks";
 import { moveFolder } from "./paths";
 import {
@@ -100,6 +101,7 @@ export async function abortMove(
   await bSetup(session);
   const reading = await switchBegun(session, move);
   if (reading.begun !== undefined) throw begunRefusal(session, move, reading.begun);
+  await giveUpLostServers(session, options, "abort");
   if (move.abort === undefined && reading.publicDns) await confirmDelegation(session);
   if (move.abort?.step !== "removed") {
     await recordAbort(session, "started");
@@ -290,8 +292,11 @@ async function removeEnvironment(
 ): Promise<StepStop | undefined> {
   const secrets = await dropNewCredentials(session, environment);
   if (secrets !== undefined) return secrets;
-  const connector = await removeBesideConnector(session, environment);
-  if (connector !== undefined) return connector;
+  // The connector beside the current one went with a server that is given up.
+  if (environment.lost !== true) {
+    const connector = await removeBesideConnector(session, environment);
+    if (connector !== undefined) return connector;
+  }
   const roots = await rootsOf(session, environment);
   const main = roots.find((root) => root.name === "main");
   if (main !== undefined) {

@@ -560,6 +560,58 @@ describe.skipIf(!findExecutable("git"))("provisioning previews (ADR 0026)", () =
     // It runs the whole flow five times: about 50 s alone, past 90 s under the repository's load.
   }, 240_000);
 
+  it("sets previews up again on a new server when theirs is gone for good (feature 105)", async () => {
+    const app = await appWithPreviews();
+    await runProvision(await app.deps(), { services: app.services() });
+    await app.merge();
+    await runProvision(await app.deps("preview"), { services: app.services() });
+    await app.merge();
+    expect(app.server.applies).toHaveLength(1);
+
+    // The refresh found the server deleted, so the plan makes it again; nothing answers until then.
+    app.server.facts = new PreviewServer().facts;
+    const engine = new FakeEngine({
+      changes: [
+        {
+          address: "module.server.hcloud_server.this",
+          type: "hcloud_server",
+          name: "this",
+          provider: "registry.opentofu.org/hetznercloud/hcloud",
+          action: "create",
+        },
+      ],
+    });
+    const gone = "ssh: connect to host: Connection timed out";
+    const again = await app.deps("preview");
+    const result = await runProvision(again, {
+      services: {
+        ...app.services(engine),
+        remote: (host) => ({
+          ...readyRemote(host),
+          run: async (...args) =>
+            engine.applied.length === 0
+              ? { exitCode: 255, stdout: "", stderr: gone }
+              : readyRemote(host).run(...args),
+        }),
+        serverHost: {
+          apply: app.server.apply,
+          inspect: async () => {
+            if (engine.applied.length === 0) throw new Error(gone);
+            return app.server.facts;
+          },
+        },
+      },
+    });
+    const asked = requestsOf(again).find((r) => r.kind === "iac-apply");
+    expect(asked).toMatchObject({ confirmPhrase: "shop-preview" });
+    expect(asked?.details).toContain("next push");
+    expect(engine.applied).toHaveLength(1);
+    // The recipe, its values and the restricted key are on the new server.
+    expect(result).toMatchObject({ previewsApplied: true });
+    expect(app.server.applies).toHaveLength(2);
+    expect(app.server.facts.previews).toHaveLength(1);
+  }, 240_000);
+
   it("refuses before any change when the Cloudflare token may not make the previews' certificate", async () => {
     const app = await appWithPreviews();
     await runProvision(await app.deps(), { services: app.services() });

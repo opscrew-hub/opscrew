@@ -6,6 +6,7 @@ import {
   InteractiveApprovalHandler,
   MaintenanceWindowApproval,
   NonInteractiveApprovalHandler,
+  withServerLost,
   withServerRepair,
 } from "./approval";
 import type { CliContext } from "./context";
@@ -840,5 +841,47 @@ describe("withServerRepair (a new server's restart, --confirm <app>; its install
     expect((await handler([], [], true).handler.request(install)).approver).toBe("base");
     const hostKey = { ...restart, title: "Trust the server's new SSH host key" };
     expect((await handler(["shop"]).handler.request(hostKey)).approver).toBe("base");
+  });
+});
+
+describe("withServerLost (retarget --server-lost: --approve <hash> with --confirm app)", () => {
+  const lost: ApprovalRequest = {
+    kind: "remote-exec",
+    title: "The app's server is lost: set shop up again without it",
+    details: "Your old server is given up. Db: lost.",
+    planHash: HASH,
+    allowDestroy: true,
+    confirmPhrase: "app",
+  };
+  const handler = (names: string[], hashes: string[], interactive = false) => {
+    const printed: string[] = [];
+    const ctx = { isInteractive: interactive, stdout: (text: string) => printed.push(text) };
+    return {
+      printed,
+      handler: withServerLost(ctx as unknown as CliContext, { names, hashes }, base, clock),
+    };
+  };
+
+  it("takes the hash and the name together, and shows what is given up", async () => {
+    const both = handler(["app"], [HASH]);
+    expect(await both.handler.request(lost)).toMatchObject({ approved: true, confirmation: "app" });
+    expect(both.printed.join("")).toContain(lost.details);
+    for (const [names, hashes] of [
+      [["app"], []],
+      [["app"], [OTHER]],
+      [[], [HASH]],
+      [["shop"], [HASH]],
+    ] as [string[], string[]][]) {
+      const refused = handler(names, hashes);
+      expect((await refused.handler.request(lost)).approved).toBe(false);
+      // A script reads what it would approve before it does.
+      expect(refused.printed.join("")).toContain(lost.details);
+    }
+  });
+
+  it("leaves a terminal's question and every other request to the base handler", async () => {
+    expect((await handler([], [], true).handler.request(lost)).approver).toBe("base");
+    const other = { ...lost, title: "Trust the server's new SSH host key" };
+    expect((await handler(["app"], [HASH]).handler.request(other)).approver).toBe("base");
   });
 });

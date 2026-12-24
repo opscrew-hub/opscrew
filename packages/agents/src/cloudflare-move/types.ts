@@ -14,7 +14,7 @@ import type { PhaseDeps } from "../context";
 import type { DomainServices } from "../domain";
 import type { CloudflareSetup, GitHubSetup, ProvisionServices } from "../provision";
 import type { BucketSize } from "../retarget/bucket";
-import type { RetargetGitHubApi } from "../retarget/types";
+import type { RetargetGitHubApi, RetargetServices } from "../retarget/types";
 import type { HostAdapterApi } from "../shared";
 import type { MoveRoot } from "./progress";
 import type { MoveRecordPlan } from "./record";
@@ -28,26 +28,28 @@ export type MoveZone = Awaited<ReturnType<CloudflareClient["getZone"]>>;
  */
 export interface MoveServices
   extends Pick<
-    ProvisionServices,
-    // The IaC engine (a fake in tests).
-    | "engine"
-    // The deploy user's shell on a server, and the Docker API there (rclone, Portainer's proxy).
-    | "remote"
-    | "docker"
-    // The user's own server as its admin login, and the user's Portainer.
-    | "own"
-    | "portainer"
-    // B's bucket keys, asked once in a terminal when the environment doesn't hold them.
-    | "askStorageKey"
-    // The app's own values, offered from its env file in a terminal (Portainer's stack plans).
-    | "askEnv"
-    | "askEnvBatch"
-    // The server's GitHub Actions runner in a home server's host plan (the finish's updater).
-    | "runnerGitHub"
-    | "gitPlatform"
-    | "sleep"
-    | "now"
-  > {
+      ProvisionServices,
+      // The IaC engine (a fake in tests).
+      | "engine"
+      // The deploy user's shell on a server, and the Docker API there (rclone, Portainer's proxy).
+      | "remote"
+      | "docker"
+      // The user's own server as its admin login, and the user's Portainer.
+      | "own"
+      | "portainer"
+      // B's bucket keys, asked once in a terminal when the environment doesn't hold them.
+      | "askStorageKey"
+      // The app's own values, offered from its env file in a terminal (Portainer's stack plans).
+      | "askEnv"
+      | "askEnvBatch"
+      // The server's GitHub Actions runner in a home server's host plan (the finish's updater).
+      | "runnerGitHub"
+      | "gitPlatform"
+      | "sleep"
+      | "now"
+    >,
+    // How the finish asks a server that may be lost (`--server-lost app`).
+    Pick<RetargetServices, "lostProbe"> {
   /**
    * The new account's address updater token of a server at home, asked once in a terminal when
    * `OPSCREW_NEW_DNS_UPDATER_TOKEN` is not set (CLI prompt, hidden input, with `prompt`'s recipe);
@@ -100,7 +102,13 @@ export interface MoveAccounts {
 export type MoveSide = keyof MoveAccounts;
 
 /** A covered environment: its name, its paths and its plan as last written. */
-export type MoveEnvironment = MoveRecordPlan;
+export interface MoveEnvironment extends MoveRecordPlan {
+  /**
+   * In a finish: the server it ran on is given up (`lost.ts`), so no step may ask it. Set on each
+   * run, once that server was asked again.
+   */
+  lost?: true;
+}
 
 /** An environment of the app the move doesn't cover, since its domain is not in the zone. */
 export interface StayingEnvironment {
@@ -204,10 +212,15 @@ export type SwitchMoveOptions = MoveCommandOptions;
 export interface FinishMoveOptions extends MoveCommandOptions {
   /** `--allow-downtime`: the R2 window without a prompt (non-interactive runs). */
   allowDowntime?: boolean;
+  /** `--server-lost app`: the app's server is gone for good, so the finish goes on without it. */
+  serverLost?: string;
+  /** `--confirm-off app`: what answers at its address isn't that server. */
+  confirmOff?: string;
 }
 
 /** `opscrew cloudflare move --abort`. */
-export type AbortMoveOptions = MoveCommandOptions;
+export type AbortMoveOptions = MoveCommandOptions &
+  Pick<FinishMoveOptions, "serverLost" | "confirmOff">;
 
 /** One of the app's R2 buckets in A, as `rclone size` measured it on the app's server. */
 export interface MoveBucketSize extends BucketSize {

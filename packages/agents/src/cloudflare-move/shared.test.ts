@@ -407,9 +407,11 @@ describe.skipIf(!findExecutable("git"))(
         const aBefore = structuredClone(holdings(m.a));
         serving(m, what === "a" ? finish.a : undefined);
         const stop = await revokeAOrigin(m.session, m.env);
+        const lost =
+          " If that server is gone for good, run `opscrew cloudflare move --abort --server-lost app`: it asks whether the server still exists, and goes on without it.";
         expect(stop).toEqual({
           next: [
-            "Once the deploy has brought the new origin certificate to the server, run `opscrew cloudflare move` again.",
+            `Once the deploy has brought the new origin certificate to the server, run \`opscrew cloudflare move\` again.${what === "none" ? lost : ""}`,
           ],
         });
         expect(m.h.deps.reporter.text()).toContain(

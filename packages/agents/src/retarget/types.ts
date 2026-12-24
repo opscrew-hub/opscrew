@@ -20,6 +20,7 @@ import type { PortainerAnswers } from "../interview/portainer";
 import type { ImageReads } from "../promote/types";
 import type { GitHubApi, ProvisionServices } from "../provision";
 import type { ServerAddress, SharesReference } from "../shared";
+import type { LostProbe } from "./lost-check";
 
 /** The GitHub calls a move needs: the deploy secrets plus running the deploy workflow. */
 export interface RetargetGitHubApi
@@ -77,6 +78,8 @@ export interface RetargetServices
     | "firewalls"
     // OpsCrew Managed DNS (#187): the domain's records at the cutover.
     | "dnssrv"
+    // A lost app server's servers on demand, deleted from this computer (100, 105).
+    | "serverPool"
   > {
   /** Credential checks per provider (default: `vpsConnector(id).verifyCredentials`). */
   providers?: Partial<
@@ -96,6 +99,8 @@ export interface RetargetServices
    * (default: `dns.promises.lookup` with `all: true`).
    */
   resolve?: (hostname: string) => Promise<string[]>;
+  /** Asks a server that may be lost, from this computer (default: `defaultLostProbe`). */
+  lostProbe?: LostProbe;
   sleep?: (ms: number) => Promise<void>;
   /** Monotonic milliseconds for wait loops. */
   now?: () => number;
@@ -235,9 +240,38 @@ export interface RetargetOptions {
    * an app that runs there, and approves nothing.
    */
   skipOtherAppsCheck?: boolean;
+  /**
+   * `--server-lost app`: the app's server is gone for good (feature 105). The move asks it whether
+   * it is, refuses when anything answers, and then goes on without it (`plan.retarget.lost`).
+   */
+  serverLost?: string;
+  /**
+   * `--confirm-off app`: the user says that the machine which answers at the lost server's address,
+   * and which OpsCrew can't place, isn't that server. It never outweighs the recorded host key or
+   * the app itself.
+   */
+  confirmOff?: string;
+  /** `--restore <id>`: the copy off the server a lost server's data comes back from. */
+  restore?: string;
+  /** `--key-file`: the text of the age key file that opens those copies. */
+  identity?: string;
+  /** The other flags a move's start got, as typed, for the commands that start it again. */
+  startFlags?: readonly string[];
+  /**
+   * A lost server, in a terminal: the user types the name of a part that no source brings back,
+   * to start it empty. Without it, or when it returns false, the move is refused.
+   */
+  nameEmpty?: (part: Omit<EmptyQuestion, "bytes">) => Promise<boolean>;
 }
 
-export interface FinishRetargetOptions {
+/** `--server-lost app` for a move that began with its old side, which died since (feature 105). */
+export interface GiveUpOptions {
+  serverLost?: string;
+  /** `--confirm-off app`: what answers at its address isn't that server. */
+  confirmOff?: string;
+}
+
+export interface FinishRetargetOptions extends GiveUpOptions {
   /** Snapshot the old server first: `auto` (default) when it held the database or backups. */
   snapshot?: "auto" | boolean;
   approvePlanHash?: string;
@@ -247,7 +281,7 @@ export interface FinishRetargetOptions {
   confirm?: (preview: DestroyPreview) => Promise<boolean>;
 }
 
-export interface AbortRetargetOptions {
+export interface AbortRetargetOptions extends GiveUpOptions {
   approvePlanHash?: string;
   engine?: EnginePreference;
   services?: RetargetServices;

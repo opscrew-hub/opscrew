@@ -9,7 +9,13 @@ import { otherActiveApps } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ApprovalRequest, IacEngine, PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, orText, readTextIfExists, tfstateFile } from "@opscrew/core";
 import { sharedResources } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, linuxGsmOf, serverOfService } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type CloudProvider,
+  type DeployPlan,
+  linuxGsmOf,
+  serverOfService,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
@@ -20,6 +26,7 @@ import { deletionSession, LIFT_PROTECTION_TITLE, liftProtection } from "../destr
 import { providerProfile, VPS_PROVIDERS } from "../providers";
 import {
   continuesHint,
+  extraLostWay,
   type HostPlanOutcome,
   hasDeployment,
   networkReach,
@@ -89,17 +96,22 @@ export async function recordExtraServers(
 ): Promise<void> {
   const created = extraServerOutputs(outputs);
   const record = await readServerAddresses(deps.paths);
-  if (!hasExtraServers(plan) && record.servers === undefined) return;
-  await updateServerAddresses(deps.paths, ({ servers: current, ...rest }) => {
+  const kept = new Set((plan.servers ?? []).map((s) => s.name));
+  if (!hasExtraServers(plan) && record.servers === undefined && record.lostServers === undefined) {
+    return;
+  }
+  await updateServerAddresses(deps.paths, ({ servers: current, lostServers, ...others }) => {
+    // One given up stays so while the state still has something of it.
+    const lost = (lostServers ?? []).filter((name) => name in created && !kept.has(name));
+    const rest = { ...others, ...(lost.length > 0 ? { lostServers: lost } : {}) };
     const own = new Set(Object.keys(rest.ownServers ?? {}));
     const servers = {
       ...Object.fromEntries(Object.entries(current ?? {}).filter(([name]) => own.has(name))),
-      ...created,
+      ...Object.fromEntries(Object.entries(created).filter(([name]) => !lost.includes(name))),
     };
     return Object.keys(servers).length > 0 ? { ...rest, servers } : rest;
   });
-  const kept = new Set((plan.servers ?? []).map((s) => s.name));
-  for (const name of Object.keys(record.servers ?? {})) {
+  for (const name of [...Object.keys(record.servers ?? {}), ...(record.lostServers ?? [])]) {
     if (!kept.has(name) && !(name in created)) {
       await removeStorageServerRecord(deps.paths, name);
     }
@@ -134,7 +146,7 @@ export async function readyExtraServers(
       server: `server ${name}`,
       profile: providerProfile(provider),
       keyFile: input.keyFile,
-      again: continuesHint(input.command),
+      again: `${continuesHint(input.command)} ${extraLostWay(name)}`,
       services: input.services,
       ...(network !== undefined ? { network } : {}),
     });
@@ -145,21 +157,28 @@ export async function readyExtraServers(
 
 /**
  * The extra cloud servers the state holds (its `extra_servers` output, `outputs`) that the plan no
- * longer lists: the next infrastructure plan deletes them.
+ * longer lists: the next infrastructure plan deletes them. Without those the user gave up (`lost`,
+ * `lost-extra.ts`), of which it deletes only what they left.
  */
 export function removedCloudServers(
   plan: Pick<DeployPlan, "app" | "servers">,
   outputs: Record<string, unknown> | undefined,
+  lost: readonly string[] = [],
 ): string[] {
-  const kept = new Set(extraCloudServers(plan).map((server) => server.name));
+  const kept = new Set([...extraCloudServers(plan).map((server) => server.name), ...lost]);
   return Object.keys(extraServerOutputs(outputs ?? {})).filter((name) => !kept.has(name));
 }
 
 /**
  * The root's own resources an extra server at another provider shares (each provider's
- * `extraShared`: its deploy key, and DigitalOcean's app tag), by address; they go with the last.
+ * `extraShared`: its deploy key, and DigitalOcean's app tag), by address, with that provider; they
+ * go with the last.
  */
-const SHARED_EXTRA: ReadonlySet<string> = new Set(VPS_PROVIDERS.flatMap(sharedResources));
+export const SHARED_EXTRA: ReadonlyMap<string, CloudProvider> = new Map(
+  VPS_PROVIDERS.flatMap((provider) =>
+    sharedResources(provider).map((address) => [address, provider] as const),
+  ),
+);
 
 /** The extra server whose module holds the resource at `address`: `module.server_<name>.…`. */
 export function extraServerOf(address: string): string | undefined {
@@ -257,7 +276,8 @@ export function removalConfirmPhrase(plan: DeployPlan, saved: Pick<SavedPlan, "c
 /**
  * The approval's notes for an infrastructure plan that deletes extra servers or storage volumes:
  * any deleted/replaced volume is listed FIRST with its size and newest off-site copy date (or
- * "no off-site copy"), followed by each removed server.
+ * "no off-site copy"), followed by each removed server. Of one the user gave up (`lost`) only what
+ * it left is there to delete, unless its provider still has it.
  */
 export function removalNotes(
   plan: DeployPlan,
@@ -266,6 +286,8 @@ export function removalNotes(
   options: {
     offsiteCopyDates?: Readonly<Record<string, string | "unknown" | undefined>>;
     recordedSizes?: Readonly<Record<string, number | undefined>>;
+    /** The servers the user gave up ({@link removedCloudServers}). */
+    lost?: readonly string[] | undefined;
   } = {},
 ): string[] {
   const { removed, volumes } = deletions(plan, saved);
@@ -284,9 +306,11 @@ export function removalNotes(
     return `Storage volume ${storageVolumeName(plan, server)} (${sizeText}, ${copyText}): this plan deletes or replaces the volume and all files on it.`;
   });
   const serverLines = removed.map((server) =>
-    cancelled.includes(server)
-      ? `Server ${server} is no longer in servers in opscrew/plan.yaml, so this plan cancels it (${cloudServerName(plan, server)}).`
-      : `Server ${server} is no longer in servers in opscrew/plan.yaml, so this plan deletes it (${cloudServerName(plan, server)}) with everything on it.`,
+    options.lost?.includes(server)
+      ? `Server ${server} was given up as lost, so this plan deletes what it left at its provider, and the server itself if it is still there (${cloudServerName(plan, server)}).`
+      : cancelled.includes(server)
+        ? `Server ${server} is no longer in servers in opscrew/plan.yaml, so this plan cancels it (${cloudServerName(plan, server)}).`
+        : `Server ${server} is no longer in servers in opscrew/plan.yaml, so this plan deletes it (${cloudServerName(plan, server)}) with everything on it.`,
   );
   return [...volumeLines, ...serverLines];
 }
@@ -392,7 +416,7 @@ export async function liftRemovedProtection(
     within: protectedServers.flatMap(
       (server) => [`module.server_${server}.`, `module.volume_${server}.`] as const,
     ),
-    mismatchHint: `Run \`${input.command}\` again once the infrastructure matches its files, or put the server back in servers.`,
+    mismatchHint: `Run \`${input.command}\` again once the infrastructure matches its files, or put the server back in servers. If ${one ? "that server is" : "one of those servers is"} gone for good, for example deleted in its provider's console, run \`opscrew provision --server-lost ${one ? protectedServers[0] : "<name>"}\` first.`,
   });
   return approval;
 }
@@ -454,7 +478,7 @@ export async function requirePublicSshForRemoval(
     "PHASE_PRECONDITION",
     `opscrew/plan.yaml no longer lists ${which}, but public SSH is closed, so OpsCrew could not reach ${them} to take the app off. Nothing was changed.`,
     {
-      hint: `Put ${which} back in opscrew/plan.yaml as ${pronoun(removed, "it was", "they were")} (with ${pronoun(removed, "its", "their")} network members), run \`opscrew secure --open-public-ssh\`, then remove ${them} again and run \`${command}\`.`,
+      hint: `If ${pronoun(removed, "it is", "one of them is")} gone for good, run \`opscrew provision --server-lost ${removed.length === 1 ? removed[0] : "<name>"}\`. Otherwise put ${which} back in opscrew/plan.yaml as ${pronoun(removed, "it was", "they were")} (with ${pronoun(removed, "its", "their")} network members), run \`opscrew secure --open-public-ssh\`, then remove ${them} again and run \`${command}\`.`,
     },
   );
 }

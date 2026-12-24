@@ -10,6 +10,7 @@ import {
   planJsonFor,
   SERVER_IPV4,
   testPlan,
+  writeStagingPlan,
 } from "@opscrew/agents/testing";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import {
@@ -122,6 +123,33 @@ function printedHash(output: string): string {
   if (match?.[1] === undefined) throw new Error(`No plan hash in:\n${output}`);
   return match[1];
 }
+
+/**
+ * An environment that takes only promotions and never got one, whose server is gone: the plan makes
+ * it again, and deletes what a lost extra server left.
+ */
+const lostServers = () => ({
+  plan: DeployPlanSchema.parse({
+    ...testPlan({ deployed: true, userSecret: false }),
+    environment: { deploySource: { from: "promote", source: "staging" } },
+  }),
+  changes: [
+    {
+      address: "module.server.hcloud_server.this",
+      type: "hcloud_server",
+      name: "this",
+      provider: "registry.opentofu.org/hetznercloud/hcloud",
+      action: "create" as const,
+    },
+    {
+      address: "module.server_worker1.hcloud_firewall.this",
+      type: "hcloud_firewall",
+      name: "this",
+      provider: "registry.opentofu.org/hetznercloud/hcloud",
+      action: "delete" as const,
+    },
+  ],
+});
 
 describe.skipIf(GIT === undefined)("opscrew provision", () => {
   it("--plan-only lists the bucket's plan with its own hash, in the --approve command", async () => {
@@ -950,6 +978,32 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       ).toBe(0);
       expect(second.engine.calls).toEqual(["apply"]);
       expect(second.ctx.output).toContain("(confirmed with --confirm shop --confirm shop-db)");
+    });
+
+    it("asks for the app's name too when an empty server takes a lost one's place", async () => {
+      const lost = lostServers();
+      const engine = () => new FakeEngine({ changes: lost.changes });
+      project = await deployProject(lost.plan);
+      await writeStagingPlan(project.root, lost.plan);
+      const first = context(project, { engine: engine() });
+      expect(
+        await run(first.ctx, "provision", "--env", "prod", "--plan-only", "--yes"),
+        first.ctx.errors,
+      ).toBe(0);
+      const hash = printedHash(first.ctx.output);
+      expect(first.ctx.output).toContain("--confirm shop --confirm shop-worker1");
+
+      const approve = ["provision", "--env", "prod", "--approve", hash, "--yes"];
+      const partial = context(project, { engine: engine() });
+      expect(await run(partial.ctx, ...approve, "--confirm", "shop-worker1")).toBe(1);
+      expect(partial.ctx.errors).toContain(
+        "needs shop shop-worker1 typed to confirm: add --confirm shop",
+      );
+      expect(partial.engine.calls).not.toContain("apply");
+
+      const both = context(project, { engine: engine() });
+      await run(both.ctx, ...approve, "--confirm", "shop", "--confirm", "shop-worker1");
+      expect(both.engine.calls, both.ctx.errors).toContain("apply");
     });
 
     it("stops before anything runs when --confirm is not the app's name", async () => {

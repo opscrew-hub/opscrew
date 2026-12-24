@@ -713,8 +713,9 @@ export async function deployLogin(
     const login = await readOwnServerRecord(deps.paths).catch(() => undefined);
     return login === undefined ? undefined : { host: login.host, port: login.port };
   }
+  // During a move off a lost server (feature 105) that is the new one, never the lost one.
   const address = await readServerAddresses(deps.paths).then(
-    (record) => record.deployment,
+    (record) => (plan.retarget?.lost === undefined ? record.deployment : record.retarget?.next),
     () => undefined,
   );
   return address === undefined ? undefined : { host: address.ipv4, port: 22 };

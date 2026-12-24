@@ -171,9 +171,12 @@ export const BUCKET_KEYS = {
  * move`) on `from` (default Hetzner Cloud) and its fakes. With `bucket`, its files are in the
  * bucket `shop-uploads` at Hetzner Object Storage (holding three files), with the bucket's root
  * and state as provision left them, both buckets' keys in the environment, and the servers'
- * rclone one-offs.
+ * rclone one-offs. With `lost`, nothing answers at the old side any more, nor at the app's domain
+ * while it leads there.
  */
-export async function moveProject(options: { from?: MoveFrom; bucket?: boolean } = {}) {
+export async function moveProject(
+  options: { from?: MoveFrom; bucket?: boolean; lost?: boolean } = {},
+) {
   const from = options.from ?? "hetzner";
   const base = movePlan();
   const placed =
@@ -219,6 +222,13 @@ export async function moveProject(options: { from?: MoveFrom; bucket?: boolean }
     engine.state.dns = OLD_IPV4;
     engine.state.outputs = { servers: {} };
   }
+  if (options.lost === true) {
+    // The move asks the state whether the new server exists: only the app's records are in it.
+    await writeFile(
+      path.join(paths.files.tfstateDir, "prod.tfstate"),
+      `${JSON.stringify({ version: 4, resources: [] })}\n`,
+    );
+  }
   if (from === "own") {
     await recordOwnServer(paths, {
       host: OLD_IPV4,
@@ -255,7 +265,12 @@ export async function moveProject(options: { from?: MoveFrom; bucket?: boolean }
   // The database's password in the app's generated values.
   await writeFile(
     path.join(paths.projectHomeDir, "generated_values.json"),
-    `${JSON.stringify({ dbPassword: fakeSecret("generic-password", "move db password") })}\n`,
+    `${JSON.stringify({
+      dbPassword: fakeSecret("generic-password", "move db password"),
+      ...(options.lost === true
+        ? { env: { SESSION_SECRET: fakeSecret("generic-password", "session") } }
+        : {}),
+    })}\n`,
   );
 
   // The domain answers from where DNS points: a server, or the Portainer host's Caddy.
@@ -267,6 +282,7 @@ export async function moveProject(options: { from?: MoveFrom; bucket?: boolean }
       return new Response(null, { status: 404 });
     }
     const at = url.hostname === DOMAIN ? engine.dnsServer()?.ipv4 : undefined;
+    if (options.lost === true && at === OLD_IPV4) throw new TypeError("fetch failed");
     if (at === (from === "portainer" ? OLD_IPV4 : PORTAINER_IPV4)) {
       const ok = portainerServes(portainerDocker);
       return new Response(ok ? "ok" : "bad gateway", { status: ok ? 200 : 502 });
@@ -294,6 +310,11 @@ export async function moveProject(options: { from?: MoveFrom; bucket?: boolean }
     engine: async () => moveEngine,
     remote: rclone.wrap(hosts.remote),
     own: { host, homeDir: project.root },
+    // `--server-lost`: nothing answers at the old side's address any more.
+    lostProbe: {
+      port: async (host: string) => (host === "github.com" ? ("open" as const) : ("silent" as const)),
+      web: async () => ({ kind: "silent" as const }),
+    },
     portainer: portainerServices(portainerDocker, {
       portainer: portainerApi,
       onStackCreate: () => seedStack(hosts, portainerDocker),
