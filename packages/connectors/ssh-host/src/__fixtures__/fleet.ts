@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "@opscrew/controllers";
+import { BOOT } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { tempDir } from "@opscrew/core/testing";
 import { expect } from "vitest";
@@ -202,6 +203,7 @@ export class Fleet {
   private install(): void {
     this.write("autoscale.sh", renderAutoscaleScript(this.script));
     this.write("bundle.mjs", CONTROLLER_DECISION_SCRIPT);
+    this.write("boot_id", `${BOOT}\n`);
     this.write("apps/shop/.controllers/autoscale.json", autoscaleRecipeText("shop", this.desired));
     this.write(`apps/shop/${COPY_CONTROL_PRIVATE_KEY_REL}`, "DUMMY-TEST-KEY\n");
     this.write(`apps/shop/${COPY_CONTROL_KNOWN_HOSTS_REL}`, "known\n");
@@ -373,6 +375,7 @@ esac
         OPSCREW_BUNDLE_SHA256: CONTROLLER_DECISION_SHA256,
         OPSCREW_COPY_KEY_SHA256: this.desired.copyKeySha256,
         OPSCREW_NODE_IMAGE: NODE_IMAGE,
+        OPSCREW_BOOT_ID_FILE: posix(join(this.root, "boot_id")),
         ...(this.pool
           ? {
               OPSCREW_POOL: "yes",

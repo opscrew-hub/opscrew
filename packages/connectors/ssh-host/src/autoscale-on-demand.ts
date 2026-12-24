@@ -18,10 +18,13 @@
  * release and the settings of `app` before the lock, and says what became of each server; a start
  * under the lock is its `start`, once the image and the files are there.
  *
+ * Both files name the start of `app` they were written in (`BOOT`). One from an earlier start may have
+ * come back with an image of `app`, so it is taken as not written yet.
+ *
  * With `OPSCREW_POOL` unset in root's drop-in, as for another app on the same server, every copy's
  * server is one that stays.
  */
-import { controllerRunFile } from "./controller-run";
+import { BOOT_ID_SH, controllerRunFile } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import {
   CREATED_COPIES_SCRIPT,
@@ -71,11 +74,6 @@ fi
 
 `;
 
-/** Right after the lock: a new recipe came meanwhile, so this run ends and the next one reads it. */
-export const POOL_AFTER_LOCK = `[ "$(sha_of "$RECIPE_FILE")" = "$EXPECTED_RECIPE_SHA" ] || exit 0
-
-`;
-
 /** What `copy_ssh` checks a server's host key against: a created one's own file, by its id. */
 export const POOL_HOST_KEYS = `  _cs_hosts=$KNOWN_HOSTS _cs_check=yes
   if [ "\${OPSCREW_POOL:-no}" = yes ]; then
@@ -101,9 +99,11 @@ SLOT="" SLOT_ID="" WORD="" WORD_ID="" WORD_AT="" WORD_TRIES=""
 WEB_GONE="" WEB_LEFT="" WEB_READY="" WEB_SPARE="" WEB_NONE=""
 WORKER_FREE="" WORKER_NONE="" WORKER_LEFT="" REPLACED=no REPLACING=no
 ROUND="" FOUND="" FOUND_WHY=""
+# Which start of app this is: a file from an earlier one says nothing now.
+${BOOT_ID_SH}
 
 read_slots() {
-  SLOTS=$(awk '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || { SLOTS=""; return 1; }
+  SLOTS=$(awk -v boot="$BOOT" '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || { SLOTS=""; return 1; }
 }
 line_of() { printf '%s\\n' "$1" | TARGET="$2" awk '$1 == ENVIRON["TARGET"] { print; exit }'; }
 slot_of() { # server; one the record doesn't name never had a server
@@ -134,7 +134,7 @@ write_wanted() {
   [ "$POOL" = yes ] || return 0
   _ww_tmp=$(mktemp "$CTRL_DIR/.pool-wanted.XXXXXX") || exit 1
   # In one piece, so a full disk cuts it at its end, which says that it isn't whole.
-  if ! printf '%s\\n' "wanted 1
+  if ! printf '%s\\n' "wanted 1 $BOOT
 \${WANTED:+$WANTED
 }end" > "$_ww_tmp" || ! chmod 0640 "$_ww_tmp" || ! mv -f "$_ww_tmp" "$WANTED_FILE"; then
     rm -f "$_ww_tmp"
@@ -245,13 +245,16 @@ if [ "$POOL" = yes ]; then
     echo "autoscale: refusing symlink" >&2
     exit 2
   fi
-  if [ "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" = "remove 1" ]; then
-    append_action "refused-state" "The servers on demand are being taken away, so nothing scales." "" false "$EXPECTED_RECIPE_SHA"
-    exit 0
-  fi
+  case "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" in
+    "remove 1" | "remove 1 "*)
+      append_action "refused-state" "The servers on demand are being taken away, so nothing scales." "" false "$EXPECTED_RECIPE_SHA"
+      exit 0
+      ;;
+  esac
   if ! read_slots; then
-    # Right after the install the program hasn't run yet: nothing is wrong.
-    if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ]; then
+    # Right after the install, or after a start of app, the program hasn't run yet: nothing is wrong.
+    if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ] ||
+      awk -v boot="$BOOT" 'NR == 1 { other = $1 == "slots" && NF == 5 && $4 != boot; exit } END { exit !other }' "$SLOTS_FILE" 2>/dev/null; then
       RUN=busy
       exit 0
     fi
@@ -259,7 +262,7 @@ if [ "$POOL" = yes ]; then
     append_action "refused-state" "The record of the servers on demand (.controllers/${POOL_SLOTS_FILE}) is missing or damaged, so nothing changes until opscrew-pool@$APP has written it again." "" false "$EXPECTED_RECIPE_SHA"
     exit 0
   fi
-  if WORDS=$(awk '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then WORDS_KNOWN=yes; else WORDS=""; fi
+  if WORDS=$(awk -v boot="$BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then WORDS_KNOWN=yes; else WORDS=""; fi
   # One that was cut short says nothing.
   if [ "$(tail -n 1 "$CTRL_DIR/${CREATED_ROUND_FILE}" 2>/dev/null)" = end ]; then ROUND=$(sed '1d; $d' "$CTRL_DIR/${CREATED_ROUND_FILE}"); fi
 fi
@@ -332,16 +335,14 @@ fi
 `;
 
 /** Ends the web copies' part of a run while one of their servers is made or deleted. */
-export function poolWebBusy(end: string): string {
-  return `# A server is made or deleted: the web copies get no other change until then, and the load counts on
+export const POOL_WEB_BUSY = `# A server is made or deleted: the web copies get no other change until then, and the load counts on
 # from where it began.
 if [ "$POOL_BUSY" = yes ]; then
   keep_state
-  ${end}
+  return 0
 fi
 
 `;
-}
 
 /** Which copies can start now, or can have a server made: what is there and costs nothing more first. */
 export const POOL_WEB_AVAILABLE = `if [ "$POOL" = yes ]; then _last_scale_field="$_last_scale_field,\\"available\\":$(names_to_json_array "$WEB_LEFT$WEB_READY$WEB_SPARE$WEB_NONE")"; fi

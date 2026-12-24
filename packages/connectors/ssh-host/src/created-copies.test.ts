@@ -2,6 +2,7 @@
 // and the settings `app` runs, in a real shell against the real command of each created server (ADR
 // 0042, amendment of 2026-12-23, points 6, 10 and 11).
 import { spawnSync } from "node:child_process";
+import { BOOT } from "@opscrew/controllers/testing";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { CreatedFleet } from "./__fixtures__/created-fleet";
@@ -447,13 +448,15 @@ describe.skipIf(!SH_OK)("while the app is stopped", () => {
       expect(said.at(-1)).toContain("The server web-9 doesn't answer");
       expect(fleet.server("web-8").runs).toEqual([]);
       expect(fleet.file("active-copies")).toBe("web-2\n");
-      expect(fleet.file("pool.wanted")).toMatch(/^wanted 1\nweb-9 used\n(job-8 used\n)?end\n$/);
+      expect(fleet.file("pool.wanted")).toMatch(
+        new RegExp(`^wanted 1 ${BOOT}\nweb-9 used\n(job-8 used\n)?end\n$`),
+      );
       // The worker's last job is over by now.
       fleet.server("job-8").restart();
       fleet.pass(181);
       fleet.tunnel({ [WEB_8]: 20 });
       fleet.run(["round"]);
-      expect(fleet.file("pool.wanted")).toBe("wanted 1\nweb-9 failed 13\nend\n");
+      expect(fleet.file("pool.wanted")).toBe(`wanted 1 ${BOOT}\nweb-9 failed 13\nend\n`);
       expect(fleet.run(["bring-all"])).toEqual({ status: 0, said: [] });
     },
     SLOW,

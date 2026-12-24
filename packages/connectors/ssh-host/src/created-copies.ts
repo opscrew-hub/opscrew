@@ -18,6 +18,7 @@
  */
 import { APP_WAITS_FNS, sha256Hex } from "@opscrew/core";
 import { APPS_DIR } from "./constants";
+import { BOOT_ID_SH } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT, COPY_CONTROL_PRIVATE_KEY_REL } from "./copy-control";
 import { CREATED_COPY_FAILED_EXIT } from "./created-copy";
 import { POOL_SLOTS_FILE, POOL_WANTED_FILE, SLOTS_AWK, WANTED_AWK } from "./pool-files";
@@ -174,6 +175,9 @@ done
 if [ ! -f "$TABLE" ]; then exit 0; fi
 mkdir -p "$SEEN_DIR" "$HOSTS_DIR"
 
+# Which start of app this is, as the pool's two files name it.
+${BOOT_ID_SH}
+APP_BOOT=$BOOT
 clock() { date -u +%s; }
 START=$(clock)
 LIMIT=\${3:-${CREATED_ROUND_SEC}}
@@ -205,9 +209,9 @@ const SERVERS = `
 # Every server the pool may have: name, address, service, first-boot file, state, id and what the
 # controller said of it ("-": nothing, "?": its file can't be read). Fails without a record.
 rows() {
-  _r_slots=$(awk '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || return 1
+  _r_slots=$(awk -v boot="$APP_BOOT" '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || return 1
   _r_none=-
-  _r_words=$(awk '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null) || { _r_words=""; _r_none="?"; }
+  _r_words=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null) || { _r_words=""; _r_none="?"; }
   { printf 'slots\\n%s\\nwords\\n%s\\ntable\\n' "$_r_slots" "$_r_words"; cat "$TABLE"; } | awk -v none="$_r_none" '
     $0 == "slots" || $0 == "words" || $0 == "table" { part = $0; next }
     part == "slots" && NF == 3 { state[$1] = $2; id[$1] = $3; next }
@@ -516,9 +520,9 @@ EOL
     if [ -f "$ACTIVE_FILE" ]; then
       awk 'NR == FNR { if (NF == 4) slot[$1] = 1; next } !($1 in slot)' "$TABLE" "$ACTIVE_FILE" | write_active
     fi
-    if _sa_words=$(awk '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
+    if _sa_words=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
       _sa_new=$(mktemp "$CTRL_DIR/.pool-wanted.XXXXXX")
-      printf '%s\\n' "wanted 1
+      printf '%s\\n' "wanted 1 $APP_BOOT
 $(printf '%s\\n' "$_sa_words" | awk -v free="$_sa_free" -v failed="$_sa_failed" '
         !NF || index(free, " " $1 " ") { next }
         (at = index(failed, " " $1 " ")) { split(substr(failed, at + 1), f, " "); print $1 " failed " f[2]; next }

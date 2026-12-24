@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTROLLER_RUN_RESULTS, checkKeyLine } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { BOOT } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { CHECK_COMMAND, CONTROLLER_ALERTS, CONTROLLER_WAITS } from "@opscrew/iac-templates";
@@ -74,6 +75,8 @@ function fakeControllersOutput(parts: {
   /** `pool.json`, its hash and `pool.slots` of an app with servers on demand. */
   poolRecipe?: unknown;
   poolSlots?: string;
+  /** What names the server's start. */
+  poolBoot?: string;
 }): string {
   const pausedExists =
     parts.pausedPresent ?? (parts.paused !== undefined || parts.pausedRaw !== undefined);
@@ -107,6 +110,8 @@ function fakeControllersOutput(parts: {
           POOL_HASH,
           `${CONTROLLERS_MARK}pool-recipe`,
           JSON.stringify(parts.poolRecipe),
+          `${CONTROLLERS_MARK}pool-boot`,
+          parts.poolBoot ?? BOOT,
           `${CONTROLLERS_MARK}pool-slots`,
           ...(parts.poolSlots?.split("\n").slice(0, -1) ?? []),
         ]),
@@ -428,6 +433,10 @@ describe("each controller's last run (ADR 0042, one hold, point 3)", () => {
     expect(stale.text).toContain(
       "It last ran over 10 minutes ago, so it doesn't run now. `npx opscrew provision --env staging` starts its timer again; on the server, `systemctl status 'opscrew-crash-loop@*'` says why it stopped.",
     );
+    // The timers go on while the app is stopped.
+    const stopped = shown(`autoscale ${SERVER_NOW - 601} stopped ${SERVER_NOW - 90_000}`);
+    expect(stopped.controllers[1]?.lastRun?.alert).toBe("stale");
+    expect(stopped.text).toContain("It last ran over 10 minutes ago, so it doesn't run now.");
     const waits = shown(`autoscale ${SERVER_NOW} held ${SERVER_NOW - 1801}`);
     expect(waits.controllers[1]?.lastRun?.alert).toBe("waits");
     expect(waits.text).toContain("It has done nothing for over 30 minutes.");
@@ -495,7 +504,7 @@ describe("the servers on demand (100, T10019)", () => {
     return { controllers, entries, text };
   };
   const SLOTS = [
-    "slots 1 2",
+    `slots 1 2 ${BOOT} ${at(29)}`,
     `web-2 ready 11 used ${at(0)} ${at(2)} - 0`,
     `web-3 waiting 12 used ${at(0)} ${at(5)} ${at(41)} 1`,
     `job-2 deleting 13 used ${at(1)} ${at(7)} - 0`,
@@ -538,20 +547,26 @@ describe("the servers on demand (100, T10019)", () => {
     expect(text).toContain(
       "Servers on demand: 2 servers run now (web-2 and job-2), each billed for the hours it runs: at most €25.00 for all of them for a whole month.",
     );
-    const none = shown({ activeCopies: [], poolSlots: "slots 1 0\nend\n" });
+    const none = shown({ activeCopies: [], poolSlots: `slots 1 0 ${BOOT} -\nend\n` });
     expect(none.text).toContain("    Servers: none now, so they cost nothing\n");
     expect(none.text).toContain("none run now, so they cost nothing now");
   });
 
-  it("doesn't say that none exist when the record is missing or cut short", () => {
-    for (const poolSlots of [undefined, SLOTS.replace("end\n", "")]) {
-      const { controllers, text } = shown({
-        activeCopies: [],
-        ...(poolSlots === undefined ? {} : { poolSlots }),
-      });
+  it("doesn't say that none exist when the record is missing, cut short or from before a restart", () => {
+    const none = `slots 1 0 ${BOOT} -\nend\n`;
+    for (const parts of [
+      {},
+      { poolSlots: SLOTS.replace("end\n", "") },
+      // As an image of the server has it that was put back.
+      { poolSlots: none, poolBoot: BOOT.replace(/1$/, "2") },
+      { poolSlots: none, poolBoot: "" },
+    ]) {
+      const { controllers, text } = shown({ activeCopies: [], ...parts });
       expect(controllers[1]?.pool).toBe("unreadable");
       expect(controllers[0]).not.toHaveProperty("onDemand");
-      expect(text).toContain("    Servers: not known: .controllers/pool.slots can't be read.");
+      expect(text).toContain(
+        "    Servers: not known: .controllers/pool.slots is missing, damaged or from before the server's last restart.",
+      );
       expect(text).not.toContain("cost nothing");
     }
   });

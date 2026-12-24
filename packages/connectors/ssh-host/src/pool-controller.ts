@@ -11,7 +11,7 @@
  * on stdin: never in an argument, a variable of the environment, a log or a file of the deploy user.
  */
 import {
-  NEW_POOL_SLOTS,
+  newPoolSlots,
   POOL_SCRIPT,
   POOL_SHA256,
   type PoolRecipe,
@@ -21,7 +21,13 @@ import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { autoscalePoolTokenFile, poolSecretsDir } from "./autoscale-pool";
 import { APPS_DIR } from "./constants";
-import { controllerRunFile, controllerRunFns, newRunMark, refusalFns } from "./controller-run";
+import {
+  BOOT_ID_SH,
+  controllerRunFile,
+  controllerRunFns,
+  newRunMark,
+  refusalFns,
+} from "./controller-run";
 import { CRASH_LOOP_USER } from "./crash-loop";
 import {
   CREATED_SLOTS_SH,
@@ -240,6 +246,8 @@ NOW_PAIR=$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')
 NOW_ISO=\${NOW_PAIR% *}
 NOW_SEC=\${NOW_PAIR#* }
 case "$NOW_SEC" in ''|*[!0-9]*) echo "pool: date -u +%s failed" >&2; exit 2 ;; esac
+# Which start of app this is: a file from an earlier one says nothing now.
+${BOOT_ID_SH}
 
 log_action() { # action, reason, alertOwner
   _la_reason=$(printf '%s' "$2" | tr '\\t\\r\\n' '   ' | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')
@@ -303,6 +311,7 @@ wanted_line() {
 }
 program_input() {
   printf 'recipe %s\\nrecipe-sha256 %s\\n' "$(b64 "$RECIPE_FILE")" "$EXPECTED_RECIPE_SHA"
+  printf 'boot %s\\n' "$BOOT"
   wanted_line
   file_line slots "$SLOTS_FILE"
   printf 'run %s\\n' "$HOLDER-$RUN_ID"
@@ -690,8 +699,9 @@ done
 (umask 077 && make_slots)
 # A pool that never was has every slot free. One that lost its files doesn't know: it waits.
 if [ "$first" = yes ] && [ ! -e "$SLOTS_FILE" ]; then
+  ${BOOT_ID_SH.replaceAll("\n", "\n  ")}
   tmp=$(mktemp "$CTRL_DIR/.slots.XXXXXX")
-  printf '${NEW_POOL_SLOTS.replaceAll("\n", "\\n")}' > "$tmp"
+  printf '${newPoolSlots("%s").replaceAll("\n", "\\n")}' "$BOOT" > "$tmp"
   chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"
   chmod 0640 "$tmp"
   mv -f "$tmp" "$SLOTS_FILE"

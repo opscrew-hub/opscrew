@@ -1,7 +1,7 @@
 /**
  * A provider and a server `app` for the pool program's tests: the provider's list with a clock of its
- * own, the two files, and the wrapper's rounds. It fails a test at once when the program does what it
- * never may: delete a server whose copy may serve, or make a second one for a name.
+ * own, the two files, and the wrapper's rounds. It fails a test when the program does what it never may:
+ * delete a server whose copy may serve, or make a second one for a name.
  */
 import type {
   CreatedAddition,
@@ -13,7 +13,7 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
-  NEW_POOL_SLOTS,
+  newPoolSlots,
   type PoolRecipe,
   type PoolRoundResult,
   parsePoolSlots,
@@ -24,6 +24,9 @@ import {
 
 /** 2026-12-23T12:00:00Z. */
 export const NOON = 1_798_027_200;
+
+/** What names `app`'s start in a new {@link World}. */
+export const BOOT = "b0075a11-0000-4000-8000-000000000001";
 
 export const RECIPE: PoolRecipe = {
   schemaVersion: 1,
@@ -50,8 +53,8 @@ export class World {
   recipe: PoolRecipe;
   /** The provider's clock, in seconds. */
   now = NOON;
-  /** How far `app`'s own clock is from it. */
-  skew = 0;
+  /** What names `app`'s start: `-` where nothing does. */
+  bootId = BOOT;
   resources: PoolResource[] = [];
   /** Names whose copy runs: their servers must stay. */
   serving = new Set<string>();
@@ -62,7 +65,7 @@ export class World {
   price: Money | undefined | Error = { amount: 0.0136, currency: "EUR" };
   bootData: string | undefined = "#cloud-config\n";
   wanted: string | undefined;
-  slots: string | undefined = NEW_POOL_SLOTS;
+  slots: string | undefined = newPoolSlots(BOOT);
   calls: string[] = [];
   /** What the next calls do instead of answering. */
   failing: Partial<Record<Call, () => Promise<never> | undefined>> = {};
@@ -74,6 +77,9 @@ export class World {
   last: PoolRoundResult | undefined;
   private ids = 100;
   private runs = 0;
+  private restarts = 0;
+  /** What the program did and never may. It catches what a call throws, so the run throws this. */
+  private broke: string | undefined;
   /** Killed in this run: the program catches a call's error, so what it says after it is dropped. */
   private dead = false;
 
@@ -115,9 +121,28 @@ export class World {
 
   want(...names: (string | WantedName)[]): this {
     this.wanted = poolWantedText(
+      this.bootId,
       names.map((name) => (typeof name === "string" ? { name, word: "used" } : name)),
     );
     return this;
+  }
+
+  /** What an image of `app` made now has. */
+  image(): { wanted: string | undefined; slots: string | undefined } {
+    return { wanted: this.wanted, slots: this.slots };
+  }
+
+  /** `app` starts again: with what it had, or with an image of it that was put back. */
+  restart(image = this.image()): void {
+    this.restarts += 1;
+    this.bootId = `${BOOT.slice(0, -1)}${1 + this.restarts}`;
+    this.wanted = image.wanted;
+    this.slots = image.slots;
+  }
+
+  private never(what: string): never {
+    this.broke ??= `The program ${what}.`;
+    throw new Error(this.broke);
   }
 
   private async call<T>(name: Call, detail: string, effect: () => T): Promise<T> {
@@ -156,12 +181,12 @@ export class World {
     create: (request: CreateServerRequest) =>
       this.call("create", request.name, () => {
         if (request.userData !== this.bootData) throw new Error("not this name's first-boot data");
-        if (this.servers(request.name).length > 0) throw new Error(`two servers ${request.name}`);
+        if (this.servers(request.name).length > 0) this.never(`made two servers ${request.name}`);
         return { ...this.server(request.name, { serverType: request.serverType }) };
       }),
     delete: (name: string) =>
       this.call("delete", name, () => {
-        if (this.serving.has(name)) throw new Error(`deleted ${name}, whose copy serves`);
+        if (this.serving.has(name)) this.never(`deleted ${name}, whose copy serves`);
         this.resources = this.resources.filter((r) => r.name !== name);
         return [] as PoolResource[];
       }),
@@ -175,6 +200,12 @@ export class World {
 
   /** One run of the wrapper: rounds until the program asks for no other. */
   async run(): Promise<PoolRoundResult | undefined> {
+    const result = await this.rounds();
+    if (this.broke !== undefined) throw new Error(this.broke);
+    return result;
+  }
+
+  private async rounds(): Promise<PoolRoundResult | undefined> {
     this.runs += 1;
     this.last = undefined;
     const run = `run-${this.runs}`;
@@ -189,6 +220,7 @@ export class World {
         result = await runPoolRound({
           recipe: this.recipe,
           api: this.api,
+          boot: this.bootId,
           wanted: this.wanted,
           slots: this.slots,
           run,

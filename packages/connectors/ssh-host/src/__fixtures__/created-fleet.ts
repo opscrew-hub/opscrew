@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { BOOT as APP_BOOT } from "@opscrew/controllers/testing";
 import {
   COPY_CONTROL_PRIVATE_KEY_REL,
   COPY_CONTROL_SCRIPT,
@@ -98,6 +99,7 @@ export class CreatedFleet {
     const all = Object.values(this.servers);
     this.app.write(CREATED_COPIES_SCRIPT, this.app.rooted(renderCreatedCopiesScript()));
     this.app.write(`${CTRL}/created.slots`, createdSlotsText(all.map((s) => s.slot)));
+    this.app.write("/state/boot_id", `${APP_BOOT}\n`);
     this.app.write(`/srv/apps/shop/${COPY_CONTROL_PRIVATE_KEY_REL}`, "DUMMY-TEST-KEY\n");
     this.app.write(
       `${CTRL}/start.sh`,
@@ -180,10 +182,10 @@ PATH="$root/bin:/usr/bin:/bin" SSH_ORIGINAL_COMMAND="$cmd" exec sh "$root${CREAT
   /** `pool.slots`: a state and a server's id by name. */
   slots(slots: Record<string, string>): void {
     const lines = Object.entries(slots).map(([name, text]) => `${name} ${text} used 1 2 - 0\n`);
-    this.app.write(`${CTRL}/pool.slots`, `slots 1 ${lines.length}\n${lines.join("")}end\n`);
+    this.app.write(`${CTRL}/pool.slots`, `slots 1 ${lines.length} ${APP_BOOT} 5\n${lines.join("")}end\n`);
   }
   wanted(...lines: string[]): void {
-    this.app.write(`${CTRL}/pool.wanted`, `wanted 1\n${lines.map((l) => `${l}\n`).join("")}end\n`);
+    this.app.write(`${CTRL}/pool.wanted`, `wanted 1 ${APP_BOOT}\n${lines.map((l) => `${l}\n`).join("")}end\n`);
   }
   active(...names: string[]): void {
     this.app.write(`${CTRL}/active-copies`, names.map((n) => `${n}\n`).join(""));
@@ -214,7 +216,15 @@ PATH="$root/bin:/usr/bin:/bin" SSH_ORIGINAL_COMMAND="$cmd" exec sh "$root${CREAT
         "shop",
         ...args,
       ],
-      { cwd: join(this.app.dir, "work"), encoding: "utf8", env: { ...process.env, ...env } },
+      {
+        cwd: join(this.app.dir, "work"),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          OPSCREW_BOOT_ID_FILE: `${this.app.root}/state/boot_id`,
+          ...env,
+        },
+      },
     );
     if (run.stderr !== "") throw new Error(run.stderr);
     return { status: run.status, said: run.stdout.split("\n").filter(Boolean) };

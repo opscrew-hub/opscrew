@@ -157,16 +157,18 @@ fi
 WORKERS_TABLE=$(awk '${WORKERS_TABLE_AWK}' "$RECIPE_FILE")
 WORKER_SERVERS=$(awk '${WORKER_SERVERS_AWK}' "$RECIPE_FILE")
 READING_GAP_SEC=$(sed -n 's/^    "readingGapSeconds": \\([0-9][0-9]*\\),$/\\1/p' "$RECIPE_FILE")
-case "
-$WORKERS_TABLE" in
-  "
-" | *"
-invalid"*) append_action "refused-state" "Recipe's workers can't be read." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;;
-esac
-[ -n "$READING_GAP_SEC" ] || READING_GAP_SEC=540
-WORKER_NAMES=$(printf '%s\\n' "$WORKERS_TABLE" | cut -d ' ' -f 1)
 WEB=no
 if grep -q '^  "policy": {$' "$RECIPE_FILE"; then WEB=yes; fi
+case "
+$WORKERS_TABLE" in *"
+invalid"*) WORKERS_TABLE="" ;; esac
+# The recipe of an app with web copies alone has no workers, and that is fine.
+if [ -z "$WORKERS_TABLE" ] && { [ "$WEB" = no ] || grep -q '^  "workers": {$' "$RECIPE_FILE"; }; then
+  append_action "refused-state" "Recipe's workers can't be read." "" true "$EXPECTED_RECIPE_SHA"
+  exit 1
+fi
+[ -n "$READING_GAP_SEC" ] || READING_GAP_SEC=540
+WORKER_NAMES=$(printf '%s\\n' "$WORKERS_TABLE" | cut -d ' ' -f 1)
 
 ${pool ? "" : `${READ_CLOCK_FN}\n`}# The recipe's bounds of worker $1.
 load_worker() {

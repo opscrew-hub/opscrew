@@ -80,6 +80,7 @@ function createShellEnv(app = "shop"): ShellEnv {
         ...process.env,
         PATH: `${binDir}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
         OPSCREW_APPS_DIR: toPosix(appsDir),
+        OPSCREW_BOOT_ID_FILE: toPosix(join(root, "boot_id")),
       };
       const res = spawnSync("sh", [toPosix(scriptFile)], {
         cwd: root,
@@ -396,7 +397,7 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
     mkdirSync(controllers, { recursive: true });
     const states = "none waiting asked making ready spare down leaving deleting".split(" ");
     const lines = states.map((state) => `s-${state} ${state} 12 used 1 2 - 0\n`);
-    const slots = `slots 1 9\n${lines.join("")}end\n`;
+    const slots = `slots 1 9 - 5\n${lines.join("")}end\n`;
     writeFileSync(join(controllers, "pool.slots"), slots, "utf8");
     const read = async () => (await readAppControl(env.remote, "shop")).poolServers;
     // Without a recipe there is no pool any more, whatever file it left.
@@ -409,6 +410,18 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
     }
     rmSync(join(controllers, "pool.slots"));
     expect(await read()).toBe("unreadable");
+    // Of another start of the server it says nothing: it may be an image's.
+    const [here, before] = [1, 2].map((n) => `b0075a11-0000-4000-8000-00000000000${n}`);
+    writeFileSync(join(env.appDir, "../../..", "boot_id"), `${here}\n`, "utf8");
+    for (const [boot, said] of [
+      [here, ["s-ready", "s-down"]],
+      [before, "unreadable"],
+      ["-", "unreadable"],
+    ]) {
+      const text = slots.replace("9 - 5", `9 ${boot} 5`);
+      writeFileSync(join(controllers, "pool.slots"), text, "utf8");
+      expect(await read()).toEqual(said);
+    }
   });
 
   it("containersFingerprint matches the shell script's hash regardless of container order", async () => {

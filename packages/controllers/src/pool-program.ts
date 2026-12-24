@@ -24,6 +24,8 @@ export interface PoolProgramInput {
   /** `pool.json` as it is on the server, and the hash in root's drop-in. */
   recipe: string;
   recipeSha256: string;
+  /** Which start of `app` this is (`bootIdOf`). */
+  boot: string;
   /** `pool.wanted` and `pool.slots`; undefined when they are missing, which isn't empty. */
   wanted: string | undefined;
   slots: string | undefined;
@@ -44,6 +46,7 @@ export function poolProgramInput(input: PoolProgramInput): string {
   return [
     `recipe ${base64(input.recipe)}`,
     `recipe-sha256 ${input.recipeSha256}`,
+    `boot ${input.boot}`,
     `wanted ${file(input.wanted)}`,
     `slots ${file(input.slots)}`,
     `run ${input.run}`,
@@ -142,6 +145,7 @@ export async function poolProgram(
     providerName: provider.displayName,
     recipe,
     api,
+    boot: given("boot") ?? "-",
     wanted: file("wanted"),
     slots: file("slots"),
     run: given("run") ?? "",
