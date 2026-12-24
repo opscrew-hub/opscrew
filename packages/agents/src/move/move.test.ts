@@ -902,7 +902,7 @@ describe("runMove", () => {
       expect(error.message).not.toContain("does not go back");
       expect(error.hint).toContain("opscrew maintenance off");
       expect(app.running.has("app")).toBe(false);
-      expect(app.env?.trimEnd()).toBe(w.env.before);
+      expect(app.env?.trimEnd()).toBe(w.env.before.trimEnd());
       expect((await planOnDisk(w)).move?.step).toBe("deployed");
     });
 
@@ -977,7 +977,7 @@ describe("runMove", () => {
       expect(error.message).toContain("did not say whether the app is closed for maintenance");
       expect(error.message).toContain("runs again on the old copy");
       expect(app.running.has("app")).toBe(true);
-      expect(app.env?.trimEnd()).toBe(w.env.before);
+      expect(app.env?.trimEnd()).toBe(w.env.before.trimEnd());
     });
 
     it("asks again after a missed answer", async () => {
