@@ -272,7 +272,7 @@ describe("checkNewValue", () => {
   });
 
   it("refuses a control character or a line break as invalid-value", () => {
-    for (const text of ["a\u0000b", "a\nb", "a\rb", "a\tb", "a\u007fb", "a\u2028b"]) {
+    for (const text of ["a\u0000b", "a\nb", "a\rb", "a\tb", "a\u007fb", "a\u2028b", "a\ud800b"]) {
       expect(checkNewValue(str(), text, CHECKS), JSON.stringify(text)).toBe("invalid-value");
     }
   });

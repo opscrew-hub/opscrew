@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<SettingData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ServerName>OpsCrew fixture server</ServerName>
+  <ServerPassword>{{FAKE:generic-password:stationeers}}</ServerPassword>
+  <StartLocalHost>true</StartLocalHost>
+  <ServerMaxPlayers>10</ServerMaxPlayers>
+  <SaveInterval>300</SaveInterval>
+  <Difficulty />
+</SettingData>
