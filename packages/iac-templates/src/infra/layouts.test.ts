@@ -6,13 +6,16 @@ import { DIRECTIONS, SNAPSHOT_DIRECTIONS, testTarget } from "../__fixtures__/lay
 import { CF_RANGES, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import type { InfraLayout, RenderedFile, ServerModule } from "../types";
+import { sideTarget } from "./__fixtures__/sides";
 import {
   MOVE_LAYOUTS as LAYOUT_NAMES,
   type MoveLayoutName as LayoutName,
+  lostLayout,
   moveLayout,
   renderInfra,
   tfvars,
 } from "./index";
+import { sharedResources } from "./servers";
 
 /** The folder of a provider's server module under `modules/`. */
 const moduleDir = (provider: CloudProvider) => cloudProvider(provider).terraform.module.name;
@@ -507,5 +510,108 @@ describe("renderInfra move layouts", () => {
       previous_location: "nbg1",
       location: "fra1",
     });
+  });
+});
+
+describe("the layout of a move off a server that is lost (105)", () => {
+  const lost = (from: CloudProvider, to: CloudProvider) =>
+    renderInfra(
+      movePlan(to),
+      testContext({
+        cloudflare: testCloudflare(),
+        layout: lostLayout(testTarget(from), testTarget(to)),
+      }),
+    );
+
+  it("to another provider is the layout that finishes a move: the new server, and both providers", () => {
+    for (const [from, to] of DIRECTIONS) {
+      expect(lost(from, to)).toEqual(
+        renderInfra(
+          movePlan(to),
+          testContext({ cloudflare: testCloudflare(), layout: layoutFor("finish", from, to) }),
+        ),
+      );
+    }
+  });
+
+  it("on the same provider is the plain root, so what the lost server left is used again", () => {
+    for (const provider of CLOUD_IDS) {
+      const files = lost(provider, provider);
+      const plain = renderInfra(movePlan(provider), testContext({ cloudflare: testCloudflare() }));
+      expect(files.map((f) => f.path)).toEqual(plain.map((f) => f.path));
+      for (const [i, file] of files.entries()) {
+        expect(file.content.replace(/\n# A move[^\n]*\n[^\n]*\n/, "")).toBe(plain[i]?.content);
+      }
+      expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
+    }
+  });
+});
+
+describe("a deploy key the root still holds for servers that were given up (105)", () => {
+  /** Each provider whose servers share a key (and a tag) of the root, and one to move from. */
+  const SHARING = CLOUD_IDS.filter((id) => sharedResources(id).length > 0).map(
+    (id) => [id, CLOUD_IDS.find((other) => other !== id) as CloudProvider] as const,
+  );
+  const kept = (layout: InfraLayout, to: CloudProvider) =>
+    renderInfra(
+      movePlan(to),
+      testContext({
+        cloudflare: testCloudflare(),
+        cloudflareRanges: CF_RANGES,
+        layout: { ...layout, keptShared: to },
+      }),
+    );
+  const mainOf = (files: readonly RenderedFile[]) => content(files, "/prod/main.tf");
+  const atRoot = (main: string) =>
+    [...main.matchAll(/^resource "(\w+)" "(\w+)"/gm)].map((m) => `${m[1]}.${m[2]}`);
+  const moves = (main: string) =>
+    [...main.matchAll(/^moved \{\n {2}from = (\S+)\n {2}to {3}= (\S+)\n\}$/gm)].map(
+      (m) => `${m[1]} -> ${m[2]}`,
+    );
+
+  it("covers the providers whose servers share one", () => {
+    expect(SHARING.length).toBeGreaterThan(0);
+  });
+
+  it.each(SHARING)(
+    "%s: the new server takes it while both sides are there, and no plan makes a second one",
+    (to, from) => {
+      for (const name of ["rename", "both", "switched", "abort-remove", "abort-rename"] as const) {
+        const files = kept(layoutFor(name, from, to), to);
+        const main = mainOf(files);
+        expect(atRoot(main), name).toEqual(sharedResources(to));
+        const server = moduleBlock(main, "server");
+        const borrows = name === "both" || name === "switched";
+        expect(server?.includes("ssh_key_id") ?? false, name).toBe(borrows);
+        // Every variable the root's own resources read is declared.
+        const declared = content(files, "/prod/variables.tf");
+        for (const [, used] of main.matchAll(/var\.(\w+)/g)) {
+          expect(declared, name).toContain(`variable "${used}"`);
+        }
+        expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
+      }
+    },
+  );
+
+  it.each(SHARING)("%s: it moves into the new server's module at the end", (to, from) => {
+    // Without the index where the module's own block adds it (shared-moves.test.ts).
+    const into = sharedResources(to).map((each) => `${each} -> module.server.${each}`);
+    const lost = lostLayout(testTarget(from), testTarget(to));
+    for (const layout of [layoutFor("finish", from, to), lost]) {
+      const main = mainOf(kept(layout, to));
+      expect(moves(main).map((move) => move.replace(/\[0\]$/, ""))).toEqual(into);
+      expect(atRoot(main)).toEqual([]);
+      expect(moduleBlock(main, "server")).not.toContain("ssh_key_id");
+    }
+  });
+
+  it.each(SHARING)("%s: its variables are there without any server module", (to) => {
+    const files = kept(moveLayout("abort-remove", sideTarget("own"), testTarget(to)), to);
+    const declared = content(files, "/prod/variables.tf");
+    expect(atRoot(mainOf(files))).toEqual(sharedResources(to));
+    for (const [, used] of mainOf(files).matchAll(/var\.(\w+)/g)) {
+      expect(declared).toContain(`variable "${used}"`);
+    }
+    expect(content(files, "/prod/terraform.tfvars.json")).toContain("deploy_ssh_public_key");
   });
 });

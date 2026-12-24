@@ -887,6 +887,8 @@ export async function rotateOnServer(
     again: string;
     /** The app's settings on the app's server, as the caller read them there; never shown. */
     appEnv: string | undefined;
+    /** The app's own secrets change too, so a copy server without a step also gets them. */
+    app?: boolean;
   },
   options: Pick<RotateServicesOptions, "remote">,
 ): Promise<void> {
@@ -910,7 +912,9 @@ export async function rotateOnServer(
     createdAppEnv === undefined && plan.scaling?.pool !== undefined
       ? { ...plan, scaling: { ...plan.scaling, pool: undefined } }
       : plan;
-  const run = serverRuns(known, input.steps, app).find((each) => each.server === server);
+  const run = serverRuns(known, input.steps, app || input.app === true).find(
+    (each) => each.server === server,
+  );
   if (run === undefined) return;
   const isCopy = !app && appCopyServers(plan).includes(server);
   const envFiles = {
@@ -936,6 +940,73 @@ export async function rotateOnServer(
   if (isCopy && run.steps.length > 0) await runScript(rotation, run, "switch");
   if (createdAppEnv !== undefined) await bringCreatedCopies(deps, plan, host.run);
   await runScript(rotation, run, "finish");
+}
+
+/** The steps of the unfinished rotation `pending`, by the services of `plan` it names. */
+function pendingSteps(plan: DeployPlan, pending: PendingRotation): ServiceStep[] {
+  const grants = Object.keys(pending.grants ?? {}).flatMap((key) =>
+    plan.services.flatMap((service) =>
+      key.endsWith(`/${service.name}`)
+        ? [{ device: key.slice(0, -service.name.length - 1), service }]
+        : [],
+    ),
+  );
+  return [
+    ...serviceSteps(
+      plan,
+      plan.services.filter((service) => pending.services[service.name] !== undefined),
+    ),
+    ...grantSteps(grants),
+  ];
+}
+
+/** The servers beside the app's own that the unfinished rotation `pending` changes. */
+export function serversBesidesApp(plan: DeployPlan, pending: PendingRotation): string[] {
+  return serverRuns(plan, pendingSteps(plan, pending), pending.app !== undefined)
+    .map((run) => run.server)
+    .filter((server) => server !== APP_SERVER);
+}
+
+/**
+ * Finishes the approved, unfinished rotation `pending` on the app's servers beside its own, which
+ * is lost for good (105): each goes on from where it stopped, to the new values
+ * ({@link rotateOnServer}). Nothing in GitHub or on this computer changes here.
+ * @throws OpsCrewError when a server doesn't answer or its script stops.
+ */
+export async function rotateBesidesApp(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  pending: PendingRotation,
+  words: { again: string; flags: string },
+  options: Pick<RotateServicesOptions, "remote">,
+): Promise<void> {
+  const generation = await recordedGeneration(deps);
+  const steps = pendingSteps(plan, pending).map((each) =>
+    each.device === undefined
+      ? { ...each, step: { ...each.step, generation: generation(each.service.name) + 1 } }
+      : each,
+  );
+  const { hash, step: _step, ...values } = pending;
+  for (const server of serversBesidesApp(plan, pending)) {
+    deps.reporter.step(
+      `Finishing the rotation of ${listText(pending.names)} on ${serverWords(server)}`,
+    );
+    const appEnv = appCopyServers(plan).includes(server)
+      ? await readAppEnv(
+          deps,
+          await rotateHost(deps, plan, server, options),
+          plan,
+          words.again,
+          words.flags,
+        )
+      : undefined;
+    await rotateOnServer(
+      deps,
+      plan,
+      { server, steps, values, hash, again: words.again, appEnv, app: pending.app !== undefined },
+      options,
+    );
+  }
 }
 
 /**

@@ -186,6 +186,32 @@ describe("the primary's and the standby's Compose services", () => {
     expect(capped.command).not.toContain("max_slot_wal_keep_size=10GB");
   });
 
+  it("keeps the slot capped while the app moves off a lost server that had the standby", () => {
+    const moving = (lost: boolean, record: Record<string, unknown> = {}) => {
+      const plan = withoutReplica();
+      return DeployPlanSchema.parse({
+        ...plan,
+        deployment: { replicas: { db: { server: "app", major: 17, ...record } } },
+        retarget: {
+          from: { target: plan.target },
+          step: "started",
+          startedAt: "2026-12-24T10:00:00.000Z",
+          ...(lost ? { lost: { confirmedAt: "2026-12-24T10:00:00.000Z", proof: "silent" } } : {}),
+        },
+      });
+    };
+    expect(dbOn(moving(true), "data").command).toEqual([
+      "postgres",
+      "-c",
+      "max_slot_wal_keep_size=10GB",
+    ]);
+    // Any other database runs as before: no lost server, no standby left over, or a stopped one.
+    expect(dbOn(moving(false), "data").command).toBeUndefined();
+    expect(dbOn(withoutReplica(), "data").command).toBeUndefined();
+    const promoted = moving(true, { fencedAt: "2026-12-02T10:00:00.000Z" });
+    expect(dbOn(promoted, "data").command).toBeUndefined();
+  });
+
   it("renders the standby as the primary's service under its name, in the standby profile, published on its own server", () => {
     const plan = replicaPlan();
     const primary = dbOn(plan, "data");

@@ -24,7 +24,7 @@ import { acmStaysOn, appZoneDomain } from "../previews/app-zone";
 import { requireNoSharedPreviews } from "../previews/host";
 import { planProvider, providerProfile } from "../providers";
 import { checkProvider, providerBucket } from "../provision";
-import { requireNoCloudflareMove } from "../provision/guard";
+import { LOST_MOVE_WAYS, requireNoCloudflareMove } from "../provision/guard";
 import { removeMailcowSecrets } from "../provision/mailcow-secrets";
 import {
   createdServersLine,
@@ -212,7 +212,10 @@ function moveInProgress(plan: DeployPlan): OpsCrewError {
     "PHASE_PRECONDITION",
     `A move to ${to} is in progress, so OpsCrew will not delete this deployment.`,
     {
-      hint: "Run `opscrew retarget` to continue the move, `opscrew retarget --finish` to complete it once traffic reaches the new server, or `opscrew retarget --abort` to go back before the DNS switch. Then run `opscrew destroy` again if you still want to delete the deployment.",
+      hint:
+        plan.retarget?.lost !== undefined
+          ? `${LOST_MOVE_WAYS} Then run \`opscrew destroy\` again if you still want to delete the deployment.`
+          : "Run `opscrew retarget` to continue the move, `opscrew retarget --finish` to complete it once traffic reaches the new server, or `opscrew retarget --abort` to go back before the DNS switch. Then run `opscrew destroy` again if you still want to delete the deployment.",
     },
   );
 }

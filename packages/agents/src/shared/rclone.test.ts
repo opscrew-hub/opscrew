@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import type { StorageLogin } from "./app-env";
 import {
   dockerRclone,
+  localRclone,
   RCLONE_LABEL,
   type RcloneRun,
   r2Remote,
@@ -441,5 +442,65 @@ describe("rclone's last lines", () => {
     const error = await caught(sshRclone(new Redactor(), remote, "your server")(copyRun([])));
     expect(error.message).toContain("[REDACTED:p");
     for (const line of key.split("\n").slice(1, -1)) expect(error.message).not.toContain(line);
+  });
+});
+
+describe("localRclone", () => {
+  const login = key("local");
+  const run: RcloneRun = {
+    args: ["copy", "a:files", "b:files"],
+    config: r2Remote("a", ACCOUNT, login),
+    timeoutMs: 1000,
+    what: "Copying the bucket files",
+    hint: "Try again.",
+  };
+
+  it("gives the keys to rclone in its environment alone, without the user's own rclone settings", async () => {
+    const calls: { command: string; args: readonly string[]; env: Record<string, unknown> }[] = [];
+    const rclone = localRclone(
+      redactorOf(login),
+      {
+        run: async (command, args, options) => {
+          calls.push({ command, args, env: options?.env ?? {} });
+          return { exitCode: 0, stdout: "done", stderr: "" };
+        },
+      },
+      { PATH: "/bin", RCLONE_CONFIG: "/home/me/rclone.conf", RCLONE_CONFIG_B_TYPE: "local" },
+      async (settings) => ({ command: "docker", prefix: ["run", ...Object.keys(settings)] }),
+    );
+    expect(await rclone(run)).toBe("done");
+    const [call] = calls;
+    expect(call?.command).toBe("docker");
+    expect(call?.args.slice(-5)).toEqual(["--config", "", "copy", "a:files", "b:files"]);
+    expect(call?.args).toContain("RCLONE_CONFIG_A_SECRET_ACCESS_KEY");
+    expect(JSON.stringify(call?.args)).not.toContain(login.secretAccessKey);
+    expect(call?.env).toMatchObject({
+      PATH: "/bin",
+      RCLONE_CONFIG_A_TYPE: "s3",
+      RCLONE_CONFIG_A_SECRET_ACCESS_KEY: login.secretAccessKey,
+    });
+    expect(Object.keys(call?.env ?? {})).not.toContain("RCLONE_CONFIG");
+    expect(Object.keys(call?.env ?? {})).not.toContain("RCLONE_CONFIG_B_TYPE");
+  });
+
+  it("says what failed, without a key", async () => {
+    const rclone = localRclone(
+      redactorOf(login),
+      {
+        run: async () => ({
+          exitCode: 1,
+          stdout: "",
+          stderr: `AccessDenied ${login.secretAccessKey}`,
+        }),
+      },
+      {},
+      async () => ({ command: "rclone", prefix: [] }),
+    );
+    const error = await rclone(run).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "COMMAND_FAILED", hint: "Try again." });
+    expect((error as OpsCrewError).message).toContain(
+      "Copying the bucket files failed on this computer: AccessDenied",
+    );
+    expect((error as OpsCrewError).message).not.toContain(login.secretAccessKey);
   });
 });

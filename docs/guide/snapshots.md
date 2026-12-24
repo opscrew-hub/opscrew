@@ -618,8 +618,17 @@ it needs Docker, since only OpsCrew's pinned rclone image checks the machine's h
 key `OPSCREW_OFFSITE_SFTP_KEY` names. When the server still holds the complete snapshot, OpsCrew
 restores it from there instead.
 
-This is how the data comes back after a server is lost: provision the environment again, then
-restore the copy.
+After the app's own server is lost, one command brings the app and its data back on a new server:
+
+```bash
+npx opscrew retarget --to <target> --server-lost app --key-file ~/opscrew-shop-age-key.txt
+```
+
+It takes the newest complete copy, or the one `--restore <id>` names, and starts the app only once its
+data is back (see [When the old server is lost](retarget.md#when-the-old-server-is-lost)). That needs
+copies made before the loss, so turn them on now with `npx opscrew snapshot offsite on`. For another
+server of the app, see
+[When an extra server is lost](split-placement.md#when-an-extra-server-is-lost).
 
 ### Deleting the bucket
 

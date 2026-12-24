@@ -492,7 +492,9 @@ fields out.
   `root`.
 - **FR-8966 (names):** the word Session alone no longer makes these exact names secret-shaped:
   `SessionName`, `SessionSettings`, `GameSession` (ARK's server name and player limit). `SessionId`,
-  `SessionKey` and every other name stay refused.
+  `SessionKey` and every other name stay refused. An INI section whose name ends in `GameSession` after
+  the game's own name passes too (`/Script/Mordhau.MordhauGameSession`), since Unreal games name theirs
+  so; the keys in it are checked as everywhere.
 - **FR-8967 (declarations):** `game.writableConfigs` works for every native game. A plan that comes
   from Docker with `console: rcon` or `attach` becomes a native agent with `console: linuxgsm`; RCON
   stays only where native allows it (controls with a dialect).

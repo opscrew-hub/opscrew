@@ -195,7 +195,7 @@ export function checkVersion(
 }
 
 /** An image reference's `sha256:` digest, or the reference itself without one. */
-function digestOf(image: string): string {
+export function digestOf(image: string): string {
   return /@(sha256:[0-9a-f]{64})$/.exec(image)?.[1] ?? image;
 }
 

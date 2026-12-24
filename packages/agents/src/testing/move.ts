@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { duplexPair, Readable } from "node:stream";
 import {
   type FakeContainer,
@@ -47,7 +48,15 @@ import {
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES } from "@opscrew/iac-templates";
+import {
+  ambiguousMoves,
+  followMoves,
+  IMAGES,
+  MOVE_WAITING,
+  type MoveStatement,
+  moveStatements,
+  sharedResources,
+} from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   CloudProviderSchema,
@@ -185,6 +194,18 @@ const REGISTRY = byProvider(({ terraform }) =>
     : `registry.opentofu.org/${terraform.provider.source.toLowerCase()}`,
 );
 
+/**
+ * The resources each provider's servers share (its `extraShared`: the deploy key, an app tag): in
+ * the root when the app's own server isn't on that provider, else in that server's module.
+ */
+const SHARED = byProvider(({ id }) => new Set(sharedResources(id as CloudProvider)));
+const isShared = (provider: CloudProvider, resource: readonly [string, string]): boolean =>
+  SHARED[provider].has(resource.join("."));
+
+/** True for the resource that is the server itself. */
+const isServer = (provider: CloudProvider, [type]: readonly [string, string]): boolean =>
+  type === SERVER_TYPE[provider];
+
 interface FakeConfig {
   modules: Map<ModuleName, CloudProvider>;
   moved?: [ModuleName, ModuleName];
@@ -193,6 +214,12 @@ interface FakeConfig {
   dnsVariable?: string;
   live?: ModuleName;
   variables: Set<string>;
+  /** The root's own resources (`resource "<type>" "<name>"`), by address. */
+  root: Set<string>;
+  /** Every `moved` block, the root's and its modules' own, with absolute addresses. */
+  moves: MoveStatement[];
+  /** `module.server` is given the root's key instead of making its own. */
+  borrows: boolean;
 }
 
 /** Reads the rendered root module the way an engine would see it (modules, moved, DNS, outputs). */
@@ -221,7 +248,26 @@ async function readConfig(dir: string): Promise<FakeConfig> {
     ...(dnsVariable?.[1] !== undefined ? { dnsVariable: dnsVariable[1] } : {}),
     ...(live ? { live: live[1] as ModuleName } : {}),
     variables: new Set([...variables.matchAll(/variable "(\w+)"/g)].map((v) => v[1] as string)),
+    root: new Set([...main.matchAll(/^resource "(\w+)" "(\w+)"/gm)].map((m) => `${m[1]}.${m[2]}`)),
+    moves: await moveStatements([main], async (source) => {
+      const folder = join(dir, source);
+      const files = (await readdir(folder)).filter((file) => file.endsWith(".tf"));
+      return Promise.all(files.map((file) => readFile(join(folder, file), "utf8")));
+    }),
+    borrows: /^module "server" \{$[^}]*?^ {2}ssh_key_id\s/m.test(main),
   };
+}
+
+/** Refuses what an engine's plan refuses (and its `validate` doesn't): two moves of one address. */
+function requireClearMoves({ moves }: FakeConfig): void {
+  const [address] = ambiguousMoves(moves);
+  if (address === undefined) return;
+  throw new Error(
+    `Error: Ambiguous move statements\n\nTwo moved blocks name ${address}: ${moves
+      .filter(({ from, to }) => from === address || to === address)
+      .map(({ from, to }) => `${from} to ${to}`)
+      .join(", ")}`,
+  );
 }
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -232,6 +278,12 @@ interface Effect {
   moves: [ModuleName, ModuleName][];
   creates: [ModuleName, CloudProvider][];
   destroys: ModuleName[];
+  /** It deletes what another provider's module left at an address that is made anew (105). */
+  clears?: boolean;
+  /** Providers whose shared resources leave the root: into `module.server`, or deleted. */
+  unshares: CloudProvider[];
+  /** It makes a key of the same name while the old one is still there: a provider refuses that. */
+  twice?: string;
   unprotects: ModuleName[];
   dnsTo?: string;
   changes: ResourceChange[];
@@ -284,8 +336,30 @@ export class FakeMoveEngine implements IacEngine {
   readonly applied: string[] = [];
   #installed = new Set<string>();
   #effects = new Map<string, Effect>();
+  /**
+   * Ids of servers their provider deleted: the state still lists them, and a plan's own look at the
+   * provider drops them, so it neither changes nor deletes one.
+   */
+  readonly gone = new Set<string>();
+  /** False after a plan made with `-refresh=false`: it takes the state's word, and drops none. */
+  #refreshed = true;
+  /** What an apply that stopped had made at `module.server` besides the server, with its provider. */
+  strays: { provider: CloudProvider; resource: readonly [string, string] }[] = [];
+  /**
+   * The app's other servers that the root module no longer has: the state still holds each one's
+   * resources, so a plan deletes them, but not a server its provider deleted (`gone`).
+   */
+  extras: { name: string; provider: CloudProvider; gone: boolean }[] = [];
+  /** Providers whose shared resources the root itself holds: {@link addExtra} sets it. */
+  readonly #rooted = new Set<CloudProvider>();
+  /** True for a token of another account or project: a look at the provider finds none of it. */
+  unseen = false;
+  /** Fails a look at the provider (a refresh-only plan). */
+  failLook: Error | undefined;
+  /** The state file, when what `stateRemove` took out is kept in it, so a copy put back has it. */
+  stateFile: string | undefined;
   /** Addresses `stateRemove` took out of the state; they go with their module. */
-  readonly #forgotten = new Set<string>();
+  #out: ReadonlySet<string> = new Set();
   #counter = 0;
 
   constructor(
@@ -314,6 +388,49 @@ export class FakeMoveEngine implements IacEngine {
         options.dns,
       ),
     };
+  }
+
+  /**
+   * The app has the extra server `name`, which the root module no longer has. Its provider's shared
+   * key is in the module of the app's own server there (during a move, the old one's), or in the
+   * root without one (`atRoot` says so where the servers alone can't).
+   */
+  addExtra(
+    extra: { name: string; provider: CloudProvider; gone: boolean },
+    atRoot?: boolean,
+  ): void {
+    this.extras = [...this.extras, extra];
+    const { server, server_previous: previous } = this.state.servers;
+    if (atRoot ?? (previous ?? server)?.provider !== extra.provider) {
+      this.#rooted.add(extra.provider);
+    }
+  }
+
+  /**
+   * The app has a server at `provider` that stays in its plan, and its own server was somewhere
+   * else: the root holds what they share there.
+   */
+  holdAtRoot(provider: CloudProvider): void {
+    this.#rooted.add(provider);
+  }
+
+  /** What the root itself holds in the state: `<type>.<name>`, with its provider. */
+  #rootResources(file = this.stateFile) {
+    const forgotten = this.#forgotten(file);
+    return [...this.#rooted].flatMap((provider) =>
+      RESOURCES[provider]
+        .filter((resource) => isShared(provider, resource))
+        .map((resource) => ({ address: resource.join("."), resource, provider }))
+        .filter(({ address }) => !forgotten.has(address)),
+    );
+  }
+
+  /** The resources module `m` on `provider` has of its own: without those the root holds. */
+  #ownResources(m: ModuleName, provider: CloudProvider): (readonly [string, string])[] {
+    const root = new Set(this.#rootResources().map(({ address }) => address));
+    return RESOURCES[provider].filter(
+      (resource) => m !== "server" || !root.has(resource.join(".")),
+    );
   }
 
   /**
@@ -358,6 +475,7 @@ export class FakeMoveEngine implements IacEngine {
       unprotects: [],
       changes: [],
       moved: [],
+      unshares: [],
       planJson: undefined,
     };
     const details: Record<string, unknown>[] = [];
@@ -379,9 +497,15 @@ export class FakeMoveEngine implements IacEngine {
     }
     for (const [m, provider] of config.modules) {
       const server = servers[m];
-      if (!server) {
+      const other = server !== undefined && server.provider !== provider;
+      const missing = server !== undefined && !other && this.#serverMissing(m, server);
+      if (!server || other || missing) {
         effect.creates.push([m, provider]);
-        for (const resource of RESOURCES[provider]) {
+        if (other) this.#deleted(m, server, effect, details);
+        for (const resource of missing
+          ? [SERVER_SPEC[provider]]
+          : this.#ownResources(m, provider)) {
+          if (this.#stray(m, provider, resource)) continue;
           const c = change(m, provider, resource, "create");
           effect.changes.push(c);
           details.push({
@@ -419,18 +543,51 @@ export class FakeMoveEngine implements IacEngine {
     for (const [m, server] of Object.entries(servers) as [ModuleName, FakeServer][]) {
       if (config.modules.has(m)) continue;
       effect.destroys.push(m);
-      for (const resource of RESOURCES[server.provider]) {
-        const c = change(m, server.provider, resource, "delete");
-        if (this.#forgotten.has(c.address)) continue;
+      this.#deleted(m, server, effect, details);
+    }
+    if (!config.modules.has("server")) {
+      for (const { provider, resource } of this.strays) {
+        const c = change("server", provider, resource, "delete");
+        if (this.#forgotten().has(c.address)) continue;
+        effect.clears = true;
         effect.changes.push(c);
-        const id =
-          resource[0] === SERVER_TYPE[server.provider] ? server.id : `${resource[1]}-${server.id}`;
         details.push({
           address: c.address,
           type: c.type,
-          change: { actions: ["delete"], before: { id, name: APP }, after: null },
+          change: { actions: ["delete"], before: { id: resource[1], name: APP }, after: null },
         });
       }
+    }
+    for (const { address, resource, extra } of this.#extraResources()) {
+      if (extra.gone && this.#refreshed && isServer(extra.provider, resource)) continue;
+      const c = { ...change("server", extra.provider, resource, "delete"), address };
+      effect.clears = true;
+      effect.changes.push(c);
+      details.push({
+        address,
+        type: c.type,
+        change: { actions: ["delete"], before: { id: resource[1], name: extra.name }, after: null },
+      });
+    }
+    for (const { address, resource, provider } of this.#rootResources()) {
+      if (config.root.has(address)) continue;
+      const own = `module.server.${address}[0]`;
+      if (!effect.unshares.includes(provider)) effect.unshares.push(provider);
+      // Anywhere but at the module's own address, the move saves nothing: it is deleted and made.
+      if (followMoves(config.moves, address) === own) {
+        effect.moved.push({ from: address, to: own, type: resource[0] });
+        continue;
+      }
+      effect.clears = true;
+      effect.changes.push({ ...change("server", provider, resource, "delete"), address });
+      details.push({
+        address,
+        type: resource[0],
+        change: { actions: ["delete"], before: { id: resource[1], name: APP }, after: null },
+      });
+      if (config.modules.get("server") !== provider || config.borrows) continue;
+      effect.changes.push({ ...change("server", provider, resource, "create"), address: own });
+      effect.twice = own;
     }
     if (
       (config.dns !== undefined || config.dnsVariable !== undefined) &&
@@ -439,11 +596,22 @@ export class FakeMoveEngine implements IacEngine {
       // A side that is an address: what the engine is given as its TF_VAR.
       const target =
         config.dns !== undefined
-          ? servers[config.dns]?.id
+          ? // A server this plan creates: its address is known after the apply.
+            (effect.creates
+              .filter(([m]) => m === config.dns)
+              .map(([, provider]) => NEW_SERVERS[provider].id)[0] ?? servers[config.dns]?.id)
           : env[`TF_VAR_${config.dnsVariable}_ipv4`];
+      // The address of the server the records lead to already: they change only where it differs.
+      const led = Object.values(this.state.servers).find((s) => s?.id === this.state.dns);
+      const held =
+        config.dnsVariable !== undefined && led !== undefined && led.ipv4 === target
+          ? env[`TF_VAR_${config.dnsVariable}_ipv6`] === led.ipv6
+            ? ["a", "aaaa"]
+            : ["a"]
+          : [];
       if (target !== undefined && target !== this.state.dns) {
         effect.dnsTo = target;
-        for (const name of ["a", "aaaa"]) {
+        for (const name of ["a", "aaaa"].filter((each) => !held.includes(each))) {
           const c: ResourceChange = {
             address: `module.dns.cloudflare_dns_record.${name}`,
             type: "cloudflare_dns_record",
@@ -472,13 +640,154 @@ export class FakeMoveEngine implements IacEngine {
     return effect;
   }
 
+  /** What the state holds of {@link extras}. */
+  #extraResources(file = this.stateFile) {
+    const forgotten = this.#forgotten(file);
+    return this.extras
+      .flatMap((extra) =>
+        RESOURCES[extra.provider]
+          .filter((resource) => !isShared(extra.provider, resource))
+          .map((resource) => ({
+            address: `module.server_${extra.name}.${resource.join(".")}`,
+            resource,
+            extra,
+          })),
+      )
+      .filter(({ address }) => !forgotten.has(address));
+  }
+
+  #forgotten(file = this.stateFile): ReadonlySet<string> {
+    if (file === undefined) return this.#out;
+    const held = JSON.parse(readFileSync(file, "utf8")) as { forgotten?: string[] };
+    return new Set(held.forgotten);
+  }
+
+  /** Writes the state: every change gives it a new serial, so a plan saved before is stale. */
+  #write(forgotten: ReadonlySet<string>): void {
+    this.state.serial++;
+    if (this.stateFile === undefined) {
+      this.#out = forgotten;
+      return;
+    }
+    const state = { version: 4, serial: this.state.serial, forgotten: [...forgotten] };
+    writeFileSync(this.stateFile, `${JSON.stringify(state)}\n`);
+  }
+
+  /** What the state still lacks once module `m` was made or deleted. */
+  #without(m: ModuleName): Set<string> {
+    return new Set([...this.#forgotten()].filter((each) => !each.startsWith(`module.${m}.`)));
+  }
+
+  /** Makes `provider`'s server at module `m`, as an apply does, also one that stops afterwards. */
+  create(m: ModuleName, provider: CloudProvider): void {
+    this.#write(this.#without(m));
+    // Where a server's id is its name, the new one answers to the lost one's.
+    this.gone.delete(NEW_SERVERS[provider].id);
+    this.state.servers[m] = {
+      ...NEW_SERVERS[provider],
+      provider,
+      protected: deleteProtected(provider),
+    };
+  }
+
+  /** A refresh-only plan: what of the state its provider doesn't find. It changes nothing. */
+  async #look(dir: string, planFile: string): Promise<PlanSummary> {
+    if (this.failLook !== undefined) throw this.failLook;
+    const config = await readConfig(dir);
+    requireClearMoves(config);
+    for (const [m, p] of config.modules) {
+      if (!this.#installed.has(`${m}:${p}`)) {
+        throw new Error(`Module not installed: module.${m} (run init)`);
+      }
+    }
+    const drift = (Object.entries(this.state.servers) as [ModuleName, FakeServer][]).flatMap(
+      ([m, server]) =>
+        this.#ownResources(m, server.provider).flatMap((resource) => {
+          const { address, type, name, provider } = change(m, server.provider, resource, "delete");
+          const itself = type === SERVER_TYPE[server.provider] && this.gone.has(server.id);
+          // `terraform_data` is in the state alone.
+          const unseen = this.unseen && type !== "terraform_data";
+          return (unseen || itself) && !this.#forgotten().has(address)
+            ? [{ address, type, name, provider, action: "delete" as const, attributes: [] }]
+            : [];
+        }),
+    );
+    for (const { address, resource, extra } of this.#extraResources()) {
+      const unseen = this.unseen && resource[0] !== "terraform_data";
+      if (!unseen && !(extra.gone && isServer(extra.provider, resource))) continue;
+      const { type, name, provider } = change("server", extra.provider, resource, "delete");
+      drift.push({ address, type, name, provider, action: "delete" as const, attributes: [] });
+    }
+    for (const { address, resource, provider: id } of this.#rootResources()) {
+      if (!this.unseen || resource[0] === "terraform_data") continue;
+      const { type, name, provider } = change("server", id, resource, "delete");
+      drift.push({ address, type, name, provider, action: "delete" as const, attributes: [] });
+    }
+    const content = `fake look ${++this.#counter} at ${dir}`;
+    await writeFile(planFile, content);
+    return {
+      engine: this.info,
+      dir,
+      planFile,
+      planHash: sha256(content),
+      createdAt: "2026-10-13T12:00:00.000Z",
+      changes: [],
+      counts: { create: 0, update: 0, delete: 0, replace: 0 },
+      hasDestroy: false,
+      planJson: {},
+      ...(drift.length > 0 ? { drift } : {}),
+    };
+  }
+
+  #isGone(server: FakeServer): boolean {
+    return this.#refreshed && this.gone.has(server.id);
+  }
+
+  /** True when the provider deleted `server`, or the state forgot it: the plan makes it anew. */
+  #serverMissing(m: ModuleName, server: FakeServer): boolean {
+    const [type, name] = SERVER_SPEC[server.provider];
+    return this.#isGone(server) || this.#forgotten().has(`module.${m}.${type}.${name}`);
+  }
+
+  #stray(m: ModuleName, provider: CloudProvider, resource: readonly [string, string]): boolean {
+    return (
+      m === "server" &&
+      this.strays.some((each) => each.provider === provider && each.resource[0] === resource[0])
+    );
+  }
+
+  /** The deletes of what the state holds of `server` at module `m` and its provider still has. */
+  #deleted(
+    m: ModuleName,
+    server: FakeServer,
+    effect: Effect,
+    details: Record<string, unknown>[],
+  ): void {
+    for (const resource of this.#ownResources(m, server.provider)) {
+      const c = change(m, server.provider, resource, "delete");
+      const itself = resource[0] === SERVER_TYPE[server.provider];
+      if (this.#forgotten().has(c.address) || (itself && this.#isGone(server))) continue;
+      effect.clears = true;
+      effect.changes.push(c);
+      const id = itself ? server.id : `${resource[1]}-${server.id}`;
+      details.push({
+        address: c.address,
+        type: c.type,
+        change: { actions: ["delete"], before: { id, name: APP }, after: null },
+      });
+    }
+  }
+
   async plan(
     dir: string,
     planFile: string,
-    options: IacRunOptions & { destroy?: boolean } = {},
+    options: IacRunOptions & { destroy?: boolean; refreshOnly?: boolean } = {},
   ): Promise<PlanSummary> {
     if (options.destroy) throw new Error("a move never plans a whole-root destroy");
+    if (options.refreshOnly === true) return this.#look(dir, planFile);
     const config = await readConfig(dir);
+    requireClearMoves(config);
+    this.#refreshed = options.env?.TF_CLI_ARGS_plan !== "-refresh=false";
     const effect = this.#compute(config, options.vars ?? {}, options.env);
     this.tamper?.(effect);
     const failure = this.failPlan?.(effect);
@@ -504,7 +813,7 @@ export class FakeMoveEngine implements IacEngine {
         delete: count("delete"),
         replace: count("replace"),
       },
-      hasDestroy: effect.destroys.length > 0,
+      hasDestroy: effect.destroys.length > 0 || effect.clears === true,
       planJson: effect.planJson,
       ...(effect.moved.length > 0 ? { moves: effect.moved } : {}),
     };
@@ -515,7 +824,7 @@ export class FakeMoveEngine implements IacEngine {
     if (hash !== approval.approvedPlanHash) throw new Error("plan hash mismatch");
     const effect = this.#effects.get(hash);
     if (!effect) throw new Error("unknown plan");
-    if (effect.destroys.length > 0 && approval.allowDestroy !== true) {
+    if ((effect.destroys.length > 0 || effect.clears === true) && approval.allowDestroy !== true) {
       throw new Error("the plan deletes resources but the approval does not allow it");
     }
     this.applied.push(hash);
@@ -530,10 +839,16 @@ export class FakeMoveEngine implements IacEngine {
     if (effect.serial !== this.state.serial) {
       return { ok: false, outputs: {}, log: "Error: Saved plan is stale" };
     }
+    if (effect.twice !== undefined) {
+      const log = `Error: SSH key is already in use, with ${effect.twice}`;
+      return { ok: false, outputs: {}, log };
+    }
     const failure = this.failApply?.(effect);
     if (failure) return { ok: false, outputs: {}, log: failure };
     for (const m of effect.destroys) {
-      if (this.state.servers[m]?.protected) {
+      const server = this.state.servers[m];
+      // One that is gone, or out of the state, is not deleted by the plan.
+      if (server?.protected && !this.#serverMissing(m, server)) {
         return { ok: false, outputs: {}, log: `Error: server deletion is protected (module.${m})` };
       }
     }
@@ -547,16 +862,14 @@ export class FakeMoveEngine implements IacEngine {
     }
     for (const m of effect.destroys) {
       delete this.state.servers[m];
-      for (const address of this.#forgotten) {
-        if (address.startsWith(`module.${m}.`)) this.#forgotten.delete(address);
-      }
+      this.#write(this.#without(m));
     }
-    for (const [m, provider] of effect.creates) {
-      const created = NEW_SERVERS[provider];
-      this.state.servers[m] = { ...created, provider, protected: deleteProtected(provider) };
-    }
+    for (const [m, provider] of effect.creates) this.create(m, provider);
+    this.strays = [];
+    this.extras = [];
+    for (const provider of effect.unshares) this.#rooted.delete(provider);
     if (effect.dnsTo !== undefined) this.state.dns = effect.dnsTo;
-    this.state.serial++;
+    this.#write(this.#forgotten());
     const config = await readConfig(dir);
     this.state.outputs = outputsOf(config, this.state.servers, config.dns !== undefined);
     return { ok: true, outputs: structuredClone(this.state.outputs), log: "Apply complete!" };
@@ -569,13 +882,32 @@ export class FakeMoveEngine implements IacEngine {
 
   /** Takes `addresses` out of the state, which gets a new serial: a plan saved before is stale. */
   async stateRemove(_dir: string, addresses: readonly string[]): Promise<void> {
-    for (const address of addresses) this.#forgotten.add(address);
-    this.state.serial++;
+    this.#write(new Set([...this.#forgotten(), ...addresses]));
     this.events.push({ type: "state-rm", addresses: [...addresses] });
   }
 
+  /**
+   * The addresses the state in `file` holds of the servers' modules and of the root's shared keys, a
+   * server its provider deleted too.
+   */
+  serverResources(file = this.stateFile): string[] {
+    const forgotten = this.#forgotten(file);
+    const held = (Object.entries(this.state.servers) as [ModuleName, FakeServer][]).flatMap(
+      ([m, { provider }]) =>
+        this.#ownResources(m, provider).map(([type, name]) => `module.${m}.${type}.${name}`),
+    );
+    const strays = this.strays.map(({ resource: [type, name] }) => `module.server.${type}.${name}`);
+    const extras = this.#extraResources(file).map(({ address }) => address);
+    const root = this.#rootResources(file).map(({ address }) => address);
+    return [...held, ...strays, ...extras, ...root].filter((address) => !forgotten.has(address));
+  }
+
   readonly providerSchemas = noProviderSchemas;
-  readonly stateResources = plainStateResources;
+  /** `state list`: of the servers' state what the fake holds, of the bucket's what its file says. */
+  readonly stateResources = async (file: string): Promise<string[]> =>
+    basename(file) === "storage.tfstate"
+      ? plainStateResources(file)
+      : this.serverResources(this.stateFile === undefined ? undefined : file);
   async untaint(): Promise<void> {}
   async importResource(): Promise<void> {}
 }
@@ -586,7 +918,7 @@ export class FakeMoveEngine implements IacEngine {
  * `wanted_firewalls` the firewall of each whose provider's connector applies it.
  */
 function outputsOf(
-  config: FakeConfig,
+  config: Pick<FakeConfig, "modules" | "live" | "variables">,
   servers: Partial<Record<ModuleName, FakeServer>>,
   dns: boolean,
 ): Record<string, unknown> {
@@ -675,6 +1007,7 @@ function opOf(command: string): string {
   if (command.endsWith(`copied > /srv/apps/${APP}/.move.waiting`)) return "mark copied";
   if (command === `rm -f /srv/apps/${APP}/.move.waiting`) return "remove marker";
   if (command.includes("printf 'image=%s")) return "deployed?";
+  if (command.endsWith(`cat ${MOVE_WAITING} 2> /dev/null || echo none`)) return "marker?";
   if (command.includes("docker compose ps --status running --services")) return "services up?";
   return command;
 }
@@ -1125,6 +1458,8 @@ export class FakeHosts {
       case "remove marker":
         h.marker = undefined;
         return ok();
+      case "marker?":
+        return ok(h.marker === undefined ? "none\n" : h.marker === "copied" ? "copied\n" : "");
       case "deployed?":
         return ok(
           `image=${h.image ?? ""}\nmarker=${h.marker === undefined ? "none" : h.marker === "copied" ? "copied" : ""}\n`,

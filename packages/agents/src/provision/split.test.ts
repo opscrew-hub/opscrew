@@ -23,6 +23,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { recordStorageServer } from "../design/storage-server";
 import { allocateNetwork, type NetworkHostFacts } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { PortainerServices } from "../portainer";
@@ -32,6 +33,7 @@ import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { openPublicSsh } from "../secure/public-ssh";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { lastServerSetup } from "../shared/host-plan";
+import { ensureStatePassphrase } from "../shared/secret-files";
 import { hasDeployment, reopenedPlan } from "../shared/server-address";
 import {
   readServerAddresses,
@@ -40,6 +42,7 @@ import {
 } from "../shared/server-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { writeKnownHost } from "../shared/wait";
+import { linksPlan } from "../storage-server/__fixtures__/plans";
 import {
   createProject,
   createTestPhaseDeps,
@@ -72,6 +75,7 @@ import {
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
 import { nativeServersPlan } from "./__fixtures__/native-servers";
+import { type GiveUpServerOptions, giveUpExtraServer } from "./lost-extra";
 import { runProvision } from "./run";
 import { isRemovalLiftRequest } from "./servers";
 import type { ProvisionOptions, ProvisionServices } from "./types";
@@ -815,7 +819,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     s.github.openPull = OPEN_PULL;
     s.handler.requests.length = 0;
     await runProvision(s.deps, { services: s.services });
-    expect(titles(s, "host-apply").some((t) => t.includes("scheduled check"))).toBe(false);
+    const again = titles(s, "host-apply").filter((title) => title.includes("scheduled check"));
+    expect(again.filter((title) => title.includes("server data"))).toEqual([]);
   });
 
   it("puts Portainer on the own app server's private address once the network is up there", async () => {
@@ -1797,3 +1802,361 @@ describe.skipIf(!findExecutable("git"))(
     );
   },
 );
+
+/** {@link RemovalEngine} whose provider has no server `data` any more, but still what it left. */
+class LostEngine extends RemovalEngine {
+  /** What the look at the provider doesn't find of the state. */
+  missing: readonly string[] = ["module.server_data.hcloud_server.this"];
+
+  override readonly stateResources = async () => [
+    "module.server.hcloud_server.this",
+    "module.server.hcloud_firewall.this",
+    "module.server_data.hcloud_server.this",
+    "module.server_data.hcloud_firewall.this",
+  ];
+
+  override async plan(
+    dir: string,
+    planFile: string,
+    options?: { vars?: Record<string, string>; refreshOnly?: boolean },
+  ): Promise<PlanSummary> {
+    const gone = (address: string) => this.missing.includes(address);
+    if (options?.refreshOnly === true) {
+      const summary = await FakeEngine.prototype.plan.call(this, dir, planFile, {});
+      const drift = this.missing.map((address) => ({
+        address,
+        type: address.split(".")[2] as string,
+        name: "this",
+        provider: "hcloud",
+        action: "delete" as const,
+        attributes: [],
+      }));
+      return { ...summary, changes: [], hasDestroy: false, drift };
+    }
+    // The files of the last run still have the server, so a plan of them would make it again.
+    if (options?.vars !== undefined) throw new Error("the protection of a lost server is lifted");
+    const summary = await super.plan(dir, planFile, options);
+    return { ...summary, changes: summary.changes.filter(({ address }) => !gone(address)) };
+  }
+}
+
+describe.skipIf(!findExecutable("git"))("provision --server-lost <name> (105)", () => {
+  const quiet = {
+    port: async (host: string) => (host === "github.com" ? ("open" as const) : ("silent" as const)),
+    web: async () => ({ kind: "silent" as const }),
+  };
+  /** What a test of the look needs, with nothing at the provider and nothing answering. */
+  function look(s: Setup, listed: { id: string; name: string; status: string }[] = []) {
+    const services: NonNullable<GiveUpServerOptions["services"]> = {
+      engine: async () => s.engine,
+      providers: {
+        hetzner: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+      },
+      servers: { hetzner: { findAppServers: async () => listed } as never },
+      lostProbe: quiet,
+      sleep: async () => undefined,
+    };
+    return services;
+  }
+  const failure = (run: Promise<unknown>): Promise<OpsCrewError> =>
+    run.then(
+      () => {
+        throw new Error("it went on");
+      },
+      (error: unknown) => {
+        if (error instanceof OpsCrewError) return error;
+        throw error;
+      },
+    );
+  const never = {
+    inspect: async () => {
+      throw new Error("the lost server was asked");
+    },
+    apply: async () => {
+      throw new Error("the lost server was asked");
+    },
+  };
+
+  /** The deployed app without server `old`, the user's own, whose login the last run left here. */
+  async function ownWorld(change: (plan: DeployPlan) => DeployPlan = (plan) => plan) {
+    const s = await setup({
+      plan: change(testPlan({ deployed: true })),
+      privateKeys: {},
+      engine: new FakeEngine(),
+      services: { own: { host: never } },
+    });
+    await updateServerAddresses(s.deps.paths, (current) => ({
+      ...current,
+      servers: { old: { ipv4: OWN_IPV4 } },
+      ownServers: {
+        old: { host: OWN_IPV4, port: 22, user: "root", agent: true, hostKey: ED25519_FINGERPRINT },
+      },
+    }));
+    return s;
+  }
+
+  it("forgets the user's own server that is gone, and the next run needs nothing of it", async () => {
+    const s = await ownWorld();
+    await giveUpExtraServer(s.deps, { name: "old", services: look(s) });
+
+    const [approval, ...others] = s.handler.requests;
+    expect(others).toEqual([]);
+    expect(approval).toMatchObject({
+      kind: "remote-exec",
+      title: "One of the app's servers is lost: go on without server old",
+      allowDestroy: true,
+      confirmPhrase: "old",
+      planHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(approval?.details).toContain("SSH at your old server's address: no answer.");
+    expect(approval?.details).toContain("ever switched on again");
+    expect(approval?.details).toContain("com.docker.compose.project=shop");
+    const record = await readServerAddresses(s.deps.paths);
+    expect(record.ownServers).toBeUndefined();
+    expect(record.servers).toBeUndefined();
+    expect(record.lostServers).toBeUndefined();
+
+    await runProvision(s.deps, { services: s.services });
+    expect(titles(s, "host-apply").filter((title) => title.includes("old"))).toEqual([]);
+    const workflow = await readFile(join(s.root, ".github/workflows/opscrew-deploy.yml"), "utf8");
+    expect(workflow).not.toContain("OPSCREW_SERVER_OLD");
+  });
+
+  it("refuses a server that answers with its recorded host key, and one it can't place", async () => {
+    const s = await ownWorld();
+    const services = { ...look(s), lostProbe: { ...quiet, port: async () => "open" as const } };
+    const answers = await failure(giveUpExtraServer(s.deps, { name: "old", services }));
+    expect(answers.message).toContain("Server old is not lost.");
+    expect(answers.hint).toContain("`opscrew provision` takes the app off it without this flag");
+
+    const refuses = {
+      ...look(s),
+      lostProbe: {
+        ...quiet,
+        port: async (host: string) =>
+          host === "github.com" ? ("open" as const) : ("refused" as const),
+      },
+    };
+    const unclear = await failure(giveUpExtraServer(s.deps, { name: "old", services: refuses }));
+    expect(unclear.message).toContain("OpsCrew can't tell whether server old is lost");
+    expect(unclear.hint).toContain("--confirm-off old");
+    expect(s.handler.requests).toEqual([]);
+    expect((await readServerAddresses(s.deps.paths)).ownServers?.old).toBeDefined();
+
+    await giveUpExtraServer(s.deps, { name: "old", confirmOff: "old", services: refuses });
+    expect(s.handler.requests[0]?.details).toContain("(--confirm-off old)");
+  });
+
+  it("changes nothing when the name isn't typed", async () => {
+    const s = await ownWorld();
+    const { approvals } = s.deps;
+    const request = approvals.request.bind(approvals);
+    let hash: string | undefined;
+    s.deps.approvals.request = async (asked) => {
+      hash = asked.planHash;
+      return { ...(await request(asked)), approved: false };
+    };
+    const error = await failure(giveUpExtraServer(s.deps, { name: "old", services: look(s) }));
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(error.hint).toContain("opscrew provision --server-lost old");
+    expect(error.hint).toContain(`--approve ${hash}`);
+    expect((await readServerAddresses(s.deps.paths)).ownServers?.old).toBeDefined();
+  });
+
+  it("doesn't take silence for an answer while public SSH is closed", async () => {
+    const { plan: open } = withLaptop(splitPlan(), []);
+    const closed = DeployPlanSchema.parse({
+      ...open,
+      security: { ...open.security, sshAllowedCidrs: [] },
+      network: { ...open.network, publicSsh: false },
+    });
+    const s = await ownWorld(() => closed);
+    const error = await failure(giveUpExtraServer(s.deps, { name: "old", services: look(s) }));
+    expect(error.message).toContain("Public SSH is closed on your servers");
+    expect(error.hint).toContain("--confirm-off old");
+    await giveUpExtraServer(s.deps, { name: "old", confirmOff: "old", services: look(s) });
+    expect((await readServerAddresses(s.deps.paths)).ownServers).toBeUndefined();
+  });
+
+  it("refuses another name, the app's own server, and a confirmation of another server", async () => {
+    const s = await ownWorld();
+    const services = look(s);
+    const app = await failure(giveUpExtraServer(s.deps, { name: "app", services }));
+    expect(app.hint).toContain("opscrew retarget --to <target> --server-lost app");
+    const unknown = await failure(giveUpExtraServer(s.deps, { name: "web-9", services }));
+    expect(unknown).toMatchObject({ code: "INVALID_INPUT" });
+    expect(unknown.hint).toContain("They have old.");
+    const other = await failure(
+      giveUpExtraServer(s.deps, { name: "old", confirmOff: "app", services }),
+    );
+    expect(other).toMatchObject({ code: "INVALID_INPUT" });
+    expect(s.handler.requests).toEqual([]);
+  });
+
+  it("also works while a move waits for the server, which provision itself doesn't", async () => {
+    const s = await ownWorld((plan) => ({
+      ...plan,
+      cloudflareMove: {
+        startedAt: DEPLOYED_AT,
+        preparedAt: DEPLOYED_AT,
+        step: "prepared",
+        dsAtStart: false,
+        zone: plan.dns.zone ?? "example.com",
+        from: { accountId: "0".repeat(32), zoneId: "1".repeat(32) },
+        to: { accountId: "2".repeat(32), zoneId: "3".repeat(32) },
+      },
+    }));
+    await giveUpExtraServer(s.deps, { name: "old", services: look(s) });
+    expect((await readServerAddresses(s.deps.paths)).ownServers).toBeUndefined();
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(/Cloudflare/);
+  });
+
+  it("takes out a server OpsCrew created that its provider deleted, lifting no protection", async () => {
+    const engine = new LostEngine();
+    const { plan: split, privateKeys } = networkedPlan();
+    const { servers: _servers, network: _network, ...rest } = split;
+    const plan = DeployPlanSchema.parse({
+      ...rest,
+      services: split.services.map(({ server: _server, ...service }) => service),
+      deployment: { lastApplyAt: DEPLOYED_AT },
+    });
+    const s = await setup({ plan, privateKeys, engine });
+    await writeFakeState(s.deps.paths);
+    await ensureStatePassphrase(s.deps.paths);
+    await updateServerAddresses(s.deps.paths, (current) => ({
+      ...current,
+      servers: { data: { ipv4: DATA_IPV4 } },
+    }));
+    const dir = join(s.root, plan.infra.dir);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "variables.tf"),
+      'variable "data_delete_protection" {\n  type    = bool\n  default = true\n}\n',
+    );
+
+    // Listed at its provider under any name, or found by its id: not lost.
+    const listed = [{ id: "4712", name: "shop-data", status: "off" }];
+    const there = await failure(
+      giveUpExtraServer(s.deps, { name: "data", services: look(s, listed) }),
+    );
+    expect(there.message).toContain("still lists your server shop-data");
+    engine.missing = [];
+    const renamed = await failure(giveUpExtraServer(s.deps, { name: "data", services: look(s) }));
+    expect(renamed.message).toContain("still finds your server by its id");
+    engine.missing = ["module.server_data.hcloud_server.this"];
+    expect(s.handler.requests).toEqual([]);
+
+    await giveUpExtraServer(s.deps, { name: "data", services: look(s) });
+    expect(s.handler.requests[0]?.details).toContain("so it is deleted");
+    expect(s.handler.requests[0]?.details).not.toContain("ever switched on again");
+    expect((await readServerAddresses(s.deps.paths)).lostServers).toEqual(["data"]);
+    // Asked again, it says what is next and changes nothing.
+    await giveUpExtraServer(s.deps, { name: "data", services: look(s) });
+    expect(s.handler.requests).toHaveLength(1);
+
+    await runProvision(s.deps, { services: s.services });
+    const [apply, ...more] = s.handler.requests.filter((r) => r.kind === "iac-apply");
+    expect(more).toEqual([]);
+    expect(apply).toMatchObject({ allowDestroy: true, confirmPhrase: "shop-data" });
+    expect(apply?.details).toContain("Server data was given up as lost");
+    const record = await readServerAddresses(s.deps.paths);
+    expect(record.servers).toBeUndefined();
+    expect(record.lostServers).toBeUndefined();
+  });
+
+  it("refuses a server that holds data by the plan or by the last deploy, naming what keeps it", async () => {
+    const { plan, privateKeys } = networkedPlan();
+    const deployed = DeployPlanSchema.parse({
+      ...plan,
+      deployment: { lastApplyAt: DEPLOYED_AT, placement: { db: "data" } },
+    });
+    const s = await setup({ plan: deployed, privateKeys, engine: new LostEngine() });
+    await writeFakeState(s.deps.paths);
+    await ensureStatePassphrase(s.deps.paths);
+    const holds = await failure(giveUpExtraServer(s.deps, { name: "data", services: look(s) }));
+    expect(holds.message).toContain("Server data ran db, with its data");
+    expect(holds.hint).toContain("under the same name");
+    expect(holds.hint).toContain("opscrew restore <id> --from offsite");
+
+    // Taken out by hand, the last deploy still had it there.
+    const { servers: _servers, network: _network, ...rest } = deployed;
+    await writeArtifact(
+      "plan",
+      s.deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...rest,
+        services: rest.services.map(({ server: _server, ...service }) => service),
+      }),
+    );
+    const moved = await failure(giveUpExtraServer(s.deps, { name: "data", services: look(s) }));
+    expect(moved.message).toContain("Server data ran db, with its data");
+    expect(s.handler.requests).toEqual([]);
+  });
+
+  it.each([
+    ["in the plan", true],
+    ["taken out of it by hand", false],
+  ])("refuses a storage server, whose private files would be lost (%s)", async (_how, named) => {
+    const plan = linksPlan();
+    const { servers: _servers, network: _network, ...without } = plan;
+    const s = await setup({
+      plan: DeployPlanSchema.parse({
+        ...(named ? plan : without),
+        deployment: { lastApplyAt: DEPLOYED_AT },
+      }),
+      privateKeys: {},
+      engine: new FakeEngine(),
+      services: { own: { host: never } },
+    });
+    await updateServerAddresses(s.deps.paths, (current) => ({
+      ...current,
+      servers: { files: { ipv4: OWN_IPV4 } },
+      ownServers: {
+        files: {
+          host: OWN_IPV4,
+          port: 22,
+          user: "root",
+          agent: true,
+          hostKey: ED25519_FINGERPRINT,
+        },
+      },
+    }));
+    if (!named) {
+      await recordStorageServer(s.deps.paths, "files", { kind: "sftp-links", provider: "own" });
+    }
+    const error = await failure(giveUpExtraServer(s.deps, { name: "files", services: look(s) }));
+    expect(error.message).toContain("Server files is the app's storage server");
+    expect(error.message).toContain("private files");
+    expect(error.hint).toContain("under the same name");
+    expect(error.hint).toContain("remove ownServers.files from .opscrew/server.json");
+    expect(error.hint).toContain(
+      "`opscrew restore <id> --from offsite --key-file <file> --only files`",
+    );
+    expect(error.hint).toContain("`opscrew snapshot list`");
+    expect(s.handler.requests).toEqual([]);
+    expect((await readServerAddresses(s.deps.paths)).ownServers?.files).toBeDefined();
+  });
+
+  it("lists every place that still names it, with a standby's", async () => {
+    const { plan, privateKeys } = networkedPlan();
+    const named = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, servers: ["data"] },
+      services: plan.services.map(({ server: _server, ...service }) => service),
+      processes: {
+        ...plan.processes,
+        workers: [{ name: "mailer", command: "node mailer.js", source: "user", servers: ["data"] }],
+      },
+      deployment: { lastApplyAt: DEPLOYED_AT },
+    });
+    const s = await setup({ plan: named, privateKeys, engine: new LostEngine() });
+    await writeFakeState(s.deps.paths);
+    await ensureStatePassphrase(s.deps.paths);
+    const error = await failure(giveUpExtraServer(s.deps, { name: "data", services: look(s) }));
+    expect(error.message).toContain(
+      "opscrew/plan.yaml still names server data: app.servers, servers[data], processes.workers[mailer].servers and network.members[data]",
+    );
+    expect(error.hint).toContain("opscrew design");
+    expect(s.handler.requests).toEqual([]);
+  });
+});

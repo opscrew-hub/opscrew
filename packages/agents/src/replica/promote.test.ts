@@ -272,6 +272,36 @@ describe("opscrew db promote with the old primary unreachable", () => {
 });
 
 describe("opscrew db promote when the app's own server failed with the primary on it", () => {
+  it("names the ends of a move to another Cloudflare account that need no server", async () => {
+    const w = await appPrimaryWorld();
+    await writeArtifact(
+      "plan",
+      w.deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...w.plan,
+        cloudflareMove: {
+          zone: "example.com",
+          from: { accountId: "a".repeat(32), zoneId: "b".repeat(32) },
+          to: { accountId: "c".repeat(32), zoneId: "d".repeat(32) },
+          dsAtStart: false,
+          step: "prepared",
+          startedAt: "2026-10-10T10:00:00.000Z",
+          preparedAt: "2026-10-10T10:40:00.000Z",
+        },
+      }),
+    );
+    await promoteReplica(w.deps, { services: w.services });
+    for (const said of [w.handler.requests[0]?.details, w.deps.reporter.text()]) {
+      expect(said).toContain(
+        "`opscrew cloudflare move --abort --server-lost app` before the zone's",
+      );
+      expect(said).toContain(
+        "`opscrew cloudflare move --finish --server-lost app` once the switch",
+      );
+      expect(said).not.toContain("get that server running again");
+    }
+  });
+
   it("promotes, skips the app's server, records the fence and says the app needs a server", async () => {
     const w = await appPrimaryWorld();
     const plan = await promoteReplica(w.deps, { services: w.services });
@@ -279,7 +309,7 @@ describe("opscrew db promote when the app's own server failed with the primary o
     expect(w.handler.requests.map((r) => r.confirmPhrase)).toEqual(["standby", "app"]);
     const details = w.handler.requests[0]?.details ?? "";
     expect(details).toContain(
-      "The app's server, where db's old primary ran, can't be reached, so OpsCrew neither points the app there at db on server standby nor checks its health. The app has no server until you move it with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/).",
+      "The app's server, where db's old primary ran, can't be reached, so OpsCrew neither points the app there at db on server standby nor checks its health. The app has no server until you move it with `npx opscrew retarget --to <target> --server-lost app` (https://docs.opscrew.dev/retarget/).",
     );
     expect(details).not.toContain("a health check of");
     expect(details).not.toContain("On the app's server, as deploy:");
@@ -303,7 +333,7 @@ describe("opscrew db promote when the app's own server failed with the primary o
     expect(w.deps.audit.entries.map((e) => e.action)).toContain("record the promotion of db");
     const text = w.deps.reporter.text();
     expect(text).toContain(
-      "db runs on server standby now. The app has no server: its own server, where db's old primary ran, is off. Move the app to a new server with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/); it gets db's address on server standby there.",
+      "db runs on server standby now. The app has no server: its own server, where db's old primary ran, is off. Move the app to a new server with `npx opscrew retarget --to <target> --server-lost app` (https://docs.opscrew.dev/retarget/); it gets db's address on server standby there. Delete the old server in its provider's console first: that command refuses while the provider still has it.",
     );
     expect(text).not.toContain("the app answers there");
     // Provision needs the server that is gone: the plan goes to the branch by hand, then the move.

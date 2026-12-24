@@ -11,6 +11,7 @@ import {
   PlanServiceSchema,
   parseArtifact,
   postgresReplica,
+  RetargetSchema,
   replicaSlot,
   replicasOn,
 } from "./index";
@@ -225,6 +226,23 @@ describe("services[].replica", () => {
       move: { service: "cache", from: "app", to: "data", step: "started", copy: "empty" },
     };
     expect(DeployPlanSchema.safeParse(other).success).toBe(true);
+  });
+
+  it("records a move off a server that is lost, and what showed it", async () => {
+    const plan = await serverPlan();
+    const moving = (lost: unknown) =>
+      RetargetSchema.safeParse({
+        from: { target: plan.target },
+        step: "started",
+        startedAt: plan.createdAt,
+        lost,
+      });
+    const at = "2026-12-24T10:00:00.000Z";
+    const silent = moving({ confirmedAt: at, proof: "silent" });
+    expect(silent.data?.lost).toEqual({ confirmedAt: at, proof: "silent" });
+    expect(moving({ confirmedAt: at, proof: "deleted", restore: "1a2b3c4d" }).success).toBe(true);
+    expect(moving({ confirmedAt: at, proof: "guessed" }).success).toBe(false);
+    expect(moving({ proof: "silent" }).success).toBe(false);
   });
 
   it("refuses a retarget, but for the old primary a promotion stopped", async () => {

@@ -518,6 +518,45 @@ describe.skipIf(!findExecutable("git"))("a move that takes the bucket along (US4
     expect(b.storage.state).toEqual({ this: { bucket: BUCKET, region: "fsn1" } });
   });
 
+  it("an --abort that stops at the new bucket's approval: a push deploys to the old side", async () => {
+    const b = await bucketHarness({ newVars: true });
+    const { h } = b;
+    crashAfter(h, "deployed");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const fresh = h.newServer.ipv4;
+    expect(h.github.secrets.get("OPSCREW_HOST")).toBe(fresh);
+    // From here on like a script, which approves the new server's removal and not the bucket's.
+    h.deps.interactive = false;
+    h.handler.answer = cliAnswer(() => h.cli);
+    h.cli.confirm = "shop";
+    let stop = await abort(h);
+    // Already before the new server's removal is approved, a push goes to the old side.
+    expect(h.engine.state.servers.server?.provider).toBe("digitalocean");
+    expect(h.github.secrets.get("OPSCREW_HOST")).toBe(OLD_IPV4);
+    for (let i = 0; i < 3 && !stop.next.join(" ").includes(`--confirm ${BUCKET}`); i++) {
+      h.cli.approve = stop.pendingPlanHash;
+      stop = await abortRetarget(h.deps, {
+        services: h.services,
+        confirm: h.confirm,
+        ...(stop.pendingPlanHash === undefined ? {} : { approvePlanHash: stop.pendingPlanHash }),
+      });
+    }
+    expect(stop).toMatchObject({ done: false });
+    expect(stop.next.join(" ")).toContain(`--confirm ${BUCKET}`);
+    expect(h.engine.state.servers.server).toBeUndefined();
+    expect((await moveOnDisk(h))?.abort).toEqual({ step: "secrets-restored" });
+    expect(b.storage.state).toMatchObject({ previous: { bucket: BUCKET, region: "fsn1" } });
+
+    // The push: the workflow deploys where the secrets point, with the old bucket's login.
+    h.hosts.host(fresh).app = false;
+    await h.github.dispatchWorkflow("acme", "shop", "opscrew-deploy.yml", "main");
+    const pushed = await h.github.waitForWorkflowRun("acme", "shop", { runId: 99 });
+    expect(pushed.conclusion).toBe("success");
+    expect(h.hosts.host(OLD_IPV4)).toMatchObject({ app: true, outcome: "finished" });
+    expect(h.hosts.host(fresh).app).toBe(false);
+    expect(h.github.secrets.get("OPSCREW_APP_ENV")).toContain(b.oldKey.secretAccessKey);
+  });
+
   it("an app whose only data is the bucket gets a window for the bucket's last copy", async () => {
     const b = await bucketHarness({ postgres: false });
     const { h } = b;

@@ -176,6 +176,7 @@ export {
   DRILL_VALUES,
   DRILLS_LOG,
   drillProject,
+  drillScheduleTag,
   EDGE_DIR,
   EDGE_PROJECT,
   GAME_DATA_ENTRIES,

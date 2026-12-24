@@ -287,13 +287,15 @@ export async function recordedGeneration(
  * Makes the new values of `values` the services' own (PostgreSQL's as `dbPassword`), the device
  * logins' (`grants`) and the app's (`env`, an emptied variable removed), keeping the services' old
  * ones under `history` at the generation each credential has in the record and every other
- * generated value as it was (0600); then forgets the unfinished rotation and records it.
+ * generated value as it was (0600); then forgets the unfinished rotation and records it
+ * (`options` as {@link recordRotation}'s).
  * @throws OpsCrewError `ARTIFACT_INVALID` when the generated values are damaged.
  */
 export async function completePendingRotation(
   deps: PhaseDeps,
   plan: DeployPlan,
   values: RotationValues,
+  options: { report?: false } = {},
 ): Promise<void> {
   const generation = await recordedGeneration(deps);
   await changeGenerated(deps, (current) => {
@@ -331,5 +333,5 @@ export async function completePendingRotation(
     };
   });
   await dropPendingRotation(deps);
-  await recordRotation(deps, values.names);
+  await recordRotation(deps, values.names, options);
 }

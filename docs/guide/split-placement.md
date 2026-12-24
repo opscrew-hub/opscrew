@@ -205,6 +205,49 @@ In a script, where nobody can answer, it takes two runs:
 `--plan-only` can't lift the protection, so while it is on, `--plan-only` stops and points to the
 first step.
 
+## When an extra server is lost
+
+While one of the app's servers doesn't answer, `npx opscrew provision` and the deploys stop, since they
+have work to do on every server. When a server that is not the app's own is gone for good:
+
+1. Take it out of `opscrew/plan.yaml`: out of `servers`, and out of each place that names it, such as
+   `app.servers` or a worker's `servers`. For a [standby](databases.md#read-replicas-and-a-standby)
+   that ran there, take the whole `replica` out of its database. Then run `npx opscrew design`.
+2. Give it up:
+
+   ```bash
+   npx opscrew provision --server-lost worker1
+   ```
+
+   OpsCrew asks whether the server is gone, and you type its name. This changes nothing by itself. In
+   a terminal, the ordinary provision follows, whose plan removes what the server left at its provider
+   and takes it out of the private network and the deploy workflow. Merge its pull request, and
+   deploys work again.
+
+In a script, the first run prints a hash: go on with `--approve <hash> --confirm worker1`, then run
+`npx opscrew provision`.
+
+- **A server that still answers, or that its provider still has, is refused.** Without the flag,
+  `npx opscrew provision` takes the app off it and deletes a server OpsCrew created.
+- **A server that held data is refused too:** its database would start empty elsewhere. When the
+  database has a standby on another server, promote that (`npx opscrew db promote <name>`). Otherwise
+  put a new server in its place under the same name, then restore the
+  [copy off the server](snapshots.md#an-encrypted-copy-off-the-server). The refusal lists the steps.
+- **A storage server is refused as well:** the app's private files were on it. Put a new server in its
+  place under the same name, then restore the files from the copy off the server. Without such a copy
+  they are lost.
+- **When OpsCrew can't tell,** for example because [public SSH](public-ssh.md) is closed on your
+  servers, look in your provider's console first. When the server is gone there, add
+  `--confirm-off worker1`.
+- **If it is ever switched on again,** what ran there starts again, with the app's passwords on its
+  disk. Keep it off, or wipe it. The approval lists the commands that clear it.
+- **The app's own server** is lost: see
+  [When the old server is lost](retarget.md#when-the-old-server-is-lost). If both are lost, give the
+  extra server up first, then run `npx opscrew retarget --to <target> --server-lost app`, not
+  `provision`, which needs the app's server. What the extra server left at its provider, such as its
+  firewall and its key, goes with that move's plan. The approval lists it, and you type the app's
+  name. When the new server is at that same provider, it takes the key over.
+
 ## What can go wrong
 
 - **Design refuses the placement:** two servers without a public address (a server of yours behind

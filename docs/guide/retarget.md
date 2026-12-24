@@ -16,6 +16,8 @@ npx opscrew retarget --finish            # after the switch: remove the old side
 npx opscrew retarget --abort             # before the switch: back to the old side
 ```
 
+If the old server is gone for good, see [When the old server is lost](#when-the-old-server-is-lost).
+
 | `--to` | Moves the app to |
 |---|---|
 | <!-- opscrew:generated retarget-ids -->`hetzner`, `digitalocean`, `contabo`, `ovhcloud`, `kamatera`, `linode`, `vultr`, `scaleway`, `upcloud`, `ionos`<!-- /opscrew:generated --> | A new server at that cloud provider |
@@ -366,6 +368,10 @@ The extra servers stay where they are, with their data. The new app server joins
 [private network](private-network.md), and the old one leaves it at `--finish` (or the new one at
 `--abort`). The services on the app server move with their data.
 
+When you move from your own server to a cloud provider where the app already has an extra server,
+`--finish` shows you one more plan. It changes nothing in your cloud: it only records that the deploy
+key your servers share there is now kept with the new app server.
+
 [Self-hosted monitoring](monitoring.md) on the app server moves with its data, or starts empty
 (`--empty monitoring`). On a server of its own it stays, and the new app server sends to it.
 
@@ -423,14 +429,14 @@ Until DNS switches, you can go back:
 npx opscrew retarget --abort
 ```
 
-OpsCrew starts the app on the old side again if it was stopped, removes the new side after you type
-the app's name (a new cloud server is deleted; on your own server, your Portainer or another app's
-server only the app goes),
-deletes a new bucket after its own name, points the deploy secrets back to the old side and restores
-your plan. Once you have typed the name, the move can only be aborted, not continued.
+OpsCrew starts the app on the old side again if it was stopped. After you type the app's name it
+points the deploy secrets back to the old side, removes the new side (a new cloud server is deleted;
+on your own server, your Portainer or another app's server only the app goes), deletes a new bucket
+after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
 
 After the switch, `--abort` refuses: finish the move, then move back with
-`npx opscrew retarget --to <the previous target>`.
+`npx opscrew retarget --to <the previous target>`. In a move off a lost server it refuses as soon as
+the new server exists ([why](#going-on-finishing-and-aborting)).
 
 ## When a move stops
 
@@ -465,6 +471,10 @@ flags:
 | `--portainer-cert <fingerprint>` | Portainer's certificate fingerprint, trusted without a prompt |
 | `--public-image` | Your Portainer pulls the app's public image without a registry entry |
 | `--empty <service>` | Start that service's data empty (`app`, `monitoring`); repeat for each |
+| `--server-lost app` | The app's own server is [gone for good](#when-the-old-server-is-lost): go on without it |
+| `--confirm-off app` | With `--server-lost`: what answers at the old address isn't your server, or its provider no longer has it. OpsCrew says when it needs this |
+| `--restore <id>` | In a move off a lost server: bring the data back from this copy instead of the newest |
+| `--key-file <file>` | In a move off a lost server: your age key, which opens the copies. Give it on each run until the data is back |
 | `--keep-bucket` | Keep the bucket at the provider being left |
 | `--pages-verification <value>` | GitHub's domain verification value, for a site moving to GitHub Pages |
 | `--approve <hash>` | Applies exactly the saved plan with this hash and continues |
@@ -513,6 +523,204 @@ command carries `--approve <its hash> --confirm <bucket name>`.
 Without DNS on Cloudflare, pass `--allow-downtime --dns-switched` together only when the records are
 ready to change right after the maintenance window: with `--allow-downtime` alone, the run stops
 after the window, with the app offline, until you change them and run `npx opscrew retarget --dns-switched`.
+
+## When the old server is lost
+
+When the app's own server is gone for good (its provider deleted it, its disk broke, or nobody can
+start it any more), a move can go on without it:
+
+```bash
+npx opscrew retarget --to hetzner --server-lost app --key-file ~/opscrew-shop-age-key.txt
+```
+
+It creates a new server, also at the same provider, or takes a server or a Portainer of yours, also
+your old machine set up anew at the same address. It puts the app's data back from the newest
+complete [copy off the server](snapshots.md#an-encrypted-copy-off-the-server), starts the app and points your
+DNS records at the new server. Without such a copy, leave `--key-file` out: the app then starts with
+no data, and you name each part that starts empty.
+
+First try the way that loses nothing: if your provider has a backup or a snapshot of the whole
+server, restore it in its console. Then you don't need this move. For
+[another server of the app](split-placement.md#when-an-extra-server-is-lost) than its own, use
+`npx opscrew provision --server-lost <name>` instead. If both are lost, run that first, then this
+move: its plan also removes what the other server left at its provider.
+
+A [preview](previews.md) environment, and an environment that takes [promotions](environments.md) but
+never got one, has nothing to bring back. Run `npx opscrew provision --env <name>` there: its plan
+puts a new, empty server in place of the lost one, and you type the environment's app name to approve
+it. For any other app that had data, `provision` refuses and names this move.
+
+### What must be true first
+
+- **A server OpsCrew created must be deleted at its provider.** While the provider still lists it,
+  also switched off, renamed or broken, the move is refused: such a server can be started again.
+  Copy off it what you need, or take a snapshot that outlives it, then delete it in the provider's
+  console (at Contabo, cancel it).
+- **A server or Portainer of yours must not answer.** OpsCrew asks it over SSH, and asks the app at
+  the server's own address, three times over about a minute. If the server still answers with the
+  host key OpsCrew recorded, or the app does, the move is refused, also when you can't log in. To
+  give up a server that still runs, switch it off first.
+- **This computer needs the app's secrets.** Run the command on the computer that set the app up. On
+  another one, bring them back with your
+  [recovery copy](secrets-recovery.md#restoring-on-a-new-computer) first. The move names what is
+  missing before it changes anything.
+- **A database with a [standby](databases.md#read-replicas-and-a-standby) on another server** moves
+  there first, with `npx opscrew db promote <name>`. The standby has newer data than any copy.
+- **Servers that OpsCrew made on demand** for the app would run on and cost money, as only the lost
+  server deleted them. The move deletes them, and needs their pool's own token on this computer. The
+  refusal names the variable to set, and how to delete them by hand without the token.
+- **Public SSH must be open** on the app's other servers. The refusal says how to open it by hand.
+
+**When OpsCrew can't tell** whether the server is gone, it stops and says what it saw. A machine that
+isn't yours may have the old address by now, or the provider's look by id may fail. Check your
+provider's console. When you know that it isn't your server, or that yours is gone, add
+`--confirm-off app`. The flag never helps against the recorded host key, the app itself or a server
+the provider still finds.
+
+**What counts as deleted at a provider.** OpsCrew looks for the server by the id in its records, so
+one that was renamed is found too. It counts as deleted only when that id is gone while your token
+still sees something else of the app there, such as its firewall or SSH key. Otherwise your token may
+be one of another account, so OpsCrew treats the server as one that doesn't answer: the move goes on,
+but it also says what to do if the server comes back, and later runs ask it again. That is always so
+at Kamatera and UpCloud, unless another server of the app is there too, since a server leaves nothing
+else behind. When this computer's records have no id of the server, OpsCrew finds it only by its
+name: make sure yourself that it wasn't renamed.
+
+### What comes back, and what is lost
+
+Before anything changes, one approval lists what OpsCrew asked and what answered, which data comes
+back and from when, what is lost, and the passwords the lost server's disk held. You type `app` to
+give the server up. Nothing is created before that. If the app has servers made on demand, the same
+approval lists each one with its addresses, disks and cost. OpsCrew deletes them right after you
+approve, before it creates anything. If that breaks off, no move has begun: run the same command
+again, and it asks only for what is left.
+
+| Part | Where it comes from |
+|---|---|
+| Databases, the app's own files | The copy off the server, as at the time it was made. Everything written after it is lost |
+| A database on another server of the app | It stays there, with its data |
+| Your files in a [bucket](object-storage.md) | They stay in the bucket, which doesn't move |
+| [Monitoring](monitoring.md) on the app's server | Not in the copies: it starts empty (`--empty monitoring`) |
+| Other apps on that server | Lost too: this move brings back only this app |
+
+- **The copy:** the newest complete one, or the one you name with `--restore <id>`. Copies exist only
+  if you turned them on with `npx opscrew snapshot offsite on` before the server was lost. Your key
+  stays on this computer, which needs [Docker](https://www.docker.com/) or
+  [rclone](https://rclone.org/install/) for the download.
+- **A part the copy doesn't have:** when another copy has it, the move stops and names that copy.
+  Otherwise a terminal asks you to type the part's name to start it with no data, and a script stops
+  and names the `--empty <part>` to add. OpsCrew never starts a part empty without your word.
+- **The app stays off until all of its data is back.** If the restore breaks off, run
+  `npx opscrew retarget --key-file <file>` again: it restores from the start. Add `--restore <id>` for
+  another copy, or `--empty <part>` to go on without a part.
+- **The version:** an app that deploys from a branch starts with the branch's latest version, and one
+  that takes [promotions](environments.md) with the version that ran last. So does any app you move to
+  your Portainer. An app you had [rolled back](rollback.md) starts with the version it went back to.
+  With the [crash-loop rollback](rollback.md#automatic-rollback-on-a-crash-loop) on, the lost server
+  may have gone back by itself from the version it ran last or was rolled back to, and nobody can ask
+  it any more. The approval says so whenever the app starts with such a version. To run another one,
+  finish the move, then choose it with `npx opscrew rollback --list` and
+  `npx opscrew rollback --to <version>`.
+
+### Going on, finishing and aborting
+
+Each plan after that is approved by its hash, as in any move, and `npx opscrew retarget` continues
+after a stop. The plan that creates the new server also removes what the lost one left at its
+provider, such as its firewall and SSH key. It deletes no server, volume or snapshot. There is no
+maintenance window.
+
+- **`npx opscrew retarget --abort`** works until the new server exists: it gives back the plan you
+  had. After that there is nothing to go back to: finish the move, then move again if you want
+  another place.
+- **`npx opscrew retarget --finish`** makes OpsCrew forget the old server. It deletes nothing there.
+
+**In scripts**, the first run stops with a hash. Go on with `--approve <hash> --confirm app`.
+
+### After the move
+
+- **Change the passwords and keys** that the approval listed if someone else may have the lost
+  server's disk, the recovery key first (`npx opscrew rotate recovery-key`).
+- **A standby that was on the lost server:** take `replica` out of that database in
+  `opscrew/plan.yaml` before the move. Right after it, run `npx opscrew provision`. Until then the
+  database keeps up to 10 GB of its log for that standby. The database may restart once more at the
+  next deploy. Then put `replica` back and run `provision` again for a new standby.
+- **Servers made on demand:** delete their pool's token at the provider. Otherwise the old server
+  could make some again if it ever came back.
+- **Other apps on the lost server** each need their own move.
+
+### If the old server comes back
+
+A server that is switched on again starts its old copy of the app. Visitors don't reach it, but it
+can send mail and run scheduled jobs with old data. Keep it off, or wipe it. The approval lists the
+commands that clear it by hand; run them before it gets network access.
+
+While the move is open, each run asks the old server once more, unless its provider deleted it. If it
+answers before the new server exists, the run stops and points to `--abort`. Afterwards the move goes
+on, and OpsCrew offers to stop the app on a server of yours that answers. At `--finish`, a server of
+yours that answers again is cleared of the app as in any move, after you type the app's name: copy off
+what you need first.
+
+### When something else was unfinished
+
+| Unfinished on the lost server | What the move does |
+|---|---|
+| A [credential rotation](credential-rotation.md) begun on this computer | Finishes it: the new server starts with the new values, and the app's other servers get them too. A rotation of an add-on, or one you never approved, is forgotten |
+| A [rollback](rollback.md) | Starts the app with the version it was rolled back to. An environment that deploys from a branch stays paused until `npx opscrew rollback --resume` |
+| A restore of the whole server | Ends it when the app has no other server. Otherwise the refusal says what to check |
+| [PostgreSQL maintenance](databases.md#add-vector-to-an-existing-database) | Refuses, and gives the steps to undo it by hand |
+| A rotation or maintenance begun on another computer | Refuses: run the move there, or end the pause as the refusal says |
+| A [move to another Cloudflare account](cloudflare-move.md#when-the-apps-server-is-lost) | Refuses until you end that move, which works without the server |
+
+### When a server dies during a move
+
+If the old server dies during an ordinary move, what helps depends on how far the move is:
+
+| The move is at | Command |
+|---|---|
+| Before the data's copy in the maintenance window | `npx opscrew retarget --abort --server-lost app`, then start again with `--to <target> --server-lost app` |
+| After that copy, before the switch | `npx opscrew retarget --server-lost app`: the new server has all the data, and the move goes on |
+| After the switch | `npx opscrew retarget --finish --server-lost app` |
+
+Each asks first whether the server is really gone, and you type `app` to give it up. A wrong one says
+which to run. Read the abort's approval: when the window had begun, the new server may hold the last
+copy of the data, and the abort removes it.
+
+If you ran `--abort`, or a switch failed, after the data was copied, OpsCrew starts the app on the old
+server again, and keeps the one on the new server stopped until the data is copied again. When the old
+server is gone, the copy on the new one stays whole: `npx opscrew retarget --server-lost app` starts
+the app there on that copy, and the move goes on. If that start fails, the app stays stopped there:
+fix what the error names, then run the same command again.
+
+- **On another computer:** only the computer that ran the move knows whether that copy is whole.
+  Elsewhere OpsCrew says that it can't tell. Run the command on the computer that ran the move, or
+  undo the move from where you are, which deletes that copy.
+- **If the new server is gone as well,** the data copied there is lost with it.
+  `npx opscrew retarget --abort --server-lost app` then ends the move. It first asks the new server in
+  full, as it asks the old one, and refuses while the new one answers or its provider still has it.
+  You type `app` once, for both. It removes only what the new server left at its provider, and gives
+  back the plan you had. From there, start a move off the lost server as above, with your copy off it.
+
+### What this version can't replace
+
+The move is refused, with nothing changed and another way named, for:
+
+- an app reached through a [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/) on the
+  lost server, or one with an add-on that is;
+- [data encrypted at rest](encryption-at-rest.md), and a PostgreSQL that was moved to a newer version
+  in place. The refusal says how to put the copy back by hand;
+- a [mail server](mail-server.md), a game server, and an app without a web process;
+- a [server at home](home-hosting.md), a [Docker Swarm](docker-swarm.md), and another app's server
+  that this app shares;
+- a server OpsCrew made or took over at a provider but sets up as
+  [a server you own](own-server.md), as that provider's guide page says (for example
+  [netcup](netcup.md) or [Proxmox VE](proxmox.md));
+- an app behind its provider's load balancer, or behind your own proxy with Portainer and Cloudflare
+  DNS;
+- an app whose deploys ran on the lost server (`runner: server`): switch to `runner: github` first;
+- an app with copies on other servers, when its data comes back from a copy: the refusal says how to
+  stop them first;
+- a move from a lost Portainer into another one, and putting a copy back into a Portainer: move to a
+  server first, then into the Portainer.
 
 ## What can't move yet
 
@@ -569,7 +777,8 @@ offers a snapshot first), so back up your data first and restore it on the new t
   of `servers` has not been removed by `npx opscrew provision` yet. The window also looks at the
   other servers, twice, and doesn't start while a copy still runs there. It looks once more after the
   copy, and rolls back if one started meanwhile.
-- **A move within one cloud provider:** for another size, see
+- **A move within one cloud provider,** unless [the old server is lost](#when-the-old-server-is-lost).
+  For another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up
   the data, run `destroy`, then `interview` with the new location, `design` and `provision`, and
   restore the data; or move to another target and back.

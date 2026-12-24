@@ -1,4 +1,4 @@
-import { OpsCrewError } from "@opscrew/core";
+import { normalizeHostName, OpsCrewError } from "@opscrew/core";
 import type { CloudProvider, DeployPlan, DeployTarget } from "@opscrew/plan-schema";
 import { isCloudProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -10,6 +10,7 @@ import {
   updateServerAddresses,
 } from "../shared";
 import { moveOf } from "./session";
+import { stepBefore } from "./window";
 
 /**
  * The two servers of a move, from OpsCrew's local state (`.opscrew/server.json`): the server being
@@ -24,6 +25,8 @@ export interface MoveServers {
   from?: ServerAddress;
   /** The new server, once created. */
   next?: ServerAddress;
+  /** A lost server's id at its provider, when the move's start knew it (feature 105). */
+  fromId?: string;
 }
 
 /** The error when the old server's address is needed but unknown on this computer. */
@@ -53,6 +56,25 @@ export function sameAddress(a: ServerAddress, b: ServerAddress): boolean {
     sameIp(a.ipv4, b.ipv4) ||
     (a.ipv6 !== undefined && b.ipv6 !== undefined && sameIp(a.ipv6, b.ipv6))
   );
+}
+
+/** True when the user's own server `own` is reached at the address of one of `servers`. */
+export function sharesHost(
+  own: { host: string; publicIpv4?: string | undefined },
+  servers: readonly (
+    | { ipv4: string; ipv6?: string | undefined }
+    | { host: string; publicIpv4?: string | undefined }
+    | undefined
+  )[],
+): boolean {
+  const names = (server: (typeof servers)[number]) =>
+    server === undefined
+      ? []
+      : ("host" in server ? [server.host, server.publicIpv4] : [server.ipv4, server.ipv6])
+          .filter((name) => name !== undefined)
+          .map(normalizeHostName);
+  const mine = new Set(names(own));
+  return servers.some((server) => names(server).some((name) => mine.has(name)));
 }
 
 /**
@@ -109,8 +131,13 @@ export async function loadMoveServers(
   const local = (await readServerAddresses(deps.paths)).retarget;
   let from = local?.from;
   let next = local?.next;
-  const oldCloud = cloudOf(move.from.target);
-  const newCloud = cloudOf(plan.target);
+  const lost = move.lost !== undefined;
+  // A lost server's move can stay with its provider, whose one output is then the lost server's
+  // until the new one is made, and the new one's from then on.
+  const same = move.from.target.provider === plan.target.provider;
+  const made = !stepBefore(move.step, "created");
+  const oldCloud = same && made ? undefined : cloudOf(move.from.target);
+  const newCloud = same && !made ? undefined : cloudOf(plan.target);
   if ((from === undefined && oldCloud) || (next === undefined && newCloud)) {
     const read = await outputs().catch(() => undefined);
     if (read !== undefined) {
@@ -119,14 +146,15 @@ export async function loadMoveServers(
     }
   }
   const overSsh = move.from.target.provider !== "portainer";
-  if (from === undefined && overSsh && options.oldServerOptional !== true) {
+  if (from === undefined && overSsh && !lost && options.oldServerOptional !== true) {
     throw unknownOldServer(command);
   }
   const servers: MoveServers = {
     ...(from !== undefined ? { from } : {}),
     ...(next !== undefined ? { next } : {}),
   };
-  assertDistinctServers(servers, command);
+  // Another machine may take the address of a server that is lost.
+  if (!lost) assertDistinctServers(servers, command);
   if (
     (from !== undefined && local?.from === undefined) ||
     (next !== undefined && local?.next === undefined)
@@ -171,7 +199,16 @@ export async function startMoveServers(
   servers: MoveServers,
 ): Promise<void> {
   await updateServerAddresses(deps.paths, (current) => {
-    const { from: _from, next: _next, ...kept } = current.retarget ?? {};
+    const {
+      from: _from,
+      next: _next,
+      fromId: _id,
+      forgotten: _hash,
+      gaveUp: _word,
+      copied: _copy,
+      window: _window,
+      ...kept
+    } = current.retarget ?? {};
     return { ...current, retarget: { ...kept, ...servers } };
   });
 }

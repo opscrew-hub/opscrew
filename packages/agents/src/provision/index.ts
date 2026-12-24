@@ -42,6 +42,8 @@ export {
   usesDirectPlatformSecrets,
 } from "./git-platform";
 export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./guard";
+export { type GiveUpServerOptions, giveUpExtraServer } from "./lost-extra";
+export { remakesLostServer } from "./lost-guard";
 export {
   mailReplaceLines,
   mailServerRest,
@@ -115,6 +117,7 @@ export {
   deploySecretNames,
   deploySecrets,
   deploySecretsStoredFor,
+  forgetDeploySecretsServer,
   nativeRconPasswordPlan,
   serviceEnvSecrets,
   setDeploySecrets,

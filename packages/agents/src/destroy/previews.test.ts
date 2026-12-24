@@ -17,6 +17,7 @@ import { deploySecretNames } from "../provision/secrets";
 import { ensureStatePassphrase, recordOwnServer } from "../shared";
 import {
   appZonePreviewTestPlan,
+  deployedResources,
   ED25519_FINGERPRINT,
   FakeDestroyGitHub,
   FakeHostServer,
@@ -91,6 +92,41 @@ describe.skipIf(!findExecutable("git"))(
         "The images of the previews that were still running (ghcr.io/acme/shop:pr-*): the deploy workflows' image cleanup deletes them within 31 days.",
       );
       expect(result.remaining.join("\n")).not.toContain("Advanced Certificate Manager");
+    });
+
+    it("deletes the rest when its server is gone for good (feature 105)", async () => {
+      const project = await previewProject({ env: { HCLOUD_TOKEN: fakeSecret("hcloud-token") } });
+      const { deps, plan } = project;
+      deps.runner = projectRunner();
+      await ensureStatePassphrase(deps.paths);
+      await mkdir(dirname(tfstateFile(deps.paths)), { recursive: true });
+      await writeFile(tfstateFile(deps.paths), '{"version":4,"resources":[]}\n');
+      await mkdir(join(deps.paths.root, plan.infra.dir), { recursive: true });
+      await writeFile(deps.paths.files.knownHosts, `${SERVER_IPV4} ${HOST_KEY}\n`);
+      const left = deployedResources({ server: false });
+      const engine = new ScriptedDestroyEngine({ resources: left });
+      const servers = new FakeServers();
+      servers.servers = [];
+      const silent = async () => {
+        throw new Error("ssh: connect to host port 22: Connection timed out");
+      };
+      const result = await runDestroy(deps, {
+        services: {
+          otherApps: { inspect: silent },
+          remote: (host) => ({ host, run: silent }),
+          engine: async () => engine,
+          provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+          servers,
+          cloudflare: fakeCloudflare(),
+          github: new FakeDestroyGitHub(),
+          sleep: async () => undefined,
+        },
+      });
+      expect(result.destroyed).toEqual(left);
+      expect(engine.applied.map((a) => a.kind)).toEqual(["destroy"]);
+      expect(deps.reporter.text()).toContain(
+        "No snapshot: the server shop-preview no longer exists in Hetzner Cloud",
+      );
     });
 
     it("below the app's zone, says that Advanced Certificate Manager stays on", async () => {

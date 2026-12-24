@@ -36,6 +36,10 @@ export interface CloudflareMoveFlags {
   /** Each `--confirm <name>`: the app's, a bucket's, the domain's or the zone's. */
   confirm?: string[];
   allowDowntime?: boolean;
+  /** `--server-lost app`: the app's server is gone for good; the finish or the abort goes on. */
+  serverLost?: string;
+  /** `--confirm-off app`: what answers at the lost server's address isn't that server. */
+  confirmOff?: string;
   engine?: "tofu" | "terraform";
 }
 
@@ -62,6 +66,15 @@ export function flagProblems(flags: CloudflareMoveFlags): string[] {
   }
   if (flags.allowDowntime === true && mode !== "finish") {
     problems.push("--allow-downtime is only used with --finish (the bucket's maintenance window).");
+  }
+  for (const [name, given] of [
+    ["--server-lost", flags.serverLost],
+    ["--confirm-off", flags.confirmOff],
+  ] as const) {
+    if (given === undefined || mode === "finish" || mode === "abort") continue;
+    problems.push(
+      `${name} is only used with --finish, after the switch, or with --abort, before it.`,
+    );
   }
   const approve = flags.approve?.trim();
   if (approve !== undefined && !isPlanHash(approve)) {
@@ -206,6 +219,10 @@ async function runMove(
     ...(flags.engine === undefined ? {} : { engine: flags.engine }),
     services,
   };
+  const lost = {
+    ...(flags.serverLost === undefined ? {} : { serverLost: flags.serverLost.trim() }),
+    ...(flags.confirmOff === undefined ? {} : { confirmOff: flags.confirmOff.trim() }),
+  };
   switch (mode) {
     case "prepare":
       return prepareMove(deps, {
@@ -228,10 +245,11 @@ async function runMove(
     case "finish":
       return finishMove(deps, {
         ...common,
+        ...lost,
         ...(flags.allowDowntime === true ? { allowDowntime: true } : {}),
       });
     case "abort":
-      return abortMove(deps, common);
+      return abortMove(deps, { ...common, ...lost });
   }
 }
 
@@ -266,6 +284,10 @@ const HELP = [
   "abort, each bucket's name when it is emptied, the app's name for a deletion, the zone's for the",
   "new account's zone. In a script the finish's maintenance window needs --allow-downtime; the step",
   "before it, its --approve <hash>, as the finish prints.",
+  "The app's server is gone for good during the move: `opscrew cloudflare move --finish --server-lost app`",
+  "after the switch, `--abort --server-lost app` before it. OpsCrew asks whether the server still exists,",
+  "and `app` is typed (in scripts: --confirm app with the printed --approve <hash>). Then set the app up",
+  "on a new server: `opscrew retarget --to <target> --server-lost app`.",
   "`opscrew status` shows where the move stands.",
 ].join("\n");
 
@@ -308,6 +330,14 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--allow-downtime",
       "In a non-interactive run, allow the finish's maintenance window for the app's bucket",
+    )
+    .option(
+      "--server-lost <name>",
+      "With --finish or --abort: the app's server (app) is gone for good, so go on without it; then set the app up on a new one with `opscrew retarget --to <target> --server-lost app`",
+    )
+    .option(
+      "--confirm-off <name>",
+      "With --server-lost: you know that the machine which answers at the old server's address (app) isn't your old server, for example because its provider gave the address to someone else. OpsCrew says when it needs this",
     )
     .addOption(engineOption())
     .addHelpText("after", HELP)

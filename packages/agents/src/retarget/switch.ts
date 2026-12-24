@@ -10,6 +10,7 @@ import {
 import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
+import { commandFlags } from "../environments/choice";
 import {
   committableUrl,
   pollUntil,
@@ -18,6 +19,7 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { newSideGoneToo, noteWholeCopy } from "./copied";
 import {
   dnssrvMove,
   lowerDnssrvTtl,
@@ -25,7 +27,11 @@ import {
   switchDnssrvRecords,
   TTL_DRAIN_MS,
 } from "./dnssrv";
+import { giveUpCommand, needsOldSide } from "./gave-up";
 import { oldSideTarget } from "./layouts";
+import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
+import { LOST_FLAG } from "./lost-refusals";
+import { restoreLost } from "./lost-restore";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
 import { oldServer } from "./servers";
@@ -43,7 +49,14 @@ import {
 } from "./session";
 import { moveSide, placeWords, sideWords } from "./sides";
 import { pendingStop } from "./steps";
-import { ABORT_COMMAND, FINISH_COMMAND, managedDns, RUN_COMMAND, untilSwitched } from "./texts";
+import {
+  AAAA_RECORD,
+  ABORT_COMMAND,
+  FINISH_COMMAND,
+  managedDns,
+  RUN_COMMAND,
+  untilSwitched,
+} from "./texts";
 import type { RetargetOptions, RetargetResult } from "./types";
 import { asOpsCrewError, copiesData, maintenanceWindow, restartOldApp } from "./window";
 
@@ -61,9 +74,6 @@ function publicUrl(plan: DeployPlan, ipv4: string): string {
  */
 const dnsUpdate = (change: ResourceChange): boolean =>
   change.address.startsWith("module.dns.") && change.action === "update";
-
-/** The app's AAAA record in the DNS module. */
-const AAAA_RECORD = "module.dns.cloudflare_dns_record.aaaa[0]";
 
 /**
  * What a DNS switch or restore plan may change when the records go from one side to the other
@@ -141,10 +151,26 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   });
   // Back before the window first: even if the old app cannot be started now, the next run starts
   // it (an open window before `migrated`) and copies the data again before switching.
+  // The old side of a lost server's move (105) has no app to start again: users wait for the next run.
+  // Neither has one that died later: with the data on the new side, the next run only switches.
+  if (isLostMove(session) || session.gaveUp !== undefined) {
+    const hint = hintOf(cause).trim();
+    const goneToo = copied && !isLostMove(session) ? ` ${await goneTooHint(session)}` : "";
+    return new OpsCrewError(
+      codeOf(cause),
+      `${what}. Your app stays offline until it goes through.`,
+      {
+        hint: `${hint === "" || /[.!?]$/.test(hint) ? hint : `${hint}.`} When you are ready, run \`${session.command}\` again.${goneToo}`.trim(),
+      },
+    );
+  }
+  const { oldAppStoppedAt } = moveOf(session);
+  // That copy stays whole until the old app runs: noted first, in case that app never starts.
+  if (copied && oldAppStoppedAt !== undefined) await noteWholeCopy(session.deps, oldAppStoppedAt);
   await saveMove(session, { ...moveOf(session), step: "deployed" });
   await auditStep(session, "deployed", "back to the step before the maintenance window");
   try {
-    await restartOldApp(session, `${what}, and `, copied);
+    await needsOldSide(session, () => restartOldApp(session, `${what}, and `));
   } catch (error) {
     return asOpsCrewError(error);
   }
@@ -166,6 +192,15 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
     {
       hint: `${before === "" ? "" : `${before} `}When you are ready, ${again}, or \`${ABORT_COMMAND}\` to undo the move.`,
     },
+  );
+}
+
+/** The way out of a move that goes on from the whole copy when the new side is gone as well. */
+async function goneTooHint(session: MoveSession): Promise<string> {
+  const { root, environment, app } = session.deps.paths;
+  return newSideGoneToo(
+    sideWords(session.plan.target, "new"),
+    await commandFlags(root, environment, app),
   );
 }
 
@@ -208,7 +243,7 @@ async function recordSwitched(
 const UrlSchema = z.url({ protocol: /^https?$/ });
 
 /** The DNS change to make by hand, line by line: the user points the records at the new side. */
-function manualRecords(plan: DeployPlan, next: ServerAddress) {
+export function manualRecords(plan: DeployPlan, next: ServerAddress): string[] {
   const domain = plan.dns.domain;
   if (domain === undefined) {
     return [
@@ -223,6 +258,12 @@ function manualRecords(plan: DeployPlan, next: ServerAddress) {
       ...(next.ipv6 !== undefined ? [`  AAAA  ${host} → ${next.ipv6}`] : []),
     ]),
   ];
+}
+
+/** True when the new side has the lost server's address, so no record has to change. */
+function sameRecords(session: Pick<MoveSession, "servers">, next: ServerAddress): boolean {
+  const { from } = session.servers;
+  return from !== undefined && sameIp(from.ipv4, next.ipv4) && from.ipv6 === next.ipv6;
 }
 
 /** The web server the new side starts at the switch, in words. */
@@ -255,12 +296,21 @@ async function switchManagedDns(
     if (monitored !== undefined) return monitored;
   }
   deps.reporter.step(`Planning the switch of ${plan.dns.domain} to ${fresh}`);
-  const files = await useLayout(session, "switched");
+  const lost = isLostMove(session);
+  // An old server that was deleted at its provider is one the plan would make again.
+  const givenUp = session.gaveUp !== undefined;
+  const goneHint =
+    move.step === "migrated" && !givenUp && isCloudProvider(move.from.target.provider)
+      ? ` If ${old} was deleted or is gone for good, run \`${giveUpCommand(move)}\` instead: the new side has all the data already.`
+      : "";
+  const files = await useLayout(session, lost ? "finish" : "switched");
   const dns = dnsSwitchPlan(
     session,
     "new",
     "DNS switch",
-    `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.`,
+    lost || givenUp
+      ? `The infrastructure no longer matches what OpsCrew applied. Look at the changes above and at the records in the Cloudflare dashboard (DNS → Records), put back what someone changed there, then run \`${givenUp ? session.command : RUN_COMMAND}\` again.${givenUp ? ` ${await goneTooHint(session)}` : ""}`
+      : `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences.${goneHint}`,
   );
   const adopted =
     session.adoptRecords !== undefined
@@ -278,7 +328,9 @@ async function switchManagedDns(
       `This points ${plan.dns.domain} at ${fresh}; the records are updated in place.`,
       ...dns.notes,
       ...adopted,
-      `Then OpsCrew starts ${edgeWords(plan)} on ${fresh}, checks the app through its domain and keeps the app on ${old} stopped. After this the move can no longer be aborted.`,
+      lost
+        ? `Then OpsCrew starts ${edgeWords(plan)} on ${fresh} and checks the app through its domain.`
+        : `Then OpsCrew starts ${edgeWords(plan)} on ${fresh}, checks the app through its domain and keeps the app on ${old} stopped. After this the move can no longer be aborted.`,
     ],
   };
   const prepared = await prepareInfraPlan(session, input);
@@ -290,12 +342,7 @@ async function switchManagedDns(
             `The app on ${old} is stopped (its data was copied to ${fresh}), so your users are offline until this switch is applied. Apply it soon, or run \`${ABORT_COMMAND}\` to start the old app again and undo the move.`,
           ]
         : [];
-    return pendingStop(
-      session,
-      prepared.planHash,
-      windowAhead ? ["--allow-downtime"] : [],
-      offline,
-    );
+    return pendingStop(session, prepared, windowAhead ? ["--allow-downtime"] : [], offline);
   }
   if (windowAhead) {
     if (prepared.kind === "ready" && deps.interactive) {
@@ -360,6 +407,11 @@ async function switchByHand(
   const old = sideWords(move.from.target, "old");
   const records = manualRecords(plan, next);
   const url = publicUrl(plan, next.ipv4);
+  // A new server at the lost one's own address: the records lead there already.
+  if (isLostMove(session) && sameRecords(session, next)) {
+    await recordSwitched(session, { url: `http://${next.ipv4}` });
+    return undefined;
+  }
   if (options.dnsSwitched === true) {
     await auditMove(session, {
       kind: "approval",
@@ -381,7 +433,9 @@ async function switchByHand(
               `The app on ${old} is stopped (its data was copied), so your users are offline ${untilSwitched(plan)}.`,
             ]
           : []),
-        `Confirm once you made this change. OpsCrew then starts ${edgeWords(plan)} on ${fresh}, checks the app at ${url} and keeps the app on ${old} stopped. After this the move can no longer be aborted.`,
+        isLostMove(session)
+          ? `Confirm once you made this change. OpsCrew then starts ${edgeWords(plan)} on ${fresh} and checks the app at ${url}.`
+          : `Confirm once you made this change. OpsCrew then starts ${edgeWords(plan)} on ${fresh}, checks the app at ${url} and keeps the app on ${old} stopped. After this the move can no longer be aborted.`,
       ].join("\n"),
     });
     if (!approval.approved) {
@@ -409,7 +463,8 @@ async function switchByHand(
 }
 
 /**
- * Step 6: the switch from `deployed` (the maintenance window first, when the move copies data) or
+ * Step 6: the switch from `deployed` (the maintenance window first, when the move copies data; off a
+ * lost server, the restore of its copy) or
  * from `migrated` (the window is done). Returns a stop, or `undefined` once the step is
  * `switched`.
  */
@@ -419,7 +474,13 @@ export async function switchStep(
 ): Promise<RetargetResult | undefined> {
   // Stops before the window and the switch when the new side's address is unknown here.
   const next = newServer(session);
-  const windowAhead = moveOf(session).step === "deployed" && copiesData(session.plan);
+  const lost = isLostMove(session);
+  // A lost side's data comes back from its copy before anything is switched, with no window.
+  if (lost && moveOf(session).step === "deployed") {
+    const stop = await restoreLost(session);
+    if (stop !== undefined) return stop;
+  }
+  const windowAhead = !lost && moveOf(session).step === "deployed" && copiesData(session.plan);
   if (dnssrvMove(session.plan)) return switchDnssrv(session, options, windowAhead, next);
   return managedDns(session.plan)
     ? switchManagedDns(session, options, windowAhead, next)
@@ -445,8 +506,8 @@ async function switchDnssrv(
   const old = sideWords(move.from.target, "old");
   const flags = windowAhead ? ["--allow-downtime"] : [];
   // Only before the window: resumed mid-switch (`migrated`), the old app is stopped and the records
-  // never point back at it here.
-  if (move.step === "deployed") {
+  // never point back at it here. Nor with the old side lost: nothing is served there meanwhile.
+  if (move.step === "deployed" && !isLostMove(session)) {
     const lowered = await lowerDnssrvTtl(session, oldServer(session), old, flags);
     if ("stop" in lowered) return lowered.stop;
     // Recorded once: every write since the first lowering used the 60-second TTL, so lowering again
@@ -615,7 +676,13 @@ async function settleSwitch(
     const from = session.servers.from;
     const problem = await waitForDns(session, domain, {
       fresh: [next.ipv4, next.ipv6],
-      old: [from?.ipv4, from?.ipv6],
+      // A new server may have the lost one's address: then it is no old one.
+      old: [from?.ipv4, from?.ipv6].filter(
+        (at) =>
+          ![next.ipv4, next.ipv6].some(
+            (mine) => mine !== undefined && at !== undefined && sameIp(mine, at),
+          ),
+      ),
     });
     if (problem !== undefined) {
       throw refuse({
@@ -640,7 +707,7 @@ async function settleSwitch(
       hint: `${tls}${logs}`,
     });
   }
-  if (move.oldAppStoppedAt === undefined) {
+  if (move.oldAppStoppedAt === undefined && !isLostMove(session) && session.gaveUp === undefined) {
     deps.reporter.step(`Stopping the app on ${old} (traffic goes to the new side)`);
     try {
       await moveSide(session, "old").stopApp(session);
@@ -682,27 +749,37 @@ export async function completeSwitch(session: MoveSession): Promise<RetargetResu
   const fresh = sideWords(plan.target, "new");
   const from = moveOf(session).from.target;
   const old = sideWords(from, "old");
+  const lost = isLostMove(session);
   const site = await settleSwitch(
     session,
     ({ problem, hint }) =>
       new OpsCrewError(
         "COMMAND_FAILED",
-        `The switch to ${fresh} is recorded, but it does not serve the app yet: ${problem}. ${upperFirst(old)} is kept.`,
-        { hint: `${hint} The move can no longer be aborted.` },
+        `The switch to ${fresh} is recorded, but it does not serve the app yet: ${problem}.${lost ? "" : ` ${upperFirst(old)} is kept.`}`,
+        { hint: lost ? hint : `${hint} The move can no longer be aborted.` },
       ),
   );
   // The new side receives the traffic (again in the local state if that record was lost).
   await recordServerAddress(deps.paths, newServer(session));
   deps.reporter.success(`${plan.app.name} now runs on ${placeWords(plan.target)} at ${site}.`);
   const cloud = isCloudProvider(from.provider);
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const asks = lost && (await asksOldSide(session));
   return {
     step: "switched",
     done: true,
     next: [
       `Check your app at ${site}.`,
-      cloud
-        ? `When you are happy with it, run \`${FINISH_COMMAND}\` to delete ${old} (it is billed until then).`
-        : `When you are happy with it, run \`${FINISH_COMMAND}\` to remove the app from ${old}.`,
+      ...(lost ? [...slotLines(plan, flags), ...rotationText(plan, flags)] : []),
+      lost
+        ? `When you are happy with it, run \`${FINISH_COMMAND}\`: OpsCrew ${asks ? `asks once more whether ${old} is gone, then forgets it` : `forgets ${old}`} and publishes the final files. It needs nothing from ${old}.`
+        : cloud
+          ? session.gaveUp !== undefined
+            ? `When you are happy with it, run \`${FINISH_COMMAND} ${LOST_FLAG}\` to forget ${old} and what is left of it.`
+            : `When you are happy with it, run \`${FINISH_COMMAND}\` to delete ${old} (it is billed until then).`
+          : session.gaveUp !== undefined
+            ? `When you are happy with it, run \`${FINISH_COMMAND} ${LOST_FLAG}\` to forget ${old}.`
+            : `When you are happy with it, run \`${FINISH_COMMAND}\` to remove the app from ${old}.`,
     ],
   };
 }
@@ -719,7 +796,7 @@ export async function requireSwitchSettled(session: MoveSession): Promise<void> 
     ({ problem, hint }) =>
       new OpsCrewError(
         "PHASE_PRECONDITION",
-        `${upperFirst(fresh)} does not serve the app yet: ${problem}. OpsCrew keeps ${old}; nothing was removed.`,
+        `${upperFirst(fresh)} does not serve the app yet: ${problem}. ${isLostMove(session) ? "Nothing was changed." : `OpsCrew keeps ${old}; nothing was removed.`}`,
         { hint: `${hint} It tells you when the move can be finished.` },
       ),
   );

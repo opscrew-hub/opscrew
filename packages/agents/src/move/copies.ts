@@ -9,7 +9,6 @@
  * taken out of the plan that provision has not removed yet stops a move too
  * ({@link requireNoRemovedServers}), since OpsCrew can't look at it without its place in the plan.
  */
-import { join } from "node:path";
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
 import {
@@ -60,20 +59,27 @@ export interface WindowWords extends Pick<MoveWords, "again" | "abort"> {
   noWayBack?: boolean;
   /** The window stops the copies the autoscaler runs ({@link scaledCopies}) itself, later. */
   stopsScaled?: boolean;
+  /** The app's own server is given up: no window stops anything, and no deploy follows. */
+  serverLost?: boolean;
 }
 
 /** What is true when a window is refused before it stops anything. */
 const NO_WINDOW = "OpsCrew did not start the maintenance window, and the app keeps running.";
+const endingOf = (words: WindowWords): string =>
+  words.serverLost === true ? "OpsCrew copied nothing." : NO_WINDOW;
 
-/** The flags, the plan's file and this computer's record of the servers, as hints name them. */
+/** The commands that make OpsCrew forget `servers`, each once it is gone for good. */
+const giveUp = (servers: readonly string[], flags: string): string =>
+  listText(servers.map((name) => `\`opscrew provision --server-lost ${name}${flags}\``));
+
+/** The flags, the plan's file and the file of the servers made on demand, as hints name them. */
 async function placeOf(
   deps: Pick<PhaseDeps, "paths">,
-): Promise<{ flags: string; file: string; record: string; poolFile: string }> {
-  const { root, environment, app, files, stateDir } = deps.paths;
+): Promise<{ flags: string; file: string; poolFile: string }> {
+  const { root, environment, app, files } = deps.paths;
   return {
     flags: await commandFlags(root, environment, app),
     file: toPosixRelative(root, files.plan),
-    record: toPosixRelative(root, join(stateDir, "server.json")),
     poolFile: toPosixRelative(root, poolRecordFile(deps.paths)),
   };
 }
@@ -175,14 +181,14 @@ export async function requireNoRemovedServers(
 ): Promise<void> {
   const removed = await removedServers(deps, plan);
   if (removed.length === 0) return;
-  const { flags, file, record } = await placeOf(deps);
+  const { flags, file } = await placeOf(deps);
   const servers = listText(removed.map(serverWords));
   const { abort } = words;
   const own = removedOwnServers(plan, await readServerAddresses(deps.paths));
   const gone =
     own.length === 0
       ? ""
-      : ` ${whenGone(own, `remove ${listText(own)} under ownServers in ${record} instead, and run \`${words.again}\` again.`)}`;
+      : ` ${whenGone(own, `run ${giveUp(own, flags)} instead, and then \`${words.again}\` again.`)}`;
   const provision = `\`opscrew provision${flags}\`: it takes the app off ${servers}. Then run \`${abort?.restart ?? words.again}\` again.`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
@@ -190,7 +196,7 @@ export async function requireNoRemovedServers(
     {
       hint:
         words.noWayBack === true
-          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move. ${whenGone(removed, `remove ${listText(removed)} under servers and ownServers in ${record} instead, and run \`${words.again}\` again.`)}`
+          ? `\`opscrew provision${flags}\` waits for this move, so put ${servers} back in ${file} as before, with what ran there and its network member. Then run \`${words.again}\` again: OpsCrew looks at what runs there. Take it out again after the move. ${whenGone(removed, `run ${giveUp(removed, flags)} instead, and then \`${words.again}\` again.`)}`
           : abort !== undefined
             ? `Run \`${abort.command}\` first, then ${provision}${gone}`
             : `Run ${provision}${gone}`,
@@ -234,10 +240,10 @@ export async function runningCopies(
     again: words.again,
     leftHint: leftPoolHint(words),
   });
-  await requireNoRemovedServers(deps, plan, { ...words, ending: NO_WINDOW });
+  await requireNoRemovedServers(deps, plan, { ...words, ending: endingOf(words) });
   const names = new Set(["app", ...plan.processes.workers.map((worker) => worker.name)]);
   const others = new Set(plan.services.flatMap((service) => [service.name, poolerName(service)]));
-  const { file, record } = await placeOf(deps);
+  const { file, flags } = await placeOf(deps);
   const copies: RunningCopy[] = [];
   let image: string | undefined;
   for (const server of extraServers(plan)) {
@@ -248,7 +254,7 @@ export async function runningCopies(
       words.again,
       whenGone(
         [server],
-        `take it out of ${file} (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and remove ${server} under servers and ownServers in ${record}. Then run \`${words.again}\` again.`,
+        `take it out of ${file} (servers, each servers list that names it, scaling.autoscale.statelessCopies and network.members) and run ${giveUp([server], flags)}. Then run \`${words.again}\` again.`,
       ),
     );
     if (image === undefined && running.some((one) => !names.has(one.service))) {
@@ -324,7 +330,11 @@ function whereText(copies: readonly RunningCopy[]): string {
 }
 
 /** How to stop `copies` that still run at a move's window. */
-function stopHint(plan: DeployPlan, copies: readonly RunningCopy[], again: string): string {
+function stopHint(plan: DeployPlan, copies: readonly RunningCopy[], words: WindowWords): string {
+  const { again } = words;
+  if (words.serverLost === true) {
+    return `As deploy, stop them: ${byHand(plan, copies, "stop")}. Then run \`${again}\` again. The first deploy to the app's new server starts them again.`;
+  }
   if (!hasRemoteAppCopies(plan)) {
     return `If the deploy that removes them has not run yet, merge its pull request and wait for it to succeed. Otherwise stop them by hand, as deploy: ${byHand(plan, copies, "stop")}. Then run \`${again}\` again.`;
   }
@@ -341,12 +351,12 @@ function stopHint(plan: DeployPlan, copies: readonly RunningCopy[], again: strin
 function copiesStillRun(
   plan: DeployPlan,
   copies: readonly RunningCopy[],
-  again: string,
+  words: WindowWords,
 ): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${plan.app.name} still runs on other servers (${whereText(copies)}). The copies there would keep writing while the data is copied, and those writes would be lost. ${NO_WINDOW}`,
-    { hint: stopHint(plan, copies, again) },
+    `${plan.app.name} still runs on other servers (${whereText(copies)}). The copies there would keep writing while the data is copied, and those writes would be lost. ${endingOf(words)}`,
+    { hint: stopHint(plan, copies, words) },
   );
 }
 
@@ -364,11 +374,11 @@ export async function requireCopiesStopped(
   const running = await runningCopies(deps, plan, services, words);
   const copies = words.stopsScaled === true ? byHandOnly(plan, running) : running;
   if (copies.length === 0) return;
-  if (!copied) throw copiesStillRun(plan, copies, words.again);
+  if (!copied) throw copiesStillRun(plan, copies, words);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${plan.app.name} started again on other servers during the window (${whereText(copies)}), so what it wrote there may be missing from the copy`,
-    { hint: stopHint(plan, copies, words.again) },
+    { hint: stopHint(plan, copies, words) },
   );
 }
 
