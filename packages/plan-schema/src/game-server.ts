@@ -616,7 +616,7 @@ const LINUXGSM_CONFIG_SEGMENTS = new Set(["lgsm", "config-lgsm"]);
 
 /**
  * Folders whose files the system reads as commands or settings (case-insensitive): tmux's config
- * folder, systemd's user units and login environment, pip's and GnuPG's settings (`pip` or `.pip`,
+ * folder, systemd's user units, temporary files and login environment, pip's and GnuPG's settings (`pip` or `.pip`,
  * `gnupg` or `.gnupg`). In a LinuxGSM image the data folder is the
  * game user's home, so `.config/<name>/` there is read by the system, not by the game.
  */
@@ -624,6 +624,7 @@ const SYSTEM_CONFIG_SEGMENTS = new Set([
   "tmux",
   "environment.d",
   "systemd",
+  "user-tmpfiles.d",
   "pip",
   ".pip",
   "gnupg",
@@ -798,7 +799,9 @@ const READ_ONLY_NAME_PARTS = new Set([
  * Endings that mark a compound name part as read-only too (`serverport`, `rconport`, `queryport`),
  * while `hostname` and `gamemode` stay editable.
  */
-const READ_ONLY_NAME_ENDINGS = ["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD"];
+const READ_ONLY_NAME_ENDINGS = [
+  ...["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD", "FILE"],
+];
 
 /** Common game words the endings would catch, which stay editable (`crossplaySupport`). */
 const EDITABLE_NAME_PARTS = new Set([
@@ -813,6 +816,17 @@ const EDITABLE_NAME_PARTS = new Set([
   "SPORT",
   "AIRPORT",
   "NADIR",
+]);
+
+/**
+ * Settings of an `armacfg` file that hold code the server runs, in lower case: Arma 3's and DayZ's
+ * event handlers, whose names don't say so. Every other name that starts with `on` and a capital
+ * letter is taken for one too.
+ */
+const ARMACFG_CODE = new Set([
+  ...["onuserconnected", "onuserdisconnected", "onuserkicked", "doubleiddetected"],
+  ...["onhackeddata", "onunsigneddata", "ondifferentdata", "regularcheck"],
+  ...["onplayerjoinattempt", "onautoselectrole", "onplayerselectrole"],
 ]);
 
 /**
@@ -836,7 +850,9 @@ function readOnlyNamePart(key: string): string | undefined {
   return readOnlyNameParts(key).find(
     (part) =>
       READ_ONLY_NAME_PARTS.has(part) ||
-      (!EDITABLE_NAME_PARTS.has(part) && READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end))),
+      (!EDITABLE_NAME_PARTS.has(part) &&
+        !part.endsWith("PROFILE") &&
+        READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end))),
   );
 }
 
@@ -910,9 +926,29 @@ export const GAME_CONFIG_CVARS_COMMANDS: ReadonlySet<string> = new Set([
   ...["say", "say_team", "tell", "kick", "kickid", "kickall", "clientkick", "onlykick", "tempban"],
   ...["tempbanuser", "tempbanclient", "ban", "banid", "banuser", "banclient", "banip", "banaddr"],
   ...["unban", "unbanid", "unbanuser", "addip", "removeip", "removeid", "ownerid", "moderatorid"],
-  ...["removeowner", "removemoderator", "god", "give", "status", "users", "stats"],
+  ...[
+    "removeowner",
+    "removemoderator",
+    "removeallids",
+    "bot_add",
+    "bot_kick",
+    "god",
+    "give",
+    "status",
+    "users",
+    "stats",
+  ],
   ...["add_ace", "add_principal", "remove_ace", "remove_principal"],
+  // SourceMod's, and Oxide's and Carbon's for Rust.
+  ...["sm_cvar", "sm_rcon", "sm_execcfg", "sm_kick", "sm_ban", "sm_addban", "sm_unban", "sm_map"],
+  ...["oxide", "o", "c"].flatMap((mod) =>
+    ["grant", "revoke", "group", "usergroup", "load", "unload", "reload"].map(
+      (command) => `${mod}.${command}`,
+    ),
+  ),
   // Files, logs and connections.
+  ...["server.writecfg", "server.readcfg", "server.stop", "server.restart", "server.save"],
+  ...["writecfg", "readcfg", "tv_record", "tv_stoprecord"],
   ...["writeid", "writeip", "writeconfig", "host_writeconfig", "listid", "listip", "condump"],
   ...["log", "logaddress_add", "logaddress_add_http", "logaddress_del", "logaddress_delall"],
   ...["record", "stoprecord", "play", "screenshot", "echo", "echoln", "rem", "heartbeat"],
@@ -1094,7 +1130,8 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
         : undefined;
     }
     case "cvars":
-      if (GAME_CONFIG_CVARS_COMMANDS.has(key.toLowerCase())) {
+      // Rust takes its global commands with `global.` in front too.
+      if (GAME_CONFIG_CVARS_COMMANDS.has(key.toLowerCase().replace(/^(?:global\.)+/, ""))) {
         return `names "${key}", which a game server runs as a console command or which holds a credential, so it can't be granted; drop this field`;
       }
       return nameIssue(tokens, CVARS_NAME, format, "letters, digits, _, ., : and -");
@@ -1138,7 +1175,8 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
  * - with `access: read-write`, no part of the field's own name (the last token, never a section or
  *   parent name; in `xml` the last element, the value that selects it and the attribute) that marks
  *   a port, an address, a command, a file location or loaded content, nor a compound part ending in
- *   `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd`.
+ *   `port`, `host`, `address`, `url`, `path`, `dir`, `command`, `cmd` or `file`, nor in `armacfg` an
+ *   event handler, which holds code.
  */
 export function gameConfigPointerIssue(
   pointer: string,
@@ -1165,6 +1203,9 @@ export function gameConfigPointerIssue(
   }
   if (access !== "read-write") return undefined;
   for (const name of ownNames(tokens, format)) {
+    if (format === "armacfg" && (ARMACFG_CODE.has(name.toLowerCase()) || /^on[A-Z]/.test(name))) {
+      return `names "${name}", which holds code the game server runs and which owners may not change; set access: read, or drop this field`;
+    }
     const part = readOnlyNamePart(name);
     if (part !== undefined) {
       return `names "${name}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
@@ -1316,6 +1357,12 @@ function notGameFileIssue(rawPath: string): string | undefined {
   const system = segments.slice(0, -1).find((segment) => SYSTEM_CONFIG_SEGMENTS.has(segment));
   if (system !== undefined) {
     return `must not be inside a \`${system}\` folder, because the system reads those files as commands or settings, not as a game config`;
+  }
+  if (segments.some((segment, at) => segment === ".config" && segments[at + 1] === "containers")) {
+    return "must not be inside `.config/containers`, because the system reads those files as commands or settings, not as a game config";
+  }
+  if (base === "pip.conf") {
+    return "must not be `pip.conf`, because pip reads it as its settings, not as a game config";
   }
   if (base.startsWith(".")) {
     return `must not be \`${base}\`, because the system reads a file whose name starts with \`.\` in the game user's home folder as commands or settings, not as a game config`;

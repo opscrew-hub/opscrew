@@ -9,7 +9,13 @@
  * a value in: a line with `;`, a command's arguments, and a value whose end isn't sure (`a // b`
  * is a value and a comment; `http://x` could be either).
  */
-import type { ConfigRefusal, GameConfigAdapter } from "./adapter";
+import {
+  type ConfigRefusal,
+  type GameConfigAdapter,
+  ItemList,
+  MAX_CONFIG_ITEMS,
+  TooManyItems,
+} from "./adapter";
 import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
@@ -39,23 +45,34 @@ export const CVARS_COMMANDS: ReadonlySet<string> = new Set(
   say say_team tell kick kickid kickall clientkick onlykick tempban
   tempbanuser tempbanclient ban banid banuser banclient banip banaddr
   unban unbanid unbanuser addip removeip removeid ownerid moderatorid
-  removeowner removemoderator god give status users stats
+  removeowner removemoderator removeallids god give status users stats
+  bot_add bot_kick
   add_ace add_principal remove_ace remove_principal
-  writeid writeip writeconfig host_writeconfig listid listip condump
+  sm_cvar sm_rcon sm_execcfg sm_kick sm_ban sm_addban sm_unban sm_map
+  oxide.grant oxide.revoke oxide.group oxide.usergroup oxide.load oxide.unload oxide.reload
+  o.grant o.revoke o.group o.usergroup o.load o.unload o.reload
+  c.grant c.revoke c.group c.usergroup c.load c.unload c.reload
+  server.writecfg server.readcfg server.stop server.restart server.save
+  writeid writeip writecfg readcfg writeconfig host_writeconfig listid listip condump
   log logaddress_add logaddress_add_http logaddress_del logaddress_delall
-  record stoprecord play screenshot echo echoln rem heartbeat
+  tv_record tv_stoprecord record stoprecord play screenshot echo echoln rem heartbeat
   rcon connect reconnect disconnect endpoint_add_tcp endpoint_add_udp
   load_server_icon add_vote clear_votes
   sv_setsteamaccount mysql_connection_string`.split(/\s+/),
 );
 
 /** The commands that run another file's commands. */
-const RUNS_FILE = /^(?:exec\w*|include|run)$/;
+const RUNS_FILE = /^(?:exec\w*|include|run|sm_execcfg|(?:server\.)?readcfg)$/;
+/** A setting's or command's name to look up: in lower case, without Rust's optional `global.`. */
+const known = (name: string): string => name.toLowerCase().replace(/^(?:global\.)+/, "");
 /** The commands that set the setting named after them. */
 const SETS = /^set[asur]?$/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 /** What a line may start with: a setting or a command, some with `+` or `-` in front. */
 const FIRST_WORD = /^[+-]?[A-Za-z_][A-Za-z0-9_.:-]*$/;
+const WORD_END = /[\s;"]/;
+/** The most words of a file's settings and commands: several times its most settings. */
+const MAX_CONFIG_WORDS = 3 * MAX_CONFIG_ITEMS;
 /** What no new value may hold: the end of its quotes, of the command or of the line's code. */
 const NOT_WRITABLE = /["\\;%$]|\/\/|\/\*|^#/;
 
@@ -105,7 +122,16 @@ function valueIn(line: string, from: number, end: number, offset: number): CvarV
 }
 
 function scan(text: string): CvarScan | ConfigRefusal {
-  const marks: Mark[] = [];
+  const marks: Mark[] = new ItemList();
+  let split = 0;
+  /** Counts the words of a line about to be split, before any of them takes memory. */
+  const count = (line: string) => {
+    for (let at = 0; at < line.length; at++) {
+      if (!WORD_END.test(line[at] ?? "") && WORD_END.test(line[at + 1] ?? " ")) split++;
+      if (line[at] === ";" || line[at] === '"') split++;
+    }
+    if (split > MAX_CONFIG_WORDS) throw new TooManyItems();
+  };
   const settings = new Map<string, (CvarValue | undefined)[]>();
   const loose = new Set<string>();
   const prefixes = new Set<string>();
@@ -123,6 +149,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
       marks.push({ id, start: at + from, end: at + to });
     const several = line.includes(";");
     if (several) {
+      count(line);
       // Some engines end a command at `;` even in a comment or in quotes, so every word counts.
       for (const word of line.split(/[\s;"]+/)) loose.add(word.toLowerCase());
     }
@@ -132,6 +159,7 @@ function scan(text: string): CvarScan | ConfigRefusal {
     }
     const { end, bad } = codeEnd(line);
     if (bad) return refuseAt(text, at);
+    count(line);
     const words = [...line.slice(0, end).matchAll(/"[^"]*"|[^\s"]+/g)].map((match) => ({
       text: match[0].replace(/"/g, ""),
       from: match.index,
@@ -139,15 +167,15 @@ function scan(text: string): CvarScan | ConfigRefusal {
     }));
     if (several) {
       for (const command of line.slice(0, end).split(";")) {
-        const name = command.trim().split(/[\s"]+/)[0] ?? "";
-        if (RUNS_FILE.test(name.toLowerCase())) runsOtherFiles = true;
+        const name = /[^\s"]+/.exec(command)?.[0] ?? "";
+        if (RUNS_FILE.test(known(name))) runsOtherFiles = true;
       }
       mark("commands", indent, line.length);
       continue;
     }
     const [first, second] = words;
     if (first === undefined || !FIRST_WORD.test(first.text)) return refuseAt(text, at);
-    const command = first.text.toLowerCase();
+    const command = known(first.text);
     const sets = SETS.test(command) && second !== undefined && NAME.test(second.text);
     if (!sets && CVARS_COMMANDS.has(command)) {
       if (RUNS_FILE.test(command)) runsOtherFiles = true;
@@ -192,7 +220,7 @@ function locate(text: string, found: CvarScan, pointer: string): SpanSpot<CvarVa
     throw new Error(`"${pointer}" is not a cvars pointer: use /<setting>.`);
   }
   const key = name.toLowerCase();
-  if (CVARS_COMMANDS.has(key)) return { kind: "opaque" };
+  if (CVARS_COMMANDS.has(known(name))) return { kind: "opaque" };
   const values = found.settings.get(key) ?? [];
   if (found.loose.has(key) || values.length > 1) return { kind: "ambiguous" };
   if (values.length === 0) {
