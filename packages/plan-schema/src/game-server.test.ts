@@ -1848,7 +1848,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const file = format === "json" ? "a.json" : "a.properties";
         expect(pointerIssues(format, file, intField(pointer))).toEqual([
           expect.stringContaining(
-            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`,
+            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, code, file location, mod, admin or database that owners may not change; set access: read, or drop this field`,
           ),
         ]);
         expect(pointerIssues(format, file, intField(pointer, { access: "read" }))).toEqual([]);
@@ -3611,7 +3611,7 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         expect(
           gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] }),
         ).toEqual([
-          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; point this target at the port's own field`,
+          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, code, file location, mod, admin or database that owners may not change; point this target at the port's own field`,
         ]);
       }
       // A port part elsewhere in the name isn't enough: the key's own name decides.

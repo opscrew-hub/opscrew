@@ -777,8 +777,9 @@ function isSecretGameConfigSection(section: string): boolean {
 }
 
 /**
- * Name parts that keep a typed field `read` (spec FR-8906): network endpoints, code, locations and
- * content loaded. A name check backing up the owner's review of the plan, not a boundary.
+ * Name parts that keep a typed field `read` (spec FR-8906): network endpoints, code, locations,
+ * content loaded, and whom the server trusts or connects to. A name part's singular counts too. A
+ * name check backing up the owner's review of the plan, not a boundary.
  */
 const READ_ONLY_NAME_PARTS = new Set([
   "PORT",
@@ -805,6 +806,10 @@ const READ_ONLY_NAME_PARTS = new Set([
   "PLUGIN",
   "PLUGINS",
   "WORKSHOP",
+  ...["EXE", "EXECUTABLE", "DLL", "LIBRARY", "ADDON", "MODULE", "ARG", "ARGS", "ARGV", "FILENAME"],
+  // The variables of Quake's file system: where it reads from, and the mod it loads (`fs_game`).
+  "FS",
+  ...["ADMIN", "PROXY", "DATABASE", "CONNECTIONSTRING"],
 ]);
 
 /**
@@ -813,6 +818,7 @@ const READ_ONLY_NAME_PARTS = new Set([
  */
 const READ_ONLY_NAME_ENDINGS = [
   ...["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD", "FILE"],
+  ...["EXE", "DLL", "ARGS", "FILENAME", "ADMIN"],
 ];
 
 /** Common game words the endings would catch, which stay editable (`crossplaySupport`). */
@@ -857,36 +863,51 @@ function readOnlyNameParts(key: string): string[] {
     .map((part) => (part.startsWith("IPV") ? "IP" : part));
 }
 
-/** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
-function readOnlyNamePart(key: string): string | undefined {
-  return readOnlyNameParts(key).find(
-    (part) =>
-      READ_ONLY_NAME_PARTS.has(part) ||
-      (!EDITABLE_NAME_PARTS.has(part) &&
-        !part.endsWith("PROFILE") &&
-        READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end))),
+function isReadOnlyPart(part: string): boolean {
+  return (
+    READ_ONLY_NAME_PARTS.has(part) ||
+    (!EDITABLE_NAME_PARTS.has(part) &&
+      !part.endsWith("PROFILE") &&
+      READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end)))
   );
 }
+
+/** A name part without the ending of a plural: `PATHS`, `ADDRESSES` and `DIRECTORIES` too. */
+const singular = (part: string): string =>
+  part.replace(/IES$/, "Y").replace(/(?<=SS)ES$|(?<!S)S$/, "");
+
+/** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
+function readOnlyNamePart(key: string): string | undefined {
+  // `IPs` and `URLs` are one word, not two.
+  const parts = readOnlyNameParts(key.replace(/(?<=[A-Z]{2})s(?![a-z])/g, "S"));
+  const found = parts.map((part) => [part, singular(part)].find(isReadOnlyPart)).find(Boolean);
+  if (found !== undefined) return found;
+  const pair = parts.some(
+    (part, at) => part === "CONNECTION" && singular(parts[at + 1] ?? "") === "STRING",
+  );
+  return pair ? "CONNECTION STRING" : undefined;
+}
+
+const READ_ONLY_REASON =
+  "marks a port, address, command, code, file location, mod, admin or database that owners may not change";
 
 const DIGITS = /^[0-9]+$/;
 
 /**
- * For a field named with digits only (`/ports/1`), which says nothing itself: the nearest name above
- * it that isn't, and the part of it that keeps the field read-only. That name is a collection's, so
- * its plural counts as the singular, and one of admins counts too: who is one is not a setting.
+ * The name above a field that keeps it read-only whatever its own name is, and the part that does:
+ * the nearest one that isn't digits for a field named with digits only (`/ports/1`), which says
+ * nothing itself, or a list of admins (`/admins/bob`), as who is one is not a setting.
  */
 function readOnlyCollection(
   tokens: readonly string[],
 ): { readonly name: string; readonly part: string } | undefined {
+  const above = tokens.slice(0, -1);
+  const admins = above.find((token) => readOnlyNameParts(token).at(-1)?.endsWith("ADMINS"));
+  if (admins !== undefined) return { name: admins, part: "ADMIN" };
   if (!DIGITS.test(tokens[tokens.length - 1] ?? "")) return undefined;
-  const name = tokens.findLast((token) => !DIGITS.test(token));
-  if (name === undefined) return undefined;
-  const single = name.replace(/(?<=ss)es(?![a-z])|s(?![a-z])|S(?![A-Za-z])/g, "");
-  const part =
-    readOnlyNamePart(name) ??
-    readOnlyNamePart(single) ??
-    readOnlyNameParts(single).find((one) => one === "ADMIN");
-  return part === undefined ? undefined : { name, part };
+  const name = above.findLast((token) => !DIGITS.test(token));
+  const part = name === undefined ? undefined : readOnlyNamePart(name);
+  return name === undefined || part === undefined ? undefined : { name, part };
 }
 
 /** Whether owners may only read a typed field, or also change it (spec FR-8903). */
@@ -1246,7 +1267,7 @@ export function gameConfigPointerIssue(
   if (access !== "read-write") return undefined;
   const collection = readOnlyCollection(tokens);
   if (collection !== undefined) {
-    return `is one of "${collection.name}", whose ${collection.part} marks a port, address, command, file location, mod or admin that owners may not change; set access: read, or drop this field`;
+    return `is one of "${collection.name}", whose ${collection.part} ${READ_ONLY_REASON}; set access: read, or drop this field`;
   }
   for (const name of ownNames(tokens, format)) {
     if (
@@ -1257,7 +1278,7 @@ export function gameConfigPointerIssue(
     }
     const part = readOnlyNamePart(name);
     if (part !== undefined) {
-      return `names "${name}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
+      return `names "${name}", whose ${part} ${READ_ONLY_REASON}; set access: read, or drop this field`;
     }
   }
   return undefined;
