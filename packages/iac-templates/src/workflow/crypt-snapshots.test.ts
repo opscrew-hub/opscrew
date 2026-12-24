@@ -263,6 +263,12 @@ describe("encrypted snapshots and drills (081, T8111)", () => {
         }
       }
       writeFileSync(held, "encryption 2026-12-24T10:00:00Z\n");
+      // Midnight: a daily snapshot's time.
+      writeFileSync(
+        join(binDir, "date"),
+        '#!/bin/sh\nPATH=/usr/bin:/bin\n[ "$*" != +%s ] || { echo 1766534400; exit; }\nexec date "$@"\n',
+      );
+      chmodSync(join(binDir, "date"), 0o755);
       const scheduled = await run("take", "scheduled");
       expect(scheduled.exitCode, scheduled.stderr).toBe(0);
       expect(readFileSync(join(appDir, ".snapshots", "scheduled.log"), "utf8")).toMatch(
