@@ -216,6 +216,9 @@ record. The game's own world isn't in this snapshot: the agent's
 - **If the restore fails,** OpsCrew puts the earlier data back and starts the game. If that fails too,
   the game stays stopped and deploys stay held. The message names the command that puts the data back,
   and that command also starts the game again.
+  - Until that data is back, another restore doesn't start the game either: not one that fails, and
+    not one of another service (`--only`). Each says what still has to go back, and with which
+    command.
 - **A deploy started during a restore** stops with an error and changes nothing. Run it again
   afterwards.
 - **Don't start the game yourself** until the restore ends. With a service on another server, the
