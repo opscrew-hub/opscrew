@@ -26,12 +26,14 @@ import {
   AWS_REGIONS,
   AWS_UNIT_RATES_USD,
   type AwsCloudFrontTraffic,
+  albMonthlyUsd,
   awsComputeMonthlyPrice,
   awsRegionFor,
   cloudFrontMonthlyUsd,
   ec2HostMonthlyUsd,
   estimateAwsMonthlyCost,
   fargateTaskMonthlyUsd,
+  natMonthlyUsd,
   regionalUsd,
   roundUsd,
 } from "./pricing";
@@ -110,7 +112,7 @@ function selectCompute(
           : "lightsail-containers"
       : "ecs-fargate");
 
-  const albCost = regionalUsd(AWS_UNIT_RATES_USD.albBaseMonthly, region);
+  const albCost = albMonthlyUsd(region);
   // A worker app serves no web port, so its ECS tasks get no load balancer (and no ALB cost).
   const web = input.facts.appKind !== "worker";
   const ipv4 = AWS_UNIT_RATES_USD.publicIpv4Monthly;
@@ -146,7 +148,7 @@ function selectCompute(
             {
               service: "ecs-fargate",
               monthlyCostUsd: roundUsd(fargateUsd(256, 512) + albCost + ipv4),
-              whyNot: "ALB ($18/mo) + Fargate + IPv4 adds ~$29/mo base before serving any traffic.",
+              whyNot: "ALB ($18/mo) + Fargate + IPv4 adds ~$36/mo base before serving any traffic.",
             },
           ],
           ...priced("lambda-web", { memoryMb: 512, architecture: "arm64", runtime: "nodejs22.x" }),
@@ -445,7 +447,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const hasCron = (input.facts.cronJobs?.length ?? 0) > 0 || detectedServices.includes("cron");
   const hasWebsockets = detectedServices.includes("websocket");
   const hasQueue = detectedServices.includes("queue") || workerTasks > 0;
-  // Network: lean & balanced avoid NAT Gateway ($36.50/AZ/mo) by default; production-ha uses NAT + free S3/DynamoDB Gateway Endpoints unless pins.noNat.
+  // Network: lean & balanced avoid NAT Gateway ($36.50/mo) by default; production-ha uses one + a free S3 Gateway Endpoint unless pins.noNat.
   const useNat = preset === "production-ha" && pins.noNat !== true;
   const warnings: string[] = [];
   const database = selectDatabase(detectedServices, preset, region, pins, warnings);
@@ -468,7 +470,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     compute: computeDecision,
   };
 
-  const natAzs = useNat ? 2 : 0;
+  const network = { config: { natGateway: useNat } };
   components.network = {
     service: pins.existingVpcId
       ? "existing-vpc"
@@ -478,30 +480,28 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     why: pins.existingVpcId
       ? `Reuses pinned VPC ${pins.existingVpcId}.`
       : useNat
-        ? "Multi-AZ private subnets with NAT Gateways and free S3/DynamoDB VPC Gateway Endpoints for production HA."
-        : "Avoids $36.50/AZ/mo NAT Gateway cost trap: compute uses strict security groups while databases stay in private subnets with zero public IP.",
+        ? "Private subnets in two zones for production HA, which reach the internet through one NAT Gateway, and S3 through a free VPC Gateway Endpoint."
+        : "Avoids $36.50/mo NAT Gateway cost trap: compute uses strict security groups while databases stay in private subnets with zero public IP.",
     alternatives: useNat
       ? [
           {
             service: "vpc-public-strict-sg",
             monthlyCostUsd: 0,
             whyNot:
-              "Saves ~$73/mo by omitting NAT Gateways; available via `--set network.natGateway=false` or `pins.noNat: true`.",
+              "Saves ~$36.50/mo by omitting the NAT Gateway; available via `--set network.natGateway=false` or `pins.noNat: true`.",
           },
         ]
       : [
           {
             service: "vpc-private-nat-endpoints",
-            monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.natGatewayPerAzMonthly, region),
-            whyNot: "NAT Gateway adds ~$36.50/mo per AZ plus $0.045/GB processed.",
+            monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.natGatewayMonthly, region),
+            whyNot: "NAT Gateway adds ~$36.50/mo plus $0.045/GB processed.",
           },
         ],
-    monthlyCostUsd: useNat
-      ? regionalUsd(AWS_UNIT_RATES_USD.natGatewayPerAzMonthly * natAzs, region)
-      : 0,
+    monthlyCostUsd: natMonthlyUsd({ region, pins, components: { network } }),
     config: {
       natGateway: useNat,
-      natAzs,
+      natAzs: useNat ? 1 : 0,
       s3GatewayEndpoint: true,
       ...(pins.existingVpcId !== undefined ? { existingVpcId: pins.existingVpcId } : {}),
     },
@@ -577,7 +577,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     pins,
     observability: {
       logsRetentionDays: preset === "lean" ? 14 : 30,
-      containerInsights: preset === "production-ha",
+      containerInsights: false,
       alarms: true,
       managedGrafana: false,
       openSearch: false,

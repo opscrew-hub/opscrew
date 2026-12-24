@@ -63,9 +63,9 @@ describe("034 AWS compute pricing follows the architecture (#87)", () => {
 
   it("Fargate: the arm64 task is priced at the Arm rate, not a rounded figure", () => {
     const lean = designed("balanced");
-    // One 0.25 vCPU / 0.5 GB task + the ALB ($18) + two public IPv4 addresses.
+    // One 0.25 vCPU / 0.5 GB task with its public IPv4 address + the ALB ($18) with its two.
     expect(computeUsd(lean)).toBeCloseTo(
-      fargateTaskUsd("arm64", 0.25, 0.5) + 18 + 2 * IPV4_MONTH,
+      fargateTaskUsd("arm64", 0.25, 0.5) + 18 + 3 * IPV4_MONTH,
       1,
     );
   });
@@ -129,13 +129,40 @@ describe("034 AWS compute pricing follows the architecture (#87)", () => {
   it("Fargate behind a NAT Gateway: the tasks have no public IPv4 address to pay for (#87)", () => {
     const ha = designed("production-ha");
     expect(ha.components.network?.config.natGateway).toBe(true);
-    // Two 0.5 vCPU / 1 GB tasks + the ALB ($18) + the one address every estimate counts.
-    expect(computeUsd(ha)).toBeCloseTo(2 * fargateTaskUsd("arm64", 0.5, 1) + 18 + IPV4_MONTH, 1);
+    // Two 0.5 vCPU / 1 GB tasks + the ALB ($18) with its two addresses.
+    expect(computeUsd(ha)).toBeCloseTo(
+      2 * fargateTaskUsd("arm64", 0.5, 1) + 18 + 2 * IPV4_MONTH,
+      1,
+    );
     const noNat = applyAwsOverrides(ha, ["network.natGateway=false"]);
     expect(noNat.deltaMonthlyUsd).toBeCloseTo(
       2 * IPV4_MONTH - (ha.components.network?.monthlyCostUsd ?? 0),
       1,
     );
+  });
+
+  it("prices the one NAT Gateway it makes, and none in a network the user has (#540)", () => {
+    const network = (target: ReturnType<typeof designed>) =>
+      target.components.network?.monthlyCostUsd;
+    const ha = designed("production-ha");
+    expect(network(ha)).toBe(36.5);
+    const own = applyAwsOverrides(ha, ["pins.existingVpcId=vpc-0123456789abcdef0"]).target;
+    expect(network(own)).toBe(0);
+    expect(network(applyAwsOverrides(ha, ["network.natGateway=false"]).target)).toBe(0);
+  });
+
+  it("names no monitoring that OpsCrew doesn't turn on (#540)", () => {
+    expect(designed("production-ha").observability.containerInsights).toBe(false);
+    for (const field of ["containerInsights", "managedGrafana", "openSearch"]) {
+      expect(() =>
+        applyAwsOverrides(designed("balanced"), [`observability.${field}=true`]),
+      ).toThrow(/CloudWatch's logs and nothing more/);
+    }
+    // An earlier plan's can still be turned off.
+    const older = designed("production-ha");
+    const target = { ...older, observability: { ...older.observability, containerInsights: true } };
+    const off = applyAwsOverrides(target, ["observability.containerInsights=false"]);
+    expect(off.deltaMonthlyUsd).toBe(-5);
   });
 
   it("Lambda event functions: x86_64 at the x86 duration rate", () => {

@@ -604,7 +604,7 @@ export async function runAwsAdvise(
       severity: "warn",
       title: "Avoid NAT Gateway fixed monthly cost",
       detail:
-        "A NAT Gateway adds ~$32/mo per AZ before traffic. Use public subnets with strict security groups + free S3/DynamoDB Gateway Endpoints (`--set pins.noNat=true`) unless private-subnet egress is required.",
+        "A NAT Gateway adds ~$36.50/mo before traffic. Use public subnets with strict security groups + a free S3 Gateway Endpoint (`--set network.natGateway=false`) unless private-subnet egress is required.",
       estimatedMonthlySavingsUsd: natComponent.monthlyCostUsd,
     });
   }

@@ -167,7 +167,9 @@ describe("034 AWS ECS web compute behind an Application Load Balancer (ADR 0040 
     expect(worker.target.components.compute?.why).not.toContain("ALB");
     const webUsd = web.target.components.compute?.monthlyCostUsd ?? 0;
     const workerUsd = worker.target.components.compute?.monthlyCostUsd ?? 0;
-    expect(roundTo2(webUsd - workerUsd)).toBe(AWS_UNIT_RATES_USD.albBaseMonthly);
+    expect(roundTo2(webUsd - workerUsd)).toBe(
+      AWS_UNIT_RATES_USD.albBaseMonthly + 2 * AWS_UNIT_RATES_USD.publicIpv4Monthly,
+    );
 
     const files = render(worker.target, { containerPort: 3000 });
     const compute = files.get("infra/compute.tf") ?? "";
