@@ -23,6 +23,7 @@ import type {
   ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
+  ManagedRunningApp,
 } from "@opscrew/contracts";
 
 /** Standalone user-facing error matching OpsCrew's `{ code, message, hint }` contract without importing `@opscrew/core`. */
@@ -136,6 +137,13 @@ export function signAwsV4Request(input: {
     ...lowerHeaders,
     authorization: `AWS4-HMAC-SHA256 Credential=${input.credentials.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
   };
+}
+
+/** A variable of the running app: its value on the compute itself, or where it is read from. */
+interface RunningVariable {
+  readonly name: string;
+  readonly value?: string;
+  readonly from?: string;
 }
 
 /** One call to an AWS JSON API. */
@@ -340,6 +348,131 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       );
     }
     return text;
+  }
+
+  /**
+   * The function's settings from Lambda's REST API; `undefined` without the function.
+   */
+  async function lambdaConfiguration(
+    region: string,
+    name: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const url = `${endpointFor(deps, "lambda", region)}/2015-03-31/functions/${name}/configuration`;
+    const headers = signAwsV4Request({
+      method: "GET",
+      url,
+      service: "lambda",
+      region,
+      body: "",
+      credentials: readAwsCredentials(deps),
+      now: now(),
+    });
+    const res = await deps.fetch(url, { method: "GET", headers });
+    if (res.status === 404) return undefined;
+    const text = await res.text();
+    if (!res.ok) {
+      throw new AwsProviderError(
+        "PROVIDER_ERROR",
+        `AWS lambda (GetFunctionConfiguration) returned HTTP ${res.status}: ${answered(deps, text)}`,
+      );
+    }
+    // Never the answer itself: it has the function's variables.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    if (isPlainObject(parsed)) return parsed;
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      "AWS lambda (GetFunctionConfiguration) returned an answer OpsCrew can't read.",
+    );
+  }
+
+  /** The variables of the app's container in the task definition of each of its ECS services. */
+  async function ecsVariables(input: ManagedRunningApp): Promise<RunningVariable[]> {
+    const cluster = `opscrew-${input.appName}-${input.environment}`;
+    const names = [cluster, ...(input.workers ?? []).map((worker) => `${cluster}-${worker}`)];
+    const definitions: string[] = [];
+    for (let at = 0; at < names.length; at += SERVICES_AT_ONCE) {
+      const data = await callJsonApi({
+        service: "ecs",
+        region: input.region,
+        target: "AmazonEC2ContainerServiceV20141113.DescribeServices",
+        payload: { cluster, services: names.slice(at, at + SERVICES_AT_ONCE) },
+        missing: "ClusterNotFoundException",
+      });
+      for (const one of Array.isArray(data?.services) ? data.services : []) {
+        if (isPlainObject(one) && one.status !== "INACTIVE") {
+          if (typeof one.taskDefinition === "string") definitions.push(one.taskDefinition);
+        }
+      }
+    }
+    const found: RunningVariable[] = [];
+    for (const taskDefinition of definitions) {
+      const data = await callJsonApi({
+        service: "ecs",
+        region: input.region,
+        target: "AmazonEC2ContainerServiceV20141113.DescribeTaskDefinition",
+        payload: { taskDefinition },
+      });
+      const definition = isPlainObject(data.taskDefinition) ? data.taskDefinition : {};
+      const [container] = Array.isArray(definition.containerDefinitions)
+        ? definition.containerDefinitions
+        : [];
+      if (!isPlainObject(container)) continue;
+      const { environment, secrets } = container;
+      for (const one of Array.isArray(environment) ? environment : []) {
+        if (isPlainObject(one) && typeof one.name === "string") {
+          found.push({ name: one.name, value: String(one.value ?? "") });
+        }
+      }
+      for (const one of Array.isArray(secrets) ? secrets : []) {
+        if (isPlainObject(one) && typeof one.name === "string") {
+          found.push({ name: one.name, from: String(one.valueFrom ?? "") });
+        }
+      }
+    }
+    return found;
+  }
+
+  /** The running app's variables, by the compute that runs it. */
+  async function appVariables(input: ManagedRunningApp): Promise<RunningVariable[]> {
+    const name = `opscrew-${input.appName}-${input.environment}`;
+    const settings = (values: unknown): RunningVariable[] =>
+      Object.entries(isPlainObject(values) ? values : {}).map(([key, value]) => ({
+        name: key,
+        value: String(value),
+      }));
+    if (input.computeKind === "ecs-fargate" || input.computeKind === "ecs-ec2") {
+      return ecsVariables(input);
+    }
+    if (input.computeKind === "lightsail-containers") {
+      const data = await callJsonApi({
+        service: "lightsail",
+        region: input.region,
+        target: "Lightsail_20161128.GetContainerServices",
+        payload: { serviceName: name },
+        missing: "NotFoundException",
+      });
+      const [service] = Array.isArray(data?.containerServices) ? data.containerServices : [];
+      const deployment = isPlainObject(service)
+        ? (service.currentDeployment ?? service.nextDeployment)
+        : undefined;
+      const containers = isPlainObject(deployment) ? deployment.containers : undefined;
+      return Object.values(isPlainObject(containers) ? containers : {}).flatMap((container) =>
+        isPlainObject(container) ? settings(container.environment) : [],
+      );
+    }
+    if (input.computeKind === "lambda-web") {
+      const environment = (await lambdaConfiguration(input.region, name))?.Environment;
+      return settings(isPlainObject(environment) ? environment.Variables : undefined).filter(
+        // Where the function reads its secrets.
+        ({ name: key }) => !/^OPSCREW_(?:SSM_PARAMETER_PATH|SECRETS_MANAGER_SECRET_ID)$/.test(key),
+      );
+    }
+    return [];
   }
 
   async function verifyCredentials(): Promise<{
@@ -674,6 +807,31 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
       // Sort newest snapshot first.
       return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+
+    async runningVariables(input) {
+      const place = `opscrew/${input.appName}/${input.environment}/`;
+      const set = (await appVariables(input)).filter(
+        ({ value, from }) => value !== "" && from?.includes(place) !== true,
+      );
+      return [...new Set(set.map(({ name }) => name))];
+    },
+
+    async earlierSecrets(input) {
+      // Lightsail takes the store's values from each deploy, so there they say nothing of the user.
+      const overridden =
+        input.computeKind === "lightsail-containers" ? [] : (input.overridden ?? []);
+      const values = new Map<string, Set<string>>();
+      for (const { name, value } of await appVariables(input)) {
+        if (value === undefined || value === "") continue;
+        if (!input.names.includes(name) && !overridden.includes(name)) continue;
+        deps.redactor.addLiteral(value, name);
+        values.set(name, (values.get(name) ?? new Set()).add(value));
+      }
+      // Where the web process and a worker disagree, neither value is the app's.
+      return [...values].flatMap(([name, [value, other]]) =>
+        value === undefined || other !== undefined ? [] : [{ name, value }],
+      );
     },
 
     async storedSecrets(input): Promise<readonly string[]> {

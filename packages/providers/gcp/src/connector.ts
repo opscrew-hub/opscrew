@@ -171,6 +171,33 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const serviceUrl = (input: { appName: string; environment: string; region: string }) =>
     `https://run.googleapis.com/v2/projects/{projectId}/locations/${encodeURIComponent(input.region)}/services/${encodeURIComponent(gcpServiceName(input.appName, input.environment))}`;
 
+  /** A variable of the Cloud Run service: its own value, or the secret it reads. */
+  type ServiceVariable = { name: string; value?: string; secret?: string };
+  const serviceVariables = async (input: {
+    appName: string;
+    environment: string;
+    region: string;
+  }): Promise<ServiceVariable[]> => {
+    const service = await gcpFetch("GET", serviceUrl(input));
+    if (service.status === 404) return [];
+    if (!succeeded(service)) throw refused("Cloud Run didn't show the app's settings", service);
+    const template = isObject(service.json) ? service.json.template : undefined;
+    const [container] =
+      isObject(template) && Array.isArray(template.containers) ? template.containers : [];
+    const env = isObject(container) && Array.isArray(container.env) ? container.env : [];
+    return env.filter(isObject).flatMap(({ name, value, valueSource }): ServiceVariable[] => {
+      if (typeof name !== "string") return [];
+      const ref = isObject(valueSource) ? valueSource.secretKeyRef : undefined;
+      const secret = isObject(ref)
+        ? String(ref.secret ?? "")
+            .split("/")
+            .at(-1)
+        : undefined;
+      if (secret) return [{ name, secret }];
+      return typeof value === "string" && value !== "" ? [{ name, value }] : [];
+    });
+  };
+
   return {
     async verifyCredentials() {
       try {
@@ -405,23 +432,23 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return stored;
     },
 
+    async runningVariables(input) {
+      const { appName, environment } = input;
+      return (await serviceVariables(input))
+        .filter(({ name, secret }) => secret !== gcpSecretId(appName, environment, name))
+        .map(({ name }) => name);
+    },
+
     async earlierSecrets(input) {
-      const service = await gcpFetch("GET", serviceUrl(input));
-      if (service.status === 404) return [];
-      if (!succeeded(service)) throw refused("Cloud Run didn't show the app's settings", service);
-      const template = isObject(service.json) ? service.json.template : undefined;
-      const [container] =
-        isObject(template) && Array.isArray(template.containers) ? template.containers : [];
-      const env = isObject(container) && Array.isArray(container.env) ? container.env : [];
+      const { names, overridden = [] } = input;
       const found: { name: string; value: string }[] = [];
-      for (const one of env.filter(isObject)) {
-        const { name, valueSource } = one;
-        const ref = isObject(valueSource) ? valueSource.secretKeyRef : undefined;
-        if (typeof name !== "string" || !input.names.includes(name) || !isObject(ref)) continue;
-        const id = String(ref.secret ?? "")
-          .split("/")
-          .at(-1);
-        if (!id || id === gcpSecretId(input.appName, input.environment, name)) continue;
+      for (const { name, value: own, secret: id } of await serviceVariables(input)) {
+        if (own !== undefined && (names.includes(name) || overridden.includes(name))) {
+          deps.redactor.addLiteral(own, name);
+          found.push({ name, value: own });
+        }
+        if (!names.includes(name) || id === undefined) continue;
+        if (id === gcpSecretId(input.appName, input.environment, name)) continue;
         const res = await gcpFetch("GET", `${secretUrl(id)}/versions/latest:access`);
         if (res.status === 404) continue;
         const payload = isObject(res.json) ? res.json.payload : undefined;
