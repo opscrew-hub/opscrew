@@ -31,8 +31,12 @@
 - **D5. On the user's own server** an app that takes no part keeps what the others need: the wanted filter and
   web rules come from the other active records. It plans no change to them, and its removal takes them away only
   when no website is left.
-- **D6. Records don't change.** They already say `web: false`, the access mode and the public ports. A record of
-  a native game from before 094 has no `web`; its finding stays (provision that app again).
+- **D6. Records say `web: false` for every app without a website.** Found while building: only native games did.
+  A bot's, worker's or Docker game's record is corrected at that app's next provision; until then, on the user's
+  own server, it counts as a website and nothing is closed for it. A record of a native game from before 094
+  keeps its finding (provision that app again).
+- **D7. Another edge than Cloudflare** stays as it is for a second app today: the ports are open to all, and the
+  origin header or mTLS is the gate.
 
 ## The ADR
 
