@@ -5,14 +5,12 @@ import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
 import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type OneTimeCost } from "@opscrew/plan-schema";
-import { parse as parseYaml } from "yaml";
-import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { MoveShell } from "../move/shells";
-import { branchPlanText, whyStayPaused } from "../replica/stay-paused";
+import { type PromotionOnBranch, promotionOnBranch } from "../replica/stay-paused";
 import { planFile } from "../runners/words";
 import {
   type PlanApproval,
@@ -375,80 +373,44 @@ export async function reportPausedMerge(
   if (note !== undefined) deps.reporter.info(note);
 }
 
-/** What {@link promotionRecorded} reads of a plan file: each standby's fence, if any. */
-const RecordedFencesSchema = z.looseObject({
-  deployment: z
-    .looseObject({
-      replicas: z.record(z.string(), z.looseObject({ fencedAt: z.string().optional() })).optional(),
-    })
-    .optional(),
-});
-
-/**
- * True when `replicas` (a plan's `deployment.replicas`) records a promotion's fence at or after
- * `since`, the start of its deploy pause: the plan is the promoted one (057 plan 19.).
- */
-export function promotionRecorded(
-  replicas: Readonly<Record<string, { fencedAt?: string | undefined }>> | undefined,
-  since: string,
-): boolean {
-  const start = Date.parse(since);
-  return Object.values(replicas ?? {}).some(
-    (record) => record.fencedAt !== undefined && Date.parse(record.fencedAt) >= start,
-  );
-}
-
-/**
- * True when `text`, the plan on the deploys' branch, records the promotion `pause` paused the
- * deploys for ({@link promotionRecorded}); false while it doesn't (the pull request isn't merged),
- * or when GitHub can't send it.
- */
-function branchHoldsPromotion(text: string | undefined, pause: DeployPause): boolean {
-  if (text === undefined) return false;
-  const parsed = RecordedFencesSchema.safeParse(parseYaml(text));
-  return parsed.success && promotionRecorded(parsed.data.deployment?.replicas, pause.since);
-}
-
 /**
  * Resumes the deploys a database's promotion paused (`pause`, read before the run; 057 plan 19.)
- * once the deploys' branch holds the promoted `opscrew/plan.yaml` ({@link branchHoldsPromotion})
- * and no deploy from there can start another promoted database's old primary ({@link whyStayPaused},
- * which reaches the standbys through `shell`), then starts the deploy workflow there (as `opscrew rollback --resume --deploy` does), each
- * audited; until then the pause stays, and one line says to merge the pull request and run
- * `again`. A move's, a rotation's or a rollback's pause stays for its own command to end. A
- * failure is a warning saying how to go on by hand.
+ * once the deploys' branch holds the promoted `opscrew/plan.yaml` and no deploy from there can
+ * start another promoted database's old primary ({@link promotionOnBranch}, which reaches the
+ * standbys through `shell`), then starts the deploy workflow there (as `opscrew rollback --resume
+ * --deploy` does), each audited; until then the pause stays, and one line says to merge the pull
+ * request and run `again`. A move's, a rotation's or a rollback's pause stays for its own command
+ * to end. A failure is a warning saying how to go on by hand. Returns whether it resumed them.
  */
 export async function resumePromotedDeploys(
-  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor" | "paths">,
   github: GitHubSetup,
   plan: DeployPlan,
   pause: DeployPause | undefined,
   again: string,
   shell: (server: string) => Promise<MoveShell>,
-): Promise<void> {
-  if (pause?.reason !== "promote") return;
+): Promise<boolean> {
+  if (pause?.reason !== "promote") return false;
   const key = checkEnvironmentKey(plan);
-  const branch = plan.cicd.branch;
+  const branch = workflowBranch(plan, github.defaultBranch);
   const file = planFile(plan);
-  let merged: boolean;
-  let why: string | undefined;
+  let on: PromotionOnBranch;
   try {
-    const text = await branchPlanText(github, plan);
-    merged = branchHoldsPromotion(text, pause);
-    if (merged) why = await whyStayPaused(plan, text, { shell });
+    on = await promotionOnBranch(github, plan, pause.since, shell);
   } catch (error) {
     deps.reporter.warn(
       deps.redactor.redact(
         `OpsCrew could not read ${file} on ${branch} (${failureReason(error)}), so the deploys of ${key} stay paused. Run \`${again}\` again once GitHub answers: it resumes them when ${branch} holds the promoted plan.`,
       ),
     );
-    return;
+    return false;
   }
+  const { merged, why } = on;
   if (!merged) {
     deps.reporter.info(
       `The deploys of ${key} stay paused: the database's promotion paused them on ${pause.since}, and ${branch} does not hold its rewritten ${file} yet. Merge the pull request, then run \`${again}\` again (it resumes the deploys).`,
     );
-    return;
+    return false;
   }
   if (why !== undefined) {
     deps.reporter.warn(
@@ -464,20 +426,21 @@ export async function resumePromotedDeploys(
         }`,
       ),
     );
-    return;
+    return false;
   }
   try {
-    if (!(await clearDeployPause(deps, github, plan, "promote", pause.since))) return;
+    if (!(await clearDeployPause(deps, github, plan, "promote", pause.since))) return false;
   } catch (error) {
     deps.reporter.warn(
       `OpsCrew could not resume the deploys of ${key} (${failureReason(error)}). Remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables), or the deploys stay paused.`,
     );
-    return;
+    return false;
   }
   deps.reporter.info(
     `The deploys of ${key} resume: the database's promotion paused them on ${pause.since} until ${branch} held its rewritten ${file}, as it does now.`,
   );
   await deployPromotedFiles(deps, github, plan);
+  return true;
 }
 
 /**
@@ -486,14 +449,15 @@ export async function resumePromotedDeploys(
  * `opscrew promote` instead. A failure is a warning saying how to start it by hand.
  */
 async function deployPromotedFiles(
-  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor" | "paths">,
   github: GitHubSetup,
   plan: DeployPlan,
 ): Promise<void> {
   const source = plan.environment?.deploySource;
   if (source?.from === "promote") {
+    const name = deps.paths.environment;
     deps.reporter.info(
-      `Run \`opscrew promote --to ${plan.environment?.name}\` to deploy them: ${plan.environment?.name} deploys what ${source.source} runs.`,
+      `Run \`opscrew promote --to ${name}\` to deploy them: ${name} deploys what ${source.source} runs.`,
     );
     return;
   }

@@ -1,0 +1,335 @@
+/**
+ * An app deployed on AWS, Azure or Google Cloud, for tests of the commands that run on it (issue
+ * #531): the plan designed and its files rendered by the provider's own package, with the cloud and
+ * the engine as fakes. Nothing reaches a cloud.
+ */
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type {
+  IacEngine,
+  ManagedCloudConnector,
+  ManagedCloudProviderId,
+  PlanSummary,
+  ResourceChange,
+  ResourceDrift,
+} from "@opscrew/contracts";
+import { registerBundledManagedProvider } from "@opscrew/core";
+import {
+  type Architecture,
+  type DeployPlan,
+  type Requirements,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { runAwsDesign } from "../aws/design";
+import { loadAwsPlugin } from "../aws/loader";
+import { runAwsProvision } from "../aws/provision";
+import { runAzureDesign } from "../azure/design";
+import { loadAzurePlugin } from "../azure/loader";
+import { runAzureProvision } from "../azure/provision";
+import { runGcpDesign } from "../gcp/design";
+import { loadGcpPlugin } from "../gcp/loader";
+import { runGcpProvision } from "../gcp/provision";
+import { createTestPhaseDeps, type TestPhaseDeps, type TestPhaseDepsOptions } from "./deps";
+
+/** The managed clouds, for a test per cloud. */
+export const MANAGED_CLOUDS = ["aws", "azure", "gcp"] as const;
+
+/** When the fake cloud's figures are from. */
+const AT = "2026-11-27T12:00:00.000Z";
+
+/** The compute OpsCrew picks for the app, a database's kind and a region, by cloud. */
+export const CLOUD_FACTS = {
+  aws: { compute: "ecs-fargate", database: "rds-postgres", region: "eu-central-1", name: "AWS" },
+  azure: {
+    compute: "container-apps",
+    database: "flexible-postgres",
+    region: "westeurope",
+    name: "Azure",
+  },
+  gcp: {
+    compute: "cloud-run",
+    database: "cloud-sql-postgres",
+    region: "europe-west1",
+    name: "Google Cloud",
+  },
+} as const;
+
+/** The cloud as its connector reads it, each answer replaced by `overrides`; every call is kept. */
+export interface FakeCloud extends ManagedCloudConnector {
+  readonly calls: { method: string; input: unknown }[];
+  /** The environment variables each connector was made with. */
+  readonly envs: Readonly<Record<string, string | undefined>>[];
+}
+
+export function fakeCloud(
+  cloud: ManagedCloudProviderId,
+  overrides: Partial<ManagedCloudConnector> = {},
+): FakeCloud {
+  const calls: FakeCloud["calls"] = [];
+  const { compute, database, region } = CLOUD_FACTS[cloud];
+  const answers: ManagedCloudConnector = {
+    verifyCredentials: async () => ({ ok: true, accountId: "account-1" }),
+    readStatus: async () => ({
+      healthy: true,
+      region,
+      accountId: "account-1",
+      compute: { kind: compute, status: "ACTIVE", desiredCount: 2, runningCount: 2 },
+      services: [{ name: "postgres", service: database, status: "available" }],
+      alarms: [],
+    }),
+    readScaling: async () => ({}),
+    readLogs: async () => [{ timestamp: AT, stream: "app", message: "ready on 3000" }],
+    writeSecrets: async ({ secrets }) => ({ written: secrets.map((s) => s.name) }),
+    listSnapshots: async () => [
+      { id: "backup-1", service: database, engine: "postgres", createdAt: AT, status: "available" },
+    ],
+    takeSnapshot: async ({ snapshotId, service }) => ({
+      id: snapshotId,
+      service,
+      engine: "postgres",
+      createdAt: AT,
+      status: "creating",
+    }),
+    runRestoreDrill: async () => {
+      throw new Error("no command runs a restore drill on a managed cloud");
+    },
+    ...overrides,
+  };
+  const kept = Object.fromEntries(
+    Object.entries(answers).map(([method, answer]) => [
+      method,
+      (input: unknown) => {
+        calls.push({ method, input });
+        return (answer as (input: unknown) => unknown)(input);
+      },
+    ]),
+  );
+  return { ...(kept as unknown as ManagedCloudConnector), calls, envs: [] };
+}
+
+/** The engine: what its next refresh-only plan (`drift`) and normal plan (`pending`) find. */
+export interface FakeCloudEngine extends IacEngine {
+  drift: ResourceDrift[];
+  /** The values before and after of each entry of `drift`, as the plan's JSON has them. */
+  driftJson: { address: string; change: { before: unknown; after: unknown } }[];
+  pending: ResourceChange[];
+  outputs: Record<string, unknown>;
+  /** The addresses its state holds. */
+  resources: string[];
+  readonly planned: { file: string; refreshOnly: boolean }[];
+  applied: number;
+}
+
+export function fakeCloudEngine(outputs: Record<string, unknown> = {}): FakeCloudEngine {
+  const info = { name: "tofu" as const, version: "1.11.0", binary: "/usr/bin/tofu" };
+  const engine: FakeCloudEngine = {
+    drift: [],
+    driftJson: [],
+    pending: [],
+    outputs,
+    resources: [],
+    planned: [],
+    applied: 0,
+    info,
+    init: async () => undefined,
+    validate: async () => ({ valid: true, diagnostics: [] }),
+    plan: async (dir, planFile, options): Promise<PlanSummary> => {
+      const refreshOnly = options?.refreshOnly === true;
+      engine.planned.push({ file: planFile, refreshOnly });
+      return {
+        engine: info,
+        dir,
+        planFile,
+        planHash: "a".repeat(64),
+        createdAt: AT,
+        changes: refreshOnly ? [] : engine.pending,
+        counts: { create: 0, update: 0, delete: 0, replace: 0 },
+        hasDestroy: false,
+        planJson: refreshOnly ? { resource_drift: engine.driftJson } : {},
+        ...(refreshOnly ? { drift: engine.drift } : {}),
+      };
+    },
+    apply: async () => {
+      engine.applied += 1;
+      return { ok: true, outputs: engine.outputs, log: "Apply complete!" };
+    },
+    output: async () => engine.outputs,
+    providerSchemas: async () => ({}),
+    stateResources: async () => engine.resources,
+    untaint: async () => undefined,
+    stateRemove: async () => undefined,
+    importResource: async () => undefined,
+  };
+  return engine;
+}
+
+const ARCHITECTURE: Architecture = {
+  schemaVersion: 1,
+  generatedAt: AT,
+  generator: { tool: "opscrew", version: "0.0.0-test" },
+  facts: {
+    name: "shop-api",
+    languages: ["typescript"],
+    packageManager: "pnpm",
+    frameworks: [{ name: "nextjs", path: "." }],
+    appKind: "fullstack",
+    platformExport: { platform: "none", evidence: [] },
+    build: {},
+    port: 3000,
+    runtimeVersions: { node: "22" },
+    envVars: [
+      { name: "APP_SECRET", files: ["src/auth.ts"], clientExposed: false, secretLikely: true },
+      { name: "DATABASE_URL", files: ["src/db.ts"], clientExposed: false, secretLikely: true },
+    ],
+    services: [{ kind: "postgres", evidence: ["DATABASE_URL"], variable: "DATABASE_URL" }],
+    docker: {},
+    healthEndpoint: "/api/health",
+    monorepo: false,
+    appDir: ".",
+    git: { owner: "acme", repo: "shop", defaultBranch: "main" },
+  },
+  summary: "A Next.js app with Postgres.",
+  risks: [],
+  aiEnriched: false,
+};
+
+const REQUIREMENTS: Requirements = {
+  schemaVersion: 1,
+  answeredAt: AT,
+  expectedMonthlyUsers: "1k-10k",
+  budgetMonthly: { amount: 80, currency: "USD" },
+  provider: "aws",
+  region: "eu-central",
+  uptime: "standard",
+  dataCriticality: "important",
+  keepExternalServices: {},
+  dnsProvider: "none",
+};
+
+/** `plan` with `APP_SECRET` as a user lists it: only AWS's design lists the variables itself. */
+export function withAppSecret(plan: DeployPlan): DeployPlan {
+  const env = plan.app.env.filter((variable) => variable.name !== "APP_SECRET");
+  const secret = { name: "APP_SECRET", secret: true, source: "user" as const };
+  return { ...plan, app: { ...plan.app, env: [...env, secret] } };
+}
+
+/** `opscrew provision` of `plan` on `id`, with the values it writes to the cloud's store. */
+export async function provisionManagedCloud(
+  id: ManagedCloudProviderId,
+  deps: TestPhaseDeps,
+  input: {
+    plan: DeployPlan;
+    engine: IacEngine;
+    secrets: readonly { name: string; value: string }[];
+  },
+) {
+  const { secrets, ...rest } = input;
+  const common = { ...rest, githubRepo: "acme/shop" };
+  if (id === "aws") return runAwsProvision(deps, { ...common, secrets });
+  if (id === "azure") {
+    const values = secrets.map((one) => ({ store: "key-vault" as const, ...one }));
+    return runAzureProvision(deps, { ...common, secrets: values });
+  }
+  const values = secrets.map((one) => ({ store: "secret-manager" as const, ...one }));
+  return runGcpProvision(deps, { ...common, secrets: values });
+}
+
+/** The state `opscrew provision` leaves beside the plan's infrastructure files. */
+export async function writeManagedState(
+  deps: Pick<TestPhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<void> {
+  const dir = join(deps.paths.root, plan.infra.dir);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "terraform.tfstate"), '{"version":4,"resources":[{}]}\n');
+}
+
+export interface ManagedCloudProjectOptions extends TestPhaseDepsOptions {
+  /** The design's `--set` flags. */
+  setFlags?: readonly string[];
+  /** Changes the plan before its files are rendered. */
+  edit?: (plan: DeployPlan) => DeployPlan;
+  /** Answers of the cloud. */
+  cloud?: Partial<ManagedCloudConnector>;
+  /** The engine's outputs. */
+  outputs?: Record<string, unknown>;
+  /** False: designed, never provisioned. */
+  deployed?: false;
+}
+
+/** The project {@link managedCloudProject} makes. */
+export interface ManagedCloudProject {
+  deps: TestPhaseDeps;
+  plan: DeployPlan;
+  cloud: FakeCloud;
+  engine: FakeCloudEngine;
+  /** What a command's `services` need: the fake engine. */
+  services: { engine: () => Promise<IacEngine> };
+}
+
+/** What every Google Cloud infrastructure of OpsCrew's puts out: it names the project. */
+const GCP_OUTPUTS = {
+  artifact_registry_repository: "europe-west1-docker.pkg.dev/shop-project/images",
+};
+
+/**
+ * The app on `id`, designed, rendered and with a state as after its first `opscrew provision`. The
+ * provider's package is registered as the CLI bundles it, with the fake cloud as its connector.
+ */
+export async function managedCloudProject(
+  id: ManagedCloudProviderId,
+  options: ManagedCloudProjectOptions = {},
+): Promise<ManagedCloudProject> {
+  const { setFlags, edit, cloud: answers, outputs, deployed, ...rest } = options;
+  const deps = await createTestPhaseDeps(rest);
+  await writeArtifact("architecture", deps.paths.files.architecture, ARCHITECTURE);
+  await writeArtifact("requirements", deps.paths.files.requirements, {
+    ...REQUIREMENTS,
+    provider: id,
+  });
+  const cloud = fakeCloud(id, answers);
+  const loaded = { allowWorkspaceFallback: true };
+  const plugin =
+    id === "aws"
+      ? await loadAwsPlugin(deps, loaded)
+      : id === "azure"
+        ? await loadAzurePlugin(deps, loaded)
+        : await loadGcpPlugin(deps, loaded);
+  registerBundledManagedProvider({
+    ...plugin,
+    createConnector: ({ env }) => {
+      cloud.envs.push(env);
+      return cloud;
+    },
+  });
+  const design = { optionId: `${id}-balanced`, ...(setFlags === undefined ? {} : { setFlags }) };
+  const designed =
+    id === "aws"
+      ? await runAwsDesign(deps, design)
+      : id === "azure"
+        ? await runAzureDesign(deps, design)
+        : await runGcpDesign(deps, design);
+  const { domain: _domain, ...dns } = designed.plan.dns;
+  const base: DeployPlan = { ...designed.plan, dns: { ...dns, provider: "none" } };
+  const plan = edit === undefined ? base : edit(base);
+  await writeArtifact("plan", deps.paths.files.plan, plan);
+  const engine = fakeCloudEngine({ ...(id === "gcp" ? GCP_OUTPUTS : {}), ...outputs });
+  if (deployed !== false) {
+    const input = { plan, engine, githubRepo: "acme/shop" };
+    await (id === "aws"
+      ? runAwsProvision(deps, input)
+      : id === "azure"
+        ? runAzureProvision(deps, input)
+        : runGcpProvision(deps, input));
+    await writeManagedState(deps, plan);
+    if (id === "gcp") {
+      const secrets = plan.app.env.filter((variable) => variable.secret);
+      engine.resources = secrets.map(({ name }) => `google_secret_manager_secret.app["${name}"]`);
+    }
+  }
+  engine.planned.length = 0;
+  engine.applied = 0;
+  cloud.calls.length = 0;
+  cloud.envs.length = 0;
+  return { deps, plan, cloud, engine, services: { engine: async () => engine } };
+}

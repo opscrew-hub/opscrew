@@ -110,7 +110,7 @@ describe.skipIf(SKIP !== undefined)(
   SKIP === undefined ? TITLE : `${TITLE} (skipped: ${SKIP})`,
   () => {
     afterAll(async () => {
-      for (const id of containers) await docker(["rm", "-f", id], 60_000);
+      for (const id of containers) await docker(["rm", "-f", "-v", id], 60_000);
       for (const tag of images) await docker(["rmi", "-f", tag], 60_000);
     }, 120_000);
 

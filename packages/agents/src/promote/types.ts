@@ -24,6 +24,9 @@ export type PromoteGitHubApi = Pick<
   | "getRepoVariable"
 >;
 
+/** What tells which build an image of the app is, read-only: GHCR's records and the build's run. */
+export type ImageReads = Pick<PromoteGitHubApi, "taggedDigest" | "imageFacts" | "workflowRun">;
+
 /**
  * Collaborators that talk to the outside world. Each defaults to the real implementation built
  * from `PhaseDeps`; tests replace them with fakes.

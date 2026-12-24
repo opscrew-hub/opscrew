@@ -13,6 +13,7 @@ import type {
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
   ManagedCloudRestoreDrillResult,
+  ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
 } from "@opscrew/contracts";
@@ -87,16 +88,41 @@ function authExpiryHint(status: number): string {
     : "";
 }
 
+const HOUR_MS = 3_600_000;
+/** How many days back the copies' counts are read. */
+const SCALING_DAYS = 7;
 const DEFAULT_SLEEP = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const REQUEST_TIMEOUT_MS = 30_000;
+/** The most pages one read of the backups asks for. */
+const MAX_PAGES = 20;
 const DRILL_POLL_INTERVAL_MS = 15_000;
 /** Default 180 polls x 15s = 45 minutes (covers realistic 10-30 min Cloud SQL clones). */
 const DEFAULT_MAX_DRILL_POLLS = 180;
+
+/**
+ * Since when every hour up to now had at least `most` copies, from each hour's lowest count (any
+ * order); `undefined` when the last hours didn't, or have no figures.
+ */
+function atMostSince(
+  hours: readonly { start: number; lowest: number }[],
+  most: number,
+  at: number,
+): string | undefined {
+  let since: number | undefined;
+  for (const { start, lowest } of [...hours].sort((a, b) => b.start - a.start)) {
+    // The newest hour may be the one before this one: a figure shows minutes late.
+    if ((since ?? at) - start > (since === undefined ? 2 : 1) * HOUR_MS || lowest < most) break;
+    since = start;
+  }
+  return since === undefined ? undefined : new Date(since).toISOString();
+}
 
 export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? DEFAULT_SLEEP;
   const maxPolls = deps.maxPollAttempts ?? DEFAULT_MAX_DRILL_POLLS;
+  /** What Google Cloud answered, for an error: redacted whole, then cut, so no part of a secret is left. */
+  const answered = (text: string) => deps.redactor.redact(text).slice(0, 200);
 
   async function gcpFetch(
     method: "GET" | "POST" | "PUT" | "DELETE",
@@ -135,7 +161,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           return {
             ok: false,
             error: deps.redactor.redact(
-              `GCP project verification failed (HTTP ${res.status}): ${res.text.slice(0, 200)}${authExpiryHint(res.status)}`,
+              `GCP project verification failed (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
             ),
           };
         }
@@ -211,6 +237,55 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       };
     },
 
+    async readScaling(input): Promise<ManagedCloudScalingSummary | undefined> {
+      if (input.computeKind !== "cloud-run") return undefined;
+      const end = now();
+      const query = new URLSearchParams({
+        filter: `metric.type="run.googleapis.com/container/instance_count" AND resource.type="cloud_run_revision" AND resource.labels.service_name=${JSON.stringify(gcpServiceName(input.appName, input.environment))} AND resource.labels.location=${JSON.stringify(input.region)}`,
+        "interval.startTime": new Date(end.getTime() - SCALING_DAYS * 24 * HOUR_MS).toISOString(),
+        "interval.endTime": end.toISOString(),
+        // The active and the idle instances of each revision together, then each hour's lowest.
+        "aggregation.alignmentPeriod": "60s",
+        "aggregation.perSeriesAligner": "ALIGN_MEAN",
+        "aggregation.crossSeriesReducer": "REDUCE_SUM",
+        "aggregation.groupByFields": "resource.labels.revision_name",
+        "secondaryAggregation.alignmentPeriod": "3600s",
+        "secondaryAggregation.perSeriesAligner": "ALIGN_MIN",
+      });
+      const res = await gcpFetch(
+        "GET",
+        `https://monitoring.googleapis.com/v3/projects/{projectId}/timeSeries?${query}`,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        throw new GcpProviderError(
+          "PROVIDER_ERROR",
+          deps.redactor.redact(
+            `Cloud Monitoring didn't give the app's instance counts (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
+          ),
+        );
+      }
+      const series =
+        isObject(res.json) && Array.isArray(res.json.timeSeries) ? res.json.timeSeries : [];
+      const since = series
+        .filter(isObject)
+        .flatMap(({ points }) => {
+          const hours = (Array.isArray(points) ? points : []).filter(isObject).flatMap((point) => {
+            const ended = isObject(point.interval)
+              ? Date.parse(String(point.interval.endTime))
+              : Number.NaN;
+            const value = isObject(point.value)
+              ? Number(point.value.doubleValue ?? point.value.int64Value)
+              : Number.NaN;
+            return Number.isNaN(ended) || Number.isNaN(value)
+              ? []
+              : [{ start: ended - HOUR_MS, lowest: value }];
+          });
+          return atMostSince(hours, input.most, end.getTime()) ?? [];
+        })
+        .sort()[0];
+      return since === undefined ? {} : { atMostSince: since };
+    },
+
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
       const creds = readCredentials(deps.env);
       const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
@@ -233,7 +308,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         throw new GcpProviderError(
           "COMMAND_FAILED",
           deps.redactor.redact(
-            `Cloud Logging query failed (HTTP ${res.status}): ${res.text.slice(0, 200)}${authExpiryHint(res.status)}`,
+            `Cloud Logging query failed (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
           ),
         );
       }
@@ -270,40 +345,67 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
 
       const written: string[] = [];
-      for (const item of prepared) {
-        const url = `https://secretmanager.googleapis.com/v1/projects/{projectId}/secrets/${encodeURIComponent(item.secretId)}:addVersion`;
-        const res = await gcpFetch("POST", url, {
-          payload: { data: Buffer.from(item.value, "utf8").toString("base64") },
-        });
-        if (res.status < 200 || res.status >= 300) {
-          throw new GcpProviderError(
-            "COMMAND_FAILED",
-            deps.redactor.redact(
-              `Failed to add Secret Manager version for "${item.secretId}" (HTTP ${res.status}): ${res.text.slice(0, 200)}${authExpiryHint(res.status)}`,
-            ),
-          );
+      try {
+        for (const item of prepared) {
+          const url = `https://secretmanager.googleapis.com/v1/projects/{projectId}/secrets/${encodeURIComponent(item.secretId)}:addVersion`;
+          const res = await gcpFetch("POST", url, {
+            payload: { data: Buffer.from(item.value, "utf8").toString("base64") },
+          });
+          if (res.status < 200 || res.status >= 300) {
+            throw new GcpProviderError(
+              "COMMAND_FAILED",
+              deps.redactor.redact(
+                `Failed to add Secret Manager version for "${item.secretId}" (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
+              ),
+            );
+          }
+          written.push(item.secretId);
         }
-        written.push(item.secretId);
+      } catch (error) {
+        const own =
+          error instanceof GcpProviderError
+            ? error
+            : new GcpProviderError(
+                "COMMAND_FAILED",
+                `Secret Manager didn't answer: ${answered(String(error))}`,
+              );
+        // What was written before it goes with the error.
+        throw Object.assign(own, { written });
       }
       return { written };
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
-      const res = await gcpFetch(
-        "GET",
-        `https://sqladmin.googleapis.com/v1/projects/{projectId}/instances/${encodeURIComponent(input.identifierPrefix)}/backupRuns`,
-      );
-      if (res.status < 200 || res.status >= 300) {
-        throw new GcpProviderError(
-          "COMMAND_FAILED",
-          deps.redactor.redact(
-            `Failed to list Cloud SQL backup runs (HTTP ${res.status}): ${res.text.slice(0, 200)}${authExpiryHint(res.status)}`,
-          ),
+      const items: unknown[] = [];
+      let token: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const res = await gcpFetch(
+          "GET",
+          `https://sqladmin.googleapis.com/v1/projects/{projectId}/instances/${encodeURIComponent(input.identifierPrefix)}/backupRuns${token === undefined ? "" : `?pageToken=${encodeURIComponent(token)}`}`,
+        );
+        if (res.status < 200 || res.status >= 300) {
+          throw new GcpProviderError(
+            "COMMAND_FAILED",
+            deps.redactor.redact(
+              `Failed to list Cloud SQL backup runs (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
+            ),
+          );
+        }
+        const body = isObject(res.json) ? res.json : {};
+        items.push(...(Array.isArray(body.items) ? body.items : []));
+        token =
+          typeof body.nextPageToken === "string" && body.nextPageToken !== ""
+            ? body.nextPageToken
+            : undefined;
+        if (token === undefined) break;
+      }
+      if (token !== undefined) {
+        deps.warn?.(
+          `Google Cloud has more backups of ${input.identifierPrefix} than the first ${MAX_PAGES} pages, where OpsCrew stops, so some may be missing. The instance's Backups page in the Google Cloud console shows them all.`,
         );
       }
       const dbService = input.service ?? "cloud-sql-postgres";
       const engine = dbService.includes("mysql") ? "mysql" : "postgres";
-      const items = isObject(res.json) && Array.isArray(res.json.items) ? res.json.items : [];
       const snapshots: ManagedCloudSnapshotEntry[] = items.filter(isObject).map((item) => ({
         id: String(item.id ?? "unknown"),
         service: dbService,
@@ -315,6 +417,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
               ? item.enqueuedTime
               : now().toISOString(),
         status: typeof item.status === "string" ? item.status : "SUCCESSFUL",
+        ...(item.type === "AUTOMATED" ? { automatic: true } : {}),
       }));
       return snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
@@ -329,7 +432,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         throw new GcpProviderError(
           "COMMAND_FAILED",
           deps.redactor.redact(
-            `Failed to trigger Cloud SQL backup "${input.snapshotId}" (HTTP ${res.status}): ${res.text.slice(0, 200)}${authExpiryHint(res.status)}`,
+            `Failed to trigger Cloud SQL backup "${input.snapshotId}" (HTTP ${res.status}): ${answered(res.text)}${authExpiryHint(res.status)}`,
           ),
         );
       }
@@ -344,8 +447,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
     async runRestoreDrill(input): Promise<ManagedCloudRestoreDrillResult> {
       const started = now().getTime();
-      const sourceInstance =
-        deps.env.GCP_DB_INSTANCE ?? input.drillInstanceId.replace(/-drill$/, "");
+      const sourceInstance = input.drillInstanceId.replace(/-drill$/, "");
       if (input.drillInstanceId === sourceInstance || !input.drillInstanceId.endsWith("-drill")) {
         throw new GcpProviderError(
           "INVALID_INPUT",
@@ -410,7 +512,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           durationMs: Math.max(0, now().getTime() - started),
           cleanedUp: true,
           detail: deps.redactor.redact(
-            `Cloud SQL restore drill clone failed (HTTP ${createRes.status}): ${createRes.text.slice(0, 200)}${authExpiryHint(createRes.status)}`,
+            `Cloud SQL restore drill clone failed (HTTP ${createRes.status}): ${answered(createRes.text)}${authExpiryHint(createRes.status)}`,
           ),
         };
       }
@@ -438,7 +540,7 @@ export function createGcpConnector(deps: ManagedCloudConnectorDeps): ManagedClou
             const opStatus = isObject(opRes.json) ? String(opRes.json.status ?? "") : "";
             if (opRes.status >= 200 && opRes.status < 300 && opStatus === "DONE") {
               if (isObject(opRes.json) && opRes.json.error !== undefined) {
-                pollError = `Clone operation failed: ${JSON.stringify(opRes.json.error).slice(0, 200)}`;
+                pollError = `Clone operation failed: ${answered(JSON.stringify(opRes.json.error))}`;
               }
               break;
             }

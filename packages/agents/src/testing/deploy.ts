@@ -46,6 +46,7 @@ import { selfHostedServices } from "../design/sizing";
 import type { CloudflareApi, GitHubApi } from "../provision/types";
 import { hasDeployment, updateServerAddresses } from "../shared";
 import { ScriptedRunner } from "./deps";
+import { FakeImageRegistry } from "./registry";
 import { noProviderSchemas, PlanVariables, plainStateResources } from "./state";
 
 export const CF_V4 = ["173.245.48.0/20", "103.21.244.0/22"];
@@ -639,7 +640,21 @@ export class FakeGitHub implements GitHubApi {
   readonly openPulls = new Map<string, { number: number; url: string }>();
   /** Heads looked up with `findOpenPullRequest`. */
   readonly lookups: string[] = [];
+  /** The app's images on GHCR, and the runs that built them or the site. */
+  readonly registry = new FakeImageRegistry();
 
+  async taggedDigest(_owner: string, _image: string, tag: string) {
+    return this.registry.tags.get(tag);
+  }
+  async imageFacts(_owner: string, _image: string, digest: string) {
+    return this.registry.facts.get(digest);
+  }
+  async workflowRun(_owner: string, _repo: string, runId: number) {
+    return this.registry.runs.get(runId);
+  }
+  async runArtifacts(_owner: string, _repo: string, runId: number) {
+    return this.registry.artifacts.get(runId);
+  }
   async getRepo(): ReturnType<GitHubApi["getRepo"]> {
     return {
       defaultBranch: "main",

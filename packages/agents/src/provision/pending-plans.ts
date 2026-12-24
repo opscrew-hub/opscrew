@@ -79,6 +79,7 @@ export const RESULT_FIELDS = {
   branch: null,
   base: null,
   published: null,
+  promotion: null,
   pushed: null,
 } as const satisfies Record<keyof ProvisionResult, PlanKind | null> & Record<HashField, PlanKind>;
 

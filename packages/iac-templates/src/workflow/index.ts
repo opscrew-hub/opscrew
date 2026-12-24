@@ -67,6 +67,7 @@ import {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 import { cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
+import { deployJobName } from "./deploy-job";
 import { edgeCheckStep } from "./edge-check";
 import {
   APP_ENV_FILE,
@@ -204,6 +205,7 @@ export {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+export { deployJobName, PAGES_PUBLISH_JOB } from "./deploy-job";
 export { maskFileScript } from "./env-files";
 export {
   FORGE_REGISTRY_TOKEN_SECRET,
@@ -211,7 +213,7 @@ export {
   onForge,
   renderForgejoOrGiteaWorkflow,
 } from "./forgejo-gitea";
-export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
+export { renderGithubPagesWorkflow } from "./github-pages";
 export { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
 export { serverDeployCondition } from "./jobs";
 export { DEPLOY_PAUSED_VARIABLE, postgresPauseVariable } from "./pause";
@@ -2702,7 +2704,7 @@ function renderVpsFiles(
     "",
     ...deployJob(
       plan,
-      "Deploy to the server",
+      deployJobName(plan),
       ["contents: read", "packages: read"],
       "${{ steps.start.outputs.previous }}",
       deploySteps,
@@ -2809,7 +2811,7 @@ function linuxGsmWorkflow(
     ),
     ...job({
       id: "deploy",
-      name: "Check the LinuxGSM service",
+      name: deployJobName(plan),
       if: deployBranchIf(plan, unpaused(plan)),
       environment: githubEnvironment(plan),
       runsOn: own ? `[self-hosted, ${runnerLabel(plan)}]` : undefined,

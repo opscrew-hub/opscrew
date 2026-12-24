@@ -86,7 +86,7 @@ import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { mailDnsPlanFile } from "../domain/mail-dns";
-import { builderBranch, workflowBranch } from "../environments/branches";
+import { builderBranch, followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
@@ -120,8 +120,7 @@ import {
   staleSharedEdge,
 } from "../previews/setup";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
-import { PROMOTE_COMMAND } from "../replica/commands";
-import { pauseByHand } from "../replica/left-over";
+import { promotionRecorded } from "../replica/stay-paused";
 import { readPendingStorageRotation } from "../rotate/storage";
 import { readStrict } from "../rotate/values-pending";
 import {
@@ -310,6 +309,7 @@ import {
   readServerEdge,
   renewsOriginCertificate,
   requirePreviewCertificate,
+  serverNeedsCertificate,
   tlsWarnings,
 } from "./origin-tls";
 import {
@@ -358,6 +358,7 @@ import {
   postgresTargetCommitted,
   stagePostgres,
 } from "./postgres-rebuild-stage";
+import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
 import { provisionedPlanSha256, type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
@@ -408,7 +409,6 @@ import {
   type ProvisionPhase,
   pausedMergeNote,
   previewsMergeNote,
-  promotionRecorded,
   provisionEngine,
   publicOutputs,
   publishDeployment,
@@ -1039,13 +1039,11 @@ async function provisionFlow(
   // 19.): a plan that doesn't record it (a promotion that stopped part way, or another computer's
   // checkout from before it) would point the app back at the old primary.
   if (paused?.reason === "promote" && !promotionRecorded(plan.deployment.replicas, paused.since)) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The deploys of ${checkEnvironmentKey(plan)} are paused since ${paused.since} for a database's promotion, and this computer's ${planFile(plan)} does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.`,
-      {
-        hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${paused.db === undefined ? "" : ` ${paused.db}`}${flags}\` to finish ${paused.db === undefined ? "it" : "or end it (it says why when it can't end it)"}. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${rerun}\` again.${paused.db === undefined ? ` The pause doesn't name its database (OpsCrew 0.2.17 or earlier wrote it), so OpsCrew can't end it without a promotion: if none is under way or finished, and ${plan.cicd.branch} holds this computer's files, remove ${pauseByHand(plan)}.` : ""}`,
-      },
-    );
+    throw promotionNotRecorded(plan, paused, {
+      rerun,
+      flags,
+      defaultBranch: repoCoords.defaultBranch,
+    });
   }
   // A credential rotation's pause holds the deploys until it ends; a move's window would end it.
   if (paused?.reason === "rotation" && plan.move !== undefined) {
@@ -1142,10 +1140,12 @@ async function provisionFlow(
             tls,
             previews
               ? undefined
-              : {
-                  workflow: posix.basename(plan.cicd.workflowPath),
-                  branch: workflowBranch(plan, repoCoords.defaultBranch),
-                },
+              : followsBranch(plan)
+                ? {
+                    workflow: posix.basename(plan.cicd.workflowPath),
+                    branch: workflowBranch(plan, repoCoords.defaultBranch),
+                  }
+                : { promoted: deps.paths.environment },
           ),
         }
       : {}),
@@ -1293,6 +1293,7 @@ async function provisionFlow(
         ...(options.passwordLogins !== undefined ? { passwordLogins: options.passwordLogins } : {}),
         phase,
         command,
+        placesServices: phase === "provision",
       }),
     );
   }
@@ -1337,6 +1338,7 @@ async function provisionFlow(
       deployKeyFile: deployKey.privateKeyFile,
       phase,
       command,
+      placesServices: phase === "provision",
       ...(early !== undefined ? { inspected: early } : {}),
       ...(cloudflare !== undefined ? { cloudflare } : {}),
     });
@@ -2295,6 +2297,7 @@ async function provisionFlow(
         deployKeyFile: deployKey.privateKeyFile,
         phase,
         command,
+        placesServices: phase === "provision",
         inspected: handed,
         ...(cloudflare !== undefined ? { cloudflare } : {}),
       });
@@ -3024,7 +3027,12 @@ async function provisionFlow(
   }
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
   if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
-  if (renewed && secretsStored && ctx.originTls !== undefined && github !== undefined) {
+  // Nothing starts a promotion for the user, so it is said until the server has the certificate.
+  const certificateWaits =
+    renewed ||
+    (!followsBranch(plan) &&
+      serverNeedsCertificate(await readCloudflareRecord(deps.paths), served?.served));
+  if (certificateWaits && secretsStored && ctx.originTls !== undefined && github !== undefined) {
     // No deploy starts while a service moves: its window decides when the app's server changes.
     if (plan.move !== undefined && plan.move.step !== "switched") {
       deps.reporter.info(
@@ -3712,6 +3720,9 @@ export interface RunProvisionOptions extends ProvisionOptions {
  * records what it created in `.opscrew/server.json`, then stores the deploy secrets and opens the
  * pull request (see `provisionPortainer`).
  *
+ * While the app's zone moves to another Cloudflare account, it only publishes a database's
+ * promotion that paused the deploys (`publishPromotionDuringMove`), else it stops.
+ *
  * With `finishMove` it only deletes a moved service's old copy (`finishMove`). Otherwise a project
  * in the system's temporary folder gets a warning before the flow starts (`warnInTempFolder`).
  */
@@ -3739,6 +3750,10 @@ export async function runProvision(
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
   if (plan !== undefined) {
+    // During a move to another Cloudflare account, a database's promotion is still published: the
+    // move needs the deploys it paused.
+    const promotion = await publishPromotionDuringMove(deps, plan, options);
+    if (promotion !== undefined) return promotion;
     requireNoMoveInProgress(plan);
     if (hasGameMigration(plan)) {
       const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

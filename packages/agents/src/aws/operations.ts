@@ -1,7 +1,8 @@
 /**
  * AWS operational phases (Feature 034, T3409):
  * status, logs (CloudWatch), verify, drift, snapshot/restore drills, rotate (out-of-band),
- * advise, destroy (typed confirmation + hash-bound apply), and retarget --to aws (`ec2-compose`).
+ * advise, destroy (typed confirmation + hash-bound apply), and `planAwsRetarget`, which no command
+ * uses: `opscrew retarget` refuses AWS (issue #531).
  */
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -28,9 +29,19 @@ import {
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedRenderInputs } from "../design/managed-php";
+import { managedDrift } from "../drift/managed";
+import type { DriftReport } from "../drift/types";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import {
+  approveManagedRotation,
+  requireManagedAccess,
+  requireSameAccount,
+  rotationCommand,
+  takeManagedSnapshot,
+  writeManagedSecrets,
+} from "../shared/managed-cloud";
 import {
   outputsBeforeDestroy,
   removeManagedDns,
@@ -74,6 +85,11 @@ async function resolvePlanAndTarget(
 /** The outputs that hold the app's address: the load balancer's DNS name, or the compute's. */
 const ADDRESS_OUTPUTS = ["app_endpoint"];
 
+/** The connector reads the state of ECS alone; for the rest it knows only that the login works. */
+function readsCompute(target: AwsTarget): boolean {
+  return target.compute === "ecs-fargate" || target.compute === "ecs-ec2";
+}
+
 /**
  * `opscrew status` for AWS targets: compute health, the app's address (`app_endpoint`), managed
  * services, and CloudWatch alarms.
@@ -81,15 +97,30 @@ const ADDRESS_OUTPUTS = ["app_endpoint"];
 export async function runAwsStatus(
   deps: PhaseDeps,
   options: AwsPlanInput & { readonly engine?: IacEngine } = {},
-): Promise<{ status: ManagedCloudStatusSummary; lines: string[]; address?: string }> {
+): Promise<{
+  /** Absent for a compute whose own state the connector doesn't read. */
+  status?: ManagedCloudStatusSummary;
+  lines: string[];
+  address?: string;
+}> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
+  if (!readsCompute(target)) {
+    await requireManagedAccess(deps, plugin, connector);
+    const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
+    const lines = [
+      `AWS ${target.preset} (${target.compute}) in ${target.region}: your AWS access works. OpsCrew doesn't read whether this compute runs; \`opscrew verify\` checks that the app answers.`,
+      ...(address === undefined ? [] : [`App address: ${address}`]),
+    ].map((line) => deps.redactor.redact(line));
+    return { lines, ...(address === undefined ? {} : { address }) };
+  }
   const status = await connector.readStatus({
     appName: plan.app.name,
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    workers: awsWorkers(plan).map((worker) => worker.name),
   });
   const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
@@ -107,6 +138,25 @@ export async function runAwsStatus(
   return { status, lines, ...(address === undefined ? {} : { address }) };
 }
 
+/**
+ * The CloudWatch log group the app's lines go to, as the rendered files name it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` on Lightsail, which keeps its containers' lines itself.
+ */
+function awsLogGroup(plan: DeployPlan, target: AwsTarget, environment: string): string {
+  if (target.compute === "lightsail-containers") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Lightsail keeps the app's log lines itself, and OpsCrew can't read them there.",
+      {
+        hint: `Open the Lightsail console (Containers, your service, Deployments, Open log), or run \`aws lightsail get-container-log --service-name opscrew-${plan.app.name}-${environment} --container-name app\`.`,
+      },
+    );
+  }
+  return target.compute === "lambda-web"
+    ? `/aws/lambda/opscrew-${plan.app.name}-${environment}`
+    : `/opscrew/${plan.app.name}/${environment}/app`;
+}
+
 /** `opscrew logs` for AWS targets: reads redacted CloudWatch Logs. */
 export async function runAwsLogs(
   deps: PhaseDeps,
@@ -120,7 +170,7 @@ export async function runAwsLogs(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
-  const logGroup = options.logGroup ?? `/opscrew/${plan.app.name}/${deps.paths.environment}`;
+  const logGroup = options.logGroup ?? awsLogGroup(plan, target, deps.paths.environment);
   const lines = await connector.readLogs({
     logGroup,
     region: target.region,
@@ -169,22 +219,27 @@ export async function runAwsVerify(
     environment: deps.paths.environment,
     region: target.region,
     computeKind: target.compute,
+    workers: awsWorkers(plan).map((worker) => worker.name),
   });
-  checks.push({
-    id: "aws-compute",
-    ok: status.healthy,
-    detail: `${status.compute.kind}: ${status.compute.status}`,
-  });
-
-  const firingAlarms = (status.alarms ?? []).filter((a) => a.state === "ALARM");
-  checks.push({
-    id: "aws-alarms",
-    ok: firingAlarms.length === 0,
-    detail:
-      firingAlarms.length === 0
-        ? "No CloudWatch alarms firing"
-        : `Alarms firing: ${firingAlarms.map((a) => a.name).join(", ")}`,
-  });
+  // Only what was read is a check: the login alone says nothing about the compute.
+  if (readsCompute(target)) {
+    checks.push({
+      id: "aws-compute",
+      ok: status.healthy,
+      detail: `${status.compute.kind}: ${status.compute.status}`,
+    });
+  }
+  if (status.alarms !== undefined) {
+    const firingAlarms = status.alarms.filter((a) => a.state === "ALARM");
+    checks.push({
+      id: "aws-alarms",
+      ok: firingAlarms.length === 0,
+      detail:
+        firingAlarms.length === 0
+          ? "No CloudWatch alarms firing"
+          : `Alarms firing: ${firingAlarms.map((a) => a.name).join(", ")}`,
+    });
+  }
 
   const healthPath = requireWebProcess(plan, "AWS verify").healthPath;
   const address =
@@ -222,7 +277,7 @@ export async function runAwsVerify(
   return { ok: checks.every((c) => c.ok), checks };
 }
 
-/** `opscrew drift` for AWS targets: checks rendered HCL/workflow files + live OpenTofu refresh-only plan. */
+/** `opscrew drift` for AWS targets: the infrastructure files as provision renders them, then {@link managedDrift}. */
 export async function runAwsDrift(
   deps: PhaseDeps,
   options: AwsPlanInput & {
@@ -230,22 +285,16 @@ export async function runAwsDrift(
     readonly githubRepo: string;
     readonly endpointUrl?: string;
   },
-): Promise<{
-  readonly driftedFiles: readonly string[];
-  readonly driftedResources: number;
-  /** Each resource changed outside OpsCrew, with the settings that differ. Never their values. */
-  readonly changedSettings: readonly string[];
-  readonly planSummary: PlanSummary;
-}> {
+): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
-  const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
   // As provision renders it: lambda-web's function once the app's image exists.
   const connector = resolveAwsConnector(plugin, deps, options);
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
   // An ec2-compose host behind Cloudflare's proxy admits only Cloudflare's current ranges.
   const ec2Compose = target.compute === "ec2-compose";
   const ranges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
+  const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
 
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -260,7 +309,7 @@ export async function runAwsDrift(
     healthPath: requireWebProcess(plan, "the AWS render").healthPath,
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
-    ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
+    ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
     ...(ec2Compose
       ? { sshAllowedCidrs: plan.security.sshAllowedCidrs, ...webAllowedCidrs(plan, ranges) }
@@ -271,32 +320,8 @@ export async function runAwsDrift(
     ...probeRenderInputs(plan),
   });
 
-  const driftedFiles: string[] = [];
-  for (const file of expectedFiles) {
-    const onDisk = await readTextIfExists(path.join(infraDir, file.path));
-    if (onDisk !== file.content) {
-      driftedFiles.push(`${plan.infra.dir}/${file.path}`);
-    }
-  }
-
-  const planFile = path.join(deps.paths.stateDir, `aws-drift-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  await options.engine.init(infraDir, { env: deps.env });
-  const planSummary = await options.engine.plan(infraDir, planFile, {
-    refreshOnly: true,
-    env: deps.env,
-  });
-
-  return {
-    driftedFiles,
-    driftedResources: (planSummary.drift ?? []).length + planSummary.changes.length,
-    changedSettings: (planSummary.drift ?? []).map((item) =>
-      item.action === "delete"
-        ? `${item.address} no longer exists`
-        : `${item.address}: ${item.attributes.join(", ") || "attributes"} changed`,
-    ),
-    planSummary,
-  };
+  await requireManagedAccess(deps, plugin, connector);
+  return managedDrift(deps, { plan, engine: options.engine, renders: [expectedFiles] });
 }
 
 /** Canonical RDS identifier matching `aws_db_instance.app.identifier` in `@opscrew/provider-aws`. */
@@ -326,27 +351,13 @@ export async function runAwsSnapshotTake(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
-  const dbComponent = target.components.database;
-  if (dbComponent === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `AWS plan for ${plan.app.name} has no managed database component to snapshot.`,
-    );
-  }
-  const stamp = deps.clock
-    .now()
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d+Z$/, "Z")
-    .toLowerCase();
-  const dbId = awsDbIdentifier(plan.app.name, deps.paths.environment);
-  const instanceId = options.instanceId ?? dbId;
-  const snapshotId = options.snapshotId ?? `${dbId}-${stamp}`;
-  return connector.takeSnapshot({
+  return takeManagedSnapshot(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    service: dbComponent.service,
-    instanceId,
-    snapshotId,
+    instanceId: options.instanceId ?? awsDbIdentifier(plan.app.name, deps.paths.environment),
+    ...(options.snapshotId === undefined ? {} : { snapshotId: options.snapshotId }),
   });
 }
 
@@ -505,47 +516,35 @@ export async function runAwsRotateSecrets(
   const bundled = awsSecretsBundled(target);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
-  const names = options.secrets.map((s) => s.name).sort();
-
-  // Hash only metadata (names, store, region, app) — NEVER secret values!
-  const canonical = JSON.stringify({
-    app: plan.app.name,
-    environment,
+  const store = bundled
+    ? `AWS Secrets Manager (${awsSecretBundleName(plan, environment)})`
+    : "AWS SSM Parameter Store";
+  const { hash: planHash, account } = await approveManagedRotation(deps, {
+    plan,
+    plugin,
+    connector,
     region: target.region,
-    store: bundled ? "secrets-manager" : "ssm-parameter",
-    secrets: names,
+    store,
+    secrets: options.secrets,
   });
-  const planHash = createHash("sha256").update(canonical).digest("hex");
-
-  const decision = await deps.approvals.request({
-    kind: "remote-exec",
-    title: `Rotate ${names.length} AWS secret(s) for ${plan.app.name} (${target.region})`,
-    details: `Out-of-band update in AWS ${bundled ? `Secrets Manager (${awsSecretBundleName(plan, environment)})` : "SSM Parameter Store"}: ${names.join(", ")}`,
-    planHash,
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "PLAN_NOT_APPROVED",
-      `AWS secret rotation was not approved (${decision.reason ?? "declined"}). Nothing was rotated.`,
-    );
-  }
-  await deps.approvals.assertApprovedRemoteExec(planHash);
 
   const current = bundled ? await currentBundle(deps, connector, plan, target.region) : undefined;
-  const res = await connector.writeSecrets({
+  await requireSameAccount(deps, plugin, connector, account);
+  const names = options.secrets.map((secret) => secret.name);
+  const written = await writeManagedSecrets(deps, {
+    provider: "aws",
+    connector,
     region: target.region,
-    secrets: awsSecretWrites(plan, target, environment, options.secrets, current),
-  });
-  await deps.audit.append({
-    at: deps.clock.now().toISOString(),
-    kind: "secret-set",
-    actor: "opscrew",
+    store,
+    writes: awsSecretWrites(plan, target, environment, options.secrets, current),
+    names,
     action: "aws-rotate-secrets",
-    target: planHash,
-    decision: "allow",
-    detail: `Rotated ${names.length} secret(s) out-of-band (${names.join(", ")}) in ${res.written.join(", ")}`,
+    hash: planHash,
+    detail: (done) =>
+      `Rotated ${names.length} secret(s) out-of-band (${[...names].sort().join(", ")}) in ${done.join(", ")}`,
+    again: await rotationCommand(deps, names),
   });
-  return { planHash, written: res.written };
+  return { planHash, written };
 }
 
 /** The Secrets Manager bundle's JSON now, each value hidden from anything OpsCrew prints. */
@@ -932,7 +931,7 @@ export async function runAwsDestroy(
 }
 
 /**
- * `opscrew retarget --to aws` planner: produces a zero-rewrite `ec2-compose` (or requested preset)
+ * A move's plan to AWS, which no command uses yet (issue #531): produces a zero-rewrite `ec2-compose` (or requested preset)
  * AWS target and zero-downtime migration checklist from an existing deployment plan.
  */
 export async function planAwsRetarget(

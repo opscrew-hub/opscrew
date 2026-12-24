@@ -205,10 +205,19 @@ export function withSite(
   o: { edge?: EdgeProxy; name?: string; domain?: string; www?: boolean; proxied?: boolean },
 ): DeployPlan {
   if (!("edge" in plan.target)) throw new Error("Not a server target.");
+  const edge = o.edge ?? plan.target.edge;
+  // Caddy's memory limit goes with Caddy, as design leaves it out for another proxy.
+  const { caddyMemoryMb, ...target } = plan.target;
   return DeployPlanSchema.parse({
     ...plan,
     app: { ...plan.app, name: o.name ?? plan.app.name },
-    target: { ...plan.target, edge: o.edge ?? plan.target.edge },
+    target: {
+      ...target,
+      edge,
+      ...(caddyMemoryMb === undefined || (edge !== undefined && edge !== "caddy")
+        ? {}
+        : { caddyMemoryMb }),
+    },
     dns: {
       ...plan.dns,
       domain: o.domain ?? plan.dns.domain,

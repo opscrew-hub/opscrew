@@ -34,6 +34,7 @@ import {
   serverlessNoPortainer,
 } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
+import { refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { runPhase } from "../shared/phase-status";
 import { requireNoOtherApps } from "../shares/guard";
 import {
@@ -555,6 +556,16 @@ export function portainerDisable(
   );
 }
 
+/** Stops a change of Portainer for an app a cloud runs: OpsCrew puts none there. */
+async function refusePortainerOnCloud(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  what: string,
+): Promise<void> {
+  const { root, environment, app } = deps.paths;
+  refuseOnCloud(plan, what, seeOnCloud(plan, await commandFlags(root, environment, app)));
+}
+
 async function enable(deps: PhaseDeps, options: PortainerEnableOptions): Promise<PortainerResult> {
   const before = await readArtifact("plan", deps.paths.files.plan);
   if (before.target.provider === "localhost") {
@@ -569,6 +580,7 @@ async function enable(deps: PhaseDeps, options: PortainerEnableOptions): Promise
   if (isServerlessProvider(before.target.provider)) {
     throw serverlessNoPortainer("`opscrew portainer enable`", before.target.provider);
   }
+  await refusePortainerOnCloud(deps, before, "turn Portainer on for an app");
   requireNoMoveInProgress(before);
   if (!hasDeployment(before)) throw noDeployment("enable");
   const command = `opscrew portainer enable${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}`;
@@ -627,6 +639,11 @@ async function disable(
   if (isServerlessProvider(before.target.provider)) {
     throw serverlessNoPortainer("`opscrew portainer disable`", before.target.provider);
   }
+  await refusePortainerOnCloud(
+    deps,
+    before,
+    "turn Portainer off for an app, as it never puts it there,",
+  );
   requireNoMoveInProgress(before);
   if (!hasDeployment(before)) throw noDeployment("disable");
   const approving = (options.approvePlanHashes ?? []).length > 0;

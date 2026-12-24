@@ -34,6 +34,7 @@ import { commandFlags } from "../environments/choice";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { type DataEncryptionKey, readDataKey, registerDataKey } from "../provision/data-encryption";
 import type { ProvisionServices } from "../provision/types";
+import { refuseOnCloud } from "../shared/managed-cloud";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
 import { serverShell } from "../status/servers";
 import {
@@ -262,6 +263,11 @@ export async function unlockData(
   const plan: DeployPlan = await readArtifact("plan", deps.paths.files.plan);
   const environment = deps.paths.environment;
   const flags = await commandFlags(deps.paths.root, environment, deps.paths.app);
+  refuseOnCloud(
+    plan,
+    "unlock an app's data",
+    "There is nothing to unlock: the cloud encrypts the disks and databases it runs with keys it keeps, and opens them itself after a restart.",
+  );
   if (!isDataEncrypted(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

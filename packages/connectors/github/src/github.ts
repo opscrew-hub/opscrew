@@ -2200,6 +2200,8 @@ export class GitHubClient {
     htmlUrl: string;
     /** The commit the run runs on. */
     headSha: string;
+    /** The attempt that ended, for {@link runAttemptJobs}: more than 1 after a re-run. */
+    attempt?: number;
   }> {
     const timeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     const pollMs = options.pollMs ?? DEFAULT_RUN_POLL_MS;
@@ -2240,6 +2242,7 @@ export class GitHubClient {
           conclusion: run.conclusion,
           htmlUrl: run.htmlUrl,
           headSha: run.headSha,
+          ...(run.attempt !== undefined ? { attempt: run.attempt } : {}),
         };
       }
       if (run.status === "waiting") {

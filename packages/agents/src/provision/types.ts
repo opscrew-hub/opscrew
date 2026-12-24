@@ -495,6 +495,12 @@ export interface ProvisionResult {
   /** True when this run applied an infrastructure plan. */
   applied: boolean;
   /**
+   * Set when the run did nothing but publish a database's promotion while the app's zone moves to
+   * another Cloudflare account (`publishPromotionDuringMove`): the hash of the change of the deploy
+   * secrets, when there is one to approve, and whether the deploys run again.
+   */
+  promotion?: { secretsHash?: string; resumed: boolean };
+  /**
    * A server the user owns: the host plan's SHA-256 hash (its file is
    * `.opscrew/plans/host-<hash>.json`). With `--plan-only` it is the hash to approve.
    */

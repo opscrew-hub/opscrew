@@ -571,6 +571,13 @@ export async function runInfraCommand(
           })
         : [];
       const planned: PlannedHash[] = pending.map(({ label, hash }) => ({ label, hash }));
+      // A database's promotion published while the app's zone moves: only its secrets have a hash.
+      if (planOnly && result.promotion?.secretsHash !== undefined) {
+        planned.push({
+          label: "deploy secrets of the promoted database",
+          hash: result.promotion.secretsHash,
+        });
+      }
       // The names a plan that deletes needs typed: the app's, and each extra server it deletes.
       const confirmNames = new Set(pending.flatMap(({ confirm }) => confirm));
       // Why the stack plan comes in a later run, when it does.
@@ -601,6 +608,7 @@ export async function runInfraCommand(
         keyWanted:
           planOnly &&
           command === "provision" &&
+          result.promotion === undefined &&
           flags.keyOut === undefined &&
           recipients.length === 0 &&
           (await knownRecipients(deps.paths)) === undefined,
@@ -643,6 +651,17 @@ export async function runInfraCommand(
     ctx.stdout(
       "The PostgreSQL restore rehearsal is complete. The source remains live. A fresh, write-fenced backup and separate approval are required for production cutover.\n",
     );
+    return;
+  }
+  // Only a database's promotion was published or shown, and the phase said what is left to do.
+  const { promotion } = result.result;
+  if (promotion !== undefined && (!planOnly || result.planned.length === 0)) {
+    const { branch, base, pushed } = result.result;
+    if (branch !== undefined && pushed === false) {
+      printNextSteps(ctx, [
+        `push ${branch} (\`git push -u origin ${branch}\`), open a pull request into ${base} and merge it, then run \`opscrew ${command}${flag}\` again to resume the deploys.`,
+      ]);
+    }
     return;
   }
   if (planOnly) {
