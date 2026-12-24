@@ -1,5 +1,5 @@
 /**
- * Every root that ends a move with a shared deploy key (or tag) changing place, planned by the real
+ * Every root of a move in which a shared deploy key (or tag) changes place, planned by the real
  * engines (finding 23 of feature 105): `validate` accepts `moved` blocks that `plan` refuses.
  *
  * Downloads every provider with shared resources, so only with OPSCREW_IT=1; full-check.yml runs

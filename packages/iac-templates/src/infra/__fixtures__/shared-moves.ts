@@ -21,7 +21,7 @@ export interface SharedPlace {
   to: (address: string) => string;
 }
 
-/** A root that ends a move and gives a shared key to another place, as OpsCrew renders it. */
+/** A root whose `moved` blocks give a shared key another place, as OpsCrew renders it. */
 export interface SharedMoveRoot {
   label: string;
   files: RenderedFile[];
@@ -49,9 +49,9 @@ function planWith(app: CloudProvider, extras: readonly CloudProvider[]): DeployP
 }
 
 /**
- * Every root in which a move ends with `provider`'s shared resources changing place: the layouts
- * `finish` and of a lost server, to and from `provider`, with an extra server there or a key kept
- * for servers that were given up. `other` is the move's other side.
+ * Every root in which `provider`'s shared resources change place: the layouts `finish` and of a
+ * lost server, to and from `provider`, with an extra server there or a key kept for servers that
+ * were given up, and the renames of the whole server module. `other` is the move's other side.
  */
 export function sharedMoveRoots(provider: CloudProvider, other: CloudProvider): SharedMoveRoot[] {
   const here = testTarget(provider);
@@ -108,6 +108,20 @@ export function sharedMoveRoots(provider: CloudProvider, other: CloudProvider): 
       finish,
       [provider, other],
       [given, { provider: other, from: inModule("server_previous"), to: atRoot }],
+    ),
+    root(
+      "rename, the server's whole module with an extra server at its provider",
+      other,
+      moveLayout("rename", here, there),
+      [provider],
+      [{ provider, from: inModule("server"), to: inModule("server_previous") }],
+    ),
+    root(
+      "abort-rename, the same back",
+      other,
+      moveLayout("abort-rename", here, there),
+      [provider],
+      [{ provider, from: inModule("server_previous"), to: inModule("server") }],
     ),
     root("lost, an extra server at the new side", provider, lost, [provider], [given]),
     root(

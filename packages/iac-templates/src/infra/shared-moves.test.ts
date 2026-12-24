@@ -63,7 +63,7 @@ describe("moved blocks", () => {
   });
 });
 
-describe("the roots that end a move with a shared key changing place", () => {
+describe("the roots in which a shared key changes place", () => {
   it("covers providers whose module has a moved block of its own, and ones without", () => {
     const own = SHARING.filter((id) =>
       Object.values(cloudProvider(id).terraform.module.files).some(
