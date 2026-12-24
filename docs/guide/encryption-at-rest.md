@@ -57,11 +57,17 @@ least 1 minute). You confirm by typing `<app>-encrypt`. The sizes aren't part of
 because the app goes on writing until the move stops it.
 
 OpsCrew stops the app, copies its data into `/srv/crypt/<app>` and compares file counts and byte
-totals, removes the app's containers, switches `compose.yaml`, then starts the app and checks its
-health. Only then does it remove the unencrypted folders. The snapshots move last, while the app
-runs. If a step fails before the app is healthy, OpsCrew restores the old `compose.yaml`, starts the
-app on the original data and empties the half-made copy. When the app's `compose.yaml` already named
-the encrypted volume, there is nothing to go back to: the app stays stopped, and the message says so.
+totals, removes the app's containers, switches `compose.yaml` and `snapshot.sh` to the new
+version's, then starts the app and checks its health. Only then does it remove the unencrypted
+folders. The snapshots move last, while the app runs. If a step fails before the app is healthy,
+OpsCrew restores both old files, starts the app on the original data and empties the half-made copy.
+If the app doesn't start there either, the message says so: see what is wrong with
+`npx opscrew status`, then deploy it again. When the app's `compose.yaml` already named the encrypted volume,
+there is nothing to go back to: the app stays stopped, and the message says so.
+
+An app that OpsCrew 0.2.12 or older deployed last is still behind the server's shared proxy, and
+only a deploy gives it its own. OpsCrew then stops before it changes anything on the server. Turn
+encryption off in the plan, deploy the app once with this version, then turn encryption on again.
 
 End a [canary](scaling.md#canary-and-percentage-rollouts-opscrew-canary) first: OpsCrew doesn't move the data while one takes traffic.
 
@@ -85,11 +91,13 @@ leaves a hold on the app (`encryption <time>` in `/srv/apps/<app>/.snapshots/.he
 - the first deploy after the merge that finishes ends the hold;
 - until then, a credential rotation, a restore, moving the app and a database promotion stop and ask
   you to merge first, and automatic scaling waits;
+- no snapshots are taken until the merged pull request is deployed: a scheduled one is skipped, with
+  a line in `/srv/apps/<app>/.snapshots/scheduled.log`, and one you start yourself stops;
 - the app itself keeps running, and `npx opscrew status`, `unlock`, `stop`, `start` and `restart` work.
 
 The workflow you already have may name the wrong cause. It says that a restore holds the app, and
-suggests `sh snapshot.sh resume`. **Don't run that command here:** it removes the hold, and the next
-deploy starts the app empty. Merge the pull request instead.
+suggests `sh snapshot.sh resume`. That command leaves this hold in place, and says to merge the pull
+request instead. Don't remove the hold by hand: the next deploy would start the app empty.
 
 After the merge, don't run an older deploy again in GitHub Actions: it brings back the version that
 doesn't know the volume, and the hold is gone by then. Your data stays in the encrypted volume if that
