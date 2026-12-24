@@ -261,7 +261,7 @@ Today only Hetzner declares `controllerToken`. DigitalOcean, IONOS, Kamatera, Li
     servers there reach the app's private network; what is billed and until when; and how a
     deletion is confirmed. A provider without such a boundary is named with what it offers instead.
   - **Effort:** medium.
-- [ ] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
+- [x] T10012 Add on-demand servers for each provider T10011 clears (after T10008 and T10011)
   - **Owns:** those packages under `packages/providers/`, their tests, `docs/guide/scaling.md` and
     `docs/e2e-coverage.md`
   - **Accept:** `controllerToken`, with T10018's calls, its probe and the

@@ -9,6 +9,7 @@ import { collectProviderModule } from "../../../../scripts/gen-provider-modules"
 import { CREDENTIALS_ENV } from "./__fixtures__/fixtures";
 import { OVHCLOUD_CREDENTIALS_URL } from "./client";
 import { definition, OVHCLOUD_LOCATIONS } from "./index";
+import { ovhcloudServerPool } from "./pool";
 import { STATIC_SNAPSHOT_PER_GB_HOUR_EUR, STATIC_SNAPSHOT_PER_GB_MONTH_EUR } from "./static-prices";
 
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
@@ -215,6 +216,10 @@ describe("OVHcloud's cloud provider definition", () => {
         billing: "hourly",
       },
     });
+  });
+
+  it("has servers on demand", () => {
+    expect(definition.serverPool).toBe(ovhcloudServerPool);
   });
 
   it("tells an unavailable model from a full quota, and neither from a refused right", () => {

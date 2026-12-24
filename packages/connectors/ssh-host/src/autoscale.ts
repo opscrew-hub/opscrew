@@ -127,10 +127,13 @@ const AUTOSCALE_REACH =
 /** Disclosure text required by Constitution I & ADR 0042 D4 in plan, design summary, and guide. */
 export const AUTOSCALE_CREDENTIAL_DISCLOSURE = `The autoscaler runs on your server \`app\` as its deploy user. It holds no cloud, GitHub or registry credential. ${AUTOSCALE_REACH}`;
 
-/** {@link AUTOSCALE_CREDENTIAL_DISCLOSURE}, or with servers on demand where their token is too (100). */
-export function autoscaleCredentialDisclosure(pool: boolean): string {
+/**
+ * {@link AUTOSCALE_CREDENTIAL_DISCLOSURE}, or with servers on demand where their token is too (100).
+ * `place`: what holds the pool alone, as its provider names it.
+ */
+export function autoscaleCredentialDisclosure(pool: boolean, place = "project"): string {
   return pool
-    ? `The autoscaler runs on your server \`app\` as its deploy user. It holds no GitHub or registry credential. The token of the pool's own project at your provider is on \`app\` too, in a file that only root can read: OpsCrew's program for servers on demand makes and deletes them with it, and the autoscaler only tells that program which ones it needs. ${AUTOSCALE_REACH}`
+    ? `The autoscaler runs on your server \`app\` as its deploy user. It holds no GitHub or registry credential. The token of the pool's own ${place} at your provider is on \`app\` too, in a file that only root can read: OpsCrew's program for servers on demand makes and deletes them with it, and the autoscaler only tells that program which ones it needs. ${AUTOSCALE_REACH}`
     : AUTOSCALE_CREDENTIAL_DISCLOSURE;
 }
 

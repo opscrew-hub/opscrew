@@ -2094,12 +2094,14 @@
                               "armacfg",
                               "sii",
                               "toml",
-                              "lua"
+                              "lua",
+                              "unturned",
+                              "miniyaml"
                             ]
                           },
                           "fields": {
                             "minItems": 1,
-                            "maxItems": 50,
+                            "maxItems": 200,
                             "type": "array",
                             "items": {
                               "oneOf": [
@@ -2520,12 +2522,14 @@
                       "armacfg",
                       "sii",
                       "toml",
-                      "lua"
+                      "lua",
+                      "unturned",
+                      "miniyaml"
                     ]
                   },
                   "fields": {
                     "minItems": 1,
-                    "maxItems": 50,
+                    "maxItems": 200,
                     "type": "array",
                     "items": {
                       "oneOf": [

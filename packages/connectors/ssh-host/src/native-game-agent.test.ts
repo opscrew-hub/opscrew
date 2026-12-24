@@ -622,7 +622,7 @@ describe("typed config bounds (feature 089, T8909)", () => {
   it("accepts every format of the config editor (feature 089, #565)", () => {
     for (const format of [
       ...["json", "ini", "properties", "keyvalue", "cvars", "xml", "yaml"],
-      ...["armacfg", "sii", "toml", "lua"],
+      ...["armacfg", "sii", "toml", "lua", "unturned", "miniyaml"],
     ]) {
       const agent = configAgent([{ ...typed, path: "config.any", format }]);
       expect(() => planLinuxGsm({ ...base, nativeAgent: agent }), format).not.toThrow();

@@ -8,10 +8,10 @@
  */
 import { posix } from "node:path";
 import {
-  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   applyHostPlan,
   POOL_SLOTS_FILE,
   planPoolCredential,
+  poolCredentialDisclosure,
   poolCredentialText,
   poolDropInPath,
   poolRecipePath,
@@ -37,6 +37,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { poolIdOf, requireSamePoolId } from "../shared/pool-id";
+import { poolPlace } from "../shared/pool-place";
 import { type PoolPlace, readPoolRecord, requireSamePoolApp } from "../shared/pool-record";
 import { sections } from "../shared/server-output";
 import { deployShell } from "../status/certificates";
@@ -206,6 +207,7 @@ export async function askPoolProgram(
 export async function askBeforeToken(
   deps: Pick<PhaseDeps, "redactor">,
   plan: DeployPlan,
+  { provider }: Pick<PoolAccess, "provider">,
   remote: RemoteExec,
   command: string,
 ): Promise<PoolProgram | undefined> {
@@ -216,7 +218,7 @@ export async function askBeforeToken(
     const why = deps.redactor.redact(error.message).replace(/\.$/, "");
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `OpsCrew couldn't ask app which servers on demand it has, and without that it can't tell whether the new token is one for their project: ${why}. The token on app wasn't changed.`,
+      `OpsCrew couldn't ask app which servers on demand it has, and without that it can't tell whether the new token is one for their ${poolPlace(provider.id)}: ${why}. The token on app wasn't changed.`,
       { hint: `Run \`${command}\` again once app answers over SSH.`, cause: error },
     );
   }
@@ -254,9 +256,9 @@ export async function requireListsServers(
   if (known.some(({ id }) => id !== undefined && listed.has(id))) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `The new token lists none of ${plan.app.name}'s servers on demand (${listText(known.map((slot) => slot.name))}), so it isn't one for their project at ${provider.displayName}. With it OpsCrew would take them for deleted while they cost money. The token on app wasn't changed.`,
+    `The new token lists none of ${plan.app.name}'s servers on demand (${listText(known.map((slot) => slot.name))}), so it isn't one for their ${poolPlace(provider.id)} at ${provider.displayName}. With it OpsCrew would take them for deleted while they cost money. The token on app wasn't changed.`,
     {
-      hint: `Create the token in the project that has these servers, set ${listText(envVars)} to it, and run \`${command}\` again. If you deleted them at ${provider.displayName} yourself, first remove ${poolSlotsFile(plan.app.name)} on app: the program there makes it again from the provider's list.`,
+      hint: `Create the token in the ${poolPlace(provider.id)} that has these servers, set ${listText(envVars)} to it, and run \`${command}\` again. If you deleted them at ${provider.displayName} yourself, first remove ${poolSlotsFile(plan.app.name)} on app: the program there makes it again from the provider's list.`,
     },
   );
 }
@@ -268,7 +270,7 @@ export function outsidePoolHint(
   command: string,
 ): string {
   const app = plan.app.name;
-  return `Set ${listText(envVars)} to a token that reaches the servers on demand of ${app} alone, then run \`${command}\` again. Servers of an earlier setup of ${app} whose id is lost cost money: delete them yourself, with their addresses, at ${provider.displayName} (${provider.consoleUrl}). Another app with the same name and environment needs a project of its own there.`;
+  return `Set ${listText(envVars)} to a token that reaches the servers on demand of ${app} alone, then run \`${command}\` again. Servers of an earlier setup of ${app} whose id is lost cost money: delete them yourself, with their addresses, at ${provider.displayName} (${provider.consoleUrl}). Another app with the same name and environment needs a ${poolPlace(provider.id)} of its own there.`;
 }
 
 /**
@@ -305,7 +307,7 @@ export async function rotateAutoscaleControllerToken(
     );
   }
   const { command } = options;
-  const program = await askBeforeToken(deps, plan, remote, command);
+  const program = await askBeforeToken(deps, plan, access, remote, command);
   const poolId = await poolIdOf(deps, { plan, onApp: program?.poolId, command });
   const pool = options.pool?.(poolId) ?? access.open(credential, poolId);
   const result = await probePool(deps, access, pool);
@@ -330,17 +332,18 @@ export async function rotateAutoscaleControllerToken(
     confirmPhrase: autoscaleConfirmPhrase(plan),
     intro: [
       `${provider.displayName} was asked, without changing anything: the new token reaches this app's pool alone.`,
-      AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
+      poolCredentialDisclosure(poolPlace(provider.id)),
     ],
     secrets: async () => ({ controllerToken: text }),
     applying: `Replacing the pool's controller token for "${plan.app.name}" on app`,
   });
 }
 
-/** What checking a pool's credential again found. */
+/** What checking a pool's credential again found. `place`: what holds the pool alone there. */
 export type PoolTokenReprobeResult =
-  | { status: "ok" }
-  | { status: "failed" | "error"; detail: string }
+  | { status: "ok"; place: string }
+  | { status: "failed"; detail: string; place: string }
+  | { status: "error"; detail: string }
   | { status: "skipped"; reason: string };
 
 /**
@@ -385,9 +388,10 @@ export async function reprobeAutoscalePoolToken(
   try {
     const pool = options.pool?.(poolId) ?? access.open(credential, poolId);
     const result = await probePool(deps, access, pool);
+    const place = poolPlace(provider.id);
     return result.ok
-      ? { status: "ok" }
-      : { status: "failed", detail: deps.redactor.redact(result.reason) };
+      ? { status: "ok", place }
+      : { status: "failed", detail: deps.redactor.redact(result.reason), place };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return {

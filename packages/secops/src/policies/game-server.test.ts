@@ -805,7 +805,7 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
               id: "test.ping",
               version: 1,
               handler: "test.ping",
-              params: { apiToken: { type: "boolean" } },
+              params: { apiToken: { type: "boolean" }, bypass: { type: "boolean" } },
             },
           ],
         },
@@ -814,6 +814,7 @@ describe("evaluateGameServerPolicies with RCON protocols, dialects and controls 
     );
     expect(result?.passed).toBe(false);
     expect(result?.message).toContain("gameServer.agent.controls[0].params.apiToken");
+    expect(result?.message).toContain("gameServer.agent.controls[0].params.bypass");
     expect(result?.message).toContain("rename");
   });
 
@@ -1191,11 +1192,12 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
     expect(entries([{ ...ARMA, requireStopped: "yes" }])?.passed).toBe(false);
     const nine = Array.from({ length: 9 }, (_, i) => ({ ...ARMA, path: `c${i}.json` }));
     expect(entries(nine)?.message).toMatch(/9 typed files/);
-    const many = Array.from({ length: 51 }, (_, i) => ({
+    const many = Array.from({ length: 201 }, (_, i) => ({
       pointer: `/k${i}`,
       type: "boolean",
     }));
-    expect(entries([{ ...ARMA, fields: many }])?.message).toMatch(/51 fields/);
+    expect(entries([{ ...ARMA, fields: many.slice(0, 200) }])?.passed).toBe(true);
+    expect(entries([{ ...ARMA, fields: many }])?.message).toMatch(/201 fields/);
     const big = Array.from({ length: 8 }, (_, f) => ({
       path: `c${f}.json`,
       format: "json",
@@ -1228,10 +1230,13 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
         entry("sii", "server_config.sii", "/server_config/max_players"),
         entry("toml", "velocity.toml", "/show-max-players"),
         entry("lua", "config.lua", "/Server/MaxPlayers"),
+        entry("unturned", "Servers/a/Config.txt", "/Server/Max_Ping_Milliseconds"),
+        entry("miniyaml", "Support/settings.yaml", "/Server/JoinChatDelay"),
         entry("ini", "Pal.ini", "/S/OptionSettings/ServerPlayerMaxNum"),
         entry("ini", "Game.ini", "/~1Script~1Engine.GameSession/MaxPlayers"),
         entry("ini", "GameUserSettings.ini", "/SessionSettings/SessionName"),
         entry("ini", "Game.ini", "/~1Script~1Mordhau.MordhauGameSession/MaxSlots"),
+        entry("ini", "Game.ini", "/~1Script~1FactoryGame.FGSaveSession/MaxSlots"),
       ]) {
         const plan = rawPlanWithAgent({ writableConfigs: [one] });
         const failed = evaluateGameServerPolicies(plan).filter((r) => !r.passed);

@@ -32,7 +32,7 @@ export interface ServerHistory {                             // T2104 fills
   containers: { service: string; memoryP95?: number; memoryMax?: number; limit?: number; restarts?: number; oomKills?: number }[];
 }
 export interface Readings { at: string; flags: string; ... } // `at`: when read (deps.clock, ISO); `flags`: commandFlags; per server now/history, plan, requirements, prices, upkeep, check, notRead
-export interface AdviceReport { proposals: Proposal[]; basis: Record<string, Basis>; checked: string[]; notRead: string[]; suggestMonitoring: boolean }
+export interface AdviceReport { proposals: Proposal[]; basis: Record<string, Basis>; checked: string[]; notRead: string[]; notProposed?: string[]; suggestMonitoring: boolean }   // notProposed (106): would help, and why it isn't proposed
 ```
 
 ```ts

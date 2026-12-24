@@ -90,8 +90,8 @@ async function placeOf(
  */
 function leftPoolHint({ again, abort, noWayBack }: WindowWords) {
   if (noWayBack === true) {
-    return (provision: string, file: string) =>
-      `\`${provision}\` waits for this move, so it can't delete them now. No move starts with such servers, so OpsCrew's record of them came later. Look in the provider's console: once the pool's project has no server, address or disk, delete ${file}. Then run \`${again}\` again.`;
+    return (provision: string, file: string, place: string) =>
+      `\`${provision}\` waits for this move, so it can't delete them now. No move starts with such servers, so OpsCrew's record of them came later. Look in the provider's console: once the pool's ${place} has no server, address or disk, delete ${file}. Then run \`${again}\` again.`;
   }
   if (abort === undefined) return undefined;
   return (provision: string) =>
