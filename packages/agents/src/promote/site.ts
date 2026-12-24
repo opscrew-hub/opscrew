@@ -139,7 +139,7 @@ export async function accountOf(run: SiteRun, plan: DeployPlan, name: string): P
 }
 
 /** The Worker's versions and the one running now ({@link runningVersions}; read-only). */
-async function workerState(
+export async function workerState(
   client: CloudflareClient,
   accountId: string,
   worker: string,

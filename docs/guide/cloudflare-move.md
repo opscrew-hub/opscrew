@@ -197,6 +197,7 @@ Then, each from a plan you approve:
 4. **GitHub's extra deploy secrets:** the new account's Access credentials, and a site's account id
    and deploy token, next to the old ones (see [Deploys during the move](#deploys-during-the-move)).
    For a site, its deploy workflow then runs, so the new account's Worker runs the current code.
+   A site or an app that takes only promotions gets the build it runs now, here and at the finish.
 5. **The first copy of each R2 bucket** (see [R2 buckets](#r2-buckets)).
 6. **The mark:** a TXT record whose name starts with `_opscrew-move.`, in the new zone, which tells any
    repository's switch that the app is ready. It holds the app's name, its environments, its
@@ -219,7 +220,8 @@ token and the registrar's credentials set. It stops, naming the hostnames, while
 run the prepare in the repository that deploys them, or remove those records from the old account
 if no app uses them. It also stops when it can't read something it needs to tell (a missing
 permission, a damaged mark), and while the app's deploys wait for a
-[database's promotion](databases.md#after-a-promotion) to be published.
+[database's promotion](databases.md#after-a-promotion) to be published: run `npx opscrew provision`,
+which publishes only the promotion during this move, until it has resumed the deploys.
 
 The switch plan lists the records the old zone gained since the prepare (copied the same way), the
 nameservers before and after, the registrar, the DNSSEC change, every prepared app, and what it
@@ -363,7 +365,9 @@ npx opscrew cloudflare move --finish
 Run it in each repository once the switch says the zone is active. It is refused before then, and
 until every environment of the app is prepared. The GitHub token needs
 [Variables: Read and write](security.md#the-github-token), also for an app without a bucket: the finish checks that
-the app's deploys aren't paused. It handles one environment at a time:
+the app's deploys aren't paused. A [database's promotion](databases.md#after-a-promotion) made during
+the move pauses them: the finish then stops until `npx opscrew provision` has published the promotion
+and resumed them. It handles one environment at a time:
 
 1. **The new origin certificate** is issued in the new account, for an app with origin protection.
 2. **The deploy secrets and settings that name the old account** take the new account's values, in

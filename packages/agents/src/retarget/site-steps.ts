@@ -431,8 +431,9 @@ export interface DeployRunTexts {
 }
 
 /**
- * Dispatches `plan`'s deploy workflow on its branch (audited as soon as GitHub accepts it, before
- * any wait for its run) and waits for the run to succeed; its result audited under `phase`.
+ * Dispatches `plan`'s deploy workflow on its branch (`cicd.branch`; `onWorkflowBranch` gives a
+ * promoted environment's) with `inputs`, which a promoted environment's workflow requires (audited
+ * as soon as GitHub accepts it, before any wait for its run) and waits for the run to succeed; its result audited under `phase`.
  * Returns the run's id.
  * @throws OpsCrewError when it could not run or did not succeed.
  */
@@ -446,6 +447,7 @@ export async function runDeployWorkflow(
   plan: DeployPlan,
   phase: PhaseName,
   texts: DeployRunTexts,
+  inputs: Record<string, string> = {},
 ): Promise<number> {
   const { api, owner, repo } = github;
   const workflowFile = posix.basename(plan.cicd.workflowPath);
@@ -453,6 +455,7 @@ export async function runDeployWorkflow(
   const unchanged = texts.unchanged === undefined ? "" : ` ${texts.unchanged}`;
   const environment = texts.environment;
   const paused = {
+    branch: ref,
     ...(texts.unchanged === undefined ? {} : { unchanged: texts.unchanged }),
     next: texts.failedHint,
   };
@@ -460,7 +463,7 @@ export async function runDeployWorkflow(
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${ref}) ${texts.purpose}`);
   let run: Awaited<ReturnType<RetargetGitHubApi["waitForWorkflowRun"]>>;
   try {
-    const { runId } = await api.dispatchWorkflow(owner, repo, workflowFile, ref, {}, () =>
+    const { runId } = await api.dispatchWorkflow(owner, repo, workflowFile, ref, inputs, () =>
       deps.audit.append({
         kind: "provider-call",
         actor: "opscrew",

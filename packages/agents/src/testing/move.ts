@@ -78,6 +78,7 @@ import { MemoryReporter, ScriptedRunner } from "./deps";
 import { FakeFirewalls, fakeWantedFirewall } from "./firewalls";
 import { firstAppLook } from "./other-apps";
 import { type FakePortainer, fakeCertificate, fakePortainer } from "./portainer";
+import type { PromotedWorkflow } from "./registry";
 import { noProviderSchemas, plainStateResources } from "./state";
 
 export { HOST_KEY, SERVER_IPV4 as OLD_IPV4, SERVER_IPV6 as OLD_IPV6 };
@@ -639,14 +640,16 @@ export const BUILT_IMAGE = `ghcr.io/acme/shop@sha256:${"e".repeat(64)}`;
 function opOf(command: string): string {
   if (command.includes("opscrew-ready")) return "ready?";
   if (command.endsWith("docker compose stop app")) return "stop app";
-  if (command.endsWith("docker compose up -d app")) return "start app";
+  if (/docker compose up -d(?: --no-deps)? app$/.test(command)) return "start app";
   // The edge's proxy: Caddy, nginx or OpenLiteSpeed.
   const edge = /docker compose (stop|up -d) (caddy|nginx|openlitespeed)$/.exec(command);
   if (edge) return `${edge[1] === "stop" ? "stop" : "start"} ${edge[2]}`;
   if (/docker compose exec -T (caddy|nginx|openlitespeed) /.test(command)) return "reload edge";
   // The app's stateful services, which a move's window stops (with time to stop cleanly) and starts.
   // The services start waiting until they run; the workers and cron start with the app.
-  const services = /docker compose (stop -t \d+|up -d(?: --wait)?) ([a-z0-9 -]+)$/.exec(command);
+  const services = /docker compose (stop -t \d+|up -d(?: --wait| --no-deps)?) ([a-z0-9 -]+)$/.exec(
+    command,
+  );
   if (services) return `${services[1]?.startsWith("up") ? "start" : "stop"} ${services[2]}`;
   // The app's web container by its name on its isolated `<app>_internal` network.
   if (
@@ -704,6 +707,11 @@ export class FakeHosts {
   fail: ((host: string, op: string) => CommandResult | Error | undefined) | undefined;
   /** The stateful services on the app's server, each with a data folder (`db`: Postgres). */
   services: string[] = ["db"];
+  /**
+   * What the compose file last deployed on a server has the app depend on, by address: Compose
+   * starts these with the app too, unless it is told `--no-deps`.
+   */
+  readonly needs = new Map<string, string[]>();
   /** Services Docker kills when they are stopped (exit 137), by `<host> <service>`. */
   readonly killed = new Set<string>();
   dbSize = 52_428_800;
@@ -1035,6 +1043,9 @@ export class FakeHosts {
         h.app = false;
         return ok();
       case "start app":
+        if (!command.includes("--no-deps")) {
+          this.#compose(ip, "start", this.needs.get(ip) ?? []);
+        }
         h.app = true;
         return ok();
       case "stop caddy":
@@ -1203,7 +1214,9 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
   checkFromOutside: (host: string) => boolean = () => true;
   /** The runs wait for a required reviewer first (they tell `onWaiting`). */
   reviewer = false;
-  #digest: string | undefined;
+  /** Set for a promoted environment: what its workflow asks of each run. */
+  promoted: PromotedWorkflow | undefined;
+  #inputs: Record<string, string> = {};
 
   constructor(
     readonly events: MoveEvent[],
@@ -1225,13 +1238,15 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
     inputs?: Record<string, string>,
     onAccepted?: () => Promise<void>,
   ) {
+    this.promoted?.check(ref, inputs);
     const given = inputs !== undefined && Object.keys(inputs).length > 0;
-    this.#digest = inputs?.digest || undefined;
+    const digest = inputs?.digest || undefined;
+    this.#inputs = { ...inputs };
     this.runs.push({ workflowFile, ref, ...(given ? { inputs } : {}) });
     this.events.push({
       type: "dispatch",
       ref,
-      ...(this.#digest !== undefined ? { digest: this.#digest } : {}),
+      ...(digest !== undefined ? { digest } : {}),
     });
     await onAccepted?.();
     return { runId: 99, url: "https://github.com/acme/shop/actions/runs/99" };
@@ -1254,8 +1269,16 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
     if (this.reviewer) await options.onWaiting?.(htmlUrl);
     const host = this.secrets.get("OPSCREW_HOST");
     let conclusion = this.conclusion;
+    const { digest, tag } = this.#inputs;
+    // A promoted environment's workflow checks the image's tag, and skips a paused deploy.
+    if (this.promoted !== undefined && this.registry.tags.get(tag ?? "") !== digest) {
+      conclusion = "failure";
+    }
+    if (this.promoted?.skips(this.variables, this.#inputs) === true) {
+      return { id: options.runId, conclusion, htmlUrl };
+    }
     if (conclusion === "success" && host !== undefined) {
-      const image = this.#digest === undefined ? BUILT_IMAGE : `ghcr.io/acme/shop@${this.#digest}`;
+      const image = digest === undefined ? BUILT_IMAGE : `ghcr.io/acme/shop@${digest}`;
       const started = this.hostsFake.deploy(host, image);
       const checked = started === "deployed" ? this.checkFromOutside(host) : started !== "failed";
       if (!checked) conclusion = "failure";

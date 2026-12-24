@@ -112,13 +112,13 @@ class FakeCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
     };
   }
 
-  async taggedDigest() {
+  override async taggedDigest() {
     return undefined;
   }
-  async imageFacts() {
+  override async imageFacts() {
     return undefined;
   }
-  async workflowRun() {
+  override async workflowRun() {
     return undefined;
   }
   async getWorkflowRun(_owner: string, _repo: string, runId: number) {
@@ -131,7 +131,7 @@ class FakeCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
     return [];
   }
   async rerunWorkflowRun() {}
-  async runArtifacts() {
+  override async runArtifacts() {
     return [];
   }
   async listCheckRuns() {

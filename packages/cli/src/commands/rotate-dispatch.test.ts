@@ -61,6 +61,12 @@ class ApproveAll implements ApprovalHandler {
 
 /** GitHub's fake whose runs, started to put new values in place, pass. */
 class RunsPass extends FakeGitHub {
+  /** The jobs of a run whose deploy ran, whatever the app's target. */
+  async runAttemptJobs() {
+    return ["Deploy to the server", "Deploy to Cloudflare", "Check the LinuxGSM service"].map(
+      (name) => ({ name, conclusion: "success" }),
+    );
+  }
   async waitForWorkflowRun(_owner: string, _repo: string, options: { runId: number }) {
     return {
       id: options.runId,

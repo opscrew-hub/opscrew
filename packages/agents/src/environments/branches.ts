@@ -81,6 +81,16 @@ export function workflowBranch(
   return followsBranch(plan) ? plan.cicd.branch : defaultBranch;
 }
 
+/**
+ * `plan` with `cicd.branch` the branch its deploy workflow runs on ({@link workflowBranch}): what
+ * starts one of its runs, or reads its files on GitHub, names that branch for a promoted
+ * environment too.
+ */
+export function onWorkflowBranch(plan: DeployPlan, defaultBranch: string): DeployPlan {
+  const branch = workflowBranch(plan, defaultBranch);
+  return branch === plan.cicd.branch ? plan : { ...plan, cicd: { ...plan.cicd, branch } };
+}
+
 /** The prefix of the branches OpsCrew itself pushes (`AppBranchBase` in `@opscrew/plan-schema`). */
 const OPSCREW_BRANCH_PREFIX = "opscrew/";
 

@@ -4,9 +4,13 @@ import {
   PORTAINER_OFFSITE_VARIABLES,
   PORTAINER_STACK_VARIABLES,
 } from "@opscrew/iac-templates";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { environmentPaths } from "../environments/paths";
+import { inEnvironment } from "../promote/__fixtures__/world";
 import { r2Endpoint } from "../shared";
 import { appEnvText } from "../shared/app-env";
+import { PromotedWorkflow } from "../testing";
 import { readAppValues, writeAppValues } from "../values/record";
 import { BACKUPS_BUCKET } from "./buckets.fakes";
 import {
@@ -95,6 +99,44 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     await expect(waits.approve()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
     expect(promoted.handler.requests).toEqual([]);
     expect(promoted.github.secrets.size).toBe(0);
+  });
+
+  it("deploys the image a promoted environment runs, and stops before any change when it can't tell which", async () => {
+    const w = await serverPointWorld();
+    const running = `sha256:${"c".repeat(64)}`;
+    const commit = "1".repeat(40);
+    const { paths, plan } = w.environment;
+    await writeArtifact(
+      "plan",
+      environmentPaths(paths, "staging").files.plan,
+      inEnvironment(plan, "staging"),
+    );
+    w.environment.plan = DeployPlanSchema.parse({
+      ...plan,
+      environment: { deploySource: { from: "promote", source: "staging" } },
+      cicd: { ...plan.cicd, branch: "release" },
+    });
+    w.github.promoted = new PromotedWorkflow("shop/prod");
+    for (const image of ["", `ghcr.io/acme/shop@${running}`]) {
+      // No deploy left an image there; then GitHub shows no build of the one that runs.
+      w.server.image = image;
+      const error = await pointAtB(w.session, w.environment).catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect((error as OpsCrewError).message).toContain("Nothing was changed.");
+      expect((error as OpsCrewError).hint).toContain("opscrew cloudflare move");
+    }
+    expect(w.handler.requests).toEqual([]);
+    expect(w.github.secrets.size).toBe(0);
+
+    w.github.registry.build(running, { runId: 501, commit });
+    const point = await pointAtB(w.session, w.environment);
+    await point.approve();
+    await point.secrets();
+    await point.deploy();
+    expect(w.github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
+    expect(w.github.inputs).toEqual([{ digest: running, tag: `${commit}-staging` }]);
+    expect(w.server.appEnv).toBe(appEnv(w.b.storage, w.fresh.id));
+    expect((await pointAtB(w.session, w.environment)).done).toBe(true);
   });
 
   it("keeps OpsCrew's record of the app's values with the settings it stores (048)", async () => {
