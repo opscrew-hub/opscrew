@@ -683,13 +683,9 @@ describe("container reads", () => {
   });
 
   it("tells an answer that a proxy ended, or that never came, from Portainer's own refusal", async () => {
+    const token = fakeSecret("generic-password", "lost");
     const caught = async (request: () => Promise<{ status: number; body: string }>) => {
-      const redactor = new Redactor();
-      redactor.addLiteral("nas.lan", "host");
-      const client = portainerClient(endpoint, fakeSecret("generic-password", "lost"), {
-        request,
-        redactor,
-      });
+      const client = portainerClient(endpoint, token, { request });
       return client.stopStack(1, 3).catch((error: unknown) => error);
     };
     for (const status of [502, 503, 504, 524]) {
@@ -700,9 +696,9 @@ describe("container reads", () => {
     }
     // Still told apart once a secret in it is hidden.
     const silent = await caught(async () => {
-      throw new PortainerNoAnswerError("nas.lan did not answer.", "Check it.");
+      throw new PortainerNoAnswerError(`No answer to ${token}.`, "Check it.");
     });
-    expect((silent as Error).message).not.toContain("nas.lan");
+    expect((silent as Error).message).not.toContain(token);
     expect(answerLost(silent)).toBe(true);
     const unreachable = await caught(async () => {
       throw new OpsCrewError("PROVIDER_ERROR", "Could not reach Portainer.");

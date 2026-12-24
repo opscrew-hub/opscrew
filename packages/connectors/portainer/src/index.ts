@@ -17,6 +17,7 @@ export {
   snapshotStepHint,
 } from "./apply";
 export {
+  answerLost,
   type ContainerInspection,
   type ContainerSummary,
   type DockerInfo,
@@ -67,6 +68,7 @@ export {
   type PinnedStreamInit,
   PortainerCertificateError,
   type PortainerEndpoint,
+  PortainerNoAnswerError,
   pinnedRequest,
   pinnedStream,
   type TlsConnect,
