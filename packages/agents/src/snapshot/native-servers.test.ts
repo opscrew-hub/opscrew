@@ -52,6 +52,9 @@ class FakeGame {
   update = "inactive";
   privilege = "docker";
   readonly log: string[] = [];
+  /** The restore's drop-in is beside the unit; and whether it was there at each restore. */
+  guarded = false;
+  readonly guardedDuring: boolean[] = [];
   /** The next stop or start fails this way. */
   readonly fail = new Map<string, CommandResult>();
   /** Runs right before each read of the unit. */
@@ -68,6 +71,7 @@ class FakeGame {
           const answer = host === SERVER_IPV4 ? this.answer(command, options) : undefined;
           if (answer !== undefined) return answer;
           if (/snapshot\.sh .*restore/.test(command)) {
+            this.guardedDuring.push(this.guarded);
             this.log.push(
               `restore on ${host === SERVER_IPV4 ? "app" : "data"} (game ${this.unit})`,
             );
@@ -86,16 +90,18 @@ class FakeGame {
       this.onRead?.();
       return ok(`update ${this.update}\nunit ${this.unit}\ntasks ${this.tasks}\n`);
     }
-    if (name !== "native-game-stop" && name !== "native-game-start") return undefined;
+    if (!/^native-game-(guard|stop|start|release)$/.test(name ?? "")) return undefined;
     // On a server OpsCrew created, deploy becomes root through Docker only: never through sudo.
     expect(command.startsWith("docker run --rm -i --privileged")).toBe(this.privilege === "docker");
     expect(command.startsWith("sudo -n ")).toBe(this.privilege === "sudo");
     expect(script).toContain(`opscrew-gamesrv-${this.world.plan.app.name}.service`);
-    const action = name.slice("native-game-".length);
-    this.log.push(action);
+    const action = (name ?? "").slice("native-game-".length);
+    if (action === "stop" || action === "start") this.log.push(action);
     const failed = this.fail.get(action);
     this.fail.delete(action);
     if (failed !== undefined) return failed;
+    if (action !== "stop") this.guarded = action === "guard";
+    if (action === "guard" || action === "release") return ok();
     this.unit = action === "stop" ? "inactive" : "active";
     this.tasks = action === "stop" ? "[not set]" : "24";
     return ok();
@@ -233,6 +239,8 @@ describe.skipIf(!SH_AVAILABLE)(
         await storeDb(world, server);
         await restore(world);
         expect(game.log).toEqual(["stop", `restore on ${server} (game inactive)`, "start"]);
+        expect(game.guardedDuring).toEqual([true]);
+        expect(game.guarded).toBe(false);
         expect(await world.servers.app?.read(HELD)).toBeUndefined();
         const details = world.handler.requests.at(-1)?.details ?? "";
         const unit = `opscrew-gamesrv-${world.plan.app.name}.service`;
@@ -256,9 +264,59 @@ describe.skipIf(!SH_AVAILABLE)(
       await restore(world);
       expect(game.log).toEqual(["restore on data (game inactive)"]);
       expect(world.handler.requests.at(-1)?.details).toContain("OpsCrew leaves it stopped");
+      // Its unit is still enabled: a reboot meanwhile doesn't start it either.
+      expect(world.handler.requests.at(-1)?.details).toContain(
+        "also when that server reboots before the data is back",
+      );
+      expect(game.guardedDuring).toEqual([true]);
+      expect(game.guarded).toBe(false);
       const said = world.deps.reporter.text();
       expect(said).toContain("The game is still stopped: start it on its server with `docker run");
       expect(said).toContain(`systemctl restart opscrew-gamesrv-${world.plan.app.name}.service`);
+    });
+
+    it("keeps a stopped game from starting until the data that may be partly changed is back, then leaves it stopped", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      game.unit = "inactive";
+      await storeDb(world);
+      await world.servers.data?.write("restore.exit", "5");
+      await world.servers.data?.write("restore.stderr", "the put-back failed\n");
+      await failure(restore(world));
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+      expect(game.guarded).toBe(true);
+      await storeDb(world, "data", SAVED);
+      await rm(join(world.servers.data?.dir ?? "", "restore.exit"));
+      await restore(world, SAVED);
+      expect(game.guarded).toBe(false);
+      expect(game.log).not.toContain("start");
+      expect(game.unit).toBe("inactive");
+    });
+
+    it("restores nothing when it can't keep a stopped game from starting", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      game.unit = "inactive";
+      await storeDb(world);
+      game.fail.set("guard", { exitCode: 3, stdout: "", stderr: "opscrew: the disk is full\n" });
+      const error = await failure(restore(world));
+      expect(error.message).toContain("the disk is full");
+      expect(error.message).toContain("nothing was restored and no data was changed");
+      expect(game.log).toEqual([]);
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+    });
+
+    it("says so when the drop-in stays after a restore, which still succeeds", async () => {
+      const world = await nativeSnapshots();
+      const game = new FakeGame(world);
+      game.unit = "inactive";
+      await storeDb(world);
+      game.fail.set("release", { exitCode: 3, stdout: "", stderr: "" });
+      await restore(world);
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+      expect(world.deps.reporter.text()).toContain(
+        "It does nothing while no restore holds the app",
+      );
     });
 
     it("starts the game again when the restore failed and the data was put back", async () => {
@@ -410,6 +468,10 @@ describe.skipIf(!SH_AVAILABLE)(
       game.unit = "inactive";
       await restore(world);
       expect(game.log).toEqual(["restore on data (game inactive)"]);
+      expect(game.guardedDuring).toEqual([false]);
+      expect(world.handler.requests.at(-1)?.details).toContain(
+        "Don't reboot that server before the restore ends: the game would start",
+      );
     });
 
     it("refuses while the game starts, stops or updates", async () => {

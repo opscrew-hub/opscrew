@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -93,13 +93,16 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
   });
 
   it("keeps the unit from starting while a restore holds the app, a reboot included, until OpsCrew starts it", () => {
-    expect(run(scripts.stop, { active: "inactive", tasks: "[not set]" }).stdout).toContain(
+    // Its own script, so that a restore of a game its owner stopped writes it too.
+    expect(run(scripts.stop, { active: "inactive", tasks: "[not set]" }).exitCode).toBe(0);
+    expect(existsSync(GUARD)).toBe(false);
+    expect(run(scripts.guard, { active: "inactive", tasks: "[not set]" }).stdout).toContain(
       "reloaded",
     );
     const guard = readFileSync(GUARD, "utf8");
     expect(guard).toContain("[Service]\nExecCondition=+/bin/sh -c '");
     // The unit stays enabled or disabled, as its owner left it.
-    expect(scripts.stop + scripts.start).not.toMatch(/systemctl (enable|disable|mask)/);
+    expect(Object.values(scripts).join("\n")).not.toMatch(/systemctl (enable|disable|mask)/);
     const condition = /sh -c '(.*)'$/m.exec(guard)?.[1] ?? "";
     expect(condition).toContain("/srv/apps/shop/.snapshots/.held");
     // systemd reads `%` and `$` itself.
@@ -112,10 +115,33 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
     expect(starts()).toBe(1);
     writeFileSync(file, `rotation ${"a".repeat(64)}\n`);
     expect(starts()).toBe(0);
+    // An empty first line is a restore's hold too, as everywhere else.
+    for (const hold of ["", "\n", "\nrestore\n"]) {
+      writeFileSync(file, hold);
+      expect(starts(), JSON.stringify(hold)).toBe(1);
+    }
 
     expect(run(scripts.start, { active: "active", tasks: "9" }).stdout).toContain("reloaded");
     expect(existsSync(GUARD)).toBe(false);
     expect(run(scripts.start, { active: "active", tasks: "9" }).stdout).not.toContain("reloaded");
+  });
+
+  it("lets the unit start again without starting it", () => {
+    const stopped = { active: "inactive", tasks: "[not set]", rc: 1 };
+    expect(run(scripts.guard, stopped).exitCode).toBe(0);
+    expect(existsSync(GUARD)).toBe(true);
+    const released = run(scripts.release, stopped);
+    expect(released.exitCode, released.stderr).toBe(0);
+    expect(released.stdout).toBe("reloaded\n");
+    expect(existsSync(dirname(GUARD))).toBe(false);
+    expect(run(scripts.release, stopped).stdout).toBe("");
+    // Another drop-in beside it stays.
+    run(scripts.guard, stopped);
+    const own = join(dirname(GUARD), "mine.conf");
+    writeFileSync(own, "[Service]\n");
+    expect(run(scripts.release, stopped).exitCode).toBe(0);
+    expect(existsSync(GUARD)).toBe(false);
+    expect(existsSync(own)).toBe(true);
   });
 
   it("goes through the way the login becomes root already", async () => {
