@@ -6,7 +6,7 @@
  */
 
 import { readableRecords } from "@opscrew/connector-ssh-host";
-import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { listText, lowerFirst, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   CADDY_MEMORY_MB,
   caddyMemoryMb,
@@ -48,6 +48,7 @@ import { firstApp, hostDescription, servesWeb } from "../shares/first-app";
 import { otherAppsMemory } from "../shares/guard";
 import { firstAppFolderNeeded } from "../shares/reference";
 import { type ServingThere, servingThere } from "../shares/serving";
+import { firstAppWeb, limitedTo, siteServing, webPorts } from "../shares/web-ports";
 import { sameAddress } from "./servers";
 import { RUN_COMMAND } from "./texts";
 import type { RetargetServices } from "./types";
@@ -84,6 +85,8 @@ export interface BesideFirstApp {
  *   than the websites there (behind Cloudflare's proxy or DNS only), or Cloudflare's proxy next to
  *   an app with public ports; read from the server's records and its running proxy when the first
  *   app has no website (feature 108);
+ * - a server whose firewall would keep the site's visitors away: it lets only Cloudflare's addresses
+ *   in, which an earlier website there needed (`webPorts`, feature 108);
  * - a record on the server OpsCrew can't read;
  * - less free disk than the app needs for its images and updates (`ownServerFreeDiskGb`);
  * - too little memory beside the first app's limits and the other apps' records, the edge and the
@@ -144,6 +147,12 @@ export async function besideFirstApp(
     edge: edgeProxy(plan),
     shares,
   });
+  const serving = siteServing({ ...plan, target: target(targetArch(plan.target)) });
+  const notice =
+    serving === undefined
+      ? undefined
+      : webPorts(serving, await firstAppWeb(ref.root, first.plan)).notice;
+  if (notice?.kind === "cut-off") throw visitorsKeptAway(app, first.plan, notice.step);
 
   await recordSharedServerAnswers(deps.paths, ref, {
     ...first.login,
@@ -236,8 +245,27 @@ export async function besideFirstApp(
       memoryText(moving, serverMb, edgeMb, undefined, undefined, quotedApps(others)),
       sharedPriceNote(name),
       sharedAccessWarning(name),
+      ...(notice?.kind === "past"
+        ? [
+            `Once ${app} runs there, everyone can also reach it past Cloudflare's proxy: the firewall of the server of "${name}" lets everyone reach ports 80 and 443. After the switch, ${lowerFirst(notice.step)}`,
+          ]
+        : []),
     ],
   };
+}
+
+/**
+ * The stop when the firewall of the first app's (`first`) server lets only Cloudflare's addresses
+ * in (or another edge provider's, in front of `first`) and `app` isn't behind its proxy: the move
+ * would take a running site offline.
+ */
+function visitorsKeptAway(app: string, first: DeployPlan, step: string): OpsCrewError {
+  const only = limitedTo(first);
+  return refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `${app}'s visitors couldn't reach it there: the firewall of the server of "${first.app.name}" lets only ${only}'s addresses reach ports 80 and 443, and ${app} isn't behind ${only}'s proxy.`,
+    `${step} Then run \`${AGAIN}\` again.`,
+  );
 }
 
 /** The app's plan file, relative to the repository (`opscrew/plan.yaml` for its first app). */

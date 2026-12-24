@@ -229,14 +229,28 @@ const REFUSALS: readonly Refusal[] = [
   {
     what: "a firewall that an earlier website left at Cloudflare's addresses (108)",
     first: { bot: true, proxied: false, limits: ["applied", "planned"] },
-    says: `shop is served with DNS only, and the firewall of the server of "${FIRST}" lets only Cloudflare's addresses reach ports 80 and 443, so its visitors couldn't reach it there.`,
+    says: `shop's visitors couldn't reach it there: the firewall of the server of "${FIRST}" lets only Cloudflare's addresses reach ports 80 and 443, and shop isn't behind Cloudflare's proxy.`,
     hint: "run `opscrew design`, then `opscrew provision`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
   },
   {
     what: "a firewall that the first app's next provision opens again (108)",
     first: { bot: true, proxied: false, limits: ["applied"] },
-    says: "so its visitors couldn't reach it there.",
+    says: "shop's visitors couldn't reach it there",
     hint: "run `opscrew provision`: its plan no longer has target.sharedWeb, and the firewall then lets everyone reach ports 80 and 443. Then run `opscrew retarget --to own` again.",
+  },
+  {
+    what: "a first app behind Fastly, whose addresses alone reach its server (108)",
+    change: async (h) => {
+      const { plan } = h.first;
+      const dns = { ...plan.dns, provider: "bunny", edge: "fastly", proxied: true };
+      await writeArtifact(
+        "plan",
+        h.first.paths.files.plan,
+        DeployPlanSchema.parse({ ...plan, dns }),
+      );
+    },
+    says: `the firewall of the server of "${FIRST}" lets only Fastly's addresses reach ports 80 and 443, and shop isn't behind Fastly's proxy.`,
+    hint: `Serve "${FIRST}" behind Cloudflare's proxy too, or give this site a server of its own.`,
   },
   {
     what: "Beszel, which watches the whole server",

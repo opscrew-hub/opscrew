@@ -345,7 +345,10 @@ Cloudflare's addresses.
 - If OpsCrew can't reach the server to check, provision warns and goes on, or stops, as it does for
   [public ports](#ports-other-than-the-webs).
 - When the first app gets a website of its own later, design serves it the same way as the websites
-  already there.
+  already there. Until the first app's next provision, its firewall stays as it was, and the
+  website's commands name that provision.
+- When the website [moves there](retarget.md#moving-onto-another-apps-server) with its data, the
+  move's summary and its last lines say this step too. Take it once the move has switched.
 
 After you remove the last website behind Cloudflare, `destroy` says that the first app's plan still
 limits the ports. The bot or the game doesn't need them. But a later website that isn't behind
@@ -367,11 +370,20 @@ npx opscrew provision
 Design sees how the website is served and removes `target.sharedWeb`, and provision opens the ports
 to everyone.
 
+`npx opscrew retarget` never moves a website with DNS only onto such a server. It stops before any
+change and names these commands. Run them first, then start the move again.
+
 ### Other providers and your own server
 
 The step is only for Cloudflare. A website behind [Bunny.net](bunny.md), [Gcore](gcore.md) or
 [Fastly](fastly.md) keeps ports 80 and 443 open, and the server's reverse proxy checks that each
 request came through that provider, as their guides describe.
+
+A website behind Cloudflare's proxy doesn't fit beside a first app that is itself served through one of
+them. Beside Bunny.net or Gcore, visitors can also reach it past Cloudflare's proxy. Beside Fastly,
+they can't reach it at all, as the server then accepts only Fastly's addresses, and `retarget` doesn't
+move a website there. The website's commands say so: serve both apps behind Cloudflare's proxy, or
+give the website a server of its own.
 
 On a [server of yours](own-server.md#several-apps-on-one-server) there is no last step: the
 website's own provision sets the server's firewall.

@@ -8,7 +8,7 @@
 import { readFile } from "node:fs/promises";
 import { findExecutable } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sharedAccessWarning } from "../design/own";
 import { BEFORE } from "../provision/__fixtures__/second-app";
@@ -27,6 +27,7 @@ import {
   IMAGE_FILES,
   KEPT_FILES,
   KEPT_FOLDER,
+  limitedBot,
   mountKeptFolder,
   OLD_FIRST,
   type OldSide,
@@ -273,6 +274,54 @@ describe.skipIf(!findExecutable("git"))(
     });
   },
 );
+
+describe.skipIf(!findExecutable("git"))("a website's move beside a bot (108)", () => {
+  const beside = (h: BesideStart) => ({
+    services: h.services,
+    to: "own" as const,
+    sharedServer: h.first.ref,
+    confirmStart: async () => true,
+  });
+  const limit = (h: BesideStart) =>
+    `n the folder of "${FIRST}" (${h.first.ref.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then has target.sharedWeb: cloudflare, and the firewall lets only Cloudflare's addresses reach ports 80 and 443.`;
+
+  it("behind Cloudflare: the summary, the switch and --finish name the step that closes the way past it", async () => {
+    const h = await besideStart("hetzner", { first: { bot: true } });
+    const result = await runRetarget(h.deps, beside(h));
+    expect(result).toMatchObject({ step: "switched", done: true });
+    expect(h.reporter.text()).toContain(
+      `Once ${APP} runs there, everyone can also reach it past Cloudflare's proxy: the firewall of the server of "${FIRST}" lets everyone reach ports 80 and 443. After the switch, i${limit(h)}`,
+    );
+    const line = `This site can also be reached past Cloudflare's proxy: the firewall of "${FIRST}"'s server lets everyone reach ports 80 and 443. I${limit(h)}`;
+    expect(result.next).toContain(line);
+    const finished = await finishRetarget(h.deps, { services: h.services, confirm: h.confirm });
+    expect(finished.next).toContain(line);
+  });
+
+  it("with DNS only: stops before the window and the switch when the firewall was limited meanwhile", async () => {
+    const h = await besideStart("hetzner", { first: { bot: true, proxied: false } });
+    const first = (limits: Parameters<typeof limitedBot>[0]) =>
+      writeArtifact("plan", h.first.paths.files.plan, limitedBot(limits));
+    crashAfter(h, "deployed");
+    await expect(runRetarget(h.deps, beside(h))).rejects.toThrow("interrupted");
+    await first(["applied", "planned"]);
+    const mark = h.events.length;
+    await expect(runRetarget(h.deps, beside(h))).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: `OpsCrew didn't switch ${APP} to the server of "${FIRST}": its firewall lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy, so its visitors couldn't reach it there.`,
+      hint: expect.stringContaining("Or undo the move with `opscrew retarget --abort`."),
+    });
+    expect(trail(h.events.slice(mark))).toEqual([]);
+    const stopped = (await readArtifact("plan", h.paths.files.plan)).retarget;
+    expect(stopped?.step).toBe("deployed");
+    expect(stopped?.oldAppStoppedAt).toBeUndefined();
+
+    await first([]);
+    const result = await runRetarget(h.deps, beside(h));
+    expect(result).toMatchObject({ step: "switched", done: true });
+    expect(result.next.join("\n")).not.toContain("ports 80 and 443");
+  });
+});
 
 /** The old sides the step tests move from (Hetzner's whole move is above). */
 const PAIR_SIDES: readonly OldSide[] = ["digitalocean", "own", "portainer", "shared"];
