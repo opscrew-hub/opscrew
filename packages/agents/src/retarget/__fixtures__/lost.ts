@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import type { ApprovalRequest, AppServer, CommandResult } from "@opscrew/contracts";
 import { FAKE_ACCOUNT_ID, FAKE_ZONE_ID } from "@opscrew/connector-cloudflare/testing";
 import { tfstateFile } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE, renderDeployment } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
@@ -15,6 +16,7 @@ import {
 import { expect } from "vitest";
 import { networked } from "../../network/__fixtures__/plans";
 import { giveUpExtraServer } from "../../provision/lost-extra";
+import { writePromotion } from "../../promote/record";
 import { deploymentRenderContext } from "../../provision/render";
 import {
   ensureDeployKey,
@@ -38,6 +40,7 @@ import {
   PORTAINER_CERT,
   PORTAINER_TOKEN,
   PORTAINER_URL,
+  portainerServices,
   preparedServerFacts,
   ScriptedRunner,
   targetOf,
@@ -48,7 +51,7 @@ import type { LostProbe, PortAnswer, WebAnswer, WebQuestion } from "../lost-chec
 import { cloudFacts, cloudHosts } from "../network.fakes";
 import { runRetarget } from "../run";
 import type { RetargetOptions, RetargetResult, RetargetServices } from "../types";
-import { DB_PASSWORD, NEW_IPV4 } from "./pairs";
+import { DB_PASSWORD, NEW_IPV4, PORTAINER } from "./pairs";
 
 /** The extra server the promoted database runs on: it still answers. */
 export const DATA_IPV4 = "203.0.113.20";
@@ -496,4 +499,35 @@ export async function broken(w: LostWorld, options: RetargetOptions = {}): Promi
   expect(error).toBeInstanceOf(Error);
   const { message, hint } = error as Error & { hint?: string };
   return `${message} ${hint ?? ""}`;
+}
+
+/** What `w`'s move to a Portainer needs, with the version recorded last; the options that start it. */
+export async function toPortainer(w: LostWorld): Promise<RetargetOptions> {
+  w.services.portainer = portainerServices(w.hosts.docker(PORTAINER));
+  w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
+  w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+  w.deps.env.OPSCREW_GHCR_READ_TOKEN = fakeSecret("github-token", "ghcr read token");
+  w.deps.env.OPSCREW_REPO_READ_TOKEN = fakeSecret("github-token", "repo read token");
+  // Nothing builds the app for a Portainer, so it starts with the version recorded last.
+  await writePromotion(w.paths, {
+    digest: `sha256:${"a".repeat(64)}`,
+    source: "staging",
+    runUrl: "https://github.com/acme/shop/actions/runs/7",
+    at: "2026-10-01T10:00:00.000Z",
+    services: ["db"],
+  });
+  return {
+    ...w.lose,
+    to: "portainer",
+    portainer: {
+      url: PORTAINER_URL,
+      certFingerprint: PORTAINER_CERT.fingerprint,
+      environmentId: 3,
+      environmentName: "local",
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "caddy" },
+    },
+    portainerAddress: { ipv4: NEW_IPV4 },
+  };
 }

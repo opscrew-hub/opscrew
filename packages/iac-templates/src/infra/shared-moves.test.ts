@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript templates.
 /**
  * The `moved` blocks of every root a move renders, together with the ones the server modules bring
  * (finding 23): no two may claim one address, and a shared key ends where its module declares it.
@@ -52,6 +53,47 @@ describe("moved blocks", () => {
     expect(ambiguousMoves(movedBlocks(block("a.b", "a.c") + block("a.b", "a.d")))).toEqual(["a.b"]);
     // The same block twice says nothing new.
     expect(ambiguousMoves(movedBlocks(block("a.b", "a.c").repeat(2)))).toEqual([]);
+  });
+
+  it("leaves comments out, and takes nothing in a string for one", () => {
+    const source = [
+      "/* moved {",
+      "  from = x.y",
+      "  to   = x.z",
+      "} */",
+      'locals { url = "http://x/*", key = "${var.k["#"]}//" }',
+      "script = <<-EOT",
+      "  rm -rf /tmp/* # not a comment",
+      "  moved {",
+      "  EOT",
+      "moved { # the old name { of it }",
+      "  // from = a.x",
+      "  from = a.b /* } */ # {",
+      "  to   = a.c",
+      "}",
+      "# moved {",
+      '// "',
+      block("a.d", "a.e"),
+    ].join("\n");
+    expect(movedBlocks(source)).toEqual([
+      { from: "a.b", to: "a.c" },
+      { from: "a.d", to: "a.e" },
+    ]);
+  });
+
+  it("reads an index with spaces, and a key with anything in it", () => {
+    expect(movedBlocks(block("a.b[ 0 ]", 'module.x["one #{2}"].a.b'))).toEqual([
+      { from: "a.b[0]", to: 'module.x["one #{2}"].a.b' },
+    ]);
+  });
+
+  it.each([
+    ["without a target", "moved {\n  from = a.b\n}\n"],
+    ["with an expression", block("a.b", "a.b[count.index]")],
+    ["with a block in it", "moved {\n  from = a.b\n  to = a.c\n  x {}\n}\n"],
+    ["that never ends", "moved {\n  from = a.b\n  to   = a.c\n"],
+  ])("stops at a block %s", (_what, source) => {
+    expect(() => movedBlocks(source)).toThrow(/can't read a moved block/);
   });
 
   it("follows a module's rename", () => {

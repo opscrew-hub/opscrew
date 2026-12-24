@@ -89,6 +89,59 @@ async function refused(h: MoveHarness, options: RetargetOptions): Promise<OpsCre
 describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before any change", () => {
   it.each([
     {
+      what: "scaling",
+      has: { scaling: { crashLoopRollback: { app: "shop", environment: "prod" } } },
+      says: ["scaling is refused with a Portainer target", "remove scaling"],
+    },
+    {
+      what: "a companion's public port",
+      has: {
+        companions: [
+          {
+            name: "mail",
+            image: {
+              repository: "mailcow/postfix",
+              tag: "1.76",
+              digest: `sha256:${"a".repeat(64)}`,
+            },
+            memoryMb: 256,
+            publicPorts: [{ port: 25, protocol: "tcp", purpose: "SMTP" }],
+          },
+        ],
+      },
+      says: ["target.provider is refused with", "remove companions[].publicPorts"],
+    },
+  ])("what the plan has and a Portainer can't take: $what", async ({ has, says }) => {
+    const h = await moveHarness();
+    h.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+    await writeArtifact("plan", h.paths.files.plan, DeployPlanSchema.parse({ ...h.plan, ...has }));
+    const before = await snapshot(h);
+    let asked = 0;
+    const error = await refused(h, {
+      services: { ...h.services, portainer: portainerServices(h.hosts.docker(PORTAINER)) },
+      to: "portainer",
+      portainer: PORTAINER_ANSWERS,
+      portainerAddress: { ipv4: NEW_IPV4 },
+      confirmStart: async () => {
+        asked++;
+        return true;
+      },
+    });
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    for (const text of ["shop can't move to your Portainer", ...says, "Nothing was changed."]) {
+      expect(error.message).toContain(text);
+    }
+    // The file is fine where the app runs now, so nothing calls it invalid.
+    expect(error.message).not.toContain("is not valid");
+    expect(error.hint).toContain("`opscrew provision`");
+    expect(asked).toBe(0);
+    expect(h.handler.requests).toEqual([]);
+    expect(h.events.filter((e) => e.type === "remote")).toEqual([]);
+    expect(await snapshot(h)).toBe(before);
+  });
+
+  it.each([
+    {
       what: "an own old side served through a Cloudflare Tunnel",
       target: own("tunnel"),
       options: {},

@@ -8,25 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { writePromotion } from "../promote/record";
 import { readServerAddresses } from "../shared";
 import { recordApprovedControllerHash } from "../status/controllers";
-import {
-  ED25519,
-  freshFacts,
-  OLD_IPV4,
-  PORTAINER_CERT,
-  PORTAINER_TOKEN,
-  PORTAINER_URL,
-  portainerServices,
-  RSA,
-  targetOf,
-  testPlan,
-} from "../testing";
+import { ED25519, freshFacts, OLD_IPV4, RSA, targetOf, testPlan } from "../testing";
 import { caught, crashOn, expectGated, trail } from "./__fixtures__/assert";
 import {
   abort,
@@ -40,8 +27,9 @@ import {
   planOf,
   SSH,
   snapshot,
+  toPortainer,
 } from "./__fixtures__/lost";
-import { NEW_IPV4, PORTAINER } from "./__fixtures__/pairs";
+import { NEW_IPV4 } from "./__fixtures__/pairs";
 import { isServerLostRequest, refuseUnsupportedLost } from "./lost";
 import { dataLines } from "./lost-source";
 import { appliesOf, peersOf } from "./network.fakes";
@@ -56,37 +44,6 @@ const comeBack = (w: LostWorld) => {
   w.ports.set(SSH, "open");
   w.old.back = true;
 };
-
-/** What `w`'s move to a Portainer needs, with the version recorded last; the options that start it. */
-async function toPortainer(w: LostWorld): Promise<RetargetOptions> {
-  w.services.portainer = portainerServices(w.hosts.docker(PORTAINER));
-  w.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
-  w.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
-  w.deps.env.OPSCREW_GHCR_READ_TOKEN = fakeSecret("github-token", "ghcr read token");
-  w.deps.env.OPSCREW_REPO_READ_TOKEN = fakeSecret("github-token", "repo read token");
-  // Nothing builds the app for a Portainer, so it starts with the version recorded last.
-  await writePromotion(w.paths, {
-    digest: `sha256:${"a".repeat(64)}`,
-    source: "staging",
-    runUrl: "https://github.com/acme/shop/actions/runs/7",
-    at: "2026-10-01T10:00:00.000Z",
-    services: ["db"],
-  });
-  return {
-    ...w.lose,
-    to: "portainer",
-    portainer: {
-      url: PORTAINER_URL,
-      certFingerprint: PORTAINER_CERT.fingerprint,
-      environmentId: 3,
-      environmentName: "local",
-      arch: "amd64",
-      redeploy: "updater",
-      web: { mode: "caddy" },
-    },
-    portainerAddress: { ipv4: NEW_IPV4 },
-  };
-}
 
 describe.skipIf(!git)("a promoted app whose own server is lost", () => {
   it("moves to a cloud server, and finishes, without one call to the old server", async () => {

@@ -27,9 +27,10 @@ import {
   type LostWorld,
   type LostWorldOptions,
   lostWorld,
-  planOf,
   SSH,
   snapshot,
+  toPortainer,
+  withCrashLoopRollback,
 } from "./__fixtures__/lost";
 import { copiesWorld } from "./__fixtures__/lost-copies";
 import { isServerLostRequest, refuseUnsupportedLost } from "./lost";
@@ -117,6 +118,25 @@ describe.skipIf(!git)("the servers on demand of a lost server", () => {
     w.handler.answer = (request) => request.planHash === hash;
     await broken(w, w.lose);
     expect([...w.pool.deleted].sort()).toEqual(["job-9", "web-9"]);
+  });
+
+  it("stay when the plan has what the new side can't take: nothing is asked", async () => {
+    const w = await world({ change: withCrashLoopRollback });
+    const portainer = await toPortainer(w);
+    const before = await snapshot(w);
+    const error = await caught(w.move(portainer));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("shop can't move to your Portainer");
+    expect(error.message).toContain("scaling is refused with a Portainer target");
+    expect(error.message).toContain("remove scaling");
+    expect(error.message).toContain("Nothing was changed.");
+    // The lost server takes no provision any more.
+    expect(error.hint).toContain("then run the same command again");
+    expect(error.hint).not.toContain("opscrew provision");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.pool.deleted).toEqual([]);
+    expect(await readPoolFile(w.paths)).toEqual(POOL_RECORD);
+    await expectUntouched(w, before);
   });
 
   it("need the pool's token, or the user's own hand", async () => {
