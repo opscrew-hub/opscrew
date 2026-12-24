@@ -106,16 +106,16 @@ export class FakeResourceManager {
       const listed = this.#list(low);
       return found(listed ?? this.#read(path));
     }
+    // azurerm takes only 202 for PostgreSQL, and asks then whether it is done.
+    const status = low.includes("/microsoft.dbforpostgresql/flexibleservers/") ? 202 : 200;
     if (method === "PUT") {
-      // azurerm takes only this for PostgreSQL, and asks then whether it is done.
-      const status = low.includes("/microsoft.dbforpostgresql/flexibleservers/") ? 202 : 200;
       return { status, body: this.#put(path, body) };
     }
     if (method === "PATCH") {
       const had = this.#resources.get(low);
-      return found(
-        had === undefined ? undefined : this.#put(path, filled(had.body, body) as Json),
-      );
+      // A server has all its settings from the start.
+      if (had === undefined && !low.includes("/configurations/")) return found(undefined);
+      return { status, body: this.#put(path, filled(had?.body ?? {}, body) as Json) };
     }
     if (method === "DELETE") {
       for (const one of [...this.#resources.keys()]) {
@@ -651,6 +651,9 @@ export class FakeResourceManager {
             storageSku: "Premium_LRS",
           },
         },
+      }),
+      "microsoft.dbforpostgresql/flexibleservers/administrators": () => ({
+        properties: { objectId: name },
       }),
       "microsoft.dbforpostgresql/flexibleservers/configurations": () => ({
         properties: { dataType: "Set", isDynamicConfig: true, isReadOnly: false },
