@@ -5,6 +5,7 @@ import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { ghcrReadCredential } from "../localhost/image";
 import { ghcrPackage } from "../shared/github";
+import { type RunningRelease, releaseText, wentBackText } from "../shared/running-release";
 import type { ImageReads, PromoteGitHubApi } from "./types";
 
 /**
@@ -46,6 +47,14 @@ export interface ChosenImage {
   digest: string;
   /** True when it is the target's previous image (`opscrew-<target>-previous`). */
   rollback: boolean;
+  /**
+   * What the source's server said, when the image isn't simply the labelled one the source runs:
+   * `other`, the image it runs instead of the label's; `unread`, it couldn't be asked, so the image
+   * is only the label's.
+   */
+  release?: Extract<RunningRelease, { state: "other" | "unread" }>;
+  /** The digest `opscrew-<source>` names, with `release`. */
+  label?: string;
 }
 
 /** Where the image was built, from its provenance and GitHub's record of the run. */
@@ -82,21 +91,64 @@ export function imageFactsOf(
 
 const nothing = "Nothing was deployed.";
 
+/** The refusal while OpsCrew can't say that the source runs the labelled image. */
+function cannotTell(
+  source: string,
+  target: string,
+  label: string | undefined,
+  release: Exclude<RunningRelease, { state: "labelled" }>,
+): OpsCrewError {
+  const command = `opscrew promote --to ${target}`;
+  const why = releaseText(source, label, release);
+  const refusal = (message: string, hint: string) =>
+    new OpsCrewError("PHASE_PRECONDITION", `${message} ${nothing}`, { hint });
+  switch (release.state) {
+    case "other":
+      return refusal(
+        release.wentBack !== undefined
+          ? `${why}, so the label opscrew-${source} names an image ${source} no longer runs.`
+          : `${why}, so the label doesn't say what ${source} runs.`,
+        `Deploy a fixed release to ${source}, then run \`${command}\` again. Or promote the release ${source} runs now: \`${command} --digest ${release.digest}\`.`,
+      );
+    case "unsettled":
+      return refusal(
+        `${why}.`,
+        `Look at it with \`opscrew status --env ${source}\`. Once ${source} runs a release that works (a fix, or \`opscrew rollback --env ${source}\`), run \`${command}\` again.`,
+      );
+    case "unread":
+      return refusal(
+        `${why}. Its crash-loop rollback may have gone back from ${label}, which the label opscrew-${source} names, so OpsCrew doesn't promote that image as the one ${source} runs.`,
+        `Check the server with \`opscrew status --env ${source}\`, then run \`${command}\` again. To deploy that image without knowing whether ${source} still runs it, name it: \`${command} --digest ${label}\`.`,
+      );
+  }
+}
+
 /**
- * Step 1: the image to deploy. Without `requested`, the image the source runs (its
- * `opscrew-<source>` label); a requested digest must be that image, or the target's previous one
- * (`opscrew-<target>-previous`) for a rollback.
+ * Step 1: the image to deploy. Without `requested`, the image the source runs: its
+ * `opscrew-<source>` label's, once `runs` (`runningRelease`) confirms that its server didn't go
+ * back from it (#557). A requested digest must be the image the source runs, or the target's
+ * previous one (`opscrew-<target>-previous`) for a rollback, which never asks the source's server.
+ * When that server can't be asked, the label's image is deployed only when it is requested by its
+ * digest, and `release` says that nobody checked.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the source runs no image (`sourceDeployed` false,
- * or no label) and none was requested, or the requested digest is neither image.
+ * or no label) and none was requested, the source runs another image than its label names or
+ * nobody can tell, or the requested digest is neither image.
  */
 export async function chooseImage(
   image: AppImage,
-  input: { source: string; target: string; sourceDeployed: boolean; requested?: string },
+  input: {
+    source: string;
+    target: string;
+    sourceDeployed: boolean;
+    requested?: string;
+    runs: (label: string | undefined) => Promise<RunningRelease>;
+  },
 ): Promise<ChosenImage> {
   const { source, target, requested } = input;
   const label = `opscrew-${source}`;
-  const again = `then run \`opscrew promote --to ${target}\` again`;
-  const running = input.sourceDeployed ? await digestOfTag(image, label) : undefined;
+  const command = `opscrew promote --to ${target}`;
+  const again = `then run \`${command}\` again`;
+  const labelled = input.sourceDeployed ? await digestOfTag(image, label) : undefined;
   if (requested === undefined) {
     if (!input.sourceDeployed) {
       throw new OpsCrewError(
@@ -105,7 +157,7 @@ export async function chooseImage(
         { hint: `Deploy ${source} first (\`opscrew provision --env ${source}\`), ${again}.` },
       );
     }
-    if (running === undefined) {
+    if (labelled === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `GitHub Container Registry has no image labelled ${label}, so the ${source} environment runs no image OpsCrew can promote yet. ${nothing}`,
@@ -114,25 +166,54 @@ export async function chooseImage(
         },
       );
     }
-    return { digest: running, rollback: false };
+    const release = await input.runs(labelled);
+    if (release.state !== "labelled") throw cannotTell(source, target, labelled, release);
+    return { digest: labelled, rollback: false };
   }
-  if (requested === running) return { digest: requested, rollback: false };
   const previousLabel = `opscrew-${target}-previous`;
-  const previous = await digestOfTag(image, previousLabel);
+  const previous = requested === labelled ? undefined : await digestOfTag(image, previousLabel);
   if (requested === previous) return { digest: requested, rollback: true };
+  const release: RunningRelease = input.sourceDeployed
+    ? await input.runs(labelled)
+    : { state: "labelled" };
+  const noted = labelled === undefined ? {} : { label: labelled };
+  if (release.state === "other" && requested === release.digest) {
+    return { digest: requested, rollback: false, release, ...noted };
+  }
+  if (requested === labelled) {
+    if (release.state === "labelled") return { digest: requested, rollback: false };
+    // Still the target's own way back, whatever became of it on the source.
+    if (requested === (await digestOfTag(image, previousLabel))) {
+      return { digest: requested, rollback: true };
+    }
+    if (release.state !== "unread") throw cannotTell(source, target, labelled, release);
+    return { digest: requested, rollback: false, release, ...noted };
+  }
+  if (release.state === "unsettled") throw cannotTell(source, target, labelled, release);
+  const runs =
+    release.state === "other"
+      ? {
+          digest: release.digest,
+          from: `its server: ${release.digest}`,
+          flag: ` --digest ${release.digest}`,
+        }
+      : { digest: labelled, from: `${label}: ${labelled ?? "none"}`, flag: "" };
   const choices = [
-    ...(running !== undefined
+    ...(runs.digest !== undefined
       ? [
-          `run \`opscrew promote --to ${target}\` without --digest to deploy the image ${source} runs`,
+          runs.flag === ""
+            ? `run \`${command}\` without --digest to deploy the image ${source} runs`
+            : `run \`${command}${runs.flag}\` to deploy the image ${source} runs`,
         ]
       : []),
     ...(previous !== undefined
-      ? [`run \`opscrew promote --to ${target} --digest ${previous}\` to roll ${target} back`]
+      ? [`run \`${command} --digest ${previous}\` to roll ${target} back`]
       : []),
   ];
+  const unread = release.state === "unread" ? ` ${releaseText(source, labelled, release)}.` : "";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${requested} is neither the image ${source} runs (${label}: ${running ?? "none"}) nor ${target}'s previous image (${previousLabel}: ${previous ?? "none"}), so OpsCrew will not deploy it. ${nothing}`,
+    `${requested} is neither the image ${release.state === "unread" ? `${source}'s last healthy deploy labelled` : `${source} runs`} (${runs.from}) nor ${target}'s previous image (${previousLabel}: ${previous ?? "none"}), so OpsCrew will not deploy it.${unread} ${nothing}`,
     {
       hint:
         choices.length > 0
@@ -140,6 +221,21 @@ export async function chooseImage(
           : `Let a deploy of ${source} finish, ${again}.`,
     },
   );
+}
+
+/** What the approval says of the image: whose it is and how OpsCrew knows. */
+export function chosenText(chosen: ChosenImage, source: string, target: string): string {
+  const { release, label } = chosen;
+  if (chosen.rollback) {
+    return `${target}'s previous image (labelled opscrew-${target}-previous): a rollback`;
+  }
+  if (release === undefined) return `the image ${source} runs (labelled opscrew-${source})`;
+  if (release.state === "unread") {
+    return `the image ${source}'s last healthy deploy labelled opscrew-${source}. ${releaseText(source, label, release)}, so nobody checked that ${source} still runs it: its crash-loop rollback may have gone back from it`;
+  }
+  return release.wentBack !== undefined && label !== undefined
+    ? `the image ${source}'s server runs: ${wentBackText("its", label, release.wentBack)}. The label opscrew-${source} still names that one`
+    : `the image ${source}'s server runs, while the label opscrew-${source} names ${label ?? "no image"}`;
 }
 
 /**

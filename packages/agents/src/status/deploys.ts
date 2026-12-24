@@ -30,6 +30,7 @@ import {
 } from "../shared/deploy-pause";
 import { codeOf } from "../shared/errors";
 import { ghcrPackage } from "../shared/github";
+import { mayGoBack } from "../shared/running-release";
 import { CONTROLLERS_READ_SNIPPET } from "./controllers";
 import { appServerCommand, sections } from "./resources";
 import type { ComponentStatusOptions } from "./run";
@@ -284,7 +285,8 @@ function pauseLines(
  * Where the versions are read: a site's in its own section (`site`); this computer's app folder
  * (`computer`); GHCR's `opscrew-<env>` and `-previous` labels (`labels`), in the user's Portainer
  * and on a server whose components were not read (`verify` has not seen a deploy yet); the server
- * (`server`) once its components were read; nowhere (`unread`) when reading them failed or was
+ * (`server`) once its components were read, or before that when it has a crash-loop rollback, which
+ * leaves the labels as they were; nowhere (`unread`) when reading them failed or was
  * refused.
  */
 function versionSource(
@@ -294,7 +296,9 @@ function versionSource(
   const { provider } = plan.target;
   if (isServerlessProvider(provider)) return "site";
   if (provider === "localhost") return "computer";
-  if (provider === "portainer" || components === "not-read") return "labels";
+  if (provider === "portainer") return "labels";
+  // Its crash-loop rollback may have gone back from the labelled release (#557).
+  if (components === "not-read") return mayGoBack(plan) ? "server" : "labels";
   return components === "read" ? "server" : "unread";
 }
 
@@ -421,7 +425,7 @@ async function pauseSection(
     const paused = await deployPauseOf(github, plan);
     const rotation =
       paused?.reason === "rotation"
-        ? await rotationWindowText(deps, flag, paused.hash, paused.restore)
+        ? await rotationWindowText(deps, plan, flag, paused.hash, paused.restore)
         : undefined;
     return {
       lines: pauseLines(plan, paused, flag, running, rotation),

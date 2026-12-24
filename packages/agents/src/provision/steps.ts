@@ -347,7 +347,7 @@ export async function pausedMergeNote(
 ): Promise<string | undefined> {
   if (pause?.reason === "rotation") {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, plan.app.key);
-    return `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${await rotationWindowText(deps, flags, pause.hash)}. The merged files deploy only once it ends.`;
+    return `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since} for ${await rotationWindowText(deps, plan, flags, pause.hash)}. The merged files deploy only once it ends.`;
   }
   if (pause?.reason !== "rollback") return undefined;
   const environment = deps.paths.environment;

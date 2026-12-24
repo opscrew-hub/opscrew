@@ -483,6 +483,13 @@ servers: those would stay on the failing release. A database on its own server i
   `--resume` clears `.controllers/paused` (and `OPSCREW_DEPLOY_PAUSED` when set) and re-arms the
   crash-loop controller through a host plan. One approval, by one hash, covers all of it. In a
   script, see [In a script](#in-a-script).
+- **What runs afterwards:** the server keeps the earlier release until the next deploy, also after
+  `--resume`. The label `opscrew-<env>` in GitHub Container Registry still names the release that
+  crashed, so OpsCrew asks the server: `npx opscrew rollback --list` marks the release that runs, a
+  plain `npx opscrew rollback` goes to the one before it, and
+  [`promote`](environments.md#when-staging-went-back-by-itself) never takes the crashed release for
+  the one the environment runs. When the server can't be asked, `rollback` goes by the label and
+  says so.
 - **Records and status:** every action and refusal is appended to `.controllers/actions.log` on
   `app` (no secrets, IP addresses, or application logs). `npx opscrew status` shows whether the
   controller is armed, disarmed, or paused, compares the installed recipe hash against the approved

@@ -81,7 +81,7 @@ async function designStaging(input: {
   ]);
   const options: RunDesignOptions = {
     catalog: euCatalog(),
-    registry: { taggedDigest: async (tag) => tags.get(tag) },
+    registry: { image: "ghcr.io/acme/shop", taggedDigest: async (tag) => tags.get(tag) },
   };
   const staging = await createTestPhaseDeps({ root: paths.root, environment: "staging" });
   const { plan } = await runDesign(staging, options);

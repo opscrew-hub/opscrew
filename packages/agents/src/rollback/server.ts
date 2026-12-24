@@ -19,7 +19,7 @@ import {
   RESTORED_IMAGE_FILE,
   ROLLBACK_INPUTS,
 } from "@opscrew/iac-templates";
-import { APP_SERVER } from "@opscrew/plan-schema";
+import { APP_SERVER, ghcrImageFor } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { isDataEncrypted, requireUnlocked } from "../crypt";
 import { workflowBranch } from "../environments/branches";
@@ -49,6 +49,7 @@ import {
   noDeployJob,
 } from "../shared/deploy-run";
 import { codeOf } from "../shared/errors";
+import { runningRelease } from "../shared/running-release";
 import { serverShell } from "../status/servers";
 import {
   APPROVAL_SECONDS,
@@ -147,6 +148,7 @@ async function rotationRefusal(
   pause: Extract<DeployPause, { reason: "rotation" }>,
 ): Promise<OpsCrewError> {
   return rotationPauseRefusal(run.deps, {
+    plan: run.plan,
     environment: run.environment,
     pause,
     flags: run.flags,
@@ -693,10 +695,21 @@ async function dispatchRollback(
 export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> {
   const { deps, options, plan, environment, command, services } = run;
   const github = await rollbackRepository(deps, services);
-  const ctx: VersionsContext = { image: appImageOf(deps, plan, github), plan, paths: deps.paths };
+  const image = appImageOf(deps, plan, github);
+  const ctx: VersionsContext = {
+    image,
+    plan,
+    paths: deps.paths,
+    runs: (label) =>
+      runningRelease(deps, plan, services.remote === undefined ? {} : { remote: services.remote }, {
+        label,
+        repository: ghcrImageFor(`${image.owner}/${image.repo}`, image.key),
+      }),
+  };
   if (options.list === true) {
     deps.reporter.step(`Reading ${environment}'s versions in GitHub Container Registry`);
     const list = await listVersions(deps, ctx);
+    if (list.release !== undefined) deps.reporter.warn(list.release);
     const paused = await deployPauseOf(github, plan);
     return {
       kind: "list",
@@ -820,6 +833,7 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
       title: `Roll ${environment} back to ${target.commit.slice(0, 7)} (${shortDigest(target.digest)})`,
       details: [
         `Now: ${nowText}`,
+        ...(list.release !== undefined ? [`  ${list.release}`] : []),
         `Back to: ${versionText(target)}`,
         `Image: ${target.image}, built by ${target.runUrl}`,
         ...database.lines,

@@ -117,7 +117,7 @@ const promoteTo = (world: PromoteWorld, target: string) =>
 
 /** GHCR's labels in the promote world, as design reads them. */
 const labelsOf = (world: PromoteWorld): Pick<RunDesignOptions, "registry"> => ({
-  registry: { taggedDigest: async (tag) => world.github.tags.get(tag) },
+  registry: { image: "ghcr.io/acme/shop", taggedDigest: async (tag) => world.github.tags.get(tag) },
 });
 
 describe("the shared parts follow the image (FR-1539)", () => {

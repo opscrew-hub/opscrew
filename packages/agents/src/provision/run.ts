@@ -1062,6 +1062,7 @@ async function provisionFlow(
   if (paused?.reason === "rotation" && plan.move !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw await rotationPauseRefusal(deps, {
+      plan,
       environment: checkEnvironmentKey(plan),
       pause: paused,
       flags,

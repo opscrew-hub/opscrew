@@ -9,6 +9,7 @@ import {
 import {
   type DeployPlan,
   environmentsOf,
+  ghcrImageFor,
   isServerlessProvider,
   readArtifact,
   resolveEnvironmentPaths,
@@ -31,6 +32,7 @@ import {
 } from "../shared/deploy-run";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
+import { runningRelease } from "../shared/running-release";
 import {
   auditCheckGateOverride,
   type CheckGateResult,
@@ -44,6 +46,7 @@ import {
   checkPlatform,
   checkProvenance,
   chooseImage,
+  chosenText,
   type ImageBuild,
   imageFactsOf,
   imageReference,
@@ -236,9 +239,7 @@ function promotionDetails(input: {
   const url = plan.deployment.url;
   return [
     `Image: ${imageReference(input.image, chosen.digest)}`,
-    chosen.rollback
-      ? `  ${target}'s previous image (labelled opscrew-${target}-previous): a rollback`
-      : `  the image ${source} runs (labelled opscrew-${source})`,
+    `  ${chosenText(chosen, source, target)}`,
     ...(input.unchecked
       ? [
           `  OpsCrew has no record on this computer of what that image ran with, so it cannot check it against ${target}'s plan: a component removed since that image ran is not brought back`,
@@ -264,8 +265,10 @@ function promotionDetails(input: {
  * environment (`deploySource.source`) runs, or with `digest` the target's previous image for a
  * rollback, without rebuilding it.
  * 0. The target's deploys are not paused (by a rollback or a move's window).
- * 1. The image: the source's `opscrew-<source>` label, or the requested digest, which must be that
- *    image or the target's `opscrew-<target>-previous`.
+ * 1. The image ({@link chooseImage}): the one the source runs, or the requested digest, which must
+ *    be that image or the target's `opscrew-<target>-previous`. The source's `opscrew-<source>`
+ *    label names what it runs, unless its server's crash-loop rollback went back from it: a source
+ *    with that controller is asked over SSH (`runningRelease`).
  * 2. Its provenance: the SLSA v1 build run is a push, or a run started by hand (ADR 0023 D1), of
  *    this repository's own commits to the
  *    branch that builds the images the target is promoted with (`builderBranch`: the branch of the
@@ -407,8 +410,16 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     target,
     sourceDeployed: hasDeployment(sourcePlan),
     ...(requested !== undefined ? { requested } : {}),
+    runs: (label) =>
+      runningRelease(
+        { ...deps, paths: environmentPaths(deps.paths, source) },
+        sourcePlan,
+        services.remote === undefined ? {} : { remote: services.remote },
+        { label, repository: ghcrImageFor(`${github.owner}/${github.repo}`, plan.app.key) },
+      ),
   });
   const { digest } = chosen;
+  const unread = chosen.release?.state === "unread";
   deps.reporter.step("Checking where the image was built (its build provenance)");
   const environments = await environmentsOf(deps.paths.root, deps.paths.app);
   // One read of GHCR's record of the image gives both its provenance and its CPUs.
@@ -453,6 +464,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     source,
     digest,
     targetPlanHash,
+    ...(unread ? { sourceUnread: true } : {}),
     ...(overriddenChecks.length > 0 ? { overriddenChecks } : {}),
   });
   const details = promotionDetails({
@@ -480,7 +492,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   if (options.approveHash !== undefined && options.approveHash.toLowerCase() !== hash) {
     throw new OpsCrewError(
       "PLAN_NOT_APPROVED",
-      `The promotion you approved (${options.approveHash}) is not this one: the image, an environment or ${target}'s plan changed since you reviewed it. ${NOTHING}`,
+      `The promotion you approved (${options.approveHash}) is not this one: the image, an environment or ${target}'s plan changed since you reviewed it${unread ? `, or ${source}'s server answered then and doesn't now` : ""}. ${NOTHING}`,
       { hint: `Review the promotion above; to deploy it, run: ${later}` },
     );
   }
@@ -488,7 +500,9 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     kind: "promote",
     title: chosen.rollback
       ? `Roll ${target} back to its previous image`
-      : `Deploy the image ${source} runs to ${target}`,
+      : unread
+        ? `Deploy the image labelled opscrew-${source} to ${target}`
+        : `Deploy the image ${source} runs to ${target}`,
     details,
     planHash: hash,
   });

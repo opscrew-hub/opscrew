@@ -142,7 +142,7 @@ export function serverFiguresCommand(project: string): string {
  * `command` as root where the admin login of the user's own server can be (it is root, or has
  * passwordless sudo), else as the login itself, as the host adapter's inspection runs it.
  */
-function asAdmin(command: string): string {
+export function asAdmin(command: string): string {
   const quoted = shellQuote(command);
   return `if [ "$(id -u)" = 0 ]; then sh -c ${quoted}; elif sudo -n true 2>/dev/null </dev/null; then sudo -n sh -c ${quoted}; else sh -c ${quoted}; fi`;
 }

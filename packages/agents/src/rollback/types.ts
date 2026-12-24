@@ -3,6 +3,7 @@ import type { ProjectPaths } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { AppImage } from "../promote/image";
 import type { PromoteGitHubApi } from "../promote/types";
+import type { RunningRelease } from "../shared/running-release";
 
 /**
  * The GitHub and GHCR calls the versions of an environment need: promote's, plus the workflow's
@@ -67,8 +68,13 @@ export interface LeftOutVersion {
 export interface VersionList {
   versions: Version[];
   leftOut: LeftOutVersion[];
-  /** The digest `opscrew-<env>` names, even when that image is not listed. */
+  /**
+   * The digest the environment runs, even when that image is not listed: the one `opscrew-<env>`
+   * names, unless its server says that it runs another ({@link VersionList.release}).
+   */
   running?: string;
+  /** Why `opscrew-<env>` doesn't say what runs, or that nobody could check, in one sentence. */
+  release?: string;
   /** The digest `opscrew-<env>-previous` names, even when that image is not listed. */
   previous?: string;
 }
@@ -81,4 +87,6 @@ export interface VersionsContext {
   plan: DeployPlan;
   /** The environment's paths; `paths.environment` names it. */
   paths: ProjectPaths;
+  /** What it runs, given the digest `opscrew-<env>` names (default: that one). */
+  runs?: (label: string | undefined) => Promise<RunningRelease>;
 }

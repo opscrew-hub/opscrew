@@ -21,7 +21,9 @@ import {
   SEVERITY_RANK,
   tableCell,
 } from "@opscrew/secops";
-import { provisionedElsewhereHint, summarizeChecks } from "../shared";
+import { summarizeChecks } from "../shared";
+// From its own file: it is used while this one loads, before "../shared" has.
+import { provisionedElsewhereHint } from "../shared/server-record";
 
 /** Everything `SECURITY_REPORT.md` shows. All values must already be secret-free. */
 export interface SecurityReportInput {

@@ -19,6 +19,7 @@ import {
 } from "../promote/image";
 import { NOTHING_CHANGED, NOTHING as NOTHING_DEPLOYED } from "../promote/shared";
 import { ghcrPackage } from "../shared/github";
+import { type RunningRelease, releaseText } from "../shared/running-release";
 import type { LeftOutVersion, Version, VersionList, VersionsContext } from "./types";
 
 /** The most versions listed. */
@@ -98,7 +99,8 @@ function previousOf(
  *   checks an image.
  *
  * An image that fails a check is left out, with why. The marks: `running` from the
- * `opscrew-<env>` label, `previous` by {@link previousOf}.
+ * `opscrew-<env>` label, or the image `ctx.runs` says the server runs after its crash-loop
+ * rollback (#557); `previous` by {@link previousOf}.
  * @throws OpsCrewError `CREDENTIALS_INVALID` when GHCR refuses its token (the hint names
  * `OPSCREW_GHCR_READ_TOKEN`).
  */
@@ -208,7 +210,9 @@ export async function listVersions(
   // Run ids grow with each run; two runs may share a second.
   const versions = built.sort((a, b) => b.runId - a.runId).map(({ version }) => version);
 
-  const runningDigest = described.get(label)?.digest;
+  const labelled = described.get(label)?.digest;
+  const release = (await ctx.runs?.(labelled)) ?? { state: "labelled" as const };
+  const runningDigest = release.state === "other" ? release.digest : labelled;
   const previousDigest = described.get(`${label}-previous`)?.digest;
   const running = versions.find((version) => version.digest === runningDigest);
   if (running !== undefined) {
@@ -219,8 +223,23 @@ export async function listVersions(
     versions,
     leftOut,
     ...(runningDigest !== undefined ? { running: runningDigest } : {}),
+    ...(release.state === "labelled"
+      ? {}
+      : { release: releaseNote(environment, labelled, release) }),
     ...(previousDigest !== undefined ? { previous: previousDigest } : {}),
   };
+}
+
+/** What a version list and a rollback's approval say when the label alone doesn't tell what runs. */
+function releaseNote(
+  environment: string,
+  label: string | undefined,
+  release: Exclude<RunningRelease, { state: "labelled" }>,
+): string {
+  const text = releaseText(environment, label, release, shortDigest);
+  return release.state === "other"
+    ? `${text}.`
+    : `${text}: OpsCrew goes by the label opscrew-${environment}${label === undefined ? "" : `, ${shortDigest(label)}`}.`;
 }
 
 /** The newest versions and the oldest one still there, for a refusal. */

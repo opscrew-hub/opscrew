@@ -173,6 +173,7 @@ import {
 } from "../providers";
 import { type AgentGitHub, previewServerAgent } from "../provision/agent";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
+import type { ProvisionServices } from "../provision/types";
 import {
   adoptsServers,
   appMemoryMb,
@@ -199,6 +200,7 @@ import { githubClientFromToken } from "../shared/github";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
+import { releaseText, runningRelease } from "../shared/running-release";
 import type { OtherAppsServices } from "../shares/guard";
 import { firstAppSharedPorts } from "../shares/ports";
 import { vercelAdditions } from "./additions";
@@ -449,7 +451,12 @@ export interface RunDesignOptions extends PlacementOptions {
    * token). A promoted environment's design reads which image it and its source run when it has a
    * service its source no longer has.
    */
-  registry?: Pick<LocalRegistry, "taggedDigest">;
+  registry?: Pick<LocalRegistry, "taggedDigest" | "image">;
+  /**
+   * The shell of an environment's server, asked for the same when it has a crash-loop rollback
+   * (default: SSH).
+   */
+  remote?: ProvisionServices["remote"];
   /**
    * GitHub, for the scheduled check's cost: the repository's visibility, issues and the owner's
    * included Actions minutes (default: a client with the user's token; `null`: none, all unknown).
@@ -2537,7 +2544,7 @@ async function design(
     previous === undefined ||
     own.environment?.deploySource.from !== "promote"
       ? []
-      : await servicesToKeep(deps, previous, source, options.registry, warn);
+      : await servicesToKeep(deps, previous, source, options, warn);
   // The variables what runs fills (DATABASE_URL, REDIS_URL, CRON_SECRET, the moved SQLite
   // database's) follow the processes, services and SQLite the plan takes from its source, with
   // the kept services, not those designed from the code here.
@@ -3470,14 +3477,15 @@ function environmentPlan(
  * (FR-1539). They are kept while the environment does not run the source's image yet, since the
  * image it runs may still use them: GHCR's labels of the images each runs (`opscrew-<env>`, as
  * `opscrew promote` reads the source's) differ, or cannot be read (no token, no GitHub remote, a
- * refusal or a network error). Once both run the same image none is kept, so the plan no longer
+ * refusal or a network error), or a server says that its crash-loop rollback went back from the
+ * labelled one (#557). Once both run the same image none is kept, so the plan no longer
  * has them and provision asks before their data is deleted. Says which, and why.
  */
 async function servicesToKeep(
   deps: PhaseDeps,
   previous: DeployPlan,
   source: SharedPartsSource,
-  registry: Pick<LocalRegistry, "taggedDigest"> | undefined,
+  options: Pick<RunDesignOptions, "registry" | "remote">,
   warn: (text: string) => void,
 ): Promise<PlanService[]> {
   const theirs = new Set(source.plan.services.map((service) => service.name));
@@ -3490,9 +3498,28 @@ async function servicesToKeep(
   const it = one ? "it" : "them";
   let why = `${name} does not run ${from}'s image yet`;
   try {
-    const ghcr = registry ?? (await githubRegistry(deps));
+    const ghcr = options.registry ?? (await githubRegistry(deps));
     const own = await ghcr.taggedDigest(`opscrew-${name}`);
-    if (own !== undefined && own === (await ghcr.taggedDigest(`opscrew-${from}`))) {
+    /** The digest `environment` runs, given the one its label names. */
+    const runs = async (environment: string, label: string) => {
+      // The plans here are without their scaling, which says whether a controller may go back.
+      const paths = environmentPaths(deps.paths, environment);
+      const plan = await readArtifact("plan", paths.files.plan);
+      const release = await runningRelease(
+        { ...deps, paths },
+        plan,
+        options.remote === undefined ? {} : { remote: options.remote },
+        { label, repository: ghcr.image },
+      );
+      if (release.state === "other") return release.digest;
+      if (release.state === "labelled") return label;
+      throw new OpsCrewError("COMMAND_FAILED", releaseText(environment, label, release));
+    };
+    if (
+      own !== undefined &&
+      own === (await ghcr.taggedDigest(`opscrew-${from}`)) &&
+      (await runs(name, own)) === (await runs(from, own))
+    ) {
       deps.reporter.info(
         deps.redactor.redact(
           `The ${name} environment runs ${from}'s image now, so its plan drops ${services}, as ${from}'s did. \`opscrew provision --env ${name}\` removes ${it}, asking as usual before any data is deleted.`,
