@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, listText, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
+import { engineLabel } from "@opscrew/iac-engine";
 import { cloudTarget, runnerLabel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -8,6 +9,7 @@ import {
   giteaOf,
   headscaleOf,
   isCloudProvider,
+  isManagedCloudTarget,
   readDeployedPlan,
 } from "@opscrew/plan-schema";
 import { runAwsDestroy } from "../aws";
@@ -43,8 +45,16 @@ import {
   runnerRepository,
   serverRunnerName,
 } from "../runners";
-import { describeChanges, hasDeployment, planStop, refusalReason, serverAddress } from "../shared";
+import {
+  chooseEngine,
+  describeChanges,
+  hasDeployment,
+  planStop,
+  refusalReason,
+  serverAddress,
+} from "../shared";
 import { removeFirewalls } from "../shared/firewalls";
+import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { readPoolRecord } from "../shared/pool-record";
 import { extraCloudProviders, extraCloudServers } from "../shared/servers";
 import {
@@ -663,39 +673,44 @@ export async function runDestroy(
   return { ...result, remaining: [...result.remaining, acm] };
 }
 
+/**
+ * {@link runDestroy} of an app AWS, Azure or Google Cloud runs. Its state is as its provision wrote
+ * it, beside its files and without OpsCrew's passphrase.
+ */
+async function destroyAtCloud(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: DestroyOptions,
+): Promise<DestroyResult> {
+  const chosen = await chooseEngine(
+    deps,
+    options.engine ?? plan.infra.engine,
+    options.services?.engine,
+  );
+  deps.reporter.info(`Using ${engineLabel(chosen.info.name)} ${chosen.info.version}.`);
+  await requireOwnPlace(deps, plan, { command: "destroy", engine: chosen });
+  const input = { plan, engine: placedEngine(deps, plan, chosen) };
+  const { provider } = plan.target;
+  const { destroyed, planSummary, recordsLeft } =
+    provider === "aws"
+      ? await runAwsDestroy(deps, input)
+      : provider === "azure"
+        ? await runAzureDestroy(deps, input)
+        : await runGcpDestroy(deps, input);
+  return {
+    destroyed: destroyed ? planSummary.changes : [],
+    secretsRemoved: [],
+    remaining: [...recordsLeft],
+  };
+}
+
 /** {@link runDestroy} of the deployment of `plan`, by its target. */
 async function destroyDeployment(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: DestroyOptions,
 ): Promise<DestroyResult> {
-  if (plan.target.provider === "aws") {
-    const setup = await setupEngine(deps, plan, options);
-    const res = await runAwsDestroy(deps, { plan, engine: setup.engine });
-    return {
-      destroyed: res.destroyed ? res.planSummary.changes : [],
-      secretsRemoved: [],
-      remaining: [...res.recordsLeft],
-    };
-  }
-  if (plan.target.provider === "azure") {
-    const setup = await setupEngine(deps, plan, options);
-    const res = await runAzureDestroy(deps, { plan, engine: setup.engine });
-    return {
-      destroyed: res.destroyed ? res.planSummary.changes : [],
-      secretsRemoved: [],
-      remaining: [...res.recordsLeft],
-    };
-  }
-  if (plan.target.provider === "gcp") {
-    const setup = await setupEngine(deps, plan, options);
-    const res = await runGcpDestroy(deps, { plan, engine: setup.engine });
-    return {
-      destroyed: res.destroyed ? res.planSummary.changes : [],
-      secretsRemoved: [],
-      remaining: [...res.recordsLeft],
-    };
-  }
+  if (isManagedCloudTarget(plan.target)) return destroyAtCloud(deps, plan, options);
   const services = options.services ?? {};
   // 0. Never during a move: it has its own deletions (`opscrew retarget --finish` / `--abort`,
   // and `opscrew cloudflare move --finish` / `--abort` for a move to another Cloudflare account).

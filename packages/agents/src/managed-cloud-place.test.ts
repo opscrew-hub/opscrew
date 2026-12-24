@@ -14,6 +14,8 @@ import { runDestroy } from "./destroy";
 import { runDrift } from "./drift";
 import { runProvision } from "./provision";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
+import { rotateEdgeOriginToken } from "./rotate/edge-origin-token";
+import { placedEngine } from "./shared/managed-place";
 import { takeSnapshot } from "./snapshot";
 import {
   CLOUD_FACTS,
@@ -47,21 +49,33 @@ const PLACES = {
   },
 } as const;
 
+/** The database the cloud runs for the app. */
+const DATABASE = {
+  database_host: "db.internal",
+  database_port: 5432,
+  database_name: "app",
+  database_user: "opscrew",
+  database_instance: "shop-api-prod-db",
+};
+
 type Cloud = keyof typeof PLACES;
 const CLOUDS = ["aws", "gcp"] as const;
 
 /** An app deployed on `id`; `half`: its first apply stopped before there was an output. */
 async function deployed(id: Cloud, options: ManagedCloudProjectOptions & { half?: true } = {}) {
   const { half, env, ...rest } = options;
-  const { outputs, attributes, account } = PLACES[id];
+  const { attributes, account } = PLACES[id];
+  const outputs = { ...DATABASE, ...PLACES[id].outputs };
   let accountId: string = account;
   const made = await managedCloudProject(id, {
     ...rest,
     env: { APP_SECRET: "the-users-own-value", ...env },
     edit: withAppSecret,
+    appServices: { database: { engine: "postgres" } },
     outputs: half ? { artifact_registry_repository: undefined } : outputs,
     cloud: {
       verifyCredentials: async () => ({ ok: true, accountId }),
+      storedSecrets: async ({ names }) => names,
       ...rest.cloud,
     },
   });
@@ -215,20 +229,45 @@ describe("an app on an AWS server (#540)", () => {
     }
     expect(deps.reporter.text()).not.toMatch(/GitHub/);
   });
+
+  it("keeps CloudFront's token when the credentials are another account's", async () => {
+    const { deps, plan, engine, signIn } = await deployed("aws", {
+      setFlags: ["compute=ec2-compose"],
+    });
+    if (plan.target.provider !== "aws") throw new Error("the plan is on AWS");
+    const edge = {
+      service: "cloudfront-acm",
+      why: "in front of the server",
+      alternatives: [],
+      monthlyCostUsd: 0,
+      config: {},
+    };
+    const components = { ...plan.target.components, edge };
+    const fronted: DeployPlan = { ...plan, target: { ...plan.target, components } };
+    signIn("444455556666");
+    const services = { engine: async () => engine };
+    const { message } = await stopOf(rotateEdgeOriginToken(deps, fronted, { services }));
+    expect(message).toMatch(/111122223333.*444455556666.*Nothing was changed/s);
+  });
 });
 
 describe("a Google Cloud project (#540)", () => {
-  it("named by its number in one place and its id in the other isn't another one", async () => {
+  it("named by its number in the state and its id in the plan isn't another one", async () => {
     const { deps, engine, services, change, plan } = await deployed("gcp");
     const { pins } = plan.target as { pins: Record<string, unknown> };
-    await change({ pins: { ...pins, projectId: "123456789012" } });
+    await change({ pins: { ...pins, projectId: "shop-project" } });
+    engine.outputs = {
+      ...engine.outputs,
+      artifact_registry_repository: "europe-west1-docker.pkg.dev/123456789012/images",
+    };
+    await writeManagedState(deps, plan, { outputs: engine.outputs });
     const plans = vi.spyOn(engine, "plan");
     await runProvision(deps, { services, planOnly: true });
-    // The one the app was made with: another form of its name would replace what runs.
-    expect(plans.mock.calls[0]?.[2]?.vars).toMatchObject({ project_id: "shop-project" });
-    expect(deps.reporter.text()).toMatch(/123456789012.*shop-project.*can't tell/s);
-    const flag = "pins.projectId=123456789012";
-    await expect(runDesign(deps, { setFlags: [flag] })).resolves.toBeDefined();
+    // The name the app was made with: another form of it would replace what runs.
+    expect(plans.mock.calls[0]?.[2]?.vars).toMatchObject({ project_id: "123456789012" });
+    expect(deps.reporter.text()).toMatch(/shop-project.*123456789012.*can't tell/s);
+    const setFlags = ["pins.projectId=shop-project"];
+    await expect(runDesign(deps, { setFlags })).resolves.toBeDefined();
   });
 
   it("comes from the terminal only while neither the plan nor the state names one", async () => {
@@ -269,7 +308,6 @@ describe.skipIf(real === undefined).each(CLOUDS)("a real plan of %s's variables 
     for (const file of ["terraform.tfvars.json", "z.auto.tfvars.json"]) {
       await writeFile(join(root, file), JSON.stringify(wrong));
     }
-    const { placedEngine } = await import("./shared/managed-place");
     if (real === undefined) throw new Error("no engine");
     const engine = placedEngine(deps, plan, real);
     const file = join(deps.paths.root, "real.tfplan");

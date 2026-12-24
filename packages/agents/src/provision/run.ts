@@ -193,6 +193,7 @@ import {
 } from "../shared/deploy-pause";
 import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
+import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
   appMemoryMb,
@@ -4027,6 +4028,8 @@ async function provisionManagedCloud(
   options: RunProvisionOptions,
 ): Promise<ProvisionResult> {
   let plan = designed;
+  const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
   // GitHub variables and secrets need: without it they are the first app's.
   const key = deps.paths.app;
@@ -4050,7 +4053,7 @@ async function provisionManagedCloud(
   }
   const githubRepo = owner && repo ? `${owner}/${repo}` : `owner/${plan.app.name}`;
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
-  const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  const engine = placedEngine(deps, plan, chosen);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // An ec2-compose host deploys as OpsCrew's servers do (#87): where its deploy secrets live (a
   // GitHub environment, created when missing, or repository secrets) is settled before anything is

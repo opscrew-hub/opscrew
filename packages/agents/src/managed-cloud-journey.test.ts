@@ -975,8 +975,10 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
       const { deps, engine, provision, env } = await from0217(runs, {});
       await runDesign(deps, {});
       Object.assign(env, { APP_SECRET });
-      engine.resources = engine.resources.filter((address) => !/service\.app$/.test(address));
+      const held = [...engine.resources];
+      engine.resources = held.filter((address) => !/service\.app$/.test(address));
       await provision();
+      engine.resources = held;
       expect(approvalOf(deps)).toMatch(
         /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s,
       );

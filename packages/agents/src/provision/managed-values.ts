@@ -154,6 +154,11 @@ export interface GatherManagedValues {
   runs?: { computeKind: string; workers?: readonly string[] };
   /** What it has there: none of the plan's variables may get lost, or replaced without a word. */
   running?: RunningVariables | undefined;
+  /**
+   * The state has no service that runs the app, though an apply came before: someone deleted it, or
+   * that apply stopped halfway.
+   */
+  gone?: boolean;
   /** What the next deploy replaces where the app runs, when OpsCrew can't see what that has. */
   replaced?: string;
   /** The app's own address among the infrastructure's outputs, with its scheme. */
@@ -361,7 +366,12 @@ export async function gatherManagedValues(
   };
   /** The settings of a database or Redis the terminal names, where nothing else can say. */
   const ofOwn = new Set(own.flatMap((one) => (one.typed ? variablesOf[one.service] : [])));
-  const full = withManagedServices(plan, managedPlanServices(connected, facts));
+  const needless = needlessNames(plan, facts, {
+    own: own.flatMap(({ service }) => variablesOf[service]),
+    has: (name) => has.includes(name) || running.includes(name) || Boolean(deps.env[name]),
+  });
+  const asked = { ...plan.app, env: plan.app.env.filter(({ name }) => !needless.has(name)) };
+  const full = withManagedServices({ ...plan, app: asked }, managedPlanServices(connected, facts));
   // A plain variable of the terminal (HOME, NODE_ENV) is the terminal's, not the app's. The
   // settings that choose a service (Laravel's) choose the one that stays, too.
   const both = { services: managedPlanServices(managed, facts) };
@@ -456,6 +466,24 @@ export async function gatherManagedValues(
           ),
           ...removedVariablesText(input.running),
         ]),
+    ...(input.gone === true
+      ? goneText(
+          plan.app.env
+            .filter(({ name, source }) => {
+              const known = has.includes(name) || record?.app[name] !== undefined;
+              const fresh = assembled.values.app[name] !== undefined && source !== "user";
+              return (
+                !known &&
+                !said.has(name) &&
+                !deps.env[name] &&
+                variables.some((one) => one.name === name) &&
+                (fresh || defaulted.includes(name))
+              );
+            })
+            .map(({ name }) => name),
+          input.again,
+        )
+      : []),
     ...(left === undefined ? [] : [left]),
     ...(input.replaced === undefined ? [] : [replacedText(input.replaced, defaulted)]),
   ];
@@ -606,6 +634,38 @@ export async function gatherManagedValues(
       };
     },
   };
+}
+
+/**
+ * The addresses only the plan's own database or cache would fill, for an app that keeps its own and
+ * doesn't read them: `DATABASE_URL` beside the `DB_HOST` it does read. `own` are the variables of
+ * the services it keeps.
+ */
+function needlessNames(
+  plan: Pick<DeployPlan, "app">,
+  facts: ProjectFacts | undefined,
+  input: { own: readonly string[]; has: (name: string) => boolean },
+): ReadonlySet<string> {
+  if (facts === undefined) return new Set();
+  const reads = new Set([
+    ...facts.envVars.map(({ name }) => name),
+    ...facts.services.flatMap(({ variable }) => variable ?? []),
+  ]);
+  return new Set(
+    plan.app.env
+      .filter(({ name, source }) => source === "derived" && input.own.includes(name))
+      .map(({ name }) => name)
+      .filter((name) => !reads.has(name) && !input.has(name)),
+  );
+}
+
+/** What went with a service that is no longer in the state; nothing when the store has it all. */
+function goneText(names: readonly string[], again: string): string[] {
+  if (names.length === 0) return [];
+  const one = names.length === 1;
+  return [
+    `The infrastructure's state has no service that runs the app. If the app ran on one, what was set there by hand is gone with it: ${listText(names)} ${one ? "gets OpsCrew's value, or the default" : "get OpsCrew's values, or the defaults"} in the code. For the app's old ${one ? "value" : "values"}, such as the address of its own database, set ${one ? "it" : "them"} in this terminal and run \`${again}\` again.`,
+  ];
 }
 
 /** What `opscrew analyze` found of the app, if it ran. */

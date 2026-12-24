@@ -47,6 +47,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { nothingToDestroy } from "../shared/managed-place";
 import { isWordPressSite } from "../shared/wordpress-site";
 import {
   type AwsPluginOptions,
@@ -873,7 +874,7 @@ export async function runAwsDestroy(
   });
 
   if (planSummary.changes.length === 0) {
-    deps.reporter.info("No AWS resources to destroy.");
+    await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
   // The outputs that name the domain's records, read before the destroy removes them.
