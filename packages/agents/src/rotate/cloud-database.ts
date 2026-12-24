@@ -149,6 +149,7 @@ export async function rotateCloudDatabase(
         waiting: [],
         password: { user: database.user, instance: database.instance, password },
       }),
+      keep: async () => undefined,
       record: async (written) => {
         await recordManagedValues(deps, plan, written);
       },

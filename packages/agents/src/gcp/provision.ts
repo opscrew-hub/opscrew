@@ -56,7 +56,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
-import { managedPlace, requireSamePlace } from "../shared/managed-place";
+import { placeOf } from "../shared/managed-place";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -237,16 +237,10 @@ export async function runGcpProvision(
   const { region } = target;
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   const outputs = await previousOutputs(options.engine, infraDir, deps.env);
-  const place = await managedPlace(deps.paths, plan, outputs);
-  // OpenTofu takes the project from this variable over the design's.
-  const named = deps.env.TF_VAR_project_id || target.pins.projectId;
-  await requireSamePlace(deps, plan, place, {
-    region,
-    ...(named === undefined ? {} : { account: named }),
-  });
   const plugin = await loadGcpPlugin(deps, options);
   // The app's own project, whatever GOOGLE_CLOUD_PROJECT names in this terminal.
-  const connector = resolveGcpConnector(plugin, inProject(deps, place.account ?? named), options);
+  const { account } = await placeOf(deps, plan, outputs);
+  const connector = resolveGcpConnector(plugin, inProject(deps, account), options);
 
   deps.reporter.step("Verifying Google Cloud credentials");
   const identity = await connector.verifyCredentials();
@@ -264,7 +258,15 @@ export async function runGcpProvision(
     ? CLOUD_RUN
     : undefined;
   const running = await beforeChanges(deps, () =>
-    runningVariables(deps, { plan, connector, engine: options.engine, region, runs, again }),
+    runningVariables(deps, {
+      plan,
+      connector,
+      engine: options.engine,
+      region,
+      runs,
+      stored: connector,
+      again,
+    }),
   );
   // OpsCrew 0.2.17 gave a server's app no settings: the user put them on the server by hand. An
   // apply that stopped halfway may have made the mark, and says so on this computer.
@@ -285,6 +287,10 @@ export async function runGcpProvision(
       unread: async () => earlierServer,
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
       running,
+      gone:
+        runs === undefined &&
+        Object.keys(outputs).length > 0 &&
+        !held.some((address) => address.startsWith("google_compute_instance.")),
       ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
       appUrl: gcpAppUrl,
       planOnly: options.planOnly === true,
@@ -463,6 +469,7 @@ export async function runGcpProvision(
     allowDestroy: planSummary.hasDestroy,
   });
 
+  await values.keep();
   deps.reporter.step("Applying approved GCP plan");
   await keepEarlierServer(deps, earlierServer);
   const applyResult = await options.engine.apply(

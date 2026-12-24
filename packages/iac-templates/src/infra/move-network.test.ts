@@ -13,7 +13,7 @@ import { testCloudflare, testContext } from "../__fixtures__/plans";
 import type { RenderedFile } from "../types";
 import { splitPlan, type TestExtraServer, testWireGuardKey } from "./__fixtures__/servers";
 import { type SideName, sideTarget } from "./__fixtures__/sides";
-import { MOVE_LAYOUTS, type MoveLayoutName, moveLayout, renderInfra } from "./index";
+import { lostLayout, MOVE_LAYOUTS, type MoveLayoutName, moveLayout, renderInfra } from "./index";
 
 type Side = Exclude<SideName, "portainer">;
 
@@ -194,8 +194,8 @@ describe("extra servers on the new side's provider (Hetzner app plus DigitalOcea
   it("finish: the root's key and tag go to the new Droplet, and the root is the final one", () => {
     const main = mainOf(render(plan, "finish"));
     expect(moves(main)).toEqual([
-      "digitalocean_ssh_key.deploy -> module.server.digitalocean_ssh_key.deploy[0]",
-      "digitalocean_tag.app -> module.server.digitalocean_tag.app[0]",
+      "digitalocean_ssh_key.deploy -> module.server.digitalocean_ssh_key.deploy",
+      "digitalocean_tag.app -> module.server.digitalocean_tag.app",
     ]);
     expect(resources(main)).toEqual([]);
     const finalMain = mainOf(render(final));
@@ -233,6 +233,35 @@ describe("a move to the user's own server with a Hetzner db", () => {
       "module.server_previous.hcloud_ssh_key.deploy[0] -> hcloud_ssh_key.deploy",
     ]);
     expect(moduleOf(main, "server_db")).toBe(moduleOf(mainOf(render(final)), "server_db"));
+  });
+});
+
+describe("a lost server's key and tag stay for the extra servers on its provider (105)", () => {
+  const lostMain = (from: Side, to: Side, servers: readonly TestExtraServer[]) => {
+    const { before, plan, final } = moving(from, to, servers);
+    const layout = lostLayout(before.target, plan.target);
+    const main = mainOf(renderInfra(plan, testContext({ cloudflare: testCloudflare(), layout })));
+    return { main, final: mainOf(render(final)) };
+  };
+
+  it("to another provider: they move from where the server never was renamed to the root", () => {
+    const { main, final } = lostMain("digitalocean", "hetzner", [
+      { name: "db", provider: "digitalocean" },
+    ]);
+    expect(moves(main)).toEqual([
+      "module.server.digitalocean_ssh_key.deploy[0] -> digitalocean_ssh_key.deploy",
+      "module.server.digitalocean_tag.app[0] -> digitalocean_tag.app",
+    ]);
+    expect(resources(main)).toEqual(resources(final));
+    expect(moduleOf(main, "server_db")).toBe(moduleOf(final, "server_db"));
+  });
+
+  it("on the same provider: they stay in the app's server module, where a root one goes back to", () => {
+    const { main, final } = lostMain("hetzner", "hetzner", [{ name: "db", provider: "hetzner" }]);
+    expect(moves(main)).toEqual(["hcloud_ssh_key.deploy -> module.server.hcloud_ssh_key.deploy"]);
+    expect(resources(main)).toEqual([]);
+    expect(moduleOf(main, "server")).toBe(moduleOf(final, "server"));
+    expect(moduleOf(main, "server_db")).toBe(moduleOf(final, "server_db"));
   });
 });
 

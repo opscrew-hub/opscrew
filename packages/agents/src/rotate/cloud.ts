@@ -24,6 +24,7 @@ import {
   notOnManagedCloud,
   refuseOnCloud,
 } from "../shared/managed-cloud";
+import { requireOwnPlace } from "../shared/managed-place";
 import { isAppName } from "./app-values";
 import { forgetCloudCandidates, newCloudValue } from "./cloud-candidates";
 import {
@@ -110,6 +111,7 @@ export async function rotateCloudAppSecrets(
   const keepsOld = options.undo !== true && options.dropPrevious !== true;
   if (isCloudHost(plan) && database && keepsOld) {
     const { engine } = options;
+    await requireOwnPlace(deps, plan, { command: `rotate ${CLOUD_DATABASE}` });
     return rotateHostDatabase(deps, plan, engine === undefined ? {} : { engine });
   }
   if (isCloudHost(plan)) {
@@ -130,6 +132,7 @@ export async function rotateCloudAppSecrets(
   if (!(await managedDeployed(deps.paths, plan))) {
     throw await noManagedState(deps, plan, "OpsCrew can't tell whether the secrets exist there");
   }
+  await requireOwnPlace(deps, plan, { command: `rotate ${names.join(" ")}` });
   if (database) {
     const { engine } = options;
     return rotateCloudDatabase(deps, plan, { flags, ...(engine === undefined ? {} : { engine }) });

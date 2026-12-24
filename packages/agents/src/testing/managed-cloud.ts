@@ -31,6 +31,7 @@ import { runGcpDesign } from "../gcp/design";
 import { loadGcpPlugin } from "../gcp/loader";
 import { runGcpProvision } from "../gcp/provision";
 import type { ProvisionServices } from "../provision/types";
+import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { createTestPhaseDeps, type TestPhaseDeps, type TestPhaseDepsOptions } from "./deps";
 
 /** The managed clouds, for a test per cloud. */
@@ -215,8 +216,11 @@ export function withAppSecret(plan: DeployPlan): DeployPlan {
   return { ...plan, app: { ...plan.app, env: [...env, secret] } };
 }
 
-/** `opscrew provision` of `plan` on `id` as the command runs it: it gathers the app's values. */
-export function provisionWithValues(
+/**
+ * `opscrew provision` of `plan` on `id` as the command runs it: it checks where the app runs, then
+ * gathers the app's values.
+ */
+export async function provisionWithValues(
   id: ManagedCloudProviderId,
   deps: TestPhaseDeps,
   input: {
@@ -227,7 +231,10 @@ export function provisionWithValues(
   },
 ) {
   const { services = {}, ...rest } = input;
-  const options = { ...rest, githubRepo: "acme/shop", valueServices: services };
+  const { plan } = input;
+  await requireOwnPlace(deps, plan, { command: "provision", engine: input.engine });
+  const engine = placedEngine(deps, plan, input.engine);
+  const options = { ...rest, engine, githubRepo: "acme/shop", valueServices: services };
   return id === "aws"
     ? runAwsProvision(deps, options)
     : id === "azure"

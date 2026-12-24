@@ -294,6 +294,17 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   server at a cloud provider is billed until the move is finished. `opscrew_status` (or
   `npx opscrew status`) shows where a move stands; while it is in progress, design, provision and
   drift stop with the commands to continue, finish or abort it, so pass those on to the user.
+- **A server that is gone for good.** Terminal-only too. First ask whether the provider has a backup or
+  a snapshot of the whole server: restoring that in its console loses the least. Otherwise the user
+  runs `npx opscrew retarget --to <target> --server-lost app` (the same provider is fine), with
+  `--key-file <age key file>` when the app has encrypted copies off the server: it sets the app up on
+  a new server and brings the newest copy back. A server OpsCrew created must be deleted in its
+  provider's console first; one that still answers is refused. Without a copy, each part starts
+  empty, and the user names each with `--empty <part>`: never suggest that before saying the data is
+  lost for good. A database with a standby on another server moves there first
+  (`npx opscrew db promote`). For another server of the app than its own, the user takes it out of
+  `opscrew/plan.yaml` and runs `npx opscrew provision --server-lost <name>`. Never add
+  `--confirm-off <name>` yourself: it is the user's word that a machine isn't theirs any more.
 - **Moving the app to another Cloudflare account.** When the user wants the app's zone in another
   Cloudflare account (a new account of their own, or a company's), the app stays where it runs and
   only its Cloudflare pieces move. It is terminal-only on purpose, with no tool: every approval and

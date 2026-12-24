@@ -26,6 +26,7 @@ import {
   isCloudProvider,
   isCloudTarget,
   monitoringServerName,
+  targetArch,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { checkReachesOverSsh, renderedCheckKeyLine } from "../check/provision";
@@ -33,6 +34,7 @@ import { checkServerEntries } from "../check/servers";
 import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { setupFeeOf } from "../design/cost";
+import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, onWorkflowBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { imageInputs } from "../promote/redeploy";
@@ -73,10 +75,14 @@ import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
 import { oldSideTarget, previousCloud } from "./layouts";
+import { isLostMove, lostImage, newSideExists, requireStillLost, rolledBackTo } from "./lost";
+import { endLostLeftovers } from "./lost-leftovers";
+import { beforeLostPlan, lostPlanCheck, requireServerCreated } from "./lost-plan";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
-import { type PlanSession, planBounded, planThenApply } from "./plans";
+import { type PendingPlan, type PlanSession, planBounded, planThenApply } from "./plans";
 import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
+import { sameAddress } from "./servers";
 import {
   auditMove,
   auditStep,
@@ -93,28 +99,33 @@ import {
   useLayout,
   withApply,
 } from "./session";
-import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
+import { composeProject, moveSide, placeWords, sideTarget, sideWords } from "./sides";
 import type { MoveSide } from "./sides/types";
-import { ABORT_COMMAND, approveCommand, providerWords, RUN_COMMAND } from "./texts";
+import { ABORT_COMMAND, approveCommand, managedDns, providerWords, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
-import { copiesData } from "./window";
+import { copiesData, stepBefore } from "./window";
 
 const WORKFLOW_WAIT_MS = 30 * 60_000;
 
-/** A non-interactive run stopped before an apply: the plan's hash and the command that applies it. */
+/**
+ * A non-interactive run stopped before an apply: the plan's hash and the command that applies it,
+ * with `flags` and those the plan itself asks for.
+ */
 export function pendingStop(
   session: Pick<MoveSession, "plan" | "command">,
-  planHash: string,
+  plan: string | PendingPlan,
   flags: readonly string[] = [],
   before: readonly string[] = [],
 ): RetargetResult {
+  const { planHash, flags: named = [] } = typeof plan === "string" ? { planHash: plan } : plan;
+  const all = flags.includes("--confirm") ? flags : [...named, ...flags];
   return {
     step: moveOf(session).step,
     done: false,
     pendingPlanHash: planHash,
     next: [
       ...before,
-      `Review the plan above, then run \`${approveCommand(session.command, planHash, flags)}\` to apply it and continue.`,
+      `Review the plan above, then run \`${approveCommand(session.command, planHash, all)}\` to apply it and continue.`,
     ],
   };
 }
@@ -132,19 +143,32 @@ export function appliesNow(session: Pick<PlanSession, "approve" | "deps">, hash:
   return session.deps.interactive;
 }
 
+/** True once a move off a lost server (105) can only go forward: `--abort` refuses from there. */
+function onlyForward(session: Pick<MoveSession, "plan">): boolean {
+  return isLostMove(session) && !stepBefore(moveOf(session).step, "created");
+}
+
 const DRIFT_HINT = `The infrastructure no longer matches what OpsCrew applied. Run \`${ABORT_COMMAND}\` to undo the move, then \`opscrew drift\` to see the differences and \`opscrew provision\` to bring them back in line, and start the move again.`;
+
+/** The same with the old server lost, when nothing needs it to go back. */
+const LOST_DRIFT_HINT = `\`${ABORT_COMMAND}\` still undoes the move while no new server exists.`;
 
 /**
  * Step 2: the moves-only plan that renames a cloud old side's server to `module.server_previous`.
- * Any other old side is an address in the move's root, with nothing to rename: the step is
- * recorded with no plan.
+ * Any other old side is an address in the move's root, and a lost one keeps its name there: the
+ * step is recorded with no plan.
  */
 export async function renameStep(session: MoveSession): Promise<RetargetResult | undefined> {
   const { deps } = session;
   const move = moveOf(session);
-  if (!isCloudProvider(move.from.target.provider)) {
+  const lost = isLostMove(session);
+  if (!isCloudProvider(move.from.target.provider) || lost) {
     await saveMove(session, { ...move, step: "renamed" });
-    await auditStep(session, "renamed", "nothing to rename: the old side is no server module");
+    await auditStep(
+      session,
+      "renamed",
+      `nothing to rename: the old side is ${lost ? "lost" : "no server module"}`,
+    );
     return undefined;
   }
   // The bucket the move takes along is renamed first in its own root's state.
@@ -167,8 +191,9 @@ export async function renameStep(session: MoveSession): Promise<RetargetResult |
     notes: [
       `This only renames the current ${old.noun} from module.server to module.server_previous in OpsCrew's infrastructure state, so that the new server can take its place. Nothing changes in your cloud.`,
     ],
+    costDelta: null,
   });
-  if (outcome.kind === "pending") return pendingStop(session, outcome.planHash);
+  if (outcome.kind === "pending") return pendingStop(session, outcome);
   if (outcome.kind === "unchanged") {
     deps.reporter.info("The infrastructure state already uses the move's names.");
   }
@@ -244,33 +269,69 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   const fresh = providerWords(moveProvider(session.plan.target));
   const old = sideWords(move.from.target, "old");
   deps.reporter.step(`Creating the new ${fresh.noun} on ${fresh.name}`);
-  const files = await useLayout(session, "both");
+  const lost = isLostMove(session);
+  // With the old side lost, the app's records point at the new server from its creation.
+  const files = await useLayout(session, lost ? "finish" : "both");
+  const { domain } = session.plan.dns;
+  const made = !lost || (await newSideExists(session));
+  if (!made) await beforeLostPlan(session);
+  // What a lost server OpsCrew created left at its provider goes with this plan.
+  const leaves = lost && isCloudProvider(move.from.target.provider);
   const outcome = await planThenApply(session, {
     action: "create",
     files,
-    check: planBounded({
-      lead: "The plan for the new server would also change, replace or delete what is already running, so OpsCrew stopped. Nothing was changed.",
-      change: (c) =>
-        c.action !== "delete" &&
-        c.action !== "replace" &&
-        !c.address.startsWith("module.server_previous."),
-      // State moves change nothing that runs.
-      move: () => true,
-      hint: DRIFT_HINT,
-    }),
+    // The approval may have waited: the old server must still be gone right before the apply.
+    ...(lost ? { beforeApply: () => requireStillLost(session) } : {}),
+    check: lost
+      ? lostPlanCheck(session, made, LOST_DRIFT_HINT)
+      : planBounded({
+          lead: "The plan for the new server would also change, replace or delete what is already running, so OpsCrew stopped. Nothing was changed.",
+          change: (c) =>
+            c.action !== "delete" &&
+            c.action !== "replace" &&
+            !c.address.startsWith("module.server_previous."),
+          // State moves change nothing that runs.
+          move: () => true,
+          hint: DRIFT_HINT,
+        }),
     notes: [
-      `This creates the new ${fresh.noun} on ${fresh.name} next to ${old}; your app keeps running there.`,
-      `The new ${fresh.noun} is billed until the move is finished or aborted: about ${formatMoney(session.plan.cost.monthly)} per month extra while both run.`,
+      ...(lost
+        ? [
+            `This creates the new ${fresh.noun} on ${fresh.name} in place of ${old}, which is lost. Nothing on ${old} is asked or changed.`,
+            ...(leaves
+              ? [
+                  `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key. No server, volume or snapshot is deleted there.`,
+                ]
+              : []),
+            ...(managedDns(session.plan)
+              ? [
+                  `It points ${domain} at the new ${fresh.noun} too; the app answers there once OpsCrew has deployed it.`,
+                ]
+              : []),
+            `The new ${fresh.noun} costs about ${formatMoney(session.plan.cost.monthly)} per month from its creation on. Once it exists, the move can't be aborted any more.`,
+          ]
+        : [
+            `This creates the new ${fresh.noun} on ${fresh.name} next to ${old}; your app keeps running there.`,
+            `The new ${fresh.noun} is billed until the move is finished or aborted: about ${formatMoney(session.plan.cost.monthly)} per month extra while both run.`,
+          ]),
       // Backups only the provider's order page prices are not in that price (Contabo's).
       ...orderPageProviders([session.plan.target]).map((provider) =>
         orderPageBackupsText(provider, "that price"),
       ),
-      `Then OpsCrew deploys the app there with the deploy workflow and keeps its web server (${EDGE_PROXIES[edgeProxy(session.plan)].label}) stopped until traffic is switched to it.`,
+      `Then OpsCrew deploys the app there with the deploy workflow and keeps its web server (${EDGE_PROXIES[edgeProxy(session.plan)].label}) stopped until ${lost ? "the app runs" : "traffic is switched to it"}.`,
     ],
     // `opscrew design` refuses during a move: another size means aborting and starting again.
-    redesignHint: `Run \`${ABORT_COMMAND}\` (your app keeps running on ${old}), then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --option <id>\`. Nothing that was already created is removed until you abort.`,
+    redesignHint: lost
+      ? `Run \`${ABORT_COMMAND}\`, then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --server-lost ${APP_SERVER} --option <id>\`. The abort removes what was already created.`
+      : `Run \`${ABORT_COMMAND}\` (your app keeps running on ${old}), then start the move again and pick another option: \`${RUN_COMMAND} --to ${moveProvider(session.plan.target)} --option <id>\`. Nothing that was already created is removed until you abort.`,
   });
-  if (outcome.kind === "pending") return pendingStop(session, outcome.planHash);
+  if (outcome.kind === "pending") {
+    return pendingStop(session, outcome, [
+      ...(leaves ? ["--confirm", session.plan.app.name] : []),
+      ...(session.confirmedOff === true ? ["--confirm-off", APP_SERVER] : []),
+    ]);
+  }
+  if (!made && outcome.kind === "unchanged") requireServerCreated(session, []);
   // The new server is the one on the new provider (a move between clouds changes the provider).
   const next = serverOfProvider(outcome.outputs, moveProvider(session.plan.target));
   if (next === undefined) {
@@ -279,6 +340,11 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
       `The new ${fresh.noun}'s address is unknown after the apply.`,
       { hint: `Run \`${RUN_COMMAND}\` again; it reads the address from the infrastructure state.` },
     );
+  }
+  // A provider may give the lost server's address again: its host key there is another one now.
+  const { from, next: known } = session.servers;
+  if (lost && known === undefined && from !== undefined && sameAddress(from, next.address)) {
+    await forgetHostKeys(deps, [from.ipv4, from.ipv6]);
   }
   // The address goes to OpsCrew's local state, never into opscrew/plan.yaml.
   await recordNewServer(session, next.address);
@@ -333,6 +399,8 @@ export async function prepareStep(
   // The version the new side starts with, before anything is created for it.
   await firstDeployInputs(session, "Nothing was created on the new side.");
   await promotionToEnd(session, "Nothing was created on the new side.");
+  // A cloud server's plan asks right before its apply; the user's own new side is asked for here.
+  if (!isCloudProvider(session.plan.target.provider)) await requireStillLost(session);
   const stop = await newSide(session, options).prepare(session);
   if (stop !== undefined) return stop;
   if (moveOf(session).step === "created") return undefined;
@@ -347,7 +415,9 @@ export async function prepareStep(
 
 /** How to undo the move, for a hint, once it did something. */
 function undoesHint(session: MoveSession): string {
-  return moveOf(session).step === "started" ? "" : `; \`${ABORT_COMMAND}\` undoes the move`;
+  return moveOf(session).step === "started" || onlyForward(session)
+    ? ""
+    : `; \`${ABORT_COMMAND}\` undoes the move`;
 }
 
 /**
@@ -356,6 +426,7 @@ function undoesHint(session: MoveSession): string {
  * same version on both sides. `outcome` ends the refusal: what OpsCrew did not do.
  */
 async function runningImage(session: MoveSession, outcome: string): Promise<string> {
+  if (isLostMove(session)) return lostImage(session, outcome);
   const old = moveSide(session, "old");
   const docker = await old.docker(session);
   try {
@@ -384,7 +455,8 @@ async function runningImage(session: MoveSession, outcome: string): Promise<stri
  * The inputs of the new side's first deploy with the workflow: none for an environment that
  * follows a branch, which builds it. One that takes only promotions builds nothing, so it gets the
  * image the old side runs ({@link imageInputs}); none for a Portainer, whose stacks are applied
- * with that image. Read-only: the move asks it before it starts, creates or stores anything.
+ * with that image. A lost server's app that was rolled back starts with that version too, which its
+ * workflow deploys while the rollback's pause stays. Read-only: the move asks it before it starts, creates or stores anything.
  * `unchanged` ends its refusals.
  */
 export async function firstDeployInputs(
@@ -392,7 +464,10 @@ export async function firstDeployInputs(
   unchanged: string,
 ): Promise<Record<string, string>> {
   const { deps, plan, github } = session;
-  if (followsBranch(plan) || plan.target.provider === "portainer") return {};
+  if (plan.target.provider === "portainer") return {};
+  // A rolled-back app starts with the version it was rolled back to (105).
+  const pinned = isLostMove(session) && (await rolledBackTo(session)) !== undefined;
+  if (followsBranch(plan) && !pinned) return {};
   const environment = deps.paths.environment;
   const image = await runningImage(
     session,
@@ -406,7 +481,10 @@ export async function firstDeployInputs(
     {
       where: sideWords(moveOf(session).from.target, "old"),
       unchanged,
-      hint: `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
+      newMachine: pinned,
+      hint: isLostMove(session)
+        ? `Choose a new side with the processor of the lost server (${targetArch(moveOf(session).from.target)}), which the app's version is built for, and check that its image is still on GitHub. Then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`
+        : `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
     },
   );
 }
@@ -427,13 +505,7 @@ async function ownKnownHosts(
   login: { host: string; port: number },
   host: string,
 ): Promise<string> {
-  const pinned = knownHostsName(login.host, login.port);
-  const text = (await readTextIfExists(session.deps.paths.files.knownHosts)) ?? "";
-  const lines = text
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/))
-    .filter(([names]) => names?.split(",").includes(pinned))
-    .map(([, type, key]) => `${knownHostsName(host, login.port)} ${type} ${key}`);
+  const lines = await pinnedLines(session, login.host, login.port, host);
   if (lines.length === 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -444,14 +516,44 @@ async function ownKnownHosts(
   return `${lines.join("\n")}\n`;
 }
 
+/** The known_hosts lines pinned for `pinned` on `port`, named for `host`; empty without any. */
+async function pinnedLines(
+  session: MoveSession,
+  pinned: string,
+  port: number,
+  host: string,
+): Promise<string[]> {
+  const name = knownHostsName(pinned, port);
+  const text = (await readTextIfExists(session.deps.paths.files.knownHosts)) ?? "";
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([names]) => names?.split(",").includes(name))
+    .map(([, type, key]) => `${knownHostsName(host, port)} ${type} ${key}`);
+}
+
+/** `lines` as the secret takes them: it is never empty, and without a key no deploy connects. */
+const known = (lines: readonly string[]): string =>
+  `${lines.length === 0 ? "# OpsCrew has no host key of this server" : lines.join("\n")}\n`;
+
 /**
  * Where the deploy workflow reaches the `which` side over SSH: a cloud server at its address with
  * its host key pinned (or checked) now, the user's own server at its public address on its
- * login's port, with the key confirmed at its inspection.
+ * login's port, with the key confirmed at its inspection. An old side that is given up (105) can't
+ * be asked for its key: the one OpsCrew has is stored, so that a push no longer deploys to the new
+ * side, which goes.
  */
 async function secretsReach(session: MoveSession, which: MoveServer): Promise<SecretsReach> {
   const target = which === "new" ? session.plan.target : moveOf(session).from.target;
   const address = serverOf(session, which);
+  const gone = which === "old" && session.gaveUp !== undefined;
+  if (gone && isCloudProvider(target.provider)) {
+    return {
+      host: address.ipv4,
+      port: 22,
+      knownHosts: known(await pinnedLines(session, address.ipv4, 22, address.ipv4)),
+    };
+  }
   if (isCloudProvider(target.provider)) {
     const pinned = await pinHost(session, address.ipv4, target.provider);
     return { host: address.ipv4, port: 22, knownHosts: pinned.knownHostsLines };
@@ -470,7 +572,9 @@ async function secretsReach(session: MoveSession, which: MoveServer): Promise<Se
   return {
     host: address.ipv4,
     port: login.port,
-    knownHosts: await ownKnownHosts(session, login, address.ipv4),
+    knownHosts: gone
+      ? known(await pinnedLines(session, login.host, login.port, address.ipv4))
+      : await ownKnownHosts(session, login, address.ipv4),
   };
 }
 
@@ -840,7 +944,13 @@ async function deployFilesProposal(
   if (proposal.kind === "merged") return undefined;
   const differs = changed
     ? `The deploy files for ${words} differ from those on ${proposal.branch}`
-    : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which would run the release command and start the app on ${words} before the move copies its data there`;
+    : `The deploy workflow on ${proposal.branch} is an earlier OpsCrew's, which ${
+        isLostMove(session) && !copiesData(plan)
+          ? `checks the app through its address, where ${words} may not answer yet`
+          : `would run the release command and start the app on ${words} before ${isLostMove(session) ? "its data is back" : "the move copies its data"} there`
+      }`;
+  // The restore of a lost server's copy, right after the deploy, needs its key.
+  const next = move.lost?.restore === undefined ? RUN_COMMAND : `${RUN_COMMAND} --key-file <file>`;
   // A rollback's pin outlives a move to a Portainer, so merging alone deploys nothing there.
   const pause = promoted ? undefined : await readableDeployPause(session.github, plan);
   const { root, environment, app } = deps.paths;
@@ -855,13 +965,13 @@ async function deployFilesProposal(
       proposal.kind === "waiting"
         ? [
             `${differs}, and they are not merged yet: ${proposal.why.join(" ")}`,
-            `Once they are merged, run \`${RUN_COMMAND}\` again to deploy the app there and continue the move.`,
+            `Once they are merged, run \`${next}\` again to deploy the app there and continue the move.`,
           ]
         : [
             promoted
               ? `${differs}. ${proposal.merge}: the deploys stay paused for the database's promotion, so merging deploys nothing.`
               : `${differs}. ${proposal.merge}: ${merged}`,
-            `Then run \`${RUN_COMMAND}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move (\`${ABORT_COMMAND}\` undoes it).`,
+            `Then run \`${next}\` again to ${promoted ? "end that pause, " : ""}deploy the app there and continue the move${onlyForward(session) ? "" : ` (\`${ABORT_COMMAND}\` undoes it)`}.`,
           ],
   };
 }
@@ -888,6 +998,14 @@ export interface DeployRun {
  */
 function firstDeploy(session: MoveSession, inputs: Record<string, string>): DeployRun {
   const words = sideWords(session.plan.target, "new");
+  if (isLostMove(session)) {
+    return {
+      inputs,
+      purpose: `for ${words}`,
+      still: "Your app stays offline until this deploy succeeds. Nothing else changed.",
+      hint: `Open the run to see what failed and push a fix (deploys now go to ${words}), then run \`${RUN_COMMAND}\` again: it deploys again.`,
+    };
+  }
   return {
     inputs,
     purpose: `for ${words}`,
@@ -913,8 +1031,11 @@ export interface DispatchDeployWorkflowInput {
   readonly phase?: PhaseName | undefined;
   /** Command named in failure hint when dispatch/wait fails (default `RUN_COMMAND`). */
   readonly againCommand?: string | undefined;
-  /** Abort command named in failure hint when dispatch/wait fails (default `ABORT_COMMAND`). */
-  readonly abortCommand?: string | undefined;
+  /**
+   * Abort command named in failure hint when dispatch/wait fails (default `ABORT_COMMAND`); null
+   * when the move can't be undone any more.
+   */
+  readonly abortCommand?: string | null | undefined;
   /** Optional custom audit writer (defaults to `deps.audit.append` with `actor: "opscrew"`). */
   readonly recordAudit?:
     | ((entry: Omit<AuditInput, "actor" | "phase">) => Promise<void>)
@@ -932,7 +1053,8 @@ export async function dispatchAndWaitDeployWorkflow(
   const { api: githubApi, owner, repo } = input.github;
   const phase = input.phase ?? "retarget";
   const again = input.againCommand ?? RUN_COMMAND;
-  const abort = input.abortCommand ?? ABORT_COMMAND;
+  const abort = input.abortCommand === undefined ? ABORT_COMMAND : input.abortCommand;
+  const undo = abort === null ? "" : `, or \`${abort}\` to undo the move`;
   const recordAudit =
     input.recordAudit ??
     ((entry: Omit<AuditInput, "actor" | "phase">) =>
@@ -945,7 +1067,7 @@ export async function dispatchAndWaitDeployWorkflow(
     branch,
     digest: digest !== undefined,
     unchanged: how.still,
-    next: `Then run \`${again}\` again, or \`${abort}\` to undo the move.`,
+    next: `Then run \`${again}\` again${undo}.`,
   };
   await requireDeploysRun(deps, input.github, plan, paused);
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${branch}) ${how.purpose}`);
@@ -982,7 +1104,7 @@ export async function dispatchAndWaitDeployWorkflow(
       codeOf(error),
       deps.redactor.redact(`Running the deploy workflow failed: ${reasonOf(error)}. ${how.still}`),
       {
-        hint: `${hintOf(error)}Check the workflow in your repository's Actions tab, then run \`${again}\` again, or \`${abort}\` to undo the move.`,
+        hint: `${hintOf(error)}Check the workflow in your repository's Actions tab, then run \`${again}\` again${undo}.`,
       },
     );
   }
@@ -1018,7 +1140,7 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
     how,
     phase: "retarget",
     againCommand: RUN_COMMAND,
-    abortCommand: ABORT_COMMAND,
+    abortCommand: onlyForward(session) ? null : ABORT_COMMAND,
     recordAudit: (entry) => auditMove(session, entry),
   });
 }
@@ -1029,6 +1151,11 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
  */
 function deployedFile(session: Pick<MoveSession, "deps">): string {
   return join(session.deps.paths.stateDir, "retarget-deployed.json");
+}
+
+/** Makes the next run deploy the new side again: what its first deploy must start has changed. */
+export async function forgetDeployed(session: Pick<MoveSession, "deps">): Promise<void> {
+  await rm(deployedFile(session), { force: true });
 }
 
 /** True when the deploy workflow already deployed this move's new side. */
@@ -1078,6 +1205,9 @@ export async function deployStep(
     await saveMove(session, { ...moveOf(session), step: "renamed" });
     return { step: "renamed", done: false, next: [`Run \`${RUN_COMMAND}\` again.`] };
   }
+  // What an earlier command left when the server was lost: the new side exists now, and the deploy
+  // secrets below hold the values a rotation ends with.
+  if (isLostMove(session)) await endLostLeftovers(session);
   // The version it starts with, read before anything is stored: a promotion since the server was
   // created may have changed what the old side runs.
   const deployed = portainer || (await deployedInThisMove(session));
@@ -1122,7 +1252,12 @@ export async function deployStep(
     await storeDeploySecrets(session, "new");
   }
   if (promotion === undefined) {
-    const pending = await deployFilesStop(session, waits);
+    const pending = await deployFilesStop(
+      session,
+      // An earlier OpsCrew's workflow doesn't know the marker, and its check through the app's
+      // domain can only fail while that leads to a lost server (105).
+      waits || (isLostMove(session) && side.markMove !== undefined),
+    );
     if (pending !== undefined) return pending;
   } else {
     await endPromotionPause(session);
@@ -1147,14 +1282,18 @@ export async function deployStep(
   const bucket = movingBucket(plan);
   if (bucket !== undefined) await copyBucket(session, "copy", await bucketKeys(session, bucket));
   await saveMove(session, { ...moveOf(session), step: "deployed" });
-  await rm(deployedFile(session), { force: true });
+  await forgetDeployed(session);
   if (waits) {
     deps.reporter.success(
-      `The app's image and services are ready on ${words}; the app starts there once its data is copied, and the old side still serves users.`,
+      `The app's image and services are ready on ${words}; the app starts there once its data is ${isLostMove(session) ? "back." : "copied, and the old side still serves users."}`,
     );
     await auditStep(session, "deployed", `the app's image and services ready on ${words}`);
   } else {
-    deps.reporter.success(`The app runs on ${words}; the old side still serves users.`);
+    deps.reporter.success(
+      isLostMove(session)
+        ? `The app runs on ${words}; its users reach it once its web server starts.`
+        : `The app runs on ${words}; the old side still serves users.`,
+    );
     await auditStep(session, "deployed", `app deployed and healthy on ${words}`);
   }
   return undefined;

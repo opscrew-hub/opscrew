@@ -4,7 +4,7 @@
  * or this computer through the local executor. Every command runs in the app's folder as the
  * deploy user, its folder's owner, and its output is never shown as it is.
  */
-import type { CommandResult } from "@opscrew/contracts";
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, upperFirst } from "@opscrew/core";
 import { appDir, SNAPSHOT_SCRIPT, shellQuote, snapshotParts } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
@@ -75,6 +75,22 @@ export async function serverHost(run: SnapshotRun, server: string): Promise<Scri
     local: false,
     run: (command, timeoutMs, input) =>
       docker.run(`cd ${shellQuote(dir)} || exit ${NO_FOLDER}; ${asDeploy(command)}`, {
+        timeoutMs,
+        ...(input === undefined ? {} : { input }),
+      }),
+  };
+}
+
+/** The app's server as `shell`, a login of the deploy user's, reaches it: `words` in messages. */
+export function deployHost(plan: DeployPlan, shell: RemoteExec, words: string): ScriptHost {
+  return {
+    server: APP_SERVER,
+    name: words,
+    where: `on ${words}`,
+    audit: `server ${APP_SERVER}`,
+    local: false,
+    run: (command, timeoutMs, input) =>
+      shell.run(`cd ${shellQuote(appDir(plan))} || exit ${NO_FOLDER}; ${command}`, {
         timeoutMs,
         ...(input === undefined ? {} : { input }),
       }),

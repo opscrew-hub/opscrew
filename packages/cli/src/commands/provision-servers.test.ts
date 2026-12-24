@@ -114,6 +114,56 @@ describe("opscrew provision --finish-move in a script", () => {
   });
 });
 
+describe("opscrew provision --server-lost in a script", () => {
+  /** The deployed app, with the login of the user's own server `old` that is out of its plan. */
+  async function lost() {
+    const s = await setup(testPlan({ deployed: true, userSecret: false }));
+    const paths = resolveProjectPaths(s.root, { env: s.ctx.env });
+    const file = path.join(paths.stateDir, "server.json");
+    await mkdir(paths.stateDir, { recursive: true });
+    await writeFile(
+      file,
+      JSON.stringify({
+        schemaVersion: 1,
+        servers: { old: { ipv4: "203.0.113.40" } },
+        ownServers: { old: { host: "203.0.113.40", port: 22, user: "root", agent: true } },
+      }),
+    );
+    withServices(s.ctx, {
+      retarget: {
+        lostProbe: {
+          port: async (host) => (host === "github.com" ? "open" : "silent"),
+          web: async () => ({ kind: "silent" }),
+        },
+        sleep: async () => undefined,
+      },
+    });
+    return { ...s, record: async () => JSON.parse(await readFile(file, "utf8")) };
+  }
+
+  it("shows what is given up, and forgets the server with its hash and its name", async () => {
+    const { ctx, record } = await lost();
+    expect(await run(ctx, "provision", "--server-lost", "old")).toBe(1);
+    expect(ctx.output).toContain("Server old is given up");
+    expect((await record()).ownServers.old).toBeDefined();
+    const hash = /--approve ([0-9a-f]{64})/.exec(ctx.errors)?.[1] ?? "";
+    expect(hash).not.toBe("");
+    const approved = ["--approve", hash, "--confirm", "old"];
+    expect(await run(ctx, "provision", "--server-lost", "old", ...approved), ctx.errors).toBe(0);
+    expect(ctx.output).toContain("run `opscrew provision` to take that server out");
+    expect((await record()).ownServers).toBeUndefined();
+  });
+
+  it("refuses flags that say something else", async () => {
+    const { ctx, record } = await lost();
+    expect(await run(ctx, "provision", "--server-lost", "old", "--plan-only")).toBe(2);
+    expect(await run(ctx, "provision", "--server-lost", "old", "--finish-move")).toBe(2);
+    expect(await run(ctx, "provision", "--confirm-off", "old")).toBe(2);
+    expect(ctx.errors).toContain("--confirm-off goes only with --server-lost");
+    expect((await record()).ownServers.old).toBeDefined();
+  });
+});
+
 describe("opscrew provision --allow-downtime in a script", () => {
   it("approves a move's window, and still refuses a deletion or a plan --approve does not name", async () => {
     const { ctx } = await setup(switchedPlan());

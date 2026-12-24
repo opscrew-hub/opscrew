@@ -47,6 +47,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { nothingToDestroy } from "../shared/managed-place";
 import {
   type AzurePluginOptions,
   azureEngineEnv,
@@ -575,7 +576,7 @@ export async function runAzureDestroy(
   });
 
   if (planSummary.changes.length === 0) {
-    deps.reporter.info("No Azure resources to destroy.");
+    await nothingToDestroy(deps, plan);
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
   // The outputs that name the domain's records, read before the destroy removes them.

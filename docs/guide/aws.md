@@ -76,10 +76,11 @@ give `--set compute=<compute>` or another `--option`: design says which compute 
 Moving deletes the service that runs, with its address, once you approve that plan.
 
 **A deployed app stays in its region and its AWS account,** where its network and data are. OpsCrew
-can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` stops
-before anything else, also with `--plan-only`, when the plan or the credentials in your terminal
-name another place than the one the state on this computer does. To start anew elsewhere, copy the
-data out yourself and run `npx opscrew destroy` first.
+can't move it to another one yet: `design` refuses `--set region=<region>`, and `provision` (also with
+`--plan-only`), `rotate`, `snapshot` and `destroy` stop before anything else when the plan or the
+credentials in your terminal name another place than the one the state on this computer does. OpsCrew
+gives OpenTofu the plan's region itself, so `TF_VAR_aws_region` or a tfvars file doesn't change it. To
+start anew elsewhere, copy the data out yourself and run `npx opscrew destroy` first.
 
 ### The app's database and cache
 
@@ -592,7 +593,9 @@ compute receives them in its own way:
 deploy, which sets only what is in `opscrew/plan.yaml` and in the store. Each `provision` compares
 the running app's variables with those and names what differs, never a value. On ECS and Lightsail:
 
-- **In the plan, with no value in the store:** `provision` copies the value to the store.
+- **In the plan, with no value in the store:** `provision` copies the value to the store. Before the
+  approved apply, which can delete the old service, it also keeps the value on this computer, with
+  the app's other secrets: if the apply stops halfway, run `provision` again on the same computer.
 - **In the plan, with another value in the store:** the store's stays, and the next deploy puts it
   back. The approval names the variable, and says how to use the value on the service instead: for a
   secret of yours, set the variable to it in your terminal and run `npx opscrew provision` again.

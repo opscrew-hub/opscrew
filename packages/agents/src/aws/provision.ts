@@ -88,7 +88,6 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
-import { managedPlace, requireSamePlace } from "../shared/managed-place";
 import { managedAppServices } from "../shared/managed-services";
 import { isWordPressSite } from "../shared/wordpress-site";
 import { awsHostFiles } from "./host";
@@ -1080,8 +1079,6 @@ export async function runAwsProvision(
   const stateDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   const previous = await previousOutputs(options.engine, stateDir, deps.env);
   const { region } = target;
-  const place = await managedPlace(deps.paths, plan, previous);
-  await requireSamePlace(deps, plan, place, { region });
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
 
@@ -1094,13 +1091,6 @@ export async function runAwsProvision(
       { hint: plugin.credentials.instructions },
     );
   }
-
-  await requireSamePlace(
-    deps,
-    plan,
-    place,
-    identity.accountId === undefined ? {} : { account: identity.accountId },
-  );
 
   const again = await provisionCommand(deps);
   /** An ec2-compose host whose database or cache AWS runs. */
@@ -1119,6 +1109,7 @@ export async function runAwsProvision(
       engine: options.engine,
       region,
       runs,
+      stored: reader,
       workers,
       ...(awsSecretsBundled(target)
         ? { bundle: awsSecretBundleName(plan, deps.paths.environment) }
@@ -1136,6 +1127,10 @@ export async function runAwsProvision(
       outputs: previous,
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind, workers } }),
       running,
+      gone:
+        runs === undefined &&
+        Object.keys(previous).length > 0 &&
+        serverHostOf(previous) === undefined,
       unread: async (names) => {
         if (Object.keys(previous).length === 0) return false;
         // This computer's record is the only one that can be read of a host's settings.
@@ -1478,6 +1473,7 @@ export async function runAwsProvision(
     allowDestroy: requiresDestroyApproval,
   });
 
+  await values.keep();
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,

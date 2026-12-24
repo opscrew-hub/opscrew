@@ -18,8 +18,9 @@ import { managedDeployed } from "../shared/managed-cloud";
 import {
   type ManagedPlace,
   managedPlace,
-  NO_MOVE,
+  noMoveText,
   refuseOtherPlace,
+  samePlace,
 } from "../shared/managed-place";
 
 type CloudTarget = AwsTarget | AzureTarget | GcpTarget;
@@ -160,10 +161,10 @@ export async function applyCloudChoices(
   ] as const;
   const elsewhere = (flag: string) =>
     fixed.find(
-      ({ paths, runs }) =>
+      ({ kind, paths, runs }) =>
         runs !== undefined &&
         (paths as readonly string[]).includes(pathOf(flag)) &&
-        chosenIn(flag) !== runs,
+        samePlace(target.provider, kind, chosenIn(flag), runs) === false,
     );
   for (const flag of setFlags) {
     const other = elsewhere(flag);
@@ -173,6 +174,7 @@ export async function applyCloudChoices(
       runs: other.runs,
       now: chosenIn(flag),
       names: "`--set` names",
+      makes: true,
     });
   }
   const given = new Set(setFlags.map(pathOf));
@@ -232,7 +234,7 @@ export async function applyCloudChoices(
   ) {
     kept.unshift(`region=${place.region}`);
     lines.push(
-      `The app stays in ${place.region}, where its network and data are. ${NO_MOVE.region}.`,
+      `The app stays in ${place.region}, where its network and data are. ${noMoveText({ target }, "region")}.`,
     );
   }
   // The compute an app runs on, with its settings: no choice of the user's, so the plan lists none.

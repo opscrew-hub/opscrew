@@ -1039,9 +1039,55 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     cloud.runningVariables = async () => undefined;
     const { message, hint } = await stopOf(provision({ planOnly: true }));
     expect(message).toMatch(/ECS service.*AWS has none in eu-central-1.*Nothing was changed/s);
-    expect(hint).toMatch(/state rm aws_ecs_service\.app/);
+    // What was set on a service that is gone is gone with it, unless the store has it.
+    expect(hint).toMatch(/set there is gone.*SENTRY_DSN.*in this terminal.*state rm/s);
+    // The engine OpsCrew found, which may not be on the PATH.
+    expect(hint).toContain("`/usr/bin/tofu state rm aws_ecs_service.app`");
     expect(engine.planned).toEqual([]);
   });
+
+  it.each(["ecs-fargate", "cloud-run"] as const)(
+    "are gone with a service that left the state on %s, and the approval says so",
+    async (runs) => {
+      const { deps, engine, provision, env } = await from0217(runs, {});
+      await runDesign(deps, {});
+      Object.assign(env, { APP_SECRET });
+      const held = [...engine.resources];
+      engine.resources = held.filter((address) => !/service\.app$/.test(address));
+      await provision();
+      engine.resources = held;
+      expect(approvalOf(deps)).toMatch(
+        /state has no service.*gone with it.*DATABASE_URL.*in this terminal/s,
+      );
+      const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+      requests.length = 0;
+      Object.assign(env, { APP_SECRET: "a-new-one" });
+      await provision();
+      expect(approvalOf(deps)).toMatch(/writes APP_SECRET/);
+      expect(approvalOf(deps)).not.toMatch(/state has no service/);
+    },
+  );
+
+  it.each(["ecs-fargate", "cloud-run"] as const)(
+    "that the code doesn't read aren't required of an app with its own database on %s",
+    async (runs) => {
+      const { deps, store, provision } = await from0217(
+        runs,
+        { DB_HOST: "db.example.com" },
+        {
+          facts: appFacts(["DB_HOST"], [["postgres", "pg"]]),
+          appServices: { database: { engine: "postgres" } },
+          env: {},
+        },
+      );
+      const { plan } = await runDesign(deps, {});
+      expect(plan.app.env.map(({ name }) => name)).toContain("DATABASE_URL");
+      await provision();
+      expect([...store.values]).toEqual([["DB_HOST", "db.example.com"]]);
+      expect(approvalOf(deps)).toMatch(/DB_HOST stays as it is/);
+      expect(deps.reporter.text()).not.toMatch(/DATABASE_URL/);
+    },
+  );
 
   it("stop provision when the cloud refuses to show them, and nothing was changed", async () => {
     const { cloud, engine, provision } = await from0217("cloud-run", {}, reads("SENTRY_DSN"));
@@ -1097,6 +1143,69 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect(store.values.get("SENTRY_DSN")).toBe("set-by-hand");
   });
 
+  it.each([
+    ["lightsail-containers", "ecs-fargate"],
+    ["lambda-web", "ecs-fargate"],
+    ["cloud-run", "compute-engine"],
+  ] as const)(
+    "move from %s to %s, also when the apply stops after it deleted the old one",
+    async (runs, compute) => {
+      const set = {
+        DATABASE_URL: OWN,
+        SENTRY_DSN: "set-by-hand",
+        // Of the kind OpsCrew would make up anew: what the app signed with the old one is lost.
+        AUTH_SECRET: "signed-by-hand",
+        MAIL_KEY: "mail-by-hand",
+      };
+      const { deps, cloud, engine, store, provision, list, said } = await from0217(runs, set, {
+        facts: appFacts(["AUTH_SECRET", "SENTRY_DSN"], [["postgres", "pg"]]),
+        appServices: { database: { engine: "postgres" } },
+        env: {},
+        setFlags: [`compute=${compute}`],
+      });
+      if (runs === "cloud-run") await runDesign(deps, {});
+      await list("MAIL_KEY");
+      const { apply } = engine;
+      engine.apply = async () => {
+        engine.resources = engine.resources.filter(
+          (address) => !(MADE_BY_0217[runs] as readonly string[]).includes(address),
+        );
+        cloud.earlierSecrets = async () => [];
+        cloud.runningVariables = async () => undefined;
+        return { ok: false, outputs: {}, log: "the line dropped" };
+      };
+      await expect(provision()).rejects.toThrow(/the line dropped/);
+      expect([...store.values]).toEqual([]);
+
+      engine.apply = apply;
+      await provision();
+      expect(Object.fromEntries(store.values)).toMatchObject(set);
+      expect(store.passwords).toEqual([]);
+      const planned = JSON.stringify(await readArtifact("plan", deps.paths.files.plan));
+      for (const text of [said(), planned]) {
+        expect(text).not.toMatch(/by-hand|db\.example\.com/);
+      }
+    },
+  );
+
+  it("aren't kept on this computer before the plan is approved", async () => {
+    const { deps, provision } = await from0217(
+      "lambda-web",
+      { SENTRY_DSN: "set-by-hand" },
+      { ...reads("SENTRY_DSN"), setFlags: ["compute=ecs-fargate"] },
+    );
+    await provision({ planOnly: true });
+    expect(await readAppValues(deps)).toBeUndefined();
+    (deps.approvalHandler as ScriptedApprovalHandler).request = async () => ({
+      approved: false,
+      approver: "test-user",
+      decidedAt: "2026-10-11T12:00:00.000Z",
+      reason: "no",
+    });
+    await expect(provision()).rejects.toThrow(/not approved/);
+    expect(await readAppValues(deps)).toBeUndefined();
+  });
+
   it("are named when the app moves to EC2 with Compose, which has no store", async () => {
     const set = { DATABASE_URL: OWN, PAGE_SIZE: "50" };
     const { engine, provision, env } = await from0217("ecs-fargate", set, {
@@ -1106,6 +1215,31 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     Object.assign(env, { DATABASE_URL: OWN, REDIS_URL: "redis://queue.example.com" });
     expect((await stopOf(provision())).message).toMatch(/PAGE_SIZE has no value/);
     expect(engine.planned).toEqual([]);
+  });
+
+  const ON_HOST = {
+    facts: appFacts(["AUTH_SECRET"], [["postgres", "pg"]]),
+    appServices: { database: { engine: "postgres" as const } },
+    env: {},
+    setFlags: ["compute=ec2-compose"],
+  };
+
+  it("aren't replaced by a generated one without a word on EC2 with Compose", async () => {
+    const { deps, provision } = await from0217(
+      "ecs-fargate",
+      { AUTH_SECRET: "signed-by-hand" },
+      ON_HOST,
+    );
+    await provision();
+    expect(approvalOf(deps)).toMatch(/AUTH_SECRET has another value on the app's ECS service/);
+  });
+
+  it("stay what the record alone has on EC2 with Compose", async () => {
+    const { deps, provision } = await project("aws", ON_HOST);
+    const app = { AUTH_SECRET: "signed-by-hand" };
+    await writeAppValues(deps, { app: { env: [] } }, { app, build: {} });
+    const { appEnvironment } = (await provision()) as { appEnvironment?: AppEnvironment };
+    expect(appEnvironment?.values.app).toMatchObject(app);
   });
 });
 

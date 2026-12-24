@@ -62,6 +62,11 @@ To run more copies when jobs pile up and fewer when the queue is short, see
    workers go back to the previous version, and the run names the worker and the command to read
    its log: `docker compose logs <worker>`.
 
+A server that runs only workers and is gone for good stops the deploys, which wait for its answer. Take
+it out of the plan and give it up with `npx opscrew provision --server-lost <name>` (see
+[When an extra server is lost](split-placement.md#when-an-extra-server-is-lost)). Jobs it was working on
+follow your queue's own rules for a worker that died.
+
 A copy that queue scaling has stopped stays stopped through a deploy, a canary and a rollback: its
 container is made with the right version, ready for its next start. One that is still finishing its
 job keeps its old version until it stops; the deploy doesn't wait for it.

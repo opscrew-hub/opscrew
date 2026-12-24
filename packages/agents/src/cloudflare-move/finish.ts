@@ -7,7 +7,8 @@
  * B adopted, and the states swapped with the committed ids patched and checked (`adopted`: no abort
  * from here). Then A's pieces of each environment are removed, and the move ends. Every step reads
  * what is there before it acts, so a run after any stop goes on from where the last one got to;
- * a stopped maintenance window is recovered before anything else.
+ * a stopped maintenance window is recovered before anything else. With `--server-lost app` the finish
+ * goes on without a server that is gone for good (`lost.ts`).
  */
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -22,12 +23,13 @@ import { tunnelModules } from "../rotate/infra";
 import { readableDeployPause } from "../shared/deploy-pause";
 import { leftPool } from "../shared/pool-record";
 import { hasExtraServers } from "../shared/servers";
-import { bucketWindow, forgetBucketKeys, moveBuckets, recoverWindow } from "./buckets";
+import { bucketWindow, forgetBucketKeys, lastAppCopy, moveBuckets, recoverWindow } from "./buckets";
 import { type MoveTunnel, moveTunnels, takeOverConnector } from "./connector";
-import { backToA, lastCopyOnce, pointAtB } from "./finish-point";
+import { backToA, lastCopyOnce, type PointingAtB, pointAtB, pointedBefore } from "./finish-point";
 import { endFinish, removeA } from "./finish-removal";
 import { adoptSite } from "./finish-site";
 import { updaterToB } from "./home";
+import { endLostWindow, giveUpLostServers } from "./lost";
 import {
   clearPending,
   type MovePlanKey,
@@ -137,6 +139,8 @@ function requireFinishable(session: MoveSession): void {
  * paused for the move tell it too: the stop is recorded again before the recovery.
  */
 async function recoverFirst(run: Run, environment: MoveEnvironment): Promise<void> {
+  // No app is left to start again there; what the window paused goes on after step 1.
+  if (environment.lost === true) return;
   const { session, steps } = run;
   const deps = environmentDeps(session, environment);
   const { plan } = environment;
@@ -160,7 +164,8 @@ async function recoverFirst(run: Run, environment: MoveEnvironment): Promise<voi
  * (100, decision 11). What runs counts, not the plan: provision waits for the move and the switch
  * can't be undone, so the user stops the copies by hand and the finish's deploy starts them again;
  * those the autoscaler runs the window stops itself.
- * An app that reads B's bucket already has no window.
+ * An app that reads B's bucket already has no window. Without its lost server the bucket is copied
+ * with no window, so the autoscaler's copies are the user's to stop too.
  */
 async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Promise<void> {
   const { session, steps } = run;
@@ -177,12 +182,16 @@ async function requireNoCopyWrites(run: Run, environment: MoveEnvironment): Prom
   ) {
     return;
   }
-  if ((await steps.pointAtB(session, environment)).pointing) return;
+  const lost = environment.lost === true;
+  const pointing = lost
+    ? await pointedBefore(session, environment)
+    : (await steps.pointAtB(session, environment)).pointing;
+  if (pointing) return;
   const again = await appCommand(session, session.command);
   await requireCopiesStopped(deps, plan, session.services, {
     again,
     noWayBack: true,
-    stopsScaled: true,
+    ...(lost ? { serverLost: true } : { stopsScaled: true }),
   });
 }
 
@@ -226,6 +235,7 @@ async function pointStep(run: Run, environment: MoveEnvironment): Promise<StepSt
   const { session, steps, options } = run;
   const deps = environmentDeps(session, environment);
   const point = await steps.pointAtB(session, environment);
+  if (environment.lost === true) return pointWithoutServer(run, environment, point);
   const { window } = await readAppProgress(deps.paths);
   const own = window?.environment === environment.environment ? window : undefined;
   if (point.done && own === undefined) return undefined;
@@ -257,6 +267,40 @@ async function pointStep(run: Run, environment: MoveEnvironment): Promise<StepSt
     if (stop !== undefined) return stop;
   }
   await clearPending(deps, key);
+  return undefined;
+}
+
+/**
+ * Step 1 without the environment's server, which is given up: the bucket's last copy from this
+ * computer in place of the window, then B's deploy secrets; nothing is deployed. Then what a window
+ * left paused goes on.
+ */
+async function pointWithoutServer(
+  run: Run,
+  environment: MoveEnvironment,
+  point: PointingAtB,
+): Promise<StepStop | undefined> {
+  const { session } = run;
+  const deps = environmentDeps(session, environment);
+  if (!(await pointedBefore(session, environment))) {
+    const stop = await lastAppCopy(session, environment);
+    if (stop !== undefined) return stop;
+  }
+  if (!point.done) {
+    const key: MovePlanKey = { action: "window", environment: environment.environment };
+    if (point.asks !== undefined) {
+      if (!appliesNow(session, point.asks.hash)) {
+        if (point.asks.details !== undefined) deps.reporter.info(point.asks.details);
+        await writePending(deps, key, point.asks.hash);
+        return pendingStop(session, point.asks.hash);
+      }
+      await point.approve();
+    }
+    await point.secrets();
+    await point.deploy();
+    await clearPending(deps, key);
+  }
+  await endLostWindow(session, environment);
   return undefined;
 }
 
@@ -358,7 +402,9 @@ async function adopt(run: Run, environment: MoveEnvironment): Promise<StepStop |
     advancedMove(move, "adopted", session.deps.clock.now()),
   );
   session.deps.reporter.success(
-    `${upperFirst(appWords(environment))} runs on its pieces in the new Cloudflare account; the move can't be aborted from here.`,
+    environment.lost === true
+      ? `The pieces of ${appWords(environment)} are in the new Cloudflare account; the move can't be aborted from here.`
+      : `${upperFirst(appWords(environment))} runs on its pieces in the new Cloudflare account; the move can't be aborted from here.`,
   );
   return undefined;
 }
@@ -381,7 +427,8 @@ async function changedFiles(session: MoveSession): Promise<string[]> {
 /**
  * `opscrew cloudflare move --finish` (plan 7.): refused, before any change, unless every covered
  * environment is prepared in B (or adopted there by an earlier finish) and B's zone is active.
- * Then a stopped maintenance window is recovered first, and a window still ahead is refused while
+ * With `serverLost` the servers that are gone for good are given up before that
+ * ({@link giveUpLostServers}). Then a stopped maintenance window is recovered first, and a window still ahead is refused while
  * the app runs on other servers too ({@link requireNoCopyWrites}); each environment not adopted yet
  * goes through steps 1 to 6, one at a time; then A's pieces of each are removed (`removeA`) and A's kept
  * bucket keys forgotten; then the end (`endFinish`). Stops on purpose (`done: false`, `next` says
@@ -398,6 +445,7 @@ export async function finishMove(
   const session = await openMoveSession(deps, { ...options, command: FINISH_COMMAND });
   requireFinishable(session);
   await bSetup(session);
+  await giveUpLostServers(session, options, "finish");
   const run: Run = { session, options, steps };
   const adopted = (environment: MoveEnvironment) =>
     environment.plan.cloudflareMove?.step === "adopted";

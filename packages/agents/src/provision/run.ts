@@ -123,6 +123,7 @@ import {
   requireServerForPreviews,
   staleSharedEdge,
 } from "../previews/setup";
+import { readPendingPromotion, readPromotion } from "../promote/record";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { promotionRecorded } from "../replica/stay-paused";
 import { readPendingStorageRotation } from "../rotate/storage";
@@ -193,6 +194,7 @@ import {
 } from "../shared/deploy-pause";
 import { gitHubOnlySettingWarnings, repositoryOf } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
+import { placedEngine, requireOwnPlace } from "../shared/managed-place";
 import { cacheTlsNote, managedAppServices } from "../shared/managed-services";
 import {
   appMemoryMb,
@@ -295,6 +297,7 @@ import {
   verifyReadyToDestroyLoadBalancer,
   withLoadBalancerRecord,
 } from "./load-balancer";
+import { heldData, infraConfirmPhrase, lostServerNotes, remakesLostServer } from "./lost-guard";
 import { provisionMailServer } from "./mail-server";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
@@ -401,7 +404,6 @@ import {
   liftRemovedProtection,
   readyExtraServers,
   recordExtraServers,
-  removalConfirmPhrase,
   removalNotes,
   removedCloudServers,
   removedOwnServers,
@@ -1336,6 +1338,8 @@ async function provisionFlow(
   let leavingHome: LeavingHome | undefined;
   /** A server OpsCrew creates with the server's runner: the repository, checked before any change. */
   let runnerRepository: RunnerRepository | undefined;
+  /** Why that server couldn't be read, when it may be gone: only a plan that makes it again goes on. */
+  let runnerUnread: { error: unknown } | undefined;
   // The extra servers the user owns, before anything is applied: connected (their host keys pinned
   // at design), inspected read-only, and stopped on blocking findings, as the app's server is.
   const extraOwn: ExtraOwnServerRun[] = [];
@@ -1472,11 +1476,18 @@ async function provisionFlow(
   } else {
     // A server OpsCrew creates with the server's runner, before any change: an existing server's
     // first-boot parts the runner needs, and the repository's check (a public one needs its own
-    // approval, FR-1527).
+    // approval, FR-1527). One that can't be read may be gone: the plan says so further on.
     runnerRepository = await checkCloudRunner(deps, beforeApply(plan), services, {
       phase,
       command,
       planOnly: options.planOnly === true,
+      ...(heldData(plan)
+        ? {
+            unread: (error: unknown) => {
+              runnerUnread = { error };
+            },
+          }
+        : {}),
     });
   }
   // A runner machine (`runner: host`), before any change: recorded here, not the environment's own
@@ -1531,7 +1542,7 @@ async function provisionFlow(
       env: engineEnv,
       dir,
       plan,
-      removed: removedCloudServers(plan, stateOutputs),
+      removed: removedCloudServers(plan, stateOutputs, serverRecord.lostServers),
       planOnly: options.planOnly === true,
       confirmedBy: extras.liftConfirmedBy,
       command,
@@ -1876,6 +1887,14 @@ async function provisionFlow(
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
   let infraApprovalRecorded = false;
+  /** What a plan that puts an empty server in the place of a lost one says, or why it stops. */
+  const lostNotes = async (saved: SavedPlan): Promise<string[]> =>
+    remakesLostServer(plan, saved)
+      ? lostServerNotes(plan, saved, flags, {
+          promoted: (await readPromotion(deps.paths)) !== undefined,
+          pending: (await readPendingPromotion(deps.paths)) !== undefined,
+        })
+      : [];
   try {
     applied = await planAndApply(deps, {
       engine,
@@ -1905,7 +1924,10 @@ async function provisionFlow(
             ? await readStorageRemovalContext(deps, plan, services)
             : undefined;
         if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
+        // The server is still there, so what couldn't be read of it stops this run as before.
+        if (runnerUnread !== undefined && !remakesLostServer(plan, saved)) throw runnerUnread.error;
         return [
+          ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
           ...warnClosed(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
@@ -1913,7 +1935,7 @@ async function provisionFlow(
             plan,
             saved,
             cancelledByPlan(plan, saved).map((s) => s.server),
-            storageRemoval,
+            { ...storageRemoval, lost: serverRecord.lostServers },
           ),
           ...cancelApprovalNotes(plan, saved),
           ...adoptionNotes(plan, saved, rerun),
@@ -1929,7 +1951,7 @@ async function provisionFlow(
         // emptied pool's list is read after it (7c-2), when no program makes any more.
         const emptied = (await readPoolRecord(deps.paths))?.emptied === true;
         if (replacesAppServer(plan, saved) && !emptied) {
-          const given = `${rerun} --approve ${saved.planHash}${removalConfirmPhrase(plan, saved)
+          const given = `${rerun} --approve ${saved.planHash}${infraConfirmPhrase(plan, saved)
             .split(" ")
             .map((name) => ` --confirm ${name}`)
             .join("")}`;
@@ -1966,7 +1988,8 @@ async function provisionFlow(
       // A server the plan cancels stays billed until its term ends: no cost change is claimed.
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,
       failedNote: (saved) => cancelFailedNote(plan, saved),
-      confirmPhrase: (saved) => removalConfirmPhrase(plan, saved),
+      confirmPhrase: (saved) => infraConfirmPhrase(plan, saved),
+      needsName: (saved) => remakesLostServer(plan, saved),
       ...(approveHash !== undefined ? { approvePlanHash: approveHash } : {}),
       ...(options.planOnly ? { planOnly: true } : {}),
     });
@@ -1976,7 +1999,17 @@ async function provisionFlow(
     }
     throw first.stopped(error);
   }
-  if (options.planOnly === true && applied.plan !== undefined) warnClosed(applied.plan);
+  // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
+  if (
+    runnerUnread !== undefined &&
+    !(applied.plan !== undefined && remakesLostServer(plan, applied.plan))
+  ) {
+    throw runnerUnread.error;
+  }
+  if (options.planOnly === true && applied.plan !== undefined) {
+    for (const note of await lostNotes(applied.plan)) deps.reporter.warn(note);
+    warnClosed(applied.plan);
+  }
   // Applied, or nothing left to apply: no apply of this environment stopped halfway any more.
   if (options.planOnly !== true) await clearApplyMarker(deps);
   // After an apply that imported servers the state holds them, so the root's main.tf goes back to
@@ -2153,6 +2186,10 @@ async function provisionFlow(
         deps,
         later,
         "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
+      );
+    } else if (applied.plan !== undefined && remakesLostServer(plan, applied.plan)) {
+      deps.reporter.info(
+        "What OpsCrew sets up on the new server itself (a runner, restore drills, a game's own runtime) has host plans of its own, shown once that server exists.",
       );
     } else if (sharedRun === undefined) {
       // The server's runner on a server OpsCrew created: its own host plan, shown and saved.
@@ -4027,6 +4064,8 @@ async function provisionManagedCloud(
   options: RunProvisionOptions,
 ): Promise<ProvisionResult> {
   let plan = designed;
+  const chosen = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  await requireOwnPlace(deps, plan, { command: "provision", engine: chosen });
   // OpsCrew 0.2.17 and older designed a further app here without its key, which the names of its
   // GitHub variables and secrets need: without it they are the first app's.
   const key = deps.paths.app;
@@ -4050,7 +4089,7 @@ async function provisionManagedCloud(
   }
   const githubRepo = owner && repo ? `${owner}/${repo}` : `owner/${plan.app.name}`;
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
-  const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  const engine = placedEngine(deps, plan, chosen);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // An ec2-compose host deploys as OpsCrew's servers do (#87): where its deploy secrets live (a
   // GitHub environment, created when missing, or repository secrets) is settled before anything is

@@ -72,14 +72,15 @@ export async function readCredentialsRecord(
  * keeps its `madeAt`. This computer's values (not the user's tokens, which are never its) are
  * marked with the same generations first, so a failed write of the record leaves this computer ahead of it, never behind
  * ({@link assertValuesCurrent}). Then the server's uptime report gets the new dates, through its
- * host plan approved by its hash, where it dates them (`updateReportDates`). Returns the record
- * written.
+ * host plan approved by its hash, where it dates them (`updateReportDates`); not with
+ * `report: false`, for a server that is set up anew. Returns the record written.
  * @throws ArtifactError `ARTIFACT_INVALID` when the record is damaged; OpsCrewError
  * `ARTIFACT_INVALID` when the generated values are ({@link changeGenerated}).
  */
 export async function recordRotation(
   deps: PhaseDeps,
   names: readonly string[],
+  options: { report?: false } = {},
 ): Promise<CredentialsRecord> {
   const env = deps.paths.environment;
   const now = deps.clock.now().toISOString();
@@ -102,7 +103,7 @@ export async function recordRotation(
   };
   if (Object.keys(generations).length > 0) await keepValueGenerations(deps, generations);
   await writeArtifact("credentials", credentialsRecordFile(deps.paths), next);
-  await updateReportDates(deps, names);
+  if (options.report !== false) await updateReportDates(deps, names);
   return next;
 }
 

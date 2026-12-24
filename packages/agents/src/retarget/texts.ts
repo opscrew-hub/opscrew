@@ -62,6 +62,9 @@ export function providerWords(provider: VpsProviderId): { name: string; noun: st
   return { name: profile.displayName, noun: profile.serverNoun };
 }
 
+/** The app's AAAA record in the DNS module. */
+export const AAAA_RECORD = "module.dns.cloudflare_dns_record.aaaa[0]";
+
 /** True when OpsCrew manages the app's DNS records (Cloudflare with a domain). */
 export function managedDns(plan: Pick<DeployPlan, "dns">): boolean {
   return plan.dns.provider === "cloudflare" && plan.dns.domain !== undefined;

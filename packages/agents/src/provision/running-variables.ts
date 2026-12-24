@@ -8,6 +8,7 @@
  */
 import type { IacEngine, ManagedCloudConnector } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { isBuildValue } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { formerAppEnv, managedAppEnv } from "../design/managed-php";
@@ -64,6 +65,8 @@ export async function runningVariables(
     workers?: readonly string[];
     /** The one secret with all of the app's values, where the design has one. */
     bundle?: string;
+    /** Says which of the app's variables the store has. */
+    stored: Pick<ManagedCloudConnector, "storedSecrets">;
     /** The command to run again. */
     again: string;
   },
@@ -88,7 +91,7 @@ export async function runningVariables(
       "PHASE_PRECONDITION",
       `The infrastructure's state on this computer has ${title}, but ${cloud} has none in ${region}, so OpsCrew can't tell what the app has there. Nothing was changed.`,
       {
-        hint: `Check that the credentials in this terminal are for the account or project the app runs in. If someone deleted the service there, run \`${engine.info.name} state rm ${address}\` in ${plan.infra.dir}, then \`${again}\` again, which makes it anew.`,
+        hint: `Check that the credentials in this terminal are for the account or project the app runs in. If someone deleted the service there, ${await lostText(deps, input, settings)}run \`${programOf(engine)} state rm ${address}\` in ${plan.infra.dir}, then \`${again}\` again, which makes it anew.`,
       },
     );
   }
@@ -128,6 +131,40 @@ export async function runningVariables(
     replaced: planned.filter(({ state }) => state === "differs").map(({ name }) => name),
     removed: unlisted.map(({ name }) => name),
   };
+}
+
+/** The engine as a terminal finds it, on the PATH or not. */
+function programOf({ info }: Pick<IacEngine, "info">): string {
+  return /\s/.test(info.binary) ? `"${info.binary}"` : info.binary;
+}
+
+/** What went with a deleted service, for its hint: the plan's variables the store has no value of. */
+async function lostText(
+  deps: Pick<PhaseDeps, "paths">,
+  input: {
+    plan: DeployPlan;
+    region: string;
+    stored: Pick<ManagedCloudConnector, "storedSecrets">;
+  },
+  settings: Readonly<Record<string, string>>,
+): Promise<string> {
+  const { plan, region, stored } = input;
+  const names = plan.app.env
+    .filter(
+      (one) => one.name !== "PORT" && !isBuildValue(one) && !Object.hasOwn(settings, one.name),
+    )
+    .map(({ name }) => name);
+  const held =
+    (await stored.storedSecrets?.({
+      region,
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      names,
+    })) ?? [];
+  const lost = names.filter((name) => !held.includes(name));
+  if (lost.length === 0) return "";
+  const one = lost.length === 1;
+  return `what was set there is gone with it, and OpsCrew's store has no value for ${listText(lost)}: set ${one ? "it" : "each"} to the app's own value in this terminal first, or the app gets a new one, such as the plan's empty database. Then `;
 }
 
 /** What the approval says of `names`, whose values there give way to OpsCrew's; none without any. */

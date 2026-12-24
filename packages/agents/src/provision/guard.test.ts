@@ -146,6 +146,22 @@ describe("requireNoCloudflareMove", () => {
     expect(refusal(withCloudflareMove(shop, accounts, "prepared"))?.hint).not.toContain("--app");
   });
 
+  it.each([
+    ["started", undefined, ["--abort --server-lost app"], ["--finish"]],
+    ["prepared", undefined, ["--finish --server-lost app", "--abort --server-lost app"], []],
+    ["adopted", undefined, ["--finish --server-lost app"], ["--abort"]],
+    ["prepared", "started", ["--abort --server-lost app"], ["--finish"]],
+  ] as const)(
+    "for an app whose server is lost, at %s (abort %s), ends the move without it",
+    (step, abort, has, hasNot) => {
+      const plan = withCloudflareMove(testPlan(), accounts, step, abort);
+      const hint = refusal(plan, () => requireNoCloudflareMove(plan, { lost: true }))?.hint ?? "";
+      for (const text of has) expect(hint).toContain(`opscrew cloudflare move ${text}`);
+      for (const text of hasNot) expect(hint).not.toContain(text);
+      expect(hint).toContain("Then run this command again.");
+    },
+  );
+
   it("names the plan's own zone", () => {
     const shop = testPlan({ domain: "shop.example.org" });
     const plan = withCloudflareMove(
