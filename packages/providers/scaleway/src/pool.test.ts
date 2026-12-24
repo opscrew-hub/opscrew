@@ -35,7 +35,7 @@ interface Item {
 /** What a key may do: with Instances in its projects, and with nothing else unless named. */
 interface Rights {
   projects: string[] | "all";
-  /** Other products by the first part of their path, such as `rdb`. */
+  /** Other products by the start of their path, such as `/rdb/`, or `/` for all. */
   products?: string[];
   /** A list that names no project has what the key reaches, instead of being refused. */
   filters?: true;
@@ -52,7 +52,6 @@ class FakeScaleway {
   /** What a server gets at its first boot, by its id. */
   readonly userData = new Map<string, string>();
   pageSize = 100;
-  organization = ORGANIZATION;
   types: Record<string, unknown> = {
     "DEV1-S": {
       arch: "x86_64",
@@ -162,8 +161,8 @@ class FakeScaleway {
       return json(200, { local_images: this.images, total_count: this.images.length });
     }
     if (path.startsWith("/account/v3/projects/")) {
-      return rights.products?.includes("account")
-        ? json(200, { id: path.split("/").at(-1), organization_id: this.organization })
+      return hasProduct(rights, path)
+        ? json(200, { id: path.split("/").at(-1), organization_id: ORGANIZATION })
         : refusal(403, "permissions_denied");
     }
     const [, list = path, id, rest] =
@@ -174,12 +173,12 @@ class FakeScaleway {
   }
 
   #page(path: string, rights: Rights, query: URLSearchParams): Response {
-    const product = path.split("/")[1] ?? "";
+    const isInstance = path.startsWith("/instance/");
     const project = query.get("project") ?? query.get("project_id");
     const { projects } = rights;
     const reaches = (one: string) => projects === "all" || projects.includes(one);
     if (
-      (product !== "instance" && !rights.products?.includes(product)) ||
+      (!isInstance && !hasProduct(rights, path)) ||
       (project === null ? projects !== "all" && !rights.filters : !reaches(project))
     ) {
       return refusal(403, "permissions_denied");
@@ -192,10 +191,9 @@ class FakeScaleway {
         tags.every((tag) => item.tags.includes(tag)),
     );
     const from = (Number(query.get("page")) - 1) * this.pageSize;
-    const last = path.split("/").at(-1) ?? "";
-    const key = last === "backups" ? "database_backups" : last.replace("-", "_");
+    const key = path.split("/").at(-1)?.replace("-", "_") ?? "";
     const items = found.slice(from, from + this.pageSize);
-    return product === "instance"
+    return isInstance
       ? json(200, { [key]: items }, { "x-total-count": String(found.length) })
       : json(200, { [key]: items, total_count: found.length });
   }
@@ -218,12 +216,18 @@ class FakeScaleway {
       this.userData.set(id, String(body));
       return new Response(null, { status: 204 });
     }
+    if (rest === "rules") {
+      const { rules = [] } = item as { rules?: unknown[] };
+      return json(200, { rules }, { "x-total-count": String(rules.length) });
+    }
     if (rest === "action") {
       const { action } = body as { action: string };
-      if (action === "poweron" ? item.state !== "stopped" : item.state !== "running") {
+      const states: Record<string, string> = { poweron: "stopped", terminate: "running" };
+      if (item.state !== (states[action] ?? item.state)) {
         return refusal(400, "invalid_request_error");
       }
-      item.state = action === "poweron" ? "starting" : "stopping";
+      const next: Record<string, string> = { poweron: "starting", terminate: "stopping" };
+      item.state = next[action] ?? "stopped";
       item.allowed_actions = [];
       return json(202, { task: { status: "pending" } });
     }
@@ -255,6 +259,9 @@ class FakeScaleway {
     return json(201, { server });
   }
 }
+
+const hasProduct = ({ products }: Rights, path: string) =>
+  products?.some((start) => path.startsWith(start)) === true;
 
 function price(sku: string, nanos: number, offer?: string, currency = "EUR") {
   return {
@@ -527,20 +534,33 @@ describe("create", () => {
     expect(scaleway.names("servers")).toEqual(["shop-web-2", "shop-web-3"]);
   });
 
-  it.each([{ stateful: false }, { inbound_default_policy: "accept" }])(
-    "makes no server when that group was opened: %o",
-    async (change) => {
-      const { pool, scaleway, made } = setup();
-      scaleway.add(`${ZONE}/security_groups`, "shop-prod-pool", {
-        tags: POOLS,
-        stateful: true,
-        inbound_default_policy: "drop",
-        ...change,
-      });
-      expect((await failure(pool.create(web2))).message).toContain("was changed");
-      expect(made("POST /servers")).toEqual([]);
+  const GROUP = { tags: POOLS, stateful: true, inbound_default_policy: "drop" };
+  it.each([
+    { stateful: false },
+    { inbound_default_policy: "accept" },
+    {
+      rules: [
+        { direction: "outbound", action: "drop" },
+        { direction: "inbound", action: "accept" },
+      ],
     },
-  );
+  ])("makes no server when that group was opened: %o", async (change) => {
+    const { pool, scaleway, made } = setup();
+    scaleway.add(`${ZONE}/security_groups`, "shop-prod-pool", { ...GROUP, ...change });
+    expect((await failure(pool.create(web2))).message).toContain("was changed");
+    expect(made("POST /servers")).toEqual([]);
+  });
+
+  it("takes a group whose rules open nothing", async () => {
+    const { pool, scaleway } = setup();
+    const rules = [
+      { direction: "inbound", action: "drop" },
+      { direction: "outbound", action: "accept" },
+    ];
+    scaleway.add(`${ZONE}/security_groups`, "shop-prod-pool", { ...GROUP, rules });
+    await pool.create(web2);
+    expect(scaleway.names("servers")).toEqual(["shop-web-2"]);
+  });
 
   it("returns the server that has the name already", async () => {
     const { pool, scaleway, changes } = setup();
@@ -747,6 +767,34 @@ describe("delete", () => {
     expect(scaleway.names("volumes")).toEqual([]);
   });
 
+  it("deletes a server that never ran and whose disk is gone already", async () => {
+    const { pool, scaleway } = setup();
+    scaleway.addCopy("web-2", { state: "stopped" });
+    scaleway.lists.delete(`${ZONE}/volumes`);
+    expect(await pool.delete("web-2")).toEqual([]);
+    expect(scaleway.names("servers")).toEqual([]);
+  });
+
+  it("powers off a server that it can't delete as it is, then deletes it", async () => {
+    const { pool, scaleway, changes, made } = setup();
+    const { id } = scaleway.addCopy("web-2", {
+      state: "stopped in place",
+      allowed_actions: ["poweron", "poweroff"],
+    });
+    expect(await pool.delete("web-2")).toHaveLength(2);
+    expect(changes()).toEqual([`POST /servers/${id}/action`]);
+    expect(made(`POST /servers/${id}/action`)[0]?.body).toEqual({ action: "poweroff" });
+    expect(await pool.delete("web-2")).toEqual([]);
+    expect(scaleway.names("volumes")).toEqual([]);
+  });
+
+  it("returns a server that Scaleway locked, without a change", async () => {
+    const { pool, scaleway, changes } = setup();
+    scaleway.addCopy("web-2", { state: "locked", allowed_actions: [] });
+    expect(await pool.delete("web-2")).toHaveLength(2);
+    expect(changes()).toEqual([]);
+  });
+
   it("deletes a disk that outlived its server", async () => {
     const { pool, scaleway } = setup();
     const tags = [...POOLS, "opscrew-copy:web-2"];
@@ -830,6 +878,57 @@ describe("hourlyPrice", () => {
   });
 });
 
+/** What a key made as the guide says is refused, by the list that is asked for. */
+const PRODUCTS: [string, string][] = [
+  ["/block/v1/zones/fr-par-1/volumes", "Block Storage volumes"],
+  ["/file/v1alpha1/regions/fr-par/filesystems", "file systems"],
+  ["/registry/v1/regions/fr-par/namespaces", "container registries"],
+  ["/rdb/v1/regions/fr-par/instances", "databases"],
+  ["/serverless-sqldb/v1alpha1/regions/fr-par/databases", "serverless databases"],
+  ["/redis/v1/zones/fr-par-1/clusters", "Redis clusters"],
+  ["/mongodb/v1/regions/fr-par/instances", "MongoDB databases"],
+  ["/searchdb/v1alpha1/regions/fr-par/deployments", "OpenSearch databases"],
+  ["/datawarehouse/v1beta1/regions/fr-par/deployments", "data warehouses"],
+  ["/datalab/v1beta1/regions/fr-par/datalabs", "data labs"],
+  ["/kafka/v1alpha1/regions/fr-par/clusters", "Kafka clusters"],
+  ["/mnq/v1beta1/regions/fr-par/nats-accounts", "message queues"],
+  ["/iot/v1/regions/fr-par/hubs", "IoT hubs"],
+  ["/autoscaling/v1alpha2/zones/fr-par-1/groups", "autoscaling groups"],
+  ["/k8s/v1/regions/fr-par/clusters", "Kubernetes clusters"],
+  ["/containers/v1/regions/fr-par/namespaces", "serverless containers"],
+  ["/functions/v1beta1/regions/fr-par/namespaces", "serverless functions"],
+  ["/serverless-jobs/v1alpha2/regions/fr-par/job-definitions", "serverless jobs"],
+  ["/inference/v1/regions/fr-par/deployments", "AI model deployments"],
+  ["/qaas/v1alpha1/sessions", "quantum sessions"],
+  ["/baremetal/v1/zones/fr-par-1/servers", "Elastic Metal servers"],
+  ["/apple-silicon/v1alpha1/zones/fr-par-3/servers", "Apple silicon servers"],
+  ["/dedibox/v1/zones/fr-par-1/servers", "Dedibox servers"],
+  ["/vpc/v2/regions/fr-par/vpcs", "VPCs"],
+  ["/vpc/v2/regions/fr-par/private-networks", "private networks"],
+  ["/ipam/v1/regions/fr-par/ips", "IPAM addresses"],
+  ["/vpc-gw/v2/zones/fr-par-1/gateways", "public gateways"],
+  ["/interlink/v1beta1/regions/fr-par/links", "InterLinks"],
+  ["/s2s-vpn/v1alpha1/regions/fr-par/vpn-gateways", "VPN gateways"],
+  ["/lb/v1/zones/fr-par-1/lbs", "load balancers"],
+  ["/edge-services/v1beta1/pipelines", "Edge Services"],
+  ["/domain/v2beta1/dns-zones", "DNS zones"],
+  ["/webhosting/v1/regions/fr-par/hostings", "web hosting"],
+  ["/transactional-email/v1alpha1/regions/fr-par/domains", "email domains"],
+  ["/transactional-email/v1alpha1/regions/fr-par/emails", "sent emails"],
+  ["/mailbox/v1alpha1/mailboxes", "mailboxes"],
+  ["/cockpit/v1/regions/fr-par/data-sources", "Cockpit's metrics and logs"],
+  ["/secret-manager/v1beta1/regions/fr-par/secrets", "secrets"],
+  ["/key-manager/v1alpha1/regions/fr-par/keys", "encryption keys"],
+  ["/iam/v1alpha1/ssh-keys", "SSH keys"],
+];
+/** Those that Scaleway lists for one project at a time. */
+const NEEDS_PROJECT = [
+  "/serverless-sqldb/v1alpha1/regions/fr-par/databases",
+  "/autoscaling/v1alpha2/zones/fr-par-1/groups",
+  "/qaas/v1alpha1/sessions",
+  "/cockpit/v1/regions/fr-par/data-sources",
+];
+
 describe("probe", () => {
   const PROVISIONING = {
     SCW_ACCESS_KEY: fakeToken("SCW{{upper:17}}", "own access key"),
@@ -879,18 +978,13 @@ describe("probe", () => {
           .filter(({ key }) => key === poolKey)
           .map(({ query }) => query.get(name)),
       );
-    const all = new Set([null, POOL_PROJECT, OWN_PROJECT, THIRD_PROJECT]);
+    const known = [POOL_PROJECT, OWN_PROJECT, THIRD_PROJECT];
     for (const kind of ["servers", "volumes", "ips", "snapshots", "images", "security_groups"]) {
-      expect(asked(`/${kind}`, "project"), kind).toEqual(all);
+      expect(asked(`/${kind}`, "project"), kind).toEqual(new Set([null, ...known]));
     }
-    for (const path of [
-      "/block/v1/zones/fr-par-1/volumes",
-      "/rdb/v1/regions/fr-par/instances",
-      "/k8s/v1/regions/fr-par/clusters",
-      "/secret-manager/v1beta1/regions/fr-par/secrets",
-      "/domain/v2beta1/dns-zones",
-    ]) {
-      expect(asked(path, "project_id"), path).toEqual(all);
+    for (const [path] of PRODUCTS) {
+      const all = NEEDS_PROJECT.includes(path) ? known : [null, ...known];
+      expect(asked(path, "project_id"), path).toEqual(new Set(all));
     }
     expect(asked("/iam/v1alpha1/users", "organization_id")).toEqual(new Set([ORGANIZATION]));
   });
@@ -930,37 +1024,64 @@ describe("probe", () => {
     expect(await reasonOf(setup({ scaleway }))).toContain(`${named} (id ${id})`);
   });
 
-  it.each([
-    ["block", "/block/v1/zones/pl-waw-3/volumes", "Block Storage volume"],
-    ["block", "/block/v1/zones/pl-waw-3/snapshots", "Block Storage snapshot"],
-    ["rdb", "/rdb/v1/regions/pl-waw/instances", "database"],
-    ["redis", "/redis/v1/zones/pl-waw-2/clusters", "Redis cluster"],
-    ["mongodb", "/mongodb/v1/regions/fr-par/instances", "MongoDB database"],
-    ["serverless-sqldb", "/serverless-sqldb/v1alpha1/regions/fr-par/databases", "serverless"],
-    ["file", "/file/v1alpha1/regions/fr-par/filesystems", "file system"],
-    ["k8s", "/k8s/v1/regions/pl-waw/clusters", "Kubernetes cluster"],
-    ["containers", "/containers/v1beta1/regions/pl-waw/namespaces", "container namespace"],
-    ["functions", "/functions/v1beta1/regions/pl-waw/namespaces", "function namespace"],
-    ["registry", "/registry/v1/regions/pl-waw/namespaces", "container registry"],
-    ["baremetal", "/baremetal/v1/zones/pl-waw-3/servers", "bare metal server"],
-    ["lb", "/lb/v1/zones/pl-waw-3/lbs", "load balancer"],
-    ["vpc-gw", "/vpc-gw/v2/zones/pl-waw-3/gateways", "public gateway"],
-    ["secret-manager", "/secret-manager/v1beta1/regions/pl-waw/secrets", "secret"],
-    ["key-manager", "/key-manager/v1alpha1/regions/pl-waw/keys", "encryption key"],
-    ["iam", "/iam/v1alpha1/ssh-keys", "SSH key"],
-  ])("refuses a key that reaches %s: %s", async (product, path, named) => {
+  it.each(PRODUCTS)(
+    "refuses a key with a right to %s, though nothing is there",
+    async (path, named) => {
+      const { scaleway } = withApp();
+      scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: [path] };
+      const reason = await reasonOf(setup({ scaleway }));
+      expect(reason).toContain(`lets OPSCREW_CONTROLLER_SCW_SECRET_KEY list ${named},`);
+      expect(reason).toContain("InstancesFullAccess on that project and nothing else.");
+    },
+  );
+
+  it("refuses a key with a right to one in a project that only OpsCrew's own key shows", async () => {
     const { scaleway } = withApp();
-    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: [product] };
-    scaleway.add(path, "thing");
-    expect(await reasonOf(setup({ scaleway }))).toContain(named);
+    const databases = "/rdb/v1/regions/fr-par/instances";
+    const inThatProject = () =>
+      setup({
+        scaleway,
+        faults: {
+          // In all, in the pool's project, then in the app's own.
+          [`GET ${databases}`]: [
+            () => undefined,
+            () => undefined,
+            json(200, { instances: [], total_count: 0 }),
+          ],
+        },
+      });
+    expect(await reasonOf(inThatProject())).toContain("_SECRET_KEY list databases,");
   });
 
-  it("names a DNS zone, which has no id", async () => {
+  it("names a few of the products that a key for everything has a right to", async () => {
     const { scaleway } = withApp();
-    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: ["domain"] };
-    const zone = { id: undefined, domain: "example.com", subdomain: "shop" };
-    scaleway.add("/domain/v2beta1/dns-zones", undefined, zone as unknown as Partial<Item>);
-    expect(await reasonOf(setup({ scaleway }))).toContain("DNS zone shop.example.com");
+    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: ["/"] };
+    const reason = await reasonOf(setup({ scaleway }));
+    expect(reason).toContain("Block Storage volumes, ");
+    expect(reason).toMatch(/ and \d+ more, which/);
+  });
+
+  /** In all it is refused as everywhere. In the pool's project it is refused in this zone alone. */
+  const mixed = () => [() => undefined, refusal(403, "permissions_denied")];
+  it("doesn't pass a key that is refused in some zones and gets an answer in others", async () => {
+    const { scaleway } = withApp();
+    scaleway.addServer("blog", { project: THIRD_PROJECT }, "fr-par-2");
+    for (const zone of ["fr-par-1", "pl-waw-3"]) {
+      const { pool } = setup({
+        scaleway,
+        faults: { [`GET /instance/v1/zones/${zone}/volumes`.replace(ZONE, "")]: mixed() },
+      });
+      const { message, hint } = await failure(pool.probe(PROVISIONING));
+      expect(message).toContain("in some zones");
+      expect(hint).toContain("condition");
+    }
+  });
+  it("names the refusal when OpsCrew's own key may not list servers", async () => {
+    const { scaleway } = withApp();
+    scaleway.rights[ownKey] = { projects: [] };
+    const error = await failure(setup({ scaleway }).pool.probe(PROVISIONING));
+    expect(error.message).toContain("OpsCrew's own Scaleway key");
+    expect(error.hint).toContain("SCW_SECRET_KEY");
   });
 
   it.each(FOREIGN)("names each server of this app with %s, with its id", async (_what, tags) => {
@@ -982,22 +1103,11 @@ describe("probe", () => {
 
   it("refuses an owner's or an administrator's key", async () => {
     const { scaleway } = withApp();
-    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: ["iam"], filters: true };
-    for (const kind of ["users", "api-keys"]) scaleway.add(`/iam/v1alpha1/${kind}`, "someone");
+    const products = ["/iam/v1alpha1/users", "/iam/v1alpha1/api-keys", "/account/"];
+    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products, filters: true };
     expect(await reasonOf(setup({ scaleway }))).toContain(
-      "can read the users and API keys of the Scaleway organization",
+      "can read the users, API keys and projects of the Scaleway organization",
     );
-  });
-
-  it("asks the organization of the pool's project too, when it is another", async () => {
-    const { scaleway } = withApp();
-    scaleway.organization = uuid("another organization");
-    scaleway.rights[poolKey] = { projects: [POOL_PROJECT], products: ["account"] };
-    const { pool, made } = setup({ scaleway });
-    expect(await pool.probe(PROVISIONING)).toEqual({ ok: true });
-    expect(
-      made("GET /iam/v1alpha1/users").map(({ query }) => query.get("organization_id")),
-    ).toEqual([ORGANIZATION, scaleway.organization]);
   });
 
   it.each([
@@ -1077,15 +1187,26 @@ describe("probe", () => {
   });
 
   it.each([
-    "GET /volumes",
-    "GET /images",
-    "GET /rdb/v1/regions/fr-par/instances",
-    "GET /domain/v2beta1/dns-zones",
-    "GET /iam/v1alpha1/users",
-  ])("throws when %s is answered with neither a list nor a refusal", async (call) => {
-    for (const answer of [refusal(403, "locked"), refusal(404, "not_found"), json(200, {})]) {
-      const { scaleway } = withApp();
-      await failure(setup({ scaleway, faults: { [call]: [answer] } }).pool.probe(PROVISIONING));
-    }
-  });
+    "/volumes",
+    "/images",
+    "/rdb/v1/regions/fr-par/instances",
+    "/domain/v2beta1/dns-zones",
+    "/iam/v1alpha1/users",
+    `/account/v3/projects/${POOL_PROJECT}`,
+  ])(
+    "throws when GET %s is answered with neither what it asks nor that it may not",
+    async (path) => {
+      const answers = [
+        refusal(403, "locked"),
+        refusal(404, "not_found"),
+        new Response("<html>"),
+        ...(path === "/volumes" || path === "/images" ? [json(200, {})] : []),
+      ];
+      for (const answer of answers) {
+        const { scaleway } = withApp();
+        const faults = { [`GET ${path}`]: [answer] };
+        await failure(setup({ scaleway, faults }).pool.probe(PROVISIONING));
+      }
+    },
+  );
 });
