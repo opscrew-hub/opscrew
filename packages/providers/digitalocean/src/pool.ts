@@ -357,23 +357,23 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
       tags: ["managed-by:opscrew", ...appTags, poolTag, `${copyTag}${name}`],
       user_data: userData,
     };
+    let made: Droplet;
     try {
-      return asAsked(
-        await createOnce({
-          create: async () => {
-            const schema = z.object({ droplet: dropletSchema });
-            return (await client.send("POST", DROPLETS, schema, { body })).data.droplet;
-          },
-          find: async () => (await serversOf(name))[0],
-          sleep,
-        }),
-      );
+      made = await createOnce({
+        create: async () => {
+          const schema = z.object({ droplet: dropletSchema });
+          return (await client.send("POST", DROPLETS, schema, { body })).data.droplet;
+        },
+        find: async () => (await serversOf(name))[0],
+        sleep,
+      });
     } catch (error) {
       // Refused, such as at the team's Droplet limit: there is no server, so the name is free. After an
       // answer that says neither, the key stays, and keeps the next create from making a second one.
       if (isPoolRefusal(error)) await quietly(() => deleteKey(key));
       throw error;
     }
+    return asAsked(made);
   }
 
   async function deleteAll(name: string): Promise<readonly CreatedServer[]> {

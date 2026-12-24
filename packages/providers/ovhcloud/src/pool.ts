@@ -435,21 +435,21 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
         userData: Buffer.from(userData).toString("base64"),
       },
     };
+    let made: OvhcloudServer;
     try {
-      return await asAsked(
-        await createOnce({
-          create: async () =>
-            (await client.send("POST", `${project}/${SERVERS}`, serverSchema, { body })).data,
-          find: async () => (await serversOf(name))[0],
-          sleep,
-        }),
-      );
+      made = await createOnce({
+        create: async () =>
+          (await client.send("POST", `${project}/${SERVERS}`, serverSchema, { body })).data,
+        find: async () => (await serversOf(name))[0],
+        sleep,
+      });
     } catch (error) {
       // Refused, such as when the quota is used up: there is no server, so the name is free. After an
       // answer that says neither, the key stays, and keeps the next create from making a second one.
       if (isPoolRefusal(error)) await quietly(() => deleteKey(name));
       throw error;
     }
+    return asAsked(made);
   }
 
   async function flavorOf(serverType: string): Promise<string> {

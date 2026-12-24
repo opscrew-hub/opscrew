@@ -278,6 +278,8 @@ export class PoolClient {
 /**
  * Creates something with one request. When that fails, it may have been made all the same (a lost
  * answer), or by someone else at the same time, so it is looked for before the failure is passed on.
+ * It is always the create's own failure: a caller that reads it as "refused, so there is nothing" must
+ * not get that from a look that was refused.
  */
 export async function createOnce<T>(options: {
   create: () => Promise<T>;
@@ -285,17 +287,25 @@ export async function createOnce<T>(options: {
   sleep?: ((ms: number) => Promise<void>) | undefined;
 }): Promise<T> {
   const { create, find, sleep = realSleep } = options;
+  const look = async () => {
+    try {
+      return await find();
+    } catch (error) {
+      if (!(error instanceof OpsCrewError)) throw error;
+      return undefined;
+    }
+  };
   try {
     return await create();
   } catch (error) {
     if (isPoolRefusal(error)) {
-      const found = await find();
+      const found = await look();
       if (found !== undefined) return found;
       throw error;
     }
-    for (let look = 0; look < LOOKS; look += 1) {
+    for (let looks = 0; looks < LOOKS; looks += 1) {
       await sleep(LOOK_DELAY_MS);
-      const found = await find();
+      const found = await look();
       if (found !== undefined) return found;
     }
     throw error;
