@@ -3,7 +3,7 @@
  * `opscrew retarget --server-lost app` refuses, each with a way on that works without that server,
  * and the parts of the app's data that server held. Nothing here asks or changes anything.
  */
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -31,7 +31,18 @@ export const refused = (message: string, hint: string): OpsCrewError =>
   new OpsCrewError("PHASE_PRECONDITION", `${message} ${NOTHING}`, { hint });
 
 /** The restore of a copy that is kept off the server, as the ways on name it. */
-export const RESTORE_COPY = "opscrew restore <id> --from offsite --key-file <file>";
+const RESTORE_COPY = "opscrew restore <id> --from offsite --key-file <file>";
+
+/**
+ * How a copy kept off the server goes onto a new, empty one. A database moved to a newer PostgreSQL
+ * in place never starts without its data (`snapshot/cold-postgres.ts`), so its copy goes first.
+ */
+export function putCopyBack(plan: Pick<DeployPlan, "deployment">, flags: string): string {
+  const migrated = Object.keys(plan.deployment.postgresDataGenerations ?? {});
+  if (migrated.length === 0) return `put the copy back with \`${RESTORE_COPY}${flags}\``;
+  const each = migrated.map((name) => `\`${RESTORE_COPY} --only ${name}${flags}\``);
+  return `put the copy back with ${listText(each)} (${listText(migrated)} can't start without it, so the first deploy stops there: deploy again after the restore)`;
+}
 
 /**
  * The way on where this version has no move for a lost server: nothing there needs the old one. A
@@ -131,7 +142,7 @@ export function refuseLostForGood(plan: DeployPlan, flags: string): void {
       onward(),
     );
   }
-  const copied = `Your data isn't gone when it was copied off the server. ${onward(`put the copy back with \`${RESTORE_COPY}${flags}\``)}`;
+  const copied = `Your data isn't gone when it was copied off the server. ${onward(putCopyBack(plan, flags))}`;
   if (isDataEncrypted(plan)) {
     throw refused(
       `${app.name}'s data is encrypted at rest, and OpsCrew can't replace a lost server with encrypted data yet.`,

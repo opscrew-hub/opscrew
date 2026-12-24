@@ -4,7 +4,6 @@
  * behind. It never deletes a server, a volume or a snapshot, and it always creates a server.
  */
 import { isCloudProvider } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
 import { destroyTexts } from "../destroy/texts";
 import type { SavedPlan } from "../provision";
 import { planStop } from "../shared";
@@ -12,9 +11,10 @@ import { moveProvider } from "../shared/vps-target";
 import { listedAgain } from "./lost";
 import {
   askProvider,
-  forgetCancelled,
-  isLeftoverType,
-  isServerType,
+  forgetLost,
+  isLeftoverResource,
+  isServerOf,
+  isServerResource,
   lostServerId,
 } from "./lost-provider";
 import { planBounded } from "./plans";
@@ -26,7 +26,7 @@ const APP_MODULE = "module.server.";
 
 /**
  * Right before that plan is made, off a server OpsCrew created: its provider is asked once more,
- * and a server it cancelled leaves OpsCrew's state, so the plan doesn't touch it.
+ * and the lost server leaves OpsCrew's state, so the plan doesn't touch it.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the provider lists the lost server again.
  */
 export async function beforeLostPlan(session: MoveSession): Promise<void> {
@@ -37,7 +37,7 @@ export async function beforeLostPlan(session: MoveSession): Promise<void> {
     id: await lostServerId(deps),
   });
   if (answer.kind === "listed") throw await listedAgain(session, answer);
-  await forgetCancelled(session, answer);
+  await forgetLost(session);
 }
 
 /** The check of that plan. `made`: an earlier run made the new server, whole or in part. */
@@ -55,12 +55,12 @@ export function lostPlanCheck(
       if (c.action === "create") return true;
       const own = c.address.startsWith(APP_MODULE);
       // A server there before the new one is made could only be the lost one.
-      if (own && isServerType(c.type) && !made) return false;
+      if (own && isServerResource(c) && !made) return false;
       if (c.action === "update") return true;
-      if (c.action === "replace") return own && (made || (created && isLeftoverType(c.type)));
+      if (c.action === "replace") return own && (made || (created && isLeftoverResource(c)));
       return (
         (c.action === "delete" && c.address === AAAA_RECORD) ||
-        (created && own && isLeftoverType(c.type))
+        (created && own && isLeftoverResource(c))
       );
     },
     // State moves change nothing that runs.
@@ -80,11 +80,10 @@ export function lostPlanCheck(
  * lost one.
  */
 export function requireServerCreated(session: MoveSession, changes: SavedPlan["changes"]): void {
-  const spec = cloudProvider(moveProvider(session.plan.target)).terraform.serverResourceType;
-  const type = spec.split(".")[0];
+  const provider = moveProvider(session.plan.target);
   if (
     changes.some(
-      (c) => c.action === "create" && c.type === type && c.address.startsWith(APP_MODULE),
+      (c) => c.action === "create" && c.address.startsWith(APP_MODULE) && isServerOf(provider, c),
     )
   ) {
     return;

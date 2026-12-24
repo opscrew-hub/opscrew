@@ -10,7 +10,7 @@ import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { writePromotion } from "../promote/record";
 import { readServerAddresses } from "../shared";
@@ -23,51 +23,36 @@ import {
   PORTAINER_URL,
   portainerServices,
   RSA,
+  targetOf,
 } from "../testing";
 import { caught, crashOn, expectGated, trail } from "./__fixtures__/assert";
-import { DATA_IPV4, type LostWorld, lostWorld, PORTAINER_AT } from "./__fixtures__/lost";
+import {
+  abort,
+  broken,
+  DATA_IPV4,
+  expectUntouched,
+  finish,
+  type LostWorld,
+  lostWorld,
+  PORTAINER_AT,
+  planOf,
+  SSH,
+  snapshot,
+} from "./__fixtures__/lost";
 import { NEW_IPV4, PORTAINER } from "./__fixtures__/pairs";
-import { abortRetarget } from "./abort";
-import { finishRetarget } from "./finish";
 import { isServerLostRequest, refuseUnsupportedLost } from "./lost";
 import { appliesOf, peersOf } from "./network.fakes";
 import type { RetargetOptions } from "./types";
 
 const git = findExecutable("git");
-const SSH = `${OLD_IPV4}:22`;
 const HTTPS = `${OLD_IPV4}:443`;
 
-const planOf = (w: LostWorld) => readArtifact("plan", w.paths.files.plan);
-const finish = (w: LostWorld, confirm = async () => false) =>
-  finishRetarget(w.deps, { services: w.services, confirm });
-const abort = (w: LostWorld) =>
-  abortRetarget(w.deps, { services: w.services, confirm: async () => true });
 const isLost = (request: Pick<ApprovalRequest, "kind" | "title">) => isServerLostRequest(request);
 /** The old server answers again, as itself. */
 const comeBack = (w: LostWorld) => {
   w.ports.set(SSH, "open");
   w.old.back = true;
 };
-
-/** The plan and this computer's records of the servers: what a refusal leaves as it was. */
-async function snapshot(w: LostWorld): Promise<string> {
-  const { retarget, ...addresses } = await readServerAddresses(w.paths);
-  return JSON.stringify([
-    await readFile(w.paths.files.plan, "utf8"),
-    addresses,
-    Object.keys(retarget ?? {}),
-  ]);
-}
-
-/** Nothing was created, stored, deployed or recorded, and the old side was not asked. */
-async function expectUntouched(w: LostWorld, before: string): Promise<void> {
-  expect(w.engine.applied).toEqual([]);
-  expect(w.github.secrets.size).toBe(0);
-  expect(w.github.runs).toEqual([]);
-  expect(w.net.applies).toEqual([]);
-  expect(await snapshot(w)).toBe(before);
-  expect(w.touched).toEqual([]);
-}
 
 describe.skipIf(!git)("a promoted app whose own server is lost", () => {
   it("moves to a cloud server, and finishes, without one call to the old server", async () => {
@@ -303,17 +288,6 @@ describe.skipIf(!git)("a server that may still be there is never called lost", (
     expect((await planOf(w)).target).toEqual(w.plan.target);
   });
 });
-
-/** What a run of the move broke off with. */
-async function broken(w: LostWorld, options: RetargetOptions = {}): Promise<string> {
-  const error = await w.move(options).then(
-    () => undefined,
-    (e: unknown) => e,
-  );
-  expect(error).toBeInstanceOf(Error);
-  const { message, hint } = error as Error & { hint?: string };
-  return `${message} ${hint ?? ""}`;
-}
 
 describe.skipIf(!git)("one more run after each place the move can break off", () => {
   it("at the start: nothing is recorded, and it starts over", async () => {
@@ -662,16 +636,26 @@ describe("what this version can't replace", () => {
     const { fencedAt: _none, ...standby } = promoted.deployment.replicas?.db ?? { server: "app" };
     const cases: [string, unknown, string, string][] = [
       [
-        "a server OpsCrew created",
-        { ...plan, target: { ...own, provider: "hetzner" } },
-        "OpsCrew created the server of shop",
+        "a server of the user's kind that OpsCrew set up",
+        { ...plan, target: { ...own, created: { provider: "netcup" } } },
+        "OpsCrew set the server of shop up for you",
         "opscrew env add",
       ],
       [
         "an app beside another on a created server",
         { ...plan, target: { ...own, shares: { app: "blog", provider: "hetzner" } } },
-        "OpsCrew created the server shop runs on",
+        "for blog, which shop shares it with",
         "opscrew env add",
+      ],
+      [
+        "a created server behind its provider's load balancer",
+        {
+          ...plan,
+          target: targetOf("hetzner"),
+          scaling: { loadBalancer: { kind: "provider" } },
+        },
+        "its provider's load balancer",
+        "run `opscrew provision --env staging`: once you type the app's name",
       ],
       [
         "servers the autoscaler made",

@@ -112,31 +112,38 @@ export async function askProvider(
   };
 }
 
-/** The type of each provider's server. */
-const SERVER_TYPES = new Set(
-  CLOUD_PROVIDERS.map(({ terraform }) => terraform.serverResourceType.split(".")[0] as string),
-);
+/** A resource of a server module, as a plan or the state names it. */
+interface ModuleResource {
+  /** Its address, `module.server.<type>.<name>`. */
+  address: string;
+  type: string;
+}
+
+/** Whether a resource is the server of a provider that names it `spec`: a type, or `<type>.<name>`. */
+const isServerBy = (spec: string, { address, type }: ModuleResource): boolean =>
+  spec === type || address.replace(/\[[^\]]*\]$/, "").endsWith(`.${spec}`);
+
 /** What a server leaves at its provider besides itself, of which nothing holds data. */
 const LEFTOVER =
   /^(?:terraform_data|[a-z\d_]+_(?:ssh_key|firewall|firewall_group|security_group|ip|ipblock|lan|tag|tag_assignment|secret))$/;
 const APP_MODULE = "module.server.";
 
-/** True for a resource type that is a server at some provider. */
-export const isServerType = (type: string): boolean => SERVER_TYPES.has(type);
+/** True for a resource that is a server at some provider. */
+export const isServerResource = (resource: ModuleResource): boolean =>
+  CLOUD_PROVIDERS.some(({ terraform }) => isServerBy(terraform.serverResourceType, resource));
 
-/** True for a type a plan without the lost server may delete: no server, volume or snapshot. */
-export const isLeftoverType = (type: string): boolean => !isServerType(type) && LEFTOVER.test(type);
+/** True for the server of `provider`'s own module. */
+export const isServerOf = (provider: CloudProvider, resource: ModuleResource): boolean =>
+  isServerBy(cloudProvider(provider).terraform.serverResourceType, resource);
 
-/** An address of the app's own server module and its resource type. */
-interface AppResource {
-  address: string;
-  type: string;
-}
+/** True for what a plan without the lost server may delete: no server, volume or snapshot. */
+export const isLeftoverResource = (resource: ModuleResource): boolean =>
+  !isServerResource(resource) && LEFTOVER.test(resource.type);
 
 /** The resources of the app's own server module in the infrastructure state. */
 export async function appResources(
   session: Pick<MoveSession, "deps" | "engine" | "env">,
-): Promise<AppResource[]> {
+): Promise<ModuleResource[]> {
   // An app without managed DNS or other servers has no infrastructure state yet.
   const state = tfstateFile(session.deps.paths);
   if (!(await exists(state))) return [];
@@ -167,8 +174,7 @@ export async function newServerMade(
   provider: CloudProvider,
 ): Promise<boolean> {
   const { deps, plan, services } = session;
-  const spec = cloudProvider(provider).terraform.serverResourceType.split(".")[0];
-  const inState = (await appResources(session)).some(({ type }) => type === spec);
+  const inState = (await appResources(session)).some((each) => isServerOf(provider, each));
   if (!inState || moveOf(session).from.target.provider !== provider) return inState;
   const api = services.servers?.[provider] ?? vpsConnector(provider, deps).servers;
   if (api === undefined) return false;
@@ -182,21 +188,19 @@ export async function newServerMade(
 /** Takes the lost server itself out of OpsCrew's state: nothing changes at its provider. */
 async function forgetServer(
   session: MoveSession,
-  resources: readonly AppResource[],
+  resources: readonly ModuleResource[],
 ): Promise<void> {
-  const servers = resources.filter(({ type }) => isServerType(type)).map(({ address }) => address);
+  const servers = resources.filter(isServerResource).map(({ address }) => address);
   if (servers.length === 0) return;
   await session.engine.stateRemove(session.dir, servers, { env: session.env });
 }
 
 /**
- * Right before the plan that creates the new server: the provider is asked once more, and a lost
- * server it cancelled leaves OpsCrew's state, so that the plan neither changes nor cancels it.
- * @throws OpsCrewError `PHASE_PRECONDITION` when the provider lists the lost server again.
+ * Right before the plan that creates the new server: the lost one leaves OpsCrew's state, so that
+ * the plan neither changes nor cancels it. The plan's own look at the provider doesn't do that for a
+ * server that was only cancelled, nor for one its connector made, not a Terraform provider.
  */
-export async function forgetCancelled(session: MoveSession, answer: ProviderAnswer): Promise<void> {
-  // A deleted one is gone from the state with the plan's own look at the provider.
-  if (answer.kind !== "gone" || answer.proof === "deleted") return;
+export async function forgetLost(session: MoveSession): Promise<void> {
   await forgetServer(session, await appResources(session));
 }
 
@@ -221,7 +225,7 @@ export async function abortLeftovers(session: MoveSession): Promise<boolean> {
   const lost = await askProvider(deps, plan, from, services, { id: await lostServerId(deps) });
   // The state changes below need the root initialised for both providers.
   await useLayout(session, "abort-remove");
-  if (lost.kind === "gone" && [...rest, ...strays].every(({ type }) => isLeftover(type))) {
+  if (lost.kind === "gone" && [...rest, ...strays].every(isLeftover)) {
     await forgetServer(session, rest);
     return true;
   }
@@ -238,4 +242,5 @@ export async function abortLeftovers(session: MoveSession): Promise<boolean> {
 }
 
 /** The lost server itself, or what it left: the abort's removal finds no more than these. */
-const isLeftover = (type: string): boolean => isServerType(type) || isLeftoverType(type);
+const isLeftover = (resource: ModuleResource): boolean =>
+  isServerResource(resource) || isLeftoverResource(resource);

@@ -5,6 +5,7 @@ import { findExecutable, type OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { renderCloudInit } from "@opscrew/iac-templates";
 import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { providerProfile } from "../providers";
 import { readDeployPublicKey } from "../shared";
@@ -47,6 +48,20 @@ const CONTABO_CREATE: ResourceChange[] = [
     action: "create",
   },
 ];
+
+/** A plan for a server that is there already: it changes it, and creates nothing. */
+function existingServer(provider: CloudProvider): ResourceChange[] {
+  const { serverResourceType: type } = cloudProvider(provider).terraform;
+  return [
+    {
+      address: `module.server.${type}.this`,
+      type,
+      name: "this",
+      provider: `registry.opentofu.org/${cloudProvider(provider).terraform.provider.source}`,
+      action: "update",
+    },
+  ];
+}
 
 /** What each provider's fake engine plans and outputs for the app's new server. */
 function scenario(provider: CloudProvider): ConstructorParameters<typeof FakeEngine>[0] {
@@ -103,7 +118,11 @@ async function setup(
   let clock = 0;
   const services: ProvisionServices = {
     otherApps: hasDeployment(plan) ? await firstAppLook(deps.paths) : { inspect: noOtherApps },
-    engine: async () => new FakeEngine(scenario(provider)),
+    engine: async () =>
+      new FakeEngine({
+        ...scenario(provider),
+        ...(options.deployed ? { changes: existingServer(provider) } : {}),
+      }),
     provider: {
       configured: true,
       verify: async () => ({ ok: true, message: "ok" }),

@@ -243,6 +243,12 @@ describe("flagProblems", () => {
     );
     expect(flagProblems({ to: "digitalocean", serverLost: "app", empty: ["db"] })).toEqual([]);
     expect(flagProblems({ to: "github-pages", serverLost: "app" })[0]).toContain("--server-lost");
+    expect(flagProblems({ to: "own", serverLost: "app", confirmOff: "app" })).toEqual([]);
+    // A run that goes on with a lost move takes it too.
+    expect(flagProblems({ confirmOff: "app" })).toEqual([]);
+    expect(flagProblems({ abort: true, confirmOff: "app" })[0]).toBe(
+      "--confirm-off only applies when starting or continuing a move, not with --abort.",
+    );
   });
 
   it("refuses a server move's flags for a site, and a site's or a bucket's elsewhere", () => {
@@ -491,6 +497,13 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     const hash = hashOf(first.errors);
     expect(first.errors).toContain(`--confirm app --approve ${hash}`);
     expect(hash).toHaveLength(64);
+    // The printed command is the one that was typed, with the option it took.
+    expect(first.errors).toMatch(
+      /--to digitalocean --server-lost app --option \S+ --yes --empty db/,
+    );
+    const word = m.context();
+    expect(await run(word, ...args, "--confirm-off", "app", "--engine", "tofu")).not.toBe(0);
+    expect(word.errors).toContain("--engine tofu --confirm-off app --empty db");
     // Neither the hash nor the name alone, nor the app's name, gives it up.
     for (const half of [
       ["--approve", hash],
@@ -521,6 +534,14 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect(await run(back, "retarget", "--abort", "--confirm", APP, "--yes"), back.errors).toBe(0);
     expect((await plan()).retarget).toBeUndefined();
     expect((await plan()).target.provider).toBe("own");
+  });
+
+  it("refuses --confirm-off where no server is lost", async () => {
+    move = await moveProject();
+    const ctx = move.context();
+    expect(await run(ctx, "retarget", "--to", "digitalocean", "--confirm-off", "app")).not.toBe(0);
+    expect(ctx.errors).toContain("needs --server-lost app");
+    expect(move.events).toEqual([]);
   });
 
   it("stops in a script without the own server's answers, naming --answers", async () => {

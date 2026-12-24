@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { ApprovalRequest, AppServer, CommandResult } from "@opscrew/contracts";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import {
@@ -6,10 +6,13 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   isCloudProvider,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { expect } from "vitest";
 import { networked } from "../../network/__fixtures__/plans";
 import {
+  readServerAddresses,
   recordOwnServer,
   recordPortainerConnection,
   type ServerAddress,
@@ -32,6 +35,8 @@ import {
   ScriptedRunner,
   targetOf,
 } from "../../testing";
+import { abortRetarget } from "../abort";
+import { finishRetarget } from "../finish";
 import type { LostProbe, PortAnswer, WebAnswer, WebQuestion } from "../lost-check";
 import { cloudFacts, cloudHosts } from "../network.fakes";
 import { runRetarget } from "../run";
@@ -355,6 +360,8 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     /** The lost server OpsCrew created, as its provider lists it. */
     server: { id: created?.id ?? "", name: "shop", status: "off" } satisfies AppServer,
     asked,
+    /** The lost server's host key, as its login's record has it. */
+    oldHostKey: ED25519_FINGERPRINT,
     merge,
     /** The options that start this world's move. */
     lose,
@@ -375,3 +382,42 @@ export async function lostWorld(options: LostWorldOptions = {}) {
 }
 
 export type LostWorld = Awaited<ReturnType<typeof lostWorld>>;
+
+/** SSH at the lost server's address, as the look for it asks. */
+export const SSH = `${OLD_IPV4}:22`;
+
+export const planOf = (w: LostWorld) => readArtifact("plan", w.paths.files.plan);
+export const finish = (w: LostWorld, confirm = async () => false) =>
+  finishRetarget(w.deps, { services: w.services, confirm });
+export const abort = (w: LostWorld) =>
+  abortRetarget(w.deps, { services: w.services, confirm: async () => true });
+/** The plan and this computer's records of the servers: what a refusal leaves as it was. */
+export async function snapshot(w: LostWorld): Promise<string> {
+  const { retarget, ...addresses } = await readServerAddresses(w.paths);
+  return JSON.stringify([
+    await readFile(w.paths.files.plan, "utf8"),
+    addresses,
+    Object.keys(retarget ?? {}),
+  ]);
+}
+
+/** Nothing was created, stored, deployed or recorded, and the old side was not asked. */
+export async function expectUntouched(w: LostWorld, before: string): Promise<void> {
+  expect(w.engine.applied).toEqual([]);
+  expect(w.github.secrets.size).toBe(0);
+  expect(w.github.runs).toEqual([]);
+  expect(w.net.applies).toEqual([]);
+  expect(await snapshot(w)).toBe(before);
+  expect(w.touched).toEqual([]);
+}
+
+/** What a run of the move broke off with. */
+export async function broken(w: LostWorld, options: RetargetOptions = {}): Promise<string> {
+  const error = await w.move(options).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(Error);
+  const { message, hint } = error as Error & { hint?: string };
+  return `${message} ${hint ?? ""}`;
+}

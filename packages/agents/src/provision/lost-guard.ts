@@ -12,12 +12,12 @@ import {
   LOST_FLAG,
   lostParts,
   partWords,
-  RESTORE_COPY,
+  putCopyBack,
   refuseLostForGood,
 } from "../retarget/lost-refusals";
 import { placeWords } from "../retarget/sides";
 import { hasDeployment } from "../shared/server-address";
-import type { SavedPlan } from "./plan-apply";
+import type { SavedPlan } from "./types";
 
 /** True when `saved` creates the app's own server again, after the app ran on one with its data. */
 export function remakesLostServer(plan: DeployPlan, saved: Pick<SavedPlan, "changes">): boolean {
@@ -48,7 +48,7 @@ export function lostServerNotes(
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
     return [
-      `The server ${name} ran on is gone from ${placeWords(plan.target)}, and this plan makes a new, empty one in its place. What was on it starts empty: ${parts}. If a copy was kept off that server, put it back after the deploy with \`${RESTORE_COPY}${flags}\`.`,
+      `The server ${name} ran on is gone from ${placeWords(plan.target)}, and this plan makes a new, empty one in its place. What was on it starts empty: ${parts}. If a copy was kept off that server, ${putCopyBack(plan, flags)}.`,
     ];
   }
   throw new OpsCrewError(

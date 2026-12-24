@@ -25,6 +25,7 @@ export function expectGated(events: readonly MoveEvent[], typed = false): void {
     const planned = before.findLastIndex((e) => e.type === "plan" && e.hash === event.hash);
     const madeAgain =
       removal >= 0 &&
+      before.slice(0, removal).some((e) => e.type === "cancel") &&
       planned > removal &&
       !before.slice(removal + 1, planned).some((e) => e.type === "plan");
     let approval: MoveEvent | undefined;
