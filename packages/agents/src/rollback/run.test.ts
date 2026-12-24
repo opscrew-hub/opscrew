@@ -2069,6 +2069,44 @@ describe("rollback after an automatic crash-loop rollback (#557)", () => {
     expect(world.handler.requests[0]?.details).toContain("no record that its deploy finished");
   });
 
+  it("goes to the labelled release too when the unfinished one is no version it lists", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, b, c } = await prodWorld({ plan });
+    const server = new CrashLoopServer(c.digest);
+    world.services.remote = server.remote;
+    server.start(`sha256:${"e".repeat(64)}`);
+    expect(marks(await world.run({ list: true }))).toEqual([["previous"], [], []]);
+    await world.run();
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: c.digest });
+
+    // One that was taken back is no way back.
+    const other = await prodWorld({ plan });
+    other.world.services.remote = server.remote;
+    server.goBack(c.digest, b.digest);
+    server.start(`sha256:${"e".repeat(64)}`);
+    expect((await failure(other.world.run())).message).toContain("not among its versions");
+  });
+
+  it("says that a release named with --to was taken back, in its hash too", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const hashes: (string | undefined)[] = [];
+    for (const crashedBefore of [true, false]) {
+      const { world, a, b, c } = await prodWorld({ plan });
+      const server = new CrashLoopServer(b.digest);
+      world.services.remote = server.remote;
+      if (crashedBefore) server.goBack(b.digest, a.digest);
+      server.finish(c.digest);
+      await world.run({ to: b.digest });
+      const [request] = world.handler.requests;
+      expect(request?.details).not.toContain("skips");
+      const says = "prod's crash-loop rollback took that release back";
+      if (crashedBefore) expect(request?.details).toContain(says);
+      else expect(request?.details).not.toContain(says);
+      hashes.push(request?.planHash);
+    }
+    expect(hashes[0]).not.toBe(hashes[1]);
+  });
+
   it("doesn't count an approval given while nobody could ask the server", async () => {
     const plan = withCrashLoop(withoutSnapshots(prodPlan()));
     const { world, c } = await prodWorld({ plan });

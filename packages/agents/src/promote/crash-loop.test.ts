@@ -206,6 +206,36 @@ describe("promote from a source with a crash-loop rollback (#557)", () => {
       expect((await failure(w.run())).message).toContain("OpsCrew couldn't ask staging's server");
     });
 
+    it("goes by the controller's own record when the login can't read the server's", async () => {
+      const w = await world();
+      w.server.goBack(STAGING_IMAGE, BEFORE);
+      w.server.release = "unreadable";
+      const plain = await failure(w.run());
+      expect(plain.message).toContain(`crash-loop rollback went back from ${STAGING_IMAGE}`);
+      expect(plain.hint).toContain(`--digest ${BEFORE}`);
+      expect(plain.hint).not.toContain(STAGING_IMAGE);
+      expect((await failure(w.run({ digest: STAGING_IMAGE }))).code).toBe("PHASE_PRECONDITION");
+      await w.untouched();
+      expect(await w.run({ digest: BEFORE })).toMatchObject({ digest: BEFORE });
+    });
+
+    it("refuses both when that record names another release than the server has now", async () => {
+      // A fix is deployed, or the release it took back is deployed again.
+      for (const now of [BEFORE, STAGING_IMAGE]) {
+        const w = await world();
+        w.server.goBack(STAGING_IMAGE, digestOf("older"));
+        w.server.start(now);
+        w.server.release = "unreadable";
+        for (const digest of [undefined, STAGING_IMAGE, BEFORE]) {
+          const error = await failure(w.run(digest === undefined ? {} : { digest }));
+          expect(error.message).toContain(`crash-loop rollback went back from ${STAGING_IMAGE}`);
+          expect(error.message).toContain("this login can't read");
+          expect(error.hint).not.toContain("--digest");
+        }
+        await w.untouched();
+      }
+    });
+
     it("still promotes the label from a server an older OpsCrew deployed to, saying so", async () => {
       const w = await world();
       w.server.release = undefined;
@@ -285,6 +315,33 @@ describe("promote from a source with a crash-loop rollback (#557)", () => {
       expect(request.details).toContain(
         `Staging's crash-loop rollback went back from ${STAGING_IMAGE}`,
       );
+    });
+  });
+
+  describe("an approval given before the source's server changed", () => {
+    it("doesn't count once the server went back to that same image", async () => {
+      const w = await world({ approve: () => false });
+      w.github.tags.set("opscrew-staging", BEFORE);
+      w.server.finish(BEFORE);
+      await failure(w.run());
+      const approveHash = w.handler.requests[0]?.planHash as string;
+      w.github.tags.set("opscrew-staging", STAGING_IMAGE);
+      w.server.goBack(STAGING_IMAGE, BEFORE);
+      const error = await failure(w.run({ digest: BEFORE, approveHash }));
+      expect(error.code).toBe("PLAN_NOT_APPROVED");
+      expect(error.message).toContain(`went back from ${STAGING_IMAGE}`);
+    });
+
+    it("doesn't say that a server without a record doesn't answer", async () => {
+      const w = await world({ approve: () => false });
+      await failure(w.run());
+      const approveHash = w.handler.requests[0]?.planHash as string;
+      w.server.start(BEFORE);
+      w.server.release = undefined;
+      const error = await failure(w.run({ approveHash }));
+      expect(error.code).toBe("PLAN_NOT_APPROVED");
+      expect(error.message).toContain("has no record of any finished deploy");
+      expect(error.message).not.toContain("answered then");
     });
   });
 
