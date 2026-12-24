@@ -31,6 +31,11 @@
 6. **No standing approval.** Both commands are approved by hash each time. The safety model doesn't change.
 7. **The deploy's bytes:** the scripts of every server app get the check of the new marker. That is one
    workflow change at the next `provision`, together with this release's others.
+8. **The user's own page (FR-10713) goes with `on`, not with a deploy:** `on` puts it beside the marker's place
+   on every server that answers visitors, before the marker, written to a temporary name and renamed. So an
+   edit works at once, also when a deploy is what went wrong. The proxies serve it as a file, with 503 and
+   the same headers, and fall back to the built-in page. `off` leaves the file; the next `on` replaces it,
+   or removes it when the repository has none any more.
 
 ## Tests
 
