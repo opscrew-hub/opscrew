@@ -637,13 +637,13 @@ describe("058 controller policy schemas (plan-schema)", () => {
     ).toHaveLength(1);
 
     // Refuses the environment of pull-request previews
-    const previews = { cap: 3, lifetimeDays: 7, domain: "pr.example.com" };
-    expect(
-      controllerInstallIssues(
-        { ...onDemandPlan, environment: { ...onDemandPlan.environment, previews } },
-        facts,
-      ),
-    ).toContainEqual(expect.stringMatching(/^scaling\.pool is refused in the environment of/));
+    const withPreviews = {
+      ...onDemandPlan,
+      environment: { previews: { cap: 3, lifetimeDays: 7, domain: "pr.example.com" } },
+    } as unknown as typeof onDemandPlan;
+    expect(controllerInstallIssues(withPreviews, facts)).toContainEqual(
+      expect.stringMatching(/^scaling\.pool is refused in the environment of/),
+    );
 
     // Refuses copy name colliding with persistent plan.servers
     expect(
