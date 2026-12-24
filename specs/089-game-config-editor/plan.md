@@ -397,6 +397,103 @@ Two edits to Principle I's game-server bullet:
   names" with "including allowlisted relative config paths with their non-secret key names or typed
   fields (each with its type, limits and whether it may be changed)".
 
+## Extension: every catalog game (#565)
+
+### D9. `yaml`: our own strict scanner, checked against a library in tests
+
+- **The library is too large for the server.** `yaml` 2.9.1 bundles to 283 KB (115 KB minified);
+  today's whole fragment is 91 KB, unminified so a user can read what runs on their server.
+- **A line scanner is enough,** because a value's extent follows from indentation: everything deeper
+  than its key belongs to it, and so does a `- ` list at the key's own indentation. The scanner
+  descends into a block mapping, reads a scalar that ends on its line, and keeps anything else
+  (lists, `{…}`, `[…]`, `|`, `>`, folded and multi-line scalars) as an opaque span.
+- **What it can't place, it refuses** with a line number (FR-8961).
+- **Tests use the library as the oracle:** `yaml` becomes a dev dependency of
+  `packages/server-agent` (approved by the lead). A seeded random generator writes documents; the
+  scanner either refuses one or reads exactly what the library reads, in YAML 1.1 and 1.2.
+- **Writing:** the old value's quote style stays. A plain value is quoted when it would otherwise
+  read as another type (`yes`, `1.0`, `null`, a leading `-` or `#`, `: ` inside) in either version.
+  In single quotes, `'` is doubled.
+
+### D10. `xml`: our own scanner of tags and attributes
+
+- No maintained library keeps every byte, and the shape is small: elements, attributes, text and
+  comments. The scanner checks that tags match and gives the span of each attribute's value and of
+  each text-only element.
+- **The selector** `[@attr=value]` is needed because 7 Days to Die names every setting in an
+  attribute: `<property name="ServerName" value="…"/>`.
+- **Name checks** look at every name in the last element step: the element, the selector's value and
+  the attribute. So `property[@name=ServerPassword]/@value` is secret-shaped, and `ServerPort` is
+  read-only.
+- **Writing** keeps the attribute's quote and escapes `&`, `<`, `>` and that quote. A missing
+  attribute or element is not added in this version: the patch is refused as `missing`.
+
+### D11. `sourcecfg`: a server.cfg as data
+
+- The game runs this file as console commands, so ADR 0043's refusal of scripts covered it. The
+  second amendment below opens exactly this format.
+- **Why it's safe to edit as data:** the adapter only replaces the value of a setting that stands
+  alone on its line, or adds one such line at the end; a new value can't end its quotes, start a
+  second command or a comment, or expand a variable. The plan names every setting, and SecOps and
+  the schema refuse names that are console commands.
+- Values are written in double quotes unless the old one was bare and the new one is a number.
+- A file that runs others with `exec` is read alone; the guide says that a later `exec` may override
+  a setting.
+
+### D12. Packed values are a third INI token
+
+- No new entry type and no nested format: `ini` finds the value as today, then a small reader splits
+  `(Name=Value,…)` into spans. It is the only packed shape in the catalog.
+- `values.ts` checks the member's own value, not the whole one, so a member can be read beside a
+  password it never returns.
+- After a patch, the adapter compares every other member's bytes, and refuses on any difference.
+
+### D13. `root: home`
+
+- **One exact file,** never a folder. `nodeConfigFiles` gets a third root, `home`, with the same
+  open-then-verify checks through `/proc/self/fd`.
+- **Dotted folders** hold shell and system files (`.bashrc`, `.ssh`, `.config/systemd`), so only
+  `.config` and `.local/share` open, and `.config/systemd`, `.config/environment.d`, `.config/tmux`
+  and `.config/autostart` stay refused.
+- **Recovery** keys its copy by root and path, so two files with one relative path never share it.
+- **Built and merged last,** after the founder confirms the amendment.
+
+### D14. A native agent always has the tmux console
+
+`withDeclaredConfigs` and `declaredGameAgent` keep an existing Docker agent's `console: rcon` when a
+game moves to bare metal, and the native plan's schema then refuses it. Design sets
+`console: linuxgsm` for every native agent, and drops `rcon` without a dialect.
+
+### Second ADR 0043 amendment (proposed 2026-12-24; not in force until the founder confirms it)
+
+The lead adds it to ADR 0043 with the date of the confirmation. No code of this extension merges
+before that.
+
+> ## Amendment (#565): the config editor covers every catalog game
+>
+> **Decision.**
+> - **More formats.** A typed `writableConfigs` entry may also name `yaml`, `xml`, `sourcecfg`, and
+>   `toml` or `lua` where a catalog game needs them. Every rule of the 2026-12-16 amendment stays:
+>   the plan grants each file and field, reads return only granted fields, patches change only the
+>   granted values' bytes, and content the adapter can't place exactly is refused.
+> - **Source's `server.cfg`.** The game runs this file as console commands. The agent may edit it
+>   as data only: one granted setting alone on its line, with a value that can't end its quotes,
+>   start another command or a comment, or expand a variable. Names of console commands can't be
+>   granted. LinuxGSM's own configs and every file a shell reads stay refused.
+> - **One member of a packed value.** A field may name one member of a value that packs many settings
+>   (Palworld's `OptionSettings`). Its secret members can't be granted, are never returned, and keep
+>   their bytes.
+> - **One exact file outside the game's data folder,** native only. A plan may grant one named file in
+>   the game user's own home, such as Project Zomboid's `Zomboid/Server/pzserver.ini`. The folder
+>   around it isn't opened. LinuxGSM's folders, logs, backups, OpsCrew's own folders and the home's
+>   shell, SSH and system files can't be granted. The approval shows the file's full path.
+> - **Session names.** `SessionName`, `SessionSettings` and `GameSession` no longer count as
+>   secret-shaped; every other name with Session in it still does.
+>
+> **What this widens.** A leaked token can read and set the granted fields in more files, one of them
+> outside the data folder. The helper already runs as the game user, who owns those files; no new
+> user, sudo rule or folder is added.
+
 ## Shared files
 
 - **`packages/plan-schema`:** T8902 only.

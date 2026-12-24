@@ -499,3 +499,52 @@ them, and later tasks reuse them.
       there as steps for the founder.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-config.docker.test.ts --maxWorkers=2`.
   - **Effort:** high.
+
+## Wave 5: every catalog game (#565, one pull request, for 0.2.18)
+
+One pull request, `claude/565-config-formats`. It merges only after the founder confirms the second
+ADR 0043 amendment (plan.md). T8918 comes last, in its own commits, so it can be left out if the
+confirmation covers only the rest.
+
+- [ ] T8913 The grants: formats, selectors, packed members, session names
+  - **Owns:** `packages/plan-schema/src/game-server.ts`, `declared.ts` and their tests, the generated
+    JSON schemas; `packages/secops/src/policies/game-server.ts` and its tests.
+  - **Reads:** spec.md FR-8960 to FR-8964, FR-8966; plan.md D9 to D12.
+  - **Accept:** each new format's extensions and pointer shape; the name checks on XML's last step
+    and on packed members; the console-command names of `sourcecfg`; the three session names; every
+    refusal says what to change; no plan without the new shapes changes a byte.
+  - **Effort:** high.
+- [ ] T8914 The `yaml` adapter
+  - **Owns:** `packages/server-agent/src/game-config/yaml.ts`, its tests and fixtures; `yaml` as a dev
+    dependency there (approved).
+  - **Accept:** FR-8961, D9; the randomized comparison with the library (seeded, at least 5,000
+    documents, under a minute); the shapes of `spigot.yml`, `bukkit.yml` and
+    `config/paper-global.yml`.
+  - **Effort:** high.
+- [ ] T8915 The `xml` adapter
+  - **Owns:** `packages/server-agent/src/game-config/xml.ts`, its tests and fixtures.
+  - **Accept:** FR-8962, D10; the shape of 7 Days to Die's `serverconfig.xml`, comments beside the
+    settings included.
+  - **Effort:** high.
+- [ ] T8916 The `sourcecfg` adapter and packed values
+  - **Owns:** `packages/server-agent/src/game-config/sourcecfg.ts`, `packed.ts`, `ini.ts` and their
+    tests and fixtures.
+  - **Accept:** FR-8963, FR-8964, SC-8910, D11, D12; the shapes of a LinuxGSM Source server's
+    `server.cfg` and of `PalWorldSettings.ini`; an attempt to break out of each value is refused.
+  - **Effort:** high.
+- [ ] T8917 Both runtimes, the approval and the guide
+  - **Owns:** `packages/server-agent/src/game-config/edit.ts`, `adapter.ts`, `values.ts`, `main.ts`, the
+    generated fragment; `packages/iac-templates/src/runtime/*game*`; `packages/connectors/ssh-host/src/native-game-agent.ts`;
+    `packages/agents/src/design/run.ts`; `docs/guide/game-server-agent.md`; the Docker-gated test
+    (`runtime/game-config.docker.test.ts`).
+  - **Accept:** FR-8967, FR-8968, D14; the hello lists the new formats; the approval note and the
+    design summary name them; the containers test covers one file of each new format on both
+    runtimes; the guide replaces its list of unsupported formats and says what a later `exec` does.
+  - **Effort:** high.
+- [ ] T8918 One exact file in the game user's home
+  - **Owns:** the files of T8913 and T8917, for `root` alone.
+  - **Accept:** FR-8965, SC-8911, D13; the approval shows the full path.
+  - **Effort:** high.
+- [ ] T8919 `toml` and `lua`, if the survey on #565 names a game that needs them
+  - **Accept:** the lead writes the rules here from the survey's table first.
+  - **Effort:** high.
