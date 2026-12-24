@@ -18,7 +18,7 @@ const SH = spawnSync("sh", ["-c", "exit 0"]).status === 0;
 /** `script` under `sh`, with `systemctl` as a function that answers from the variables. */
 function run(
   script: string,
-  state: { active: string; tasks: string; update?: string; rc?: number; after?: string },
+  state: { active: string; tasks: string; update?: string; rc?: number; after?: string; due?: "yes" },
 ) {
   const systemctl = [
     `tasks="${state.tasks}"`,
@@ -28,6 +28,7 @@ function run(
     `    "show -p ActiveState --value ${UNIT}") echo ${state.active} ;;`,
     `    "show -p TasksCurrent --value ${UNIT}") echo "$tasks" ;;`,
     `    "stop ${UNIT}" | "start ${UNIT}") return ${state.rc ?? 0} ;;`,
+    `    "show -p NeedDaemonReload --value ${UNIT}") echo ${state.due ?? "no"} ;;`,
     "    daemon-reload) echo reloaded ;;",
     `    "restart ${UNIT}") echo restarted; tasks="${state.after ?? state.tasks}" ;;`,
     '    *) echo "unexpected: $*" >&2; exit 9 ;;',
@@ -143,6 +144,16 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
     expect(existsSync(GUARD)).toBe(false);
     expect(existsSync(own)).toBe(true);
   });
+
+  it.each(["start", "release"] as const)(
+    "%s makes up for a reload that failed after the file was gone",
+    (action) => {
+      expect(existsSync(GUARD)).toBe(false);
+      const due = run(scripts[action], { active: "active", tasks: "9", due: "yes" });
+      expect(due.exitCode, due.stderr).toBe(0);
+      expect(due.stdout).toContain("reloaded");
+    },
+  );
 
   it("goes through the way the login becomes root already", async () => {
     const { remote, calls } = login(() => ({ exitCode: 0, stdout: "", stderr: "" }));

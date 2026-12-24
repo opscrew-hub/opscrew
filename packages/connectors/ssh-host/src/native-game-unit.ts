@@ -35,8 +35,10 @@ export type NativeGameAction = "guard" | "stop" | "start" | "release";
 export function nativeGameUnitScripts(app: string): Record<"state" | NativeGameAction, string> {
   const params = { UNIT: linuxGsmUnitName(app) };
   const path = linuxGsmUnitPath(app);
+  // Also when only systemd's reload is due, after one that failed: the inspection counts no port as
+  // the game's until then.
   const release = `${FAIL_FUNCTION}
-if ${restoreGuardThere(path)}; then
+if ${restoreGuardThere(path)} || [ "$(systemctl show -p NeedDaemonReload --value "$UNIT")" = yes ]; then
   { ${removeRestoreGuard(path)} && systemctl daemon-reload; } || fail "OpsCrew could not let $UNIT start again."
 fi`;
   return {

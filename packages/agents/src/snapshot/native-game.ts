@@ -201,6 +201,8 @@ export async function stopNativeGame(
       try {
         await setGame(run, game, "guard");
       } catch (error) {
+        // The file may be there although the command failed. An earlier restore's stays needed.
+        if (left === undefined) await setGame(run, game, "release").catch(() => undefined);
         throw new OpsCrewError(
           "COMMAND_FAILED",
           `${errorMessage(error)} So nothing was restored and no data was changed. The game is still stopped.`,
@@ -269,7 +271,7 @@ export async function releaseNativeGame(run: SnapshotRun, game: NativeGame): Pro
   if (game.root === undefined) return;
   await setGame(run, game, "release").catch((error: unknown) => {
     run.deps.reporter.warn(
-      `${run.deps.redactor.redact(errorMessage(error))} OpsCrew's file beside its unit (${game.unit}) stayed. It does nothing while no restore holds the app, and the next restore, install or removal of the game deletes it.`,
+      `${run.deps.redactor.redact(errorMessage(error))} OpsCrew's file beside its unit (${game.unit}) may have stayed. It does nothing while no restore holds the app, and the next restore, install or removal of the game deletes it.`,
     );
   });
 }

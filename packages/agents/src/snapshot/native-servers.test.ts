@@ -299,8 +299,11 @@ describe.skipIf(!SH_AVAILABLE)(
       game.unit = "inactive";
       await storeDb(world);
       game.fail.set("guard", { exitCode: 3, stdout: "", stderr: "opscrew: the disk is full\n" });
+      // The file was written, and only the reload after it failed.
+      game.guarded = true;
       const error = await failure(restore(world));
       expect(error.message).toContain("the disk is full");
+      expect(game.guarded).toBe(false);
       expect(error.message).toContain("nothing was restored and no data was changed");
       expect(game.log).toEqual([]);
       expect(await world.servers.app?.read(HELD)).toBeUndefined();
