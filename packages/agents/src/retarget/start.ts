@@ -50,6 +50,7 @@ import { commandFlags } from "../environments/choice";
 import { recordOwnServerAnswers } from "../interview/own-server";
 import { recordPortainerAnswers } from "../interview/portainer";
 import type { NetworkHostFacts } from "../network";
+import { refusedBeforeChange } from "../previews/host";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
 import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "../provision";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -332,6 +333,32 @@ function requireAddressedOldSide(plan: DeployPlan): void {
       "Turn them off first (`opscrew portainer disable`, `opscrew addon disable beszel`) or reach them over the private network, move the app, then turn them on again.",
     );
   }
+}
+
+/**
+ * Stops when the firewall of the old cloud server still has what other apps there needed
+ * (`target.sharedPorts`, `target.sharedWeb`, or the latter as last applied): the move renders that
+ * server without it, so its first plan would change the firewall, which a move never does. No other
+ * app runs there any more, or the move had stopped on it (`requireNoOtherApps`).
+ */
+function requireNoSharedFirewall(
+  { app, target, deployment }: DeployPlan,
+  command: string,
+  flags: string,
+): void {
+  if (!isCloudTarget(target)) return;
+  const left = [
+    ...(target.sharedPorts === undefined ? [] : ["target.sharedPorts"]),
+    ...(target.sharedWeb === undefined && deployment.sharedWeb === undefined
+      ? []
+      : ["target.sharedWeb"]),
+  ];
+  if (left.length === 0) return;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `The firewall of ${app.name}'s server still has what other apps there needed (${listText(left)} in opscrew/plan.yaml), and a move doesn't change the old server's firewall.`,
+    `Run \`opscrew design${flags}\`, which takes out what no app there needs any more, then \`opscrew provision${flags}\`, which changes the firewall. Then run \`${command}${flags}\` again.`,
+  );
 }
 
 /** The option the user chose: `--option`, the picker, else the recommended one. */
@@ -1203,7 +1230,8 @@ async function newTargetId(
  * server, previews, a tunnel or Portainer behind the
  * user's own proxy with Cloudflare DNS on either side, two Portainers, the same place, public SSH
  * closed, an app that cannot be built for the new side, Portainer for an
- * app with a private network or self-hosted monitoring); the new side
+ * app with a private network or self-hosted monitoring, a firewall that still has what other apps
+ * on the old server needed); the new side
  * (a cloud provider's options and the choice, the user's own server inspected, the server OpsCrew
  * created for another app with design's second-app checks, or the user's Portainer reached); the
  * old side's data mounts and their sizes, copied or started empty
@@ -1255,6 +1283,7 @@ export async function startMove(
   const isLost = options.serverLost !== undefined;
   const { root, environment, app: appKey } = deps.paths;
   const flags = await commandFlags(root, environment, appKey);
+  if (!isLost) requireNoSharedFirewall(plan, `${RUN_COMMAND} --to ${to}`, flags);
   if (to === from.provider) {
     if (to === "portainer") throw isLost ? lostBetweenPortainers() : betweenPortainers();
     // A lost server may be made again at the same provider.

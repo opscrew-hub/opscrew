@@ -83,6 +83,38 @@ describe("startMove: an app with a private network", () => {
   });
 });
 
+describe.skipIf(!findExecutable("git"))(
+  "opscrew retarget of a first app whose firewall still has what other apps needed (108)",
+  () => {
+    const ports = { sharedPorts: [{ port: 2456, protocol: "udp" }] };
+    it.each([
+      ["target.sharedPorts", ports, {}],
+      ["target.sharedWeb", {}, { sharedWeb: "cloudflare" }],
+      ["target.sharedPorts and target.sharedWeb", ports, { sharedWeb: "cloudflare" }],
+    ])(
+      "%s: stops before any change, naming design and provision",
+      async (left, target, deployment) => {
+        const h = await moveHarness();
+        const plan = DeployPlanSchema.parse({
+          ...h.plan,
+          target: { ...h.plan.target, ...target },
+          deployment: { ...h.plan.deployment, ...deployment },
+        });
+        await writeArtifact("plan", h.paths.files.plan, plan);
+        const mark = h.events.length;
+        const error = await caught(run(h));
+        expect(error).toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: `The firewall of shop's server still has what other apps there needed (${left} in opscrew/plan.yaml), and a move doesn't change the old server's firewall. Nothing was changed.`,
+          hint: `Run \`opscrew design\`, which takes out what no app there needs any more, then \`opscrew provision\`, which changes the firewall. Then run \`opscrew retarget --to ${h.to}\` again.`,
+        });
+        expect(h.events.slice(mark)).toEqual([]);
+        expect(h.handler.requests).toEqual([]);
+      },
+    );
+  },
+);
+
 /** Every file in the project, sorted. */
 async function filesOf(root: string): Promise<string[]> {
   return (await readdir(root, { recursive: true })).sort();
