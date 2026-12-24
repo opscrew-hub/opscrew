@@ -285,9 +285,14 @@ const NO_ORIGIN = new Set([522, 523, 530]);
 
 /**
  * The app through its domain, where its server lets in nothing but the edge in front of it (or its
- * address isn't known here): only this shows whether it still serves.
+ * address isn't known here): only this shows whether it still serves. `replaced`: another machine is
+ * known to be at its address, so a page that can't be the app's comes from that one.
  */
-async function askDomain(question: LostQuestion, domain: string): Promise<Finding> {
+async function askDomain(
+  question: LostQuestion,
+  domain: string,
+  replaced: boolean,
+): Promise<Finding> {
   const { plan, deps } = question;
   const path = requireWebProcess(plan, "the look for the old server").healthPath;
   const down = `Take down whatever answers at ${domain}, for example a page that says you are offline, ${RUN_AGAIN}. ${GIVE_UP}`;
@@ -305,6 +310,13 @@ async function askDomain(question: LostQuestion, domain: string): Promise<Findin
     return {
       kind: "silent",
       line: `The app at ${domain}: Cloudflare gets no answer from the server (HTTP ${status}).`,
+    };
+  }
+  // A machine's own start page answers `/` too.
+  if (replaced && (path === "/" || !isSuccess(status))) {
+    return {
+      kind: "other",
+      line: `The app at ${domain}: not there (HTTP ${status}, from that other machine).`,
     };
   }
   // A page Cloudflare kept says nothing about the server behind it.
@@ -361,7 +373,8 @@ async function askServer(question: LostQuestion, probe: LostProbe): Promise<Find
     }
   }
   if (plan.security.httpAllowedFrom === "edge") {
-    findings.push(...(await throughDomain(question)));
+    const replaced = findings.some(({ kind }) => kind === "other");
+    findings.push(...(await throughDomain(question, replaced)));
   }
   if (sshLimited(plan)) {
     findings.push({
@@ -383,12 +396,12 @@ async function askServer(question: LostQuestion, probe: LostProbe): Promise<Find
 }
 
 /** {@link askDomain} while the domain leads to the old side and no other server serves it too. */
-async function throughDomain(question: LostQuestion): Promise<Finding[]> {
+async function throughDomain(question: LostQuestion, replaced = false): Promise<Finding[]> {
   const { plan } = question;
   const domain = plan.dns.domain;
   const copies = (plan.app.servers ?? []).some((server) => server !== APP_SERVER);
   if (!question.domain || domain === undefined || copies) return [];
-  return [await askDomain(question, domain)];
+  return [await askDomain(question, domain, replaced)];
 }
 
 /** One round of questions to the user's Portainer, then to the app at its host's address. */

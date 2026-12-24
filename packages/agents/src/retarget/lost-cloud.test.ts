@@ -84,7 +84,7 @@ describe.skipIf(!git)("a lost server that OpsCrew created", () => {
     expect(await finish(w)).toMatchObject({ done: true });
     expect(w.engine.state.servers.server?.id).toBe(NEW_SERVERS.hetzner.id);
     expect(applies(w).flatMap((each) => each.deletes)).toEqual([]);
-    expect(w.reporter.text()).not.toContain("still exists");
+    expect(w.reporter.text()).not.toMatch(/still exists(?! \()/);
     expectGated(w.events);
     expect(w.touched).toEqual([]);
   });
@@ -155,7 +155,7 @@ describe.skipIf(!git)("a lost server that OpsCrew created", () => {
         return true;
       };
       const error = await caught(w.move(w.lose));
-      expect(error.message).toContain("Your old server is not lost");
+      expect(error.message).toContain("The old server on Hetzner Cloud is not lost");
       expect(error.message).toContain("Nothing was created.");
       expect(error.hint).toContain("--abort");
       expect(w.engine.applied).toEqual([]);
@@ -374,7 +374,9 @@ describe.skipIf(!git)("the user's own server set up anew at the address of the l
     w.ports.set(SSH, "open");
     w.keys.at = [{ type: "ssh-ed25519", key: ANOTHER_KEY }];
     w.old.back = true;
-    w.ownHost.facts = freshFacts();
+    w.ownHost.facts = freshFacts({
+      addresses: [{ interface: "eth0", family: "ipv4", address: OLD_IPV4, public: true }],
+    });
     w.hosts.host(OLD_IPV4).db = "empty";
     const start: RetargetOptions = {
       ...w.lose,

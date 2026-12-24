@@ -96,11 +96,14 @@ async function setup(plan: DeployPlan) {
     provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
     github: new FakeGitHub(),
     tcpConnect: async () => true,
-    remote: (host) => {
+    remote: (host) => ({
+      ...readyRemote(host),
       // Until the plan is applied, nothing of the old server answers.
-      if (engine.applied.length === 0) throw new Error("ssh: timed out");
-      return readyRemote(host);
-    },
+      run: async (...args) =>
+        engine.applied.length === 0
+          ? { exitCode: 255, stdout: "", stderr: "ssh: connect to host: Connection timed out" }
+          : readyRemote(host).run(...args),
+    }),
     sleep: async () => undefined,
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
   };

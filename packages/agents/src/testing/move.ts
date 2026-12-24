@@ -459,9 +459,17 @@ export class FakeMoveEngine implements IacEngine {
               .filter(([m]) => m === config.dns)
               .map(([, provider]) => NEW_SERVERS[provider].id)[0] ?? servers[config.dns]?.id)
           : env[`TF_VAR_${config.dnsVariable}_ipv4`];
+      // The address of the server the records lead to already: they change only where it differs.
+      const led = Object.values(this.state.servers).find((s) => s?.id === this.state.dns);
+      const held =
+        config.dnsVariable !== undefined && led !== undefined && led.ipv4 === target
+          ? env[`TF_VAR_${config.dnsVariable}_ipv6`] === led.ipv6
+            ? ["a", "aaaa"]
+            : ["a"]
+          : [];
       if (target !== undefined && target !== this.state.dns) {
         effect.dnsTo = target;
-        for (const name of ["a", "aaaa"]) {
+        for (const name of ["a", "aaaa"].filter((each) => !held.includes(each))) {
           const c: ResourceChange = {
             address: `module.dns.cloudflare_dns_record.${name}`,
             type: "cloudflare_dns_record",
