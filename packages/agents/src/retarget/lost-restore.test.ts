@@ -690,6 +690,48 @@ describe.skipIf(!SH_AVAILABLE)("the version the new server starts with", () => {
     await broken(w, w.lose);
     expect(lostAsks(w)[0]?.details).toContain(digest(runs));
   });
+
+  it.each([
+    { what: "only promotions, with the crash-loop rollback", promotes: true, goesBack: true },
+    { what: "only promotions, without it", promotes: true, goesBack: false },
+    { what: "a branch, with it", promotes: false, goesBack: true },
+  ])("may be one the lost server went back from: $what", async ({ promotes, goesBack }) => {
+    const w = await copiesWorld({
+      change: (plan) => {
+        const { environment, scaling } = DeployPlanSchema.parse({
+          ...plan,
+          ...(promotes
+            ? { environment: { deploySource: { from: "promote", source: "staging" } } }
+            : {}),
+          ...(goesBack
+            ? { scaling: { crashLoopRollback: { app: plan.app.name, environment: "prod" } } }
+            : {}),
+        });
+        return { ...plan, environment, scaling };
+      },
+    });
+    await writeArtifact(
+      "plan",
+      environmentPaths(w.paths, "staging").files.plan,
+      inEnvironment(w.plan, "staging"),
+    );
+    w.github.registry.build(digest("a"), { runId: 501, commit: "1".repeat(40) });
+    w.put(NEWEST);
+    if (promotes) await writePromotion(w.paths, promoted("2026-10-13T10:00:00.000Z"));
+    w.handler.answer = () => false;
+    await broken(w, w.lose);
+    const details = lostAsks(w)[0]?.details ?? "";
+    expect(details).toContain("The app starts with ");
+    expect(details.includes(digest("a"))).toBe(promotes);
+    const said = [
+      "may have gone back from that version by itself",
+      "nobody can ask it now",
+      "`opscrew retarget --finish --env prod`",
+      "`opscrew rollback --list --env prod`",
+      "`opscrew rollback --to <version> --env prod`",
+    ];
+    for (const text of said) expect(details.includes(text), text).toBe(promotes && goesBack);
+  });
 });
 
 describe.skipIf(!SH_AVAILABLE)("the bucket's login", () => {
