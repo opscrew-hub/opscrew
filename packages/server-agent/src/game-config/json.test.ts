@@ -137,22 +137,48 @@ describe("the JSON adapter", () => {
       }
     });
 
-    it("refuses, never throws, a patch of a file nested as deep as the parser takes", () => {
-      const nested = (depth: number) =>
-        encode(`{"x": 1, "d": ${"[".repeat(depth)}${"]".repeat(depth)}}`);
-      // The deepest the parser took in this search; the stack's limit varies from run to run.
-      let doc = parsed(nested(1));
-      let low = 1;
-      let high = 200_000;
-      while (low < high) {
-        const middle = Math.ceil((low + high) / 2);
-        const result = jsonAdapter.parse(nested(middle));
-        if (isConfigRefusal(result)) high = middle - 1;
-        else [low, doc] = [middle, result];
+    it("takes 200 levels, and refuses one more with its line", () => {
+      for (const [open, close] of [
+        ["[", "]"],
+        ['{"a":', "}"],
+      ] as const) {
+        const nested = (depth: number) =>
+          encode(`{"x": 1,\n"d": ${open.repeat(depth)}1${close.repeat(depth)}}`);
+        const out = jsonAdapter.patch(parsed(nested(199)), new Map([["/x", 2]]), [int("/x")]);
+        expect(out instanceof Uint8Array).toBe(true);
+        expect(jsonAdapter.parse(nested(200))).toEqual({ code: "unsupported-content", line: 2 });
       }
-      const field = int("/x");
-      const out = jsonAdapter.patch(doc, new Map([["/x", 2]]), [field]);
-      expect(out instanceof Uint8Array || out.code === "unsupported-content").toBe(true);
+    });
+
+    it("refuses very long runs of spaces and very many escapes as too-large", () => {
+      for (const text of [
+        `{"a": 1${" ".repeat(16_001)}}`,
+        `{"a":${"\t ".repeat(8_001)}1}`,
+        `{"a": "${"\\n".repeat(65_537)}"}`,
+      ]) {
+        expect(jsonAdapter.parse(encode(text))).toEqual({ code: "too-large" });
+      }
+      const fine = `{"a": 1,${" ".repeat(15_000)}\n${" ".repeat(15_000)}"b": "${"\\n".repeat(65_536)}"}`;
+      expect("code" in jsonAdapter.parse(encode(fine))).toBe(false);
+    });
+
+    it("reads a file whose texts are in \\u escapes throughout", () => {
+      const message = "\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442".repeat(25);
+      const members = Array.from({ length: 117 }, (_, at) => `"m${at}": "${message}"`);
+      const text = `{"slots": 10, ${members.join(", ")}}`;
+      expect(text.length).toBeGreaterThan(105_000);
+      const slots = {
+        pointer: "/slots",
+        access: "read",
+        type: "integer",
+        min: 0,
+        max: 99,
+      } as const;
+      const doc = jsonAdapter.parse(encode(text));
+      if ("code" in doc) throw new Error(doc.code);
+      expect(jsonAdapter.read(doc, [slots])).toEqual([
+        { pointer: "/slots", state: "set", value: 10 },
+      ]);
     });
 
     it("refuses bytes that aren't UTF-8 and a file over 1 MiB", () => {

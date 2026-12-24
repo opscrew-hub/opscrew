@@ -1,6 +1,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  gameConfigRoot,
   gameServerAgentOf,
   ghcrImageFor,
   linuxGsmOf,
@@ -229,7 +230,13 @@ export function deploySections(
             "After rotating or revoking the dashboard token, run the workflow to refresh the local credentials.",
             ...(agent.allowedActions.includes("config-edit")
               ? [
-                  `Edit only approved keys in existing key=value files under \`/srv/gamesrv/${plan.app.name}/serverfiles\`. The game user writes these files.`,
+                  `Edit only approved keys in existing ${(agent.writableConfigs ?? []).some((entry) => "fields" in entry) ? "config" : "key=value"} files under \`/srv/gamesrv/${plan.app.name}/serverfiles\`. The game user writes these files.`,
+                  ...(agent.writableConfigs ?? [])
+                    .filter((entry) => gameConfigRoot(entry) === "home")
+                    .map(
+                      ({ path }) =>
+                        `The plan also grants fields of \`/srv/gamesrv/${plan.app.name}/${path}\`, in the game user's home folder.`,
+                    ),
                 ]
               : []),
             ...(agent.worldDir &&
@@ -402,7 +409,7 @@ function remoteServicesLines(
     "",
     "The workflow deploys each of them with Docker Compose on its server, then checks that the game server reaches it.",
     `The game's login is in \`${appDir(plan)}/app.env\` on the game server, readable only by the deploy user. The game and any mod or plugin it loads connect with it; copy the values into their config.`,
-    `After \`${opscrew(plan, "rotate <name>", environments)}\`, the next deploy updates \`app.env\`. Update the game's config by hand with the new values.`,
+    `\`${opscrew(plan, "rotate <name>", environments)}\` writes the new values to \`app.env\` and stops the old ones: copy them into that config, then restart the game.`,
     "",
   ];
 }
@@ -468,6 +475,27 @@ export function cloudServerLines(plan: DeployPlan, environments?: readonly strin
     ].join(" and ");
     return `${lead} Because ${why}, OpsCrew first takes a ${provider.name} snapshot of it (skip it with \`--no-snapshot\`).`;
   });
+}
+
+/**
+ * "Tear it down"'s line for each extra server the user owns, for a native LinuxGSM game whose
+ * services run there (093), as destroy's `removeExtraOwnServers` does it: OpsCrew's parts go and
+ * the services' data stays without `--delete-data`. None for any other app.
+ */
+export function ownServerLines(plan: DeployPlan, environments?: readonly string[]): string[] {
+  if (linuxGsmOf(plan) === undefined) return [];
+  const destroy = opscrew(plan, "destroy", environments);
+  return (plan.servers ?? [])
+    .filter((server) => server.target.provider === "own")
+    .map(({ name }) => {
+      const kept = servicesOn(plan, name)
+        .filter((service) => !("mode" in service.options && service.options.mode === "cache"))
+        .map((service) => `\`${service.name}\``);
+      const lead = `- **The server \`${name}\`:** your own server, so it stays. \`${destroy}\` removes the app's services and its private network from it, and what OpsCrew set up there unless another OpsCrew app still uses it.`;
+      return kept.length === 0
+        ? lead
+        : `${lead} The data of ${kept.join(", ")} there stays unless you add \`--delete-data\`, which deletes it too. OpsCrew takes no snapshot of it first.`;
+    });
 }
 
 /**

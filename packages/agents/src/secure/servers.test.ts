@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { hostPlanFile, keepServerSetup } from "../shared/host-plan";
 import { updateServerAddresses } from "../shared/server-record";
+import { nativeWorld, SERVICE_PORTS } from "../status/__fixtures__/native";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { HOST_KEY, ScriptedRunner } from "../testing";
 import { type RunSecureOptions, runSecure } from "./run";
@@ -557,5 +558,55 @@ describe("secure across an app's servers", () => {
       ],
     });
     expect(find(priv, "service-db-private").status).toBe("pass");
+  });
+});
+
+describe("secure of a native game with its database on another server (093)", () => {
+  /** The native game's servers, hardened, with the network's filter admitting only `sources`. */
+  async function nativeSecure(sources: (prefix: string) => string[]) {
+    const runner = new ScriptedRunner((command, args) =>
+      command === "ssh" && args.includes("PubkeyAuthentication=no")
+        ? { exitCode: 255, stdout: "", stderr: "Permission denied (publickey)." }
+        : { exitCode: 1, stdout: "", stderr: "not a git repository" },
+    );
+    const w = await nativeWorld({ runner });
+    for (const server of Object.values(w.servers)) server.other = hardened;
+    await writeArtifact("plan", w.deps.paths.files.plan, w.plan);
+    const result = await runSecure(w.deps, {
+      scanners: [],
+      offline: true,
+      tcpConnect: async (_host, port) => port === 22,
+      remote: w.remote(APP_HOST),
+      serverRemote: w.remote,
+      readNetworkFilter: async () => [
+        { port: SERVICE_PORTS.armarserver, sources: sources(w.prefix) },
+      ],
+    });
+    return { w, result };
+  }
+
+  it("names each server and passes a database that answers only on the private network", async () => {
+    const { w, result } = await nativeSecure((prefix) => [`${prefix}.1`]);
+    expect(find(result.hostChecks, "ufw").title).toBe("Server app: Host firewall (ufw) is enabled");
+    expect(find(result.hostChecks, "server-data-ufw").title).toBe(
+      "Server data: Host firewall (ufw) is enabled",
+    );
+    expect(find(result.hostChecks, "service-db-private")).toMatchObject({
+      status: "pass",
+      message: `PostgreSQL (db) on server data is published only on ${w.prefix}.2:5432, and the network's filter admits only server app (${w.prefix}.1).`,
+    });
+    expect(find(result.probes, "server-data-port-5432-closed").status).toBe("pass");
+    // The database isn't on the game host, so its loopback check doesn't run there.
+    expect(result.hostChecks.some((c) => c.id === "service-db-port")).toBe(false);
+    expect(result.report).not.toContain(DATA_HOST);
+    for (const secret of w.secrets) expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it("fails a filter that lets another device reach the database", async () => {
+    const { result } = await nativeSecure((prefix) => [`${prefix}.1`, `${prefix}.100`]);
+    const check = find(result.hostChecks, "service-db-private");
+    expect(check.status).toBe("fail");
+    expect(check.message).toContain("server data");
+    expect(check.message).toContain("device laptop");
   });
 });

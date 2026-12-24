@@ -519,6 +519,14 @@ granted in one go, and the approved plan still names each one. The safety model 
 - **No values in the list.** An unknown game may keep a secret under a harmless name. The owner sees values
   after granting, where the agent's checks for sensitive values apply.
 
+### D18. Empty and missing files (#565)
+
+The ADR's third amendment of 2026-12-24 allows both. The new file is written as every patch is, to a
+temporary name, and put in place with a link that fails when the name exists, so no file is ever replaced.
+Which formats can start from nothing is a property of the adapter. The bundled editor has a size limit
+(192 KiB, about 178 used). If the two formats don't fit, the builder shrinks what is there first and asks
+the lead before raising the limit.
+
 ## Shared files
 
 - **`packages/plan-schema`:** T8902 only.

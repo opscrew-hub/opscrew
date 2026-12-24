@@ -138,8 +138,8 @@ describe("the game config fragment", () => {
     expect(GAME_CONFIG_SCRIPT).not.toMatch(/\bimport\s*\(/);
   });
 
-  it("stays under 128 KiB", () => {
-    expect(Buffer.byteLength(GAME_CONFIG_SCRIPT, "utf8")).toBeLessThanOrEqual(128 * 1024);
+  it("stays under 192 KiB", () => {
+    expect(Buffer.byteLength(GAME_CONFIG_SCRIPT, "utf8")).toBeLessThanOrEqual(192 * 1024);
   });
 
   it("holds no secret-shaped literal", () => {

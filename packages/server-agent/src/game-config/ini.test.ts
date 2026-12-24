@@ -302,4 +302,249 @@ describe("iniAdapter patching", () => {
     const before = ark();
     expect(patched(before, { "/ServerSettings/MaxPlayers": 70 })).toBe(before);
   });
+
+  it.each(["{", "}", "x{", "{x}", "x\\", "\\", "a|[S]", "a | [2x] b", "a|b=c"])(
+    "refuses %j as a new value, in quotes or not",
+    (value) => {
+      const text = `[SessionSettings]
+SessionName=My server
+Quoted="My server"
+
+[ServerSettings]
+MaxPlayers=70
+`;
+      for (const key of ["SessionName", "Quoted", "New"]) {
+        const field = { ...fields[1], pointer: `/SessionSettings/${key}` } as GameConfigField;
+        const out = iniAdapter.patch(parsed(text), new Map([[field.pointer, value]]), [field]);
+        expect(out, key).toEqual({ code: "invalid-value" });
+      }
+    },
+  );
+
+  it("still sets a name with a backslash or a bar inside it", () => {
+    const field = { ...fields[1], pointer: "/S/Name" } as GameConfigField;
+    for (const value of ["a\\b", "[EU] A | B | C", "a|b"]) {
+      const out = iniAdapter.patch(parsed("[S]\nName=x\n"), new Map([["/S/Name", value]]), [field]);
+      if ("code" in out) throw new Error(out.code);
+      expect(decode(out)).toBe(`[S]\nName=${value}\n`);
+    }
+  });
+
+  it.each([
+    ["a line that ends in a backslash", "[S]\nA=x\\\nB=2\nC=3\n", ["A", "B"], ["C"]],
+    ["a comment that ends in a backslash", "[S]\nA=1\n; note \\\nB=2\nC=3\n", ["B"], ["A", "C"]],
+    ["two such lines", "[S]\n# a\\\nA=1\\\nB=2\nC=3\n", ["A", "B"], ["C"]],
+    ["an open brace", "[S]\nA={\nB=2\nC=}\nD=4\n", ["A", "B", "C"], ["D"]],
+    ["an open brace in a comment", "[S]\nA=1\n; {\nB=2\n; }\nC=3\n", ["B"], ["A", "C"]],
+    ["a brace that never closes", "[S]\nA=1\nB=(x={)\nC=3\n", ["B", "C"], ["A"]],
+    ["braces that close on their line", "[S]\nA={1}\nB={{}}\n", [], ["A", "B"]],
+    ["a brace in quotes", '[S]\nA="{"\nB="\\"{"\nC=3\n', [], ["A", "B", "C"]],
+    ["a `//` in open braces", "[S]\nX={ // }\nB=2\nC=}\n", ["X", "B", "C"], []],
+    ["a `//` before an open brace", "[S]\nA=1\nX=1 // {\nB=2\n", ["X", "B"], ["A"]],
+    ["a `//` in braces on one line", "[S]\nA=1\nX={//}\nB=}\nC=1\n", ["X", "B", "C"], ["A"]],
+    ["a `//` outside braces", '[S]\nA=http://x\nB={1} // x\nC="{//"\n', [], ["A", "B", "C"]],
+    ["a bar before a section", "[S]\nZ=1\nA=x|[T]\nB=2\n[U]\nC=3\n", ["A", "B"], ["Z"]],
+    ["a bar before `[` with spaces", "[S]\nA=x | [T\nB=2\n", ["A", "B"], []],
+    ["a comment with a bar", "[S]\n; x|[T]\nB=2\n# y|C=2\nC=3\n", [], ["B", "C"]],
+    ["a bar before a key", "[S]\nA=x|D=3\nB=2\n", ["A", "D"], ["B"]],
+    ["a bar in quotes or before a word", '[S]\nA="x|[T]"\nB=x | y\nC=2\n', [], ["A", "B", "C"]],
+    ["a backslash before a blank line", "[S]\nA=1\n; x\\\n\nB=2\n", [], ["A", "B"]],
+  ])("reads each key around %s only where its line stands alone", (_what, text, joined, alone) => {
+    for (const eol of ["\n", "\r\n"]) {
+      const doc = parsed(text.replaceAll("\n", eol));
+      const at = (key: string) => ({ ...fields[1], pointer: `/S/${key}` }) as GameConfigField;
+      for (const key of joined) {
+        expect(iniAdapter.read(doc, [at(key)]), key).toMatchObject([{ state: "invalid" }]);
+        const out = iniAdapter.patch(doc, new Map([[`/S/${key}`, "y"]]), [at(key)]);
+        expect(out, key).toEqual({ code: "unsupported-content" });
+      }
+      for (const key of alone) {
+        expect(iniAdapter.read(doc, [at(key)]), key).toMatchObject([{ state: "set" }]);
+        const out = iniAdapter.patch(doc, new Map([[`/S/${key}`, "y"]]), [at(key)]);
+        expect("code" in out, key).toBe(false);
+      }
+    }
+  });
+
+  it("refuses a section name of more than 1,024 characters, with its line", () => {
+    for (const text of ["A=1\n[?]\nB=2\n", "A=1\nB=x|[?]\n", "A=1\nB=x|[?\n"]) {
+      const named = (length: number) =>
+        iniAdapter.parse(utf8(text.replace("?", "s".repeat(length))));
+      expect(named(1_025), text).toEqual({ code: "unsupported-content", line: 2 });
+      expect("code" in named(1_024), text).toBe(false);
+    }
+  });
+
+  it("reads a key that is also behind a bar as ambiguous", () => {
+    const at = (pointer: string) => ({ ...fields[1], pointer }) as GameConfigField;
+    for (const text of ["[S]\nB=2\nA=x|B=3\n", "[S]\nA=x|b=3\nB=2\n"]) {
+      expect(iniAdapter.read(parsed(text), [at("/S/B")])).toMatchObject([{ state: "ambiguous" }]);
+    }
+    const text = "[S]\nA=x|[T]\nB=2\n[T]\nB=3\nC=4\n";
+    expect(iniAdapter.read(parsed(text), [at("/T/B"), at("/T/C")])).toMatchObject([
+      { state: "ambiguous" },
+      { state: "set", value: "4" },
+    ]);
+  });
+
+  it("refuses a section header on a line that may continue the one before", () => {
+    for (const text of [
+      "[A]\nx=1\\\n[B]\n",
+      "[A]\n;\\\n[B]\n",
+      "[A]\nx={\n[B]\ny=}\n",
+      "[A]\nx={//}\n[B]\n",
+    ]) {
+      expect(iniAdapter.parse(utf8(text))).toEqual({ code: "unsupported-content", line: 3 });
+    }
+  });
+
+  it("adds no key right after a line that may go on", () => {
+    const field = { ...fields[1], pointer: "/S/New" } as GameConfigField;
+    for (const text of ["[S]\nA=x\\\n", "[S]\nA={\n", "[S]\nA=x|[T]\n", "[S]\nA=x|b=1\n"]) {
+      const out = iniAdapter.patch(parsed(text), new Map([["/S/New", "y"]]), [field]);
+      expect(out).toEqual({ code: "unsupported-content" });
+    }
+  });
+
+  it("sets the player limit in a section with a game's own GameSession name", () => {
+    const text =
+      "[/Script/Mordhau.MordhauGameSession]\r\nMaxSlots=64\r\n\r\n[TIGameSession]\r\nMaxSlots=8\r\n";
+    for (const [section, slots] of [
+      ["~1Script~1Mordhau.MordhauGameSession", 64],
+      ["TIGameSession", 8],
+    ] as const) {
+      const field = { ...MAX_PLAYERS, pointer: `/${section}/MaxSlots` };
+      const doc = parsed(text);
+      expect(iniAdapter.read(doc, [field])).toMatchObject([{ state: "set", value: slots }]);
+      const out = iniAdapter.patch(doc, new Map([[field.pointer, 20]]), [field]);
+      if ("code" in out) throw new Error(out.code);
+      expect(decode(out)).toBe(text.replace(`=${slots}\r`, "=20\r"));
+    }
+  });
+
+  it("sets the server name and player limit where ARK keeps them", () => {
+    const text = `[SessionSettings]
+SessionName=My ARK Server
+Port=7777
+
+[/Script/Engine.GameSession]
+MaxPlayers=70
+`;
+    const granted: GameConfigField[] = [
+      {
+        pointer: "/SessionSettings/SessionName",
+        access: "read-write",
+        type: "string",
+        maxLength: 64,
+      },
+      { ...MAX_PLAYERS, pointer: "/~1Script~1Engine.GameSession/MaxPlayers" },
+    ];
+    const set = new Map<string, FieldValue>([
+      ["/SessionSettings/SessionName", "New name"],
+      ["/~1Script~1Engine.GameSession/MaxPlayers", 30],
+    ]);
+    const out = iniAdapter.patch(parsed(text), set, granted);
+    if ("code" in out) throw new Error(out.code);
+    expect(decode(out)).toBe(text.replace("My ARK Server", "New name").replace("=70", "=30"));
+  });
+});
+
+describe("one member of a packed value", () => {
+  const PACKED = "/~1Script~1Pal.PalGameWorldSettings/OptionSettings";
+  const member = (name: string, field: Record<string, unknown>) =>
+    ({ pointer: `${PACKED}/${name}`, access: "read-write", ...field }) as GameConfigField;
+  const text = (name: string) => member(name, { type: "string", maxLength: 128 });
+  const granted = [
+    text("ServerName"),
+    text("ServerDescription"),
+    text("DeathPenalty"),
+    member("ServerPlayerMaxNum", { type: "integer", min: 1, max: 32 }),
+    member("ExpRate", { type: "number", min: 0, max: 20 }),
+    member("RCONEnabled", { type: "boolean", text: ["True", "False"] }),
+  ];
+  const palworld = () => fixtureText("PalWorldSettings.ini");
+  const set = (before: string, values: Record<string, FieldValue>, fields = granted) => {
+    const named = Object.entries(values).map(([name, value]) => [`${PACKED}/${name}`, value]);
+    const out = iniAdapter.patch(parsed(before), new Map(named as [string, FieldValue][]), fields);
+    return "code" in out ? out : decode(out);
+  };
+  const read = (before: string, fields: GameConfigField[]) =>
+    iniAdapter
+      .read(parsed(before), fields)
+      .map((one) => (one.state === "set" ? one.value : `<${one.state}>`));
+
+  it("reads only what is granted", () => {
+    expect(read(palworld(), granted)).toEqual(["OpsCrew fixture server", "", "All", 32, 1, false]);
+  });
+
+  it("changes only the granted members, each other byte kept", () => {
+    const after = set(palworld(), {
+      RCONEnabled: true,
+      ServerName: "A, (longer)=name",
+      ServerPlayerMaxNum: 8,
+      DeathPenalty: "Item",
+      ServerDescription: "Hi",
+    });
+    expect(after).toBe(
+      palworld()
+        .replace("RCONEnabled=False", "RCONEnabled=True")
+        .replace("OpsCrew fixture server", "A, (longer)=name")
+        .replace("MaxNum=32", "MaxNum=8")
+        .replace("DeathPenalty=All", "DeathPenalty=Item")
+        .replace('ServerDescription=""', 'ServerDescription="Hi"'),
+    );
+    expect(after).toContain(fakeSecret("generic-password", "palworld-admin"));
+  });
+
+  it.each([
+    "{",
+    "}x",
+    "a|b=c",
+    'x"',
+    '",AdminPassword="x',
+    "x\\",
+    '\\"',
+    "x;y",
+    "x#y",
+    "x\ny",
+    " x",
+  ])("refuses %j, quoted or bare", (value) => {
+    for (const name of ["ServerName", "DeathPenalty"]) {
+      expect(set(palworld(), { [name]: value })).toEqual({ code: "invalid-value" });
+    }
+  });
+
+  it.each(["x)", "x,RCONEnabled=True", "(x)", "x y", "", "x=y"])(
+    "refuses %j as a bare word",
+    (value) => {
+      expect(set(palworld(), { DeathPenalty: value })).toEqual({ code: "invalid-value" });
+    },
+  );
+
+  it("never returns or changes a member with a secret-shaped name", () => {
+    const secrets = [text("AdminPassword"), text("ServerPassword")];
+    expect(read(palworld(), secrets)).toEqual(["<sensitive>", "<sensitive>"]);
+    expect(set(palworld(), { AdminPassword: "x" }, secrets)).toEqual({ code: "sensitive" });
+  });
+
+  it("places nothing in a nested, repeated or missing member, or a value that isn't packed", () => {
+    const at = (value: string) => `[/Script/Pal.PalGameWorldSettings]\nOptionSettings=${value}\n`;
+    const names = ["CrossplayPlatforms", "Missing"].map(text);
+    expect(read(palworld(), names)).toEqual(["<invalid>", "<missing>"]);
+    for (const name of ["CrossplayPlatforms", "Missing"]) {
+      expect(set(palworld(), { [name]: "x" }, names)).toEqual({ code: "unsupported-content" });
+    }
+    const one = [text("A")];
+    expect(read(at("(A=1,A=2)"), one)).toEqual(["<ambiguous>"]);
+    expect(read(at("(a=1)"), one)).toEqual(["<ambiguous>"]);
+    for (const value of ["x", '"(A=x)"', "(A=x", '(A="x\\",B="y")', "(A=x) ; y"]) {
+      expect(read(at(value), one), value).toEqual(["<invalid>"]);
+      expect(set(at(value), { A: "y" }, one)).toEqual({ code: "unsupported-content" });
+    }
+    expect(read(`${at("(A=1)")}OptionSettings=(A=2)\n`, one)).toEqual(["<ambiguous>"]);
+    expect(read("[/Script/Pal.PalGameWorldSettings]\nB=1\n", one)).toEqual(["<missing>"]);
+    expect(set("[/Script/Pal.PalGameWorldSettings]\nB=1\n", { A: "y" }, one)).toEqual({
+      code: "unsupported-content",
+    });
+  });
 });

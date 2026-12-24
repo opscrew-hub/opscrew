@@ -21,6 +21,8 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
+import { inEnvironment } from "../promote/__fixtures__/world";
+import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { copyEnvSecrets, serviceEnvFiles } from "../provision/secrets";
 import type { GitHubApi } from "../provision/types";
 import { copyPath } from "../secrets/files";
@@ -107,6 +109,8 @@ class FakeServer {
   brings: CommandResult | Error = ok("The copy on web-9 runs this release now.\n");
   /** The next run of an action fails this way. */
   readonly fail = new Map<string, { exitCode: number; stderr: string }>();
+  /** What the read-only look at what a rotation needs there finds: nothing missing by default. */
+  needs: CommandResult = ok();
   private script = "";
   private approval: string | undefined;
   /** The rotation's state on this server. */
@@ -163,6 +167,7 @@ class FakeServer {
       if (this.brings instanceof Error) throw this.brings;
       return this.brings;
     }
+    if (command.startsWith("# OpsCrew: what a rotation needs here")) return this.needs;
     if (command.includes("cat app.env")) {
       return this.appEnv === undefined ? { exitCode: 4, stdout: "", stderr: "" } : ok(this.appEnv);
     }
@@ -1119,6 +1124,132 @@ function serversOf(w: World): RotateServicesOptions {
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+describe("rotateServices looks at every server before the first change", () => {
+  /** The rotation of db (on server data) with what `server` says is missing there. */
+  async function refused(server: "app" | "data", line: string): Promise<OpsCrewError> {
+    const w = await world(splitStagingPlan());
+    w.servers[server].needs = ok(`${line}\n`);
+    const error = await failure(w.run(["db"]));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(`${error.message}`).toContain("Nothing was changed.");
+    // No secret, no pause, no script and no approval: the values stay as they are.
+    expect(w.log).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
+    expect(await pending(w)).toBeUndefined();
+    expect(await generated(w)).toEqual(w.old);
+    return error;
+  }
+
+  it.each([
+    ["app", "no-image", "The app's server runs no version of the app yet"],
+    ["app", "held", "On the app's server, a restore holds the app"],
+    ["data", `held rotation ${"b".repeat(64)}`, "On server data, a credential rotation holds"],
+    ["data", "unfinished", "An earlier rotation stopped on server data before it finished"],
+    ["data", "busy", "A deploy, a rollback, a restore or a snapshot is running on server data"],
+    ["data", "missing db.env", "Server data has no db.env in the app's folder"],
+    ["data", "readonly .", "can't write in the app's folder on server data"],
+  ] as const)("refuses with %s's answer %j", async (server, line, said) => {
+    expect((await refused(server, line)).message).toContain(said);
+  });
+
+  it("refuses when a server doesn't answer, and looks again at nothing once a rotation began", async () => {
+    const w = await world(splitStagingPlan());
+    w.servers.data.needs = { exitCode: 255, stdout: "", stderr: "" };
+    const error = await failure(w.run(["db"]));
+    expect(error.message).toContain("Server data did not answer over SSH");
+    expect(w.log).toEqual([]);
+
+    // One that began finds its own hold and state there: rotate.sh knows how far it got.
+    w.servers.data.needs = ok();
+    w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "stopped" });
+    await failure(w.run(["db"]));
+    w.servers.data.needs = ok(`unfinished\nheld rotation ${"b".repeat(64)}\n`);
+    await w.run(["db"]);
+    expect(await pending(w)).toBeUndefined();
+  });
+});
+
+describe("rotateServices of a native LinuxGSM game (093)", () => {
+  /** Arma Reforger in staging with PostgreSQL `db` on server data, or on the game host. */
+  function nativeGame(where: "data" | "game host"): DeployPlan {
+    const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    if (where === "data") return inEnvironment(plan, "staging");
+    const { servers: _servers, network: _network, ...rest } = plan;
+    return inEnvironment(
+      DeployPlanSchema.parse({
+        ...rest,
+        services: plan.services.map(({ server: _server, ...service }) => service),
+      }),
+      "staging",
+    );
+  }
+
+  it.each([
+    ["data", ["data begin", "app rotate", "data finish"]],
+    ["game host", ["app rotate"]],
+  ] as const)("rotates the database on the %s, without an app to switch", async (where, runs) => {
+    const w = await world(nativeGame(where));
+    await w.run(["db"]);
+
+    expect(w.log.filter((line) => !line.startsWith("github"))).toEqual(runs);
+    const [game] = w.servers.app.runs as [ScriptRun];
+    expect(game.script).not.toContain("APP_IMAGE");
+    expect(game.script).not.toContain("kamal-proxy");
+    const fresh = (await generated(w)).dbPassword as string;
+    expect(fresh).not.toBe(w.old.dbPassword);
+    expect(w.servers.app.appEnv).toContain(fresh);
+    expect(secret(w, "APP_ENV")).toBe(w.servers.app.appEnv);
+
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain(
+      "OpsCrew doesn't write a login into the game's or a plugin's config, and doesn't restart the game.",
+    );
+    expect(details).toContain("the new app.env for the game, then the old values dropped there.");
+    expect(details).not.toMatch(/image that runs|the app's switch|the app runs on/);
+    const said = w.deps.reporter.text();
+    expect(said).toContain(
+      "Rotated the credentials of db in staging: app.env on the game's server has the new values, and the old ones no longer work. Copy the new values into the game's or the plugin's config, then restart the game: it can't log in with the old ones.",
+    );
+    expect(said).not.toMatch(/the app's switch|the app runs on/);
+    expectNoValue(w, [fresh, w.old.dbPassword as string]);
+  });
+
+  it("puts the old password back after a failed run, saying so of app.env", async () => {
+    const w = await world(nativeGame("data"));
+    w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "The rotation stopped at step 4." });
+    await failure(w.run(["db"]));
+    await w.run(["db"], { undo: true });
+    expect(w.log.slice(-5)).toEqual([
+      "app undo",
+      "data undo",
+      "github secret OPSCREW_STAGING_APP_ENV",
+      "github secret OPSCREW_STAGING_SERVICE_DB_ENV",
+      "github resume",
+    ]);
+    expect(await generated(w)).toEqual(w.old);
+    expect(w.handler.requests.at(-1)?.details).not.toContain("the app switched back");
+    expect(w.deps.reporter.text()).toContain(
+      "Put the old values of db back in staging: app.env on the game's server has them again, and the new ones are forgotten.",
+    );
+  });
+
+  it("refuses an app secret of a game without services, whose server has no app.env", async () => {
+    const { services: _services, ...rest } = nativeGame("game host");
+    const plan = DeployPlanSchema.parse({
+      ...rest,
+      services: [],
+      app: { ...rest.app, env: [{ name: "SESSION_SECRET", secret: true, source: "generated" }] },
+    });
+    const w = await world(plan);
+    w.servers.app.appEnv = undefined;
+    const error = await failure(w.run(["app:SESSION_SECRET"]));
+    expect(error.message).toContain("has no app.env");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint ?? "").not.toContain("Deploy the app");
+    expect(w.log).toEqual([]);
+  });
+});
 
 describe("rotateDeviceLogin: a device's own login to Valkey", () => {
   async function granted() {

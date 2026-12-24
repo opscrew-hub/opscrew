@@ -5,7 +5,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra s
 .github/workflows/opscrew-deploy.yml sha256:7262adc3d2dcc777105269a180f30bc41fd2a5cba1111100eb6d0813b3af4554
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:162698048a965edf84549b2c6b241cda86fa247a6cf9a77165d4162e4d494d01
+opscrew/deploy-steps/deploy-upload.sh sha256:f341b5a31b72cb28e24eec3f03a572ea13a2442683fd057dd9e03d1ae6c6e478
 opscrew/deploy-steps/deploy-start.sh sha256:f9d32e9d7c1a035dc373df547c8a524918de776d3f73813c922aebc32f71dba3
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:119145e62dc6eca3168872543e83199e5ae9e36c0a51e2d5c4b93d22c9590c4a
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
@@ -16,7 +16,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra s
 .github/workflows/opscrew-deploy.yml sha256:4a1ee58deaf1bd07efdba22a994c047326c6ffd7ea8808bff2cb5475f1b9562f
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:0b92ee763db76f542f6f9d9a0efc6a936e6aa1691eadca93279e38a17ec79989
+opscrew/deploy-steps/deploy-upload.sh sha256:f85e1306904528cbc4ebb1e126d2f92a9b0bbed964e4cd35d4380a00ddc9029b
 opscrew/deploy-steps/deploy-start.sh sha256:b5cfd7fbda165d3fcdc26afcdc175fd3d1470c56cc181f66282bd10156426168
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:00fea9abac6fb91d9b8f5df06bf83dbe568ef3249a1799ecad4a51791b6aa694
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
@@ -24,7 +24,7 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:385d10c7bd43d371c8ef47eda2abbbd801ab217727c5d9112f1415e842891b45"
+.forgejo/workflows/opscrew-deploy.yml sha256:10e7f626123be9e39c39a2321ddb01b02567d249c0c808ed99438bd8ef3c3394"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
@@ -32,7 +32,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra s
 .github/workflows/opscrew-deploy.yml sha256:e8a03d7dcd49b2364cc6abdeba2546acdc8320f2b6bf40b106b0f64497a1c5a9
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:0b92ee763db76f542f6f9d9a0efc6a936e6aa1691eadca93279e38a17ec79989
+opscrew/deploy-steps/deploy-upload.sh sha256:f85e1306904528cbc4ebb1e126d2f92a9b0bbed964e4cd35d4380a00ddc9029b
 opscrew/deploy-steps/deploy-start.sh sha256:b5cfd7fbda165d3fcdc26afcdc175fd3d1470c56cc181f66282bd10156426168
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:00fea9abac6fb91d9b8f5df06bf83dbe568ef3249a1799ecad4a51791b6aa694
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
@@ -41,7 +41,7 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:2fa8d705b515b03ecfca96bd13b73a845604fbb0b1cbb56c7a47b87a2fc45ce1
-opscrew/deploy-steps/deploy-upload.sh sha256:1067773cbe83a31f43a83fa1e3c829bedfde66ce85685291b87da1b029a0d34e
+opscrew/deploy-steps/deploy-upload.sh sha256:d4b053b408db7cbc0b65ac688715e892345e91e50ae5ed67e6eaf6bc607fab33
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -50,7 +50,7 @@ exports[`today's renders stay byte for byte (093 D8) > a Docker game server with
 .github/workflows/opscrew-deploy.yml sha256:7ee0384f9061286dbbabd90ccdc6b84bc1cae689f92ac60fc9b9f55ca839707f
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:14450b62640bb5eb42d8f4ed687ee5c3f2e8216a93b97318d5752b109d061051
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:50e7e9c466cccaf75284252189460af983ce64502ab6889ddf950b7cc259cf75
-opscrew/deploy-steps/deploy-upload.sh sha256:e41c62026f328a0a3d5bfbe144a6bc81c332190d1d34f064cb88f9173e4b69f0
+opscrew/deploy-steps/deploy-upload.sh sha256:1eb33df7a3ce3af6f8468a61cf40fce87d9e51441d3faf09058ae591b9302092
 opscrew/deploy-steps/deploy-start.sh sha256:815d6bea5cfea8c21d0e82ec03a8b44d5c568db41e66d3aa57108cb826fc450d
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:bc4523f367fc20b95ec6b2269db1ef2eddf8eff38778b380b88e62df3a53a793
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
@@ -740,7 +740,7 @@ snapshot_cmd_restore() {
 }
 snapshot_cmd_hold() {
   if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-  (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+  if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
   docker compose stop app
 }
 snapshot_cmd_resume() {
@@ -1696,7 +1696,7 @@ snapshot_cmd_restore() {
 }
 snapshot_cmd_hold() {
   if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-  (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+  if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
   docker compose stop app
 }
 snapshot_cmd_resume() {
