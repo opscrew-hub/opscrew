@@ -63,6 +63,8 @@ export class FakeServer implements RemoteExec {
   constructor(readonly host: string) {}
 
   async run(command: string, options: RemoteRunOptions = {}): Promise<CommandResult> {
+    // The read before any change, whether a benchmark is at work there: none is.
+    if (command.includes("opscrew-host: benchmark-running")) return ok();
     this.calls.push(command);
     if (this.fail?.test(command)) return broken("something broke");
     const match = (re: RegExp) => re.exec(command)?.[1] ?? undefined;

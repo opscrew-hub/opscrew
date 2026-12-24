@@ -247,6 +247,9 @@ describe("THRESHOLDS", () => {
       dbIndexSeqScans: 100,
       dbIndexRowsPerScan: 5000,
       dbIndexScanShare: 0.1,
+      syncedWrites: 100,
+      stealPercent: 2,
+      gameStepMs: 50,
     });
     expect(Object.isFrozen(THRESHOLDS)).toBe(true);
   });

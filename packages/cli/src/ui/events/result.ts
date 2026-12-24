@@ -1,3 +1,4 @@
+import { ServerBusyError } from "@opscrew/agents";
 import { isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "../../context";
 import type { EventLine } from "./protocol";
@@ -70,7 +71,7 @@ export interface RunEnd {
  * A success carries the plans of a `--plan-only` run and the command that applies them. A failure
  * carries the code, message and hint of the error the run ended with (`end.ended`, when
  * `recordFailure` kept it), and never a stack; an error kept from a step the run went on from is
- * left out. An unexpected error (not an OpsCrew one) is `INTERNAL`. When the last question timed
+ * left out. When something else is at work on the server, `running` says what. An unexpected error (not an OpsCrew one) is `INTERNAL`. When the last question timed
  * out and the run ended with that refusal (`APPROVAL_REFUSED`, or no error), the message and hint
  * say so. Everything shown is masked; plan hashes are left as they are.
  */
@@ -127,5 +128,6 @@ export function resultLine(ctx: CliContext, exitCode: number, end: RunEnd = {}):
     code,
     message: redact(message),
     ...(hints === "" ? {} : { hint: redact(hints) }),
+    ...(error instanceof ServerBusyError ? { running: error.running } : {}),
   };
 }

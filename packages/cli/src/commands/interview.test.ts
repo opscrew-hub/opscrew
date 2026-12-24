@@ -1,9 +1,15 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  BENCHMARK_START,
+  BenchmarkTestServer,
+  ScriptedApprovalHandler,
+} from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { withServices } from "../deps";
 import {
   CANCEL,
   GIT,
@@ -14,6 +20,7 @@ import {
   type TempProject,
   tempProject,
 } from "../ui/__fixtures__/harness";
+import { OwnRunner } from "../ui/__fixtures__/own";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -203,6 +210,56 @@ describe("opscrew interview", () => {
     });
     expect(ctx.output).toContain("a server you already have");
     expect(ctx.output).not.toContain("203.0.113.20");
+  });
+
+  it("measures the user's own server only after a yes and the plan's approval (feature 106)", async () => {
+    project = await tempProject("static-vite");
+    const { root, env } = project;
+    const measured = async (answers: unknown[], approve: boolean) => {
+      const prompts = new ScriptedPrompts([
+        "<1k",
+        "",
+        "203.0.113.20",
+        "admin",
+        "agent",
+        false,
+        ...answers,
+      ]);
+      const approvals = new ScriptedApprovalHandler(
+        ({ title }) => title.startsWith("Trust the SSH host key") || approve,
+      );
+      const server = new BenchmarkTestServer("sudo");
+      const ctx = withServices(
+        projectContext({ root, env } as TempProject, { interactive: true, services: { prompts } }),
+        {
+          approvalHandler: approvals,
+          runner: new OwnRunner(),
+          clock: { now: () => new Date(BENCHMARK_START * 1000) },
+          benchmark: { remote: server.remote, sleep: async () => {}, runId: () => "0123456789ab" },
+        },
+      );
+      expect(await run(ctx, "interview", "--target", "own"), ctx.errors).toBe(0);
+      const asked = prompts.calls.slice(6).map((call) => call.message);
+      return { asked, server, output: ctx.output, errors: ctx.errors };
+    };
+
+    const no = await measured([false], false);
+    expect(no.server.calls).toEqual([]);
+
+    // Not approved: the answers stay, and the interview still ends well.
+    const refused = await measured([true, false], false);
+    expect(refused.asked).toHaveLength(2);
+    expect(refused.asked[1]).toContain("public IP address");
+    expect(refused.server.calls).not.toContain("benchmark-start");
+    expect(refused.output + refused.errors).toContain("The server was not measured:");
+    expect((await requirementsOf(root, env)).provider).toBe("own");
+
+    const done = await measured([true, true], true);
+    expect(done.server.calls, done.output + done.errors).toContain("benchmark-start");
+    expect(done.output).toContain("(run 0123456789ab)");
+    expect(done.output).toContain("Internet speed");
+    expect(done.output).toContain("run `opscrew design`");
+    expect(done.output).not.toContain("203.0.113.20");
   });
 
   it("asks right after a home network address whether the server is at home, then the home choices", async () => {
@@ -502,6 +559,7 @@ describe("opscrew interview --target", () => {
       "admin", // server.user
       "agent", // server.key
       false, // Customize advanced options? -> No
+      false, // Measure what your server can do now? -> No
     ]);
     const ownCtx = projectContext(project, {
       interactive: true,
@@ -515,7 +573,9 @@ describe("opscrew interview --target", () => {
       "Which user should OpsCrew log in as?",
       "Which SSH key should OpsCrew use?",
       "Customize advanced options?",
+      "Measure what your server can do now?",
     ]);
+    expect(ownCtx.output).toContain("`opscrew benchmark` measures what the server can do");
     expect(ownCtx.output).not.toContain("Budget:");
     const ownReqs = await requirementsOf(project.root, project.env);
     expect(ownReqs).toMatchObject({
