@@ -5,10 +5,10 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { applyHostPlan } from "./apply";
 import {
-  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   autoscalePoolStepScripts,
   autoscalePoolTokenFile,
   planPoolCredential,
+  poolCredentialDisclosure,
   poolCredentialText,
 } from "./autoscale-pool";
 import { hostPlanHash } from "./hash";
@@ -97,8 +97,11 @@ describe("the autoscale-pool step", () => {
   });
 
   it("tells the user what the credential can do beyond the cap", () => {
-    expect(AUTOSCALE_V2_CREDENTIAL_DISCLOSURE).toContain("beyond your monthlyBudgetCap");
-    expect(AUTOSCALE_V2_CREDENTIAL_DISCLOSURE).toContain("docker group");
+    const text = poolCredentialDisclosure("project");
+    expect(text).toContain("up to that project's or account's own limits");
+    expect(text).toContain("beyond your monthlyBudgetCap");
+    expect(text).toContain("docker group");
+    expect(poolCredentialDisclosure("team")).toBe(text.replace("that project's", "that team's"));
   });
 
   it.skipIf(!HAVE_SH)("has scripts a POSIX shell can read", () => {

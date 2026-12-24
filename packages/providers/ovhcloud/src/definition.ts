@@ -16,6 +16,7 @@ import {
 import { ovhcloudConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import { ovhcloudServerPool } from "./pool";
 import {
   STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
@@ -184,6 +185,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     apiPattern: /api\.eu\.ovhcloud\.com|eu\.api\.ovh\.com|auth\.eu\.ovhcloud\.com|ovh_cloud_/i,
   },
   connector: (deps) => ovhcloudConnector(deps),
+  serverPool: ovhcloudServerPool,
   regions: {
     locations: {
       "eu-central": ["DE1", "SBG5", "GRA11", "WAW1"],
