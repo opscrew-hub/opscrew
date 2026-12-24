@@ -329,6 +329,23 @@ describe("opscrew maintenance off (107)", () => {
     expect(request.details).toContain(`Closed since ${since}: The move.`);
   });
 
+  it("opens an app whose service moves between its servers, so there is always a way out", async () => {
+    const plan = twoServers();
+    const moving = DeployPlanSchema.parse({
+      ...plan,
+      deployment: { ...plan.deployment, lastApplyAt: "2026-12-01T08:00:00.000Z" },
+      move: { service: "db", from: "app", to: "data", step: "deployed", copy: "dump" },
+    });
+    const w = await world({
+      plan: moving,
+      app: { closed: { closedAt: "2026-12-24T08:00:00Z", runId: "1-1" } },
+    });
+    expect(await caught(w.run("on"))).toMatchObject({
+      message: expect.stringContaining("moves between the app's servers"),
+    });
+    expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
+  });
+
   it("does nothing for an app that isn't closed", async () => {
     const w = await world();
     expect(await w.run("off")).toEqual({

@@ -10,6 +10,7 @@ import { splitPlan } from "../../network/__fixtures__/plans";
 import type { ProvisionServices } from "../../provision/types";
 import { dotenvLine } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
+import { CLOSED_READ_PRESENT } from "../../shared/closed";
 import { updateServerAddresses } from "../../shared/server-record";
 import {
   createProject,
@@ -31,6 +32,9 @@ const AGENT_UP = "docker compose up -d --no-deps --force-recreate opscrew-agent-
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
 const broken = (stderr: string): CommandResult => ({ exitCode: 1, stdout: "", stderr });
+
+/** `.maintenance` of a closed app. */
+const CLOSED_MARKER = { closedAt: "2026-12-24T08:00:00Z", runId: "1-1", services: ["app"] };
 
 /** One server's Compose project of the app `shop`, as the move's commands see and change it. */
 export class FakeServer implements RemoteExec {
@@ -57,6 +61,8 @@ export class FakeServer implements RemoteExec {
   agent = false;
   /** The `app.env` each time OpsCrew's agent was created again, where it runs. */
   readonly agentEnvs: (string | undefined)[] = [];
+  /** `opscrew maintenance on` closed the app here (107). */
+  closed = false;
   /** Commands that match it fail. */
   fail: RegExp | undefined;
 
@@ -65,6 +71,9 @@ export class FakeServer implements RemoteExec {
   async run(command: string, options: RemoteRunOptions = {}): Promise<CommandResult> {
     this.calls.push(command);
     if (this.fail?.test(command)) return broken("something broke");
+    if (command.includes(CLOSED_READ_PRESENT)) {
+      return ok(this.closed ? `\n${CLOSED_READ_PRESENT}\n${JSON.stringify(CLOSED_MARKER)}\n` : "");
+    }
     const match = (re: RegExp) => re.exec(command)?.[1] ?? undefined;
     if (command.includes("docker compose ps --status running --services")) {
       // The look that also asks Docker by the project's label gets each image too.
@@ -261,12 +270,13 @@ export async function moveWorld(o: MoveWorldOptions = {}) {
     return ok();
   });
   /** What the user answers to every approval, and types when a name is asked (default: it). */
-  const answers: { approve: boolean; typed?: string } = { approve: true };
-  const handler = new ScriptedApprovalHandler(() =>
-    answers.typed === undefined
+  const answers: { approve: boolean; typed?: string; onAsk?: () => void } = { approve: true };
+  const handler = new ScriptedApprovalHandler(() => {
+    answers.onAsk?.();
+    return answers.typed === undefined
       ? answers.approve
-      : { approved: answers.approve, confirmation: answers.typed },
-  );
+      : { approved: answers.approve, confirmation: answers.typed };
+  });
   const deps = await createTestPhaseDeps({
     root: project.root,
     env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },

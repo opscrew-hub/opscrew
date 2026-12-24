@@ -788,6 +788,53 @@ describe("runMove", () => {
     expect(w.servers.data.data.get("db")).toBe("rows of the shop");
   });
 
+  describe("an app that is closed for maintenance (107)", () => {
+    const refusal = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("closed for maintenance"),
+      hint: expect.stringContaining("opscrew maintenance off"),
+    };
+    /** A closed app: its web, workers and cron are stopped, as after an interrupted window. */
+    async function closed(step: "deployed" | "switched", settings: "before" | "after") {
+      const w = await moveWorld({ step });
+      w.servers.app.env = w.env[settings];
+      w.servers.app.running.delete("app");
+      w.servers.app.closed = true;
+      return w;
+    }
+
+    it.each([
+      ["before its window", "deployed", "before"],
+      ["when a window switched the settings already", "deployed", "after"],
+      ["when the switch is recorded already", "switched", "after"],
+    ] as const)("starts nothing and asks nothing %s", async (_when, step, settings) => {
+      const w = await closed(step, settings);
+      const error = await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toMatchObject(refusal);
+      expect(w.servers.app.running.has("app")).toBe(false);
+      expect(w.handler.requests).toEqual([]);
+      expect(w.github.variables.size).toBe(0);
+      expect(w.servers.app.env).toBe(w.env[settings]);
+      expect((await planOnDisk(w)).move?.step).toBe(step);
+    });
+
+    it("stops nothing when it was closed while the window waited for its approval", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      w.answers.onAsk = () => {
+        w.servers.app.closed = true;
+      };
+      const error = await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toMatchObject(refusal);
+      expect(w.servers.app.calls.some((c) => /docker compose (stop|up)/.test(c))).toBe(false);
+      expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+      expect(w.github.variables.get(CHECK_PAUSED_VARIABLE)).toBeUndefined();
+    });
+  });
+
   it("only says what is left once switched", async () => {
     const w = await moveWorld({ step: "switched" });
     w.servers.app.env = w.env.after;
