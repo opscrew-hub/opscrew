@@ -598,7 +598,8 @@ time.sleep(40)"`;
   it("stops when the kernel ends a program that isn't the benchmark's", async () => {
     const { run } = await start(LONG);
     await until("the test", () => runs("load"));
-    must(
+    // The kernel may end its shell as well, so it may fail.
+    sh(
       `docker run --rm --name bench-other --memory 64m --memory-swap 64m ${BUSYBOX} sh -c 'head -c 500m /dev/zero | tail > /dev/null; sleep 1'`,
     );
     const events = await follow(run);
