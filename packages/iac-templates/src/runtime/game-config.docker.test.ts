@@ -330,6 +330,7 @@ function scenario(
         config: {
           protocol: 1,
           formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+          readPointers: 50,
         },
       });
     }, 600_000);

@@ -730,14 +730,19 @@ describe("typed config grants (feature 089)", () => {
           },
         },
       });
-    /** `count` fields of `field`'s shape, 50 to a file, each pointer `extra` characters longer. */
+    /** `count` fields of `field`'s shape, as many to a file as it may grant, each pointer `extra` characters longer. */
     const grant =
       (field: (pointer: string) => Record<string, unknown>, count: number) => (extra: number) =>
         Array.from({ length: Math.ceil(count / GAME_CONFIG_LIMITS.fieldsPerFile) }, (_, f) => ({
           path: `c${f}.json`,
           format: "json",
           fields: Array.from(
-            { length: Math.min(GAME_CONFIG_LIMITS.fieldsPerFile, count - f * 50) },
+            {
+              length: Math.min(
+                GAME_CONFIG_LIMITS.fieldsPerFile,
+                count - f * GAME_CONFIG_LIMITS.fieldsPerFile,
+              ),
+            },
             (_, i) => field(`/f${f}/k${String(i).padStart(2, "0")}${"x".repeat(extra)}`),
           ),
         }));
@@ -819,7 +824,7 @@ describe("typed config grants (feature 089)", () => {
     expect(typed).toContain(GAME_CONFIG_SCRIPT.trimEnd());
     expect(typed).toContain('const RECOVERY_ROOT = "/game-config-recovery";');
     expect(typed).toContain(
-      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":1,"properties":1,"keyvalue":1,"cvars":1,"xml":1,"yaml":1,"armacfg":1,"sii":1,"toml":1,"lua":1}};',
+      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":1,"properties":1,"keyvalue":1,"cvars":1,"xml":1,"yaml":1,"armacfg":1,"sii":1,"toml":1,"lua":1},"readPointers":50};',
     );
     expect(typed).toContain("actions: bounds.allowedActions, config: CONFIG_CAPABILITY }");
     const legacy = script(legacyPlan());

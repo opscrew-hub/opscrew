@@ -1661,11 +1661,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ]);
     });
 
-    it("refuses more than 50 fields in one file", () => {
-      const fields = Array.from({ length: 51 }, (_, i) => intField(`/f${i}`));
-      expect(issuesOf(agentWith(typed("json", "a.json", fields.slice(0, 50))))).toEqual([]);
+    it("refuses more than 200 fields in one file (FR-8985)", () => {
+      const fields = Array.from({ length: 201 }, (_, i) => intField(`/f${i}`));
+      expect(issuesOf(agentWith(typed("json", "a.json", fields.slice(0, 200))))).toEqual([]);
       expect(issuesOf(agentWith(typed("json", "a.json", fields)))).toEqual([
-        "writableConfigs.0: fields: may list at most 50 fields in one file; grant fewer fields",
+        "writableConfigs.0: fields: may list at most 200 fields in one file; grant fewer fields",
       ]);
     });
 
@@ -1678,9 +1678,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           typed(
             "json",
             `c${file}.json`,
-            Array.from({ length: GAME_CONFIG_LIMITS.fieldsPerFile }, (_, field) =>
-              intField(pointer(file, field)),
-            ),
+            Array.from({ length: 50 }, (_, field) => intField(pointer(file, field))),
           ),
         );
       // Grow every pointer until the grant reaches the budget: the one before is the most accepted.

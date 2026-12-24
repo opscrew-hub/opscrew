@@ -1780,7 +1780,35 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
     expect(GAME_CONFIG_CAPABILITY).toEqual({
       protocol: 1,
       formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+      readPointers: 50,
     });
+  });
+
+  it("answers up to 50 named fields of a file with 200, and asks for names otherwise (FR-8985)", async () => {
+    const agent = await loadTyped();
+    const fields = Array.from({ length: 200 }, (_, i) => ({
+      pointer: `/k${i}`,
+      access: "read-write",
+      type: "integer",
+      min: 0,
+      max: 1000,
+    }));
+    const bounds = { ...TYPED, writableConfigs: [{ path: "big.json", format: "json", fields }] };
+    writeFileSync(
+      at("game-data/big.json"),
+      JSON.stringify(Object.fromEntries(fields.map((_, i) => [`k${i}`, i]))),
+    );
+    const ask = (more: object) =>
+      agent.handleAction(bounds, configRequest("read", { file: "big.json", ...more }));
+    expect(await ask({})).toMatchObject({ ok: false, code: "too-many-fields" });
+    const pointers = fields.slice(150).map((field) => field.pointer);
+    const reply = await ask({ pointers });
+    expect(reply).toMatchObject({ ok: true, op: "read" });
+    expect((reply.fields as { value: number }[]).map((field) => field.value)).toEqual(
+      pointers.map((pointer) => Number(pointer.slice(2))),
+    );
+    expect(await ask({ pointers: ["/k1", "/x"] })).toMatchObject({ code: "not-granted" });
+    expect(await ask({ pointers: [...pointers, "/k1"] })).toMatchObject({ code: "bad-request" });
   });
 
   it("refuses the same LinuxGSM and system files as server-agent's edit core (NOT_GAME_FILE)", () => {

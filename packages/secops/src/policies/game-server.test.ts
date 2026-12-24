@@ -1191,11 +1191,12 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
     expect(entries([{ ...ARMA, requireStopped: "yes" }])?.passed).toBe(false);
     const nine = Array.from({ length: 9 }, (_, i) => ({ ...ARMA, path: `c${i}.json` }));
     expect(entries(nine)?.message).toMatch(/9 typed files/);
-    const many = Array.from({ length: 51 }, (_, i) => ({
+    const many = Array.from({ length: 201 }, (_, i) => ({
       pointer: `/k${i}`,
       type: "boolean",
     }));
-    expect(entries([{ ...ARMA, fields: many }])?.message).toMatch(/51 fields/);
+    expect(entries([{ ...ARMA, fields: many.slice(0, 200) }])?.passed).toBe(true);
+    expect(entries([{ ...ARMA, fields: many }])?.message).toMatch(/201 fields/);
     const big = Array.from({ length: 8 }, (_, f) => ({
       path: `c${f}.json`,
       format: "json",

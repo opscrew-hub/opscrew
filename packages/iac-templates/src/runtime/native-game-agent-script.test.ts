@@ -24,6 +24,7 @@ import {
   DeployPlanSchema,
   GAME_CONFIG_FORMAT_EXTENSIONS,
   GAME_CONFIG_FORMATS,
+  GAME_CONFIG_LIMITS,
   gameConfigTakesBooleanText,
 } from "@opscrew/plan-schema";
 import {
@@ -1533,6 +1534,7 @@ describe("native typed config-edit (feature 089)", () => {
       config: {
         protocol: 1,
         formats: Object.fromEntries(GAME_CONFIG_FORMATS.map((format) => [format, 1])),
+        readPointers: 50,
       },
     });
     // An envelope field doesn't make it a bad request.
@@ -1885,6 +1887,82 @@ describe("native typed config-edit (feature 089)", () => {
     expect(await a.ask(patch)).toMatchObject({ ok: false });
     expect(a.execute).not.toHaveBeenCalled();
     expect(a.text()).toBe(ARMA_TEXT);
+  });
+
+  it("answers up to 50 named fields of a file with 200, and asks for names otherwise (FR-8985)", async () => {
+    const pointers = Array.from({ length: 200 }, (_, i) => `/k${i}`);
+    const a = agent(
+      typedPlan({
+        fields: pointers.map((pointer) => ({ pointer, type: "integer", min: 0, max: 1000 })),
+      }),
+    );
+    writeFileSync(
+      join(a.data, ARMA),
+      JSON.stringify(Object.fromEntries(pointers.map((_, i) => [`k${i}`, i]))),
+    );
+    const ask = (more: object) => a.ask({ op: "read", file: ARMA, ...more });
+    const revisions = new Set<unknown>();
+    for (let at = 0; at < 200; at += 50) {
+      const named = pointers.slice(at, at + 50).reverse();
+      const reply = await ask({ pointers: named });
+      revisions.add(reply?.revision);
+      expect((reply?.fields as object[]).map((field) => Object.values(field))).toEqual(
+        named.map((p) => [p, "integer", "read-write", "set", Number(p.slice(2))]),
+      );
+      expect(a.audit.mock.calls.at(-1)?.[0]).toMatchObject({ op: "read", pointers: named });
+    }
+    expect(revisions.size).toBe(1);
+    // The agent refuses these itself, before its helper runs.
+    a.execute.mockClear();
+    for (const [more, code] of [
+      [{}, "too-many-fields"],
+      [{ pointers: ["/k1", "/x"] }, "not-granted"],
+      [{ pointers: ["/k1", "/k1"] }, "bad-request"],
+      [{ pointers: pointers.slice(0, 51) }, "bad-request"],
+      [{ pointers: [] }, "bad-request"],
+      [{ pointers: "/k1" }, "bad-request"],
+      [{ pointers: [1] }, "bad-request"],
+      [{ op: "rollback", revision: "r1.x", pointers: ["/k1"] }, "bad-request"],
+    ] as const) {
+      expect(await ask(more), JSON.stringify(more)).toMatchObject({ ok: false, code });
+    }
+    expect(a.execute).not.toHaveBeenCalled();
+    // A helper that answers for other fields than the ones asked isn't believed.
+    const other = await helper(a.env, { op: "read", pointers: ["/k2"] }, { bounds: a.bounds });
+    a.execute.mockImplementation(async (file) =>
+      file === "/usr/bin/systemctl"
+        ? { code: 3, stdout: "inactive\n" }
+        : { code: 0, stdout: line(other) },
+    );
+    expect(await ask({ pointers: ["/k2"] })).toMatchObject({ ok: true });
+    const wrong = await ask({ pointers: ["/k1"] });
+    expect(wrong).toMatchObject({ ok: false });
+    expect(wrong).not.toHaveProperty("fields");
+  });
+
+  it("holds one limit in the plan's schema, both agents, the edit core and the host's check (FR-8985)", async () => {
+    const grant = (count: number) =>
+      typedPlan({
+        fields: Array.from({ length: count }, (_, i) => ({ pointer: `/k${i}`, type: "boolean" })),
+      });
+    const { fieldsPerFile, fieldsPerRequest } = GAME_CONFIG_LIMITS;
+    expect([fieldsPerFile, fieldsPerRequest]).toEqual([200, 50]);
+    const bounds = typedBounds(grant(fieldsPerFile));
+    const install = (value: object) => () =>
+      nativeAgentFiles("bot", "armarserver", { script: "x", boundsJson: JSON.stringify(value) });
+    const over = structuredClone(bounds) as { writableConfigs: { fields?: object[] }[] };
+    over.writableConfigs.at(-1)?.fields?.push({
+      pointer: "/more",
+      type: "boolean",
+      access: "read",
+    });
+    expect(() => grant(fieldsPerFile + 1)).toThrow();
+    expect(install(bounds)).not.toThrow();
+    expect(install(over)).toThrow(/writableConfigs/);
+    const f = folders();
+    const named = { op: "read", pointers: ["/k199"] };
+    expect((await helper(f.env, named, { bounds })).reply).toMatchObject({ ok: true });
+    await expect(helper(f.env, named, { bounds: over })).rejects.toThrow();
   });
 
   it("fits the largest patch request and read reply in the 64 KiB limits", async () => {
