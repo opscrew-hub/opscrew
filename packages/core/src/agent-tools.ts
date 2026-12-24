@@ -235,8 +235,8 @@ export async function executeBuiltinTool(
   ctx: ToolExecutionContext,
 ): Promise<ToolExecResult> {
   const deniedPaths = deniedPathsFromEnv(ctx.env);
-  const redact = ctx.redact ?? ((text: string) => text);
-  const redactFile = ctx.redactLines ?? redact;
+  const redact = maskOrThrow(ctx.redact ?? ((text: string) => text));
+  const redactFile = ctx.redactLines === undefined ? redact : maskOrThrow(ctx.redactLines);
   try {
     switch (tool) {
       case "Read":
@@ -256,6 +256,23 @@ export async function executeBuiltinTool(
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, output: `${tool} failed: ${message}` };
   }
+}
+
+/** What an agent gets in place of a tool's result that could not be masked. */
+export const UNMASKED_RESULT = "OpsCrew could not mask this result, so it is not shown.";
+
+/** `redact`, its failure said without the text it failed on. */
+function maskOrThrow(redact: (text: string) => string): (text: string) => string {
+  return (text) => {
+    let masked: unknown;
+    try {
+      masked = redact(text);
+    } catch {
+      // Whatever was thrown can hold the text.
+    }
+    if (typeof masked !== "string") throw new Error(UNMASKED_RESULT);
+    return masked;
+  };
 }
 
 /** How much of a GitHub Actions file's new content an approval request shows. */
@@ -375,7 +392,11 @@ export async function gateAndRunBuiltinTool(
     message: exec.ok ? `${tool} finished` : `${tool} failed`,
   });
   // Constitution IV: redact every tool output before it is sent back to the model.
-  return { ok: exec.ok, output: gate.redact(exec.output) };
+  try {
+    return { ok: exec.ok, output: maskOrThrow(gate.redact)(exec.output) };
+  } catch {
+    return { ok: false, output: UNMASKED_RESULT };
+  }
 }
 
 /** Audits and reports a denied call; returns the text the model gets back. */
@@ -654,9 +675,9 @@ async function runEdit(
   if (typeof newStr !== "string") {
     return { ok: false, output: "The `new_string` argument must be a string." };
   }
-  const problem = await placeholderProblem("Edit", input, async () => undefined);
-  if (problem !== undefined) return { ok: false, output: problem };
   const current = await readFile(checked.absolute, "utf8");
+  const problem = await placeholderProblem("Edit", input, async () => current);
+  if (problem !== undefined) return { ok: false, output: problem };
   const count = current.split(oldStr).length - 1;
   if (count === 0) {
     return { ok: false, output: `\`old_string\` was not found in ${checked.rel}.` };

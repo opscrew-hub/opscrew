@@ -8,6 +8,7 @@ export {
   resolveGitBashWindows,
   type ToolExecResult,
   type ToolExecutionContext,
+  UNMASKED_RESULT,
 } from "./agent-tools";
 export * from "./approvals";
 export * from "./audit";

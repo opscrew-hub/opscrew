@@ -7,6 +7,8 @@ import type {
   HookJSONOutput,
   Options,
   PermissionResult,
+  PostToolUseFailureHookInput,
+  PostToolUseHookInput,
   SDKMessage,
   SDKResultError,
   SDKResultMessage,
@@ -44,6 +46,7 @@ import {
   STRUCTURED_OUTPUT_TOOL,
   sanitizeAgentEnv,
   type ToolExecResult,
+  UNMASKED_RESULT,
   validateOidcBaseUrl,
 } from "@opscrew/core";
 import { z } from "zod";
@@ -127,6 +130,9 @@ export const PRE_TOOL_USE_TIMEOUT_SECONDS = 30 * 60;
 
 /** Seconds for the post-tool hooks: redacting one tool result and one audit append. */
 export const POST_TOOL_USE_TIMEOUT_SECONDS = 60;
+
+const UNMASKED_ERROR =
+  "OpsCrew stopped because it could not mask what a tool returned, so the agent does not get it. Run the command again; if it stops at the same place, report it with `opscrew bug-report`.";
 
 /** The largest file masked as a whole for a read of a part of it. */
 const MAX_WHOLE_READ_BYTES = 2 * 1024 * 1024;
@@ -229,8 +235,8 @@ class PhaseRun<T> {
   #model: string | undefined;
   #lastText = "";
   #refused = false;
-  /** Set when a tool ran without an allowing gate decision; the phase is stopped. */
-  #ungated = false;
+  /** Why the phase was stopped: a tool ran without its gate, or a result could not be masked. */
+  #stopped: string | undefined;
   #controller: AbortController | undefined;
   /** Active `ANTHROPIC_IDENTITY_TOKEN_FILE` path for this phase; never readable by agent tools. */
   #tokenFilePath: string | undefined;
@@ -325,11 +331,11 @@ class PhaseRun<T> {
         for await (const message of stream) {
           if (message.type === "result") result = message;
           else this.#observe(message);
-          if (this.#ungated) break;
+          if (this.#stopped !== undefined) break;
         }
       } catch (error) {
         failure =
-          this.#ungated || this.#isAborted() || isAbortError(error)
+          this.#stopped !== undefined || this.#isAborted() || isAbortError(error)
             ? this.#aborted()
             : this.#failed(`The Claude agent failed: ${errorMessage(error)}`);
       }
@@ -340,8 +346,8 @@ class PhaseRun<T> {
       this.#cacheDirPath = undefined;
     }
 
-    if (this.#ungated) {
-      return this.#finish({ ...this.#empty(), stopReason: "error", error: UNGATED_ERROR });
+    if (this.#stopped !== undefined) {
+      return this.#finish({ ...this.#empty(), stopReason: "error", error: this.#stopped });
     }
     if (failure !== undefined) return this.#finish(failure);
     if (result === undefined) {
@@ -404,8 +410,7 @@ class PhaseRun<T> {
       },
       settingSources: [],
       strictMcpConfig: true,
-      // Attachments put a file's content into the conversation without a tool call (a path after an
-      // `@` in a prompt), so neither the gate nor the redaction would see it.
+      // Files reach the model only through tool calls.
       env: {
         ...sanitizeAgentEnv(env),
         CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
@@ -473,7 +478,13 @@ class PhaseRun<T> {
       signal: AbortSignal.any(signals.filter((signal) => signal !== undefined)),
       redact,
     });
-    return { ok: result.ok, output: redact(result.output) };
+    try {
+      const output: unknown = redact(result.output);
+      if (typeof output === "string") return { ok: result.ok, output };
+    } catch {
+      // The result is not shown then.
+    }
+    return { ok: false, output: UNMASKED_RESULT };
   }
 
   readonly #preToolUse: HookCallback = async (
@@ -514,10 +525,42 @@ class PhaseRun<T> {
     return decision;
   };
 
-  readonly #postToolUse: HookCallback = async (input): Promise<HookJSONOutput> => {
+  /**
+   * After a call: the audit line and the masked result. When that fails, is cancelled or takes
+   * longer than the SDK waits, the phase stops, so no result goes on as it is.
+   */
+  readonly #postToolUse: HookCallback = async (input, _id, { signal }): Promise<HookJSONOutput> => {
     if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") {
       return {};
     }
+    if (signal.aborted) return this.#stop(UNMASKED_ERROR);
+    const deadline = performance.now() + POST_TOOL_USE_TIMEOUT_SECONDS * 1000;
+    const onAbort = () => {
+      this.#stop(UNMASKED_ERROR);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const output = await this.#afterTool(input);
+      return signal.aborted || performance.now() >= deadline ? this.#stop(UNMASKED_ERROR) : output;
+    } catch {
+      return this.#stop(UNMASKED_ERROR);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  };
+
+  /** Stops the agent, unless it was stopped already; the phase then fails with `error`. */
+  #stop(error: string): HookJSONOutput {
+    if (this.#controller?.signal.aborted !== true) {
+      this.#stopped ??= error;
+      this.#controller?.abort();
+    }
+    return { continue: false, stopReason: this.#stopped ?? error };
+  }
+
+  async #afterTool(
+    input: PostToolUseHookInput | PostToolUseFailureHookInput,
+  ): Promise<HookJSONOutput> {
     this.#sessionId ??= input.session_id;
     const tool = toolName(input.tool_name);
     const decided = this.#gates.get(input.tool_use_id);
@@ -553,8 +596,9 @@ class PhaseRun<T> {
       (await this.#maskedRead(tool, input.tool_response)) ??
       redactParts(input.tool_response, (text) => this.#redact(text));
     if (redacted === input.tool_response) return {};
+    if (!sameShape(redacted, input.tool_response)) throw new Error("The masked result is broken.");
     return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: redacted } };
-  };
+  }
 
   /**
    * A tool ran although no gate decision allowed it (the SDK skipped the PreToolUse hook, or ran
@@ -566,8 +610,8 @@ class PhaseRun<T> {
     target: string | undefined,
     gate: Gate | undefined,
   ): Promise<HookJSONOutput> {
-    if (this.#ungated) return { continue: false, stopReason: UNGATED_ERROR };
-    this.#ungated = true;
+    if (this.#stopped !== undefined) return { continue: false, stopReason: this.#stopped };
+    this.#stopped = UNGATED_ERROR;
     try {
       await this.options.audit.append({
         kind: "tool-call",
@@ -1120,6 +1164,17 @@ function referencesOidcArtifacts(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+/** Whether `a` has the lists, fields and kinds of values `b` has. */
+function sameShape(a: unknown, b: unknown): boolean {
+  if (Array.isArray(b)) {
+    return Array.isArray(a) && a.length === b.length && b.every((item, i) => sameShape(a[i], item));
+  }
+  if (!isRecord(b)) return typeof a === typeof b && (a === null) === (b === null);
+  if (!isRecord(a)) return false;
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every((key) => sameShape(a[key], b[key]));
 }
 
 /**
