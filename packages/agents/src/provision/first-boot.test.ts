@@ -8,8 +8,8 @@ import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { providerProfile } from "../providers";
-import { readDeployPublicKey } from "../shared";
-import { hasDeployment, readServerAddresses } from "../shared/server-address";
+import { readDeployPublicKey, readServerAddresses } from "../shared";
+import { hasDeployment } from "../shared/server-address";
 import {
   createProject,
   createTestPhaseDeps,
