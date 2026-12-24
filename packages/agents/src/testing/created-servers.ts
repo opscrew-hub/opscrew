@@ -1,8 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { poolDropInPath } from "@opscrew/connector-ssh-host";
 import type {
   CommandResult,
   PoolListing,
+  PoolProbeResult,
   PoolResource,
   RemoteExec,
   ServerPoolApi,
@@ -68,7 +70,7 @@ export class FakeServerPool implements ServerPoolApi {
     return undefined;
   }
 
-  async probe(): Promise<{ ok: true }> {
+  async probe(): Promise<PoolProbeResult> {
     return { ok: true };
   }
 }
@@ -92,6 +94,57 @@ export async function recordedApp(
       },
     }),
   };
+}
+
+/**
+ * `app` with the program that made `pool`'s servers. It answers the scripts of the real host
+ * adapter: the removal deletes at the provider what `pool` doesn't keep, and takes the program and
+ * the token away only when nothing is left, as the script does (tested with the script in ssh-host).
+ */
+export function appWithProgram(pool: FakeServerPool, events: string[] = []) {
+  const app = { program: true, token: true, scripts: [] as string[] };
+  const answer = (name: string): Partial<CommandResult> => {
+    if (name === "privilege") return { stdout: "docker\n" };
+    if (name === "autoscale.inspect" && app.program) {
+      const lines = [
+        `pool ${poolDropInPath("shop")} 644 root ${"a".repeat(64)}`,
+        "pool-token shop",
+        "pool-recipe shop hetzner nbg1 web-9 job-9",
+      ];
+      return { stdout: `${lines.join("\n")}\n` };
+    }
+    if (name === "pool.remove.check") {
+      return { stdout: app.program ? "state=change\n" : "state=in-place\n" };
+    }
+    if (name !== "pool.remove.apply") return {};
+    pool.resources = pool.resources.filter((resource) => pool.keeps.has(resource.id));
+    const left = [...new Set(pool.resources.map((resource) => resource.name))];
+    if (left.length > 0) {
+      events.push("pool: something is left");
+      return {
+        exitCode: 1,
+        stderr: `The servers on demand aren't all gone: ${left.join(", ")}. The provider said no. Their program and credential stay on app, and it goes on deleting them every minute\n`,
+      };
+    }
+    events.push("pool: empty");
+    app.program = false;
+    app.token = false;
+    return {};
+  };
+  const remote = (host: string): RemoteExec => ({
+    host,
+    run: async (command, options) => {
+      const done = { exitCode: 0, stdout: "", stderr: "" };
+      if (command.includes("echo pool_program:")) {
+        return { ...done, stdout: `pool_program:${app.program ? "yes" : "no"}\n` };
+      }
+      const script = /# opscrew-host: ([a-z.-]+)/.exec(`${command}\n${options?.input ?? ""}`);
+      const name = script?.[1] ?? "";
+      if (name !== "") app.scripts.push(name);
+      return { ...done, ...answer(name) };
+    },
+  });
+  return { app, remote };
 }
 
 /** What `ssh` gives for a server that is gone. */

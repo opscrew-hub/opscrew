@@ -1,10 +1,15 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordServerAddress } from "../shared";
+import { writePoolRecord } from "../shared/pool-record";
 import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
+import { FakeServerPool, POOL_RECORD } from "../testing/created-servers";
+import { withCreatedCopies } from "../testing/on-demand";
 import { withoutDeploys } from "./__fixtures__/deploys";
 import { APP_HOST, DATA_HOST, splitWorld } from "./__fixtures__/split";
 import { componentStatusReport } from "./run";
@@ -117,6 +122,57 @@ describe("status of a plan without servers or a network", () => {
       "snapshot",
       "status",
     ]);
+  });
+});
+
+describe("status while the app's server can't be read, with servers on demand (100, T10021)", () => {
+  const token = fakeSecret("hcloud-token", "pool");
+  /** `status` of `plan` with every server silent and the pool's provider down. */
+  async function silent(plan: DeployPlan, record: boolean) {
+    const deps = await createTestPhaseDeps({
+      clock: { now: () => NOW },
+      env: { OPSCREW_CONTROLLER_HCLOUD_TOKEN: token },
+    });
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key file\n");
+    if (record) await writePoolRecord(deps.paths, POOL_RECORD);
+    const serverPool = new FakeServerPool([]);
+    serverPool.probe = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "Hetzner Cloud answered HTTP 503.");
+    };
+    const report = await componentStatusReport(deps, plan, {
+      services: { remote: fakeServers({}).remote, serverPool },
+    });
+    expect(report.status).toBeUndefined();
+    expect(JSON.stringify(report)).not.toContain(token);
+    return report;
+  }
+
+  it("shows the pool on this computer's record, and that its provider is down", async () => {
+    const report = await silent(withCreatedCopies(deployed(testPlan({ deployed: true }))), true);
+    const at = report.lines.findIndex((line) => line.startsWith("Servers on demand:"));
+    expect(report.lines[at]).toMatch(
+      /^Servers on demand: app couldn't be read, so OpsCrew doesn't know which exist now\. This computer's record names web-9 and job-9 at hetzner, at most .*21\.\d+ for a whole month\.$/,
+    );
+    expect(report.lines[at + 1]).toMatch(
+      /^ {2}Pool token isolation: OpsCrew could not check .*HTTP 503/,
+    );
+    expect(report.controllers?.poolIsolationNote).toContain("HTTP 503");
+    expect(report.controllers?.poolIsolationAlert).toBeUndefined();
+  });
+
+  it("says that servers which left the plan may still cost money", async () => {
+    const report = await silent(deployed(testPlan({ deployed: true })), true);
+    expect(report.lines.join("\n")).toContain(
+      "Servers on demand that the plan doesn't have any more may still exist at hetzner",
+    );
+  });
+
+  it("says nothing more without a record", async () => {
+    const report = await silent(deployed(testPlan({ deployed: true })), false);
+    expect(report.lines.join("\n")).not.toMatch(/on demand|Pool token/);
+    expect(report.controllers).toBeUndefined();
   });
 });
 

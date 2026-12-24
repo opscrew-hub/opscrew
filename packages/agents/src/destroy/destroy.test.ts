@@ -63,6 +63,7 @@ import {
   unprotectPlan,
 } from "../testing";
 import {
+  appWithProgram,
   createdServer,
   FakeServerPool,
   NO_ANSWER,
@@ -749,6 +750,77 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
       expect(s.pool.deleted).toEqual(["web-9"]);
       expect(result.destroyed).toEqual(deployedResources());
       expect(s.deps.reporter.text()).toContain("Servers on demand at hetzner, deleted first");
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+    });
+
+    /** `app` answers and has the program; the provider has web-9. */
+    const withProgram = async () => {
+      const s = await setup();
+      const pool = new FakeServerPool(createdServer("web-9", 1));
+      await recordedApp(s.deps.paths, {});
+      await writePoolRecord(s.deps.paths, POOL_RECORD);
+      const { app, remote } = appWithProgram(pool, s.events);
+      return { ...s, pool, app, services: { ...s.services, remote, serverPool: pool } };
+    };
+    /** What changes something outside this computer. */
+    const changes = (events: readonly string[]) =>
+      events.filter((event) => /^(pool|apply|snapshot|secret|state-rm|cancel)/.test(event));
+
+    it("has the program on app delete them before anything else goes", async () => {
+      const s = await withProgram();
+      const result = await runDestroy(s.deps, { services: s.services });
+      expect(result.destroyed).toEqual(deployedResources());
+      expect(changes(s.events)).toEqual([
+        "pool: empty",
+        "snapshot:create",
+        "snapshot:ready",
+        "apply:unprotect",
+        "apply:destroy",
+        ...s.github.deleted.map((name) => `secret:${name}`),
+      ]);
+      expect(s.github.deleted).toHaveLength(SECRET_NAMES.length);
+      // The program did it: this computer asked the provider nothing.
+      expect([s.pool.lists, s.pool.deleted]).toEqual([0, []]);
+      expect(s.app).toMatchObject({ program: false, token: false });
+      expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+      const [first] = s.handler.requests;
+      expect(first).toMatchObject({
+        kind: "host-apply",
+        title: "Delete shop's servers on demand",
+        allowDestroy: true,
+        confirmPhrase: "shop-prod",
+      });
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.approvals[0]?.planHash).toBe(first?.planHash);
+    });
+
+    it("deletes nothing else while the program has one left, and goes on in the next run", async () => {
+      const s = await withProgram();
+      s.pool.keeps.add("2");
+      await expect(runDestroy(s.deps, { services: s.services })).rejects.toMatchObject({
+        code: "COMMAND_FAILED",
+        message: expect.stringMatching(
+          /aren't all gone: web-9\. The provider said no\..*web-9 may still cost money, at most .*7\.\d+/,
+        ),
+        hint: expect.stringMatching(/^Run `opscrew destroy` again: it goes on with what is left\./),
+      });
+      expect(changes(s.events)).toEqual(["pool: something is left"]);
+      expect(s.handler.requests.map((request) => request.kind)).toEqual(["host-apply"]);
+      // No script ran on app after the failed one: the token stays there.
+      expect(s.app.scripts.at(-1)).toBe("pool.remove.apply");
+      expect(s.app).toMatchObject({ program: true, token: true });
+      expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      expect(plan.deployment).toEqual(s.plan.deployment);
+      expect(existsSync(s.secretsRecord)).toBe(true);
+
+      s.pool.keeps.clear();
+      await runDestroy(s.deps, { services: s.services });
+      expect(changes(s.events).slice(0, 3)).toEqual([
+        "pool: something is left",
+        "pool: empty",
+        "snapshot:create",
+      ]);
       expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
     });
 

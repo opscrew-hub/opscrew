@@ -37,7 +37,13 @@ import {
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { ED25519, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
-import { createdServer, FakeServerPool, NO_ANSWER, POOL_RECORD } from "../testing/created-servers";
+import {
+  appWithProgram,
+  createdServer,
+  FakeServerPool,
+  NO_ANSWER,
+  POOL_RECORD,
+} from "../testing/created-servers";
 import { scriptedConfirm } from "./__fixtures__/confirm";
 import { applyHostPlanApproved, savedHostPlanPurpose } from "./own";
 import { runDestroy } from "./run";
@@ -136,6 +142,46 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     );
     expect(pool.deleted).toEqual(["web-9"]);
     expect(s.host.applies).toHaveLength(applies);
+    expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
+  });
+
+  it("has the program on the server delete the servers on demand before anything else goes (100, T10021)", async () => {
+    const s = await deployed();
+    await writePoolRecord(s.deps.paths, POOL_RECORD);
+    const { remote } = appWithProgram(new FakeServerPool(createdServer("web-9", 1)));
+    const options = { services: { ...services(s), remote } };
+    const before = s.host.applies.length;
+    const applied = s.engine.applies.length;
+    const secrets = [...s.github.secrets.keys()];
+    const steps = () => s.host.applies.slice(before).map(({ plan }) => plan.steps[0]?.id);
+
+    s.host.fail = new HostApplyError(
+      "COMMAND_FAILED",
+      "OpsCrew stopped: The servers on demand aren't all gone: web-9. The provider said no.",
+      [],
+    );
+    await expect(runDestroy(s.deps, options)).rejects.toMatchObject({
+      message: expect.stringContaining("web-9 may still cost money, at most"),
+      hint: expect.stringContaining("Run `opscrew destroy` again"),
+    });
+    // Nothing else is deleted: no record at Cloudflare, no app, no secret.
+    expect(steps()).toEqual(["pool"]);
+    expect(s.engine.applies).toHaveLength(applied);
+    expect([...s.github.secrets.keys()]).toEqual(secrets);
+    expect(kinds(s)).toEqual(["host-apply"]);
+    expect(await readPoolRecord(s.deps.paths)).toEqual(POOL_RECORD);
+
+    s.handler.requests.length = 0;
+    await runDestroy(s.deps, options);
+    expect(steps().slice(0, 2)).toEqual(["pool", "pool"]);
+    expect(s.host.applies.at(-1)?.plan.purpose).toBe("teardown");
+    expect(kinds(s)).toEqual([
+      "host-apply",
+      "iac-apply",
+      "host-apply",
+      "cloudflare-apply",
+      "github-secrets",
+    ]);
     expect(await readPoolRecord(s.deps.paths)).toBeUndefined();
   });
 

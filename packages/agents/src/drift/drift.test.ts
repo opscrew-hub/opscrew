@@ -23,6 +23,7 @@ import { deploymentRenderContext } from "../provision/render";
 import { orderedStorageFile, STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey, ensureStatePassphrase, writeRenderedFiles } from "../shared";
+import { clearPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { markWantedBackups, syncProviderBackups } from "../shared/provider-backups";
 import {
   CF_V4,
@@ -42,6 +43,7 @@ import {
   testKeyMaker,
   testPlan,
 } from "../testing";
+import { POOL_RECORD } from "../testing/created-servers";
 import { CONTABO_S3_URL, FakeObjectStorage, RootEngine, withBucket } from "../testing/storage";
 import { driftNextSteps, renderDriftReport } from "./render";
 import { runDrift } from "./run";
@@ -445,6 +447,20 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     const text = renderDriftReport(report);
     expect(text).toContain("matches the plan");
     expect(text).not.toContain("changed outside OpsCrew");
+  });
+
+  it("notes servers on demand that left the plan, and asks nothing about a pool that is gone (100, T10021)", async () => {
+    const { deps, services } = await setup();
+    await writePoolRecord(deps.paths, POOL_RECORD);
+    const report = await runDrift(deps, { services });
+    const note = report.notes?.find((line) => line.startsWith("Servers on demand"));
+    expect(note).toMatch(
+      /^Servers on demand that the plan doesn't have any more may still exist at hetzner, and cost money: web-9 and job-9, at most .*21\.\d+ for a whole month\. `opscrew provision` deletes them\.$/,
+    );
+    expect(renderDriftReport(report)).toContain(`Note: ${note}`);
+
+    await clearPoolRecord(deps.paths);
+    expect((await runDrift(deps, { services })).notes).toBeUndefined();
   });
 
   it("names the changed setting of a load balancer (100)", async () => {
