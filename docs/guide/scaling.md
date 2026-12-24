@@ -648,7 +648,11 @@ OpsCrew needs proof that it reaches nothing else of yours.
 - **UpCloud:** its way to hold a token to some servers is a sub-account. By UpCloud's documentation a
   sub-account may change its own details, which include its rights and its password, and nothing says that
   it is refused.
-- **Linode, Vultr and Kamatera:** a token there can't be held to a part of your account.
+- **IONOS Cloud:** a token there can be held to one data centre, but any token can make more tokens for
+  the same user. Whoever took it from your app's server could make one that still works after you
+  deleted yours.
+- **Linode, Vultr and Kamatera:** their documentation names no way to hold a token that creates servers
+  to a part of your account.
 
 `poolMode: kept`, the default, never creates or deletes a server. The bounds, thresholds and alerts
 work as in the two sections above, and both modes check the same things before they install.

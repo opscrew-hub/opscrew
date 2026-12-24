@@ -12,9 +12,7 @@
  * carries it is listed, used or deleted. A provider puts the app's and the environment's names next
  * to it where it can, for people and so that `probe` can say whose servers it found.
  *
- * **What each provider needs from this contract.** Hetzner, Scaleway, OVHcloud and DigitalOcean are
- * built. IONOS is what `specs/100-worker-autoscaling/research.md` and
- * `specs/035-providers-first-wave/research.md` found in its documentation, for T10012.
+ * **What each provider needs from this contract.**
  *
  * - **Hetzner Cloud**
  *   - Credential: one token, which Hetzner binds to one project. No project id.
@@ -45,18 +43,16 @@
  *     in a team, so a second create of the server stops there. Address and disk are part of the server.
  *   - Price: `GET /v2/sizes`. Billed by the second.
  *   - Gone: off the list.
- * - **IONOS Cloud**
- *   - Credential: a sub-user's token, and the id of the data centre it may edit.
- *   - Mark: the id as a part of the server's and the volume's name, inside that data centre.
- *     Labels are a second call, so something could be left without them.
- *   - Comes with a server: a volume that outlives it; a dynamic address goes with the server. The
- *     volume needs an SSH key or a password, so the package makes one and forgets it.
- *   - Price: no API has it. Billed by the minute.
- *   - Gone: its request is `DONE`, and the server and the volume are off the list.
  *
- * UpCloud has no pool. What would hold a token to one is a sub-account, and by its documentation a
- * sub-account may modify its own details, the rights and the password among them
- * (https://developers.upcloud.com/1.3/3-accounts/).
+ * **No pool**, since the documentation doesn't rule out that the credential makes itself more access
+ * (point 13):
+ *
+ * - **UpCloud**: a sub-account's token would be held to the pool, but a sub-account may modify its
+ *   own details, the rights and the password among them
+ *   (https://developers.upcloud.com/1.3/3-accounts/).
+ * - **IONOS Cloud**: a sub-user's token would be held to one data centre, but any token can make
+ *   more tokens of its user, which stay valid when the first one is deleted
+ *   (https://docs.ionos.com/cloud/api-reference/security/authentication/tokens/create-new-tokens).
  *
  * So the contract holds: several credential values by name, an id the package puts where its
  * provider has room for it, addresses and disks as resources of their own, a create of several calls
