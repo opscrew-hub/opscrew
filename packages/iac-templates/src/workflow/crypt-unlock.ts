@@ -9,8 +9,9 @@
  * The secret never appears in `run:`, `with:`, `GITHUB_ENV`, `GITHUB_OUTPUT`, artifacts or caches.
  */
 import { DATA_KEY_ENV_VAR, type DeployPlan } from "@opscrew/plan-schema";
+import { APPS_DIR } from "../edge";
 import { IMAGES } from "../pins";
-import { CRYPT_MOVE_IN_UNFINISHED, cryptMountPoint, UNLOCK_SCRIPT } from "../runtime/crypt-paths";
+import { CRYPT_MOVE_FILE, cryptMountPoint, UNLOCK_SCRIPT } from "../runtime/crypt-paths";
 import { shellQuote } from "../runtime/services";
 import { deploySecretName, provisionCommand } from "./shared";
 import { cryptDataPlaces } from "./switch";
@@ -90,45 +91,71 @@ export function cryptUnlockStep(
   ];
 }
 
-/** How the check in the container says that a folder's data wasn't moved. */
+/** How the check in the container says that only the server's disk holds a folder's data. */
 const NOT_MOVED = 10;
+/** That both places do. */
+const IN_BOTH = 11;
 
 /**
  * The server script (POSIX sh, as `deploy`) that stops a deploy which would start the app on empty
- * folders in its encrypted volume while its data is still unencrypted on the server's disk: the
- * move was refused or failed, and the pull request that turns encryption on was merged all the
- * same. The folders are root's or the services' own, so a container without a network looks into
- * them, read-only. Where both places hold data the app already runs on the encrypted copy: the
- * deploy goes on, and `opscrew status` and `opscrew provision` name the copy that is left.
+ * or older folders in its encrypted volume while its data is on the server's disk: the move was
+ * refused, failed or cut off, and the pull request that turns encryption on was merged all the
+ * same; or the data was moved out, and this version still wants it encrypted. An unfinished move's
+ * own record says which copy is whole. Otherwise the folders are root's or the services' own, so a
+ * container without a network looks into them, read-only: where both places hold data, the deploy
+ * goes on only when the app already runs on the encrypted copy.
  */
 export function cryptDataMovedScript(plan: DeployPlan): string[] {
-  const mount = cryptMountPoint(plan.app.name);
+  const app = plan.app.name;
+  const mount = cryptMountPoint(app);
+  const again = `Run '${provisionCommand(plan)}'`;
   const holds = (folder: string) => `[ -n "$(find ${folder} -type f 2>/dev/null | head -n 1)" ]`;
   const look = [
     `${holds("/plain")} || exit 0`,
-    `[ ! -f /encrypted/${CRYPT_MOVE_IN_UNFINISHED} ] || exit ${NOT_MOVED}`,
     `${holds('"/encrypted/$1"')} || exit ${NOT_MOVED}`,
+    `exit ${IN_BOTH}`,
   ].join("; ");
   return [
     "set -eu",
-    'unmoved=""',
+    `move=${APPS_DIR}/${app}/${CRYPT_MOVE_FILE}`,
+    "side=disk",
+    `if grep -qF '/crypt/${app}/' ${APPS_DIR}/${app}/compose.yaml 2>/dev/null; then side=volume; fi`,
+    'state=""',
+    'if [ -f "$move" ]; then state="$(sed -n \'1s/^opscrew-crypt-move 1 //p\' "$move") $side"; fi',
+    'case "$state" in',
+    `  "out switching disk" | "out switched disk") echo "::error::The app's data was moved out of the encrypted volume to the server's disk, and this version would start without it. The deploy stopped and changed nothing: the app runs on as before. ${again}: it finishes turning encryption off, or moves the data back in when opscrew/plan.yaml still has it on."; exit 1 ;;`,
+    "esac",
+    'unmoved="" both=""',
     "check() {",
+    '  if [ -f "$move" ] && sed 1d "$move" | grep -qxF "$2"; then',
+    '    case "$state" in',
+    '      "in switching volume" | "in switched volume" | "out "*) ;;',
+    '      *) unmoved="$unmoved${unmoved:+, }$1" ;;',
+    "    esac",
+    "    return 0",
+    "  fi",
+    '  case "$1" in',
+    '    /*) [ -d "$1" ] || return 0 ;;',
+    '    *) docker volume inspect "$1" >/dev/null 2>&1 || return 0 ;;',
+    "  esac",
     "  rc=0",
     `  docker run --rm --network none --user 0:0 --entrypoint sh -v "$1:/plain:ro" -v "${mount}:/encrypted:ro" ${IMAGES.caddy.ref} -c ${shellQuote(look)} sh "$2" || rc=$?`,
     '  case "$rc" in',
     "    0) ;;",
     `    ${NOT_MOVED}) unmoved="$unmoved\${unmoved:+, }$1" ;;`,
+    `    ${IN_BOTH}) if [ "$side" = disk ]; then both="$both\${both:+, }$1"; fi ;;`,
     '    *) echo "::error::OpsCrew could not check whether the data in $1 was moved into the encrypted volume (exit $rc), so this deploy stopped and changed nothing on the server."; exit 1 ;;',
     "  esac",
     "}",
-    ...cryptDataPlaces(plan).map(({ encrypted, plain }) => {
-      const there = plain.startsWith("/")
-        ? `[ -d ${plain} ]`
-        : `docker volume inspect ${plain} >/dev/null 2>&1`;
-      return `if ${there}; then check ${plain} ${encrypted.slice(mount.length + 1)}; fi`;
-    }),
+    ...cryptDataPlaces(plan).map(
+      ({ encrypted, plain }) => `check ${plain} ${encrypted.slice(mount.length + 1)}`,
+    ),
     'if [ -n "$unmoved" ]; then',
-    `  echo "::error::The app's data is still unencrypted on the server's disk ($unmoved) and not in the encrypted volume, so this version would start without it. The deploy stopped and changed nothing: the app runs on as before. Run '${provisionCommand(plan)}' to move the data in, then run this deploy again."`,
+    `  echo "::error::The app's data is still unencrypted on the server's disk ($unmoved) and not in the encrypted volume, so this version would start without it. The deploy stopped and changed nothing: the app runs on as before. ${again} to move the data in, then run this deploy again."`,
+    "  exit 1",
+    "fi",
+    'if [ -n "$both" ]; then',
+    `  echo "::error::The app runs on its unencrypted data on the server's disk ($both), and the encrypted volume holds other data, which this version would start on. The deploy stopped and changed nothing: the app runs on as before. ${again}: it says how to keep either."`,
     "  exit 1",
     "fi",
   ];
