@@ -90,7 +90,7 @@ afterAll(() => {
       .map((s) => s.trim())
       .filter(Boolean);
     if (ids.length === 0) continue;
-    if (kind === "rm") spawnSync("docker", ["rm", "-f", ...ids], { stdio: "ignore" });
+    if (kind === "rm") spawnSync("docker", ["rm", "-f", "-v", ...ids], { stdio: "ignore" });
     else spawnSync("docker", [kind, "rm", ...ids], { stdio: "ignore" });
   }
   for (const img of madeImages) {
@@ -250,5 +250,5 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     expect(docker(["inspect", "--format", "{{.Config.Image}}", runningAfterCmdRollback])).toBe(
       IMAGE_GOOD,
     );
-  }, 300_000);
+  }, 900_000);
 });

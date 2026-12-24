@@ -5,7 +5,12 @@
  */
 
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isServerlessProvider, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isManagedCloudTarget,
+  isServerlessProvider,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { requireNoGameMigration } from "../game-migrate";
@@ -15,6 +20,7 @@ import { githubRepository, NOTHING_CHANGED, type PromoteRepository } from "../pr
 import { moveInProgress } from "../provision/guard";
 import { hasDeployment } from "../shared";
 import { refuseMailServer } from "../shared/mail-server";
+import { notOnManagedCloud } from "../shared/managed-cloud";
 import type { RollbackGitHubApi, RollbackOptions, RollbackServices } from "./index";
 
 /** One run of `opscrew rollback`, on the environment its deps belong to. */
@@ -101,6 +107,13 @@ export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Pr
 export function requireRollbackable(run: RollbackRun): void {
   const { plan, environment, flags, command } = run;
   requireNoGameMigration(plan, command, { flags });
+  if (isManagedCloudTarget(plan.target)) {
+    throw notOnManagedCloud(
+      plan,
+      "roll back an app",
+      `Deploy the earlier version again: revert the change on ${plan.cicd.branch} (\`git revert <commit>\`) and push, and the deploy workflow puts it live.`,
+    );
+  }
   if (!hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

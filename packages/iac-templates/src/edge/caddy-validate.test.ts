@@ -153,7 +153,7 @@ describe.skipIf(reason !== undefined)("caddy validate (OPSCREW_DOCKER_TESTS=1)",
         logs: `${logs.stdout}${logs.stderr}`,
       };
     } finally {
-      spawnSync("docker", ["rm", "-f", name], { encoding: "utf8" });
+      spawnSync("docker", ["rm", "-f", "-v", name], { encoding: "utf8" });
     }
   }
 

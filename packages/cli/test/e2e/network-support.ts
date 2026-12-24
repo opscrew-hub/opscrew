@@ -142,10 +142,23 @@ export async function checked(result: Promise<CommandResult>, what: string): Pro
 /**
  * Copies the images `refs` (each `name:tag@sha256:…`, as OpsCrew pins them, already on this
  * computer) into the server's Docker in one `docker save | docker load`, and names each there by
- * its tag, so the pinned reference resolves without a pull.
+ * its tag, so the pinned reference resolves without a pull. Only Docker's containerd image store
+ * keeps an image's digest in what it saves; with the older store the server pulls each image.
  */
 export async function copyImages(server: string, refs: readonly string[]): Promise<void> {
   const command = DOCKER ?? "docker";
+  for (const ref of refs) {
+    const id = await dockerOk(["image", "inspect", "-f", "{{.Id}}", ref], `${ref}'s id`);
+    if (id.trim() === ref.split("@")[1]) continue;
+    for (const pinned of refs) {
+      await dockerOk(
+        ["exec", server, "docker", "pull", "-q", pinned],
+        `pulling ${pinned} on ${server}`,
+        TEN_MINUTES,
+      );
+    }
+    return;
+  }
   const save = spawn(command, ["save", ...refs], { stdio: ["ignore", "pipe", "pipe"] });
   const load = spawn(command, ["exec", "-i", server, "docker", "load", "-q"], {
     stdio: ["pipe", "ignore", "pipe"],

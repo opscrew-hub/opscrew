@@ -35,7 +35,7 @@ const dirs: string[] = [];
 afterAll(() => {
   for (const id of containers) {
     try {
-      docker(["rm", "-f", id], { timeoutMs: 30_000 });
+      docker(["rm", "-f", "-v", id], { timeoutMs: 30_000 });
     } catch {
       // already removed
     }

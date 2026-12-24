@@ -28,6 +28,7 @@ import {
 import type { TunnelledChangeServices } from "../portainer/change";
 import { serverEndpoint } from "../portainer/status";
 import { generatedValuesFile } from "../shared/app-secrets";
+import { managedCloudName, refuseOnCloud, seeOnCloud } from "../shared/managed-cloud";
 import { appMemoryLimits } from "../shared/memory";
 import { appServerShell, serverLogin } from "../shared/server-address";
 import { readServerAddresses } from "../shared/server-record";
@@ -289,6 +290,17 @@ export function parseAddonContainers(stdout: string): Record<AddonKind, AddonCon
   return { beszel: of("beszel"), "grafana-cloud": of("grafana-cloud") };
 }
 
+/** What stands in for the add-ons where a cloud runs the app; `undefined` elsewhere. */
+export async function addonsAtCloud(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  const cloud = managedCloudName(plan.target.provider);
+  if (cloud === undefined) return undefined;
+  const { root, environment, app } = deps.paths;
+  return `OpsCrew puts no add-on beside an app on ${cloud}. ${seeOnCloud(plan, await commandFlags(root, environment, app))}`;
+}
+
 /**
  * `opscrew addon status`: whether each add-on is on, its containers' state and memory (read from
  * the server as the deploy user, read-only, when one is on), and how to open it. Never a secret.
@@ -299,6 +311,11 @@ export async function addonStatus(
   options: { services?: Pick<TunnelledChangeServices, "deployRemote"> } = {},
 ): Promise<AddonStatus> {
   const status = await addonStatusOf(deps, plan);
+  const cloud = await addonsAtCloud(deps, plan);
+  if (cloud !== undefined) {
+    deps.reporter.info(cloud);
+    return status;
+  }
   if (!onOneServer(plan.target.provider)) {
     deps.reporter.info(
       "Beszel and Grafana Cloud run only on a server OpsCrew deploys to (a cloud server or your own); this app has neither. `opscrew logs` and `opscrew status` show its lines and figures.",
@@ -449,6 +466,12 @@ export async function addonOpen(
   kind: AddonKind | "monitoring" | "gitea" | "headscale",
   options: AddonOpenOptions = {},
 ): Promise<void> {
+  const { root, environment, app } = deps.paths;
+  refuseOnCloud(
+    plan,
+    `open ${kind} for an app, as it never puts it there,`,
+    seeOnCloud(plan, await commandFlags(root, environment, app)),
+  );
   if (kind === "monitoring") return monitoringOpen(deps, plan, options);
   if (kind === "headscale") {
     const status = headscaleStatusOf(plan);

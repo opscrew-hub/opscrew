@@ -299,11 +299,15 @@ describe.skipIf(SKIP !== undefined)("the private network on two container server
       if (path.startsWith("services/")) files.set(path, content);
     }
     for (const [path, content] of files) {
+      // As the deploy does: only the files with secrets are for their owner alone. A service reads
+      // its settings under its own user, and MySQL drops all of them, its socket's place included,
+      // when it cannot read one.
+      const umask = path.endsWith(".env") ? "077" : "022";
       await checked(
         asDeploy(
           servers.data.name,
           APP_DIR,
-          ["sh", "-c", 'mkdir -p "$(dirname "$1")" && umask 077 && cat > "$1"', "sh", path],
+          ["sh", "-c", 'mkdir -p "$(dirname "$1")" && umask "$2" && cat > "$1"', "sh", path, umask],
           { input: content },
         ),
         `writing ${path} on data`,

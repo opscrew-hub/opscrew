@@ -14,6 +14,7 @@ import type {
   ManagedCloudConnectorDeps,
   ManagedCloudLogLine,
   ManagedCloudRestoreDrillResult,
+  ManagedCloudScalingSummary,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
 } from "@opscrew/contracts";
@@ -81,11 +82,31 @@ export function azureKeyVaultName(appName: string, environment: string): string 
   return `${prefix}-${suffix}`;
 }
 
-function dbProviderNamespace(service: string): string {
-  return service.toLowerCase().includes("mysql")
-    ? "Microsoft.DBforMySQL"
-    : "Microsoft.DBforPostgreSQL";
+/** Each engine's Flexible Server API: its version that has the backups' calls, by its reference. */
+const FLEXIBLE_SERVERS = {
+  postgres: {
+    namespace: "Microsoft.DBforPostgreSQL",
+    apiVersion: "2024-08-01",
+    restoreTime: "pointInTimeUTC",
+  },
+  mysql: {
+    namespace: "Microsoft.DBforMySQL",
+    apiVersion: "2024-12-30",
+    restoreTime: "restorePointInTime",
+  },
+} as const;
+
+/** The engine of the database `service` (`flexible-postgres`, `flexible-mysql`), and its API. */
+function databaseApi(service: string) {
+  const engine = service.toLowerCase().includes("mysql") ? "mysql" : "postgres";
+  return { engine, ...FLEXIBLE_SERVERS[engine] } as const;
 }
+
+/** The app's resource group, from its database server's name (`azureDbServerName`). */
+const resourceGroupOf = (server: string) => `rg-${server.replace(/-db$/, "")}`;
+
+/** The most pages one read of the backups asks for. */
+const MAX_PAGES = 20;
 
 function readCredentials(env: Readonly<Record<string, string | undefined>>): AzureCredentials {
   const subscriptionId = env.AZURE_SUBSCRIPTION_ID?.trim();
@@ -124,13 +145,36 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const HOUR_MS = 3_600_000;
+/** How many days back the copies' counts are read. */
+const SCALING_DAYS = 7;
 const DEFAULT_SLEEP = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Since when every hour up to now had at least `most` copies, from each hour's lowest count (any
+ * order); `undefined` when the last hours didn't, or have no figures.
+ */
+function atMostSince(
+  hours: readonly { start: number; lowest: number }[],
+  most: number,
+  at: number,
+): string | undefined {
+  let since: number | undefined;
+  for (const { start, lowest } of [...hours].sort((a, b) => b.start - a.start)) {
+    // The newest hour may be the one before this one: a figure shows minutes late.
+    if ((since ?? at) - start > (since === undefined ? 2 : 1) * HOUR_MS || lowest < most) break;
+    since = start;
+  }
+  return since === undefined ? undefined : new Date(since).toISOString();
+}
 
 export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? DEFAULT_SLEEP;
   const maxPolls = deps.maxPollAttempts ?? 60;
   const tokenCache = new Map<string, { token: string; expiresAtMs: number }>();
+  /** What Azure answered, for an error: redacted whole, then cut, so no part of a secret is left. */
+  const answered = (text: string) => deps.redactor.redact(text).slice(0, 200);
 
   async function acquireToken(scope: string): Promise<{ token: string; subscriptionId: string }> {
     const creds = readCredentials(deps.env);
@@ -164,7 +208,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         throw new AzureProviderError(
           "CREDENTIALS_INVALID",
           deps.redactor.redact(
-            `Azure AD token exchange failed (HTTP ${res.status}): ${text.slice(0, 200)}`,
+            `Azure AD token exchange failed (HTTP ${res.status}): ${answered(text)}`,
           ),
         );
       }
@@ -250,7 +294,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           return {
             ok: false,
             error: deps.redactor.redact(
-              `Azure ARM subscription check failed (HTTP ${res.status}): ${res.text.slice(0, 200)}`,
+              `Azure ARM subscription check failed (HTTP ${res.status}): ${answered(res.text)}`,
             ),
           };
         }
@@ -339,16 +383,65 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       };
     },
 
+    async readScaling(input): Promise<ManagedCloudScalingSummary | undefined> {
+      if (input.computeKind !== "container-apps") return undefined;
+      const rg = azureResourceGroupName(input.appName, input.environment);
+      const app = azureAppResourceName(input.appName, input.environment);
+      const end = now();
+      const query = new URLSearchParams({
+        "api-version": "2023-10-01",
+        metricnames: "Replicas",
+        aggregation: "Minimum",
+        interval: "PT1H",
+        timespan: `${new Date(end.getTime() - SCALING_DAYS * 24 * HOUR_MS).toISOString()}/${end.toISOString()}`,
+        // Each revision has its own most (the metric's dimension, by its REST name).
+        $filter: "revisionName eq '*'",
+      });
+      const res = await armRequest(
+        "GET",
+        `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/Microsoft.App/containerApps/${encodeURIComponent(app)}/providers/Microsoft.Insights/metrics?${query}`,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        throw new AzureProviderError(
+          "PROVIDER_ERROR",
+          deps.redactor.redact(
+            `Azure Monitor didn't give the app's replica counts (HTTP ${res.status}): ${answered(res.text)}`,
+          ),
+        );
+      }
+      const metric =
+        isObject(res.json) && Array.isArray(res.json.value) ? res.json.value[0] : undefined;
+      const revisions =
+        isObject(metric) && Array.isArray(metric.timeseries) ? metric.timeseries : [];
+      const since = revisions
+        .filter(isObject)
+        .flatMap(({ data }) => {
+          const hours = (Array.isArray(data) ? data : []).filter(isObject).flatMap((point) => {
+            const start = Date.parse(String(point.timeStamp));
+            return typeof point.minimum === "number" && !Number.isNaN(start)
+              ? [{ start, lowest: point.minimum }]
+              : [];
+          });
+          return atMostSince(hours, input.most, end.getTime()) ?? [];
+        })
+        .sort()[0];
+      return since === undefined ? {} : { atMostSince: since };
+    },
+
     async readLogs(input): Promise<readonly ManagedCloudLogLine[]> {
       const { token } = await acquireToken("https://api.loganalytics.io/.default");
       const limit = Math.max(1, Math.min(input.limit ?? 100, 1000));
+      const sinceClause =
+        input.since === undefined
+          ? ""
+          : ` | where TimeGenerated >= datetime(${input.since.toISOString()})`;
       const filterClause =
         input.filterPattern !== undefined && input.filterPattern.length > 0
           ? ` | where Message contains ${JSON.stringify(input.filterPattern)}`
           : "";
       // Union Container Apps, App Service, and Syslog tables into a normalized projection so
       // column lookup never relies on fragile positional indexes.
-      const query = `union isfuzzy=true (ContainerAppConsoleLogs_CL | project TimeGenerated, Stream=ContainerName_s, Message=Log_s), (AppServiceConsoleLogs | project TimeGenerated, Stream=Host, Message=ResultDescription), (Syslog | project TimeGenerated, Stream=ProcessName, Message=SyslogMessage)${filterClause} | order by TimeGenerated desc | take ${limit}`;
+      const query = `union isfuzzy=true (ContainerAppConsoleLogs_CL | project TimeGenerated, Stream=ContainerName_s, Message=Log_s), (AppServiceConsoleLogs | project TimeGenerated, Stream=Host, Message=ResultDescription), (Syslog | project TimeGenerated, Stream=ProcessName, Message=SyslogMessage)${sinceClause}${filterClause} | order by TimeGenerated desc | take ${limit}`;
       const url = `${LOG_ANALYTICS_BASE}/v1/workspaces/${encodeURIComponent(input.logGroup)}/query`;
       const res = await deps.fetch(url, {
         method: "POST",
@@ -363,7 +456,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         throw new AzureProviderError(
           "COMMAND_FAILED",
           deps.redactor.redact(
-            `Azure Log Analytics query failed (HTTP ${res.status}): ${text.slice(0, 200)}`,
+            `Azure Log Analytics query failed (HTTP ${res.status}): ${answered(text)}`,
           ),
         );
       }
@@ -429,80 +522,118 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
       }
 
       const written: string[] = [];
-      for (const item of prepared) {
-        const url = `${vaultUrl}/secrets/${encodeURIComponent(item.kvName)}?api-version=7.4`;
-        const res = await deps.fetch(url, {
-          method: "PUT",
-          headers: {
-            authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            value: item.value,
-            ...(item.description ? { contentType: item.description } : {}),
-          }),
-        });
-        if (!res.ok) {
-          const text = await res.text();
-          throw new AzureProviderError(
-            "COMMAND_FAILED",
-            deps.redactor.redact(
-              `Failed to write Key Vault secret "${item.kvName}" (HTTP ${res.status}): ${text.slice(0, 200)}`,
-            ),
-          );
+      try {
+        for (const item of prepared) {
+          const url = `${vaultUrl}/secrets/${encodeURIComponent(item.kvName)}?api-version=7.4`;
+          const res = await deps.fetch(url, {
+            method: "PUT",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              value: item.value,
+              ...(item.description ? { contentType: item.description } : {}),
+            }),
+          });
+          if (!res.ok) {
+            const text = await res.text();
+            throw new AzureProviderError(
+              "COMMAND_FAILED",
+              deps.redactor.redact(
+                `Failed to write Key Vault secret "${item.kvName}" (HTTP ${res.status}): ${answered(text)}`,
+              ),
+            );
+          }
+          written.push(item.kvName);
         }
-        written.push(item.kvName);
+      } catch (error) {
+        const own =
+          error instanceof AzureProviderError
+            ? error
+            : new AzureProviderError(
+                "COMMAND_FAILED",
+                `The Key Vault didn't answer: ${answered(String(error))}`,
+              );
+        // What was written before it goes with the error.
+        throw Object.assign(own, { written });
       }
       return { written };
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
-      const service = deps.env.AZURE_DB_SERVICE ?? "flexible-postgres";
-      const providerNs = dbProviderNamespace(service);
-      const rg =
-        deps.env.AZURE_RESOURCE_GROUP ?? `rg-${input.identifierPrefix.replace(/-db$/, "")}`;
-      const urlPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${providerNs}/flexibleServers/${encodeURIComponent(input.identifierPrefix)}/backups?api-version=2024-08-01`;
-      const res = await armRequest("GET", urlPath);
-      if (res.status < 200 || res.status >= 300) {
-        throw new AzureProviderError(
-          "COMMAND_FAILED",
-          deps.redactor.redact(
-            `Failed to list Azure Flexible Server backups (HTTP ${res.status}): ${res.text.slice(0, 200)}`,
-          ),
+      const service = input.service ?? "flexible-postgres";
+      const { engine, namespace, apiVersion } = databaseApi(service);
+      const rg = resourceGroupOf(input.identifierPrefix);
+      const items: unknown[] = [];
+      let next: string | undefined =
+        `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.identifierPrefix)}/backups?api-version=${apiVersion}`;
+      for (let page = 0; page < MAX_PAGES && next !== undefined; page++) {
+        const res = await armRequest("GET", next);
+        if (res.status < 200 || res.status >= 300) {
+          throw new AzureProviderError(
+            "COMMAND_FAILED",
+            deps.redactor.redact(
+              `Failed to list Azure Flexible Server backups (HTTP ${res.status}): ${answered(res.text)}`,
+            ),
+          );
+        }
+        const body = isObject(res.json) ? res.json : {};
+        items.push(...(Array.isArray(body.value) ? body.value : []));
+        const link = typeof body.nextLink === "string" && body.nextLink !== "" ? body.nextLink : "";
+        if (link !== "" && !link.startsWith(`${ARM_BASE}/`)) {
+          // The token goes to Azure's own API alone.
+          throw new AzureProviderError(
+            "PROVIDER_ERROR",
+            "Azure's list of backups goes on at an address that isn't Azure's API, so OpsCrew stopped reading it.",
+          );
+        }
+        next = link === "" ? undefined : link.slice(ARM_BASE.length);
+      }
+      if (next !== undefined) {
+        deps.warn?.(
+          `Azure has more backups of ${input.identifierPrefix} than the first ${MAX_PAGES} pages, where OpsCrew stops, so some may be missing. The database's Backup and restore page in the Azure portal shows them all.`,
         );
       }
-      const items = isObject(res.json) && Array.isArray(res.json.value) ? res.json.value : [];
       const snapshots: ManagedCloudSnapshotEntry[] = items.filter(isObject).map((item) => {
         const props = isObject(item.properties) ? item.properties : {};
+        const id = typeof item.name === "string" ? item.name : "unknown";
         return {
-          id: typeof item.name === "string" ? item.name : "unknown",
+          id,
           service,
-          engine: service.includes("mysql") ? "mysql" : "postgres",
+          engine,
           createdAt:
             typeof props.completedTime === "string" ? props.completedTime : now().toISOString(),
           status: typeof props.backupType === "string" ? props.backupType : "Available",
+          // "Full" (and older "Automatic") is the server's own schedule, "Customer On-Demand" ours;
+          // MySQL says "FULL" of both and puts "customer_" before the name of ours.
+          ...(typeof props.backupType === "string" &&
+          !/demand/i.test(props.backupType) &&
+          !id.startsWith("customer_")
+            ? { automatic: true }
+            : {}),
         };
       });
       return snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
 
     async takeSnapshot(input): Promise<ManagedCloudSnapshotEntry> {
-      const providerNs = dbProviderNamespace(input.service);
-      const rg = deps.env.AZURE_RESOURCE_GROUP ?? `rg-${input.instanceId.replace(/-db$/, "")}`;
-      const urlPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${providerNs}/flexibleServers/${encodeURIComponent(input.instanceId)}/backups/${encodeURIComponent(input.snapshotId)}?api-version=2024-08-01`;
-      const res = await armRequest("PUT", urlPath, {});
+      const { engine, namespace, apiVersion } = databaseApi(input.service);
+      const rg = resourceGroupOf(input.instanceId);
+      const urlPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.instanceId)}/backups/${encodeURIComponent(input.snapshotId)}?api-version=${apiVersion}`;
+      const res = await armRequest("PUT", urlPath);
       if (res.status < 200 || res.status >= 300) {
         throw new AzureProviderError(
           "COMMAND_FAILED",
           deps.redactor.redact(
-            `Failed to create Azure Flexible Server backup "${input.snapshotId}" (HTTP ${res.status}): ${res.text.slice(0, 200)}`,
+            `Failed to create Azure Flexible Server backup "${input.snapshotId}" (HTTP ${res.status}): ${answered(res.text)}`,
           ),
         );
       }
       return {
         id: input.snapshotId,
         service: input.service,
-        engine: input.service.includes("mysql") ? "mysql" : "postgres",
+        engine,
         createdAt: now().toISOString(),
         status: res.status === 202 ? "InProgress" : "Completed",
       };
@@ -521,21 +652,18 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
         };
       }
 
-      const providerNs = dbProviderNamespace(input.service);
-      const rg =
-        deps.env.AZURE_RESOURCE_GROUP ??
-        `rg-${input.drillInstanceId.replace(/-db-drill$|-drill$/, "")}`;
-      const sourceServer =
-        deps.env.AZURE_DB_SERVER_ID ??
-        `/subscriptions/${deps.env.AZURE_SUBSCRIPTION_ID ?? ""}/resourceGroups/${rg}/providers/${providerNs}/flexibleServers/${input.drillInstanceId.replace(/-drill$/, "")}`;
-      const drillPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${providerNs}/flexibleServers/${encodeURIComponent(input.drillInstanceId)}?api-version=2024-08-01`;
+      const { namespace, apiVersion, restoreTime } = databaseApi(input.service);
+      const source = input.drillInstanceId.replace(/-drill$/, "");
+      const rg = resourceGroupOf(source);
+      const sourceServer = `/subscriptions/${deps.env.AZURE_SUBSCRIPTION_ID ?? ""}/resourceGroups/${rg}/providers/${namespace}/flexibleServers/${source}`;
+      const drillPath = `/subscriptions/{subscriptionId}/resourceGroups/${encodeURIComponent(rg)}/providers/${namespace}/flexibleServers/${encodeURIComponent(input.drillInstanceId)}?api-version=${apiVersion}`;
 
       const createRes = await armRequest("PUT", drillPath, {
         location: input.region,
         properties: {
           createMode: "PointInTimeRestore",
           sourceServerResourceId: sourceServer,
-          pointInTimeUTC: input.snapshotId,
+          [restoreTime]: input.snapshotId,
           network: {
             publicNetworkAccess: "Disabled",
             ...(input.dbSubnetGroupName
@@ -552,7 +680,7 @@ export function createAzureConnector(deps: ManagedCloudConnectorDeps): ManagedCl
           durationMs: Math.max(0, now().getTime() - started),
           cleanedUp: false,
           detail: deps.redactor.redact(
-            `Restore drill create failed (HTTP ${createRes.status}): ${createRes.text.slice(0, 200)}`,
+            `Restore drill create failed (HTTP ${createRes.status}): ${answered(createRes.text)}`,
           ),
         };
       }

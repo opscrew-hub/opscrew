@@ -1,13 +1,20 @@
+import type { ManagedCloudProviderId, VpsProviderId } from "@opscrew/contracts";
 import { engineLabel } from "@opscrew/iac-engine";
 import { PORTAINER_DEPLOY_BRANCH, portainerDeployBranch } from "@opscrew/iac-templates";
 import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import { namedEnvironmentFlag, planFile } from "../runners/words";
 import { CHANGE_SYMBOL } from "../shared";
+import { managedCloudName } from "../shared/managed-cloud";
 import type { HostDifference } from "./host";
 import type { DriftReport } from "./types";
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The cloud whose console a change outside OpsCrew was made in. */
+function consoleName(provider: VpsProviderId | ManagedCloudProviderId): string {
+  return managedCloudName(provider) ?? providerProfile(provider as VpsProviderId).displayName;
+}
 
 /** How the report names the environment: its plan file, ` --env <name>` and Portainer's branch. */
 interface Where {
@@ -105,7 +112,7 @@ export function driftNextSteps(
       `to keep a change made on the server (ssh) or in the Cloudflare dashboard, update ${file} to match before you provision again.`,
     ];
   }
-  const cloud = providerProfile(report.provider).displayName;
+  const cloud = consoleName(report.provider);
   return report.clean
     ? [`nothing to do; ${again} after changes in the ${cloud} or Cloudflare console.`]
     : [
@@ -180,7 +187,7 @@ export function renderDriftReport(
     report.provider === "hosting" ||
     isServerlessProvider(report.provider)
       ? undefined
-      : providerProfile(report.provider).displayName;
+      : consoleName(report.provider);
   const ownServer = cloud === undefined;
   const host = report.host?.differences ?? [];
   const stacks = report.portainer?.differences ?? [];

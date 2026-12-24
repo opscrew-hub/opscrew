@@ -16,6 +16,7 @@ import {
   pagesVerificationStateFile,
   stateContents,
 } from "../shared/engine";
+import { requireKnownState } from "../shared/managed-cloud";
 import { resolveApp } from "./choice";
 import { appPaths, deployedEnvironments } from "./list";
 
@@ -66,6 +67,11 @@ export async function removeApp(
         hint: `Run ${listText(named.map((flag) => `\`opscrew destroy --app ${key}${flag}\``))} first, then \`opscrew app remove ${key}\`.`,
       },
     );
+  }
+  for (const name of await environmentsOf(deps.paths.root, key)) {
+    const own = appPaths(deps.paths, key, name);
+    const plan = await readArtifact("plan", own.files.plan);
+    await requireKnownState(own, plan, `opscrew app remove ${key}`);
   }
   const paths = appPaths(deps.paths, key);
   const prod = await readOptionalArtifact("plan", paths.files.plan);

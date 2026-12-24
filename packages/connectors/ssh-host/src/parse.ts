@@ -715,6 +715,22 @@ export function parseAvx(text: string): boolean {
   return flags.trim().split(/\s+/).includes("avx");
 }
 
+/**
+ * The running kernel from `uname -r`, `uname -v` and /proc/version_signature (Ubuntu's only), a line
+ * each, read as MongoDB reads them at its start (startup_check_rseq.cpp in its source): only a 7.0
+ * kernel of Ubuntu's has its `upstream` version taken from the signature, `Ubuntu <kernel>
+ * <upstream>`. None when `uname` gave nothing.
+ */
+export function parseKernel(text: string): { release: string; upstream?: string } | undefined {
+  const [release = "", build = "", signature = ""] = text.split("\n").map((line) => line.trim());
+  if (release === "") return undefined;
+  const upstream =
+    release.startsWith("7.0") && build.includes("Ubuntu")
+      ? /^Ubuntu \S+ (.+)$/.exec(signature)?.[1]
+      : undefined;
+  return { release, ...(upstream === undefined ? {} : { upstream }) };
+}
+
 /** `apt-config dump` lines: both periodic settings are "1". */
 export function parseAptPeriodic(text: string): boolean {
   const lines = linesOf(text);

@@ -27,6 +27,7 @@ import { allocateNetwork, type NetworkHostFacts } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { PortainerServices } from "../portainer";
 import { providerProfile } from "../providers";
+import { ownHostPlans } from "../rotate/keys";
 import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { openPublicSsh } from "../secure/public-ssh";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
@@ -37,6 +38,7 @@ import {
   recordOwnServer,
   updateServerAddresses,
 } from "../shared/server-record";
+import { ensureDeployKey } from "../shared/ssh-keys";
 import { writeKnownHost } from "../shared/wait";
 import {
   createProject,
@@ -923,7 +925,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     expect(s.engine.calls).toEqual([]);
   });
 
-  it("stops before any change when MongoDB goes on an extra server whose CPU lacks AVX", async () => {
+  /** MongoDB on `data`, the user's own extra server, with `own` over its facts. */
+  const mongoOnData = async (own: Partial<HostFacts>) => {
     const base = splitPlan({ data: "own" });
     const mongo = {
       ...base,
@@ -941,13 +944,41 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
     } as Omit<DeployPlan, "network">;
     const facts = { data: { udpPortsInUse: [], wireguardInterfaces: [] } };
     const { network, privateKeys } = allocateNetwork(mongo, facts, testKeyMaker("mongo"));
-    const s = await ownExtraSetup(withNetwork(mongo, network), privateKeys, { avx: false });
+    const plan = withNetwork(mongo, network);
+    return { plan, s: await ownExtraSetup(plan, privateKeys, own) };
+  };
 
-    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
+  it.each<[string, Partial<HostFacts>, string]>([
+    [
+      "whose CPU lacks AVX",
+      { avx: false },
       "Server data's CPU lacks AVX, which MongoDB needs on x86 since version 5, so the service mongodb could not start there. Nothing was changed.",
-    );
-    expect(s.handler.requests).toEqual([]);
-    expect(s.own.applies).toEqual([]);
+    ],
+    [
+      "whose kernel MongoDB refuses",
+      { kernel: { release: "6.19.3" } },
+      "Server data runs the Linux kernel 6.19.3. MongoDB doesn't start on Linux 6.19.0 to 7.0.13, so the service mongodb could not start there. Nothing was changed.",
+    ],
+  ])(
+    "stops before any change when MongoDB goes on an extra server %s",
+    async (_case, own, message) => {
+      const { s } = await mongoOnData(own);
+
+      await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(message);
+      expect(s.handler.requests).toEqual([]);
+      expect(s.own.applies).toEqual([]);
+    },
+  );
+
+  it("replaces the deploy key on an extra server whose updated kernel stopped MongoDB", async () => {
+    const { plan, s } = await mongoOnData({ kernel: { release: "6.19.3" } });
+    const deployKey = (await ensureDeployKey(s.deps.paths, s.deps.redactor)).publicKeyOpenSsh;
+    await ownHostPlans(s.deps, plan, "opscrew rotate deploy-key", { provision: s.services })({
+      server: "data",
+      deployKey,
+    });
+    expect(s.own.applies).toHaveLength(1);
+    expect(s.own.facts.deployUser?.keys).toEqual([deployKey]);
   });
 
   /**

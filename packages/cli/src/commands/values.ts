@@ -5,6 +5,7 @@ import {
   changePlatformAppValues,
   checkValueChange,
   chooseDeployBranch,
+  cloudValuesNote,
   formatPlainAppValue,
   parseDotenv,
   publishDeploySetup,
@@ -300,8 +301,11 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
       ]),
     ])}\n`,
   );
-  if (record === undefined) {
-    const envFlags = givenFlags(flags);
+  const envFlags = givenFlags(flags);
+  const atCloud = cloudValuesNote(plan, envFlags);
+  if (atCloud !== undefined) {
+    ctx.stdout(`${atCloud}\n`);
+  } else if (record === undefined) {
     ctx.stdout(
       `Set/unset status is only available on a computer with ${name}'s recorded values (\`opscrew provision${envFlags}\` or \`opscrew secrets restore${envFlags}\`).\n`,
     );

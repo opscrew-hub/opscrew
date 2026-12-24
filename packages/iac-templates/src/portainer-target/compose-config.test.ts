@@ -12,6 +12,7 @@ import { portainerTestPlan, TEST_ENV } from "./__fixtures__/plans";
 import {
   fillPortainerStack,
   portainerStackEnvKeys,
+  RUNNING_IMAGE_FILE,
   renderPlaceholderStack,
   renderPortainerConnectorStack,
   renderPortainerStack,
@@ -116,8 +117,14 @@ describe.skipIf(reason !== undefined)("docker compose config (OPSCREW_DOCKER_TES
       // Compose prints `$$` as it read it: the stamp's shell gets the variable, never Compose.
       expect(config.services.stamp.environment.OPSCREW_APP_VERSION).toBe("abababababab");
       expect(config.services.stamp.entrypoint[2]).toBe(
-        `printf '%s\\n' "$$OPSCREW_APP_VERSION" > /version/version`,
+        [
+          `printf '%s\\n' "$$OPSCREW_APP_VERSION" > /version/version`,
+          // With snapshots, the image that runs, which each snapshot records.
+          `printf '%s\\n' "$$OPSCREW_APP_IMAGE" > ${RUNNING_IMAGE_FILE}.tmp`,
+          `mv ${RUNNING_IMAGE_FILE}.tmp ${RUNNING_IMAGE_FILE}`,
+        ].join(" && "),
       );
+      expect(config.services.stamp.environment.OPSCREW_APP_IMAGE).toBe(IMAGE);
     }, 180_000);
 
     // Pulls Caddy's image: the inline Caddyfile is what Caddy accepts.

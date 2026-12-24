@@ -169,6 +169,20 @@ class Project {
     return restored.output;
   }
 
+  /** The service's state, health checks and last output, for a start that failed. */
+  state(): string {
+    const run = (args: string[]) => {
+      const result = spawnSync("docker", args, { cwd: this.dir, env: this.env, encoding: "utf8" });
+      return `${result.stdout}${result.stderr}`.trim().slice(-6000);
+    };
+    const id = run(["compose", "ps", "-aq", this.service]);
+    return [
+      `kernel: ${run(["info", "--format", "{{.KernelVersion}}, {{.MemTotal}} bytes of memory"])}`,
+      `state: ${run(["inspect", "--format", "{{json .State}} restarts={{.RestartCount}}", id])}`,
+      `output:\n${run(["logs", "--tail", "60", id])}`,
+    ].join("\n");
+  }
+
   /** `.snapshots/snapshot.log`. */
   log(): string {
     const file = join(this.dir, ".snapshots", "snapshot.log");
@@ -289,7 +303,11 @@ async function withProject(
   const project = new Project(root, kind, plan, service);
   writeProject(project, secrets, app);
   try {
-    project.compose(["up", "-d", "--wait", "--wait-timeout", "900"]);
+    try {
+      project.compose(["up", "-d", "--quiet-pull", "--wait", "--wait-timeout", "900"]);
+    } catch (error) {
+      throw new Error(`${(error as Error).message}\n${project.state()}`);
+    }
     for (const step of initStepsFor(plan)) {
       const check = spawnSync("docker", ["compose", "exec", "-T", step.service, ...step.check], {
         cwd: project.dir,

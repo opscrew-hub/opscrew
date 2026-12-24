@@ -86,6 +86,7 @@ import { fileURLToPath } from "node:url";
 import {
   type AppEnvironment,
   assembleAppEnv,
+  deploySecrets,
   dotenvLine,
   fixedProductionValue,
   type PortainerAccess,
@@ -109,13 +110,17 @@ import {
   portainerSecretVariables,
   portainerStackEnvKeys,
   processServices,
+  RELEASE_DB_ENV,
   type RenderContext,
   renderCompose,
   renderPortainerStack,
   serviceEnvSecret,
+  WORKER_DB_ENV,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  poolerName,
+  postgresPooler,
   readArtifact,
   requireWebProcess,
   writeArtifact,
@@ -332,7 +337,7 @@ interface Deployment {
 type InitStep = ReturnType<typeof initStepsFor>[number];
 
 async function removeContainer(name: string): Promise<void> {
-  await docker(["rm", "-f", name]);
+  await docker(["rm", "-f", "-v", name]);
   containers.delete(name);
 }
 
@@ -421,6 +426,27 @@ async function toolRun(
   }
   console.info(`${what} took ${Math.round((Date.now() - started) / 1000)} s`);
   return output;
+}
+
+/** The BuildKit container {@link containerBuilder} made, removed in afterAll. */
+let builder: Promise<string> | undefined;
+
+/**
+ * A builder in a container of its own, as the deploy workflow sets up (`setup-buildx-action`):
+ * Railpack's frontend needs BuildKit's merge operation, which the engine's builder lacks without
+ * the containerd image store.
+ */
+function containerBuilder(): Promise<string> {
+  builder ??= (async () => {
+    const name = `opscrew-test-builder-${Date.now()}-${process.pid}`;
+    const made = await docker(
+      ["buildx", "create", "--name", name, "--driver", "docker-container"],
+      TWO_MINUTES,
+    );
+    if (made.exitCode !== 0) throw new Error(`No builder in a container:\n${tail(made.stderr)}`);
+    return name;
+  })();
+  return builder;
 }
 
 /** `docker buildx build --load` (the engine's builder); fails with the end of the build log. */
@@ -638,6 +664,10 @@ describe.skipIf(SKIP !== undefined)(
       for (const name of [...containers]) await removeContainer(name);
       for (const tag of [...images]) await removeImage(tag);
       for (const tag of [...packTags]) await removePackVolumes(tag);
+      if (builder !== undefined) {
+        const name = await builder.catch(() => undefined);
+        if (name !== undefined) await docker(["buildx", "rm", "--force", name], TWO_MINUTES);
+      }
       if (toolsDir !== undefined) await rm(await toolsDir, { recursive: true, force: true });
     }, TWO_MINUTES);
 
@@ -776,6 +806,7 @@ describe.skipIf(SKIP !== undefined)(
           secrets.push("--secret", `id=${name},src=${file}`);
         }
         await buildx(`${example}: the Railpack build`, [
+          ...["--builder", await containerBuilder()],
           ...["-f", path.join(out, "railpack-plan.json")],
           ...["--build-arg", `BUILDKIT_SYNTAX=${steps.frontend}`],
           ...secrets,
@@ -812,6 +843,18 @@ describe.skipIf(SKIP !== undefined)(
           const text = secrets[serviceEnvSecret(service.name)];
           if (text !== undefined) await writeFile(path.join(dir, `${service.name}.env`), text);
         }
+        // The release's and the workers' own database addresses, when PostgreSQL has two logins.
+        const deploy = deploySecrets({
+          plan,
+          host: "",
+          privateKey: "",
+          knownHosts: "",
+          environment: all,
+        });
+        for (const { file: name, secret } of [RELEASE_DB_ENV, WORKER_DB_ENV]) {
+          const text = deploy[secret];
+          if (text !== undefined) await writeFile(path.join(dir, name), text);
+        }
         deployment = { kind: "server", project: { name: container, file } };
         composeProjects.set(container, deployment.project);
         await serverDeploy(plan, deployment);
@@ -825,8 +868,12 @@ describe.skipIf(SKIP !== undefined)(
        * (a failure fails the test with its output), the app, then the workers and cron.
        */
       async function serverDeploy(plan: DeployPlan, at: Deployment): Promise<void> {
-        const services = plan.services.filter((s) => s.enabled).map((s) => s.name);
-        const steady = [...hostSettingsServices(plan), ...services];
+        const services = plan.services.filter((s) => s.enabled);
+        const steady = [
+          ...hostSettingsServices(plan),
+          ...services.map((s) => s.name),
+          ...services.filter(postgresPooler).map(poolerName),
+        ];
         if (steady.length > 0) {
           const up = await compose(
             at.project,
@@ -1732,10 +1779,19 @@ ${tail(logs.stdout, 40)}`,
           const value = `value-${randomBytes(6).toString("hex")}`;
           await write(value);
           await readBack(value, "after writing it");
+          // Only what keeps running, as after a restart of the server. A bare `restart` would also
+          // start the finished one-shot containers (MongoDB's replica set setup) again, and one that
+          // shares its service's network fails while that service restarts.
+          const running = await composeOk(at.project, `${example}: the running services`, [
+            "ps",
+            "--services",
+            "--status",
+            "running",
+          ]);
           await composeOk(
             at.project,
             `${example}: docker compose restart`,
-            ["restart"],
+            ["restart", ...running.split(/\s+/).filter(Boolean)],
             TEN_MINUTES,
           );
           await readBack(value, "after docker compose restart");

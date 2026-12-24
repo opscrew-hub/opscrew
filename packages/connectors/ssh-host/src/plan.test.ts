@@ -1340,6 +1340,19 @@ describe("planHost: the web filter behind Cloudflare's proxy", () => {
     await applyApproved(fake, plan);
     expect(fake.files.get(NFT_DROP_IN)).toBe(dropIn);
     expect(stateOf(await planFor(fake, filtered(fake)), "web-filter")).toBe("in-place");
+    // An older OpsCrew's drop-in, which did not reset Docker's count of starts: one change too.
+    const reset = "ExecReload=-/bin/systemctl reset-failed docker.service\n";
+    expect(dropIn).toContain(reset);
+    fake.files.set(NFT_DROP_IN, (dropIn ?? "").replace(reset, ""));
+    const older = await planFor(fake, filtered(fake));
+    expect(older.steps.filter((s) => s.state === "change").map((s) => s.id)).toEqual([
+      "web-filter",
+    ]);
+    expect(older.steps.find((s) => s.id === "web-filter")?.reason).toContain(
+      "The drop-in there is an older OpsCrew's or was edited, so it is written again",
+    );
+    await applyApproved(fake, older);
+    expect(fake.files.get(NFT_DROP_IN)).toBe(dropIn);
     // With IPv6 the drop-in stays the same file.
     await applyApproved(fake, await planFor(fake, filtered(fake, BOTH)));
     expect(fake.files.get(NFT_DROP_IN)).toBe(dropIn);

@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { GARAGE_STORAGE, withServices } from "../catalog/__fixtures__/plans";
+import { APP_KAMAL_PROXY_SERVICE, appProxyAlias } from "../edge";
 import { renderCompose, renderRuntimeFiles } from "./index";
 
 /*
@@ -90,7 +91,11 @@ describe.skipIf(reason !== undefined)("docker compose config (OPSCREW_DOCKER_TES
       expect(config.services.mongodb.volumes).toHaveLength(2);
       expect(config.services.mailer.command).toEqual(["exec node mailer.js $$QUEUE"]);
       expect(Object.keys(config.volumes)).toContain("kafka_data");
-      expect(config.services.app.networks).toHaveProperty("opscrew-edge");
+      // Only the app's own kamal-proxy is on the shared edge's network (049).
+      expect(config.services.app.networks).not.toHaveProperty("opscrew-edge");
+      expect(config.services[APP_KAMAL_PROXY_SERVICE].networks["opscrew-edge"]).toEqual({
+        aliases: [appProxyAlias(plan.app.name)],
+      });
       expect(config.networks["opscrew-edge"]).toMatchObject({ external: true });
 
       // The shared edge's file, uploaded with them.

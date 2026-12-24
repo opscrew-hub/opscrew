@@ -16,7 +16,7 @@ import {
   siteHosts,
   tunnelMode,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import { type DeployPlan, isManagedCloudTarget, isServerlessProvider } from "@opscrew/plan-schema";
 import {
   CERTIFICATE_WARN_DAYS,
   certbotFailureCommand,
@@ -32,16 +32,18 @@ import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import { recoveryStatus } from "../secrets";
 import { appServerShell, checkResult } from "../shared";
+import { isCloudHost } from "../shared/managed-cloud";
 import { defaultTlsConnect, type TlsConnect } from "../verify/net";
 
 /**
  * The app's hostnames whose certificate the proxy OpsCrew runs gets itself (ACME): DNS-only ones,
  * on a server or in OpsCrew's Caddy in a Portainer stack. None behind Cloudflare's proxy or a
  * tunnel (Cloudflare's edge serves those), nor behind the user's own proxy, nor on a server-less
- * target (its host gets them).
+ * target or a managed cloud (the host gets them).
  */
 export function proxyCertificateHosts(plan: DeployPlan): string[] {
   if (isServerlessProvider(plan.target.provider)) return [];
+  if (isManagedCloudTarget(plan.target) && !isCloudHost(plan)) return [];
   if (plan.dns.proxied || tunnelMode(plan)) return [];
   if (plan.target.provider === "portainer" && plan.target.web.mode !== "caddy") return [];
   return siteHosts(plan);
@@ -198,7 +200,8 @@ export async function tlsStatusReport(
   }
   const now = deps.clock.now();
   const record = await readCloudflareRecord(deps.paths).catch(() => undefined);
-  const lines = [proxyLine(plan)];
+  // On a managed cloud the cloud itself serves HTTPS: no proxy of OpsCrew's runs.
+  const lines = isManagedCloudTarget(plan.target) && !isCloudHost(plan) ? [] : [proxyLine(plan)];
   const certificates: string[] = [];
   const warnings = recordCertificateWarnings(plan, record, deps.clock);
   const { origin, client } = record?.tls ?? {};

@@ -762,7 +762,10 @@ with the pool's state on `app`, `provision` didn't know those servers either.
    - Anything unwanted, unfinished or failing for 10 minutes alerts.
 6. **A server is deleted** only after its copy is seen stopped. Where started hours are billed
    whole, that waits for the last five minutes of the paid hour, by the provider's own times.
-   Until then it is a spare that the next scale-out takes first.
+   Until then it is a spare that the next scale-out takes first. One exception (T10020): a copy
+   that isn't on the current release and settings, and whose server hasn't answered for three
+   minutes, is given up and deleted at once. It holds nothing, and for a worker nothing else ends
+   its jobs. While `app`'s own tunnel is down no server counts as silent.
 7. **The most it can cost** is checked at install: the environment's fixed cost, plus each slot's
    hourly price for 744 hours. A monthly maximum belongs to one server, so a slot that gets new
    ones can pass it. Where started hours are billed whole, a slot waits for its last server's paid
@@ -778,8 +781,11 @@ with the pool's state on `app`, `provision` didn't know those servers either.
     controller then sends the compose file, the settings that each deploy and rotation writes on
     `app` for this, and the image, through a forced command only created copies have. It accepts
     the server's SSH key over the tunnel, and forgets it with the server.
-11. **Releases:** a created copy on another image than `app` is drained, sent the new one and
-    started again, one at a time. The deploy workflow doesn't reach created copies.
+11. **Releases:** `app` compares the image, the compose file and the settings each created copy was
+    last healthy on with its own. One that differs is brought up to date in place, one at a time, as
+    kept copies are, or gets no traffic and no jobs. The deploy's last step asks `app` for this and
+    never fails for it; the controller's next run finishes what was cut off. The workflow never
+    opens a connection to a created server (T10020).
 12. **Every command counts them.** One function gives the app's copies on other servers, kept and
     created. Restore, database rollback, moves, promotion, rotation, stop, start, the crash-loop
     install and PgBouncer use it.

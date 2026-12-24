@@ -36,6 +36,7 @@ import { hasDeployment, requireGitRepo, serverWords, writePlanIfChanged } from "
 import { releaseHold } from "../shared/app-hold";
 import { deployPauseOf } from "../shared/deploy-pause";
 import { refuseMailServer } from "../shared/mail-server";
+import { refuseDatabaseOnCloud } from "../shared/managed-cloud";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import {
   copyAndWait,
@@ -454,6 +455,7 @@ export async function rebuildReplica(
   const services = options.services ?? {};
   const plan = await readArtifact("plan", deps.paths.files.plan);
   refuseMailReplica(plan, "opscrew db replica rebuild");
+  refuseDatabaseOnCloud(plan, "copy a database's standby again");
   if (!hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

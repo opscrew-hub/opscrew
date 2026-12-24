@@ -64,7 +64,7 @@ function proposalLines(proposal: Proposal, flags: string): string[] {
   return [
     `  ${proposal.title} [${proposal.id}]`,
     ...proposal.reasons.map(reasonLine),
-    `    Price: ${proposal.price === undefined ? "no change" : priceWords(proposal.price)}`,
+    `    Price: ${proposal.price === undefined ? (proposal.priceNote ?? "no change") : priceWords(proposal.price)}`,
     applyLine(proposal, flags),
   ];
 }
