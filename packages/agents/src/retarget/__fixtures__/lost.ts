@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import type { ApprovalRequest, AppServer, CommandResult } from "@opscrew/contracts";
 import { FAKE_ACCOUNT_ID, FAKE_ZONE_ID } from "@opscrew/connector-cloudflare/testing";
@@ -173,6 +174,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
           .filter((each) => each.source === "generated")
           .map((each) => [each.name, DB_PASSWORD]),
       ),
+      ...(promoted
+        ? { services: { db: { "replicator-password": randomBytes(16).toString("hex") } } }
+        : {}),
     })}\n`,
   );
   if (promoted) await recordGeneratedEntries(h.deps, "network", privateKeys);

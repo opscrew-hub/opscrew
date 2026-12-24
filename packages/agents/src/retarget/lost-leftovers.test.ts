@@ -93,8 +93,11 @@ describe.skipIf(!git)("a rotation that never finished before the server was lost
     expect(lostAsk(w)).toContain("The rotation of db never finished. The move finishes it");
     expect(lostAsk(w)).not.toContain(NEW_PASSWORD);
     expect(await password(w)).toBe(NEW_PASSWORD);
-    expect([...w.github.secrets.values()].join("\n")).toContain(NEW_PASSWORD);
-    expect([...w.github.secrets.values()].join("\n")).not.toContain(DB_PASSWORD);
+    const stored = [...w.github.secrets.values()].join("\n");
+    expect(stored).toContain(`POSTGRES_PASSWORD=${NEW_PASSWORD}`);
+    // The app's own SESSION_SECRET has the old one's value here, and stays.
+    expect(stored).not.toContain(`POSTGRES_PASSWORD=${DB_PASSWORD}`);
+    expect(stored).not.toContain(`:${DB_PASSWORD}@`);
     expect(w.github.variables.has(DEPLOY_PAUSED_VARIABLE)).toBe(false);
     expect(existsSync(pendingRotationFile(w.deps))).toBe(false);
     expect(w.touched).toEqual([]);
@@ -262,7 +265,8 @@ describe.skipIf(!git)("a rollback before the server was lost", () => {
     await writeArtifact(
       "plan",
       environmentPaths(w.paths, "staging").files.plan,
-      inEnvironment(w.plan, "staging"),
+      // The branch that builds the images prod is promoted with.
+      { ...inEnvironment(w.plan, "staging"), cicd: { ...w.plan.cicd, branch: "main" } },
     );
     w.github.promoted = new PromotedWorkflow("shop/prod");
     w.github.registry.build(PINNED, { runId: 501, commit: "1".repeat(40) });
