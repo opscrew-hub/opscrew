@@ -8,14 +8,16 @@ import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy/run";
+import type { InterviewAnswers } from "../interview/questions";
 import { runInterview } from "../interview/run";
 import { firstServer, SharedServer } from "../provision/__fixtures__/second-app";
 import { botPlan, gamePlan } from "./__fixtures__/first-apps";
 import {
   ANSWERS,
+  applyFirst,
   designFirst,
   designSecond,
   destroyServices,
@@ -46,8 +48,12 @@ async function filesOf(folder: string): Promise<Record<string, string>> {
 /** How the site reaches the first app: its folder on this computer, or the server's facts alone. */
 type Way = "folder" | "facts";
 
-/** The site `landing` joined to the server of the first app `plan`, designed and provisioned. */
-async function joined(plan: DeployPlan, way: Way) {
+/**
+ * The site `landing` joined to the server of the first app `plan`, designed and provisioned; `more`
+ * are its interview's other answers.
+ */
+async function joined(plan: DeployPlan, way: Way, more: InterviewAnswers = {}) {
+  const answers = { ...ANSWERS, ...more };
   const server = new SharedServer(firstServer());
   const first = await firstProject(plan);
   const before = await filesOf(first.deps.paths.root);
@@ -58,7 +64,7 @@ async function joined(plan: DeployPlan, way: Way) {
   const second = await secondProject(server, home, { publicPorts: false });
   if (way === "folder") {
     await runInterview(second.deps, {
-      answers: { ...ANSWERS, "server.shares": first.deps.paths.root },
+      answers: { ...answers, "server.shares": first.deps.paths.root },
     });
   } else {
     const env = {
@@ -67,7 +73,7 @@ async function joined(plan: DeployPlan, way: Way) {
     };
     await runInterview(
       { ...second.deps, env },
-      { answers: { ...ANSWERS, "server.shares": "$OPSCREW_SHARED_SERVER" } },
+      { answers: { ...answers, "server.shares": "$OPSCREW_SHARED_SERVER" } },
     );
     const services = joinServices(server);
     const request = await joinRequest(second.deps);
@@ -125,11 +131,20 @@ describe.skipIf(!findExecutable("git"))(
       );
       expect((await designFirst(first, server)).target).toMatchObject({ sharedWeb: "cloudflare" });
 
-      // Once taken, provision names it no more.
-      const said = second.deps.reporter.lines.length;
-      await provisionSecond(second);
-      const again = second.deps.reporter.lines.slice(said).map((line) => line.message);
-      expect(again.join("\n")).not.toContain("target.sharedWeb");
+      /** What the site's own provision says now. */
+      const provisionAgain = async () => {
+        const said = second.deps.reporter.lines.length;
+        await provisionSecond(second);
+        const lines = second.deps.reporter.lines.slice(said).map((line) => line.message);
+        return lines.join("\n");
+      };
+      // Designed there and not provisioned: the firewall is still open to everyone.
+      expect(await provisionAgain()).toContain(
+        `Next: in the folder of "shop" (${first.deps.paths.root}), run \`opscrew provision\`: its plan already has target.sharedWeb: cloudflare`,
+      );
+      // Once it is, provision names it no more.
+      await applyFirst(first);
+      expect(await provisionAgain()).not.toContain("target.sharedWeb");
 
       second.engine.changes = [];
       await runDestroy(second.deps, {
@@ -141,6 +156,31 @@ describe.skipIf(!findExecutable("git"))(
       );
       expect((await designFirst(first, server)).target).not.toHaveProperty("sharedWeb");
     });
+
+    it.each<Way>(["folder", "facts"])(
+      "with DNS only beside a bot whose firewall an earlier site left at Cloudflare's addresses, from its %s (FR-10807)",
+      async (way) => {
+        const bot = botPlan();
+        const left = DeployPlanSchema.parse({
+          ...bot,
+          target: { ...bot.target, sharedWeb: "cloudflare" },
+          deployment: { ...bot.deployment, sharedWeb: "cloudflare" },
+        });
+        const { server, first, second, record } = await joined(left, way, { dnsProvider: "other" });
+        expect(record).toMatchObject({ access: "public" });
+        const step =
+          "run `opscrew design`, then `opscrew provision`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443";
+        const where =
+          way === "folder" ? `folder of "shop" (${first.deps.paths.root})` : 'project of "shop"';
+        const said = second.deps.reporter.text();
+        expect(said).toContain(
+          `Next: in the ${where}, ${step}. Take this step before this site's first deploy. Until then, this site can't be reached.`,
+        );
+        expect(said).toContain(`Once this app is provisioned, in the project of "shop", ${step}.`);
+        // The step works: the first app's design drops the field beside this site.
+        expect((await designFirst(first, server)).target).not.toHaveProperty("sharedWeb");
+      },
+    );
 
     it.each(CLOUD_TARGET_PROVIDER_IDS)("at %s: a bot's from its folder", async (provider) => {
       const { site, record } = await joined(botPlan("shop", [], provider), "folder");

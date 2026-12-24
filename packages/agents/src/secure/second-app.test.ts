@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CommandResult, Scanner } from "@opscrew/contracts";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import type { LocalDocker, TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { inventoryPlan } from "../provision/__fixtures__/second-app";
@@ -138,16 +138,21 @@ describe("runSecure of a second app", () => {
     const deps = await secondApp();
     const root = join(deps.paths.root, "elsewhere", "shop");
     const { plan } = firstAppPaths(deps.paths, { root, environment: "prod" }).files;
-    const secured = async (target: Record<string, unknown>) => {
+    const limits = { sharedWeb: "cloudflare" };
+    const secure = async () => {
+      const result = await runSecure(deps, { scanners: noScanners, tcpConnect: closed() });
+      return result.probes.find((check) => check.id === "shared-web-ports");
+    };
+    const secured = async (target: object, deployment: object) => {
       const first = botPlan();
       await writeArtifact("plan", plan, {
         ...first,
         target: { ...first.target, ...target },
+        deployment: { ...first.deployment, ...deployment },
       } as typeof first);
-      const result = await runSecure(deps, { scanners: noScanners, tcpConnect: closed() });
-      return result.probes.find((check) => check.id === "web-only-from-cloudflare");
+      return secure();
     };
-    expect(await secured({})).toMatchObject({
+    expect(await secured({}, {})).toMatchObject({
       status: "warn",
       message: expect.stringContaining("can also be reached past Cloudflare's proxy"),
       remediation: expect.stringContaining('In the project of "shop", run `opscrew design`'),
@@ -155,6 +160,32 @@ describe("runSecure of a second app", () => {
     const report = await readFile(deps.paths.files.securityReport, "utf8");
     expect(report).toContain("past Cloudflare's proxy");
     expect(report).not.toContain("elsewhere");
-    expect(await secured({ sharedWeb: "cloudflare" })).toBeUndefined();
+    // Designed there, not provisioned: the firewall is still open.
+    expect(await secured(limits, {})).toMatchObject({
+      status: "warn",
+      remediation: expect.stringContaining('In the project of "shop", run `opscrew provision`'),
+    });
+    expect(await secured(limits, limits)).toBeUndefined();
+
+    // Secure goes on when that app's plan can't be read.
+    await writeFile(plan, "schemaVersion: 1\napp: [\n");
+    expect(await secure()).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining(`OpsCrew couldn't read the plan of "shop"`),
+    });
+
+    // A site with DNS only that a leftover target.sharedWeb keeps visitors from (FR-10807).
+    const site = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...site,
+      dns: { ...site.dns, proxied: false },
+      security: { ...site.security, httpAllowedFrom: "any" },
+    } as typeof site);
+    expect(await secured(limits, limits)).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining("This site can't be reached"),
+      remediation: expect.stringContaining("its plan then has no target.sharedWeb"),
+    });
+    expect(await secured({}, {})).toBeUndefined();
   });
 });

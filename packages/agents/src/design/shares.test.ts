@@ -338,6 +338,45 @@ describe("design for a second app on the server of another app", () => {
       }
     });
 
+    it("says what the firewall there lets in, as applied and as that app's plan asks (FR-10805, FR-10807)", async () => {
+      const limits = { sharedWeb: "cloudflare" };
+      /** The bot `plan`, its web ports held to Cloudflare in its plan and in its firewall. */
+      const bot = (planned: object, applied: object, plan = botPlan()) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          target: { ...plan.target, ...planned },
+          deployment: { ...plan.deployment, ...applied },
+        });
+      const summary = async (options: Parameters<typeof secondApp>[0]) => {
+        const app = await secondApp(options);
+        const { chosen } = await design(app);
+        expect(app.deps.reporter.text()).toContain(chosen.summary);
+        return chosen.summary;
+      };
+      // Behind Cloudflare: held already, or only in the plan.
+      expect(await summary({ plan: bot(limits, limits) })).toContain(
+        `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server already lets only Cloudflare's addresses reach ports 80 and 443.`,
+      );
+      expect(await summary({ plan: bot(limits, {}) })).toContain(
+        `The app is served behind Cloudflare's proxy. The firewall of "shop"'s server still lets everyone reach ports 80 and 443, though its plan already has target.sharedWeb: provision ends with the step that lets only Cloudflare's addresses reach them.`,
+      );
+      // Not behind it: a leftover limit keeps visitors away.
+      const cut = `This site can't be reached: the firewall of "shop"'s server lets only Cloudflare's addresses reach ports 80 and 443, and this site isn't behind Cloudflare's proxy. Once this app is provisioned, in the project of "shop", run \`opscrew design\`, then \`opscrew provision\`: its plan then has no target.sharedWeb, and the firewall lets everyone reach ports 80 and 443.`;
+      const elsewhere = { requirements: { dnsProvider: "other" as const } };
+      const alone = await summary({ plan: bot(limits, limits), ...elsewhere });
+      expect(alone).toContain(`The app is served with DNS only. ${cut}`);
+      expect(alone).not.toContain("the server lets everyone reach");
+      const ports = await summary({
+        plan: bot(limits, limits, botPlan("shop", [3000])),
+        memoryGb: 8,
+      });
+      expect(ports).toContain('The app is served with DNS only: "shop" has public ports');
+      expect(ports).toContain(cut);
+      expect(await summary({ plan: bot({}, limits), ...elsewhere })).toContain(
+        "run `opscrew provision`: its plan no longer has target.sharedWeb",
+      );
+    });
+
     it("holds a second site to the first one's way of serving, and takes the proxy that runs", async () => {
       const direct = await secondApp({ plan: botPlan(), records: [site("public")] });
       const joined = await design(direct, running("nginx"));

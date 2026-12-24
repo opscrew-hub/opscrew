@@ -16,6 +16,7 @@ import {
   type Architecture,
   type DeployPlan,
   DeployPlanSchema,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
@@ -24,6 +25,7 @@ import type { DestroyServices } from "../../destroy/types";
 import type { InterviewAnswers } from "../../interview/questions";
 import type { SharedServer } from "../../provision/__fixtures__/second-app";
 import { runProvision } from "../../provision/run";
+import { deploymentRecord } from "../../provision/steps";
 import type { ProvisionServices } from "../../provision/types";
 import {
   generateEd25519KeyPair,
@@ -326,6 +328,15 @@ export async function designFirst(first: FirstProject, server: SharedServer): Pr
     },
   );
   return plan;
+}
+
+/** What a successful infrastructure apply in the first project records in its plan. */
+export async function applyFirst(first: FirstProject): Promise<void> {
+  const { deps } = first;
+  const plan = await readArtifact("plan", deps.paths.files.plan);
+  const iac = { planHash: "a".repeat(64), applied: true };
+  const record = deploymentRecord(deps, { plan, url: undefined, iac, approvals: [] });
+  await writeArtifact("plan", deps.paths.files.plan, record(false));
 }
 
 /**

@@ -2,6 +2,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
+import { botPlan } from "../shares/__fixtures__/first-apps";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { requireDesignedPlacement } from "./servers";
 import { deploymentRecord, mergeDeploysNote, pausedMergeNote, reportPausedMerge } from "./steps";
@@ -127,6 +128,29 @@ describe("deploymentRecord's cost times (031 US4)", () => {
     const plan = { ...base, cost: { ...base.cost, monthly: eur(5.49), breakdown: [server] } };
     const recorded = deploymentRecord(deps, { plan, url: undefined, iac, approvals: [] })(false);
     expect(recorded.cost.breakdown).toEqual([server]);
+  });
+});
+
+describe("deploymentRecord's sharedWeb (108)", () => {
+  it("is what the infrastructure step left the firewall at, set and removed with the plan's", async () => {
+    const deps = await createTestPhaseDeps();
+    const bot = botPlan();
+    const recorded = (sharedWeb: boolean, applied: boolean, before = bot) =>
+      deploymentRecord(deps, {
+        plan: {
+          ...before,
+          target: { ...bot.target, ...(sharedWeb ? { sharedWeb: "cloudflare" } : {}) },
+        } as typeof bot,
+        url: undefined,
+        iac: { planHash: "a".repeat(64), applied },
+        approvals: [],
+      })(false);
+    expect(recorded(false, true).deployment).not.toHaveProperty("sharedWeb");
+    const limited = recorded(true, true);
+    expect(limited.deployment).toMatchObject({ sharedWeb: "cloudflare" });
+    // Nothing to change means the server has it already.
+    expect(recorded(true, false).deployment).toMatchObject({ sharedWeb: "cloudflare" });
+    expect(recorded(false, true, limited).deployment).not.toHaveProperty("sharedWeb");
   });
 });
 

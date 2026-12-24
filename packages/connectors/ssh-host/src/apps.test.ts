@@ -544,6 +544,77 @@ describe("a bot beside a website on a server the user owns (108, FR-10808)", () 
     await settled(fake, without);
   });
 
+  describe("the user's own web server on ports 80 and 443", () => {
+    const own = (fake: FakeHost, port = 80) =>
+      fake.listeners.push({ proto: "tcp", address: "0.0.0.0", port, process: "nginx" });
+    /** OpsCrew's web rules on the server, as an older OpsCrew's bot (or a website) left them. */
+    const leftOpen = async (fake: FakeHost) => {
+      await provision(fake, desiredFor(fake));
+      await provision(fake, bot(fake));
+      expect(webRules(fake)).toEqual(WEB);
+    };
+    const ufw = (plan: HostPlan) => plan.steps.find((step) => step.id === "ufw");
+    const stay = (port = 80) =>
+      `OpsCrew's rules for the web ports stay: nginx on port ${port}/tcp isn't OpsCrew's, and its visitors need them.`;
+
+    it("a bot's provision keeps OpsCrew's rules for them and says so, and closes them once it is gone", async () => {
+      const fake = new FakeHost();
+      // The bot of an older OpsCrew opened them.
+      await provision(fake, bot(fake));
+      for (const rule of WEB) fake.ufwRules.push({ rule, comment: "opscrew-web" });
+      own(fake);
+      const plan = await planFor(fake, bot(fake));
+      expect(changes(plan)).toEqual([]);
+      // A step in place shows its title alone.
+      expect(ufw(plan)).toMatchObject({
+        state: "in-place",
+        params: { web: true },
+        title: `Firewall (ufw) allows SSH (port 22). ${stay()}`,
+      });
+      const ports = await provision(fake, bot(fake, { publicPorts: ["3000/tcp"] }));
+      expect(ufw(ports.plan)?.reason).toContain(stay());
+      expect(webRules(fake)).toEqual(WEB);
+
+      fake.listeners = fake.listeners.filter((listener) => listener.process !== "nginx");
+      const closing = await planFor(fake, bot(fake, { publicPorts: ["3000/tcp"] }));
+      expect(ufw(closing)).toMatchObject({
+        state: "change",
+        title: "Close the web ports (80/tcp, 443/tcp, 443/udp) in ufw",
+      });
+      await applyApproved(fake, closing);
+      expect(webRules(fake)).toEqual([]);
+      // With a rule to add as well, the title says both.
+      for (const rule of WEB) fake.ufwRules.push({ rule, comment: "opscrew-web" });
+      const both = await planFor(fake, bot(fake, { publicPorts: ["3000/tcp", "3001/tcp"] }));
+      expect(ufw(both)?.title).toMatch(
+        /^Add ufw rules for SSH .*, and close the web ports \(80\/tcp, 443\/tcp, 443\/udp\)$/,
+      );
+    });
+
+    it("the last website's removal keeps them too", async () => {
+      const fake = new FakeHost();
+      await leftOpen(fake);
+      own(fake, 443);
+      const opts = { deleteData: true, projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY };
+      const plan = planTeardown(
+        await inspectHost(fake),
+        { ...opts, app: "shop" },
+        "opscrew destroy",
+      );
+      expect(ufw(plan)).toMatchObject({
+        state: "in-place",
+        title: `Keep the web ports (80/tcp, 443/tcp, 443/udp) open in ufw. ${stay(443)}`,
+      });
+      await removeApp(fake, "shop");
+      expect(webRules(fake)).toEqual(WEB);
+
+      const listenerGone = new FakeHost();
+      await leftOpen(listenerGone);
+      await removeApp(listenerGone, "shop");
+      expect(webRules(listenerGone)).toEqual([]);
+    });
+  });
+
   it("a bot with a public port keeps today's refusals", async () => {
     for (const [site, code] of [
       [proxied, "access-mode-conflict"],
