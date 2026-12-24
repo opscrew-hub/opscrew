@@ -319,6 +319,8 @@ export function registerStatusTool(
             ...(cloudflareMove === undefined ? {} : { cloudflareMove }),
             ...(scaling === undefined ? {} : { scaling: scaling.data }),
             ...(components?.status === undefined ? {} : { components: components.status }),
+            // Closed by `opscrew maintenance on`: since when, why and where (107).
+            ...(components?.closed === undefined ? {} : { closed: components.closed }),
             ...(components?.cloud === undefined ? {} : { cloud: components.cloud }),
             ...(components?.resources === undefined ? {} : { resources: components.resources }),
             ...(components?.check === undefined ? {} : { check: components.check }),

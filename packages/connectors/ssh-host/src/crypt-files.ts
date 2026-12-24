@@ -298,7 +298,8 @@ const HOLDER_ARMS = (
  * Renders `/usr/local/sbin/opscrew-unlock <app> <check|deploy|user>` (POSIX `sh`, `set -eu`,
  * never `set -x`). While something but its own encryption holds the app ({@link otherHoldTest}), it
  * opens the data, starts nothing and says who holds it: the hold's end starts the app. While the app
- * is closed ({@link CLOSED_FILE}) it starts nothing either: `opscrew maintenance off` starts it. Passes standard input straight through to `cryptsetup open --key-file=-`
+ * is closed ({@link CLOSED_FILE}) it starts only what closing it didn't stop, its databases included:
+ * `opscrew maintenance off` starts the rest. Passes standard input straight through to `cryptsetup open --key-file=-`
  * without ever reading or storing the key in the script.
  */
 export function renderUnlockScript(): string {
@@ -328,6 +329,16 @@ STOPPED_FILE="$APP_DIR/${STOPPED_MARKER}"
 CLOSED_FILE="$APP_DIR/${CLOSED_FILE}"
 EXPECTED_MARKER="opscrew-crypt 1 $APP"
 
+# A closed app's databases run on: all that closing it didn't stop starts, as its marker says.
+start_closed() {
+  if [ -f "$STOPPED_FILE" ] || ! grep -qF '"services"' "$CLOSED_FILE"; then return 0; fi
+  for _service in $(docker compose --project-directory "$APP_DIR" ps -a --services 2>/dev/null); do
+    if ! grep -qF "\\"$_service\\"" "$CLOSED_FILE"; then
+      docker compose --project-directory "$APP_DIR" start "$_service" >/dev/null 2>&1 || true
+    fi
+  done
+}
+
 log_outcome() {
   [ ! -L "$APP_DIR" ] && [ ! -L "$APP_DIR/.crypt" ] && [ ! -L "$LOG_FILE" ] || exit 1
   mkdir -p "$APP_DIR/.crypt"
@@ -355,7 +366,9 @@ if [ -f "$UNLOCKED_FILE" ] && [ -e "$MAPPER_DEV" ] && mountpoint -q "$MNT"; then
   cat >/dev/null
   if ${otherHoldTest("$APP_DIR")}; then
     say_held
-  elif [ ! -f "$STOPPED_FILE" ] && [ ! -f "$CLOSED_FILE" ] && ! systemctl is-active --quiet "$UNIT"; then
+  elif [ -f "$CLOSED_FILE" ]; then
+    start_closed
+  elif [ ! -f "$STOPPED_FILE" ] && ! systemctl is-active --quiet "$UNIT"; then
     systemctl start "$UNIT" >/dev/null 2>&1 || true
   fi
   log_outcome already
@@ -420,7 +433,9 @@ fi
 (umask 022 && printf '%s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SOURCE" > "$UNLOCKED_FILE")
 if ${otherHoldTest("$APP_DIR")}; then
   say_held
-elif [ ! -f "$STOPPED_FILE" ] && [ ! -f "$CLOSED_FILE" ]; then
+elif [ -f "$CLOSED_FILE" ]; then
+  start_closed
+elif [ ! -f "$STOPPED_FILE" ]; then
   if ! systemctl start "$UNIT"; then
     log_outcome failed
     exit 1

@@ -659,7 +659,8 @@ function restoreLines(
 
 /**
  * The app's health endpoint, as `opscrew verify` checks it, polled until it answers 200 or 5
- * minutes have passed; `undefined` when this computer does not know where the app is.
+ * minutes have passed. `skip`: the app is closed for maintenance (feature 107) and its page answers.
+ * `undefined` when this computer does not know where the app is.
  */
 export async function appHealth(
   run: SnapshotRun,
@@ -690,7 +691,7 @@ export async function appHealth(
   await pollUntil(
     async () => {
       last = await checkHealth(url, ctx);
-      return last.status === "pass" ? true : undefined;
+      return last.status === "fail" ? undefined : true;
     },
     {
       timeoutMs: HEALTH_WAIT_MS,
@@ -880,7 +881,7 @@ export async function restoreServerSnapshot(
     }
     deps.reporter.step("Checking that the app answers (up to 5 minutes)");
     const health = await appHealth(run, services);
-    if (health !== undefined && health.status !== "pass") {
+    if (health?.status === "fail") {
       throw new OpsCrewError(
         "COMMAND_FAILED",
         deps.redactor.redact(
@@ -903,12 +904,12 @@ export async function restoreServerSnapshot(
     }
     deps.reporter.success(
       deps.redactor.redact(
-        `Rebuilt the ${noun} ${server.name} of ${environment} from the snapshot ${id}${note}, and the app answers: ${health.message}`,
+        `Rebuilt the ${noun} ${server.name} of ${environment} from the snapshot ${id}${note}${health.status === "skip" ? `. ${health.message}` : `, and the app answers: ${health.message}`}`,
       ),
     );
     const provision = restoredKeysNote(keys, flags);
     if (provision !== undefined) deps.reporter.info(provision);
-    return { ...result, checked: true };
+    return { ...result, checked: health.status === "pass" };
   };
   if (relogin === undefined) return rebuild();
   // Pausing the deploys replaces the pause there now.

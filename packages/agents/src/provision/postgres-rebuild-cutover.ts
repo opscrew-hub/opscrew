@@ -1,4 +1,11 @@
-import { HELD_MESSAGE, holdTest, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  CLOSED_MESSAGE,
+  closedTest,
+  HELD_MESSAGE,
+  holdTest,
+  OpsCrewError,
+  sha256Hex,
+} from "@opscrew/core";
 import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
@@ -172,6 +179,8 @@ export function cutoverScript(
     '  case "$(state)" in working) recover;; forward|live) forward;; recovered) :;; *) echo "Incomplete cutover journal." >&2; exit 1;; esac',
     `  printf 'window %s %s\\n' ${shellQuote(window.hash)} "$(state)"; exit 0`,
     "fi",
+    // Its end starts the writers again, which a closed app keeps stopped (107).
+    `if ${closedTest()}; then echo ${shellQuote(CLOSED_MESSAGE)} >&2; exit 1; fi`,
     ...(checkpoint.recoveryOnly ? ["exit 1"] : []),
     `test "$(sha256sum compose.yaml | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)}`,
     // The process can stop after saving the approved window and before creating a journal.

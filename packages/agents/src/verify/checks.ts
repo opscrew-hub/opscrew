@@ -16,6 +16,7 @@ import {
   type ServerAddress,
   sameIp,
 } from "../shared";
+import { closedAnswer } from "../shared/closed";
 import type { PublicAddressLookup } from "../shared/public-dns";
 import { proxyCertificateHosts, proxyRenewalAdvice } from "../status/certificates";
 import {
@@ -529,8 +530,23 @@ function get(
   });
 }
 
+/** Why a check of a closed app's own answers is skipped (feature 107). */
+function closedReason(ctx: Pick<VerifyCheckContext, "flag">): string {
+  return `The app is closed for maintenance, so visitors get its maintenance page. Open it with \`opscrew maintenance off${ctx.flag}\`.`;
+}
+
+/** The checks of the app's own answers, which nobody gets while it is closed (feature 107). */
+function closedSiteChecks(ctx: Pick<VerifyCheckContext, "flag">): CheckResult[] {
+  const reason = `Skipped. ${closedReason(ctx)}`;
+  return [
+    checkResult("security-headers", "Security headers are set", "medium", "skip", reason),
+    checkResult("env-file-not-served", "/.env is not served", "critical", "skip", reason),
+    checkResult("git-config-not-served", "/.git/config is not served", "critical", "skip", reason),
+  ];
+}
+
 /**
- * GET `/` answers with a status below 500. Returns the response headers for the header check, or
+ * GET `/` answers with a status below 500, or with the maintenance page of a closed app. Returns the response headers for the header check, or
  * the error when the site could not be reached.
  */
 async function siteReachable(
@@ -542,6 +558,12 @@ async function siteReachable(
   try {
     const response = await get(ctx, target, "follow");
     await discard(response);
+    if (closedAnswer(response.headers)) {
+      return {
+        check: checkResult("site-reachable", title, "high", "skip", closedReason(ctx), { target }),
+        headers: response.headers,
+      };
+    }
     if (response.status >= 500) {
       return {
         check: checkResult(
@@ -756,7 +778,7 @@ export async function checkHttpRedirect(
   }
 }
 
-/** The health endpoint answers 200. */
+/** The health endpoint answers 200; skipped while the app is closed for maintenance (feature 107). */
 export async function checkHealth(url: string, ctx: VerifyCheckContext): Promise<CheckResult> {
   const id = "health-endpoint";
   const title = "Health endpoint answers 200";
@@ -769,6 +791,10 @@ export async function checkHealth(url: string, ctx: VerifyCheckContext): Promise
   try {
     const response = await get(ctx, target, "follow");
     await discard(response);
+    // Behind a provider's load balancer the page server answers its health check with 200.
+    if (closedAnswer(response.headers)) {
+      return checkResult(id, title, "high", "skip", closedReason(ctx), { target });
+    }
     return response.status === 200
       ? checkResult(id, title, "high", "pass", `${target} answered 200.`, { target })
       : checkResult(id, title, "high", "fail", `${target} answered with HTTP ${response.status}.`, {
@@ -1125,6 +1151,8 @@ export interface VerifyChecksOutcome {
   latestDeployAt?: string;
   /** This computer couldn't reach the site at all (its request to `/` got no answer). */
   siteUnreachable: boolean;
+  /** Visitors get the maintenance page: `opscrew maintenance on` closed the app (feature 107). */
+  closed: boolean;
 }
 
 /**
@@ -1303,9 +1331,14 @@ export async function runVerifyChecks(base: VerifyCheckContext): Promise<VerifyC
   }
 
   checks.push(await checkHealth(url, ctx));
-  checks.push(checkSecurityHeaders(site.headers, url, plan, base.flag));
-  checks.push(await checkSensitiveFile(url, "/.env", ctx));
-  checks.push(await checkSensitiveFile(url, "/.git/config", ctx));
+  const closed = closedAnswer(site.headers);
+  if (closed) {
+    checks.push(...closedSiteChecks(ctx));
+  } else {
+    checks.push(checkSecurityHeaders(site.headers, url, plan, base.flag));
+    checks.push(await checkSensitiveFile(url, "/.env", ctx));
+    checks.push(await checkSensitiveFile(url, "/.git/config", ctx));
+  }
   checks.push(await checkOriginBlocked(ctx));
   const deploy = await checkDeployRun(ctx);
   checks.push(deploy.check);
@@ -1313,5 +1346,6 @@ export async function runVerifyChecks(base: VerifyCheckContext): Promise<VerifyC
     checks,
     ...(deploy.latestDeployAt !== undefined ? { latestDeployAt: deploy.latestDeployAt } : {}),
     siteUnreachable: site.error !== undefined,
+    closed,
   };
 }

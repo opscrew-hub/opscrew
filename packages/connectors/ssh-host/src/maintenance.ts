@@ -127,8 +127,7 @@ export async function readMaintenance(
 
 /** The line that writes {@link CLOSED_FILE} in the app's folder, whole or not at all. */
 export function closedMarkerLines(marker: ClosedMarker): string[] {
-  const { closedAt, runId, reason } = ClosedMarkerSchema.parse(marker);
-  const json = JSON.stringify({ closedAt, runId, ...(reason === undefined ? {} : { reason }) });
+  const json = JSON.stringify(ClosedMarkerSchema.parse(marker));
   return [
     "_marker=$(mktemp .maintenance.XXXXXX)",
     `printf '%s\\n' ${shellQuote(json)} > "$_marker"`,

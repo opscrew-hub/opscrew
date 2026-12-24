@@ -422,7 +422,13 @@ export async function maintainApp(
         const said = await step(
           server,
           "close the app",
-          closeFrontLines(plan, server, { page: page.sha256, marker: closedMarkerLines(closed) }),
+          closeFrontLines(plan, server, {
+            page: page.sha256,
+            marker: closedMarkerLines({
+              ...closed,
+              services: [...(server.web ? ["app"] : []), ...server.workers],
+            }),
+          }),
           server.front === undefined ? {} : { input: page.html },
         );
         if (said.includes(PLAIN_PAGE)) {

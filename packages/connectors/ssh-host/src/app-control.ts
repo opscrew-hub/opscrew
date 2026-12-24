@@ -91,6 +91,8 @@ export const ClosedMarkerSchema = z.strictObject({
     // The reason is one line of text: no control characters, line breaks included.
     .refine((text) => !/\p{Cc}|\p{Zl}|\p{Zp}/u.test(text), { message: "must be one line of text" })
     .optional(),
+  /** What closing stopped on this server: after a restart, unlocking its encrypted data starts the rest. */
+  services: z.array(ServiceNameSchema).optional(),
 });
 export type ClosedMarker = z.infer<typeof ClosedMarkerSchema>;
 

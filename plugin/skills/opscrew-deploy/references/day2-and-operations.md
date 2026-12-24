@@ -169,6 +169,16 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
   snapshot. To put data back without changing the version, or to take a snapshot before a risky
   change, follow the `opscrew-snapshots` skill.
 
+## Closing the app for maintenance
+
+- `opscrew_maintenance` with `action: "on"` closes an environment's app before a risky change: visitors
+  get a page, and the web copies, workers and cron stop while the databases keep running. Only
+  `action: "off"` opens it again; a deploy, a restore or a restart of the server leaves it closed. The
+  user approves both in a dialog and types the app's name to close it. Without dialogs, the user runs
+  `npx opscrew maintenance on` or `off` in their terminal.
+- `action: "page"` writes `opscrew/maintenance.html` for the user to change, once, and changes nothing
+  on a server. Everything it shows must be inside that one file.
+
 ## Localhost and runner machines
 
 - **This computer (`localhost`).** Runs in Docker at `https://<app>.localhost`. Two steps stay in

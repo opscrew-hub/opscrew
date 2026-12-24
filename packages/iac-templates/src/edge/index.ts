@@ -76,6 +76,7 @@ export {
   CLOSED_PAGE_SOURCE,
   CLOSED_RETRY_AFTER_SECONDS,
   CLOSED_SITE_NOTE,
+  caddyClosedRoute,
   canClose,
   closedPageFile,
   closedPageName,

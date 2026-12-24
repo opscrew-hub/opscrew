@@ -7,6 +7,7 @@
  */
 import { STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
 import {
+  closedTest,
   describeHold,
   HOLD_FILE,
   holdLine,
@@ -21,6 +22,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureDetail } from "../move/app-env";
 import type { MoveShell } from "../move/shells";
+import { closedRefusal } from "./closed";
 import { serverWords } from "./server-address";
 
 /** How long a hold waits for the start lock: longer than a controller's run holds it. */
@@ -104,7 +106,14 @@ export async function takeHold(
   shell: MoveShell,
   plan: DeployPlan,
   holder: Holder,
-  o: { since: string; flags: string; maySilent?: boolean; stopped?: boolean },
+  o: {
+    since: string;
+    flags: string;
+    maySilent?: boolean;
+    stopped?: boolean;
+    /** What an app closed for maintenance (feature 107) stops, in words: no new hold is taken then. */
+    refuseClosed?: string;
+  },
 ): Promise<HoldTaken> {
   /** One file written in one step. */
   const write = (file: string, text: string) => [
@@ -123,6 +132,9 @@ export async function takeHold(
       `  held=$(head -n 1 ${HOLD_FILE})`,
       `  case "$held" in ${ours(holder)}) said=ours ;; *) printf 'held %s\\n' "$held"; exit 76 ;; esac`,
       "else",
+      ...(o.refuseClosed === undefined
+        ? []
+        : [`  if ${closedTest()}; then echo closed; exit 76; fi`]),
       ...[
         `mkdir -p "$(dirname ${HOLD_FILE})"`,
         ...write(HOLD_FILE, lineOf(holder, o.since)),
@@ -146,6 +158,9 @@ export async function takeHold(
   );
   if (result === "silent") return result;
   if (result.exitCode === 76) {
+    if (o.refuseClosed !== undefined && result.stdout.trim() === "closed") {
+      throw closedRefusal(o.refuseClosed, o.flags);
+    }
     const line = result.stdout
       .trim()
       .replace(/^held ?/, "")

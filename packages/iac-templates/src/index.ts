@@ -273,6 +273,18 @@ export {
 export { dockerIgnoreRules } from "./workflow/ignore";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { MAILCOW_SETS, MAILCOW_SETTINGS_PART } from "./workflow/mailcow-snapshots";
+export {
+  closedPageContainer,
+  closeFrontLines,
+  type MaintenanceServer,
+  maintenanceServers,
+  maintenanceSite,
+  openLines,
+  PLAIN_PAGE,
+  startWebLines,
+  startWorkerLines,
+  stopLines,
+} from "./workflow/maintenance";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {
   OUTSIDE_CHECK_JOBS,
@@ -286,18 +298,6 @@ export {
   previewWorkflowPath,
   renderPreviewWorkflow,
 } from "./workflow/preview";
-export {
-  closedPageContainer,
-  closeFrontLines,
-  type MaintenanceServer,
-  maintenanceServers,
-  maintenanceSite,
-  openLines,
-  PLAIN_PAGE,
-  startWebLines,
-  startWorkerLines,
-  stopLines,
-} from "./workflow/maintenance";
 export {
   CREATED_SET_KEPT,
   inContainer,

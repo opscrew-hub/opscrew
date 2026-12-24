@@ -42,7 +42,13 @@ import {
 export async function serverChecks(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: { remote?: (host: string) => RemoteExec; network?: ReadNetworkServices; flag: string },
+  options: {
+    remote?: (host: string) => RemoteExec;
+    network?: ReadNetworkServices;
+    flag: string;
+    /** `opscrew maintenance on` keeps the app closed, so none of its copies and workers runs (107). */
+    closed?: boolean;
+  },
 ): Promise<CheckResult[]> {
   const network = plan.network;
   if (network === undefined) return [];
@@ -83,6 +89,15 @@ export async function serverChecks(
     const { id, title } = ids;
     if (up) {
       return checkResult(id, title, "high", "pass", `${subject} is running on server ${server}.`);
+    }
+    if (options.closed === true) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "skip",
+        `${subject} is stopped on server ${server}: the app is closed for maintenance.`,
+      );
     }
     const intent = copyIntent(plan, autoscaler, service, server);
     const alert = autoscaler?.controller?.openAlert;

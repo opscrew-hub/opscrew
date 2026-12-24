@@ -737,13 +737,19 @@ export async function promoteReplica(
     const marker = facts?.marker;
     const stoppedByUser =
       marker !== undefined && (marker === "unreadable" || marker.runId !== stoppedBy(holder));
+    // Closed for maintenance (feature 107): what is stopped stays so, until `maintenance off`.
+    let closed = facts?.closed !== undefined;
+    for (const { server } of appServerDown ? reached : []) {
+      if (closed || holds.get(server) === "silent") continue;
+      closed = (await read(server)).closed !== undefined;
+    }
     const idle = new Map<string, string[]>();
     for (const { server, restart } of reached) {
-      if (!stoppedByUser) {
+      if (!stoppedByUser && !closed) {
         idle.set(server, idleServices(facts, server, scalable(plan, server, restart)));
         continue;
       }
-      // The user stopped the app: only what runs all the same starts again.
+      // The user stopped or closed the app: only what runs all the same starts again.
       const there =
         server === APP_SERVER
           ? facts

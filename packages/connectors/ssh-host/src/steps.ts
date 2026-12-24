@@ -3139,6 +3139,8 @@ fi`
       OLS_VHOST: `${EDGE_DIR}/sites/${p.app}.vhost`,
       OLS_MAP: `${EDGE_DIR}/sites/${p.app}.map`,
       ADDITIONS: `${EDGE_DIR}/sites/${p.app}.additions`,
+      // The page `opscrew maintenance on` left: an app installed again under this name is open.
+      CLOSED_PAGE: `${EDGE_DIR}/sites/${p.app}.closed`,
       TLS_DIR: `${EDGE_DIR}/tls/${p.app}`,
       EDGE_COMPOSE: `${EDGE_DIR}/compose.yaml`,
       EDGE_PROJECT,
@@ -3193,7 +3195,7 @@ clear_app_dir() {
 }`,
     verify: `  project_gone "$APP" "$DELETE_DATA" || return 1
   app_dir_gone || return 1
-  for f in "$SITE" "$NGINX_SITE" "$OLS_SITE" "$OLS_VHOST" "$OLS_MAP" "$ADDITIONS" "$TLS_DIR"; do
+  for f in "$SITE" "$NGINX_SITE" "$OLS_SITE" "$OLS_VHOST" "$OLS_MAP" "$ADDITIONS" "$CLOSED_PAGE" "$TLS_DIR"; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
   done
   if [ "$DELETE_DATA" = true ] && [ -e "$DATA_DIR" ]; then return 1; fi
@@ -3221,7 +3223,7 @@ if [ -e "$NGINX_SITE" ] || [ -L "$NGINX_SITE" ]; then rm -f "$NGINX_SITE"; reloa
 for f in "$OLS_SITE" "$OLS_VHOST" "$OLS_MAP"; do
   if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f"; reload=openlitespeed; fi
 done
-rm -f "$ADDITIONS"
+rm -f "$ADDITIONS" "$CLOSED_PAGE"
 remove_dir "$TLS_DIR"
 if [ -f "$EDGE_COMPOSE" ] && command -v docker >/dev/null 2>&1; then
   # A stopped kamal-proxy keeps the app's route on its volume: it runs while the route goes.
