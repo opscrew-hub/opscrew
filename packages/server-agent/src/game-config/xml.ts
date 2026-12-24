@@ -7,7 +7,7 @@
  * than the XML declaration, an encoding other than UTF-8, an attribute given twice, and tags that
  * don't match. It keeps CDATA and mixed content, and places no value in them.
  */
-import type { ConfigRefusal, GameConfigAdapter } from "./adapter";
+import { type ConfigRefusal, type GameConfigAdapter, ItemList } from "./adapter";
 import { valueFromText } from "./lines";
 import { parseGameConfigPointer } from "./pointer";
 import {
@@ -127,7 +127,7 @@ function scan(text: string): XmlScan | ConfigRefusal {
   const refuse = (at: number) => refuseAt(text, at);
   const illegal = NOT_XML.exec(text);
   if (illegal !== null) return refuse(illegal.index);
-  const marks: Mark[] = [];
+  const marks: Mark[] = new ItemList();
   const stack: { element: XmlElement; textOnly: boolean; bodyStart: number }[] = [];
   let root: XmlElement | undefined;
   let at = 0;
@@ -266,23 +266,28 @@ function plainText(text: string, value: XmlValue | undefined): string | undefine
 }
 
 /** Attributes and child elements that say what an element is about. */
-const NAMING = /^(?:name|key|id|property|setting|option|field|variable|var|param|parameter)$/i;
+const NAMING =
+  /^(?:name|key|id|title|label|caption|type|kind|property|setting|option|field|variable|var|param|parameter)$/i;
 
 /**
  * True when the file itself names `element`, or something next to `read` in it, as a secret:
- * `<property name="ServerPassword" value="…"/>`, say, reached without a selector. A name is one
- * word, so a server's own title isn't taken for one.
+ * `<property name="ServerPassword" value="…"/>`, say, reached without a selector. What a naming
+ * attribute or child holds may have spaces (`Server Password`); any other attribute counts when it
+ * holds a single word, so a sentence for players isn't taken for a name. The root's own `name` is
+ * the server's title in most games, not a setting's.
  */
-function namesSecret(text: string, element: XmlElement, read: XmlValue): boolean {
-  const named = [
-    ...element.attributes,
-    ...element.children.map((child): [string, XmlValue | undefined] => [child.name, child.text]),
-  ];
-  return named.some(([name, value]) => {
-    if (value === undefined || value === read || !NAMING.test(name)) return false;
+function namesSecret(text: string, element: XmlElement, read: XmlValue, isRoot: boolean): boolean {
+  const secret = (name: string, value: XmlValue | undefined, naming: boolean): boolean => {
+    if (value === undefined || value === read || (isRoot && /^name$/i.test(name))) return false;
     const plain = plainText(text, value)?.trim() ?? "";
-    return /^[\w.:/-]+$/.test(plain) && isSecretConfigName(plain);
-  });
+    return (naming ? /^[\w.:/ -]+$/ : /^[\w.:/-]+$/).test(plain) && isSecretConfigName(plain);
+  };
+  for (const [name, value] of element.attributes) {
+    if (secret(name, value, NAMING.test(name))) return true;
+  }
+  return element.children.some(
+    ({ name, text: value }) => NAMING.test(name) && secret(name, value, true),
+  );
 }
 
 function locate(text: string, { root }: XmlScan, pointer: string): SpanSpot<XmlValue> {
@@ -308,8 +313,7 @@ function locate(text: string, { root }: XmlScan, pointer: string): SpanSpot<XmlV
   const last = elements[elements.length - 1] ?? root;
   const value = path.attribute === undefined ? last.text : last.attributes.get(path.attribute);
   if (value === undefined) return { kind: path.attribute === undefined ? "opaque" : "missing" };
-  // The root's own `name` is the server's title in most games, not a setting's.
-  if (elements.slice(1).some((element) => namesSecret(text, element, value))) {
+  if (elements.some((element) => namesSecret(text, element, value, element === root))) {
     return { kind: "sensitive" };
   }
   // A value of several lines is more than one setting's, or a quote someone left out.
