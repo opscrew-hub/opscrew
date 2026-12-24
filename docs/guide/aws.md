@@ -96,6 +96,18 @@ variables.
   restart. A database that an earlier OpsCrew made stays as it is: to change it, attach a parameter
   group with `rds.force_ssl` (PostgreSQL) or `require_secure_transport` (MySQL) in the AWS console
   and restart it.
+- **A MySQL database runs 8.4**, whose sign-in (`caching_sha2_password`) needs TLS or the server's
+  RSA key. Drivers get the key by themselves (PHP's from 7.4.4, Go's, Elixir's MyXQL, Ruby's
+  `trilogy` from 2.11) or use TLS when the server has it (mysqlclient, Ruby's `mysql2`,
+  Connector/J, .NET's). Two need a change, and `design` says so: Node's `mysql`
+  [doesn't support MySQL's sign-in plugins](https://github.com/mysqljs/mysql#connection-flags), so use
+  `mysql2`; PyMySQL and aiomysql need
+  [the `cryptography` package](https://pymysql.readthedocs.io/en/latest/user/installation.html).
+  OpsCrew doesn't pick MySQL 8.0 for them:
+  [AWS ended its standard support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.html)
+  on July 31, 2026, and charges extra for it since. See
+  [MySQL's own page](https://dev.mysql.com/doc/refman/8.4/en/caching-sha2-pluggable-authentication.html)
+  on the sign-in.
 - **Whose certificate it is, the app doesn't check:** RDS's certificate authority isn't one that
   drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache takes only connections with TLS.** `REDIS_URL` says so (`rediss://`), and PHP's clients
@@ -105,10 +117,12 @@ variables.
   next `npx opscrew provision` sets it and gives it to the deploy.
 - **Your own database or cache instead:** remove `components.database` or `components.cache` from
   `opscrew/plan.yaml` and give the app its address in its variable.
-- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
-  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
-  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
-  copied.
+- **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
+  `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays,
+  and the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`)
+  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied. When
+  OpsCrew can't see where the variable points, on EC2 + Compose from a computer that never deployed
+  the app, say, `provision` stops before it plans anything and asks you to name it.
 - **Migrations:** OpsCrew doesn't run them on AWS. Run them in the app's start command, before the
   app itself.
 

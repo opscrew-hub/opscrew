@@ -73,7 +73,8 @@ version that starts and then answers with errors takes over. On Compute Engine t
 app's health route (`app.healthPath`) for up to 4 minutes. Three answers in a row without an error
 (a status below 500) and without a restart make the new version stay. Otherwise the deploy puts the
 earlier one back, and what the new one logged is on the server, in `/opt/opscrew/failed.log`. What the
-new version changed in the database stays changed.
+new version changed in the database stays changed. After OpsCrew 0.2.17 or older, the version that is
+put back doesn't have a variable you added by hand to the server's `compose.yml`.
 
 **On Compute Engine**, the deploy workflow reaches the server through Google's own tunnel
 (Identity-Aware Proxy), so its SSH port isn't open to the internet. The server reads the app's values
@@ -95,7 +96,11 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
   `DB_HOST` and Node's `pg`, or most MySQL drivers, for example), the database also takes connections
   without it, only from the app's private network. `design` and the approval say which one
   it is. `npx opscrew design --set database.requireTls=true` (or `false`) changes it for new
-  connections, without a restart.
+  connections, without a restart. A database that OpsCrew 0.2.17 or older made takes only connections
+  with TLS until you set it to `false`.
+- **A MySQL database runs 8.0**, whose new users
+  [sign in with `mysql_native_password`](https://docs.cloud.google.com/sql/docs/mysql/features) on Cloud
+  SQL: every driver does that without TLS too.
 - **Whose certificate it is, the app doesn't check:** Cloud SQL's certificate authority isn't one that
   drivers know. So for `node-postgres` the address says `sslmode=no-verify`.
 - **The cache has no password and no TLS**, because Google's sign-in and certificates there need a
@@ -103,10 +108,12 @@ OpsCrew connects the app to the Cloud SQL database and the Memorystore cache of 
 - **New password:** `npx opscrew rotate database`, then start a deploy at once.
 - **Your own database or cache instead:** remove `components.database` or `components.cache` from
   `opscrew/plan.yaml` and give the app its address in its variable.
-- **An app that already has a Redis keeps it.** When the app's `REDIS_URL` (or `REDIS_HOST`) is set to
-  one that OpsCrew didn't make, it stays, and the approval says so. `npx opscrew design --set
-  cache.connect=true` moves the app to the plan's cache, which starts empty: jobs and sessions aren't
-  copied.
+- **An app that already has a database or a Redis keeps it.** When the app's `DATABASE_URL` or
+  `REDIS_URL` (or `DB_HOST`, `REDIS_HOST`) is set to one that OpsCrew didn't connect it to, it stays,
+  and the approval names it. `npx opscrew design --set database.connect=true` (or `cache.connect=true`)
+  moves the app to the plan's, which starts empty: data, jobs and sessions aren't copied. On a
+  Compute Engine server that OpsCrew 0.2.17 or older made, OpsCrew can't see where the variable
+  points, so `provision` stops before it plans anything and asks you to name it.
 - **Migrations:** OpsCrew doesn't run them on Google Cloud. Run them in the app's start command,
   before the app itself.
 
