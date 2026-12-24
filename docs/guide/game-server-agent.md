@@ -1070,13 +1070,14 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
   | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT`, `EXE`, `EXECUTABLE`, `DLL`, `LIBRARY`, `ARG`, `ARGS`, `ARGV` |
   | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE`, `FILENAME`, `FS` (as in `fs_game`) |
   | Content loaded | `MOD`, `PLUGIN`, `ADDON`, `MODULE`, `WORKSHOP` |
-  | Trust and connections | `ADMIN`, `PROXY`, `DATABASE`, `CONNECTION` right before `STRING` |
+  | Connections | `PROXY`, `DATABASE`, `CONNECTION` right before `STRING` |
 
   Each part counts in the plural too, such as `startupCommands`. A part ending in `port`, `host`,
-  `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`, `filename`, `exe`, `dll`, `args` or `admin`
+  `address`, `url`, `path`, `dir`, `command`, `cmd`, `file`, `filename`, `exe`, `dll` or `args`
   counts as well, so `serverport` and `servercfgfile` are caught. For a name of digits only, the name
-  above it counts: `/ports/1`, `/plugins/0`, `/adminIds/1`. Every name in a list of admins counts:
-  `/admins/bob`. Common words such as `Support`, `Teleport` or `Profile` are not, and `hostname` stays editable. In `armacfg` the event handlers,
+  above it counts: `/ports/1`, `/plugins/0`, `/adminIds/1`. Who is an admin isn't a setting
+  either: `admin` counts as a name's last word (`serverAdmins`), before a word for a list (`admin_ids`,
+  `adminlist`) and for every name in such a list (`/admins/bob`), but not in `only_admins_can_pause`. Common words such as `Support`, `Teleport`, `Ghost` or `Profile` don't count, and `hostname` stays editable. In `armacfg` the event handlers,
   which hold code, are kept to `access: read` too: `regularCheck`, `doubleIdDetected` and every name
   like `onUserConnected`. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
