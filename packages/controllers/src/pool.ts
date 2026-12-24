@@ -11,6 +11,10 @@
  * controller can see it, and a program that is killed anywhere just starts another round.
  *
  * Nothing here reads a clock of `app`: hours and waits count by the provider's own times.
+ *
+ * Both files say which start of `app` they are from. One from an earlier start may have come back with
+ * an image of `app`, from before a server was made, so it is taken as not written yet: nothing is
+ * deleted on its word.
  */
 import type { CreatedServer, Money, PoolResource, ServerPoolApi } from "@opscrew/contracts";
 import { isUserFacingError } from "@opscrew/core";
@@ -66,6 +70,8 @@ const UNSEEN_SEC = 2 * 60;
 const VANISHED_SEC = 5 * 60;
 /** A deleted server's hour is over this long after its end: its delete takes a moment. */
 const MARGIN_SEC = 60;
+/** For how long the record from before a restart still says how long a slot without a server waits. */
+const RESTART_SEC = 15 * 60;
 
 /** What the scaling controller says of a name in `.controllers/pool.wanted`. */
 export interface WantedName {
@@ -81,9 +87,20 @@ export interface WantedName {
 }
 
 export interface PoolWanted {
+  /** Which start of `app` it is from ({@link bootIdOf}). */
+  boot: string;
   /** The pool goes: nothing is wanted, and no server stays as a spare. */
   remove: boolean;
   names: ReadonlyMap<string, WantedName>;
+}
+
+/**
+ * What names `app`'s present start, from what the kernel says (`/proc/sys/kernel/random/boot_id`), or
+ * `-` where nothing does. Then a restart can't be told, and both files count as this start's.
+ */
+export function bootIdOf(text: string | undefined): string {
+  const id = text?.trim() ?? "";
+  return /^[0-9a-f-]+$/.test(id) ? id : "-";
 }
 
 /** The lines of a file that ends whole, without the first and the last; undefined for any other. */
@@ -99,11 +116,11 @@ function wholeLines(file: string | undefined, head: RegExp): [string, string[]] 
 const WANTED_LINE = /^([a-z][a-z0-9-]*) (used|new|gone|failed)(?: (\S+)(?: \d+)*)?$/;
 
 /**
- * Reads `pool.wanted`: `wanted 1` or `remove 1`, a line `<name> <word> [<id> …]` per name, and
- * `end`. Undefined unless it is whole: then the controller hasn't said, which isn't "nothing".
+ * Reads `pool.wanted`: `wanted 1 <boot>` or `remove 1 <boot>`, a line `<name> <word> [<id> …]` per
+ * name, and `end`. Undefined unless it is whole: then the controller hasn't said, which isn't "nothing".
  */
 export function parsePoolWanted(file: string | undefined): PoolWanted | undefined {
-  const whole = wholeLines(file, /^(wanted|remove) 1$/);
+  const whole = wholeLines(file, /^(wanted|remove) 1 [0-9a-f-]+$/);
   if (whole === undefined) return undefined;
   const [first, lines] = whole;
   const names = new Map<string, WantedName>();
@@ -118,14 +135,15 @@ export function parsePoolWanted(file: string | undefined): PoolWanted | undefine
       ...(id === undefined ? {} : { id }),
     });
   }
-  const remove = first === "remove 1";
-  return remove && names.size > 0 ? undefined : { remove, names };
+  const [kind, , boot = "-"] = first.split(" ");
+  const remove = kind === "remove";
+  return remove && names.size > 0 ? undefined : { boot, remove, names };
 }
 
 /** Writes `pool.wanted` as the controller does. */
-export function poolWantedText(names: readonly WantedName[]): string {
+export function poolWantedText(boot: string, names: readonly WantedName[]): string {
   const lines = names.map(({ name, word, id }) => `${name} ${word}${id ? ` ${id}` : ""}\n`);
-  return `wanted 1\n${lines.join("")}end\n`;
+  return `wanted 1 ${boot}\n${lines.join("")}end\n`;
 }
 
 const SLOT_STATES = [
@@ -173,21 +191,27 @@ export interface PoolSlotRecord {
 }
 
 export interface PoolSlots {
+  /** Which start of `app` it is from ({@link bootIdOf}). */
+  boot: string;
   /** How much of the pool the provider listed at the start of the last round. */
   listed: number;
+  /** The provider's time of that list, in Unix seconds; undefined when it didn't say. */
+  readAt: number | undefined;
   slots: PoolSlotRecord[];
 }
 
 /** `pool.slots` of a pool that never had a server: each slot is free at once. */
-export const NEW_POOL_SLOTS = "slots 1 0\nend\n";
+export function newPoolSlots(boot: string): string {
+  return poolSlotsText({ boot, listed: 0, readAt: undefined, slots: [] });
+}
 
 const SLOT_LINE = new RegExp(
   `^([a-z][a-z0-9-]*) (${SLOT_STATES.join("|")}) (\\S+) (used|new) (\\d+|-) (\\d+|-) (\\d+|-) (\\d+)$`,
 );
 
-/** Reads `pool.slots`; undefined unless it is whole. */
+/** Reads `pool.slots` (`slots 1 <listed> <boot> <readAt>` first); undefined unless it is whole. */
 export function parsePoolSlots(file: string | undefined): PoolSlots | undefined {
-  const whole = wholeLines(file, /^slots 1 \d+$/);
+  const whole = wholeLines(file, /^slots 1 \d+ [0-9a-f-]+ (?:\d+|-)$/);
   if (whole === undefined) return undefined;
   const [first, lines] = whole;
   const slots: PoolSlotRecord[] = [];
@@ -207,11 +231,12 @@ export function parsePoolSlots(file: string | undefined): PoolSlots | undefined 
       fails: Number(fails),
     });
   }
-  return { listed: Number(first.split(" ")[2]), slots };
+  const [, , listed, boot = "-", readAt] = first.split(" ");
+  return { boot, listed: Number(listed), readAt: time(readAt), slots };
 }
 
-export function poolSlotsText(listed: number, slots: readonly PoolSlotRecord[]): string {
-  const lines = slots.map((slot) =>
+export function poolSlotsText(record: PoolSlots): string {
+  const lines = record.slots.map((slot) =>
     [
       slot.name,
       slot.state,
@@ -223,7 +248,8 @@ export function poolSlotsText(listed: number, slots: readonly PoolSlotRecord[]):
       slot.fails,
     ].join(" "),
   );
-  return `${[`slots 1 ${listed}`, ...lines, "end"].join("\n")}\n`;
+  const head = ["slots", 1, record.listed, record.boot, record.readAt ?? "-"].join(" ");
+  return `${[head, ...lines, "end"].join("\n")}\n`;
 }
 
 /** Something wrong or unfinished. The wrapper alerts once it has lasted ten minutes. */
@@ -240,6 +266,8 @@ export interface PoolRoundInput {
   api: ServerPoolApi;
   /** The provider's name for people; the recipe has its id. */
   providerName?: string | undefined;
+  /** Which start of `app` this is ({@link bootIdOf}). */
+  boot: string;
   /** `pool.wanted` and `pool.slots` as they are now; undefined when they can't be read. */
   wanted: string | undefined;
   slots: string | undefined;
@@ -287,6 +315,10 @@ const seconds = (iso: string | undefined): number | undefined => {
   return Number.isNaN(ms) ? undefined : Math.floor(ms / 1000);
 };
 
+/** What of a name is still there, for people. */
+const kinds = (resources: readonly PoolResource[]) =>
+  resources.map((r) => (r.kind === "address" ? "an address" : `a ${r.kind}`)).join(" and ");
+
 const money = (price: Money) => `${price.amount} ${price.currency}`;
 
 const HAS_SERVER: readonly PoolSlotState[] = [
@@ -308,7 +340,7 @@ const HAS_SERVER: readonly PoolSlotState[] = [
  *   controller gave it up.
  */
 export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResult> {
-  const { recipe, api, run } = input;
+  const { recipe, api, run, boot } = input;
   const at = input.providerName ?? recipe.provider;
   const result: PoolRoundResult = {
     again: false,
@@ -339,14 +371,28 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     return result;
   }
 
-  const wanted = parsePoolWanted(input.wanted);
-  const record = parsePoolSlots(input.slots);
+  const said = parsePoolWanted(input.wanted);
+  const wanted = said?.boot === boot ? said : undefined;
+  const written = parsePoolSlots(input.slots);
+  const record = written?.boot === boot ? written : undefined;
+  /**
+   * The record from before a restart, when that was a moment ago by the provider's own time. It is
+   * believed only about a name without a server: how long the slot waits for its next one.
+   */
+  const recent =
+    record === undefined &&
+    now !== undefined &&
+    written?.readAt !== undefined &&
+    written.readAt <= now &&
+    now - written.readAt < RESTART_SEC
+      ? written
+      : undefined;
   const allServers = resources.filter((r): r is CreatedServer => r.kind === "server");
   if (record === undefined) {
     // For this run only: an alert that is open isn't over because nobody remembers why.
     unfinished(
       "record",
-      `What the program knew of the servers on demand (.controllers/pool.slots) was missing or damaged, so it starts again from ${at}'s list.`,
+      `What the program knew of the servers on demand (.controllers/pool.slots) was missing, damaged or from before app's last restart, so it starts again from ${at}'s list.`,
     );
   }
   if (now === undefined) {
@@ -358,7 +404,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   if (wanted === undefined && allServers.length > 0) {
     refuse(
       "wanted",
-      "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing or damaged), so none is made or deleted. Look at `npx opscrew status`: it says why the controller doesn't run.",
+      "The scaling controller hasn't said which servers it uses (.controllers/pool.wanted is missing, damaged or from before app's last restart), so none is made or deleted. Look at `npx opscrew status`: it says why the controller doesn't run.",
     );
   }
 
@@ -392,13 +438,14 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
 
   const names = new Set([
     ...recipe.slots.map((slot) => slot.name),
-    ...(record?.slots ?? []).map((slot) => slot.name),
+    ...((record ?? recent)?.slots ?? []).map((slot) => slot.name),
     ...resources.map((r) => r.name).sort(),
   ]);
   for (const name of names) {
     const own = recipe.slots.find((slot) => slot.name === name);
-    const before = record?.slots.find((slot) => slot.name === name);
     const servers = allServers.filter((server) => server.name === name);
+    const known = servers.length > 0 ? record : (record ?? recent);
+    const before = known?.slots.find((slot) => slot.name === name);
     const word = wanted?.names.get(name);
     const asks = word?.word === "used" || word?.word === "new";
     const server =
@@ -409,10 +456,11 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       const id = encodeURIComponent(server.id);
       const same = before?.id === id;
       const created = seconds(server.createdAt);
-      // The record says there was none, so this one came after, from a create of this program.
+      // The record says that a create may have made one, so this one came of it.
       const ours =
         !same &&
         before?.since !== undefined &&
+        ["asked", "unsure", "waiting"].includes(before.state) &&
         created !== undefined &&
         created >= before.since - 5 * 60;
       const used = server.ready || (same ? before.used : !ours);
@@ -484,10 +532,10 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         if (slot.state === "making") {
           unfinished(`making:${name}`, `The server for ${name} isn't ready yet.`);
         } else if (slot.state === "down") {
-          refuse(
-            `down:${name}`,
-            `The server of ${name} was made and doesn't run. OpsCrew keeps it, as a copy may have work there. Start it at ${at}, or delete it there: a new one is made when it is needed.`,
-          );
+          const stays = dropped
+            ? `Nothing needs it, so OpsCrew deletes it ${recipe.startedHours ? "at the end of its paid hour" : "in a few minutes"}.`
+            : `OpsCrew keeps it, as a copy may have work there. Start it at ${at}, or delete it there${own === undefined ? "" : ": a new one is made when it is needed"}.`;
+          refuse(`down:${name}`, `The server of ${name} was made and doesn't run. ${stays}`);
         }
       }
       // A create that failed isn't over while a server of it costs money and serves nothing.
@@ -523,7 +571,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       : {
           name,
           // A whole record without the name: the slot is new. Without one, nobody knows what it had.
-          state: record === undefined ? "waiting" : "none",
+          state: known === undefined ? "waiting" : "none",
           id: undefined,
           used: false,
           created: undefined,
@@ -532,7 +580,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
           fails: 0,
         };
     slots.push(slot);
-    const left = resources.some((r) => r.name === name);
+    const remains = resources.filter((r) => r.name === name);
+    const left = remains.length > 0;
     const cleared =
       wanted !== undefined &&
       (word === undefined || word.word === "gone") &&
@@ -547,6 +596,13 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       if (before?.state === "deleting") deletes.push(slot);
       else mark(slot, "deleting");
       continue;
+    }
+    if (left && wanted !== undefined && own === undefined) {
+      // Its server was deleted at the provider, and nothing here will ever need its name again.
+      refuse(
+        `stranger:${name}`,
+        `The approved plan doesn't have ${name}. Its server is gone, and ${at} still lists ${kinds(remains)} of it, which costs money. Delete it at ${at}.`,
+      );
     }
     if (before !== undefined && HAS_SERVER.includes(before.state)) {
       if (before.state === "deleting") {
@@ -610,7 +666,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
       if (remains.length > 0) {
         unfinished(
           `delete:${name}`,
-          `The server of ${name} is being deleted, and ${at} still lists ${remains.map((r) => (r.kind === "address" ? "an address" : `a ${r.kind}`)).join(" and ")} of it. If it stays, delete it at ${at}: it costs money.`,
+          `The server of ${name} is being deleted, and ${at} still lists ${kinds(remains)} of it. If it stays, delete it at ${at}: it costs money.`,
         );
         continue;
       }
@@ -722,7 +778,7 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     (slot) =>
       slot.state !== "none" || slot.fails > 0 || recipe.slots.some((own) => own.name === slot.name),
   );
-  result.slots = poolSlotsText(resources.length, kept);
+  result.slots = poolSlotsText({ boot, listed: resources.length, readAt: now, slots: kept });
   return result;
 }
 

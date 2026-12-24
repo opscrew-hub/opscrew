@@ -11,7 +11,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { NEW_POOL_SLOTS, POOL_SCRIPT, POOL_SHA256 } from "@opscrew/controllers";
+import { newPoolSlots, POOL_SCRIPT, POOL_SHA256 } from "@opscrew/controllers";
+import { BOOT } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
@@ -57,11 +58,21 @@ function posix(p: string): string {
 }
 
 const T0 = 1_760_000_000;
+const NEW_POOL_SLOTS = newPoolSlots(BOOT);
 const SLOT = (state: string) => `web-2 ${state} 101 new 1 2 - 0`;
+/** `pool.slots` and `pool.wanted` with these lines. */
+const slotsFile = (...lines: string[]) =>
+  [`slots 1 ${lines.length} ${BOOT} ${T0}`, ...lines, "end", ""].join("\n");
+const wantedFile = (...lines: string[]) => [`wanted 1 ${BOOT}`, ...lines, "end", ""].join("\n");
 
 /** What the program says in one round: its record's lines, then the rest, and how it ends. */
 function says(slots: string[] | undefined, lines: string[] = [], end = "result ok"): string {
-  const file = slots === undefined ? [] : [`slots 1 ${slots.length}`, ...slots, "end"];
+  const file =
+    slots === undefined
+      ? []
+      : slotsFile(...slots)
+          .trimEnd()
+          .split("\n");
   return `${[...file.map((line) => `file ${line}`), ...lines, end].join("\n")}\n`;
 }
 const TROUBLE = "trouble delete:web-2 refused-state The server of web-2 couldn't be deleted.";
@@ -79,7 +90,8 @@ class App {
     app.write("pool.mjs", "// the program\n");
     app.put("pool.json", RECIPE);
     app.put("pool.slots", NEW_POOL_SLOTS);
-    app.put("pool.wanted", "wanted 1\nweb-2 new\nend\n");
+    app.put("pool.wanted", wantedFile("web-2 new"));
+    app.write("boot_id", `${BOOT}\n`);
     app.write("credentials/controller-token", `{"TOKEN":"${app.token}"}\n`);
     app.write("credentials/first-boot-web-2", "#cloud-config\n# a private key\n");
     app.shim(
@@ -155,6 +167,7 @@ fi`,
         OPSCREW_RECIPE_SHA256: this.recipeSha256,
         OPSCREW_POOL_PROGRAM_SHA256: this.program ?? sha256Hex(program),
         OPSCREW_NODE_IMAGE: NODE_IMAGE,
+        OPSCREW_BOOT_ID_FILE: posix(join(this.root, "boot_id")),
         ...(this.credentials
           ? { CREDENTIALS_DIRECTORY: posix(join(this.root, "credentials")) }
           : {}),
@@ -179,7 +192,8 @@ fi`,
       .split("\n")
       .find((l) => l.startsWith(`${name} `));
     const value = line?.slice(name.length + 1);
-    if (value === undefined || value === "-" || ["run", "credential"].includes(name)) return value;
+    if (value === undefined || value === "-") return value;
+    if (["run", "credential", "boot"].includes(name)) return value;
     return Buffer.from(value, "base64").toString("utf8");
   }
 }
@@ -194,7 +208,8 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     const app = await App.create();
     expect(app.run(0, [says([SLOT("asked")])])).toBe(1);
     expect(app.got(1, "recipe")).toBe(RECIPE);
-    expect(app.got(1, "wanted")).toBe("wanted 1\nweb-2 new\nend\n");
+    expect(app.got(1, "boot")).toBe(BOOT);
+    expect(app.got(1, "wanted")).toBe(wantedFile("web-2 new"));
     expect(app.got(1, "slots")).toBe(NEW_POOL_SLOTS);
     expect(app.got(1, "first-boot web-2")).toBe("#cloud-config\n# a private key\n");
     expect(app.got(1, "credential")).toBe(`{"TOKEN":"${app.token}"}`);
@@ -213,7 +228,7 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
       expect(text).not.toContain(app.token);
       expect(text).not.toContain("private key");
     }
-    expect(app.get("pool.slots")).toBe(`slots 1 1\n${SLOT("asked")}\nend\n`);
+    expect(app.get("pool.slots")).toBe(slotsFile(SLOT("asked")));
     expect(app.mark).toBe("ok");
   });
 
@@ -226,18 +241,31 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     expect([app.got(1, "wanted"), app.got(1, "slots")]).toEqual(["-", "-"]);
   });
 
+  it.each(["", "not one\n", "$(id)\n"])(
+    "says that nothing names the server's start, instead of what it can't use: %j",
+    async (text) => {
+      const app = await App.create();
+      app.write("boot_id", text);
+      app.run(0, [says([])]);
+      expect(app.got(1, "boot")).toBe("-");
+      rmSync(join(app.root, "boot_id"));
+      app.run(60, [says([])]);
+      expect([app.got(1, "boot"), app.mark]).toEqual(["-", "ok"]);
+    },
+  );
+
   it.each([".stopped", ".controllers/paused"])(
     "keeps no server for a first copy that can't start now: %s",
     async (marker) => {
       const app = await App.create();
-      const wanted = "wanted 1\nweb-2 new\nweb-3 used\nw-2 new 12 1760000000 3\nw-3 gone\nend\n";
+      const wanted = wantedFile("web-2 new", "web-3 used", "w-2 new 12 1760000000 3", "w-3 gone");
       app.put("pool.wanted", wanted);
       app.write(`apps/shop/${marker}`, "{}");
       app.run(0, [says([])]);
-      expect(app.got(1, "wanted")).toBe("wanted 1\nweb-3 used\nw-3 gone\nend\n");
+      expect(app.got(1, "wanted")).toBe(wantedFile("web-3 used", "w-3 gone"));
       // It asks the controller for nothing: the file is as it was when the app goes on.
       expect(app.get("pool.wanted")).toBe(wanted);
-      app.put("pool.wanted", "wanted 1\nweb-2 new\nweb-3 us");
+      app.put("pool.wanted", wantedFile("web-2 new", "web-3 used").slice(0, -7));
       app.run(60, [says([])]);
       expect(app.got(1, "wanted")).not.toMatch(/end\n$/);
       rmSync(join(app.root, "apps/shop", marker));
@@ -251,7 +279,7 @@ describe.runIf(SH_AVAILABLE)("the script of the program for servers on demand", 
     const app = await App.create();
     expect(app.run(0, [says([SLOT("asked")], ["again"]), says([SLOT("making")])])).toBe(2);
     expect(app.got(1, "slots")).toBe(NEW_POOL_SLOTS);
-    expect(app.got(2, "slots")).toBe(`slots 1 1\n${SLOT("asked")}\nend\n`);
+    expect(app.got(2, "slots")).toBe(slotsFile(SLOT("asked")));
     expect(app.get("pool.slots")).toContain("making");
     expect(app.got(1, "run")).toBe(app.got(2, "run"));
   });
@@ -384,7 +412,7 @@ describe.runIf(SH_AVAILABLE)("what stays wrong or unfinished", () => {
     app.run(300, [outage]);
     app.run(600, [outage]);
     expect(app.actions.map((a) => a.reason)).toEqual(["The server of web-2 couldn't be deleted."]);
-    expect(app.get("pool.slots")).toBe(`slots 1 0\nend\n`);
+    expect(app.get("pool.slots")).toBe(slotsFile());
     app.run(900, [outage]);
     expect(app.actions).toHaveLength(2);
     // Neither is an alert closed by a run that saw nothing.
@@ -557,6 +585,11 @@ describe("the step that installs it", () => {
     const { apply } = poolControllerStepScripts(step);
     expect(apply).toMatch(/if \[ -e "\$DROPIN_FILE" \]; then first=no; fi/);
     expect(apply).toMatch(/if \[ "\$first" = yes \] && \[ ! -e "\$SLOTS_FILE" \]; then/);
+    // It is from this start of the server, as the program will write it.
+    expect(apply).toContain("OPSCREW_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id");
+    expect(apply).toContain(
+      `printf '${newPoolSlots("%s").replaceAll("\n", "\\n")}' "$BOOT" > "$tmp"`,
+    );
     // The program's lock is held from before the first file until systemd knows the new units.
     const at = (text: string) => apply.indexOf(text);
     expect(at("flock -w 240 8")).toBeGreaterThan(0);

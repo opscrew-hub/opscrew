@@ -24,6 +24,8 @@ Starts once #545 is merged, since both change `retarget`. One pull request
   - **Accept:** FR-10501, FR-10508, SC-10503. Refused while the provider lists the server, also when it
     is switched off; goes on when it is deleted or cancelled; stops when the provider's API fails. A
     create plan that deletes a server, a volume or a snapshot, or creates no server, is refused.
+    FR-10511 and decisions 9 to 11. The command that a stopped run prints repeats `--answers` and
+    `--option`.
   - **Effort:** high.
 - [ ] T10503 Data from the off-server copy (after T10502)
   - **Owns:** `retarget/lost-restore.ts` (new), `retarget/window.ts`, `snapshot/restore.ts`,
@@ -34,10 +36,11 @@ Starts once #545 is merged, since both change `retarget`. One pull request
   - **Effort:** xhigh.
 - [ ] T10504 The Cloudflare move, lost extra servers, and the texts (after T10503)
   - **Owns:** `cloudflare-move/finish.ts`, `finish-point.ts`, `buckets.ts`; `provision/servers.ts`,
-    `provision/own.ts`, `move/copies.ts`; `replica/promote.ts`; the CLI's `cloudflare` and
-    `provision` commands; the guides and texts in the plan's section 5
-  - **Accept:** US4 and US5; plan 4 and 5. The finish and then the move work with a server that never
-    answers, with and without an R2 bucket. A lost worker server goes, and the rendered workflow has
+    `provision/own.ts`, `move/copies.ts`; `replica/promote.ts`; `retarget/finish.ts` and `abort.ts`
+    (US6); the CLI's `cloudflare` and `provision` commands; the guides and texts in the plan's section 5
+  - **Accept:** US4, US5 and US6; plan 4 and 5. The finish and then the move work with a server that
+    never answers, with and without an R2 bucket. A lost worker server goes, and the rendered workflow has
     no step for it. A server that answers, or that still holds data in the plan, is refused.
+    US6 (FR-10510, decision 12) and decision 13, each with the old side's fake throwing on every call.
   - **Effort:** high.
 - [ ] T10505 Live (founder, after the release): the steps are in `docs/e2e-coverage.md`

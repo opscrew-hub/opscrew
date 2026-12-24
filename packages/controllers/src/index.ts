@@ -63,7 +63,8 @@ export { CONTROLLER_DECISION_SCRIPT, CONTROLLER_DECISION_SHA256 } from "./genera
 export { POOL_SCRIPT, POOL_SHA256 } from "./generated/pool-bundle";
 export { CONTROLLER_DECISION_VERSION } from "./generated/version";
 export {
-  NEW_POOL_SLOTS,
+  bootIdOf,
+  newPoolSlots,
   type PoolRecipe,
   PoolRecipeSchema,
   type PoolSlotRecord,

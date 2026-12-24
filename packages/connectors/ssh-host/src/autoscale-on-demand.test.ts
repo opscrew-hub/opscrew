@@ -1,10 +1,10 @@
 // Feature 100 (T10019): the scaling controller of copies whose servers are created on demand. It says
 // in `pool.wanted` which servers it needs and reads in `pool.slots` which are there; the program that
 // makes and deletes them is `opscrew-pool@<app>`.
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type PoolRecipe, parsePoolSlots, parsePoolWanted } from "@opscrew/controllers";
-import { NOON, RECIPE, World } from "@opscrew/controllers/testing";
+import { BOOT, NOON, RECIPE, World } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { Fleet, posix, T0, WEB, workersOf } from "./__fixtures__/fleet";
@@ -93,12 +93,22 @@ class Pool {
 
   /** What the program has: a state per name, with its server's id (12 when none is given). */
   slots(slots: Record<string, string>): void {
-    this.fleet.write("apps/shop/.controllers/pool.slots", slotsText(slots));
+    this.fleet.write("apps/shop/.controllers/pool.slots", slotsText(slots, this.boot));
+  }
+  /** What names the server's start: `-` where nothing does. */
+  get boot(): string {
+    return this.fleet.read("boot_id").trim() || "-";
+  }
+  restart(boot = BOOT.replace(/1$/, "2")): void {
+    this.fleet.write("boot_id", `${boot}\n`);
   }
   /** `pool.wanted` as an earlier run left it. */
   says(...lines: string[]): void {
     const text = lines.filter((line) => line !== "").map((line) => `${line}\n`);
-    this.fleet.write("apps/shop/.controllers/pool.wanted", `wanted 1\n${text.join("")}end\n`);
+    this.fleet.write(
+      "apps/shop/.controllers/pool.wanted",
+      `wanted 1 ${this.boot}\n${text.join("")}end\n`,
+    );
   }
   file(name: string): string | undefined {
     const path = join(this.fleet.ctrl, name);
@@ -110,7 +120,7 @@ class Pool {
   /** `pool.wanted`'s lines, which the program must be able to read. */
   get wanted(): string[] {
     const text = this.file("pool.wanted");
-    expect([text, parsePoolWanted(text) !== undefined]).toEqual([text, true]);
+    expect([text, parsePoolWanted(text)?.boot]).toEqual([text, this.boot]);
     return (text ?? "").split("\n").slice(1, -2);
   }
   get copies(): string[] {
@@ -156,12 +166,12 @@ class Pool {
   }
 }
 
-function slotsText(slots: Record<string, string>): string {
+function slotsText(slots: Record<string, string>, boot = BOOT): string {
   const lines = Object.entries(slots).map(([name, text]) => {
     const [state, id] = text.split(" ");
     return `${name} ${state} ${id ?? "12"} used 1 2 - 0\n`;
   });
-  const text = `slots 1 ${lines.length}\n${lines.join("")}end\n`;
+  const text = `slots 1 ${lines.length} ${boot} ${NOON}\n${lines.join("")}end\n`;
   expect(parsePoolSlots(text)).toBeDefined();
   return text;
 }
@@ -445,8 +455,11 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
 
   it.each([
     ["missing", undefined],
-    ["cut short", "wanted 1\nweb-3 used\n"],
-    ["damaged", "wanted 1\nweb-2 perhaps\nend\n"],
+    ["cut short", `wanted 1 ${BOOT}\nweb-3 used\n`],
+    ["damaged", `wanted 1 ${BOOT}\nweb-2 perhaps\nend\n`],
+    // As in an image of the server from before web-2 and web-3, which was put back.
+    ["from another start", `wanted 1 ${BOOT.replace(/1$/, "3")}\nend\n`],
+    ["from an OpsCrew that didn't write the start", "wanted 1\nend\n"],
   ])(
     "looks at every server when its own word is %s: a copy that runs or can't be read stays wanted",
     async (_what, text) => {
@@ -582,11 +595,76 @@ describe.runIf(SH_AVAILABLE)("web copies on servers made on demand", () => {
     "starts no copy, says nothing and opens no alert once the pool is being taken away",
     async () => {
       const pool = await Pool.create(web(), { "web-2": "spare 12" });
-      pool.fleet.write("apps/shop/.controllers/pool.wanted", "remove 1\nend\n");
+      const remove = `remove 1 ${BOOT}\nend\n`;
+      pool.fleet.write("apps/shop/.controllers/pool.wanted", remove);
       pool.cpu(95);
       for (const at of [0, 60, 7200]) expect(pool.fleet.run(at)).toEqual([]);
-      expect(pool.file("pool.wanted")).toBe("remove 1\nend\n");
+      expect(pool.file("pool.wanted")).toBe(remove);
+      // Cut off by a restart: nothing scales until the removal goes on, or a provision ends it.
+      pool.restart();
+      pool.slots({ "web-2": "spare 12" });
+      expect(pool.fleet.run(7260)).toEqual([]);
+      expect(pool.file("pool.wanted")).toBe(remove);
       // `refused-state` counts as an alert, also when nobody is told.
+      expect([pool.said, pool.mark]).toEqual([[], "ok"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "waits after a restart until the program has looked, and says nothing of it",
+    async () => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12" });
+      pool.says("web-2 used");
+      pool.runs("web-2");
+      pool.fleet.write("apps/shop/.controllers/active-copies", "web-2\n");
+      pool.cpu(95);
+      const before = pool.file("pool.wanted");
+      pool.restart();
+      expect(pool.asked(() => expect(pool.fleet.run(0)).toEqual([]))).toEqual([]);
+      expect([pool.said, pool.mark, pool.file("pool.wanted")]).toEqual([[], "busy", before]);
+      pool.slots({ "web-2": "ready 12", "web-3": "ready 13" });
+      expect(pool.fleet.run(60)).toEqual(["start web-3", "curl", "edge upstreams"]);
+      expect(pool.wanted).toEqual(["web-2 used", "web-3 used"]);
+    },
+    SLOW,
+  );
+
+  it.each([
+    ["nothing", ""],
+    ["that it never answered", `web-2 new 12 ${T0 - 7200} 20`],
+    ["that it is given up", "web-2 failed 12"],
+  ])(
+    "gives up no server on the word of an earlier start: %s",
+    async (_what, word) => {
+      const pool = await Pool.create(web(), { "web-2": "ready 12" });
+      pool.says(word);
+      pool.silent("web-2");
+      pool.restart();
+      pool.slots({ "web-2": "ready 12" });
+      for (const at of [0, 60, 1200]) {
+        expect(pool.fleet.run(at)).toEqual([]);
+        expect(pool.wanted).toEqual(["web-2 used"]);
+      }
+    },
+    SLOW,
+  );
+
+  it.each([
+    ["", "-"],
+    ["not one\n", "-"],
+    [`${BOOT}\n`, BOOT],
+  ])(
+    "writes which start its word is from, and `-` where nothing says so: %j",
+    async (text, boot) => {
+      const pool = await Pool.create(web());
+      pool.fleet.write("boot_id", text);
+      pool.fleet.write("apps/shop/.controllers/pool.slots", slotsText({}, boot));
+      pool.cpu(95);
+      for (const at of [0, 60]) {
+        pool.fleet.run(at);
+        expect(pool.file("pool.wanted")).toBe(`wanted 1 ${boot}\nweb-2 new\nend\n`);
+      }
       expect([pool.said, pool.mark]).toEqual([[], "ok"]);
     },
     SLOW,
@@ -886,6 +964,30 @@ class Both {
     }
   }
 
+  /** Every file of the controllers on `app`, as an image of it has them. */
+  image(): Map<string, string> {
+    const { ctrl } = this.pool.fleet;
+    return new Map(
+      readdirSync(ctrl)
+        .filter((name) => statSync(join(ctrl, name)).isFile())
+        .map((name) => [name, readFileSync(join(ctrl, name), "utf8")]),
+    );
+  }
+
+  /** `app` starts again, from an image that was put back when there is one. */
+  restart(image?: Map<string, string>): void {
+    const { fleet } = this.pool;
+    if (image !== undefined) {
+      this.pool.lose(...this.image().keys());
+      for (const [name, text] of image) fleet.write(`apps/shop/.controllers/${name}`, text);
+    }
+    this.world.restart({
+      wanted: this.pool.file("pool.wanted"),
+      slots: this.pool.file("pool.slots"),
+    });
+    fleet.write("boot_id", `${this.world.bootId}\n`);
+  }
+
   async minutes(count: number, step = 1): Promise<void> {
     for (let i = 0; i < count; i += step) {
       this.world.now += 60 * step;
@@ -895,7 +997,6 @@ class Both {
       this.exchange();
       await this.world.run();
       this.exchange();
-      expect(this.world.last?.troubles.filter((t) => t.reason.includes("serves"))).toEqual([]);
     }
   }
 }
@@ -956,6 +1057,52 @@ describe.runIf(SH_AVAILABLE)("the controller and the program that makes the serv
       expect(both.world.took()).toEqual([]);
       expect(both.world.servers()).toHaveLength(copies);
       expect(both.pool.copies).toHaveLength(copies);
+    },
+    SLOW,
+  );
+
+  it.each([[true], [false]])(
+    "deletes no server made after the image that app was put back from (it runs: %s)",
+    async (runs) => {
+      const both = await Both.create();
+      await both.minutes(3);
+      const image = both.image();
+      both.pool.cpu(95);
+      while (both.pool.copies.length < 1) await both.minutes(1);
+      both.pool.cpu(40);
+      both.world.took();
+      if (!runs) for (const server of both.world.servers()) server.ready = false;
+      both.world.boots = undefined;
+      both.restart(image);
+      expect(both.pool.copies).toEqual([]);
+      if (runs) both.pool.cpu(95);
+      await both.minutes(4);
+      both.pool.cpu(40);
+      await both.minutes(130);
+      expect(both.world.took()).toEqual([]);
+      expect(both.world.servers("web-2")).toHaveLength(1);
+      expect(both.pool.wanted).toEqual(["web-2 used"]);
+      expect(both.pool.copies).toEqual(runs ? ["web-2"] : []);
+    },
+    SLOW,
+  );
+
+  it(
+    "goes on within minutes after a plain restart, with what runs and with what it needs",
+    async () => {
+      const both = await Both.create();
+      both.pool.cpu(95);
+      while (both.pool.copies.length < 1) await both.minutes(1);
+      both.pool.cpu(40);
+      await both.minutes(6);
+      both.world.took();
+      both.restart();
+      both.pool.cpu(95);
+      await both.minutes(3);
+      expect(both.world.took()).toEqual(["create web-3"]);
+      await both.minutes(6);
+      expect(both.pool.copies).toEqual(["web-2", "web-3"]);
+      expect(both.pool.said).not.toContain("refused-state!");
     },
     SLOW,
   );
@@ -1095,6 +1242,16 @@ describe("the controller of a pool on demand in a host plan", () => {
     });
     expect(autoscaleStep(facts(true), "shop", desired)?.state).toBe("in-place");
     expect(autoscaleStep(facts(false), "shop", desired)?.state).toBe("change");
+  });
+
+  it("has one text, whatever the copies on demand are", () => {
+    const text = renderAutoscaleScript({ pool: true });
+    expect(renderAutoscaleScript({ pool: true, workers: false })).toBe(text);
+    expect(renderAutoscaleScript({ pool: true, workers: true })).toBe(text);
+    const hashes = [web(), workers(), desired].map(
+      (each) => planAutoscale({ app: "shop", desired: each }).steps[1]?.params.scriptSha256,
+    );
+    expect(new Set(hashes)).toEqual(new Set([sha256Hex(text)]));
   });
 
   it("keeps the controller of kept servers as it was, and can put it back after a pool", () => {

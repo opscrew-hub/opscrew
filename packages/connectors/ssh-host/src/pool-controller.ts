@@ -12,7 +12,7 @@
  */
 import { posix } from "node:path";
 import {
-  NEW_POOL_SLOTS,
+  newPoolSlots,
   POOL_SCRIPT,
   POOL_SHA256,
   type PoolRecipe,
@@ -22,7 +22,13 @@ import { APP_WAITS_FNS, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { autoscalePoolTokenFile } from "./autoscale-pool";
 import { APPS_DIR } from "./constants";
-import { controllerRunFile, controllerRunFns, newRunMark, refusalFns } from "./controller-run";
+import {
+  BOOT_ID_SH,
+  controllerRunFile,
+  controllerRunFns,
+  newRunMark,
+  refusalFns,
+} from "./controller-run";
 import { CRASH_LOOP_USER } from "./crash-loop";
 import type { AutoscaleFacts } from "./facts";
 import { PINNED_IMAGE_RE } from "./privilege";
@@ -214,6 +220,8 @@ NOW_PAIR=$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')
 NOW_ISO=\${NOW_PAIR% *}
 NOW_SEC=\${NOW_PAIR#* }
 case "$NOW_SEC" in ''|*[!0-9]*) echo "pool: date -u +%s failed" >&2; exit 2 ;; esac
+# Which start of app this is: a file from an earlier one says nothing now.
+${BOOT_ID_SH}
 
 log_action() { # action, reason, alertOwner
   _la_reason=$(printf '%s' "$2" | tr '\\t\\r\\n' '   ' | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')
@@ -277,6 +285,7 @@ wanted_line() {
 }
 program_input() {
   printf 'recipe %s\\nrecipe-sha256 %s\\n' "$(b64 "$RECIPE_FILE")" "$EXPECTED_RECIPE_SHA"
+  printf 'boot %s\\n' "$BOOT"
   wanted_line
   file_line slots "$SLOTS_FILE"
   printf 'run %s\\n' "$HOLDER-$RUN_ID"
@@ -463,9 +472,10 @@ export const POOL_NAMES_SED = `sed -n 's/^      "name": "\\([a-z][a-z0-9-]*\\)",
  * `pool_free <file>`: whether `pool.slots` says that the provider's list had nothing of the pool, and
  * no slot has or may have a server. One that was asked for, or whose create had no clear end, may.
  */
-export const POOL_FREE_FN = `pool_free() {
-  [ -f "$1" ] && [ ! -L "$1" ] && awk '
-    NR == 1 { if ($0 != "slots 1 0") bad = 1; next }
+export const POOL_FREE_FN = `${BOOT_ID_SH}
+pool_free() { # file, the start of app it must be from (any without one)
+  [ -f "$1" ] && [ ! -L "$1" ] && awk -v boot="\${2:-}" '
+    NR == 1 { if ($0 !~ /^slots 1 0 [0-9a-f-]+ ([0-9]+|-)$/ || (boot != "" && $4 != boot)) bad = 1; next }
     whole { bad = 1 }
     $0 == "end" { whole = 1; next }
     $2 != "none" && $2 != "waiting" { bad = 1 }
@@ -619,12 +629,14 @@ if [ -f "$RECIPE_FILE" ] && [ ! -L "$RECIPE_FILE" ]; then
   for name in $(${POOL_NAMES_SED} "$RECIPE_FILE"); do
     case " $NAMES " in *" $name "*) ;; *) goes=yes ;; esac
   done
-  if [ "$goes" = yes ] && ! pool_free "$SLOTS_FILE"; then
+  if [ "$goes" = yes ] && ! pool_free "$SLOTS_FILE" "$BOOT"; then
     fail "The installed pool has servers that the new plan doesn't, and they aren't deleted yet. Nothing was changed. Run the command again: it deletes them first."
   fi
 fi
 # The pool comes back: an earlier removal asks for nothing any more.
-if [ -f "$WANTED_FILE" ] && [ ! -L "$WANTED_FILE" ] && [ "$(head -n 1 "$WANTED_FILE")" = "remove 1" ]; then rm -f "$WANTED_FILE"; fi
+if [ -f "$WANTED_FILE" ] && [ ! -L "$WANTED_FILE" ]; then
+  case "$(head -n 1 "$WANTED_FILE")" in "remove 1" | "remove 1 "*) rm -f "$WANTED_FILE" ;; esac
+fi
 rm -f "$CTRL_DIR/${POOL_GONE_FILE}"
 first=yes
 if [ -e "$DROPIN_FILE" ]; then first=no; fi
@@ -644,7 +656,7 @@ done
 # A pool that never was has every slot free. One that lost its files doesn't know: it waits.
 if [ "$first" = yes ] && [ ! -e "$SLOTS_FILE" ]; then
   tmp=$(mktemp "$CTRL_DIR/.slots.XXXXXX")
-  printf '${NEW_POOL_SLOTS.replaceAll("\n", "\\n")}' > "$tmp"
+  printf '${newPoolSlots("%s").replaceAll("\n", "\\n")}' "$BOOT" > "$tmp"
   chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"
   chmod 0640 "$tmp"
   mv -f "$tmp" "$SLOTS_FILE"

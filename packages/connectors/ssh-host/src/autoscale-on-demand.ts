@@ -14,19 +14,22 @@
  * it, and the program deletes only after it wrote that a server leaves and then found it unwanted:
  * one of the two always sees the other.
  *
+ * Both files name the start of `app` they were written in (`BOOT`). One from an earlier start may have
+ * come back with an image of `app`, so it is taken as not written yet.
+ *
  * With `OPSCREW_POOL` unset in root's drop-in, as for another app on the same server, every copy's
  * server is one that stays.
  */
-import { controllerRunFile } from "./controller-run";
+import { BOOT_ID_SH, controllerRunFile } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
 import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-controller";
 
 /** A made server that hasn't answered in this many runs and for this long is given up. */
 const FIRST_BOOT = { runs: 15, seconds: 900 };
 
-/** Prints a whole `pool.slots` as `<name> <state> <server's id>` lines, and fails for any other. */
+/** Prints a whole `pool.slots` of this start as `<name> <state> <server's id>` lines; fails for any other. */
 const SLOTS_AWK = `
-  NR == 1 { if ($0 !~ /^slots 1 [0-9]+$/) bad = 1; next }
+  NR == 1 { if ($0 !~ /^slots 1 [0-9]+ [0-9a-f-]+ ([0-9]+|-)$/ || $4 != boot) bad = 1; next }
   end { bad = 1 }
   $0 == "end" { end = 1; next }
   $0 !~ /^[a-z][a-z0-9-]* (none|waiting|asked|unsure|making|ready|spare|down|leaving|deleting) [^ ]+ (used|new) ([0-9]+|-) ([0-9]+|-) ([0-9]+|-) [0-9]+$/ || seen[$1]++ { bad = 1 }
@@ -34,9 +37,9 @@ const SLOTS_AWK = `
   END { if (bad || !end) exit 1; printf "%s", out }
 `;
 
-/** Prints the lines of a whole `pool.wanted`, and fails for any other. */
+/** Prints the lines of a whole `pool.wanted` of this start, and fails for any other. */
 const WANTED_AWK = `
-  NR == 1 { if ($0 != "wanted 1") bad = 1; next }
+  NR == 1 { if ($0 != "wanted 1 " boot) bad = 1; next }
   end { bad = 1 }
   $0 == "end" { end = 1; next }
   $0 !~ /^[a-z][a-z0-9-]* (used|gone|new( [^ ]+ [0-9]+ [0-9]+)?|failed [^ ]+)$/ || seen[$1]++ { bad = 1 }
@@ -55,9 +58,11 @@ SLOTS="" WORDS="" WORDS_KNOWN=no WANTED="" POOL_BUSY=no LEFT_SERVERS="" POOL_HIN
 SLOT="" SLOT_ID="" WORD="" WORD_ID="" WORD_AT="" WORD_TRIES=""
 WEB_GONE="" WEB_LEFT="" WEB_READY="" WEB_SPARE="" WEB_NONE=""
 WORKER_FREE="" WORKER_NONE="" WORKER_LEFT=""
+# Which start of app this is: a file from an earlier one says nothing now.
+${BOOT_ID_SH}
 
 read_slots() {
-  SLOTS=$(awk '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || { SLOTS=""; return 1; }
+  SLOTS=$(awk -v boot="$BOOT" '${SLOTS_AWK}' "$SLOTS_FILE" 2>/dev/null) || { SLOTS=""; return 1; }
 }
 line_of() { printf '%s\\n' "$1" | TARGET="$2" awk '$1 == ENVIRON["TARGET"] { print; exit }'; }
 slot_of() { # server; one the record doesn't name never had a server
@@ -81,7 +86,7 @@ write_wanted() {
   [ "$POOL" = yes ] || return 0
   _ww_tmp=$(mktemp "$CTRL_DIR/.pool-wanted.XXXXXX") || exit 1
   # In one piece, so a full disk cuts it at its end, which says that it isn't whole.
-  if ! printf '%s\\n' "wanted 1
+  if ! printf '%s\\n' "wanted 1 $BOOT
 \${WANTED:+$WANTED
 }end" > "$_ww_tmp" || ! chmod 0640 "$_ww_tmp" || ! mv -f "$_ww_tmp" "$WANTED_FILE"; then
     rm -f "$_ww_tmp"
@@ -172,13 +177,12 @@ if [ "$POOL" = yes ]; then
     echo "autoscale: refusing symlink" >&2
     exit 2
   fi
-  if [ "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" = "remove 1" ]; then
-    # The pool goes: that is approved and no trouble, so it isn't said, and no copy starts.
-    exit 0
-  fi
+  # The pool goes: that is approved and no trouble, so it isn't said, and no copy starts.
+  case "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" in "remove 1" | "remove 1 "*) exit 0 ;; esac
   if ! read_slots; then
-    # Right after the install the program hasn't run yet: nothing is wrong.
-    if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ]; then
+    # Right after the install, or after a start of app, the program hasn't run yet: nothing is wrong.
+    if [ "$(awk 'NR == 1 { print $2 }' "$CTRL_DIR/${controllerRunFile("pool")}" 2>/dev/null)" = new ] ||
+      awk -v boot="$BOOT" 'NR == 1 { other = $1 == "slots" && NF == 5 && $4 != boot; exit } END { exit !other }' "$SLOTS_FILE" 2>/dev/null; then
       RUN=busy
       exit 0
     fi
@@ -186,7 +190,7 @@ if [ "$POOL" = yes ]; then
     append_action "refused-state" "The record of the servers on demand (.controllers/${POOL_SLOTS_FILE}) is missing or damaged, so nothing changes until opscrew-pool@$APP has written it again." "" false "$EXPECTED_RECIPE_SHA"
     exit 0
   fi
-  if WORDS=$(awk '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then WORDS_KNOWN=yes; else WORDS=""; fi
+  if WORDS=$(awk -v boot="$BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then WORDS_KNOWN=yes; else WORDS=""; fi
 fi
 
 `;
@@ -256,16 +260,14 @@ fi
 `;
 
 /** Ends the web copies' part of a run while one of their servers is made or deleted. */
-export function poolWebBusy(end: string): string {
-  return `# A server is made or deleted: the web copies get no other change until then, and the load counts on
+export const POOL_WEB_BUSY = `# A server is made or deleted: the web copies get no other change until then, and the load counts on
 # from where it began.
 if [ "$POOL_BUSY" = yes ]; then
   keep_state
-  ${end}
+  return 0
 fi
 
 `;
-}
 
 /** Which copies can start now, or can have a server made: what is there and costs nothing more first. */
 export const POOL_WEB_AVAILABLE = `if [ "$POOL" = yes ]; then _last_scale_field="$_last_scale_field,\\"available\\":$(names_to_json_array "$WEB_LEFT$WEB_READY$WEB_SPARE$WEB_NONE")"; fi

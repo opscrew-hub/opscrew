@@ -120,7 +120,7 @@ describe("rotateAutoscaleControllerToken", () => {
   it("refuses a token whose project has none of the servers on record on app", async () => {
     const slot = (name: string, state: string, id: string) =>
       `${name} ${state} ${id} used 1766484000 1766484000 - 0`;
-    const slots = (...lines: string[]) => ["slots 1 1766484000", ...lines, "end", ""].join("\n");
+    const slots = (...lines: string[]) => ["slots 1 2 - 1766484000", ...lines, "end", ""].join("\n");
     const two = slots(slot("web-9", "ready", "1"), slot("job-9", "deleting", "11"));
 
     const other = await rotate({ ok: true }, ENV, { slots: two });

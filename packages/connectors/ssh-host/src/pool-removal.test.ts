@@ -2,7 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NEW_POOL_SLOTS } from "@opscrew/controllers";
+import { newPoolSlots } from "@opscrew/controllers";
+import { BOOT } from "@opscrew/controllers/testing";
 import { tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { posix, WEB, workersOf } from "./__fixtures__/fleet";
@@ -82,6 +83,8 @@ const SCALING = autoscaleRecipeText(
 );
 const ALERT = `{"time":"2026-12-23T10:00:00Z","controller":"pool","recipeHash":"${HASH}","action":"refused-state","reason":"The server of web-2 couldn't be deleted.","holder":"run-1","alertOwner":true}\n`;
 
+const WANTED = `wanted 1 ${BOOT}\nweb-2 used\nend\n`;
+
 /** `app` with the program, whose runs write one \`pool.slots\` of \`runs\` after the other. */
 class Host {
   private constructor(readonly root: string) {}
@@ -96,10 +99,11 @@ class Host {
     host.write("fs/etc/opscrew/controllers/shop/controller-token", "{}\n");
     host.put("pool.json", poolRecipeText("shop", "prod", pool(["web-2", "job-9"])));
     host.put("pool.run", "1 ok 1\n");
-    host.put("pool.wanted", "wanted 1\nweb-2 used\nend\n");
+    host.write("boot_id", `${BOOT}\n`);
+    host.put("pool.wanted", WANTED);
     host.put(
       "pool.slots",
-      "slots 1 2\nweb-2 ready 101 used 1 2 - 0\njob-9 ready 102 used 1 2 - 0\nend\n",
+      `slots 1 2 ${BOOT} 2\nweb-2 ready 101 used 1 2 - 0\njob-9 ready 102 used 1 2 - 0\nend\n`,
     );
     host.put("autoscale.json", SCALING);
     host.put("active-copies", "web-2\n");
@@ -179,7 +183,11 @@ case "$last" in worker-status*) echo '{"running":0,"x":1}' ;; esac`,
       )
       .replaceAll(/(['" ])\/(srv|etc|usr\/local\/lib)\//g, `$1${fs}/$2/`)
       .replaceAll("'/srv/apps'", `'${fs}/srv/apps'`);
-    const res = spawnSync("sh", ["-c", script], { encoding: "utf8", timeout: 60_000 });
+    const res = spawnSync("sh", ["-c", script], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, OPSCREW_BOOT_ID_FILE: posix(join(this.root, "boot_id")) },
+    });
     return { status: res.status, stdout: res.stdout, stderr: res.stderr };
   }
 }
@@ -202,8 +210,14 @@ const removal = (): HostStep => {
   if (step === undefined) throw new Error("no step");
   return step;
 };
-const GONE = "slots 1 0\nweb-2 waiting 101 used 1 2 3 0\njob-9 none - new - 2 - 0\nend\n";
-const LEFT = "slots 1 1\nweb-2 deleting 101 used 1 2 - 0\njob-9 none - new - 2 - 0\nend\n";
+/** `pool.slots` after a run on this start of `app`, or on `boot`. */
+const gone = (boot: string) =>
+  `slots 1 0 ${boot} 2\nweb-2 waiting 101 used 1 2 3 0\njob-9 none - new - 2 - 0\nend\n`;
+const GONE = gone(BOOT);
+const LEFT = `slots 1 1 ${BOOT} 2\nweb-2 deleting 101 used 1 2 - 0\njob-9 none - new - 2 - 0\nend\n`;
+/** The start of `app` before this one. */
+const EARLIER = BOOT.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+const REMOVE = `remove 1 ${BOOT}\nend\n`;
 
 describe("planPoolRemoval", () => {
   it("is a plan of its own, with the shared files only for the last app", () => {
@@ -281,8 +295,8 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
       "ssh deploy@10.99.0.12 stop",
       "ssh deploy@10.99.0.20 worker-stop mailer",
       "ssh deploy@10.99.0.20 worker-status mailer",
-      "pool run, wanted remove 1 end ",
-      "pool run, wanted remove 1 end ",
+      `pool run, wanted remove 1 ${BOOT} end `,
+      `pool run, wanted remove 1 ${BOOT} end `,
       "systemctl disable --now --quiet opscrew-pool@shop.timer",
       "systemctl stop opscrew-pool@shop.service",
       "systemctl daemon-reload",
@@ -298,7 +312,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     }
     // The paid hour of web-2 isn't over, and the scaling controller asks for nothing until it goes.
     expect(host.get("pool.slots")).toBe(GONE);
-    expect(host.get("pool.wanted")).toBe("remove 1\nend\n");
+    expect(host.get("pool.wanted")).toBe(REMOVE);
     // Another computer whose record still names the pool sees that its list was empty.
     expect(host.has("/srv/apps/shop/.controllers/pool.gone")).toBe(true);
     const last = JSON.parse(host.get("actions.log").trimEnd().split("\n").at(-1) ?? "{}");
@@ -320,7 +334,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
       expect([path, host.has(path)]).toEqual([path, true]);
     }
     expect(host.has("/etc/opscrew/controllers/shop/controller-token")).toBe(true);
-    expect(host.get("pool.wanted")).toBe("remove 1\nend\n");
+    expect(host.get("pool.wanted")).toBe(REMOVE);
     expect(host.log.at(-1)).toBe("systemctl start opscrew-autoscale@shop.timer");
     // The next try goes on and finishes.
     host.write("run-1", GONE);
@@ -330,7 +344,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
 
   it("doesn't take a list from before for an empty one when the provider can't be asked", async () => {
     const host = await Host.create([undefined]);
-    host.put("pool.slots", NEW_POOL_SLOTS);
+    host.put("pool.slots", newPoolSlots(BOOT));
     const res = host.run(removal());
     expect(res.status).toBe(1);
     expect(host.has("/etc/opscrew/controllers/shop/controller-token")).toBe(true);
@@ -339,7 +353,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it.each(["asked run-1 new - 2 - 0", "unsure - new - 2 3 1", "making 101 new 1 2 - 0"])(
     "doesn't take a slot that may have a server for a free one: %s",
     async (slot) => {
-      const host = await Host.create([`slots 1 0\nweb-2 ${slot}\nend\n`]);
+      const host = await Host.create([`slots 1 0 ${BOOT} 2\nweb-2 ${slot}\nend\n`]);
       expect(host.run(removal()).status).toBe(1);
       expect(host.has("/etc/opscrew/controllers/shop/controller-token")).toBe(true);
     },
@@ -356,7 +370,8 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
 
   it.each([
     ["no record", undefined],
-    ["a damaged record", "slots 1 2\nweb-2 none - new - 2 - 0\n"],
+    ["a damaged record", `slots 1 2 ${BOOT} 2\nweb-2 none - new - 2 - 0\n`],
+    ["a record from before a restart", gone(EARLIER)],
   ])("stops every copy first with %s of the slots", async (_what, slots) => {
     const host = await Host.create([GONE]);
     if (slots === undefined) rmSync(join(host.root, "fs/srv/apps/shop/.controllers/pool.slots"));
@@ -395,7 +410,7 @@ describe.runIf(SH_AVAILABLE)("the removal on app", () => {
     const res = host.run(removal());
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("no server was deleted");
-    expect(host.get("pool.wanted")).toBe("wanted 1\nweb-2 used\nend\n");
+    expect(host.get("pool.wanted")).toBe(WANTED);
     expect(host.get("active-copies")).toBe("web-2\n");
   });
 
@@ -438,11 +453,14 @@ describe.runIf(SH_AVAILABLE)("the install over another pool", () => {
     expect([res.status, res.stderr.includes(refused)]).toEqual([1, true]);
     host.put("pool.slots", GONE);
     expect(host.run(install(desired)).stderr).not.toContain(refused);
+    // One that came back with an image of app may be from before a server was made.
+    host.put("pool.slots", gone(EARLIER));
+    expect(host.run(install(desired)).stderr).toContain(refused);
   });
 
   it("takes more slots as they come, and clears an earlier removal", async () => {
     const host = await Host.create([]);
-    host.put("pool.wanted", "remove 1\nend\n");
+    host.put("pool.wanted", REMOVE);
     host.put("pool.gone", "gone\n");
     const res = host.run(install(pool(["web-2", "web-3", "job-9"])));
     expect(res.stderr).not.toContain(refused);

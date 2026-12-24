@@ -322,6 +322,31 @@ function applyPart(
 }
 
 describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
+  it("scales web copies alone where the recipe has no workers, and refuses workers it can't read", async () => {
+    // Another app of the server has workers, so its script is there for this one too.
+    const fleet = await Fleet.create(WEB);
+    fleet.write("web-cpu", "95\n");
+    expect(fleet.run(0)).toEqual(["start web-2", "curl", "edge upstreams"]);
+    fleet.write("web-cpu", "50\n");
+    expect(fleet.run(60)).toEqual([]);
+    fleet.write("silent-web-2", "");
+    expect(fleet.run(120)).toEqual([]);
+    expect(fleet.actions.map((a) => [a.action, a.alertOwner === true])).toEqual([
+      ["scale-out", false],
+      ["refused-state", false],
+    ]);
+    expect(String(fleet.actions.at(-1)?.reason)).toContain("web-2 did not answer");
+
+    const broken = await Fleet.create({ ...WEB, workers: workersOf() });
+    const recipe = broken.read("apps/shop/.controllers/autoscale.json");
+    const damaged = recipe.replace('"minCopies": 1,\n          "maxCopies"', '"maxCopies"');
+    expect(damaged).not.toBe(recipe);
+    broken.write("apps/shop/.controllers/autoscale.json", damaged);
+    broken.write("web-cpu", "95\n");
+    expect(broken.run(0, 1)).toEqual([]);
+    expect(broken.actions[0]?.reason).toBe("Recipe's workers can't be read.");
+  }, 60_000);
+
   it(
     "starts one copy once the queue is long enough for long enough, and never touches the edge",
     async () => {

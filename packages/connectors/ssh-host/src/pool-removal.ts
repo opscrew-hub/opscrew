@@ -253,9 +253,9 @@ timer_was=stopped
 # Enabled and stopped: an earlier run of this step was cut before it started it again.
 if systemctl is-active --quiet "$SCALING_TIMER" 2>/dev/null || systemctl is-enabled --quiet "$SCALING_TIMER" 2>/dev/null; then timer_was=active; fi
 scale_again() { if [ "$timer_was" = active ]; then systemctl start "$SCALING_TIMER" 2>/dev/null || true; fi; }
-has_server() { # a slot that has, or may have, a server: only a whole record says that it hasn't
-  if awk -v name="$1" '
-    NR == 1 { if ($0 !~ /^slots 1 [0-9]+$/) bad = 1; next }
+has_server() { # a slot that has, or may have, a server: only a whole record of this start says that it hasn't
+  if awk -v name="$1" -v boot="$BOOT" '
+    NR == 1 { if ($0 !~ /^slots 1 [0-9]+ [0-9a-f-]+ ([0-9]+|-)$/ || $4 != boot) bad = 1; next }
     $0 == "end" { whole = 1; next }
     $1 == name && $2 != "none" && $2 != "waiting" && $2 != "asked" { bad = 1 }
     END { exit (bad || !whole) }' "$SLOTS_FILE" 2>/dev/null; then return 1; fi
@@ -278,7 +278,7 @@ else
     if [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then stop_created; fi
   fi
   tmp=$(mktemp "$ctrl/.wanted.XXXXXX")
-  printf 'remove 1\\nend\\n' > "$tmp"
+  printf 'remove 1 %s\\nend\\n' "$BOOT" > "$tmp"
   chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"
   chmod 0640 "$tmp"
   mv -f "$tmp" "$WANTED_FILE"
@@ -289,7 +289,7 @@ else
     if [ -f "$SLOTS_FILE" ] && [ ! -L "$SLOTS_FILE" ]; then touch -t 197001020000 "$SLOTS_FILE"; fi
     timeout 900 systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
     written=$(stat -c %Y "$SLOTS_FILE" 2>/dev/null) || written=0
-    if [ "$written" -gt 1000000 ] && pool_free "$SLOTS_FILE"; then empty=yes; break; fi
+    if [ "$written" -gt 1000000 ] && pool_free "$SLOTS_FILE" "$BOOT"; then empty=yes; break; fi
     if [ "$(date -u +%s)" -ge "$until" ]; then break; fi
     sleep 10
   done

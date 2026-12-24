@@ -27,9 +27,9 @@ import {
   POOL_SETUP,
   POOL_WEB_ACT,
   POOL_WEB_AVAILABLE,
+  POOL_WEB_BUSY,
   POOL_WEB_CLAIM,
   POOL_WEB_LOOK,
-  poolWebBusy,
 } from "./autoscale-on-demand";
 import {
   ALERT_LINE,
@@ -349,11 +349,11 @@ export function autoscaleTimerDropInText(app: string, timerIntervalSec: number):
  * With `workers` (feature 100, version {@link AUTOSCALE_WORKERS_SCRIPT_VERSION}) the same run also
  * reads and scales the recipe's workers (`./autoscale-workers`), and skips every web and edge step
  * when the recipe has only workers; without the option the text is version {@link AUTOSCALE_SCRIPT_VERSION}'s.
- * With `pool`, also version {@link AUTOSCALE_POOL_SCRIPT_VERSION}'s, the copies' servers are made on
- * demand (`./autoscale-on-demand`).
+ * With `pool`, version {@link AUTOSCALE_POOL_SCRIPT_VERSION}, the copies' servers are made on demand
+ * (`./autoscale-on-demand`). That text always has the workers' part too, so a version has one text.
  */
 export function renderAutoscaleScript(o: AutoscaleScriptOptions = {}): string {
-  const w = o.workers === true;
+  const w = o.workers === true || o.pool === true;
   const p = o.pool === true;
   const unreach = w ? '"$WEB_UNREACH_MS"' : '""';
   const webRequest = `DECISION_REQ=$(printf '{"controller":"autoscale","policy":%s,"state":{"activeStatelessCopies":%s%s,"lease":{"holder":"%s","expiresAtMs":%s}},"metrics":%s,"pricing":%s,"nowMs":%s,"lease":{"holder":"%s","expiresAtMs":%s}}' \\
@@ -610,7 +610,7 @@ is_declared_copy() {
 copy_ssh() {
   _cs_addr=$1 _cs_port=$2 _cs_cmd=$3
   # -n: ssh would read the list the callers' loops still go through.
-  ssh -n ${w || p ? "-o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
+  ssh -n ${w ? "-o ServerAliveInterval=5 -o ServerAliveCountMax=6 " : ""}-i "$COPY_KEY" \\
     -o BatchMode=yes \\
     -o StrictHostKeyChecking=yes \\
     -o UserKnownHostsFile="$KNOWN_HOSTS" \\
@@ -798,7 +798,7 @@ if [ "$ACTIVE_LIST_FILE_PRESENT" = no ]; then
   write_active_copies "$OBSERVED_ACTIVE"
 fi
 
-${p ? poolWebBusy(w ? "return 0" : "exit 0") : ""}OBSERVED_TOTAL_COPIES=1
+${p ? POOL_WEB_BUSY : ""}OBSERVED_TOTAL_COPIES=1
 for _oc_n in $OBSERVED_ACTIVE; do
   OBSERVED_TOTAL_COPIES=$((OBSERVED_TOTAL_COPIES + 1))
 done
@@ -900,7 +900,16 @@ if [ -n "$NO_FIGURES" ] && [ "$OBSERVED_TOTAL_COPIES" -lt "$MAX_COPIES" ]; then
     append_action "refused-state" "No CPU or memory figures come from $NO_FIGURES, so the web copies can't scale out. Check that the app's container runs there, then its Docker." "" true "$EXPECTED_RECIPE_SHA"
   fi
 fi
-${w ? 'WEB_ASKED=yes\n}\nif [ "$WEB" = yes ]; then web_observe; fi\n' : ""}
+${
+  w
+    ? `WEB_ASKED=yes
+}
+if [ "$WEB" = yes ]; then web_observe; fi
+# Without workers nothing is left to decide.
+if [ "$WEB_ASKED$WORKER_NAMES" = no ]; then exit 0; fi
+`
+    : ""
+}
 # 6. Acquire/check concurrency lease in STATE_FILE BEFORE calling the decision container (ADR 0042 D6).
 STATE_LEASE_HOLDER="$HOLDER"
 STATE_LEASE_EXP=$(( NOW_MS + LEASE_TTL_MS ))
@@ -921,7 +930,7 @@ _caller_exp=$(( NOW_MS + LEASE_TTL_MS ))
 _last_scale_field=""
 if [ -n "$PREV_LAST_SCALE_MS" ]; then _last_scale_field=",\\"lastScaleAtMs\\":$PREV_LAST_SCALE_MS"; fi
 
-${p ? POOL_WEB_AVAILABLE : ""}${w ? workersRequest(p) : webRequest}
+${p ? POOL_WEB_AVAILABLE : ""}${w ? `if [ -n "$WORKER_NAMES" ]; then\n${workersRequest(p)}else\n${webRequest}fi\n` : webRequest}
 DECISION_OUT=$(printf '%s' "$DECISION_REQ" | docker run --rm -i --network none --read-only \\
   --mount "type=bind,src=$BUNDLE_FILE,dst=/controller-decision.mjs,readonly" \\
   "$NODE_IMAGE" node /controller-decision.mjs 2>/dev/null) || {

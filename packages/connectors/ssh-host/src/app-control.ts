@@ -17,11 +17,12 @@
  *   step passes.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { parsePoolSlots } from "@opscrew/controllers";
+import { bootIdOf, parsePoolSlots } from "@opscrew/controllers";
 import { HOLD_FILE, holdTest, OpsCrewError, parseHold, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { AUTOSCALE_SCRIPT } from "./autoscale";
 import { APPS_DIR } from "./constants";
+import { BOOT_ID_SH } from "./controller-run";
 import { CRASH_LOOP_SCRIPT } from "./crash-loop";
 import { POOL_SLOTS_FILE } from "./pool-controller";
 import { shellQuote } from "./shell";
@@ -252,7 +253,8 @@ export function renderReadAppControlScript(app: string): string {
     "fi",
     'printf "%s\\n" "===POOL_COPIES==="',
     'if [ -e "$APP_DIR/.controllers/pool.json" ]; then',
-    '  printf "%s\\n" "present"',
+    BOOT_ID_SH,
+    '  printf "present %s\\n" "$BOOT"',
     // `awk` ends the last line of a file cut short, so the next marker keeps its own line.
     `  awk 1 "$APP_DIR/.controllers/${POOL_SLOTS_FILE}" 2>/dev/null || true`,
     "fi",
@@ -388,8 +390,11 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
   }
 
   let poolServers: AppControlFacts["poolServers"] = [];
-  if (sections.POOL_COPIES[0]?.trim() === "present") {
-    const record = parsePoolSlots(`${sections.POOL_COPIES.slice(1).join("\n")}\n`);
+  const [poolHead = "", boot] = sections.POOL_COPIES[0]?.trim().split(" ") ?? [];
+  if (poolHead === "present") {
+    const written = parsePoolSlots(`${sections.POOL_COPIES.slice(1).join("\n")}\n`);
+    // From an earlier start of the server it may have come back with an image: it says nothing.
+    const record = written?.boot === bootIdOf(boot) ? written : undefined;
     // Of the others, no copy runs there: they have no server, a new one, or one whose copy has stopped.
     poolServers =
       record?.slots.filter((s) => ["ready", "down"].includes(s.state)).map((s) => s.name) ??
