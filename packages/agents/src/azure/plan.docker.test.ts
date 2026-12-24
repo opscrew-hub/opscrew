@@ -64,6 +64,8 @@ function answerOf(url: URL, origin: string): object | undefined {
       token_endpoint: `${at}/oauth2/v2.0/token`,
     };
   }
+  // What Azure started is done at once.
+  if (url.pathname === "/done") return { name: "done", status: "Succeeded" };
   if (url.pathname.endsWith("/token")) {
     const claims = { aud: origin, appid: ID, oid: ID, tid: ID, sub: ID, exp: 4_000_000_000 };
     return {
@@ -196,6 +198,7 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
         "content-type": "application/json",
         // Nothing takes time here.
         "x-go-azure-sdk-skip-polling-delay": "true",
+        ...(answer?.status === 202 ? { "azure-asyncoperation": `${origin}/done` } : {}),
       });
       response.end(
         JSON.stringify(answer?.body ?? { error: { code: "NotFound", message: "no such" } }),

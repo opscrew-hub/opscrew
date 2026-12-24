@@ -107,8 +107,8 @@ export class FakeResourceManager {
       return found(listed ?? this.#read(path));
     }
     if (method === "PUT") {
-      // azurerm takes only this for a new PostgreSQL server.
-      const status = low.includes("/flexibleservers/") && !this.#resources.has(low) ? 201 : 200;
+      // azurerm takes only this for PostgreSQL, and asks then whether it is done.
+      const status = low.includes("/microsoft.dbforpostgresql/flexibleservers/") ? 202 : 200;
       return { status, body: this.#put(path, body) };
     }
     if (method === "PATCH") {
@@ -140,8 +140,11 @@ export class FakeResourceManager {
           image,
           env: [{ name: "APP_SECRET", secretRef: "app-secret" }],
         });
+        const [identity] = Object.keys(at(body, "identity", "userAssignedIdentities") as Json);
         Object.assign(at(body, "properties", "configuration") as Json, {
-          secrets: [{ name: "app-secret", keyVaultUrl: `${this.vault}secrets/APP-SECRET` }],
+          secrets: [
+            { name: "app-secret", keyVaultUrl: `${this.vault}secrets/APP-SECRET`, identity },
+          ],
         });
       }
       if (type === "microsoft.web/sites/config" && path.endsWith("/web")) {
@@ -281,6 +284,10 @@ export class FakeResourceManager {
         { principalId: guid(`${id}/principal`), clientId: guid(`${id}/client`) },
       ]);
       (body.identity as Json).userAssignedIdentities = Object.fromEntries(filledIn);
+    }
+    // azurerm sends an empty one when the server has no such ability; Azure keeps none.
+    if (Object.keys((properties.additionalCapabilities ?? {}) as Json).length === 0) {
+      delete properties.additionalCapabilities;
     }
     // Azure gives no password or key back.
     delete properties.administratorLoginPassword;

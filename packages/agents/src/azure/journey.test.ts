@@ -331,11 +331,15 @@ const RUN_PY = `import os, sys, tempfile, time
 from http import client
 from urllib import request
 class App(client.HTTPConnection):
-    def __init__(self, address, port, **named):
-        assert (address, port) == ("172.18.0.2", 3000), (address, port)
-        super().__init__(os.environ["AT"].split("//")[1], **named)
-    def request(self, method, path):
-        super().request(method, "/the-app" + path)
+    def __init__(self, address, *port, **named):
+        # Without a port it is urllib's, which has this test's own address already.
+        self.at = "/the-app" if port else ""
+        if port:
+            assert (address, *port) == ("172.18.0.2", 3000), (address, port)
+            address = os.environ["AT"].split("//")[1]
+        super().__init__(address, **named)
+    def request(self, method, path, *rest, **named):
+        super().request(method, self.at + path, *rest, **named)
 client.HTTPConnection = App
 real, folder = request.OpenerDirector.open, tempfile.TemporaryDirectory
 def local(self, asked, *rest, **named):
