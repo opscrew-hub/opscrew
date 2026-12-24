@@ -325,7 +325,9 @@ describe("a design that changes what is deployed (#540)", () => {
     await holds(64);
     await expect(runDesign(deps, { setFlags: ["database.storageGb=100"] })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/database.*disk of 64 GB/),
+      message: expect.stringMatching(
+        /database.*had 64 GB at the last apply; if you enlarged it since, leave out the `--set`/,
+      ),
       hint: expect.stringMatching(/RDS console.*later plans leave/s),
     });
     // The one it was made with stays a choice, whatever its user made of the disk since.
@@ -351,7 +353,7 @@ describe("a design that changes what is deployed (#540)", () => {
     await holds(64);
     await expect(runDesign(deps, { setFlags: ["database.diskGb=100"] })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/disk of 64 GB.*--set database\.diskGb/),
+      message: expect.stringMatching(/had 64 GB at the last apply.*--set database\.diskGb/),
       hint: expect.stringMatching(/Google Cloud console.*later plans leave/s),
     });
     await holds(200);
