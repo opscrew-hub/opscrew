@@ -271,7 +271,7 @@ function checkFlags(
     (request.kind === "key" && request.which === "deploy-key");
   if (flags.confirm !== undefined && !asksName) {
     throw refuse(
-      "--confirm goes only with the app's secrets, access-token, deploy-key and controller-token, whose rotations can ask for a name.",
+      "--confirm goes only with the app's secrets, access-token and deploy-key, whose rotations can ask for the app's name.",
       `Run \`${command}\` without --confirm.`,
     );
   }
@@ -951,7 +951,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--confirm <app>",
-      "In a script, with --approve: the app's name, for a rotation that logs users out or replaces a resource (app secrets, access-token, deploy-key on a cloud server); for controller-token <app>-<env>",
+      "In a script, with --approve: the app's name, for a rotation that logs users out or replaces a resource (app secrets, access-token, deploy-key on a cloud server)",
     )
     .option(
       "--yes",

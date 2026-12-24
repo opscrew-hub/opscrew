@@ -131,7 +131,6 @@ const LISTED: readonly PoolSlotState[] = [
  * @throws OpsCrewError `PHASE_PRECONDITION`.
  */
 async function requireListsServers(
-  deps: PhaseDeps,
   plan: DeployPlan,
   { provider, envVars }: PoolAccess,
   pool: ServerPoolApi,
@@ -198,7 +197,7 @@ export async function rotateAutoscaleControllerToken(
       `OpsCrew has no recorded SSH connection to "app" for "${plan.app.name}". Run \`opscrew provision\` from this computer first.`,
     );
   }
-  await requireListsServers(deps, plan, access, pool, remote, options.command);
+  await requireListsServers(plan, access, pool, remote, options.command);
   const text = poolCredentialText(credential);
   return approveAndApplyHostPlan(deps, {
     plan: planPoolCredential({ app: plan.app.name, credential: text }),

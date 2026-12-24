@@ -348,9 +348,9 @@ describe("removeLeftPoolOfSilentApp", () => {
       expect([w.applied, w.pool.lists]).toEqual([[], 0]);
     }
     const kept = await world({ app: NO_ANSWER });
-    expect(
-      await removeLeftPoolOfSilentApp(kept.deps, kept.input(withCreatedCopies(PLAN))),
-    ).toEqual([]);
+    expect(await removeLeftPoolOfSilentApp(kept.deps, kept.input(withCreatedCopies(PLAN)))).toEqual(
+      [],
+    );
     expect(kept.app.commands).toEqual([]);
   });
 });

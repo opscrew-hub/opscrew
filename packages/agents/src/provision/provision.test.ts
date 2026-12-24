@@ -1300,7 +1300,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
       const s = await leftBehind([]);
       const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
       expect(planned.poolApproval).toMatchObject({ confirm: "shop-prod" });
-      expect([s.pool.deleted, s.handler.requests]).toEqual([[], []]);
+      expect([s.pool.deleted, s.asked()]).toEqual([[], undefined]);
       const hash = planned.poolApproval?.hash as string;
       await runProvision(s.deps, { services: s.services, approveHashes: [hash] });
       expect(s.asked()?.planHash).toBe(hash);

@@ -7,6 +7,7 @@
  * says what is the pool's, and only its empty list says that all of it is gone. Until then this
  * computer's record stays (`shared/pool-record`).
  */
+import { rm } from "node:fs/promises";
 import { join, posix } from "node:path";
 import {
   autoscalePoolTokenFile,
@@ -199,6 +200,8 @@ export interface PoolDeletion {
   lines: string[];
   title: string;
   hash: string;
+  /** What the hash is of: names and the provider's ids, no secret. */
+  content: string;
   confirmPhrase: string;
 }
 
@@ -214,27 +217,29 @@ export function poolDeletionFile(paths: Pick<PhaseDeps["paths"], "files">, hash:
   return join(paths.files.plansDir, `pool-${hash}.json`);
 }
 
-/** Saves what is approved under its hash. It has no secret: names, and the provider's ids. */
-async function saveDeletion(
-  deps: Pick<PhaseDeps, "paths">,
+/** What an approval is of, with its hash. */
+function boundTo(
   { plan, record }: PoolFromHereInput,
   action: string,
   resources: readonly PoolResource[],
-): Promise<string> {
-  const saved = {
+): Pick<PoolDeletion, "hash" | "content"> {
+  const content = JSON.stringify({
     action,
     app: plan.app.name,
     environment: plan.environment?.name ?? "prod",
     provider: record.provider,
     location: record.location,
     resources: resources.map(({ kind, name, id }) => ({ kind, name, id })),
-  };
-  const hash = sha256Hex(JSON.stringify(saved));
-  await writeFileAtomic(
-    poolDeletionFile(deps.paths, hash),
-    `${JSON.stringify(saved, null, 2)}\n`,
-  );
-  return hash;
+  });
+  return { hash: sha256Hex(content), content };
+}
+
+/** Keeps `deletion` for an approval by its hash in a later run. */
+export async function savePoolDeletion(
+  deps: Pick<PhaseDeps, "paths">,
+  { hash, content }: PoolDeletion,
+): Promise<void> {
+  await writeFileAtomic(poolDeletionFile(deps.paths, hash), `${content}\n`);
 }
 
 const keyOf = ({ kind, id }: PoolResource) => `${kind} ${id}`;
@@ -355,7 +360,7 @@ export async function planPoolDeletion(
     return {
       resources,
       title: `Confirm that ${app}'s servers on demand are gone`,
-      hash: await saveDeletion(deps, input, "confirm that the on-demand pool is empty", []),
+      ...boundTo(input, "confirm that the on-demand pool is empty", []),
       confirmPhrase,
       lines: [
         `${provider} lists no server, address or disk of ${app}'s on-demand pool. A list covers only the project of the token, so with a token of another project it is empty too.`,
@@ -370,12 +375,7 @@ export async function planPoolDeletion(
   return {
     resources: sorted,
     title: `Delete ${app}'s servers on demand from this computer`,
-    hash: await saveDeletion(
-      deps,
-      input,
-      "delete the on-demand pool's servers from this computer",
-      sorted,
-    ),
+    ...boundTo(input, "delete the on-demand pool's servers from this computer", sorted),
     confirmPhrase,
     lines: [
       `OpsCrew deletes these at ${provider}, from this computer, with the pool's own token:`,
@@ -390,17 +390,17 @@ export async function planPoolDeletion(
  * For a pool whose list was empty before while `app` never answered: the user's word that `app` is
  * gone for good, which ends the mark on the record.
  */
-export async function planAppGone(
-  deps: PhaseDeps,
+export function planAppGone(
+  deps: Pick<PhaseDeps, "redactor">,
   input: PoolFromHereInput,
   why: string,
-): Promise<PoolDeletion> {
+): PoolDeletion {
   const app = input.plan.app.name;
   const confirmPhrase = autoscaleConfirmPhrase(input.plan);
   return {
     resources: [],
     title: `Confirm that the server app of ${app} is gone for good`,
-    hash: await saveDeletion(deps, input, "confirm that app and its on-demand pool are gone", []),
+    ...boundTo(input, "confirm that app and its on-demand pool are gone", []),
     confirmPhrase,
     lines: [
       `${cloudProvider(input.record.provider).displayName} listed none of ${app}'s servers on demand when OpsCrew last looked, but the server app hasn't been seen since: ${deps.redactor.redact(why)}`,
@@ -512,7 +512,11 @@ export async function approvePoolDeletion(
     allowDestroy: true,
     confirmPhrase: deletion.confirmPhrase,
   });
-  if (approval.approved) return approval;
+  if (approval.approved) {
+    await rm(poolDeletionFile(deps.paths, deletion.hash), { force: true });
+    return approval;
+  }
+  await savePoolDeletion(deps, deletion);
   throw new PlanRefusedError({
     plan: "deletion",
     ...(approval.reason ? { reason: approval.reason } : {}),

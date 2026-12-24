@@ -940,7 +940,7 @@ describe.skipIf(!SH_AVAILABLE)("the controller's run with workers", () => {
         servers: [],
         workers: { mailer: [] },
       });
-      expect(events).toEqual(["start app mailer", "edge upstreams"]);
+      expect(events).toEqual(["stop w-2 mailer", "start app mailer", "edge upstreams"]);
     },
     SLOW,
   );

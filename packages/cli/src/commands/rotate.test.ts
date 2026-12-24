@@ -309,7 +309,7 @@ describe("opscrew rotate", () => {
       [["db", "--approve", "not-a-hash"], "--approve expects the 64-character SHA-256 hash"],
       [
         ["network", "--confirm", "shop"],
-        "--confirm goes only with the app's secrets, access-token, deploy-key and controller-token",
+        "--confirm goes only with the app's secrets, access-token and deploy-key",
       ],
       // --yes publishes a rotation's record, so it needs a rotation.
       [["--yes"], "--yes goes with a rotation: name the credential to rotate."],

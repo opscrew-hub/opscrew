@@ -52,6 +52,7 @@ import {
   planPoolDeletion,
   poolQuestion,
   readPoolHost,
+  savePoolDeletion,
   showPoolDeletion,
 } from "./pool-from-here";
 import type { ProvisionServices } from "./types";
@@ -131,10 +132,7 @@ export async function createdServersLine(
 }
 
 /** How the pool that goes, goes; undefined when there is none. Changes nothing. */
-async function planRemoval(
-  deps: PhaseDeps,
-  input: PoolRemovalInput,
-): Promise<Removal | undefined> {
+async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Removal | undefined> {
   const { plan, what, services = {} } = input;
   const known =
     what === "everything" ? await wholePool(deps, plan) : await readPoolRecord(deps.paths);
@@ -152,8 +150,7 @@ async function planRemoval(
   let answer = "";
   try {
     remote = await deployShell(deps, plan, services);
-    answer =
-      (await remote?.run(poolQuestion(plan.app.name), { timeoutMs: 30_000 }))?.stdout ?? "";
+    answer = (await remote?.run(poolQuestion(plan.app.name), { timeoutMs: 30_000 }))?.stdout ?? "";
   } catch (error) {
     // Nothing says that there was a pool, so a server that can't be reached is no reason to stop.
     if (!isUserFacingError(error)) throw error;
@@ -319,7 +316,7 @@ async function carryOut(
   if (removal.by === "app") return removeOnApp(deps, input, removal);
   const approvals: ApprovalRecord[] = [];
   if (removal.by === "user") {
-    const gone = await planAppGone(deps, removal.input, removal.why);
+    const gone = planAppGone(deps, removal.input, removal.why);
     approvals.push(await approvePoolDeletion(deps, removal.input, gone));
   }
   await forgetPool(deps);
@@ -348,8 +345,9 @@ export async function previewCreatedServers(
     const deletion =
       removal.by === "here"
         ? await planPoolDeletion(deps, removal.input)
-        : await planAppGone(deps, removal.input, removal.why);
+        : planAppGone(deps, removal.input, removal.why);
     showPoolDeletion(deps, deletion);
+    await savePoolDeletion(deps, deletion);
     return { hash: deletion.hash, confirm: deletion.confirmPhrase };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

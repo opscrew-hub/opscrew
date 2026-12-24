@@ -3,6 +3,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ProjectPaths } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { controlApp } from "../app-control/run";
 import { moveWorld } from "../move/__fixtures__/world";
@@ -114,7 +115,13 @@ describe("a pool whose servers carry another name, or whose end isn't sure", () 
 });
 
 describe("the commands that would miss servers the plan doesn't have any more", () => {
-  const left = (paths: ProjectPaths) => writePoolRecord(paths, POOL_RECORD);
+  const left = (paths: ProjectPaths, plan?: DeployPlan) =>
+    writePoolRecord(paths, {
+      ...POOL_RECORD,
+      ...(plan === undefined
+        ? {}
+        : { app: plan.app.name, environment: plan.environment?.name ?? "prod" }),
+    });
 
   it("name them and `provision`", async () => {
     const deps = await createTestPhaseDeps();
@@ -136,15 +143,15 @@ describe("the commands that would miss servers the plan doesn't have any more", 
     expect(replica.log).toEqual([]);
 
     const world = await snapshotWorld(splitStagingPlan());
-    await left(world.deps.paths);
+    await left(world.deps.paths, world.plan);
     expect(
       await caught(restoreSnapshot(world.deps, "20261127T120000Z", { services: world.services })),
     ).toMatchObject(refusal("it doesn't restore a snapshot", "opscrew restore 20261127T120000Z"));
   });
 
   it("stop and restart, but not of a service that never ran there", async () => {
-    const { deps, services } = await snapshotWorld(splitStagingPlan());
-    await left(deps.paths);
+    const { deps, plan, services } = await snapshotWorld(splitStagingPlan());
+    await left(deps.paths, plan);
     const control = (verb: "start" | "stop" | "restart", service?: string) =>
       caught(
         controlApp(deps, {
@@ -181,7 +188,10 @@ describe("the commands that would miss servers the plan doesn't have any more", 
     const again = { again: "opscrew provision" };
     expect(
       await caught(runningCopies(window.deps, window.plan, window.services, again)),
-    ).toMatchObject(refusal("it can't tell whether a copy there", "opscrew provision"));
+    ).toMatchObject({
+      message: expect.stringContaining("so it can't tell whether a copy there"),
+      hint: "Run `opscrew provision` again: it deletes them at the provider first.",
+    });
     expect(window.servers.data.calls).toEqual([]);
   });
 

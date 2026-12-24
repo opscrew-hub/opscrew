@@ -121,9 +121,10 @@ describe("deleteCreatedServersFromHere", () => {
     const w = await world({ approve: false });
     w.input.scriptCommand = "opscrew destroy --confirm shop";
     const refused = await caught(deleteCreatedServersFromHere(w.deps, w.input));
-    const [, hash] = /destroy --confirm shop --approve ([0-9a-f]{64}) --confirm shop-prod$/.exec(
-      refused.hint ?? "",
-    ) ?? [];
+    const [, hash] =
+      /destroy --confirm shop --approve ([0-9a-f]{64}) --confirm shop-prod$/.exec(
+        refused.hint ?? "",
+      ) ?? [];
     expect(hash).toBe(w.handler.requests[0]?.planHash);
     // Saved under its hash, so `--approve` isn't taken for the infrastructure's plan.
     expect(await exists(poolDeletionFile(w.deps.paths, hash ?? ""))).toBe(true);
