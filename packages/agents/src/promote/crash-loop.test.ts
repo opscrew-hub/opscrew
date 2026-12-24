@@ -219,6 +219,17 @@ describe("promote from a source with a crash-loop rollback (#557)", () => {
       expect(await w.run({ digest: BEFORE })).toMatchObject({ digest: BEFORE });
     });
 
+    it("offers no digest when it can't read that record either and .env names another image", async () => {
+      const w = await world();
+      // After `opscrew rollback --resume`: the pause is gone, the rest is closed to this login.
+      w.server.start(BEFORE);
+      w.server.release = "unreadable";
+      const error = await failure(w.run());
+      expect(error.message).toContain(`.env names ${BEFORE}`);
+      expect(error.hint).not.toContain("--digest");
+      await w.untouched();
+    });
+
     it("refuses both when that record names another release than the server has now", async () => {
       // A fix is deployed, or the release it took back is deployed again.
       for (const now of [BEFORE, STAGING_IMAGE]) {

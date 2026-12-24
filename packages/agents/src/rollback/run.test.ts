@@ -2087,6 +2087,32 @@ describe("rollback after an automatic crash-loop rollback (#557)", () => {
     expect((await failure(other.world.run())).message).toContain("not among its versions");
   });
 
+  it("warns, in its hash too, when the release it goes to kept restarting", async () => {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const hashes = new Map<string, string | undefined>();
+    for (const stuck of [true, false]) {
+      for (const named of [true, false]) {
+        const { world, a, b, c } = await prodWorld({ plan });
+        const server = new CrashLoopServer(b.digest);
+        world.services.remote = server.remote;
+        // b goes back to a, which crashes too: the controller goes back only once.
+        server.goBack(b.digest, a.digest);
+        if (stuck) server.stuck(a.digest);
+        server.resume();
+        server.finish(c.digest);
+        await world.run(named ? { to: a.digest } : {});
+        expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: a.digest });
+        const [request] = world.handler.requests;
+        const says = "That release kept restarting";
+        if (stuck) expect(request?.details).toContain(says);
+        else expect(request?.details).not.toContain(says);
+        hashes.set(`${stuck} ${named}`, request?.planHash);
+      }
+    }
+    expect(hashes.get("true true")).toBe(hashes.get("true false"));
+    expect(hashes.get("true true")).not.toBe(hashes.get("false true"));
+  });
+
   it("says that a release named with --to was taken back, in its hash too", async () => {
     const plan = withCrashLoop(withoutSnapshots(prodPlan()));
     const hashes: (string | undefined)[] = [];
