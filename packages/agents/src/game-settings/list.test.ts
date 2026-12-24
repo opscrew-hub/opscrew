@@ -225,6 +225,84 @@ describe("listGameSettings", () => {
     },
   );
 
+  // The text of a Base64 secret without its padding, which each of these formats reads as a name.
+  const secret = "aGVsbG9Xb3JsZEtpbGk";
+  const lineFiles = [
+    ...(["a.ini", "a.cfg", "a.conf"] as const).flatMap((path) => [
+      [path, "ini"],
+      [path, "keyvalue"],
+    ]),
+    ["a.properties", "properties"],
+    ["a.properties", "keyvalue"],
+    ["a.txt", "keyvalue"],
+  ] as [string, GameConfigFormat][];
+  it.each(lineFiles)("only counts a secret with padding, alone in %s (%s)", (path, format) => {
+    for (const text of [
+      `${secret}=`,
+      `${secret}==\n`,
+      `${secret}= \r\n`,
+      `${secret}==  \n`,
+      `\n${secret}=\nZm9v==\nYmFy=\n`,
+    ]) {
+      for (const asked of [undefined, format]) {
+        const found = settings(path, text, asked);
+        expect(found.settings, text).toEqual([]);
+        expect(found.withoutValue.size, text).toBe(text.split("=\n").length > 3 ? 3 : 1);
+        expect(JSON.stringify(found)).not.toContain(secret);
+      }
+      // Its format isn't certain, so not even the flag shows it without --format.
+      expect(listedGameSettings(settings(path, text), true)).toEqual([]);
+    }
+  });
+
+  it.each(lineFiles)(
+    "counts padding beside settings, and lists an empty one there: %s (%s)",
+    (path, format) => {
+      for (const asked of [undefined, format]) {
+        const found = settings(path, `slots=8\nMOTD=\nname=x\n${secret}==\n`, asked);
+        expect(found.settings.map(({ pointer }) => pointer)).toEqual(["/slots", "/MOTD", "/name"]);
+        expect([...found.withoutValue.keys()]).toEqual([`/${secret}`]);
+        const empty = settings(path, "MOTD=\n", asked);
+        expect([empty.settings, [...empty.withoutValue.keys()]]).toEqual([[], ["/MOTD"]]);
+      }
+    },
+  );
+
+  it.each([
+    ["server.cfg", "cvars"],
+    ["a.con", "cvars"],
+    ["a.yml", "yaml"],
+    ["a.toml", "toml"],
+    ["a.lua", "lua"],
+    ["a.sii", "sii"],
+    ["a.cfg", "armacfg"],
+    ["a.txt", "unturned"],
+    ["a.yaml", "miniyaml"],
+  ] as const)("lists no secret with padding in %s (%s) either", (path, format) => {
+    for (const text of [`${secret}=\n`, `${secret}==\n`]) {
+      const result = list(path, text, format);
+      if (!isGameSettingsIssue(result)) expect(result.settings).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+  });
+
+  it("lists the one empty setting of a whole file", () => {
+    const text = `#Server settings
+enable-jmx-monitoring=false
+level-seed=
+gamemode=survival
+motd=A Minecraft Server
+max-players=20
+`;
+    const found = settings("server.properties", text);
+    expect(found.settings.map(({ pointer }) => pointer)).toContain("/level-seed");
+    expect(found.withoutValue.size).toBe(0);
+    const ini = settings("Game.ini", "[Server]\nMOTD=\nSlots=8\n[Other]\nHint=\n");
+    expect(ini.settings.map(({ pointer }) => pointer)).toEqual([
+      ...["/Server/MOTD", "/Server/Slots", "/Other/Hint"],
+    ]);
+  });
+
   it("never lists a name shaped like a secret or a token", () => {
     const token = fakeSecret("github-pat", "names");
     const text = `Server\n{\n\tPvP true\n\tMotd\n\tRcon_Password\n\tServerPass\n\t${token}\n}\n`;

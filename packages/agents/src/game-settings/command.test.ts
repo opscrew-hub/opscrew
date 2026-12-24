@@ -11,6 +11,10 @@ describe("commandWord", () => {
     ["@home/x", '"@home/x"'],
     ["list[1]*", '"list[1]*"'],
     ["#note", '"#note"'],
+    ["_a/b", "_a/b"],
+    ["a_/b", "a_/b"],
+    ["a:b.c", "a:b.c"],
+    [".config/Epic/Game.ini", '".config/Epic/Game.ini"'],
   ])("writes %j as %j", (name, word) => {
     expect(commandWord(name)).toBe(word);
   });
@@ -42,6 +46,8 @@ describe("commandWord", () => {
       "/a",
       "a:/b",
       "a=/b",
+      // Git Bash rewrites these too.
+      ...["_/b", "__/b/c", "~/b", "@/b", "#./b", "S/a:.b", "a:.", ":./b"],
       "",
     ],
   ])("puts %j in no command", (name) => {

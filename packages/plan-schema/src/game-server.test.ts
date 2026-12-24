@@ -1851,7 +1851,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const file = format === "json" ? "a.json" : "a.properties";
         expect(pointerIssues(format, file, intField(pointer))).toEqual([
           expect.stringContaining(
-            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, code, file location, mod, admin or database that owners may not change; set access: read, or drop this field`,
+            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, code, file location, mod, admin, moderator or database that owners may not change; set access: read, or drop this field`,
           ),
         ]);
         expect(pointerIssues(format, file, intField(pointer, { access: "read" }))).toEqual([]);
@@ -2030,6 +2030,24 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ...["/adminlist/bob", "/admin_users"],
       ...["/proxy", "/database", "/databases", "/connectionString", "/ConnectionStrings"],
       ...["/db_connection_string", "/connectionstring"],
+      // Launch options, compounds of script, and moderators like admins.
+      ...[
+        "/launchOptions",
+        "/launch_options",
+        "/launchoptions",
+        "/LaunchOption",
+        "/launchOptions/0",
+      ],
+      ...[
+        "/JavaOptions",
+        "/JVM_OPTIONS",
+        "/java8Options",
+        "/startupOptions",
+        "/serverLaunchOptions",
+      ],
+      ...["/filterscripts", "/filterscript", "/gamescript", "/startscripts", "/filterscripts/0"],
+      ...["/moderator", "/moderators", "/moderatorIds", "/moderators/bob", "/moderator_list"],
+      ...["/globalModerators", "/moderatorSteamIDs", "/moderators_file"],
     ])("keeps %j read-only", (pointer) => {
       expect(gameConfigPointerIssue(pointer, "json", "read-write")).toContain("access: read");
       expect(gameConfigPointerIssue(pointer, "json", "read")).toBeUndefined();
@@ -2059,6 +2077,26 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         "/girls",
       ],
       ...["/missiles", "/tiles", "/graphs", "/ghostSpeed", "/crossplaysupport", "/targetSkulls"],
+      ...["/Description", "/serverDescription", "/descriptions", "/Subscription", "/subscriptions"],
+      ...["/Transcript", "/transcripts", "/chatTranscript", "/manuscripts", "/postscript"],
+      ...[
+        "/subscript",
+        "/conscripts",
+        "/nondescript",
+        "/scriptures",
+        "/resources",
+        "/maxResources",
+      ],
+      ...[
+        "/options",
+        "/graphicsOptions",
+        "/gameOptions",
+        "/launch",
+        "/launchDelay",
+        "/startupTime",
+      ],
+      ...["/startupDelayOptions", "/moderators_can_kick", "/ModeratorNameColor", "/moderation"],
+      ...["/moderator/level", "/ModeratorSettings/slots", "/moderate"],
       ...["/commands/home", "/plugins/0/slots", "/admin/level", "/AdminSettings/slots"],
     ])("keeps the ordinary setting %j editable", (pointer) => {
       expect(gameConfigPointerIssue(pointer, "json", "read-write")).toBeUndefined();
@@ -3633,7 +3671,7 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         expect(
           gameIssues({ ports: [port("game", 2001, file("a.json", "json", pointer))] }),
         ).toEqual([
-          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, code, file location, mod, admin or database that owners may not change; point this target at the port's own field`,
+          `linuxgsm.ports.0.set.0.pointer: names "${key}", whose ${part} marks a port, address, command, code, file location, mod, admin, moderator or database that owners may not change; point this target at the port's own field`,
         ]);
       }
       // A port part elsewhere in the name isn't enough: the key's own name decides.

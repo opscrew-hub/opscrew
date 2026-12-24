@@ -27,6 +27,26 @@ function types(values: readonly ListedValue[]): Record<string, string> {
   );
 }
 
+describe("a name without a value", () => {
+  it.each(["ini", "properties", "keyvalue"] as const)(
+    "is found in %s by its padding or alone",
+    (format) => {
+      const unset = (text: string) =>
+        listed(format, text).flatMap((one) =>
+          one.state === "listed" && one.unset ? [one.pointer] : [],
+        );
+      expect(unset("a=\nb==\nc= \n")).toEqual(["/a", "/b", "/c"]);
+      expect(unset("a=\nb==\nc=1\nd=x=\n")).toEqual(["/b"]);
+      expect(listed(format, "a=\n")).toMatchObject([{ field: { type: "string" }, writable: true }]);
+    },
+  );
+
+  it("isn't one that holds an empty text", () => {
+    expect(listed("cvars", 'motd ""\n')).not.toMatchObject([{ unset: true }]);
+    expect(listed("json", '{"motd": ""}')).not.toMatchObject([{ unset: true }]);
+  });
+});
+
 describe("listGameConfig", () => {
   it.each<[GameConfigFormat, string, Record<string, string>]>([
     [
