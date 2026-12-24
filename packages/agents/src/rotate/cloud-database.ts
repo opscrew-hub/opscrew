@@ -19,6 +19,7 @@ import { gcpValueStore } from "../gcp/provision";
 import {
   managedDatabaseValues,
   recordManagedValues,
+  requireManagedDatabase,
   storeManagedValues,
 } from "../provision/managed-values";
 import { changeGenerated } from "../shared/app-secrets";
@@ -104,17 +105,10 @@ export async function rotateCloudDatabase(
   }
   const { database } = managedAddresses(outputs);
   if (database === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `OpsCrew doesn't know the address of the app's database on ${cloud}. Nothing was changed.`,
-      {
-        hint: `Run \`${await provisionCommand(deps)}\` first, on the computer that has the infrastructure's state.`,
-      },
-    );
+    throw await noAddress(deps, plan);
   }
-  const facts = (
-    await readOptionalArtifact("architecture", deps.paths.files.architecture).catch(() => undefined)
-  )?.facts;
+  const facts = await appFacts(deps);
+  await requireManagedDatabase(deps, plan, managed, facts);
   const password = await newCloudValue(deps, CLOUD_DATABASE);
   const values = await managedDatabaseValues(plan, { managed, facts, outputs, password });
   const names = values.map(({ name }) => name);
@@ -135,7 +129,7 @@ export async function rotateCloudDatabase(
   );
   await requestApproval(deps, {
     title: `Give the database of ${plan.app.name} on ${cloud} a new password (${store.region})`,
-    details: `Sets a new password for the user ${database.user} of ${database.instance} in ${account}, then writes ${listText(names)} to ${store.store}. The app keeps its open connections, but can't open a new one until its next deploy, so deploy right after.`,
+    details: `Sets a new password for the user ${database.user} of ${database.instance} in ${account}, then writes ${listText(names)} to ${store.store}. The app keeps its open connections, but can't open a new one until its next deploy, so deploy right after. An app that uses a database of your own moves to this one, and no data is copied.`,
     hash,
     refused: { plan: "password rotation", unchanged: "Nothing was rotated.", again: command },
   });
@@ -148,6 +142,7 @@ export async function rotateCloudDatabase(
     outputs,
     values: {
       names,
+      connected: { database: true },
       buildArgs: {},
       changes: async () => ({
         values,
@@ -179,16 +174,40 @@ export async function rotateCloudDatabase(
 export async function rotateHostDatabase(
   deps: PhaseDeps,
   plan: DeployPlan,
+  options: { engine?: IacEngine } = {},
 ): Promise<CloudRotation> {
   const plugin = await loadAwsPlugin(deps, {});
   const { database } = managedAppServices(plugin, plan.target);
   if (database === undefined) throw noDatabase(plan);
+  await requireManagedDatabase(deps, plan, { database }, await appFacts(deps));
+  const engine = options.engine ?? (await chooseEngine(deps, plan.infra.engine));
+  const outputs = await previousOutputs(engine, resolve(deps.paths.root, plan.infra.dir), deps.env);
+  if (managedAddresses(outputs).database === undefined) throw await noAddress(deps, plan);
   await keepDatabasePassword(deps, database.engine, await newCloudValue(deps, CLOUD_DATABASE));
   await forgetCloudCandidates(deps, [CLOUD_DATABASE]);
   return {
     names: [],
     next: `run \`${await provisionCommand(deps)}\` and approve it: it gives the database its new password and stores it for the deploy. Then run the ${posix.basename(plan.cicd.workflowPath)} workflow in GitHub (or push to ${plan.cicd.branch}) at once: until that deploy the running app can't open a new connection to its database.`,
   };
+}
+
+/** What `opscrew analyze` found of the app, if it ran. */
+async function appFacts(deps: PhaseDeps) {
+  const found = await readOptionalArtifact("architecture", deps.paths.files.architecture).catch(
+    () => undefined,
+  );
+  return found?.facts;
+}
+
+async function noAddress(deps: PhaseDeps, plan: DeployPlan): Promise<OpsCrewError> {
+  const cloud = managedCloudName(plan.target.provider) ?? plan.target.provider;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew doesn't know the address of the app's database on ${cloud}. Nothing was changed.`,
+    {
+      hint: `Run \`${await provisionCommand(deps)}\` first, on the computer that has the infrastructure's state.`,
+    },
+  );
 }
 
 function noDatabase(plan: DeployPlan): OpsCrewError {

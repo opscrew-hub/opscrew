@@ -103,10 +103,13 @@ export const GeneratedValuesSchema = z.object({
   /** The app's storage server's values; damaged ones read as none (writing them stops). */
   storage: StorageValuesSchema.optional().catch(undefined),
   /**
-   * The app has the address of the cache OpsCrew made at its cloud (#540): without it, a Redis the
-   * app has an address of is the user's own, and stays the app's.
+   * Every host of the database and the cache OpsCrew connected the app to at its cloud (#540): one
+   * the app has another address of is the user's own, and stays the app's.
    */
-  managedCache: z.literal(true).optional().catch(undefined),
+  managedHosts: z
+    .object({ database: z.array(z.string()).optional(), cache: z.array(z.string()).optional() })
+    .optional()
+    .catch(undefined),
   /**
    * A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312); `pending`
    * while its install hasn't said it finished.

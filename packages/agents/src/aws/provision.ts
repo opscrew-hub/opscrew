@@ -54,13 +54,13 @@ import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import {
   gatherManagedValues,
+  hasGatheredValues,
   hasManagedValues,
   hostValues,
   type ManagedStore,
   type ManagedValue,
   managedBuildInputs,
   managedValuesText,
-  requireDatabasePassword,
   type StoreRefusal,
   storeManagedValues,
   tooLong,
@@ -623,6 +623,31 @@ export function awsStoreReader(
   };
 }
 
+/** Whether a store other than the design's own has one of the app's `names`; a host has none. */
+async function storedElsewhere(
+  deps: Pick<PhaseDeps, "redactor" | "paths">,
+  input: { plan: DeployPlan; target: AwsTarget; connector: ManagedCloudConnector; hosts: boolean },
+  names: readonly string[],
+): Promise<boolean> {
+  const { plan, target, connector, hosts } = input;
+  const { environment } = deps.paths;
+  const { region } = target;
+  const bundled = awsSecretsBundled(target);
+  if (hosts || !bundled) {
+    const bundle = awsSecretBundleName(plan, environment);
+    const values = (await awsBundleValues(deps, connector, region, bundle)) ?? {};
+    if (names.some((name) => Object.hasOwn(values, name))) return true;
+  }
+  if (!hosts && !bundled) return false;
+  const stored = await connector.storedSecrets?.({
+    region,
+    appName: plan.app.name,
+    environment,
+    names: [...names],
+  });
+  return (stored ?? []).length > 0;
+}
+
 const KB = 1024;
 
 /**
@@ -1025,7 +1050,6 @@ export async function runAwsProvision(
     ec2Compose &&
     options.valueServices !== undefined &&
     Object.keys(managedAppServices(plugin, target)).length > 0;
-  if (hosts) await requireDatabasePassword(deps, previous);
   const gathered = await gatherManagedValues(deps, {
     plan,
     plugin,
@@ -1034,6 +1058,14 @@ export async function runAwsProvision(
       ? { storedSecrets: async () => [] }
       : awsStoreReader(deps, plan, target, connector),
     region: target.region,
+    outputs: previous,
+    unread: async (names) => {
+      if (Object.keys(previous).length === 0) return false;
+      // This computer's record is the only one that can be read of a host's settings.
+      if (serverHostOf(previous) !== undefined) return !(await hasGatheredValues(deps));
+      // An app that moves to a host, or to another store: where it runs now, its store tells.
+      return storedElsewhere(deps, { plan, target, connector, hosts }, names);
+    },
     appUrl: (outputs) => awsAppUrl(target, outputs),
     planOnly: options.planOnly === true,
     ...(hosts

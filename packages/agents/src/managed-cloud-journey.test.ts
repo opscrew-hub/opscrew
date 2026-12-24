@@ -427,6 +427,19 @@ describe.each(["aws", "gcp"] as const)("TLS to the app's database on %s (#540)",
   });
 });
 
+describe("the sign-in to MySQL (#540)", () => {
+  it.each(["aws", "gcp"] as const)("needs another driver only where it changed: %s", async (id) => {
+    const { deps } = await project(id, {
+      facts: appFacts(["DB_HOST"], [["mysql", "mysql"]]),
+      appServices: { database: { engine: "mysql" } },
+    });
+    const said = deps.reporter.text();
+    // Cloud SQL's MySQL 8.0 keeps the old sign-in.
+    if (id === "aws") expect(said).toMatch(/`mysql`, can't sign in to MySQL 8\.4/);
+    else expect(said).not.toContain("can't sign in");
+  });
+});
+
 describe("TLS to a MySQL database an earlier OpsCrew made on Google Cloud (#540)", () => {
   it("is all it takes, and design says how a driver without it gets in", async () => {
     const { deps, plan } = await project("gcp", {
@@ -640,7 +653,18 @@ describe("a database of the user's own (#540)", () => {
       env: { APP_SECRET, SUPPORT_EMAIL: "help@example.com", ...env },
     });
     await writeManagedState(made.deps, made.plan);
-    made.engine.resources = ['google_secret_manager_secret.app["APP_SECRET"]'];
+    made.engine.resources = [
+      "google_compute_instance.app",
+      'google_secret_manager_secret.app["APP_SECRET"]',
+    ];
+    const { database_host: _db, cache_host: _cache, ...earlier } = made.engine.outputs;
+    const { apply } = made.engine;
+    const after = made.engine.outputs;
+    made.engine.outputs = earlier;
+    made.engine.apply = (...input) => {
+      made.engine.outputs = after;
+      return apply(...input);
+    };
     return made;
   }
 
@@ -656,6 +680,32 @@ describe("a database of the user's own (#540)", () => {
     });
     expect(engine.planned).toEqual([]);
     expect(approvalOf(deps)).toBe("");
+  });
+
+  it("isn't replaced by a move to a server, which can't read the store", async () => {
+    const { deps, engine, store, provision, plan } = await project("aws", {
+      setFlags: ["compute=ec2-compose"],
+    });
+    await writeManagedState(deps, plan);
+    engine.outputs = { app_endpoint };
+    // A run before the move wrote nothing down of a value only the store has.
+    await writeAppValues(deps, plan, { app: { APP_SECRET }, build: {} });
+    store.values.set("DATABASE_URL", OWN);
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringMatching(/can't tell.*DATABASE_URL\./s),
+    });
+  });
+
+  it("isn't replaced by a change of the store", async () => {
+    const { deps, engine, store, provision, plan } = await project("aws", {
+      setFlags: ["secrets.service=secrets-manager-bundle"],
+    });
+    await writeManagedState(deps, plan);
+    engine.outputs = { app_endpoint };
+    store.values.set("DATABASE_URL", OWN);
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringMatching(/can't tell.*DATABASE_URL\./s),
+    });
   });
 
   it("stays on a Compute Engine server when the terminal names it", async () => {
@@ -695,6 +745,27 @@ describe("a database of the user's own (#540)", () => {
       message: expect.stringMatching(/DATABASE_URL.*of your own.*Nothing was changed/s),
     });
     expect(store.values.get("DATABASE_URL")).toBe(OWN);
+  });
+
+  it("isn't another service's address, such as Supabase's", async () => {
+    const services = FACTS.services ?? [];
+    const { store, provision } = await project("aws", {
+      env: { APP_SECRET, SUPPORT_EMAIL: "help@example.com", SUPABASE_URL: "https://x.supabase.co" },
+      facts: {
+        envVars: [
+          ...(FACTS.envVars ?? []),
+          { name: "SUPABASE_URL", files: ["src/a.ts"], clientExposed: false, secretLikely: true },
+        ].sort((a, b) => a.name.localeCompare(b.name)),
+        services: [
+          ...services,
+          { kind: "supabase", evidence: ["dependency:supabase"], variable: "SUPABASE_URL" },
+        ],
+      },
+    });
+    await provision();
+    store.values.delete("DATABASE_URL");
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
   });
 
   it("isn't expected in another environment, which gets its own", async () => {
@@ -1031,7 +1102,8 @@ describe.each(MANAGED_CLOUDS)("an app designed and provisioned on %s (#540)", (i
     expect(store.values.get("AUTH_SECRET")).toBe("kept AUTH_SECRET");
     // One the terminal gives wins.
     expect(store.values.get("APP_SECRET")).toBe(APP_SECRET);
-    expect(deps.reporter.text()).toMatch(/AUTH_SECRET and DATABASE_URL stay|stay as/);
+    expect(deps.reporter.text()).toMatch(/AUTH_SECRET stays as/);
+    expect(deps.reporter.text()).toMatch(/DATABASE_URL stays as it is/);
   });
 
   it("gives an app without a database there only its own values", async () => {

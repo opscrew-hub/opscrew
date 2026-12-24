@@ -38,7 +38,7 @@ import { managedCloudVariableInputs } from "../provision/publish";
 import type { ProvisionServices } from "../provision/types";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { provisionCommand, stateAddresses } from "../shared/managed-cloud";
+import { previousOutputs, provisionCommand, stateAddresses } from "../shared/managed-cloud";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -217,11 +217,19 @@ export async function runGcpProvision(
   }
 
   const again = await provisionCommand(deps);
+  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
+  const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
   const values = await gatherManagedValues(deps, {
     plan,
     plugin,
     connector,
     region: target.region,
+    outputs: await previousOutputs(options.engine, infraDir, deps.env),
+    // OpsCrew 0.2.17 gave a server's app no settings: the user put them on the server by hand.
+    unread: async () =>
+      ["google_compute_instance.", "google_secret_manager_secret.app["].every((earlier) =>
+        held.some((address) => address.startsWith(earlier)),
+      ),
     appUrl: gcpAppUrl,
     planOnly: options.planOnly === true,
     refuses: (list) =>
@@ -231,8 +239,6 @@ export async function runGcpProvision(
     again,
   });
 
-  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
-  const held = (await stateAddresses(options.engine, infraDir, deps.env)) ?? [];
   const settings = managedRenderInputs(plan);
   const web = requireWebProcess(plan, "the Google Cloud render");
   const hclFiles = plugin.renderHcl({
