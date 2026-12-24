@@ -48,6 +48,8 @@ const UNIQUE = createHash("sha256")
   .update(`${SUBSCRIPTION.toLowerCase()}/shop-api/prod`)
   .digest("hex")
   .slice(0, 8);
+/** What Azure runs until the first deploy. */
+const SAMPLE = "mcr.microsoft.com/dotnet/samples:aspnetapp";
 /** The name Azure gives the server's public address. */
 const SERVER_NAME = "shop-1.westeurope.cloudapp.azure.com";
 
@@ -302,28 +304,39 @@ interface Deployed {
   calls: string[][];
   /** `docker`'s arguments on the server, one line for each call. */
   docker: string[];
+  /** The addresses the run asked. */
+  asked: string[];
   /** What Docker Compose started the server's containers from, and the environment it had. */
   compose: string;
   env: Record<string, string>;
 }
+
+/** What an image does, by its tag: one that nothing says of starts. */
+const BEHAVES = `behaves() { cat "$STATE/version-\${1##*:}" 2>/dev/null || echo starts; }`;
 
 /**
  * The server's `docker`, which keeps what it is asked and fails at the command `FAILS` names. What
  * it says of the app's container: since when it runs, and its address.
  */
 const FAKE_DOCKER = `#!/bin/sh
+${BEHAVES}
 if [ "$1" = inspect ]; then
+  case "$*" in *Config.Env*) cat "$STATE/container-env" 2>/dev/null; exit ;; esac
   echo x >> "$FAKE/inspected"
   start=1
   # One that stops by itself is started again each time.
-  if [ "$NEW_VERSION" = crashes ]; then start=$(wc -l < "$FAKE/inspected"); fi
+  if [ "$(behaves "$(cat "$STATE/container")")" = crashes ]; then start=$(wc -l < "$FAKE/inspected"); fi
   echo "2026-12-24T00:00:0$start 172.18.0.2"
   exit 0
 fi
 printf '%s\\n' "$*" >> "$FAKE/docker"
 case "$*" in
   login*) cat > "$FAKE/registry-password" ;;
-  *" up "*) env -0 > "$FAKE/env"; cp "$FAKE/opscrew/compose.yml" "$FAKE/started.yml" ;;
+  *" up "*)
+    env -0 > "$FAKE/env"; cp "$STATE/opscrew/compose.yml" "$FAKE/started.yml"
+    printf %s "$OPSCREW_IMAGE" > "$STATE/container" ;;
+  "tag "*) behaves "$2" > "$STATE/version-\${3##*:}" ;;
+  "logs "*) echo "why it stopped" ;;
 esac
 case "$*" in *" $FAILS "*) echo "docker failed" >&2; exit 1 ;; esac
 `;
@@ -371,29 +384,57 @@ async function listen(azure: FakeAzure) {
   return { at: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
 }
 
-/** The app's new version: it starts, never does, or stops by itself soon after. */
-type NewVersion = "starts" | "never starts" | "crashes";
+/**
+ * What a version of the app does: it starts, never does, stops by itself soon after, or listens and
+ * answers only with errors.
+ */
+type Version = "starts" | "never starts" | "crashes" | "errors";
 
-/** Runs the deploy workflow's steps in a shell, up to one that fails. */
+interface DeployOptions {
+  /** The command of the server's `docker` that fails. */
+  fails?: string;
+  version?: Version;
+  /** The commit, which is its image's tag. */
+  sha?: string;
+  /** Somebody cancels the run while the new version starts. */
+  cancelled?: boolean;
+  /** App Service answers with the old version after it was told to stop. */
+  goesOn?: boolean;
+}
+
+/** Runs the deploy workflow's steps in a shell, up to one that fails, and then those for that. */
 async function deploy(
   root: string,
   workflow: string,
   azure: FakeAzure,
-  fails = "nothing",
-  newVersion: NewVersion = "starts",
+  options: DeployOptions = {},
 ): Promise<Deployed> {
+  const { fails = "nothing", version = "starts", sha = "c0ffee" } = options;
   const { jobs } = parse(workflow) as {
-    jobs: { deploy: { steps: { id?: string; run?: string; env?: Record<string, string> }[] } };
+    jobs: {
+      deploy: {
+        steps: { id?: string; if?: string; run?: string; env?: Record<string, string> }[];
+      };
+    };
   };
   const known: Record<string, string> = {
     "vars.AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
     "vars.AZURE_TENANT_ID": TENANT,
-    "github.sha": "c0ffee",
+    "github.sha": sha,
     "github.repository": "Acme/Shop",
     "'${{'": "${{",
   };
   const fake = await mkdtemp(join(root, "run-"));
   await mkdir(join(fake, "bin"));
+  // What Azure and the server keep from one deploy to the next.
+  const state = join(root, "azure-state");
+  if ((await readdir(state).catch(() => [])).length === 0) {
+    await mkdir(state, { recursive: true });
+    await writeFile(join(state, "revisions"), `${SAMPLE}\n`);
+    await writeFile(join(state, "ready"), "1");
+    for (const file of ["image", "serves"]) await writeFile(join(state, file), SAMPLE);
+  }
+  await writeFile(join(state, `version-${sha}`), version);
   for (const [name, content] of [
     ["docker", FAKE_DOCKER],
     ["python3", FAKE_PYTHON],
@@ -408,6 +449,8 @@ async function deploy(
   let log = "";
   for (const [index, step] of jobs.deploy.steps.entries()) {
     if (step.run === undefined) continue;
+    expect([undefined, `\${{ failure() || cancelled() }}`]).toContain(step.if);
+    if (failed === (step.if === undefined)) continue;
     const filled = (text: string) =>
       text.replace(/\$\{\{ (.+?) \}\}/g, (all, name: string) => {
         const value = known[name];
@@ -418,28 +461,45 @@ async function deploy(
     await writeFile(output, "");
     // Azure answers alike for a script that failed on the server. A new version takes a while, and
     // until then Azure says so (Container Apps), or answers for it (App Service).
-    const script = `az() {
+    const script = `${BEHAVES}
+az() {
   { printf '%s\\037' "$@"; printf '\\036'; } >> "$FAKE/az"
+  # The value of a flag.
+  of() { local flag=$1; shift; while [ $# -gt 0 ]; do if [ "$1" = "$flag" ]; then echo "$2"; fi; shift; done; }
+  revision() { local name; name=$(of --"$1" "\${@:2}"); sed -n "\${name##*--}p" "$STATE/revisions"; }
   case "$1 $2 $3" in
     "containerapp show "*)
-      ready=shop--1
-      if [ -e "$FAKE/updated" ]; then
-        latest=shop--2
+      local latest; latest=$(wc -l < "$STATE/revisions")
+      if [ "$latest" -gt "$(cat "$STATE/ready")" ]; then
         echo x >> "$FAKE/waited"
-        if [ "$NEW_VERSION" = starts ] && [ "$(wc -l < "$FAKE/waited")" -gt 2 ]; then ready=shop--2; fi
+        case "$(behaves "$(tail -n 1 "$STATE/revisions")")" in
+          "never starts") ;;
+          *) if [ "$(wc -l < "$FAKE/waited")" -gt 2 ]; then echo "$latest" > "$STATE/ready"; fi ;;
+        esac
       fi
-      echo "\${latest:-shop--1} $ready" ;;
-    "containerapp update "*) touch "$FAKE/updated" ;;
-    "containerapp revision show") echo "Failed The container stopped with exit code 1" ;;
-    "webapp stop "*) rm -f "$FAKE/serves" ;;
-    "webapp start "*) touch "$FAKE/serves" ;;
+      echo "shop--$latest|shop--$(cat "$STATE/ready")|shop--$latest.example.azure" ;;
+    "containerapp update "*) of --image "$@" >> "$STATE/revisions" ;;
+    "containerapp revision copy") revision from-revision "$@" >> "$STATE/revisions" ;;
+    "containerapp revision show")
+      case "$(of --query "$@")" in
+        *image*) revision revision "$@" ;;
+        *) echo "Failed The container stopped with exit code 1" ;;
+      esac ;;
+    "webapp stop "*) if [ "$GOES_ON" = false ]; then rm -f "$STATE/serves"; fi ;;
+    "webapp start "*)
+      if [ "$CANCELLED" = true ] && [ ! -e "$FAKE/cancelled" ]; then touch "$FAKE/cancelled"; exit 143; fi
+      cp "$STATE/image" "$STATE/serves" ;;
     "webapp show "*) echo shop.example.azure ;;
+    "webapp config show") echo "DOCKER|$(cat "$STATE/image")" ;;
+    "webapp config container") of --container-image-name "$@" > "$STATE/image" ;;
+    "webapp config appsettings")
+      if [ "$4" = list ]; then echo '[{"name":"PORT","value":"3000"}]'; fi ;;
   esac
   case "$1 $2" in
     "network public-ip") echo "${SERVER_NAME}" ;;
     "vm run-command")
       while [ "$1" != --scripts ]; do shift; done
-      sed "s#/opt/opscrew#$FAKE/opscrew#" "\${2#@}" > "$FAKE/server.sh"
+      sed "s#/opt/opscrew#$STATE/opscrew#g" "\${2#@}" > "$FAKE/server.sh"
       printf 'Enable succeeded: \\n%s\\n' "$(PATH="$FAKE/bin:$PATH" sh "$FAKE/server.sh" 2>&1)" ;;
   esac
 }
@@ -447,14 +507,23 @@ docker() { :; }
 sleep() { :; }
 curl() {
   echo "$*" >> "$FAKE/curl"
+  local url="\${@: -1}" image="" page status=503 asked
   while [ "$1" != --output ]; do shift; done
-  status=503
-  if [ ! -e "$FAKE/serves" ]; then status=403; echo "Error 403 - This web app is stopped." > "$2"
-  elif echo x >> "$FAKE/waited"; [ "$(wc -l < "$FAKE/waited")" -gt 2 ]; then
-    if [ "$NEW_VERSION" = starts ]; then status=404; fi
-    if [ "$NEW_VERSION" = crashes ] && [ "$(( $(wc -l < "$FAKE/waited") % 2 ))" = 0 ]; then status=200; fi
-    echo hello > "$2"
+  page=$2
+  case "$url" in
+    https://shop--*) image=\${url#https://shop--}; image=$(sed -n "\${image%%.*}p" "$STATE/revisions") ;;
+    *) if [ -e "$STATE/serves" ]; then image=$(cat "$STATE/serves"); fi ;;
+  esac
+  if [ "$image" = "" ]; then
+    echo "Error 403 - This web app is stopped." > "$page"; printf 403; return
   fi
+  echo x >> "$FAKE/asked"; asked=$(wc -l < "$FAKE/asked")
+  echo hello > "$page"
+  case "$(behaves "$image")" in
+    starts) if [ "$asked" -gt 2 ] || [ "$GOES_ON" = true ]; then status=404; fi ;;
+    crashes) if [ "$(( asked % 2 ))" = 0 ]; then status=200; fi ;;
+    errors) status=500 ;;
+  esac
   printf %s "$status"
 }
 ${filled(step.run)}`;
@@ -468,8 +537,10 @@ ${filled(step.run)}`;
         ...Object.fromEntries(env),
         AT: at,
         FAKE: folder,
+        STATE: state.replaceAll("\\", "/"),
         FAILS: fails,
-        NEW_VERSION: newVersion,
+        CANCELLED: String(options.cancelled ?? false),
+        GOES_ON: String(options.goesOn ?? false),
         GITHUB_OUTPUT: output,
         GITHUB_RUN_ID: "77",
         GITHUB_RUN_ATTEMPT: "2",
@@ -480,7 +551,6 @@ ${filled(step.run)}`;
       return error;
     });
     log += ran.stdout + ran.stderr;
-    if (failed) break;
     for (const line of (await readFile(output, "utf8")).split("\n").filter(Boolean)) {
       const [name, value] = pairOf(line);
       known[`steps.${step.id}.outputs.${name}`] = value;
@@ -496,6 +566,10 @@ ${filled(step.run)}`;
       .filter((call) => call !== "")
       .map((call) => call.split("\u001f").slice(0, -1)),
     docker: (await kept("docker")).split("\n").filter(Boolean),
+    asked: (await kept("curl"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => line.split(" ").at(-1) ?? ""),
     compose: await kept("started.yml"),
     env: Object.fromEntries((await kept("env")).split("\0").filter(Boolean).map(pairOf)),
   };
@@ -815,15 +889,58 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
       ),
       "compose pull --quiet",
       "compose up --detach --remove-orphans --wait --wait-timeout 180",
+      expect.stringMatching(/^tag crshopapiprod\S+:c0ffee opscrew-app:good$/),
       "image prune --all --force --filter until=168h",
     ]);
+  });
+
+  it("starts the version before it again when the new one doesn't answer", async () => {
+    const { deps, azure, provision, workflow } = await project(vm);
+    await provision();
+    const { root } = deps.paths;
+    const first = await workflow();
+    const run = (sha: string, version: Version) => deploy(root, first, azure, { sha, version });
+    const alone = await run("bad1", "crashes");
+    expect(alone.failed).toBe(true);
+    expect(alone.log).toMatch(/No version ran before it, so the app is down until a deploy works/);
+
+    expect((await run("good", "starts")).failed).toBe(false);
+    const second = await run("bad2", "crashes");
+    expect(second.failed).toBe(true);
+    expect(second.log).toMatch(/The version before it runs again\./);
+    expect(second.log).toMatch(/cat \S*opscrew\/failed\.log/);
+    expect(composed(second).services.app).toMatchObject({
+      image: "opscrew-app:good",
+      environment: { APP_SECRET, PORT: "3000" },
+    });
+    expect(await readFile(join(root, "azure-state/opscrew/failed.log"), "utf8")).toContain(
+      "why it stopped",
+    );
+    // A bad one twice in a row changes nothing in what goes back. This one doesn't have a variable
+    // that the version before it needs, so its value comes from the container that still runs.
+    await writeFile(join(root, "azure-state/container-env"), '["APP_SECRET=the-container-has-it"]');
+    const renamed = first.replaceAll('"APP_SECRET"', '"NEW_NAME"');
+    expect(renamed).not.toBe(first);
+    const third = await deploy(root, renamed, azure, { sha: "bad3", version: "crashes" });
+    expect(third.log).toMatch(/The version before it runs again\./);
+    expect(composed(third).services.app.environment).toMatchObject({
+      APP_SECRET: "the-container-has-it",
+    });
+    expect(composed(third).services.app.environment).not.toHaveProperty("NEW_NAME");
+    // Nothing on the server's disk has a value.
+    const kept = await readFile(join(root, "azure-state/opscrew/good.json"), "utf8");
+    for (const value of azure.secrets.values()) expect(kept).not.toContain(value);
+    azure.appStatus = 500;
+    expect((await run("bad4", "starts")).log).toMatch(
+      /The version before it doesn't answer either, so the app is down until a deploy works/,
+    );
   });
 
   it("is deployed only once it answers, and keeps running", async () => {
     const { deps, azure, provision, workflow } = await project(vm);
     await provision();
-    const run = async (version: NewVersion) =>
-      deploy(deps.paths.root, await workflow(), azure, "nothing", version);
+    const run = async (version: Version) =>
+      deploy(deps.paths.root, await workflow(), azure, { version });
     azure.asked.length = 0;
     expect((await run("starts")).failed).toBe(false);
     expect(azure.asked.filter((one) => one.includes("/the-app"))).toEqual(
@@ -839,7 +956,7 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
       azure.appStatus = status;
       const { failed, log } = await run(version);
       expect(failed).toBe(true);
-      expect(log).toMatch(/didn't keep answering.*the app is down until.*docker logs/s);
+      expect(log).toMatch(/didn't keep answering.*failed\.log/s);
       expect(log).toContain("::error::");
     }
   });
@@ -857,53 +974,131 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
   it.each(["pull", "up"])("fails the run when Docker's %s fails", async (command) => {
     const { deps, azure, provision, workflow } = await project(vm);
     await provision();
-    const { failed, log } = await deploy(deps.paths.root, await workflow(), azure, command);
+    const { failed, log } = await deploy(deps.paths.root, await workflow(), azure, {
+      fails: command,
+    });
     expect(failed).toBe(true);
     expect(log).toContain("docker failed");
-    expect(log).toContain(command === "pull" ? "The app stays as it was" : "The app didn't start");
+    expect(log).toContain(
+      command === "pull" ? "The app stays as it was" : "The new version didn't start",
+    );
   });
 });
 
+/** What `az` was asked of the web app or the Container App: the words, without a flag. */
+const askedOf = ({ calls }: Deployed, kind: string) =>
+  calls
+    .filter(([first]) => first === kind)
+    .map((call) => {
+      const flag = call.findIndex((word) => word.startsWith("--"));
+      return call.slice(1, flag).join(" ");
+    });
+
 describe("a new version that doesn't start on Azure (#540)", () => {
+  const app = async (compute: string) => {
+    const { deps, azure, provision, workflow } = await project({
+      setFlags: [`compute=${compute}`],
+    });
+    await provision();
+    const { root } = deps.paths;
+    const now = async (file: string) =>
+      (await readFile(join(root, "azure-state", file), "utf8")).trim().split("\n");
+    return {
+      now,
+      run: async (sha: string, options: DeployOptions = {}) =>
+        deploy(root, await workflow(), azure, { sha, ...options }),
+    };
+  };
+
   it.each([
-    ["container-apps", "never starts", /shop--2.*old version.*az containerapp logs show/],
-    ["app-service", "never starts", /503.*the app is down until.*az webapp log tail/],
-    ["app-service", "crashes", /the app is down until.*az webapp log tail/],
+    ["container-apps", "never starts", /shop--3 didn't get ready.*exit code 1/],
+    ["container-apps", "errors", /with 500.*az containerapp logs show/],
+    ["app-service", "never starts", /with 503.*Log stream/],
+    ["app-service", "crashes", /Log stream/],
   ] as const)(
-    "fails the run on %s when it %s, and says where to look",
+    "goes back on %s to the version before one that %s, and fails the run",
     async (compute, version, says) => {
-      const { deps, azure, provision, workflow } = await project({
-        setFlags: [`compute=${compute}`],
-      });
-      await provision();
-      const { failed, log } = await deploy(
-        deps.paths.root,
-        await workflow(),
-        azure,
-        "nothing",
-        version,
-      );
+      const { run, now } = await app(compute);
+      expect((await run("good")).failed).toBe(false);
+      const { failed, log } = await run("bad", { version });
       expect(failed).toBe(true);
-      expect(log).toMatch(/^::error::/m);
+      expect(log).toMatch(/^::error title=The new version didn't start::/m);
       expect(log).toMatch(says);
+      expect(log).toMatch(/^::notice title=The version before it runs again::/m);
+      const runs =
+        compute === "app-service"
+          ? await now("serves")
+          : (await now("revisions")).slice(Number((await now("ready"))[0]) - 1);
+      expect(runs).toEqual([expect.stringMatching(/:good$/)]);
     },
   );
 
+  it.each(["container-apps", "app-service"])(
+    "has nothing to go back to when the first deploy on %s fails, and says so",
+    async (compute) => {
+      const { run, now } = await app(compute);
+      const { failed, log } = await run("bad", { version: "never starts" });
+      expect(failed).toBe(true);
+      expect(log).toMatch(/::error title=No version ran before it::.*until a deploy works/);
+      const kept = await now(compute === "app-service" ? "serves" : "revisions");
+      expect(kept.at(-1)).toMatch(/:bad$/);
+      // The next good one isn't in its way.
+      expect((await run("good")).failed).toBe(false);
+    },
+  );
+
+  it("says so when the version before it doesn't answer either", async () => {
+    for (const compute of ["container-apps", "app-service"]) {
+      const { run } = await app(compute);
+      await run("bad1", { version: "errors" });
+      const { log } = await run("bad2", { version: "errors" });
+      expect(log, compute).toMatch(/::error title=The app is down::.*until a deploy works/);
+    }
+  });
+
+  it("goes back too when the run is cancelled with the app stopped", async () => {
+    const { run, now } = await app("app-service");
+    await run("good");
+    const { failed, log } = await run("next", { cancelled: true });
+    expect(failed).toBe(true);
+    expect(log).toMatch(/The version before it runs again/);
+    expect(await now("serves")).toEqual([expect.stringMatching(/:good$/)]);
+  });
+
+  it("doesn't take the old version for the new one when it goes on after the stop", async () => {
+    const { run, now } = await app("app-service");
+    for (const before of [undefined, "good"]) {
+      if (before !== undefined) expect((await run(before)).failed).toBe(false);
+      const { failed, log, ...rest } = await run("next", { goesOn: true });
+      expect(failed).toBe(true);
+      expect(log).toMatch(/::error title=The old version didn't stop::/);
+      // And the app isn't left stopped.
+      expect(askedOf({ failed, log, ...rest }, "webapp").at(-1)).toBe("start");
+      expect((await now("serves"))[0]).toMatch(before === undefined ? /:next$/ : /:good$/);
+    }
+  });
+
   it("passes on App Service only with an answer from after the old version was stopped", async () => {
-    const { deps, azure, provision, workflow } = await project({
-      setFlags: ["compute=app-service"],
-    });
-    await provision();
-    const { calls, failed, log } = await deploy(deps.paths.root, await workflow(), azure);
-    expect(failed, log).toBe(false);
-    const done = calls.filter(([first]) => first === "webapp").map((call) => call.slice(1, 3));
-    expect(done.map((call) => call.filter((word) => !word.startsWith("--")).join(" "))).toEqual([
-      "config appsettings",
-      "config container",
+    const { run } = await app("app-service");
+    const deployed = await run("good");
+    expect(deployed.failed, deployed.log).toBe(false);
+    expect(askedOf(deployed, "webapp")).toEqual([
+      "config appsettings list",
+      "config show",
+      "config appsettings set",
+      "config container set",
       "show",
       "stop",
       "start",
     ]);
+  });
+
+  it("asks the new version itself on Container Apps, which also wakes one that sleeps", async () => {
+    const { run } = await app("container-apps");
+    const deployed = await run("good");
+    expect(deployed.failed, deployed.log).toBe(false);
+    expect(deployed.asked.length).toBeGreaterThan(0);
+    for (const url of deployed.asked) expect(url).toBe("https://shop--2.example.azure/api/health");
   });
 
   it("reads its values from the Key Vault again on App Service, whatever was deployed before", async () => {

@@ -1,5 +1,6 @@
 /** What gives an app on Azure its settings, its registry and its connections (issue #540). */
 import {
+  type AzurePreset,
   type AzureTarget,
   POSTGRES_EXTENSIONS,
   type ProjectFacts,
@@ -26,12 +27,12 @@ function design(services: string[], sets: string[] = []) {
   return applyAzureOverrides(target, sets).target;
 }
 
-function designed(services: string[]) {
+function designed(services: string[], preset: AzurePreset = "lean") {
   const facts = { services: services.map((kind) => ({ kind, evidence: ["dependency"] })) };
   return designAzureTarget({
     facts: facts as unknown as ProjectFacts,
     requirements: { region: "us-east", dnsProvider: "none" } as unknown as Requirements,
-    preset: "lean",
+    preset,
   });
 }
 
@@ -46,6 +47,8 @@ function files(target: AzureTarget, extra: object = {}): Record<string, string> 
   });
   return Object.fromEntries((rendered ?? []).map(({ path, content }) => [path, content]));
 }
+
+const ON_CONTAINER_APPS = ["compute=container-apps"];
 
 const workflow = (target: AzureTarget, extra: object = {}) =>
   AZURE_MANAGED_PROVIDER.renderWorkflow?.({
@@ -85,7 +88,7 @@ describe("the services an app on Azure is connected to (#540)", () => {
 
 describe("the infrastructure of an app on Azure (#540)", () => {
   it("has a registry of the app's own, priced, which the deploy writes and the app reads", () => {
-    const target = design([]);
+    const target = design([], ON_CONTAINER_APPS);
     expect(target.components.registry).toMatchObject({
       service: "container-registry",
       monthlyCostUsd: AZURE_UNIT_RATES_USD.containerRegistryBasicMonthly,
@@ -181,12 +184,31 @@ describe("the infrastructure of an app on Azure (#540)", () => {
 
   it("leaves to the deploys what they set, and nothing else", () => {
     // One line: `opscrew drift` reads it there.
-    expect(files(design([]))["compute.tf"]).toContain(
+    expect(files(design([], ON_CONTAINER_APPS))["compute.tf"]).toContain(
       "    ignore_changes = [secret, template[0].container[0].env, template[0].container[0].image]\n",
     );
     expect(files(design([], ["compute=app-service"]))["compute.tf"]).toContain(
       "    ignore_changes = [app_settings, site_config[0].application_stack]\n",
     );
+  });
+
+  it("asks a new version on Container Apps whether it listens before anybody gets it", () => {
+    const { "compute.tf": compute = "" } = files(design([], ON_CONTAINER_APPS));
+    for (const probe of ["startup_probe", "readiness_probe"]) {
+      expect(compute).toMatch(
+        new RegExp(`\\n {6}${probe} \\{\\s+transport\\s+= "TCP"\\s+port\\s+= var\\.container_port`),
+      );
+    }
+    expect(compute).not.toMatch(/ignore_changes.*probe/);
+  });
+
+  it("keeps what an App Service app writes where `opscrew logs` reads it", () => {
+    const { "compute.tf": compute = "" } = files(design([], ["compute=app-service"]));
+    expect(compute).toMatch(
+      /"azurerm_monitor_diagnostic_setting" "app" \{[^}]+target_resource_id\s+= azurerm_linux_web_app\.app\.id/,
+    );
+    expect(compute).toMatch(/category = "AppServiceConsoleLogs"/);
+    expect(files(design([], ON_CONTAINER_APPS))["compute.tf"]).not.toContain("diagnostic_setting");
   });
 
   it("gives a server a name of its own at Azure and only its web ports, with nothing on it", () => {
@@ -218,13 +240,14 @@ describe("the infrastructure of an app on Azure (#540)", () => {
 describe("the price of an app on Azure (#540)", () => {
   /** What Azure bills a month beside the app, the database, the cache and the storage themselves. */
   const PRIVATE_ADDRESS = 7.3 + 0.5;
-  const SHARED = 5 + 0.5 + 2;
+  const SHARED = 5.07 + 0.5 + 2;
 
   it.each([
     // The load balancer and the two addresses of an environment in the app's own network.
     ["container-apps", 8 + 25.55],
-    ["app-service", 13],
-    ["vm-compose", 11],
+    ["app-service", 12.41],
+    // The server, its disk and its address.
+    ["vm-compose", 6.86 + 1.54 + 3.65],
   ])("has every part of the private network, on %s", (compute, app) => {
     const total = (services: string[], sets: string[] = []) => {
       const { components } = design(services, [`compute=${compute}`, ...sets]);
@@ -232,24 +255,75 @@ describe("the price of an app on Azure (#540)", () => {
     };
     expect(total([])).toBeCloseTo(app + SHARED);
     const all = ["postgres", "redis", "s3"];
-    const priced = app + SHARED + (15 + 0.5) + (12 + PRIVATE_ADDRESS) + (1 + PRIVATE_ADDRESS);
+    const priced = app + SHARED + (16.09 + 0.5) + (11.68 + PRIVATE_ADDRESS) + (1 + PRIVATE_ADDRESS);
     expect(total(all)).toBeCloseTo(priced);
     // A setting that costs nothing changes nothing, and one that does counts.
     expect(total(all, ["cache.sku=Balanced_B0", "storage.publicAccess=false"])).toBeCloseTo(priced);
     expect(total(all, ["cache.highAvailability=true", "storage.replication=GRS"])).toBeCloseTo(
-      priced + 12 + 1,
+      priced + 11.68 + 1,
     );
   });
 
   it("is said to have the parts that come with Container Apps, and only there", () => {
-    const why = (sets: string[]) => design([], sets).components.compute?.why;
-    expect(why([])).toMatch(/\$26 a month.*load balancer/);
-    expect(why(["compute=app-service"])).not.toMatch(/load balancer|Container Apps/);
+    const why = (preset: AzurePreset) => designed([], preset).target.components.compute?.why;
+    expect(why("balanced")).toMatch(/\$26 a month.*load balancer/);
+    expect(why("lean")).not.toMatch(/load balancer|Container Apps/);
+  });
+
+  it("is lowest on App Service, and balanced has no gap at a deploy", () => {
+    const [lean, balanced] = (["lean", "balanced"] as const).map(
+      (preset) => designed(["postgres"], preset).target,
+    );
+    expect(lean).toMatchObject({
+      compute: "app-service",
+      components: {
+        compute: { service: "app-service", monthlyCostUsd: 12.41, config: { sku: "B1" } },
+      },
+    });
+    expect(lean?.components.compute?.why).toMatch(/each deploy.*a minute or two/i);
+    expect(balanced?.compute).toBe("container-apps");
+    expect(balanced?.components.compute?.why).toMatch(/old version.*until the new one/);
+    expect(lean?.components.edge?.why).not.toContain("Container Apps");
+  });
+
+  it("is of the database that is built, with its storage", () => {
+    const { target } = designed(["postgres"], "balanced");
+    const price = (sets: string[]) =>
+      applyAzureOverrides(target, sets).target.components.database?.monthlyCostUsd;
+    expect(files(target)["database.tf"]).toMatch(/sku_name\s+= "B_Standard_B2s"/);
+    expect(price([])).toBeCloseTo(49.64 + 3.68 + 0.5);
+    expect(price(["database.sku=B_Standard_B2ms"])).toBeCloseTo(99.28 + 3.68 + 0.5);
+    expect(price(["database.sku=GP_Standard_D2ds_v5"])).toBeCloseTo(129.94 + 3.68 + 0.5);
+  });
+
+  it("is the same in an alternative as after choosing it", () => {
+    for (const preset of ["lean", "balanced", "production-ha"] as const) {
+      const { target } = designed([], preset);
+      const { alternatives = [] } = target.components.compute ?? {};
+      expect(alternatives.length).toBeGreaterThan(0);
+      for (const { service, monthlyCostUsd } of alternatives) {
+        const { components } = applyAzureOverrides(target, [`compute=${service}`]).target;
+        expect(components.compute?.monthlyCostUsd, `${preset} ${service}`).toBe(monthlyCostUsd);
+      }
+    }
+    const larger = design([], ["compute.sku=P0v3"]).components.compute;
+    expect(larger?.monthlyCostUsd).toBe(56.58);
+  });
+
+  it("comes with the settings of the compute that is chosen", () => {
+    const config = (...sets: string[]) => design([], sets).components.compute?.config;
+    const own = { minReplicas: 0, maxReplicas: 3, cpu: 0.5, memoryGb: 1 };
+    expect(config("compute=container-apps")).toEqual(own);
+    expect(config("compute.service=container-apps")).toEqual(own);
+    // What was given stays, in either order.
+    expect(config("compute.cpu=1", "compute=container-apps")).toEqual({ ...own, cpu: 1 });
+    expect(config("compute=container-apps", "compute.cpu=1")).toEqual({ ...own, cpu: 1 });
+    expect(config("compute=container-apps", "compute=app-service")).toEqual({ sku: "B1" });
   });
 
   it("is the other region's when the region is chosen", () => {
     const there = design(["redis"], ["region=westeurope"]).components;
-    expect(there.cache?.monthlyCostUsd).toBeCloseTo((12 + PRIVATE_ADDRESS) * 1.08);
+    expect(there.cache?.monthlyCostUsd).toBeCloseTo((11.68 + PRIVATE_ADDRESS) * 1.08);
   });
 });
 

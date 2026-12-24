@@ -101,7 +101,7 @@ CMD mkdir -p /site && echo here >/site/index.html && httpd -p "$PORT" -h /site &
   afterAll(async () => {
     if (dir === "") return;
     await compose("down", "--volumes");
-    await run("docker", ["image", "rm", "--force", IMAGE, CRASHES]);
+    await run("docker", ["image", "rm", "--force", IMAGE, CRASHES, "opscrew-app:good"]);
     await rm(dir, { recursive: true, force: true });
   }, 120_000);
 
@@ -130,7 +130,7 @@ CMD mkdir -p /site && echo here >/site/index.html && httpd -p "$PORT" -h /site &
     expect(await started()).toBe(before);
   });
 
-  it("is a finished deploy only with an app that answers and goes on", async () => {
+  it("is a finished deploy only with an app that answers and goes on, or the version before it runs again", async () => {
     let script = withOwnPorts(await serverScript({ healthPath: "/not-there" }));
     for (const [from, to] of [
       ["/opt/opscrew", path.join(dir, "opscrew")],
@@ -157,11 +157,24 @@ CMD mkdir -p /site && echo here >/site/index.html && httpd -p "$PORT" -h /site &
         ({ stdout, stderr }) => stdout + stderr,
         ({ stdout, stderr }: { stdout: string; stderr: string }) => `failed: ${stdout}${stderr}`,
       );
+    const alone = await deploy(CRASHES);
+    expect(alone).toMatch(/^failed: /);
+    expect(alone).not.toContain("opscrew-ready");
+    expect(alone).toMatch(/No version ran before it, so the app is down until a deploy works/);
     // "Not found" is an answer of the app too.
     expect(await deploy(IMAGE)).toContain("opscrew-ready 7-1");
-    const said = await deploy(CRASHES);
-    expect(said).toMatch(/^failed: /);
-    expect(said).not.toContain("opscrew-ready");
-    expect(said).toMatch(/OpsCrew: The app didn't .*the app is down until a deploy works/);
+    for (let again = 0; again < 2; again++) {
+      const said = await deploy(CRASHES);
+      expect(said).toMatch(/^failed: /);
+      expect(said).not.toContain("opscrew-ready");
+      expect(said).toMatch(/The new version didn't .*The version before it runs again/s);
+      const { stdout } = await run("docker", [
+        "inspect",
+        "--format",
+        "{{.Config.Image}} {{.State.Status}}",
+        "opscrew-app-1",
+      ]);
+      expect(stdout.trim()).toBe("opscrew-app:good running");
+    }
   }, 300_000);
 });

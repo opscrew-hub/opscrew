@@ -130,6 +130,16 @@ export class FakeResourceManager {
     return done === undefined ? undefined : found(done);
   }
 
+  /** The kinds of checks that the Container App has. */
+  probes(): string[] {
+    return [...this.#resources.values()]
+      .filter(({ path }) => kindOf(path).type === "microsoft.app/containerapps")
+      .flatMap(({ body }) => at(body, "properties", "template", "containers") as Json[])
+      .flatMap(({ probes }) => (probes ?? []) as { type: string }[])
+      .map(({ type }) => type)
+      .sort();
+  }
+
   /** The app's first deploy, as its workflow changes what the plan made. */
   deploy(image: string): void {
     for (const { path, body } of this.#resources.values()) {

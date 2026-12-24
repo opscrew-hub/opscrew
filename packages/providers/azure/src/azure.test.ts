@@ -65,7 +65,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       preset: "lean",
     });
     expect(lean.target.region).toBe("westeurope");
-    expect(lean.target.compute).toBe("container-apps");
+    expect(lean.target.compute).toBe("app-service");
     expect(lean.target.components.network?.config.natGateway).toBe(false);
     expect(lean.target.components.cache?.service).toBe("managed-redis");
     expect(lean.target.components.edge?.service).toBe("cloudflare-edge");
@@ -92,11 +92,11 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       preset: "lean",
     });
     const res = applyAzureOverrides(target, [
-      "compute=app-service",
+      "compute=container-apps",
       "observability.logsRetentionDays=60",
     ]);
-    expect(res.target.compute).toBe("app-service");
-    expect(res.target.components.compute?.service).toBe("app-service");
+    expect(res.target.compute).toBe("container-apps");
+    expect(res.target.components.compute?.service).toBe("container-apps");
     expect(res.target.observability.logsRetentionDays).toBe(60);
     expect(res.deltaMonthlyUsd).not.toBe(0);
 

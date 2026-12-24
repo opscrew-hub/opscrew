@@ -36,6 +36,7 @@ import type { PhaseDeps } from "../context";
 import type { DriftReport } from "../drift";
 import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
+import { writeManagedState } from "../testing/managed-cloud";
 import {
   planAzureRetarget,
   runAzureAdvise,
@@ -466,6 +467,68 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       ]);
     });
 
+    it("leaves a deployed app on its compute and its database, and moves one that isn't there", async () => {
+      const { deps } = await setUp();
+      const design = async (preset: string, ...setFlags: string[]) => {
+        const optionId = `azure-${preset}`;
+        const done = await runAzureDesign(deps, {
+          optionId,
+          setFlags,
+          allowWorkspaceFallback: true,
+        });
+        const { compute, choices, components } = done.target;
+        return { compute, choices, sku: components.database?.config.sku, lines: done.lines };
+      };
+      /** The plan as OpsCrew's own choice was before, listed (`[]`) or from before it was. */
+      const before = async (preset: string, choices: string[] | undefined) => {
+        const old = ["compute=container-apps"];
+        if (preset === "balanced") old.push("database.sku=B_Standard_B2ms");
+        await design(preset, ...old);
+        const plan = await readArtifact("plan", deps.paths.files.plan);
+        if (plan.target.provider !== "azure") throw new Error("not Azure's plan");
+        const { choices: _choices, ...target } = plan.target;
+        const listed = choices === undefined ? {} : { choices };
+        await writeArtifact("plan", deps.paths.files.plan, {
+          ...plan,
+          target: { ...target, ...listed },
+        });
+        return plan;
+      };
+      for (const listed of [undefined, []]) {
+        await before("lean", listed);
+        expect(await design("lean")).toMatchObject({ compute: "app-service", choices: [] });
+        await before("balanced", listed);
+        expect(await design("balanced")).toMatchObject({ sku: "B_Standard_B2s", choices: [] });
+      }
+
+      await writeManagedState(deps, await before("lean", undefined));
+      for (const listed of [undefined, []]) {
+        await before("lean", listed);
+        const kept = await design("lean");
+        const choices = ["compute=container-apps"];
+        expect(kept).toMatchObject({ compute: "container-apps", choices });
+        expect(kept.lines.join("\n")).toMatch(
+          /The app is deployed on container-apps.*--set compute=app-service.*another address/,
+        );
+        expect(await design("lean")).toMatchObject({ compute: "container-apps", choices });
+        expect(await design("lean", "compute=app-service")).toMatchObject({
+          compute: "app-service",
+          choices: ["compute=app-service"],
+        });
+
+        await before("balanced", listed);
+        const database = await design("balanced");
+        expect(database).toMatchObject({
+          sku: "B_Standard_B2ms",
+          choices: ["database.sku=B_Standard_B2ms"],
+        });
+        expect(database.lines.join("\n")).toMatch(/--set database\.sku=B_Standard_B2s/);
+        // Another option is a choice of its own.
+        await before("balanced", listed);
+        expect(await design("lean")).toMatchObject({ compute: "app-service" });
+      }
+    });
+
     it("takes the declared file's extensions over the kept ones", async () => {
       const { design } = await setUp();
       await design(["database.extensions=vector"]);
@@ -582,6 +645,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     const { deps, audit, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
       allowWorkspaceFallback: true,
     });
     const engine = fakeEngine({
@@ -851,6 +915,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     const { deps, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
       allowWorkspaceFallback: true,
     });
     const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
@@ -1158,6 +1223,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     const { deps, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
+      setFlags: ["compute=container-apps"],
       allowWorkspaceFallback: true,
     });
     const infraDir = path.join(root, designed.plan.infra.dir);

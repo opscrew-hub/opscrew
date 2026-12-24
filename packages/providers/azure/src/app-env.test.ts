@@ -29,8 +29,10 @@ const requirements = {
 } as unknown as Requirements;
 
 const target = (sets: string[] = []) =>
-  applyAzureOverrides(designAzureTarget({ facts, requirements, preset: "lean" }).target, sets)
-    .target;
+  applyAzureOverrides(designAzureTarget({ facts, requirements, preset: "lean" }).target, [
+    "compute=container-apps",
+    ...sets,
+  ]).target;
 
 function compute(
   t: ReturnType<typeof target>,

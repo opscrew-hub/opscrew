@@ -340,6 +340,10 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       expect(differences(second.planJson)).toEqual([]);
       expect(second.changes).toEqual([]);
       expect(unanswered).toEqual([]);
+      // The deploy left the checks as the infrastructure has them.
+      expect(azure.probes()).toEqual(
+        variant.compute === "container-apps" ? ["Readiness", "Startup"] : [],
+      );
     },
     1_500_000,
   );
