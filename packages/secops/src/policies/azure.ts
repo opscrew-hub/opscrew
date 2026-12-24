@@ -119,8 +119,6 @@ function checkRbac(resources: readonly PlannedResourceJson[]): PolicyResult[] {
   const out: PolicyResult[] = [];
   for (const r of resources) {
     if (r.type !== "azurerm_role_assignment") continue;
-    const unknownRole =
-      r.unknown?.role_definition_name === true || r.unknown?.role_definition_id === true;
     const unknownScope = r.unknown?.scope === true;
     const roleName =
       typeof r.values.role_definition_name === "string" ? r.values.role_definition_name.trim() : "";
@@ -129,6 +127,11 @@ function checkRbac(resources: readonly PlannedResourceJson[]): PolicyResult[] {
         ? r.values.role_definition_id.toLowerCase()
         : "";
     const scope = typeof r.values.scope === "string" ? r.values.scope : "";
+    // The provider works out the id of a role that is given by its name, so a new assignment's is
+    // unknown at plan time.
+    const unknownRole =
+      r.unknown?.role_definition_name === true ||
+      (r.unknown?.role_definition_id === true && roleName === "");
     const isSubscriptionScope = /^\/subscriptions\/[^/]+\/?$/i.test(scope);
     const matchesDangerousGuid = DANGEROUS_ROLE_GUIDS.some((g) => roleId.includes(g));
     const isContributor =
@@ -174,8 +177,14 @@ function checkDatabasesAndCache(
       r.type === "azurerm_postgresql_flexible_server" ||
       r.type === "azurerm_mysql_flexible_server"
     ) {
-      const isUnknown = r.unknown?.public_network_access_enabled === true;
-      const isPrivate = !isUnknown && r.values.public_network_access_enabled === false;
+      // A MySQL server's setting is "Enabled" or "Disabled" since azurerm 5.
+      const setting =
+        r.type === "azurerm_mysql_flexible_server"
+          ? "public_network_access"
+          : "public_network_access_enabled";
+      const off = r.type === "azurerm_mysql_flexible_server" ? "Disabled" : false;
+      const isUnknown = r.unknown?.[setting] === true;
+      const isPrivate = !isUnknown && r.values[setting] === off;
       out.push(
         policy(
           "azure-db-private",
@@ -183,12 +192,12 @@ function checkDatabasesAndCache(
           "critical",
           isPrivate || allowPublicDb,
           isPrivate
-            ? `${r.address} sets public_network_access_enabled = false.`
+            ? `${r.address} sets ${setting} = ${String(off)}.`
             : allowPublicDb
               ? `${r.address} allows public access under a recorded guardrail exception.`
               : isUnknown
-                ? `${r.address} has unknown public_network_access_enabled at plan time (fail-closed).`
-                : `${r.address} sets public_network_access_enabled = ${String(r.values.public_network_access_enabled)} without a recorded guardrail exception.`,
+                ? `${r.address} has unknown ${setting} at plan time (fail-closed).`
+                : `${r.address} sets ${setting} = ${String(r.values[setting])} without a recorded guardrail exception.`,
           r.address,
         ),
       );
