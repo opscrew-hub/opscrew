@@ -24,7 +24,7 @@ import {
 import { type Document, isMap, isSeq, type Node, parseDocument, YAMLSeq } from "yaml";
 import type { PhaseDeps } from "../context";
 import { settingName, settingPointer } from "./command";
-import type { GameSetting, GameSettingsList } from "./list";
+import { type GameSetting, type GameSettingsList, listedGameSettings } from "./list";
 
 /** What a grant changed. */
 export interface GameSettingsGrant {
@@ -54,6 +54,8 @@ export interface GrantGameSettingsOptions {
   readonly list: GameSettingsList;
   /** The pointers to grant, with or without their leading `/`, a name without a value among them, or every listed setting. */
   readonly allow: readonly string[] | "all";
+  /** With `all`: the names without a value too, when the list may show them. */
+  readonly showEmpty?: boolean;
   /** ` --app …` and ` --env …` for the commands to run next. */
   readonly flag?: string;
 }
@@ -192,10 +194,10 @@ async function placeOf(
 
 /** The settings `allow` names in `list`, or why one can't be granted. */
 function chosen(
-  { path, list, allow }: GrantGameSettingsOptions,
+  { path, list, allow, showEmpty = false }: GrantGameSettingsOptions,
   redact: (text: string) => string,
 ): readonly GameSetting[] | GameSettingsGrantRefusal {
-  if (allow === "all") return list.settings;
+  if (allow === "all") return listedGameSettings(list, showEmpty);
   const wanted = [...new Set(allow.map(settingPointer))];
   const all = [...list.settings, ...list.withoutValue.values()];
   const missing = wanted.filter((one) => !all.some(({ pointer }) => pointer === one));

@@ -450,6 +450,7 @@ interface GameSettingsFlags extends AppEnvFlags {
   format?: GameConfigFormat;
   allow?: string[];
   allowAll?: boolean;
+  showEmpty?: boolean;
   json?: boolean;
 }
 
@@ -457,8 +458,12 @@ const SETTINGS_HELP = [
   "",
   "Without a file it lists the files that could hold settings. With one it lists the settings in it,",
   "by name and type; it never shows a value, and it only counts names and values that look like",
-  "secrets, and names without a value, which --allow still takes. It reads the file on the game's",
-  "server and changes nothing there.",
+  "secrets. It reads the file on the game's server and changes nothing there.",
+  "",
+  "Names without a value are only counted too, and --allow takes one you know. --show-empty lists",
+  "them, and --allow-all then takes them as well. Such a word can be part of a text that isn't a",
+  "setting, so allow only those the game has. A file without a block, such as a .properties file,",
+  "needs --format with it.",
   "",
   "--allow writes the chosen settings into opscrew/declared.yaml (for a game in Docker,",
   "opscrew/plan.yaml). They take effect with the next plan you approve.",
@@ -477,6 +482,7 @@ function settingsProblem(file: string | undefined, flags: GameSettingsFlags): st
     ...(flags.format === undefined ? [] : ["--format"]),
     ...(allow ? ["--allow"] : []),
     ...(flags.allowAll === true ? ["--allow-all"] : []),
+    ...(flags.showEmpty === true ? ["--show-empty"] : []),
   ];
   return file === undefined && named.length > 0
     ? `${named[0]} is about one file. Name the file too, right after \`opscrew game settings\`.`
@@ -506,7 +512,11 @@ function registerSettings(game: Command, ctx: CliContext): void {
       "Let the dashboard edit this setting, named as the list names it (such as ServerSettings/ServerPVE); repeat it for more",
       collect,
     )
-    .option("--allow-all", "Let the dashboard edit every listed setting with a value")
+    .option("--allow-all", "Let the dashboard edit every listed setting")
+    .option(
+      "--show-empty",
+      "List the names without a value too; such a word can be part of a text that isn't a setting",
+    )
     .option("--json", "Print the list, or why there is none, as JSON");
   addEnvOption(settings)
     .addHelpText("after", SETTINGS_HELP)
@@ -532,6 +542,7 @@ function registerSettings(game: Command, ctx: CliContext): void {
           ...(flags.root === undefined ? {} : { root: flags.root }),
           ...(flags.format === undefined ? {} : { format: flags.format }),
           ...(allow === undefined ? {} : { allow }),
+          showEmpty: flags.showEmpty === true,
           ...(services === undefined ? {} : { services }),
           flag,
         });

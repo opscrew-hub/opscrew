@@ -692,8 +692,8 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   keys/certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa`, `id_ed25519`,
   `authorized_keys`), `.netrc`, `.git/`, `secrets/`, `opscrew/*`, and secret-shaped key names
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
-  `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
-  are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
+  `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`,
+  except the word `BYPASS`) are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
   reads can't be granted, nor named as `buildMarkerPath`: anything in an `lgsm`, `config-lgsm`,
   `tmux`, `environment.d`, `systemd`, `user-tmpfiles.d`, `.config/containers`, `pip`, `.pip`, `gnupg`
   or `.gnupg` folder, `pip.conf`, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
@@ -875,7 +875,13 @@ npx opscrew game settings ShooterGame/Saved/Config/LinuxServer/GameUserSettings.
    secret are only counted, and so are lists and blocks. **A name without a value is only counted too**,
    because any stray word in a file, such as a password, looks the same. This is about `unturned`,
    `miniyaml` and `properties` files. To grant one you know, name it: `--allow Server/Use_FakeIP`. It
-   is granted as text, and `--allow-all` never picks it.
+   is granted as text.
+   - **`--show-empty`** lists those names too, marked `no value`. Such a word can be part of a text that
+     isn't a setting, so grant only the ones the game has. Names shaped like a secret stay hidden.
+   - It needs a file whose format is certain: something in it is in a block, or you pass `--format`. A
+     `.properties` file has no blocks, so it always needs `--format properties`.
+   - `--allow-all` takes these names only together with `--show-empty`. A plan grants at most 200
+     settings of one file, so for a longer list choose with `--allow`.
 3. **`--allow <setting>`** (repeat it for more) or **`--allow-all`** adds the chosen settings to your
    configuration by name, with their types. Write a setting as the list does, without the pointer's leading
    `/`: Git Bash on Windows makes a folder of the `/`. The form with it works in other shells. There is no grant for a whole file: a setting that a game's
@@ -906,7 +912,8 @@ When a file fits several formats that read it differently, the command names the
 reads the file and at least one setting in it is in a block, so a plain list of words is never taken for
 one. An OpenRA file whose blocks are nested by spaces may show as `yaml`: pass
 `--format miniyaml` for it. `--json` prints the list for programs. In an AI assistant, the MCP tool
-`opscrew_game_settings` gives the same list and never grants anything.
+`opscrew_game_settings` gives the same list and never grants anything; names without a value are only
+counted there.
 
 ### Files in the home folder
 

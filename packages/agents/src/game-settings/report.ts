@@ -4,11 +4,15 @@
  * (`specs/089-game-config-editor/contracts/game-settings.md`), and as text for people.
  */
 import { errorText, isUserFacingError, orText, plural } from "@opscrew/core";
-import type { GameConfigFormat, GameConfigRoot } from "@opscrew/plan-schema";
+import {
+  GAME_CONFIG_LIMITS,
+  type GameConfigFormat,
+  type GameConfigRoot,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandWord, settingName } from "./command";
 import { type GameSettingsGrant, type GameSettingsGrantRefusal, grantGameSettings } from "./grant";
-import { type GameSetting, gameConfigFormatsOf } from "./list";
+import { type GameSetting, gameConfigFormatsOf, listedGameSettings } from "./list";
 import {
   type GameSettingsFile,
   type GameSettingsRefusal,
@@ -27,13 +31,16 @@ export interface GameSettingsFilesReport {
   readonly hidden: number;
 }
 
+/** A setting of the report. `empty` marks a name without a value and is no part of the field. */
+export type ReportedGameSetting = GameSetting & { readonly empty?: true };
+
 export interface GameSettingsFileReport {
   readonly version: typeof GAME_SETTINGS_REPORT_VERSION;
   readonly file: { readonly root: GameConfigRoot; readonly path: string };
   readonly format: GameConfigFormat;
-  readonly settings: readonly GameSetting[];
+  readonly settings: readonly ReportedGameSetting[];
   readonly hidden: number;
-  /** How many names have no value. They are never named: any word in the file looks like one. */
+  /** How many names have no value. Any word in the file looks like one, so only `showEmpty` lists them. */
   readonly withoutValue: number;
   readonly unplaced: number;
   readonly granted?: {
@@ -66,6 +73,11 @@ export interface GameSettingsOptions {
   readonly format?: GameConfigFormat;
   /** The settings to grant, or every listed one. */
   readonly allow?: readonly string[] | "all";
+  /**
+   * List the names without a value too, when the file's format is certain. Only for a person in the
+   * terminal: a model gets their number.
+   */
+  readonly showEmpty?: boolean;
   /** ` --app …` and ` --env …` for the commands to run next. */
   readonly flag?: string;
   readonly services?: GameSettingsServices;
@@ -84,7 +96,7 @@ export async function gameSettings(
   deps: PhaseDeps,
   options: GameSettingsOptions = {},
 ): Promise<GameSettingsReport> {
-  const { path, root = "data", format, allow, flag, services } = options;
+  const { path, root = "data", format, allow, showEmpty = false, flag, services } = options;
   const shared = services === undefined ? {} : { services };
   if (path === undefined) {
     const files = await listGameSettingsFiles(deps, shared);
@@ -104,6 +116,7 @@ export async function gameSettings(
       root,
       list,
       allow,
+      showEmpty,
       ...(flag === undefined ? {} : { flag }),
     });
     if ("code" in result) return { version, error: result };
@@ -113,7 +126,9 @@ export async function gameSettings(
     version,
     file: { root, path },
     format: list.format,
-    settings: list.settings,
+    settings: listedGameSettings(list, showEmpty).map((one) =>
+      list.withoutValue.has(one.pointer) ? { ...one, empty: true as const } : one,
+    ),
     hidden: list.hidden,
     withoutValue: list.withoutValue.size,
     unplaced: list.unplaced,
@@ -123,8 +138,8 @@ export async function gameSettings(
   };
 }
 
-function typeText(setting: GameSetting): string {
-  const read = setting.access === "read" ? ", read only" : "";
+function typeText(setting: ReportedGameSetting): string {
+  const read = `${setting.access === "read" ? ", read only" : ""}${setting.empty ? ", no value" : ""}`;
   switch (setting.type) {
     case "string":
       return `text${read}`;
@@ -159,6 +174,9 @@ function fileCommand(
   return `opscrew game settings${flag} ${word}${root === "home" ? " --root home" : ""}`;
 }
 
+const listsEmpty = ({ settings }: GameSettingsFileReport): boolean =>
+  settings.some(({ empty }) => empty === true);
+
 /** What to run to grant some of a file's settings, or how to do it without a command. */
 function grantText(report: GameSettingsFileReport, flag: string): string[] {
   const { file, format, settings, withoutValue } = report;
@@ -168,10 +186,16 @@ function grantText(report: GameSettingsFileReport, flag: string): string[] {
       `OpsCrew prints no command for this file, because its name isn't safe in one. To let the dashboard edit a setting, ${BY_HAND}.`,
     ];
   }
+  const withEmpty = listsEmpty(report);
   // Read again without it, the file could be another format's.
-  const command = gameConfigFormatsOf(file.path).length > 1 ? `${base} --format ${format}` : base;
+  const named = withEmpty || gameConfigFormatsOf(file.path).length > 1;
+  const command = named ? `${base} --format ${format}` : base;
+  const all =
+    settings.length <= GAME_CONFIG_LIMITS.fieldsPerFile
+      ? `\`${command}${withEmpty ? " --show-empty" : ""} --allow-all\``
+      : undefined;
   const lines: string[] = [];
-  if (withoutValue > 0) {
+  if (withoutValue > 0 && !withEmpty) {
     lines.push(
       "To grant a name without a value, add --allow with the name you know, written as block/name.",
     );
@@ -184,9 +208,9 @@ function grantText(report: GameSettingsFileReport, flag: string): string[] {
   const example = words.find(({ access }) => access === "read-write") ?? words[0];
   if (example !== undefined) {
     lines.push(
-      `Let the dashboard edit one of them with \`${command} --allow ${example.word}\` (repeat --allow for more), or all with \`${command} --allow-all\`.`,
+      `Let the dashboard edit one of them with \`${command} --allow ${example.word}\` (repeat --allow for more)${all === undefined ? "" : `, or all with ${all}`}.`,
     );
-  } else lines.push(`Let the dashboard edit all of them with \`${command} --allow-all\`.`);
+  } else if (all !== undefined) lines.push(`Let the dashboard edit all of them with ${all}.`);
   const unsafe = settings.length - words.length;
   if (unsafe > 0) {
     lines.push(
@@ -232,7 +256,7 @@ export function renderGameSettings(report: GameSettingsReport, flag = ""): strin
       : []),
     ...(withoutValue > 0
       ? [
-          `${plural(withoutValue, "name")} without a value not shown: any stray word looks the same.`,
+          `${plural(withoutValue, "name")} without a value ${listsEmpty(report) ? "listed too" : `not shown (in the terminal, --show-empty --format ${format} lists ${withoutValue === 1 ? "it" : "them"})`}. Such a word can be part of a text that isn't a setting.`,
         ]
       : []),
     ...(unplaced > 0

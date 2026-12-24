@@ -35,12 +35,25 @@ export interface GameSettingsList {
   readonly hidden: number;
   /**
    * Names without a value, by pointer. Any stray word in the file looks like one, a password too, so
-   * no output holds more than their number; a grant takes one the user names.
+   * an output holds only their number, unless the user asks for them in the terminal
+   * ({@link listedGameSettings}); a grant takes one the user names.
    */
   readonly withoutValue: ReadonlyMap<string, GameSetting>;
+  /** True when the user gave the format, or something in the file is in a block. */
+  readonly certain: boolean;
   /** Lists, blocks and values no grant can name or the format can't place. */
   readonly unplaced: number;
 }
+
+/**
+ * The settings a command shows, and grants with `--allow-all`: those with a value, then with
+ * `showEmpty` the names without one, when the file's format is certain.
+ */
+export const listedGameSettings = (
+  { settings, withoutValue, certain }: GameSettingsList,
+  showEmpty: boolean,
+): readonly GameSetting[] =>
+  showEmpty && certain ? [...settings, ...withoutValue.values()] : settings;
 
 /** Why a file has no list. */
 export type GameSettingsIssue =
@@ -147,7 +160,11 @@ function settingOf(
 }
 
 /** The list of `values`. Of two pointers where one starts the other, a plan takes only one. */
-function settingsOf(values: readonly ListedValue[], format: GameConfigFormat): GameSettingsList {
+function settingsOf(
+  values: readonly ListedValue[],
+  format: GameConfigFormat,
+  given: boolean,
+): GameSettingsList {
   const found: {
     readonly setting: GameSetting;
     readonly compared: readonly string[];
@@ -183,6 +200,7 @@ function settingsOf(values: readonly ListedValue[], format: GameConfigFormat): G
     withoutValue: new Map(
       kept.filter(({ unset }) => unset).map(({ setting }) => [setting.pointer, setting]),
     ),
+    certain: given || kept.some(({ setting }) => IN_BLOCK.test(setting.pointer)),
     hidden,
     unplaced: unplaced + found.length - kept.length,
   };
@@ -214,7 +232,7 @@ export function listGameSettings(options: {
     const doc = adapter.parse(bytes);
     if (isGameConfigRefusal(doc)) refusals.push({ format: id, refusal: doc });
     else {
-      const list = settingsOf(listGameConfig(adapter, doc, CHECKS), id);
+      const list = settingsOf(listGameConfig(adapter, doc, CHECKS), id, format !== undefined);
       // What the format reads, only to compare it with another's.
       const reading = () => JSON.stringify([list.settings, adapter.read(doc, list.settings)]);
       lists.push({ list, reading });

@@ -67,7 +67,9 @@ describe("the commands in the text", () => {
     const counted = renderGameSettings(report([one("/slots")], { ...more, withoutValue: 2 }));
     expect(counted).toContain("2 names without a value not shown");
     expect(counted).toContain("--show-empty --format properties");
-    expect(commands(counted)).toContain("opscrew game settings a.properties --allow-all");
+    expect(commands(counted)).toContain(
+      "opscrew game settings a.properties --format properties --allow-all",
+    );
     const shown = renderGameSettings(
       report([one("/slots"), { ...one("/motd"), empty: true }], { ...more, withoutValue: 1 }),
     );
