@@ -450,20 +450,34 @@ function literal(value: unknown, indent: string): string {
 
 /**
  * `packages/contracts/src/generated/cloud-providers.ts`: the ids and a copy of the declarations.
- * `outgoingMail` is a list of its own: the declarations are bundled into programs that run on
- * servers, which would otherwise carry a mail server's texts they never use (103).
+ * `outgoingMail` is a list of its own, and so are the texts of `controllerToken`: the declarations
+ * are bundled into programs that run on servers, which would otherwise carry texts they never use,
+ * and change with each other wording (100, 103).
  */
 export function renderContractsList(declarations: readonly BuiltDeclaration[]): string {
   const ordered = inOrder(declarations);
-  const list = ordered.map(({ outgoingMail: _mail, ...declaration }) => declaration);
+  const list = ordered.map(({ outgoingMail: _mail, ...declaration }) =>
+    declaration.controllerToken === undefined
+      ? declaration
+      : { ...declaration, controllerToken: { envVars: declaration.controllerToken.envVars } },
+  );
   const mail = Object.fromEntries(
     ordered.flatMap(({ id, outgoingMail }) =>
       outgoingMail === undefined ? [] : [[id, outgoingMail]],
     ),
   );
+  const pools = Object.fromEntries(
+    ordered.flatMap(({ id, controllerToken: { place, setup } = {} }) =>
+      place === undefined && setup === undefined ? [] : [[id, { place, setup }]],
+    ),
+  );
   return [
     ...HEADER,
-    'import type { CloudProviderDeclaration, ProviderOutgoingMailDeclaration } from "../provider";',
+    "import type {",
+    "  CloudProviderDeclaration,",
+    "  ProviderControllerTokenDeclaration,",
+    "  ProviderOutgoingMailDeclaration,",
+    '} from "../provider";',
     "",
     "/** The built-in cloud server providers' ids, in their order. */",
     "export const CLOUD_PROVIDER_IDS = [",
@@ -476,15 +490,21 @@ export function renderContractsList(declarations: readonly BuiltDeclaration[]): 
     "/** A plain-data copy of each built-in cloud server provider's declaration, in order. */",
     "export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<",
     "  CloudProviderDeclaration<RegExp>,",
-    '  "outgoingMail"',
+    '  "controllerToken" | "outgoingMail"',
     "> & {",
     "  readonly id: CloudProviderId;",
+    '  readonly controllerToken?: Pick<ProviderControllerTokenDeclaration, "envVars">;',
     `})[] = ${literal(list, "")};`,
     "",
     "/** What each provider's pages say about mail leaving its servers (feature 103), by id. */",
     "export const CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<",
     "  Partial<Record<string, ProviderOutgoingMailDeclaration>>",
     `> = ${Object.keys(mail).length === 0 ? "{}" : literal(mail, "")};`,
+    "",
+    "/** What texts call the place of a pool at each provider, and how to make it (feature 100), by id. */",
+    "export const CLOUD_PROVIDER_POOL_TEXTS: Readonly<",
+    '  Partial<Record<string, Omit<ProviderControllerTokenDeclaration, "envVars">>>',
+    `> = ${Object.keys(pools).length === 0 ? "{}" : literal(pools, "")};`,
     "",
   ].join("\n");
 }
