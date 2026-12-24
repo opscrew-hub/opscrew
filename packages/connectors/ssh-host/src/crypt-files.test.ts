@@ -213,42 +213,46 @@ describe("renderUnlockScript and renderHeaderScript", () => {
   });
 });
 
+/** The unlock script on a server whose data is locked, or already `open`. */
+function unlockServer(open: boolean) {
+  const h = new ShellHarness();
+  const config = renderCryptConfig({ app: "shop", backing: "file", keyId: KEY_ID });
+  h.write("/etc/opscrew/crypt/shop.conf", h.rooted(config));
+  h.write("/srv/opscrew-crypt/shop.luks", "");
+  h.write("/srv/crypt/shop/.opscrew-crypt", `${cryptMarkerText("shop")}\n`);
+  h.write("/srv/apps/shop/compose.yaml", "");
+  h.write("/run/opscrew/unlocked/other", "");
+  if (open) h.write("/run/opscrew/unlocked/shop", "");
+  h.stub("stat", "echo '0 600'", { log: false });
+  h.stub("losetup", 'case "$1" in -j) echo "/dev/loop1: x" ;; esac', { log: false });
+  h.stub("cryptsetup", "cat > /dev/null", { log: false });
+  h.stub("mountpoint", "exit 0", { log: false });
+  h.stub("mount", "exit 0", { log: false });
+  h.stub("systemctl", 'case "$1" in is-active) exit 3 ;; esac');
+  const script = renderUnlockScript()
+    .replaceAll('"/run/opscrew"', `"${h.posix("/run/opscrew")}"`)
+    .replace('[ -e "$MAPPER_DEV" ]', open ? "true" : "false")
+    .replace("set -eu\n", "set -eu\nset -- shop check\n");
+  return {
+    h,
+    unlock: () => {
+      h.clearCalls();
+      const run = h.run(script, "key\n");
+      expect(run).toMatchObject({ status: 0, stderr: "" });
+      return { said: run.stdout, calls: h.calls() };
+    },
+  };
+}
+
 describe.skipIf(!BASH_AVAILABLE)("the unlock script while something holds the app (100)", () => {
   let harness: ShellHarness | undefined;
   afterEach(() => harness?.dispose());
 
-  /** The script on a server whose data is locked, or already `open`. */
   function server(open: boolean) {
-    const h = new ShellHarness();
-    harness = h;
-    const config = renderCryptConfig({ app: "shop", backing: "file", keyId: KEY_ID });
-    h.write("/etc/opscrew/crypt/shop.conf", h.rooted(config));
-    h.write("/srv/opscrew-crypt/shop.luks", "");
-    h.write("/srv/crypt/shop/.opscrew-crypt", `${cryptMarkerText("shop")}\n`);
-    h.write("/srv/apps/shop/compose.yaml", "");
-    h.write("/run/opscrew/unlocked/other", "");
-    if (open) h.write("/run/opscrew/unlocked/shop", "");
-    h.stub("stat", "echo '0 600'", { log: false });
-    h.stub("losetup", 'case "$1" in -j) echo "/dev/loop1: x" ;; esac', { log: false });
-    h.stub("cryptsetup", "cat > /dev/null", { log: false });
-    h.stub("mountpoint", "exit 0", { log: false });
-    h.stub("mount", "exit 0", { log: false });
-    h.stub("systemctl", 'case "$1" in is-active) exit 3 ;; esac');
-    const script = renderUnlockScript()
-      .replaceAll('"/run/opscrew"', `"${h.posix("/run/opscrew")}"`)
-      .replace('[ -e "$MAPPER_DEV" ]', open ? "true" : "false")
-      .replace("set -eu\n", "set -eu\nset -- shop check\n");
-    return {
-      h,
-      unlock: () => {
-        h.clearCalls();
-        const run = h.run(script, "key\n");
-        expect(run).toMatchObject({ status: 0, stderr: "" });
-        return { said: run.stdout, calls: h.calls() };
-      },
-    };
+    const made = unlockServer(open);
+    harness = made.h;
+    return made;
   }
-
   it.each([false, true])("opens the data and starts nothing (open already: %s)", (open) => {
     const { h, unlock } = server(open);
     for (const [line, who] of [
@@ -273,6 +277,21 @@ describe.skipIf(!BASH_AVAILABLE)("the unlock script while something holds the ap
       said: "",
       calls: expect.arrayContaining(["systemctl start opscrew-crypt-shop.service"]),
     });
+  });
+});
+
+describe.skipIf(!BASH_AVAILABLE)("the unlock script before the encrypted deploy (#536)", () => {
+  it.each([false, true])("starts the app, which uses the volume (open already: %s)", (open) => {
+    const { h, unlock } = unlockServer(open);
+    try {
+      h.write("/srv/apps/shop/.snapshots/.held", "encryption 2026-12-24T10:00:00Z\n");
+      expect(unlock()).toEqual({
+        said: "",
+        calls: expect.arrayContaining(["systemctl start opscrew-crypt-shop.service"]),
+      });
+    } finally {
+      h.dispose();
+    }
   });
 });
 

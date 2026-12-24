@@ -15,7 +15,14 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
-import { ensureDataKey, readDataKey } from "./data-encryption";
+import {
+  DATA_KEY_SECRET_NAME,
+  ensureDataKey,
+  ensureUnlockKey,
+  keepsUnlockKey,
+  readDataKey,
+  UNLOCK_SSH_KEY_SECRET_NAME,
+} from "./data-encryption";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
 
 const APPLY = /opscrew-host: \S*apply/;
@@ -168,7 +175,19 @@ async function server(
     expect(github.secrets.size).toBe(0);
     expect([...github.environments.values()].flatMap((secrets) => [...secrets])).toEqual([]);
   };
-  return { deps, handler, answers, state, ran, input, local, applied, moves, expectOnlyRead };
+  return {
+    deps,
+    handler,
+    answers,
+    state,
+    ran,
+    github,
+    input,
+    local,
+    applied,
+    moves,
+    expectOnlyRead,
+  };
 }
 
 const isMove = (request: ApprovalRequest) => request.confirmPhrase === "shop-encrypt";
@@ -276,6 +295,8 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
     s.state.bytes += 9_000_000;
     await dataEncryptionStep(s.deps, s.local);
     expect(s.handler.requests.find(isMove)?.planHash).toBe(shown.move?.planHash);
+    // What has to come next is said before it is approved.
+    expect(s.handler.requests.find(isMove)?.details).toContain("Merge the pull request");
   });
 
   it("changes nothing when both places hold data, and says how to go on with either", async () => {
@@ -442,6 +463,70 @@ describe("turning encryption off (#536)", () => {
     expect(s.moves()).toHaveLength(1);
     // The probe looks for what such a move leaves last.
     expect(s.ran.some((text) => text.includes("/srv/apps/shop/.crypt-move"))).toBe(true);
+  });
+});
+
+describe("what could still open a volume that is gone (#536)", () => {
+  /** A server without a container, and a computer that still keeps the unlock key. */
+  async function left(over: Parameters<typeof server>[1] = {}) {
+    const s = await server(plain, over);
+    await ensureUnlockKey(s.deps);
+    const secrets = new Map([
+      [DATA_KEY_SECRET_NAME, "key"],
+      [UNLOCK_SSH_KEY_SECRET_NAME, "key"],
+    ]);
+    s.github.environments.set("production", secrets);
+    return { ...s, secrets };
+  }
+
+  it("is taken away in the next run, and then never asked about again", async () => {
+    const s = await left();
+    const shown = await dataEncryptionStep(s.deps, { ...s.input, planOnly: true });
+    expect(shown.hostPlans).toHaveLength(1);
+    expect(await keepsUnlockKey(s.deps)).toBe(true);
+    expect(s.secrets.size).toBe(2);
+
+    await dataEncryptionStep(s.deps, s.input);
+    expect(s.secrets.size).toBe(0);
+    expect(await keepsUnlockKey(s.deps)).toBe(false);
+
+    s.ran.length = 0;
+    expect((await dataEncryptionStep(s.deps, s.input)).hostPlans).toEqual([]);
+    expect(s.ran).toHaveLength(1);
+  });
+
+  it("stays on the list while GitHub doesn't delete the secrets, and stops no run", async () => {
+    const s = await left(ENCRYPTED);
+    const github = s.input.github;
+    if (github === undefined) throw new Error("no GitHub");
+    const failing = Object.assign(Object.create(s.github) as FakeGitHub, {
+      deleteEnvironmentSecret: async () => {
+        throw new Error("GitHub answered 503.");
+      },
+    });
+    const input = { ...s.input, github: { ...github, api: failing } };
+    expect((await dataEncryptionStep(s.deps, input)).move?.applied).toBe(true);
+    expect(await keepsUnlockKey(s.deps)).toBe(true);
+    // The container is gone by now, and the next run still tries.
+    expect(s.state.present).toBe(false);
+    await dataEncryptionStep(s.deps, input);
+    expect(await keepsUnlockKey(s.deps)).toBe(true);
+    await dataEncryptionStep(s.deps, s.input);
+    expect(s.secrets.size).toBe(0);
+    expect(await keepsUnlockKey(s.deps)).toBe(false);
+  });
+
+  it("keeps everything while the server can't say that no container is left", async () => {
+    const s = await left();
+    const services = {
+      remote: (host: string): RemoteExec => ({
+        host,
+        run: async () => ({ exitCode: 255, stdout: "", stderr: "" }),
+      }),
+    };
+    await dataEncryptionStep(s.deps, { ...s.input, services, beforeInfrastructure: true });
+    expect(await keepsUnlockKey(s.deps)).toBe(true);
+    expect(s.secrets.size).toBe(2);
   });
 });
 

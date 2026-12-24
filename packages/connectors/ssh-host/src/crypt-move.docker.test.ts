@@ -5,7 +5,9 @@
  * PostgreSQL 17 starts and preserves every row, then moves it back out with
  * `renderCryptMoveOutScript` and verifies PostgreSQL 17 starts and preserves every row. Each move is
  * killed on the way first (#536): both half way through the database's copy, and the move out once
- * more after it switched the app over. The app runs on and writes a row before each next run.
+ * more after it switched the app over. The app runs on and writes a row before each next run. The
+ * app's own proxy is in front, and sends its requests to `shop-app-2`, as after a deploy: it has to
+ * find the app after every move, and the next deploy has to work.
  *
  * The scripts run as on a server: in a privileged Ubuntu 24.04 container (a server's util-linux and
  * coreutils, not BusyBox's) with its own Docker, so the folders and volumes they move are the ones
@@ -36,6 +38,11 @@ function skipReason(): string | undefined {
     ? undefined
     : "no Docker engine for Linux containers is running";
 }
+
+/** The pinned images of an app's proxy and, for an app that answers, of BusyBox. */
+const KAMAL_PROXY =
+  "basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f";
+const BUSYBOX = "busybox:1.37";
 
 /** Ubuntu 24.04 (noble), the servers' release. */
 const UBUNTU =
@@ -71,7 +78,15 @@ describe.skipIf(reason !== undefined)("crypt-move with PostgreSQL 17 in Docker (
       interval: 2s
       timeout: 5s
       retries: 30
+  app:
+    image: ${BUSYBOX}
+    command: ["sh", "-c", "mkdir -p /www && echo served > /www/index.html && exec httpd -f -p 3000 -h /www"]
+  app-proxy:
+    image: ${KAMAL_PROXY}
+    volumes:
+      - kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy
 volumes:
+  kamal-proxy-config: {}
   uploads:${
     encrypted
       ? `
@@ -130,6 +145,16 @@ volumes:
           planCryptMoveOut({ app: "shop", backing: "file", items, composeYaml: oldCompose }).plan,
         );
 
+      // The move is taken back: this database is never healthy.
+      const badCompose = newCompose.replace(/test: .*\n/, 'test: ["CMD", "false"]\n');
+      const bad = planCryptMoveIn({
+        app: "shop",
+        backing: "file",
+        items: inPlan.items,
+        composeYaml: badCompose.replace("retries: 30", "retries: 2"),
+      });
+      writeFileSync(join(dir, "bad.yaml"), badCompose.replace("retries: 30", "retries: 2"));
+      writeFileSync(join(dir, "bad-in.sh"), renderCryptMoveInScript(bad.plan));
       writeFileSync(join(dir, "old.yaml"), oldCompose);
       writeFileSync(join(dir, "new.yaml"), newCompose);
       writeFileSync(join(dir, "move-in.sh"), renderCryptMoveInScript(inPlan));
@@ -173,6 +198,8 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 docker pull -q postgres:17-alpine
+docker pull -q ${BUSYBOX}
+docker pull -q ${KAMAL_PROXY}
 
 # The app's encrypted data, as \`apply\` leaves it: a LUKS2 file, opened and mounted with its marker.
 mkdir -p /srv/apps/shop /srv/data/shop/db ${MOUNT} "$(dirname ${LUKS_FILE})"
@@ -228,6 +255,23 @@ see() {
 app() {
   docker compose --project-directory /srv/apps/shop "$@"
 }
+# reach <name>: a request through the app's proxy.
+reach() {
+  tries=0
+  until [ "$(app exec -T db wget -q -T 3 -O - http://app-proxy/ 2>/dev/null)" = served ]; do
+    tries=$((tries + 1)); [ "$tries" -lt 20 ] || { echo "$1: the proxy found no app" >&2; app logs app-proxy >&2; exit 1; }
+    sleep 1
+  done
+  echo "REACHED $1 $(docker ps --filter label=com.docker.compose.service=app --format '{{.Names}}')"
+}
+# roll: a deploy starts a second copy, sends the requests there and removes the first.
+roll() {
+  old=$(docker ps --filter label=com.docker.compose.service=app --format '{{.Names}}')
+  app up -d --no-deps --no-recreate --scale app=2 app
+  new=$(docker ps --filter label=com.docker.compose.service=app --format '{{.Names}}' | grep -vxF "$old")
+  app exec -T app-proxy kamal-proxy deploy shop --target "$new:3000" --health-check-path /
+  docker rm -f "$old"
+}
 add_row() {
   app up -d --wait --wait-timeout 120
   app exec -T db psql -U postgres -d shop -c "INSERT INTO items VALUES ($1, 'written since');"
@@ -237,6 +281,13 @@ cp /t/old.yaml /srv/apps/shop/compose.yaml
 docker compose --project-directory /srv/apps/shop up -d --wait --wait-timeout 120
 docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -c "CREATE TABLE items (id int primary key, label text); INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');"
 docker compose --project-directory /srv/apps/shop exec -T db sh -c "printf 'named-vol-ok' > /var/lib/uploads/hello.txt"
+app exec -T app-proxy kamal-proxy deploy shop --target shop-app-1:3000 --health-check-path /
+roll
+reach BEFORE
+if base64 /t/bad.yaml | tr -d '\\n' | sh /t/bad-in.sh; then echo "the bad move went through" >&2; exit 1; fi
+reach TAKEN_BACK
+[ ! -e /srv/apps/shop/.snapshots/.held ] && echo "NOT_HELD=yes"
+roll
 cut_move move-in.sh new.yaml copy
 see CUT_IN out
 add_row 3
@@ -245,6 +296,15 @@ ROWS_IN=$(docker compose --project-directory /srv/apps/shop exec -T db psql -U p
 VOL_IN=$(docker compose --project-directory /srv/apps/shop exec -T db cat /var/lib/uploads/hello.txt)
 echo "ROWS_IN=$ROWS_IN VOL_IN=$VOL_IN"
 [ -f ${MOUNT}/data/db/PG_VERSION ] && [ ! -e /srv/data/shop/db ] && echo "MOVED_IN=yes"
+reach MOVED_IN
+echo "HELD $(cut -d ' ' -f 1 /srv/apps/shop/.snapshots/.held)"
+# Below the volume, where a deploy looks while it is locked.
+mkdir /mnt/below && mount --bind "$(dirname ${MOUNT})" /mnt/below
+echo "HELD_BELOW $(cat /mnt/below/shop/snapshots/.held)"
+if touch /mnt/below/shop/file 2>/dev/null; then echo "the mount point can be written" >&2; exit 1; fi
+umount /mnt/below
+roll
+reach DEPLOYED
 cut_move move-out.sh old.yaml copy
 see CUT_OUT in
 add_row 4
@@ -255,7 +315,10 @@ base64 /t/old.yaml | tr -d '\\n' | sh /t/finish-out.sh
 ROWS_OUT=$(docker compose --project-directory /srv/apps/shop exec -T db psql -U postgres -d shop -tAc "SELECT count(*) FROM items;")
 VOL_OUT=$(docker compose --project-directory /srv/apps/shop exec -T db cat /var/lib/uploads/hello.txt)
 echo "ROWS_OUT=$ROWS_OUT VOL_OUT=$VOL_OUT"
-[ -f /srv/data/shop/db/PG_VERSION ] && [ ! -e ${LUKS_FILE} ] && [ ! -e /dev/mapper/${MAPPER} ] && [ ! -e /srv/apps/shop/.crypt-move ] && echo "MOVED_OUT=yes"
+[ -f /srv/data/shop/db/PG_VERSION ] && [ ! -e ${LUKS_FILE} ] && [ ! -e /dev/mapper/${MAPPER} ] && [ ! -e /srv/apps/shop/.crypt-move ] && [ ! -e ${MOUNT} ] && [ ! -e /srv/apps/shop/.snapshots/.held ] && echo "MOVED_OUT=yes"
+reach MOVED_OUT
+roll
+reach DEPLOYED_OUT
 `;
       writeFileSync(join(dir, "driver.sh"), driver);
       // Pulled on its own, so its progress is not in the asserted run's output.
@@ -293,6 +356,17 @@ echo "ROWS_OUT=$ROWS_OUT VOL_OUT=$VOL_OUT"
       expect(run.stdout).toContain("CUT_SWITCHED: finish /srv/crypt/shop/data/db");
       expect(run.stdout).toContain("ROWS_IN=3 VOL_IN=named-vol-ok");
       expect(run.stdout).toContain("MOVED_IN=yes");
+      expect(run.stdout.match(/^REACHED .*$/gm)).toEqual([
+        "REACHED BEFORE shop-app-2",
+        "REACHED TAKEN_BACK shop-app-1",
+        "REACHED MOVED_IN shop-app-1",
+        "REACHED DEPLOYED shop-app-2",
+        "REACHED MOVED_OUT shop-app-1",
+        "REACHED DEPLOYED_OUT shop-app-2",
+      ]);
+      expect(run.stdout).toContain("NOT_HELD=yes");
+      expect(run.stdout).toContain("HELD encryption\n");
+      expect(run.stdout).toContain("HELD_BELOW encryption locked\n");
       expect(run.stdout).toContain("ROWS_OUT=5 VOL_OUT=named-vol-ok");
       expect(run.stdout).toContain("MOVED_OUT=yes");
     } finally {

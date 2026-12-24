@@ -279,6 +279,22 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
     expect(hashOf({ items: [{ ...db, destPath: "/srv/crypt/shop/data/db2" }] })).not.toBe(hashOf());
     expect(hashOf({ items: [db, { ...db, name: "cache" }] })).not.toBe(hashOf());
     expect(hashOf({ composeYaml: OLD_COMPOSE })).not.toBe(hashOf());
+    // What the move leaves behind is approved too.
+    const anonymous = [{ service: "db", path: "/var/cache/db" }];
+    expect(hashOf({ anonymous })).not.toBe(hashOf());
+  });
+
+  it("names the volumes without a name that it leaves behind", () => {
+    const input = {
+      app: "shop",
+      backing: "file" as const,
+      items: [],
+      anonymous: [{ service: "db", path: "/var/cache/db" }],
+      composeYaml: NEW_COMPOSE,
+    };
+    for (const { plan } of [planCryptMoveIn(input), planCryptMoveOut(input)]) {
+      expect(plan.summary).toMatch(/NOT moved: what db keeps in \/var\/cache\/db.*empty/);
+    }
   });
 
   it("enforces hash, typed confirmation, allowDestroy and compose SHA-256 in apply helpers", async () => {

@@ -28,7 +28,9 @@ import {
   DATA_ENCRYPTION_SOPS_KEPT_NOTE,
   DATA_KEY_SECRET_NAME,
   ensureDataKey,
+  ensureUnlockKey,
   headerBackupPath,
+  keepsUnlockKey,
   provisionDataEncryption,
   readDataKey,
   removeDataEncryption,
@@ -358,6 +360,7 @@ describe("provision/data-encryption (081, T8114)", () => {
     const deps = await createTestPhaseDeps({ approvalHandler: approver.handler });
     const plan = encryptedPlan();
     await ensureDataKey(deps, { randomBytes: () => FIXED_KEY_BYTES });
+    await ensureUnlockKey(deps);
     const { remote, commands } = makeFakeRemote("backing=file\nbackingPresent=yes\nmounted=yes\n");
     const github = makeFakeGitHub();
     github.environments.set(
@@ -406,6 +409,7 @@ describe("provision/data-encryption (081, T8114)", () => {
     expect(github.environments.get("production")?.has(DATA_KEY_SECRET_NAME)).toBe(false);
     expect(github.environments.get("production")?.has(UNLOCK_SSH_KEY_SECRET_NAME)).toBe(false);
     expect((await readDataKey(deps))?.key).toBe(FIXED_KEY_B64);
+    expect(await keepsUnlockKey(deps)).toBe(false);
   });
 
   it("lists the encrypted container and key on destroy and deletes both GitHub environment secrets", async () => {

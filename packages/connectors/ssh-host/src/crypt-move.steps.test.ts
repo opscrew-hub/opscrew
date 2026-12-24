@@ -3,7 +3,8 @@
  * out of the volume can stop (#536): the real scripts run against a stand-in server that stops them
  * at step N, for all N, by killing the script (a dead connection, a restarted server), by killing
  * it half way through a copy or a removal, or by failing that one command. From each of those
- * points, whatever the user runs next finishes, and what the app had and wrote is all there.
+ * points, whatever the user runs next finishes, and what the app had and wrote is all there. At none
+ * of them would a deploy of the version before the encryption start the app without its data.
  */
 import { spawn } from "node:child_process";
 import {
@@ -56,11 +57,16 @@ const DISK = {
 const VOLUME = { db: `${MOUNT}/data/db`, uploads: `${MOUNT}/volumes/uploads` } as const;
 const SNAPSHOTS = "srv/apps/shop/.snapshots";
 const LUKS = "srv/opscrew-crypt/shop.luks";
+const RECORD = "srv/apps/shop/.crypt-move";
+/** The hold that the older version's deploy finds. */
+const HOLD = `${SNAPSHOTS}/.held`;
+const PROXY_STATE = "var/lib/docker/volumes/shop_kamal-proxy-config/_data/kamal-proxy.state";
 const ROOTED =
   /\/(?:srv\/(?:apps|data|crypt|opscrew-crypt)|etc\/(?:opscrew|systemd\/system|sudoers\.d|tmpfiles\.d)|run\/opscrew|var\/lib\/docker)/g;
 
 type Direction = "in" | "out";
-type Mode = "cut" | "half" | "fail";
+/** `signal`: the end of the connection reaches the script, which goes on. */
+type Mode = "cut" | "half" | "fail" | "signal";
 
 /** One server in a folder: its disk, its volume (hidden while locked) and its containers. */
 class Server {
@@ -122,6 +128,22 @@ class Server {
     symlinkSync(this.#at(`${MOUNT}/snapshots`), this.#at(SNAPSHOTS));
   }
 
+  /** The app's own proxy sends its requests to the container of this name. */
+  rolledTo(name: string): void {
+    this.write("state/name", `${name}\n`);
+    this.write(PROXY_STATE, `{"shop":{"active_targets":["${name}:3000"],"active_readers":[]}}`);
+  }
+  /** What a deploy of the version without encryption would do now, unless it is held. */
+  get oldDeploy(): string | undefined {
+    const whole =
+      this.read(`${DISK.db}/rows.dat`) !== undefined &&
+      this.read(`${DISK.db}/wal.dat`) !== undefined &&
+      this.read(`${DISK.uploads}/a.bin`) !== undefined &&
+      this.read(`${DISK.uploads}/b.bin`) !== undefined;
+    if (whole || this.read(HOLD)?.startsWith("encryption ") === true) return undefined;
+    return "a deploy of the version before starts the app without its data";
+  }
+
   /** What `data-crypt` leaves on every run: an open volume with its folders, and the link. */
   #setUpVolume(): void {
     this.write(`${MOUNT}/.opscrew-crypt`, `${cryptMarkerText("shop")}\n`);
@@ -150,7 +172,8 @@ class Server {
     if (this.mounted) {
       rmSync(this.#at("state/volume"), { recursive: true, force: true });
       renameSync(this.#at(MOUNT), this.#at("state/volume"));
-      this.#mkdir(MOUNT);
+      this.#mkdir("state/under/shop");
+      renameSync(this.#at("state/under/shop"), this.#at(MOUNT));
       rmSync(this.#at("state/mounted"));
     }
     rmSync(this.#at("state/unit"), { force: true });
@@ -160,7 +183,10 @@ class Server {
   }
   open(): void {
     if (this.mounted || !this.has("state/volume") || !this.has(LUKS)) return;
-    rmSync(this.#at(MOUNT), { recursive: true, force: true });
+    this.#mkdir("state/under");
+    this.#mkdir(MOUNT);
+    rmSync(this.#at("state/under/shop"), { recursive: true, force: true });
+    renameSync(this.#at(MOUNT), this.#at("state/under/shop"));
     renameSync(this.#at("state/volume"), this.#at(MOUNT));
     this.write("state/mounted", "1");
   }
@@ -215,6 +241,7 @@ if [ -f "$R/state/stop" ]; then
         kill -9 "$(cat "$R/state/pid")"; exit 137 ;;
       cut) kill -9 "$(cat "$R/state/pid")"; exit 137 ;;
       fail) echo "I/O error" >&2; exit 1 ;;
+      signal) kill -HUP "$(cat "$R/state/pid")"; kill -PIPE "$(cat "$R/state/pid")" ;;
     esac
   fi
 fi`;
@@ -223,6 +250,16 @@ fi`;
     stub(
       "cp",
       `${counted("cp", 'case "$2" in */.) echo 1 > "$R/state/halved"; find "$2" -type f | sort | head -n 1 | while read -r f; do cp "$f" "$3/"; done ;; esac')}
+# A copy that isn't whole, though cp says it is: a file cut short, or an empty one left out.
+if [ -f "$R/state/spoil" ] && case "$2" in */db/.) ;; *) false ;; esac; then
+  how=$(cat "$R/state/spoil"); rm "$R/state/spoil"
+  cp "$@" || exit 1
+  case "$how" in
+    short) f=$(find "$3" -type f -size +0 | sort | head -n 1); : > "$f" ;;
+    lost) rm "$(find "$3" -type f -size 0 | head -n 1)" ;;
+  esac
+  exit 0
+fi
 exec cp "$@"`,
     );
     stub(
@@ -233,12 +270,20 @@ exec rm "$@"`,
     );
     stub(
       "find",
-      `case "$*" in *"-exec rm"*) ;; *) exec find "$@" ;; esac
+      `case "$1" in */crypt/*) [ ! -f "$R/state/unreadable" ] || { echo "Input/output error" >&2; exit 1; } ;; esac
+case "$*" in *"-exec rm"*) ;; *) exec find "$@" ;; esac
 ${counted("find", removeOne('"$1"'))}
 exec find "$@"`,
     );
-    for (const name of ["mv", "ln"]) stub(name, `${counted(name, "")}\nexec ${name} "$@"`);
-    stub("sync", "exit 0");
+    stub("ln", `${counted("ln", "")}\nexec ln "$@"`);
+    stub("mv", `echo "mv $*" >> "$R/state/order"\n${counted("mv", "")}\nexec mv "$@"`);
+    stub("sync", 'echo sync >> "$R/state/order"');
+    stub(
+      "mount",
+      `[ "$1" = --bind ] || exit 9
+${counted("mount", "")}
+mkdir -p "$R/state/under/shop"; rmdir "$3" && ln -s "$R/state/under" "$3"`,
+    );
     stub("fstrim", "exit 0");
     stub("chattr", "exit 0");
     stub("mountpoint", '[ -f "$R/state/mounted" ]');
@@ -255,6 +300,13 @@ held() {
   done
 }
 V="$R/var/lib/docker/volumes"
+case "$*" in
+  "ps "*"service=canary"*) [ ! -f "$R/state/canary" ] || echo canary1; exit 0 ;;
+  "ps "*"service=app-proxy"*) exit 0 ;;
+  "ps "*.Names*) [ ! -f "$C" ] || cat "$R/state/name"; exit 0 ;;
+  "inspect "*) cat "$R/state/mounts" 2>/dev/null; exit 0 ;;
+  "volume inspect "*.Mountpoint*_kamal-proxy-config) [ -d "$V/shop_kamal-proxy-config" ] || exit 1; echo "$V/shop_kamal-proxy-config/_data"; exit 0 ;;
+esac
 case "$1 $2" in
   "ps "*) case "$2 $(now)" in "-aq "?*|"-q "*running) echo c1 ;; esac; exit 0 ;;
   "volume ls") [ ! -d "$V/shop_uploads" ] || echo shop_uploads; exit 0 ;;
@@ -274,6 +326,7 @@ held "$@"
 case "$*" in
   *" up "*)
     s=$(side)
+    [ -f "$C" ] || echo shop-app-1 > "$R/state/name"
     [ "$s" = plain ] || [ -f "$R/state/mounted" ] || exit 1
     case "$*" in *--no-start*) echo "$s stopped" > "$C"; exit 0 ;; esac
     echo "$s running" > "$C"
@@ -298,9 +351,12 @@ exit 0`,
     );
     stub(
       "umount",
-      `${counted("umount", "")}
+      `case "$1" in *.below) [ -L "$1" ] || exit 1 ;; esac
+${counted("umount", "")}
+case "$1" in *.below) rm "$1"; mkdir "$1"; exit 0 ;; esac
 [ -f "$R/state/mounted" ] || exit 1
-rm -rf "$R/state/volume"; mv "$1" "$R/state/volume"; mkdir "$1"; rm -f "$R/state/mounted"`,
+rm -rf "$R/state/volume"; mv "$1" "$R/state/volume"; mkdir -p "$R/state/under/shop"
+mv "$R/state/under/shop" "$1"; rm -f "$R/state/mounted"`,
     );
     stub(
       "cryptsetup",
@@ -325,8 +381,11 @@ exit 0`,
     );
     return exec("sh", [this.#at("state/script.sh")], input);
   }
+  look(direction: Direction): Promise<Ran> {
+    return this.#script(renderCryptMoveInventoryScript("shop", direction), "");
+  }
   async inventory(direction: Direction): Promise<CryptMoveInventory> {
-    const ran = await this.#script(renderCryptMoveInventoryScript("shop", direction), "");
+    const ran = await this.look(direction);
     expect(ran.code, ran.stderr).toBe(0);
     return parseCryptMoveInventory(ran.stdout.replaceAll(this.root, ""));
   }
@@ -354,6 +413,10 @@ exit 0`,
     }
     const from = direction === "in" ? plain : inside;
     if (direction === "in" && !unfinished(plain)) return { code: 0, stdout: "", stderr: "done" };
+    return this.move(direction, from);
+  }
+  /** The approved move of what `from` says, whatever is on the server by then. */
+  move(direction: Direction, from: CryptMoveInventory): Promise<Ran> {
     const input = {
       app: "shop",
       backing: "file" as const,
@@ -399,6 +462,13 @@ exit 0`,
     if (direction === "out" && (this.has(LUKS) || this.#present())) found.push("volume left");
     const side = direction === "in" ? "crypt" : "plain";
     if (this.containers.trim() !== `${side} running`) found.push(`app: ${this.containers || "no"}`);
+    const name = this.read("state/name")?.trim();
+    if (this.has(PROXY_STATE) && this.read(PROXY_STATE)?.includes(`"${name}:3000"`) !== true) {
+      found.push(`the proxy looks for another container than ${name}`);
+    }
+    if (direction === "out" && this.has(HOLD)) found.push("still held");
+    if (direction === "in" && this.oldDeploy !== undefined) found.push(this.oldDeploy);
+    if (this.has("run/opscrew/crypt-shop.below")) found.push("the volume's mount point is bound");
     for (const left of readdirSync(this.#at("srv/apps/shop"))) {
       if (/crypt-|\.bak$/.test(left)) found.push(`left ${left}`);
     }
@@ -451,6 +521,7 @@ const START = {
       s.snapshotsIn(SNAPSHOTS);
       s.write("srv/apps/shop/compose.yaml", PLAIN);
       s.write("state/containers", "plain running");
+      s.rolledTo("shop-app-2");
     },
   },
   "the move of snapshots alone": {
@@ -461,6 +532,8 @@ const START = {
       s.write(`${DISK.db}/.keep`, "");
       rmSync(join(s.root, `${DISK.db}/.keep`));
       s.snapshotsIn(SNAPSHOTS);
+      s.write(HOLD, "encryption 2026-12-24T10:00:00Z\n");
+      s.write("state/under/shop/snapshots/.held", "encryption locked\n");
       s.write("srv/apps/shop/compose.yaml", CRYPT);
       s.write("state/containers", "crypt running");
     },
@@ -474,6 +547,10 @@ const START = {
       s.write("srv/apps/shop/compose.yaml", CRYPT);
       s.write("state/containers", "crypt running");
       s.write("state/unit", "1");
+      s.rolledTo("shop-app-3");
+      // The deploy that knows the encryption never came.
+      s.write(`${MOUNT}/snapshots/.held`, "encryption 2026-12-24T10:00:00Z\n");
+      s.write("state/under/shop/snapshots/.held", "encryption locked\n");
     },
   },
 } as const;
@@ -487,7 +564,12 @@ const NEXT = {
 } as const;
 
 /** Stops `move` at step `at`, then tries each way on. Undefined once the move has no such step. */
-async function stopped(move: Move, at: number, mode: Mode): Promise<string[] | undefined> {
+async function stopped(
+  move: Move,
+  at: number,
+  mode: Mode,
+  again?: number,
+): Promise<string[] | undefined> {
   const server = new Server();
   const { direction, prepare } = START[move];
   try {
@@ -504,15 +586,24 @@ async function stopped(move: Move, at: number, mode: Mode): Promise<string[] | u
       // A failure that only cost some tidying up: the move is done all the same.
       found.push(...server.problems(direction, false).map((problem) => `${step}: ${problem}`));
     }
+    if (server.oldDeploy !== undefined) found.push(`${step}: ${server.oldDeploy}`);
     await server.save();
     for (const [name, { restart, other }] of Object.entries(NEXT)) {
       await server.restore();
       if (restart) {
         server.restart();
+        if (server.oldDeploy !== undefined) found.push(`${step}, locked: ${server.oldDeploy}`);
         server.unlock();
       }
       const written = server.appWrites();
       const next = other ? (direction === "in" ? "out" : "in") : direction;
+      if (again !== undefined) {
+        // That run is cut off too.
+        server.stopAt(again, "cut");
+        await server.provision(next);
+        server.runOn();
+        if (server.oldDeploy !== undefined) found.push(`${step}, twice: ${server.oldDeploy}`);
+      }
       const ran = await server.provision(next);
       const problems = [
         ...(ran.code === 0 ? [] : [`stopped: ${ran.stderr.trim().split("\n").at(-1)}`]),
@@ -527,7 +618,11 @@ async function stopped(move: Move, at: number, mode: Mode): Promise<string[] | u
 }
 
 /** {@link stopped} for every step there is, a few servers at a time. */
-async function everyStep(move: Move, mode: Mode): Promise<{ steps: number; problems: string[] }> {
+async function everyStep(
+  move: Move,
+  mode: Mode,
+  again?: (at: number) => number,
+): Promise<{ steps: number; problems: string[] }> {
   const problems: string[][] = [];
   let next = 1;
   let last = Number.POSITIVE_INFINITY;
@@ -535,7 +630,7 @@ async function everyStep(move: Move, mode: Mode): Promise<{ steps: number; probl
     Array.from({ length: 4 }, async () => {
       while (next < last) {
         const at = next++;
-        const found = await stopped(move, at, mode);
+        const found = await stopped(move, at, mode, again?.(at));
         if (found === undefined) last = Math.min(last, at);
         else problems[at] = found;
       }
@@ -545,6 +640,16 @@ async function everyStep(move: Move, mode: Mode): Promise<{ steps: number; probl
 }
 
 describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
+  /** A server as `prepare` leaves it, for `run`. */
+  async function on(prepare: (server: Server) => void, run: (server: Server) => Promise<void>) {
+    const server = new Server();
+    try {
+      prepare(server);
+      await run(server);
+    } finally {
+      server.dispose();
+    }
+  }
   for (const move of Object.keys(START) as Move[]) {
     it(`${move} finishes, with both locks held throughout`, async () => {
       const server = new Server();
@@ -578,6 +683,63 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
     }
   }
 
+  for (const move of ["the move in", "the move out"] as const) {
+    it(`${move} loses nothing when the run that goes on is cut off too`, {
+      timeout: 600_000,
+    }, async () => {
+      // Each first stop with another second one, spread over all of the steps.
+      const { problems } = await everyStep(move, "cut", (at) => 1 + ((at * 7) % 31));
+      expect(problems).toEqual([]);
+    });
+  }
+
+  it("goes on when the connection that started it ends", async () => {
+    for (const move of ["the move in", "the move out"] as const) {
+      const server = new Server();
+      try {
+        const { direction, prepare } = START[move];
+        prepare(server);
+        server.stopAt(5, "signal");
+        const ran = await server.provision(direction);
+        expect(ran.code, ran.stderr).toBe(0);
+        expect(server.problems(direction, false), move).toEqual([]);
+      } finally {
+        server.dispose();
+      }
+    }
+  });
+
+  it("puts its record on the disk before it takes the old one's place, and after", async () => {
+    const server = new Server();
+    try {
+      START["the move in"].prepare(server);
+      expect((await server.provision("in")).code).toBe(0);
+      const order = (server.read("state/order") ?? "").trim().split("\n");
+      const records = order.flatMap((line, at) => (/\.crypt\/move /.test(line) ? [at] : []));
+      expect(records.length).toBeGreaterThan(3);
+      for (const at of records) {
+        expect(order[at - 1]).toBe("sync");
+        expect(order[at + 1]).toBe("sync");
+      }
+    } finally {
+      server.dispose();
+    }
+  });
+
+  it.each(["short", "lost"])("takes no copy that isn't whole (%s)", async (how) => {
+    await on(START["the move in"].prepare, async (server) => {
+      server.write(`${DISK.db}/empty.dat`, "");
+      server.write("state/spoil", how);
+      const ran = await server.provision("in");
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toContain("Failed to copy or verify");
+      expect(server.has("state/spoil")).toBe(false);
+      expect(server.containers.trim()).toBe("plain running");
+      expect(server.read(`${DISK.db}/rows.dat`)).toBe("db rows.dat");
+      expect(files(join(server.root, VOLUME.db))).toEqual([]);
+    });
+  });
+
   it("leaves the app stopped when it can't start on the volume its copy was set aside in", async () => {
     // The commands OpsCrew prints for data in two places moved the volume's copy aside, then the
     // app can't start on the new copy. Its Compose file is the volume's, now and before.
@@ -586,6 +748,7 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
       server.fill(DISK);
       server.linkSnapshots();
       server.snapshotsIn(`${MOUNT}/snapshots`);
+      server.write(HOLD, "encryption 2026-12-24T10:00:00Z\n");
       server.write("srv/apps/shop/compose.yaml", CRYPT);
       server.write("state/containers", "crypt stopped");
       server.write("state/unhealthy", "crypt");
@@ -626,5 +789,199 @@ describe.skipIf(!LINUX)("a move that stops at any step (#536)", () => {
         server.dispose();
       }
     }
+  });
+
+  /** The app's files on both sides, by path. */
+  const everything = (server: Server) =>
+    ["srv/data", MOUNT, "var/lib/docker/volumes", SNAPSHOTS].map((dir) =>
+      files(join(server.root, dir)).sort(),
+    );
+
+  it("holds the app until the encrypted deploy, also one without snapshots", async () => {
+    await on(START["the move in"].prepare, async (server) => {
+      expect((await server.provision("in")).code).toBe(0);
+      expect(server.read(HOLD)).toMatch(/^encryption \d{4}-\d\d-\d\dT[\d:]+Z\n$/);
+      // A server that restarted: the link leads below the mount point.
+      server.restart();
+      expect(server.read(HOLD)).toBe("encryption locked\n");
+      server.unlock();
+      expect(server.read(HOLD)).toMatch(/^encryption 2/);
+      expect((await server.provision("out")).code).toBe(0);
+      expect(server.has(HOLD)).toBe(false);
+      expect(server.has(MOUNT)).toBe(false);
+    });
+    await on(
+      (server) => {
+        server.fill(DISK);
+        server.write("srv/apps/shop/compose.yaml", PLAIN);
+        server.write("state/containers", "plain running");
+      },
+      async (server) => {
+        server.write("state/unhealthy", "crypt");
+        expect((await server.provision("in")).code).not.toBe(0);
+        // Taken back: nothing holds the app, open or locked.
+        expect(server.has(HOLD)).toBe(false);
+        server.restart();
+        expect(server.has(HOLD)).toBe(false);
+        rmSync(join(server.root, "state/unhealthy"));
+        expect((await server.provision("in")).code).toBe(0);
+        expect(server.read(HOLD)).toMatch(/^encryption 2/);
+        server.restart();
+        expect(server.read(HOLD)).toBe("encryption locked\n");
+      },
+    );
+  });
+
+  it("changes nothing while something else holds the app, or a canary runs", async () => {
+    for (const [file, text, said] of [
+      [HOLD, "", "nothing was changed"],
+      [HOLD, "rotation abc\n", "nothing was changed"],
+      ["state/canary", "1", "opscrew canary abort"],
+    ] as const) {
+      await on(START["the move in"].prepare, async (server) => {
+        const plain = await server.inventory("in");
+        server.write(file, text);
+        const before = everything(server);
+        const ran = await server.move("in", plain);
+        expect(ran.code).not.toBe(0);
+        expect(ran.stderr).toContain(said);
+        expect(everything(server)).toEqual(before);
+        expect(server.containers).toBe("plain running");
+      });
+    }
+  });
+
+  it("takes no half copy for the app's data, and no snapshots over others", async () => {
+    const refuses = async (direction: Direction, prepare: (server: Server) => void, said: string) =>
+      on(prepare, async (server) => {
+        const before = everything(server);
+        const ran = await server.move(direction, await server.inventory(direction));
+        expect(ran.code).not.toBe(0);
+        expect(ran.stderr).toContain(said);
+        expect(everything(server)).toEqual(before);
+      });
+    const half = (server: Server) => {
+      server.write(`${VOLUME.db}/rows.dat`, "db rows.dat");
+      server.write("srv/apps/shop/compose.yaml", PLAIN);
+      server.write(RECORD, "opscrew-crypt-move 1 in copying\ndata/db\n");
+      server.write(`${DISK.db}/.keep`, "");
+      rmSync(join(server.root, `${DISK.db}/.keep`));
+    };
+    await refuses("in", half, "is an incomplete copy, and");
+    await refuses("out", half, "is an incomplete copy, and");
+    await refuses(
+      "in",
+      (server) => {
+        server.fill(DISK);
+        server.write("srv/apps/shop/compose.yaml", PLAIN);
+        server.snapshotsIn(SNAPSHOTS);
+        server.snapshotsIn(`${MOUNT}/snapshots`);
+      },
+      "copies over neither",
+    );
+  });
+
+  it.each(["", "\0\0\0\0", "opscrew-crypt-move 1 in cop", "nonsense\n"])(
+    "lets a damaged record say nothing (%j)",
+    async (record) => {
+      // Half a copy in the volume: nobody can say so any more, so both count.
+      await on(
+        (server) => {
+          START["the move in"].prepare(server);
+          server.write(`${VOLUME.db}/rows.dat`, "db rows.dat");
+          server.write(RECORD, record);
+        },
+        async (server) => {
+          expect((await server.provision("in")).stderr).toBe("the data is in two places");
+          expect((await server.inventory("out")).marker).toBeUndefined();
+        },
+      );
+      // With one copy there is nothing to ask.
+      await on(
+        (server) => {
+          START["the move in"].prepare(server);
+          server.write(RECORD, record);
+        },
+        async (server) => {
+          const ran = await server.provision("in");
+          expect(ran.code, ran.stderr).toBe(0);
+          expect(server.problems("in", false)).toEqual([]);
+        },
+      );
+    },
+  );
+
+  it("says that a newer version began the move", async () => {
+    await on(
+      (server) => {
+        START["the move in"].prepare(server);
+        server.write(RECORD, "opscrew-crypt-move 2 in copying\n");
+      },
+      async (server) => {
+        const ran = await server.look("in");
+        expect(ran.code).not.toBe(0);
+        expect(ran.stderr).toContain("opscrew: A newer version of OpsCrew");
+      },
+    );
+  });
+
+  it("never takes a volume that can't be read for an empty one", async () => {
+    for (const [file, text] of [
+      ["state/unreadable", "1"],
+      ["etc/opscrew/crypt/shop.conf", "schemaVersion=1\ntarget=/dev/disk/by-id/detached\n"],
+      [`${MOUNT}/.opscrew-crypt`, ""],
+    ] as const) {
+      await on(START["the move out"].prepare, async (server) => {
+        const inside = await server.inventory("out");
+        server.write(file, text);
+        for (const ran of [await server.look("out"), await server.move("out", inside)]) {
+          expect(ran.code, file).not.toBe(0);
+          expect(ran.stderr, file).toContain("opscrew: OpsCrew could not read");
+        }
+        expect(server.has(LUKS)).toBe(true);
+        expect(server.containers).toBe("crypt running");
+      });
+    }
+  });
+
+  it("clears away the old snapshots that OpsCrew 0.2.17 left beside the link", async () => {
+    await on(
+      (server) => {
+        server.fill(VOLUME);
+        server.snapshotsIn(`${MOUNT}/snapshots`);
+        server.linkSnapshots();
+        server.snapshotsIn(`${SNAPSHOTS}.crypt-move.bak`);
+        server.write(HOLD, "encryption 2026-12-24T10:00:00Z\n");
+        server.write("srv/apps/shop/compose.yaml", CRYPT);
+        server.write("state/containers", "crypt running");
+      },
+      async (server) => {
+        expect((await server.inventory("in")).stale).toEqual([
+          { path: `/${SNAPSHOTS}.crypt-move.bak`, why: "old" },
+        ]);
+        expect((await server.provision("in")).code).toBe(0);
+        expect(server.problems("in", false)).toEqual([]);
+      },
+    );
+  });
+
+  it("names the volumes without a name that hold files", async () => {
+    await on(START["the move in"].prepare, async (server) => {
+      const [full, empty] = ["a".repeat(64), "b".repeat(64)];
+      const at = (name: string) => `${server.root}/var/lib/docker/volumes/${name}/_data`;
+      server.write(`var/lib/docker/volumes/${full}/_data/kept`, "x");
+      mkdirSync(at(empty), { recursive: true });
+      server.write(
+        "state/mounts",
+        [
+          `${full} db ${at(full)} /var/cache/db`,
+          `${empty} db ${at(empty)} /var/empty`,
+          `shop_uploads db ${at("shop_uploads")} /uploads`,
+          "",
+        ].join("\n"),
+      );
+      const { anonymous } = await server.inventory("in");
+      expect(anonymous).toEqual([{ service: "db", path: "/var/cache/db" }]);
+    });
   });
 });

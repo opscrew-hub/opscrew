@@ -5,7 +5,15 @@
  * byte-for-byte parity for unencrypted plans (SC-8106).
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
@@ -214,10 +222,81 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       // Moved out: also when nothing is left to look at in the volume.
       marked("out switched");
       expect((await deploy()).stdout).toContain("moved out");
+      // A damaged record says nothing: the folders decide, as without one.
+      for (const damaged of ["in cop", "in switching now"]) {
+        marked(damaged, ...both);
+        compose("volume");
+        expect((await deploy()).exitCode, damaged).toBe(0);
+        compose("disk");
+        expect((await deploy()).exitCode, damaged).not.toBe(0);
+      }
+      // A newer version's is none this workflow may guess about.
+      compose("volume");
+      put("srv/apps/shop/.crypt-move", ["opscrew-crypt-move 2 in x", ...both, ""].join("\n"));
+      expect((await deploy()).exitCode).not.toBe(0);
       // A move of the snapshots alone says nothing about the app's data.
       compose("volume");
       marked("in copying", "snapshots");
       expect((await deploy()).exitCode).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("goes on through the hold of the app's own encryption, and ends it (#536)", async () => {
+    const files = renderWorkflowFiles(encryptedPlan(), testContext());
+    const lines = files.flatMap(({ content }) => content.split("\n")).map((line) => line.trim());
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-hold-"));
+    const held = join(dir, ".snapshots/.held");
+    const run = async (script: string, text: string) => {
+      mkdirSync(join(dir, ".snapshots"), { recursive: true });
+      writeFileSync(held, text);
+      return runner.run("sh", ["-c", script], { cwd: dir });
+    };
+    try {
+      const checks = lines.filter((line) => line.startsWith("if [ -f .snapshots/.held ]"));
+      expect(checks.length).toBeGreaterThan(0);
+      for (const check of new Set(checks)) {
+        expect((await run(check, "encryption 1\n")).exitCode, check).toBe(0);
+        expect((await run(check, "encryption 1\n")).stdout, check).toBe("");
+        const restore = await run(check, "");
+        expect(restore.stdout + restore.stderr, check).not.toBe("");
+      }
+      // Every probe before the upload, too.
+      const probes = lines.filter((line) => /then echo held /.test(line));
+      expect(probes.length).toBeGreaterThan(0);
+      for (const probe of probes) expect(probe).toContain('! grep -q "^encryption "');
+
+      const ends = [
+        ...new Set(lines.filter((line) => line.startsWith('if grep -q "^encryption "'))),
+      ];
+      expect(ends).toHaveLength(1);
+      // The deploy's last act: a run that fails before it leaves the hold.
+      const at = lines.indexOf(ends[0] ?? "");
+      expect(lines[at + 1]).toBe("echo finished > .start.outcome");
+      await run(ends[0] ?? "", "encryption 1\n");
+      expect(existsSync(held)).toBe(false);
+      await run(ends[0] ?? "", "promotion 1\n");
+      expect(existsSync(held)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops a deploy of the plan without encryption while that hold is there (#536)", async () => {
+    const plain = DeployPlanSchema.parse({ ...encryptedPlan(), dataEncryption: undefined });
+    const lines = renderWorkflowFiles(plain, testContext())
+      .flatMap(({ content }) => content.split("\n"))
+      .map((line) => line.trim());
+    expect(lines.join("\n")).not.toContain("^encryption ");
+    const check = lines.find((line) => line.startsWith("if [ -f .snapshots/.held ]")) ?? "";
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-hold-"));
+    try {
+      mkdirSync(join(dir, ".snapshots"));
+      writeFileSync(join(dir, ".snapshots/.held"), "encryption 1\n");
+      const ran = await runner.run("sh", ["-c", check], { cwd: dir });
+      expect(ran.exitCode).toBe(1);
+      expect(ran.stdout + ran.stderr).toContain("OpsCrew changed nothing on the server");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
