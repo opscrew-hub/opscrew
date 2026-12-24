@@ -16,7 +16,7 @@ import {
   sweepCarriers,
   tarStream,
 } from "@opscrew/connector-docker";
-import { errorMessage, OpsCrewError } from "@opscrew/core";
+import { errorMessage, OpsCrewError, redactOutput } from "@opscrew/core";
 import {
   extensionsAvailable,
   extensionsInstall,
@@ -100,7 +100,7 @@ function pgpassField(value: string): string {
  * lines that can quote row data or SQL. Redacted before the cut, so a cut can never split a secret.
  */
 function lastMessage(db: MovePostgres, stderr: string): string {
-  return db.redact(withoutData(stderr).split("\n").at(-1) ?? "").slice(0, 300);
+  return (redactOutput(withoutData(stderr), db.redact).split("\n").at(-1) ?? "").slice(0, 300);
 }
 
 /** The plain error when a one-off container could not `what` on the side. */

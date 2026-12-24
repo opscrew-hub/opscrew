@@ -4,7 +4,7 @@
  * scheduled snapshot, or its copy off the server, failed, read from `.snapshots/scheduled.log`:
  * the snapshot's id once it was taken, then what the off-server copy said. Read-only.
  */
-import { errorText, isUserFacingError, listText } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, redactOutput } from "@opscrew/core";
 import { DRILLS_LOG, SCHEDULED_LOG, scheduledFailed, scheduledLog } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, snapshotScheduleOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -114,12 +114,13 @@ function failureOn(
     return undefined;
   }
   // What its copy off the server said after the id, or else the last line.
-  const said = (id === undefined ? after.slice(-1) : after).map((line) => line.trim());
+  const masked = redactOutput(after.join("\n"), run.deps.redactor.redact).split("\n");
+  const said = (id === undefined ? masked.slice(-1) : masked).map((line) => line.trim());
   return {
     where: host.where,
     at: new Date(seconds * 1000).toISOString(),
     ...(id === undefined ? {} : { id }),
-    said: run.deps.redactor.redact(said.join(" ")).slice(0, 300),
+    said: said.join(" ").slice(0, 300),
   };
 }
 
