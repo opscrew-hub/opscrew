@@ -1168,7 +1168,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore while something else holds the a
     const error = await failure(restoreSnapshot(w.deps, ID, { services }));
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("unfinished");
-    expect(error.hint).toContain("`opscrew provision --env staging`");
+    expect(error.hint).toContain("`opscrew provision`");
     expect(w.handler.requests).toEqual([]);
     expect(await restores(w, "data")).toEqual([]);
   });
