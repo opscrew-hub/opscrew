@@ -29,6 +29,7 @@ import {
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { poolPlace } from "./pool-place";
 
 const PoolRecordSchema = z.object({
   version: z.literal(1),
@@ -257,8 +258,11 @@ export async function requireNoLeftPool(
   words: {
     why: string;
     again: string;
-    /** What to do when `provision` can't run now, given its command and the record's file. */
-    leftHint?: ((provision: string, file: string) => string) | undefined;
+    /**
+     * What to do when `provision` can't run now, given its command, the record's file and what holds
+     * the pool alone at its provider.
+     */
+    leftHint?: ((provision: string, file: string, place: string) => string) | undefined;
   },
 ): Promise<void> {
   const record = await leftPool(deps, plan);
@@ -278,7 +282,7 @@ export async function requireNoLeftPool(
       "PHASE_PRECONDITION",
       `${record.provider} listed none of the servers OpsCrew created on demand for ${plan.app.name} (${listText(names)}) when OpsCrew last looked, but the server app didn't answer, and the program on it may have made some again since. OpsCrew can't tell from here, so ${words.why}. Nothing was changed.`,
       {
-        hint: `${answers}If app is gone for good, look in the provider's console: once the pool's project has no server, address or disk, delete ${file}. Then run \`${words.again}\` again.`,
+        hint: `${answers}If app is gone for good, look in the provider's console: once the pool's ${poolPlace(record.provider)} has no server, address or disk, delete ${file}. Then run \`${words.again}\` again.`,
       },
     );
   }
@@ -287,7 +291,7 @@ export async function requireNoLeftPool(
     `${plan.app.name} may still run on servers OpsCrew created on demand (${listText(names)}), which the plan doesn't have any more and which aren't known to be deleted. OpsCrew can't reach them from here, so ${words.why}. Nothing was changed.`,
     {
       hint:
-        words.leftHint?.(provision, file) ??
+        words.leftHint?.(provision, file, poolPlace(record.provider)) ??
         (words.again.startsWith("opscrew provision")
           ? `Run \`${provision}\` again: it deletes them at the provider first.`
           : `Run \`${provision}\`: it deletes them at the provider. Then run \`${words.again}\` again.`),
@@ -298,7 +302,7 @@ export async function requireNoLeftPool(
 /** What `record` says once its list was empty while `app` never answered. */
 function emptiedLine(record: PoolRecord): string {
   const names = record.servers.map((server) => server.name);
-  return `Servers on demand: ${record.provider} listed none when OpsCrew last looked, but the server app didn't answer, and the program on it may make ${listText(names)} again${poolCostText(record, names)}. This ends once OpsCrew sees app without that program or deletes app, or once you confirm that app is gone when \`opscrew destroy\` asks. Until then, look at the pool's project in the provider's console now and then.`;
+  return `Servers on demand: ${record.provider} listed none when OpsCrew last looked, but the server app didn't answer, and the program on it may make ${listText(names)} again${poolCostText(record, names)}. This ends once OpsCrew sees app without that program or deletes app, or once you confirm that app is gone when \`opscrew destroy\` asks. Until then, look at the pool's ${poolPlace(record.provider)} in the provider's console now and then.`;
 }
 
 /**

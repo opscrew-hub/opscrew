@@ -25,13 +25,13 @@ export function poolProjectDrift(
   if (probe.status === "ok") {
     return {
       notes: [
-        `The pool's project holds nothing outside this app's pool. \`opscrew status${flag}\` says how many of its servers run.`,
+        `The pool's ${probe.place} holds nothing outside this app's pool. \`opscrew status${flag}\` says how many of its servers run.`,
       ],
     };
   }
   if (probe.status === "skipped") return { notes: [probe.reason] };
   if (probe.status === "error") return { notes: [probe.detail] };
-  const next = `Remove the foreign resource(s) from the pool project or rotate the token with \`opscrew rotate${flag} controller-token\`.`;
+  const next = `Remove the foreign resource(s) from the pool ${probe.place} or rotate the token with \`opscrew rotate${flag} controller-token\`.`;
   return {
     difference: {
       area: "autoscale-pool",

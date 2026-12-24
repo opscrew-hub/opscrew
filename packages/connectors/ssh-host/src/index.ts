@@ -127,10 +127,10 @@ export {
   scalesWeb,
 } from "./autoscale";
 export {
-  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
   autoscalePoolStepScripts,
   autoscalePoolTokenFile,
   planPoolCredential,
+  poolCredentialDisclosure,
   poolCredentialText,
 } from "./autoscale-pool";
 export { AUTOSCALE_ACTIVE_WORKERS_REL } from "./autoscale-workers";

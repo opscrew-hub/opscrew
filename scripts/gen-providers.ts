@@ -153,6 +153,22 @@ const HttpsPageSchema = z
 const SentenceSchema = z
   .string()
   .regex(/^[^\n`]+\.$/, "must be one plain sentence that ends with a full stop");
+/** What holds a pool alone: texts put `a`, `the` or `its` before it and an `s` after it. */
+const PlaceSchema = z
+  .string()
+  .max(24, "must be a short lower-case name")
+  .regex(
+    /^[b-df-hj-np-tv-z][a-z]*(?:[ -][a-z]+){0,2}$/,
+    'must be a short lower-case name that "a" fits before, such as "data centre"',
+  );
+/** One or two sentences printed in approvals; no full stop within one, so no address either. */
+const SetupSchema = z
+  .string()
+  .max(300, "must be one or two plain sentences of at most 300 characters")
+  .regex(
+    /^[^\p{C}`./]+\.(?: [^\p{C}`./]+\.)?$/u,
+    "must be one or two plain sentences that end with a full stop, without a link",
+  );
 
 /**
  * `declaration.json` (ADR 0041, D1 and D13): `CloudProviderDeclaration` with unknown fields
@@ -210,6 +226,8 @@ const DeclarationSchema = z.strictObject({
       envVars: z
         .array(z.string().regex(PREFIX, "must be an upper-case environment variable name"))
         .min(1, "must name at least one variable"),
+      place: PlaceSchema.optional(),
+      setup: SetupSchema.optional(),
     })
     .optional(),
   volume: z
