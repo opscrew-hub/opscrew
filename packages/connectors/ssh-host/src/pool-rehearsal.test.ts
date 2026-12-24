@@ -9,6 +9,7 @@ import { poolDropInPath } from "./pool-controller";
 import { listedServerText, serversNotAskedFor } from "./pool-empty";
 import {
   hasPoolRelease,
+  LONGEST_TRY_SEC,
   poolRehearsalStep,
   poolRehearsalStepScripts,
   poolRehearsed,
@@ -91,11 +92,19 @@ describe("the rehearsal in the plan", () => {
       // A web copy, as it can be checked, and the one that the load asks for last.
       params: { service: "app", servers: `web-9/${WEB_9} web-8/${WEB_8}`, healthPath: "/healthz" },
     });
-    expect(step.reason).toContain("0.0136 EUR, or two if it takes longer than an hour");
+    // Every wait near its end: 25 minutes and one more run until it runs, 25 minutes and one more round
+    // and start until the app does, the health check, then a worker's job and the deletion.
+    expect(LONGEST_TRY_SEC).toBeGreaterThan(2 * 3600);
+    expect(LONGEST_TRY_SEC).toBeLessThanOrEqual(3 * 3600);
+    expect(step.reason).toContain(
+      "It costs at least one started hour of that server (0.0136 EUR), and at most 3 (0.0408 EUR) when every wait takes as long as it may. It costs more only if your provider doesn't delete it or app goes off meanwhile.",
+    );
     expect(step.reason).toContain("The server is deleted however the try ends");
     const paidBySecond = desiredOf(BOTH);
     paidBySecond.pool.startedHours = false;
-    expect(stepOf(paidBySecond).reason).toContain("0.0136 EUR for each hour that it runs");
+    expect(stepOf(paidBySecond).reason).toContain(
+      "0.0136 EUR for each hour that it runs, and at most 0.0408 EUR",
+    );
   });
 
   it("tries a worker where no web copy is on demand, and says that it may do jobs", () => {

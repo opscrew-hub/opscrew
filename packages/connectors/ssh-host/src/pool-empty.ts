@@ -41,6 +41,8 @@ export const LOCK_WITHIN_SEC = 240;
  * a look that began right before its end, the wait for an empty list and one last run. */
 export const STOP_CREATED_SEC = STOP_ALL_SEC + JOB_WITHIN_SEC + STOP_GRACE_SEC + LOOK_AGAIN_SEC;
 export const EMPTY_POOL_SEC = EMPTY_WITHIN_SEC + POOL_RUN_SEC;
+/** The longest {@link STOP_CREATED_FN} takes with one copy on the pool's servers. */
+export const STOP_ONE_SEC = 3 * COPY_CALL_SEC + JOB_WITHIN_SEC + STOP_GRACE_SEC;
 
 /** What a provider lists for an app's pool: a server, or without an id what is left of one. */
 export interface ListedServer {

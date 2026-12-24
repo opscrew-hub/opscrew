@@ -535,7 +535,9 @@ describe("installing the pool", () => {
     const { requests, said } = await w.install(withSlotKeys(poolPlan(), KEYS));
     expect(requests).toHaveLength(2);
     expect(requests[0]?.details).toMatch(/One more approval follows/);
-    expect(requests[1]?.details).toMatch(/Try one server on demand.*0\.01 EUR/s);
+    expect(requests[1]?.details).toMatch(
+      /Try one server on demand.*0\.01 EUR\), and at most 3 \(0\.03 EUR\)/s,
+    );
     expect(said).toContain("Asking your provider for the server web-9.");
   });
 

@@ -206,12 +206,14 @@ app that runs somewhere else: see
 
 - **A project and a token of their own.** Make a new project in the Hetzner Cloud Console, then a
   **Read & Write** token in it, and set `OPSCREW_CONTROLLER_HCLOUD_TOKEN` to it. OpsCrew refuses a
-  project that has anything else in it, since the token stays on your app's server.
+  project that has anything else in it, since the token stays on your app's server. With several apps or
+  environments, see [Two environments, two tokens](scaling.md#two-environments-two-tokens).
 - **What OpsCrew checks,** without changing anything: that project's servers, volumes, networks and
   the rest at api.hetzner.cloud, and its Storage Boxes and inference tokens at api.hetzner.com, which
   takes the same token.
 - **What Hetzner can't tell beforehand** is whether a token may only read. The first install finds out:
-  it makes one server and deletes it, for one hour's price of that server (two if it takes longer).
+  it makes one server and deletes it, for one started hour of that server, or up to three if every step
+  is slow.
 - **Whole hours.** Hetzner bills every started hour of a server and of its public IPv4 address.
 - **In the console** the servers are named `<app>-<copy>`, such as `shop-auto-1`, each with an address
   of the same name.

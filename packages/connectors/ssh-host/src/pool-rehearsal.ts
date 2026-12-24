@@ -42,6 +42,7 @@ import {
   SCALING_WAITS_FN,
   STOP_CREATED_FN,
   STOP_CREATED_SEC,
+  STOP_ONE_SEC,
   serversNotAskedFor,
 } from "./pool-empty";
 import { buildScript } from "./shell";
@@ -57,6 +58,38 @@ const MADE_WITHIN_SEC = 1500;
 const STARTED_WITHIN_SEC = 1500;
 /** The longest one round of `created-copies.sh`, and one start. */
 const COPY_WITHIN_SEC = 660;
+/** The health check from `app`: 30 requests of 5 seconds, with 2 between. */
+const HEALTHY_WITHIN_SEC = 30 * 7;
+
+/**
+ * The longest the tried server exists when every wait takes as long as it may: from its create, over
+ * both waits with what each may begin right before its end and the health check, to the last run that
+ * deletes it. Only a provider that doesn't delete it, or an `app` that is off, makes it longer.
+ */
+export const LONGEST_TRY_SEC =
+  MADE_WITHIN_SEC +
+  POOL_RUN_SEC +
+  STARTED_WITHIN_SEC +
+  2 * COPY_WITHIN_SEC +
+  LOCK_WITHIN_SEC +
+  HEALTHY_WITHIN_SEC +
+  STOP_ONE_SEC +
+  LOCK_WITHIN_SEC +
+  EMPTY_POOL_SEC;
+const LONGEST_TRY_HOURS = Math.ceil(LONGEST_TRY_SEC / 3600);
+
+/** What a try costs at least and at most, for the approval. */
+function tryCostText(
+  { amount, currency }: { amount: number; currency: string },
+  startedHours: boolean,
+): string {
+  const one = `${amount} ${currency}`;
+  const most = `${Number((LONGEST_TRY_HOURS * amount).toFixed(6))} ${currency}`;
+  const cost = startedHours
+    ? `It costs at least one started hour of that server (${one}), and at most ${LONGEST_TRY_HOURS} (${most}) when every wait takes as long as it may.`
+    : `It costs ${one} for each hour that it runs, and at most ${most} when every wait takes as long as it may.`;
+  return `${cost} It costs more only if your provider doesn't delete it or app goes off meanwhile.`;
+}
 
 /** The start of a line that says how far the step is ({@link ApplyOptions.onProgress}). */
 export const HOST_PROGRESS_PREFIX = "opscrew.progress=";
@@ -131,7 +164,6 @@ export function poolRehearsalStep(
   const { pool } = desired;
   if (tries === undefined || pool === undefined) return undefined;
   const { service, servers, serverType, hourlyPrice } = tries;
-  const price = `${hourlyPrice.amount} ${hourlyPrice.currency}`;
   const inPlace = poolRehearsed(facts, app, pool);
   const web = "copies" in desired ? desired : undefined;
   const earlier = options.earlier === true && !inPlace ? serversNotAskedFor(facts, app) : [];
@@ -142,7 +174,7 @@ export function poolRehearsalStep(
     state: inPlace ? "in-place" : "change",
     reason: inPlace
       ? "A server was made there, ran the app and was deleted."
-      : `${earlier.length === 0 ? "" : `First it deletes what the provider still has from before app was made anew, with addresses and disks, as that costs money: ${earlier.map(listedServerText).join(", ")}. `}It costs ${pool.startedHours ? `one hour of that server, ${price}, or two if it takes longer than an hour` : `${price} for each hour that it runs`}. This shows that the pool's credential can make and delete servers, that a new one reaches app over the private network, and that this release starts there. ${service === "app" ? "It gets no request of a visitor." : `The worker may do a few of its jobs there, and ends them before the server is deleted.`} Scaling is only turned on when all of it worked. The server is deleted however the try ends, also if this computer loses its connection to app.`,
+      : `${earlier.length === 0 ? "" : `First it deletes what the provider still has from before app was made anew, with addresses and disks, as that costs money: ${earlier.map(listedServerText).join(", ")}. `}${tryCostText(hourlyPrice, pool.startedHours)} This shows that the pool's credential can make and delete servers, that a new one reaches app over the private network, and that this release starts there. ${service === "app" ? "It gets no request of a visitor." : `The worker may do a few of its jobs there, and ends them before the server is deleted.`} Scaling is only turned on when all of it worked. The server is deleted however the try ends, also if this computer loses its connection to app.`,
     params: {
       app,
       provider: pool.provider,
@@ -237,7 +269,7 @@ done
 if in_the_way; then fail "No server was tried, as $WAY. Run this again once that is over"; fi
 [ -f "$ctrl/created/image" ] || fail "No server was tried: app has no release for one yet. Merge OpsCrew's pull request, let it deploy, then run this again"
 
-BUSY="Another run of OpsCrew is trying a server on demand right now. Run this again once it is done, which can take an hour"
+BUSY="Another run of OpsCrew is trying a server on demand right now. Run this again once it is done, which can take more than two hours"
 exec 5< "$DROPIN_FILE"
 flock -n 5 || fail "$BUSY"
 # With the program's lock, which only then looks at the mark: no run of it sees a mark that nobody holds.
@@ -444,7 +476,7 @@ export function poolRehearsalStepScripts(step: HostStep): StepScripts {
         STARTED_WITHIN_SEC +
         2 * COPY_WITHIN_SEC +
         LOCK_WITHIN_SEC +
-        30 * 7) *
+        HEALTHY_WITHIN_SEC) *
       1000,
   };
 }
