@@ -277,6 +277,20 @@ export {
   renderCrashLoopScript,
 } from "./crash-loop";
 export {
+  CREATED_COPIES_SCRIPT,
+  CREATED_COPIES_VERSION,
+  CREATED_HOSTS_DIR,
+  CREATED_NOT_PREPARED_EXIT,
+  CREATED_ROUND_FILE,
+  CREATED_SLOTS_FILE,
+  type CreatedSlot,
+  type CreatedVerdict,
+  createdCopiesScriptSha256,
+  createdSlotsText,
+  renderCreatedCopiesScript,
+  TUNNEL_DIR,
+} from "./created-copies";
+export {
   CREATED_BOOT_FILE,
   CREATED_COPY_SCRIPT,
   CREATED_COPY_VERSION,
@@ -744,14 +758,13 @@ export {
 } from "./plan";
 export {
   POOL_CONTROLLER_VERSION,
-  POOL_SLOTS_FILE,
-  POOL_WANTED_FILE,
   poolControllerStep,
   poolRecipePath,
   poolRecipeText,
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
+export { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,

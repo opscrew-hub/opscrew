@@ -24,6 +24,7 @@ import { APPS_DIR } from "./constants";
 import { controllerRunFile, controllerRunFns, newRunMark, refusalFns } from "./controller-run";
 import { CRASH_LOOP_USER } from "./crash-loop";
 import type { AutoscaleFacts } from "./facts";
+import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-files";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
@@ -37,9 +38,6 @@ export const POOL_CONTROLLER_PROGRAM = "/usr/local/lib/opscrew/pool.mjs";
 export const POOL_SERVICE_UNIT = "/etc/systemd/system/opscrew-pool@.service";
 export const POOL_TIMER_UNIT = "/etc/systemd/system/opscrew-pool@.timer";
 
-/** In `.controllers`: what the scaling controller wants, and what this program says of each slot. */
-export const POOL_WANTED_FILE = "pool.wanted";
-export const POOL_SLOTS_FILE = "pool.slots";
 /** The program's own lock. */
 const POOL_LOCK_FILE = "pool.lock";
 

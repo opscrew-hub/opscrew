@@ -19,30 +19,10 @@
  */
 import { controllerRunFile } from "./controller-run";
 import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
-import { POOL_SLOTS_FILE, POOL_WANTED_FILE } from "./pool-controller";
+import { POOL_SLOTS_FILE, POOL_WANTED_FILE, SLOTS_AWK, WANTED_AWK } from "./pool-files";
 
 /** A made server that hasn't answered in this many runs and for this long is given up. */
 const FIRST_BOOT = { runs: 15, seconds: 900 };
-
-/** Prints a whole `pool.slots` as `<name> <state> <server's id>` lines, and fails for any other. */
-const SLOTS_AWK = `
-  NR == 1 { if ($0 !~ /^slots 1 [0-9]+$/) bad = 1; next }
-  end { bad = 1 }
-  $0 == "end" { end = 1; next }
-  $0 !~ /^[a-z][a-z0-9-]* (none|waiting|asked|unsure|making|ready|spare|down|leaving|deleting) [^ ]+ (used|new) ([0-9]+|-) ([0-9]+|-) ([0-9]+|-) [0-9]+$/ || seen[$1]++ { bad = 1 }
-  { out = out $1 " " $2 " " $3 "\\n" }
-  END { if (bad || !end) exit 1; printf "%s", out }
-`;
-
-/** Prints the lines of a whole `pool.wanted`, and fails for any other. */
-const WANTED_AWK = `
-  NR == 1 { if ($0 != "wanted 1") bad = 1; next }
-  end { bad = 1 }
-  $0 == "end" { end = 1; next }
-  $0 !~ /^[a-z][a-z0-9-]* (used|gone|new( [^ ]+ [0-9]+ [0-9]+)?|failed [^ ]+)$/ || seen[$1]++ { bad = 1 }
-  { out = out $0 "\\n" }
-  END { if (bad || !end) exit 1; printf "%s", out }
-`;
 
 /** Before any copy is looked at: both files, and what every later step says and asks with. */
 export const POOL_SETUP = `# Servers on demand (feature 100): opscrew-pool@<app> makes and deletes them. What it has is in

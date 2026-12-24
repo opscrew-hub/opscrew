@@ -1,0 +1,485 @@
+// Feature 100 (T10020): the program on `app` that keeps the copies on created servers on the release
+// and the settings `app` runs, in a real shell against the real command of each created server (ADR
+// 0042, amendment of 2026-12-23, points 6, 10 and 11).
+import { spawnSync } from "node:child_process";
+import { fakeSecret } from "@opscrew/core/testing";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { CreatedFleet } from "./__fixtures__/created-fleet";
+import { ShellHarness } from "./__fixtures__/shell-harness";
+import { COPY_CONTROL_BUSY_EXIT } from "./copy-control";
+import {
+  CREATED_COPIES_SCRIPT,
+  CREATED_NOT_PREPARED_EXIT,
+  renderCreatedCopiesScript,
+  TUNNEL_DIR,
+} from "./created-copies";
+import { CREATED_COPY_FAILED_EXIT } from "./created-copy";
+
+const SH_OK = spawnSync("sh", ["-c", "exit 0"]).status === 0;
+/** Many short programs, which Windows starts slowly. */
+const SLOW = 300_000;
+const KEPT = "10.200.4.2";
+const WEB_8 = "10.200.4.18";
+const WEB_9 = "10.200.4.19";
+
+function fleetOf(slots: Record<string, string>): CreatedFleet {
+  const fleet = new CreatedFleet(slots);
+  onTestFinished(() => fleet.dispose());
+  return fleet;
+}
+/** Two web copies and a worker's, all on release 1. */
+function running(slots: Record<string, string> = { "web-8": "app", "web-9": "app" }): CreatedFleet {
+  const fleet = fleetOf(slots);
+  fleet.release("1");
+  for (const server of Object.values(fleet.servers)) server.h.write("/state/up", "c1\n");
+  expect(fleet.run(["bring-all", "900"]).status).toBe(0);
+  return fleet;
+}
+const digit = (fleet: CreatedFleet, name: string) => fleet.server(name).runs[0]?.at(-1);
+
+describe.skipIf(!SH_OK)("after a deploy or a rotation", () => {
+  it(
+    "brings one copy after the other to the release and the settings, in place",
+    () => {
+      const fleet = running({ "web-8": "app", "web-9": "app", "job-8": "mailer" });
+      const secret = fakeSecret("generic-password");
+      fleet.release("2", `KEY=${secret}`);
+      let result: unknown;
+      const calls = fleet.calls(() => {
+        result = fleet.run(["bring-all", "900"]);
+      });
+      const brought = (name: string) =>
+        ["about", "load", "put", "use keep"].map((c) => `${name} ${c}`);
+      expect(calls).toEqual([
+        ...["web-8 about", "web-9 about", "job-8 about"],
+        ...["web-8", "web-9", "job-8"].flatMap(brought),
+      ]);
+      expect(result).toEqual({
+        status: 0,
+        said: [
+          "The copy on web-8 runs this release now.",
+          "The copy on web-9 runs this release now.",
+          "The worker mailer on job-8 runs this release now.",
+        ],
+      });
+      expect(fleet.server("web-8").runs).toEqual([
+        `localhost/opscrew/shop-web-8:${"2".repeat(64)}`,
+        `KEY=${secret}`,
+        `web-8 ${WEB_8}`,
+      ]);
+      // Only the new settings: the same image isn't sent again.
+      fleet.release("2", "KEY=other");
+      expect(fleet.calls(() => fleet.run(["bring-all", "900"]))).not.toContain("web-8 load");
+      expect(fleet.server("job-8").runs[1]).toBe("KEY=other");
+      expect(fleet.calls(() => expect(fleet.run(["bring-all"]).said).toEqual([]))).toEqual([
+        "web-8 about",
+        "web-9 about",
+        "job-8 about",
+      ]);
+      // No value was ever an argument, and nothing on app holds one beside the set itself.
+      expect(fleet.app.read("/state/arguments")).not.toContain(secret);
+      const seen = fleet.app.read("/srv/apps/shop/.controllers/created.seen/web-8");
+      expect(seen).toMatch(/^12 b{64} [0-9a-f]{64} -\n$/);
+    },
+    SLOW,
+  );
+
+  it(
+    "takes a copy it can't bring out of the traffic, and ends a worker's jobs",
+    () => {
+      const fleet = running({ "web-8": "app", "web-9": "app", "job-8": "mailer" });
+      fleet.release("2");
+      fleet.server("web-9").is("broken");
+      fleet.server("job-8").is("full");
+      let result: { status: number | null; said: string[] } | undefined;
+      const calls = fleet.calls(() => {
+        result = fleet.run(["bring-all", "900"]);
+      });
+      expect(calls.slice(-2)).toEqual(["front: web-8", "job-8 worker-stop"]);
+      expect(fleet.file("active-copies")).toBe("web-8\n");
+      expect(result).toEqual({
+        status: 1,
+        said: [
+          "The copy on web-8 runs this release now.",
+          // OpsCrew's own words only: Docker's line quotes a setting.
+          "warning: The copy on web-9 isn't on this release: The new version did not pass its health check on web-9. It gets no requests. app tries again every minute.",
+          "warning: The worker mailer on job-8 isn't on this release: the image didn't get there. It takes no new job. app tries again every minute.",
+        ],
+      });
+      // The controller's next run goes on, and says what became of each.
+      fleet.server("web-9").is("broken", false);
+      fleet.run(["round"]);
+      expect(digit(fleet, "web-9")).toBe("2");
+      expect(fleet.round).toMatchObject({ "web-8": "current", "web-9": "current" });
+      expect(fleet.file("active-copies")).toBe("web-8\n");
+    },
+    SLOW,
+  );
+
+  it(
+    "takes what there was no time for out of the traffic, and the next run goes on",
+    () => {
+      const fleet = running();
+      fleet.release("2");
+      expect(fleet.run(["bring-all", "10"]).said.join("\n")).toContain("no time left");
+      expect(fleet.file("active-copies")).toBe("");
+      fleet.run(["round"]);
+      expect([digit(fleet, "web-8"), digit(fleet, "web-9")]).toEqual(["2", "2"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "never uses files of two releases, and never starts a copy that was stopped meanwhile",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.release("2");
+      const set = fleet.app.posix("/srv/apps/shop/.controllers/created");
+      fleet.app.write("/state/then-load.sh", `echo KEY=late > '${set}/app.env'\n`);
+      expect(fleet.run(["bring-all", "900"]).said.join("\n")).toContain("files didn't get there");
+      expect(digit(fleet, "web-8")).toBe("1");
+      const up = fleet.server("web-8").h.posix("/state/up");
+      fleet.app.write("/state/then-put.sh", `rm '${up}'\n`);
+      expect(fleet.run(["bring-all", "900"])).toEqual({ status: 0, said: [] });
+      expect(fleet.server("web-8").runs).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it(
+    "keeps copies away from requests until they have the new settings, when a rotation asks for it",
+    () => {
+      const fleet = running();
+      fleet.release("1", "KEY=new");
+      fleet.server("web-9").is("broken");
+      const calls = fleet.calls(() => fleet.run(["bring-all", "900", "out-first"]));
+      expect(calls.filter((c) => !c.endsWith("about"))).toEqual([
+        "front:",
+        ...["web-8 put", "web-8 use keep", "web-9 put", "web-9 use keep"],
+        "front: web-8",
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "goes on while a rotation holds the app only for the rotation itself",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.release("2");
+      fleet.app.write("/srv/apps/shop/.snapshots/.held", "rotation 1\n");
+      expect(fleet.calls(() => fleet.run(["bring-all"]))).toEqual([]);
+      expect(fleet.calls(() => fleet.run(["round"]))).toEqual([]);
+      fleet.run(["bring-all"], { OPSCREW_CREATED_HELD: "1" });
+      expect(digit(fleet, "web-8")).toBe("2");
+    },
+    SLOW,
+  );
+
+  it(
+    "says when the front proxy can't be told, and tries that again after five minutes",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.release("2");
+      fleet.front(false);
+      fleet.server("web-8").is("broken");
+      expect(fleet.run(["bring-all"]).said.join("\n")).toContain("may still send requests");
+      expect(fleet.file("active-copies")).toBe("web-8\n");
+      // Each try may ask for a certificate.
+      fleet.front(true);
+      const fronts = () =>
+        fleet.calls(() => fleet.run(["round"])).filter((c) => c.startsWith("front"));
+      expect(fronts()).toEqual([]);
+      fleet.pass(301);
+      expect(fronts()).toEqual(["front:"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "gives no traffic to a copy while app has no release for it",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.noRelease();
+      expect(fleet.run(["bring-all"]).said.join("\n")).toContain("no release for it");
+      expect(fleet.file("active-copies")).toBe("");
+      expect(fleet.run(["start", "web-8"])).toEqual({
+        status: CREATED_COPY_FAILED_EXIT,
+        said: ["this server has no release for it."],
+      });
+    },
+    SLOW,
+  );
+});
+
+describe.skipIf(!SH_OK)("a server that doesn't answer", () => {
+  it(
+    "keeps its traffic when it was on the release, and is never given up",
+    () => {
+      const fleet = running();
+      fleet.silent("web-8");
+      for (const _ of [1, 2]) {
+        fleet.run(["round"]);
+        expect(fleet.round).toEqual({ "web-8": "silent", "web-9": "current" });
+        fleet.pass(600);
+        fleet.tunnel({ [WEB_8]: 700, [WEB_9]: 20 });
+      }
+      expect(fleet.file("active-copies")).toBe("web-8\nweb-9\n");
+      expect(fleet.run(["bring-all"]).said).toEqual([
+        "warning: The server web-8 doesn't answer. It was on this release when it last did.",
+      ]);
+    },
+    SLOW,
+  );
+
+  it(
+    "gets no traffic after a deploy it missed, and is given up after three minutes",
+    () => {
+      const fleet = running();
+      fleet.release("2");
+      fleet.silent("web-8");
+      expect(fleet.run(["bring-all"]).said.join("\n")).toContain(
+        "warning: The server web-8 doesn't answer, and it isn't on this release.",
+      );
+      expect(fleet.file("active-copies")).toBe("web-9\n");
+      fleet.pass(170);
+      fleet.tunnel({ [WEB_8]: 300, [WEB_9]: 20 });
+      fleet.run(["round"]);
+      expect(fleet.round["web-8"]).toBe("silent");
+      fleet.pass(20);
+      fleet.tunnel({ [WEB_8]: 320, [WEB_9]: 20 });
+      fleet.run(["round"]);
+      expect(fleet.round["web-8"]).toBe("gone");
+      // Another server under this name counts from its own first look.
+      fleet.slots({ "web-8": "ready 99", "web-9": "ready 13" });
+      fleet.run(["round"]);
+      expect(fleet.round["web-8"]).toBe("silent");
+      // One that answers again is simply brought.
+      fleet.silent("web-8", false);
+      fleet.run(["round"]);
+      expect([fleet.round["web-8"], digit(fleet, "web-8")]).toEqual(["current", "2"]);
+    },
+    SLOW,
+  );
+
+  it(
+    "doesn't count while the private network of app itself doesn't work",
+    () => {
+      const fleet = running();
+      fleet.release("2");
+      for (const name of ["web-8", "web-9"]) fleet.silent(name);
+      const looks: [string, () => void][] = [
+        ["its interface is down", () => fleet.tunnel({}, false)],
+        [
+          "no other server made a handshake lately",
+          () => fleet.tunnel({ [KEPT]: 190, [WEB_8]: 9, [WEB_9]: 180 }),
+        ],
+        ["the other one has no peer", () => fleet.tunnel({ [WEB_8]: 9 })],
+        ["nothing says so", () => fleet.app.write(`${TUNNEL_DIR}/shop`, "tunnel 1")],
+        ["what says so is old", () => fleet.pass(181)],
+      ];
+      for (const [why, set] of looks) {
+        set();
+        fleet.run(["round"]);
+        expect([why, fleet.round["web-8"]]).toEqual([why, "silent"]);
+        fleet.pass(181);
+      }
+      // A kept server's handshake shows that it works.
+      fleet.tunnel({ [KEPT]: 100 });
+      fleet.run(["round"]);
+      expect(fleet.round).toEqual({ "web-8": "gone", "web-9": "gone" });
+    },
+    SLOW,
+  );
+
+  it(
+    "counts by the interface alone when the pool has no other server and no other peer",
+    () => {
+      const fleet = running();
+      // web-9 was deleted: its peer is still there, with its last handshake.
+      fleet.slots({ "web-8": "ready 12", "web-9": "none -" });
+      fleet.release("2");
+      fleet.silent("web-8");
+      fleet.run(["round"]);
+      fleet.pass(181);
+      fleet.tunnel({ [WEB_8]: 400, [WEB_9]: 9000 });
+      fleet.run(["round"]);
+      expect(fleet.round).toEqual({ "web-8": "gone" });
+    },
+    SLOW,
+  );
+});
+
+describe.skipIf(!SH_OK)("for the scaling controller", () => {
+  it(
+    "says that a copy doesn't run after its server restarted, and brings it before it starts",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.server("web-8").restart();
+      fleet.wanted();
+      fleet.run(["round"]);
+      expect(fleet.round).toEqual({ "web-8": "stopped" });
+      fleet.release("2");
+      expect(fleet.run(["start", "web-8"])).toEqual({
+        status: CREATED_NOT_PREPARED_EXIT,
+        said: [],
+      });
+      expect(fleet.server("web-8").runs).toEqual([]);
+      // Asked for: this run sends it what it needs, and only the start itself is left.
+      fleet.wanted("web-8 used");
+      expect(fleet.calls(() => fleet.run(["round"])).slice(-2)).toEqual([
+        "web-8 load",
+        "web-8 put",
+      ]);
+      expect(fleet.server("web-8").runs).toEqual([]);
+      const calls = fleet.calls(() => expect(fleet.run(["start", "web-8"]).status).toBe(0));
+      expect(calls).toEqual(["web-8 about", "web-8 use start"]);
+      expect(digit(fleet, "web-8")).toBe("2");
+    },
+    SLOW,
+  );
+
+  it(
+    "says why a copy didn't start, and that another run is at work there",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.server("web-8").is("broken");
+      expect(fleet.run(["start", "web-8"])).toEqual({
+        status: CREATED_COPY_FAILED_EXIT,
+        said: ["The new version did not pass its health check on web-8."],
+      });
+      fleet.app.write("/state/locked", "");
+      expect(fleet.run(["start", "web-8"]).status).toBe(COPY_CONTROL_BUSY_EXIT);
+      expect(fleet.run(["start", "app"]).status).toBe(1);
+    },
+    SLOW,
+  );
+
+  it(
+    "tells a server that an earlier first-boot file made: it serves on, and goes once it is stopped",
+    () => {
+      const fleet = running({ "web-8": "app" });
+      fleet.boots("web-8", "c");
+      fleet.release("2");
+      fleet.run(["round"]);
+      expect([fleet.round["web-8"], digit(fleet, "web-8")]).toEqual(["old", "2"]);
+      expect(fleet.run(["start", "web-8"]).status).toBe(CREATED_NOT_PREPARED_EXIT);
+      fleet.server("web-8").restart();
+      fleet.run(["round"]);
+      expect(fleet.round["web-8"]).toBe("gone");
+      // One that stopped answering with it, as after a new key, isn't waited for.
+      const other = running({ "web-8": "app" });
+      other.boots("web-8", "c");
+      other.silent("web-8");
+      other.run(["round"]);
+      other.pass(181);
+      other.tunnel();
+      other.run(["round"]);
+      expect(other.round["web-8"]).toBe("gone");
+    },
+    SLOW,
+  );
+
+  it(
+    "asks no server that nothing was started on, and none that is made or deleted",
+    () => {
+      const fleet = running();
+      fleet.active();
+      fleet.wanted("web-9 failed 13");
+      expect(fleet.calls(() => fleet.run(["round"]))).toEqual([]);
+      for (const state of ["asked run-1", "making 12", "leaving 12", "deleting 12", "none -"]) {
+        fleet.slots({ "web-8": state });
+        fleet.wanted("web-8 used");
+        expect(fleet.calls(() => fleet.run(["round"]))).toEqual([]);
+      }
+      // Its own files are damaged: every server that is there is asked, but none is guessed.
+      fleet.slots({ "web-8": "ready 12" });
+      fleet.app.write("/srv/apps/shop/.controllers/pool.wanted", "half");
+      expect(fleet.calls(() => fleet.run(["round"]))).toEqual(["web-8 about"]);
+      fleet.app.write("/srv/apps/shop/.controllers/pool.slots", "half");
+      fleet.run(["round"]);
+      expect(fleet.file("created.round")).toBeUndefined();
+      expect(fleet.run(["bring-all"]).said.join("\n")).toContain("pool.slots");
+    },
+    SLOW,
+  );
+
+  it(
+    "forgets the host key of a server that is gone",
+    () => {
+      const fleet = running();
+      expect(fleet.hostKeys()).toEqual(["12", "13"]);
+      fleet.slots({ "web-8": "ready 14", "web-9": "ready 13" });
+      fleet.run(["round"]);
+      expect(fleet.hostKeys()).toEqual(["13", "14"]);
+    },
+    SLOW,
+  );
+});
+
+describe.skipIf(!SH_OK)("while the app is stopped", () => {
+  it(
+    "stops every copy, lets the free servers go, and gives a silent one up",
+    () => {
+      const fleet = running({ "web-8": "app", "web-9": "app", "job-8": "mailer" });
+      fleet.active("web-2", "web-8", "web-9");
+      fleet.silent("web-9");
+      fleet.app.write("/srv/apps/shop/.stopped", "");
+      const { said } = fleet.run(["stop-all"]);
+      expect(said.at(-1)).toContain("The server web-9 doesn't answer");
+      expect(fleet.server("web-8").runs).toEqual([]);
+      expect(fleet.file("active-copies")).toBe("web-2\n");
+      expect(fleet.file("pool.wanted")).toMatch(/^wanted 1\nweb-9 used\n(job-8 used\n)?end\n$/);
+      // The worker's last job is over by now.
+      fleet.server("job-8").restart();
+      fleet.pass(181);
+      fleet.tunnel({ [WEB_8]: 20 });
+      fleet.run(["round"]);
+      expect(fleet.file("pool.wanted")).toBe("wanted 1\nweb-9 failed 13\nend\n");
+      expect(fleet.run(["bring-all"])).toEqual({ status: 0, said: [] });
+    },
+    SLOW,
+  );
+});
+
+describe.skipIf(!SH_OK)("root's part", () => {
+  const PEER = (letter: string) => `${letter.repeat(43)}=`;
+
+  it("writes each peer's address and last handshake, and no key", () => {
+    const h = new ShellHarness();
+    onTestFinished(() => h.dispose());
+    h.stub(
+      "wg",
+      `[ "$2" = wg-shop ] || exit 1
+case "$3" in
+  allowed-ips) printf '%s\\t%s\\n' '${PEER("A")}' '10.200.4.1/32' '${PEER("B")}' '10.200.4.18/32' '${PEER("C")}' '(none)' ;;
+  latest-handshakes) printf '%s\\t%s\\n' '${PEER("A")}' 1760000000 '${PEER("B")}' 0 ;;
+esac`,
+    );
+    h.stub("date", "echo 1760000060");
+    h.write(CREATED_COPIES_SCRIPT, h.rooted(renderCreatedCopiesScript()));
+    const run = (net: string) =>
+      spawnSync(
+        "sh",
+        [
+          "-c",
+          'PATH="$1/bin:/usr/bin:/bin"; export PATH; exec sh "$2" shop tunnel "$3"',
+          "_",
+          h.root,
+          h.posix(CREATED_COPIES_SCRIPT),
+          net,
+        ],
+        { encoding: "utf8", env: { ...process.env, OPSCREW_NET_DIR: h.posix("/net") } },
+      );
+    expect(run("wg-shop")).toMatchObject({ status: 0, stderr: "" });
+    expect(h.read(`${TUNNEL_DIR}/shop`)).toBe(
+      "tunnel 1 1760000060 up\n10.200.4.1 1760000000\n10.200.4.18 0\nend\n",
+    );
+    h.write("/net/wg-shop/operstate", "down\n");
+    run("wg-shop");
+    expect(h.read(`${TUNNEL_DIR}/shop`)).toBe("tunnel 1 1760000060 down\nend\n");
+    run("wg-gone");
+    expect(h.read(`${TUNNEL_DIR}/shop`)).toBe("tunnel 1 1760000060 down\nend\n");
+    expect(run("x; id").status).toBe(2);
+  });
+});
