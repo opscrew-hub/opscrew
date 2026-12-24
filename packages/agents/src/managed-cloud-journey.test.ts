@@ -1559,6 +1559,7 @@ describe("a database of the user's own (#540)", () => {
     });
     await writeManagedState(deps, plan);
     engine.outputs = { app_endpoint };
+    engine.resources = ["aws_ecs_service.app"];
     store.values.set("DATABASE_URL", OWN);
     await provision();
     expect(JSON.parse(store.values.get("app-env") ?? "{}")).toMatchObject({ DATABASE_URL: OWN });
@@ -2549,8 +2550,12 @@ describe("a value the running app has, wherever its values move (#540)", () => {
   );
 
   it("is the store's while Lambda waits for the app's first image", async () => {
-    const setFlags = ["compute=lambda-web"];
-    const { deps, engine, store, provision } = await project("aws", { setFlags });
+    const { deps, engine, store, provision } = await project("aws", {
+      setFlags: ["compute=lambda-web"],
+      facts: appFacts(["APP_SECRET", "AUTH_SECRET"], []),
+      appServices: {},
+      env: { APP_SECRET },
+    });
     await provision();
     engine.resources = ["aws_ecr_repository.app", "aws_iam_role.lambda_exec"];
     store.values.set("AUTH_SECRET", "rotated-elsewhere");
