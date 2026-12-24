@@ -294,6 +294,11 @@ export async function moveProject(options: { from?: MoveFrom; bucket?: boolean }
     engine: async () => moveEngine,
     remote: rclone.wrap(hosts.remote),
     own: { host, homeDir: project.root },
+    // `--server-lost`: nothing answers at the old side's address any more.
+    lostProbe: {
+      port: async (host: string) => (host === "github.com" ? ("open" as const) : ("silent" as const)),
+      web: async () => ({ kind: "silent" as const }),
+    },
     portainer: portainerServices(portainerDocker, {
       portainer: portainerApi,
       onStackCreate: () => seedStack(hosts, portainerDocker),

@@ -355,7 +355,7 @@ async function askServer(question: LostQuestion, probe: LostProbe): Promise<Find
       line: "You log in to that server on a private network: OpsCrew can't tell whether this computer is on it now.",
     });
   }
-  if (findings.every((finding) => finding.kind === "silent")) {
+  if (!findings.some((finding) => finding.kind !== "silent")) {
     const network = await networkFinding(probe, 22);
     if (network !== undefined) findings.push(network);
   }
@@ -441,7 +441,7 @@ async function askPortainer(
   }
   if (address !== undefined) findings.push(await askWeb(question, probe, address.ipv4, deleted));
   else findings.push(...(await throughDomain(question)));
-  if (findings.every((finding) => finding.kind === "silent")) {
+  if (!findings.some((finding) => finding.kind !== "silent")) {
     const network = await networkFinding(probe, 443);
     if (network !== undefined) findings.push(network);
   }

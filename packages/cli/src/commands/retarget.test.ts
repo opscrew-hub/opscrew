@@ -238,6 +238,11 @@ describe("flagProblems", () => {
       "--snapshot is only used with --finish",
     );
     expect(flagProblems({ approve: "abc" })[0]).toContain("64-character");
+    expect(flagProblems({ finish: true, serverLost: "app" })[0]).toBe(
+      "--server-lost only applies when starting or continuing a move, not with --finish.",
+    );
+    expect(flagProblems({ to: "digitalocean", serverLost: "app", empty: ["db"] })).toEqual([]);
+    expect(flagProblems({ to: "github-pages", serverLost: "app" })[0]).toContain("--server-lost");
   });
 
   it("refuses a server move's flags for a site, and a site's or a bucket's elsewhere", () => {
@@ -310,6 +315,17 @@ describe("retargetStatusLine", () => {
     expect(
       retargetStatusLine(moving({ step: "deployed", oldAppStoppedAt: "2026-10-13T12:05:00.000Z" })),
     ).toContain("the app on the old server on Hetzner Cloud is stopped");
+  });
+
+  it("says that the old server is lost, and offers no abort once the new one exists", () => {
+    const lost = { confirmedAt: "2026-10-13T12:00:00.000Z", proof: "silent" };
+    const line = (step: string) => retargetStatusLine(moving({ step, lost })) ?? "";
+    expect(line("started")).toContain("moving from Hetzner Cloud (lost) to DigitalOcean");
+    expect(line("started")).toContain("`opscrew retarget --abort` to undo the move");
+    expect(line("created")).toContain("next: run `opscrew retarget` to continue.");
+    expect(line("switched")).toContain(
+      "next: run `opscrew retarget --finish` to forget the old server on Hetzner Cloud",
+    );
   });
 
   it("shows the step for a move to or from the user's own server and Portainer", () => {
@@ -461,6 +477,50 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     expect(await run(ctx, "retarget", ...args)).toBe(2);
     expect(ctx.errors).toContain(message);
     expect(move.events).toEqual([]);
+  });
+
+  it("gives a lost server up in a script only with --approve <hash> --confirm app", async () => {
+    move = await moveProject({ from: "own" });
+    const m = move;
+    const args = ["retarget", "--to", "digitalocean", "--server-lost", "app", "--empty", "db"];
+    const hashOf = (text: string) => /--approve ([0-9a-f]{64})/.exec(text)?.[1] ?? "";
+    const plan = () => readArtifact("plan", m.paths.files.plan);
+
+    const first = m.context();
+    expect(await run(first, ...args, "--yes")).not.toBe(0);
+    const hash = hashOf(first.errors);
+    expect(first.errors).toContain(`--confirm app --approve ${hash}`);
+    expect(hash).toHaveLength(64);
+    // Neither the hash nor the name alone, nor the app's name, gives it up.
+    for (const half of [
+      ["--approve", hash],
+      ["--confirm", "app"],
+      ["--approve", hash, "--confirm", APP],
+      ["--approve", OTHER, "--confirm", "app"],
+    ]) {
+      expect(await run(m.context(), ...args, "--yes", ...half), half.join(" ")).not.toBe(0);
+      expect((await plan()).retarget).toBeUndefined();
+    }
+    expect(m.engine.applied).toEqual([]);
+
+    const given = m.context();
+    const code = await run(given, ...args, "--yes", "--approve", hash, "--confirm", "app");
+    expect(code, given.errors).toBe(0);
+    expect((await plan()).retarget).toMatchObject({ lost: { proof: "silent" }, empty: ["db"] });
+    // The new server's plan is a plan of its own: it stops with its own hash.
+    expect(m.engine.applied).toEqual([]);
+    const create = hashOf(given.output);
+    expect(create).toHaveLength(64);
+    expect(create).not.toBe(hash);
+
+    const status = m.context();
+    await run(status, "status");
+    expect(status.output).toContain("moving from your own server (lost) to DigitalOcean");
+
+    const back = m.context();
+    expect(await run(back, "retarget", "--abort", "--confirm", APP, "--yes"), back.errors).toBe(0);
+    expect((await plan()).retarget).toBeUndefined();
+    expect((await plan()).target.provider).toBe("own");
   });
 
   it("stops in a script without the own server's answers, naming --answers", async () => {

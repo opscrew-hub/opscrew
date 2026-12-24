@@ -27,7 +27,7 @@ import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
 import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
-import { previousCloud, previousTarget } from "./layouts";
+import { oldSideTarget, previousCloud, previousTarget } from "./layouts";
 import { comesBackText, isLostMove, oldSideReturned, rotationText } from "./lost";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
@@ -255,7 +255,7 @@ async function finish(
     const { root, environment, app: key } = deps.paths;
     const rotate = rotationText(session.plan, await commandFlags(root, environment, key));
     remaining.push(
-      ...(reachable ? [] : [comesBackText(session.plan, from)]),
+      ...(reachable ? [] : [comesBackText(session.plan, oldSideTarget(move))]),
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
     );
   }

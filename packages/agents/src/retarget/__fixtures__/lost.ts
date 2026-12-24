@@ -1,0 +1,337 @@
+import { writeFile } from "node:fs/promises";
+import type { ApprovalRequest, CommandResult } from "@opscrew/contracts";
+import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { networked } from "../../network/__fixtures__/plans";
+import {
+  recordOwnServer,
+  recordPortainerConnection,
+  type ServerAddress,
+  updateServerAddresses,
+} from "../../shared";
+import { recordGeneratedEntries } from "../../shared/app-secrets";
+import {
+  ED25519,
+  ED25519_FINGERPRINT,
+  FakeHostServer,
+  type MoveHarnessOptions,
+  moveHarness,
+  OLD_IPV4,
+  ownRunner,
+  PORTAINER_CERT,
+  PORTAINER_TOKEN,
+  PORTAINER_URL,
+  preparedServerFacts,
+  ScriptedRunner,
+  targetOf,
+} from "../../testing";
+import type { LostProbe, PortAnswer, WebAnswer, WebQuestion } from "../lost-check";
+import { cloudFacts, cloudHosts } from "../network.fakes";
+import { runRetarget } from "../run";
+import type { RetargetOptions, RetargetResult, RetargetServices } from "../types";
+import { DB_PASSWORD, NEW_IPV4 } from "./pairs";
+
+/** The extra server the promoted database runs on: it still answers. */
+export const DATA_IPV4 = "203.0.113.20";
+/** Where the user's Portainer answers. */
+export const PORTAINER_AT = new URL(PORTAINER_URL);
+const SINCE = "2026-10-13T11:00:00.000Z";
+const FENCED = "2026-10-13T11:00:05.000Z";
+
+type PlanWithoutNetwork = Omit<DeployPlan, "network">;
+
+export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "interactive"> {
+  /** What the app ran on, and lost (default: the user's own server). */
+  from?: "own" | "portainer";
+  /**
+   * Where its PostgreSQL was: on the lost server with all its data (`lost`), or promoted to the
+   * extra server `data` before, with the deploys paused as `opscrew db promote` leaves them.
+   */
+  db?: "lost" | "promoted";
+  /** Changes the plan the app was deployed with. */
+  change?: (plan: PlanWithoutNetwork) => PlanWithoutNetwork;
+}
+
+/**
+ * An app whose own server (or Portainer) is gone for good. Everything that would reach that server
+ * throws and is listed in `touched`: its shells and Docker, its admin login and host adapter, its
+ * HTTP, its Portainer. Only the questions of the look for the old server ({@link LostProbe}) reach
+ * its address: they find silence, until a test puts something there (`ports`, `webs`, `keys`).
+ */
+export async function lostWorld(options: LostWorldOptions = {}) {
+  const from = options.from ?? "own";
+  const promoted = options.db === "promoted";
+  const h = await moveHarness({
+    ...(options.dns !== undefined ? { dns: options.dns } : {}),
+    ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
+  });
+  const { network: _none, ...live } = h.plan;
+  const base: PlanWithoutNetwork = {
+    ...live,
+    target: targetOf(from),
+    dns: { ...live.dns, proxied: false },
+  };
+  const placed: PlanWithoutNetwork = !promoted
+    ? base
+    : {
+        ...base,
+        servers: [
+          {
+            name: "data",
+            target: {
+              provider: "hetzner",
+              mode: "vps-compose",
+              location: "nbg1",
+              serverType: "cx23",
+              backups: true,
+            },
+          },
+        ],
+        services: base.services.map((service) =>
+          service.name === "db"
+            ? { ...service, server: "data", replica: { server: "app" } }
+            : service,
+        ),
+        deployment: {
+          ...base.deployment,
+          placement: { ...base.deployment.placement, db: "data" },
+          replicas: { db: { server: "app", major: 17, fencedAt: FENCED } },
+        },
+      };
+  const changed = options.change?.(placed) ?? placed;
+  const { plan, privateKeys } = promoted
+    ? networked(changed)
+    : { plan: DeployPlanSchema.parse(changed), privateKeys: {} };
+  await writeArtifact("plan", h.paths.files.plan, plan);
+
+  // What this computer keeps of the deployment.
+  const address: ServerAddress = { ipv4: OLD_IPV4 };
+  await updateServerAddresses(h.paths, (current) => ({
+    ...current,
+    deployment: address,
+    ...(promoted ? { servers: { data: { ipv4: DATA_IPV4 } } } : {}),
+  }));
+  if (from === "own") {
+    await recordOwnServer(h.paths, {
+      host: OLD_IPV4,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: ED25519_FINGERPRINT,
+    });
+  } else {
+    await recordPortainerConnection(h.paths, {
+      url: PORTAINER_URL,
+      certFingerprint: PORTAINER_CERT.fingerprint,
+      environmentId: 3,
+      environmentName: "local",
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "caddy", records: true },
+      created: { stacks: [{ id: 7, name: "opscrew-shop", role: "app" }], volumes: [] },
+    });
+    h.deps.redactor.addLiteral(PORTAINER_TOKEN, "PORTAINER_API_KEY");
+    h.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+  }
+  await writeFile(
+    h.paths.files.knownHosts,
+    `${OLD_IPV4} ssh-ed25519 ${ED25519}\n${NEW_IPV4} ssh-ed25519 ${ED25519}\n`,
+  );
+  await writeFile(
+    `${h.paths.projectHomeDir}/generated_values.json`,
+    `${JSON.stringify({
+      dbPassword: DB_PASSWORD,
+      env: Object.fromEntries(
+        plan.app.env
+          .filter((each) => each.source === "generated")
+          .map((each) => [each.name, DB_PASSWORD]),
+      ),
+    })}\n`,
+  );
+  if (promoted) await recordGeneratedEntries(h.deps, "network", privateKeys);
+
+  // The infrastructure state holds no server module for the app, and its records name the old side.
+  h.engine.state.servers = {};
+  if (h.engine.state.dns !== undefined) h.engine.state.dns = OLD_IPV4;
+  Object.assign(h.engine, {
+    stateResources: async () =>
+      Object.keys(h.engine.state.servers).map((module) => `module.${module}.server.this`),
+  });
+
+  /** Every call that reached for the old side, other than the look for it. */
+  const touched: string[] = [];
+  /** Set once the old side runs again: its shells and logins answer as before. */
+  const old = { back: false };
+  const reach = (what: string): void => {
+    if (old.back) return;
+    touched.push(what);
+    throw new Error(`${what}: the lost server was asked`);
+  };
+  const { hosts } = h;
+  Object.assign(hosts.host(OLD_IPV4), { app: false, caddy: false, db: "orders before the loss" });
+  hosts.services = promoted ? [] : ["db"];
+  const remote: NonNullable<RetargetServices["remote"]> = (ip) => {
+    const shell = hosts.remote(ip);
+    if (ip !== OLD_IPV4) return shell;
+    return {
+      ...shell,
+      run: async (...args) => {
+        reach("ssh as deploy");
+        return shell.run(...args);
+      },
+    };
+  };
+  const names = (args: readonly string[]) => args.some((arg) => arg.includes(OLD_IPV4));
+  h.deps.streams = {
+    open: (command, args, runOptions) => {
+      if (names(args)) reach("its Docker");
+      return hosts.streams.open(command, args, runOptions);
+    },
+  };
+
+  /** What answers at an address, by `<host>:<port>` (`github.com` answers; else silence). */
+  const ports = new Map<string, PortAnswer>([
+    ["github.com:22", "open"],
+    ["github.com:443", "open"],
+  ]);
+  const webs = new Map<string, WebAnswer>();
+  /** Each question of the look, in order. */
+  const asked: string[] = [];
+  const probe: LostProbe = {
+    port: async (host, port) => {
+      asked.push(`${host}:${port}`);
+      return ports.get(`${host}:${port}`) ?? "silent";
+    },
+    web: async (question: WebQuestion) => {
+      asked.push(`${question.address}:${question.port}`);
+      return webs.get(`${question.address}:${question.port}`) ?? { kind: "silent" };
+    },
+  };
+  /** The host keys `ssh-keyscan` reads at the old server's address, once something listens. */
+  const keys = { at: [{ type: "ssh-ed25519", key: ED25519 }] };
+  const previous = h.deps.runner;
+  h.deps.runner = new ScriptedRunner(async (command, args, runOptions): Promise<CommandResult> => {
+    if (command === "ssh-keyscan") {
+      if (names(args) && ports.get(`${OLD_IPV4}:22`) !== "open") reach("ssh-keyscan");
+      return ownRunner(names(args) ? keys.at : undefined).run(command, args, runOptions);
+    }
+    if (command === "ssh" && args.some((arg) => arg.startsWith("root@"))) {
+      if (names(args)) reach("ssh as root");
+      return ownRunner().run(command, args, runOptions);
+    }
+    if (["ssh", "scp"].includes(command) && names(args)) reach(command);
+    return previous.run(command, args, runOptions);
+  });
+  const fetch = h.deps.fetch;
+  h.deps.fetch = async (input, init) => {
+    if (String(input).includes(OLD_IPV4)) reach("its HTTP");
+    return fetch(input, init);
+  };
+
+  const net = cloudHosts({
+    [DATA_IPV4]: cloudFacts({
+      publicKey: plan.network?.members.find((member) => member.name === "data")?.publicKey,
+    }),
+  });
+  const guarded = <T extends { inspect: unknown; apply: unknown }>(adapter: T): T =>
+    new Proxy(adapter, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          if ((args[0] as { host?: string } | undefined)?.host === OLD_IPV4) {
+            reach(`its host adapter's ${String(key)}`);
+          }
+          return value.apply(target, args) as unknown;
+        };
+      },
+    });
+  const ownHost = new FakeHostServer(preparedServerFacts(h.paths.projectId));
+  /** The environments the user's Portainer lists, once it answers. */
+  const environments = { ids: [] as number[] };
+  const services: RetargetServices = {
+    ...h.services,
+    remote,
+    lostProbe: probe,
+    serverHost: guarded(net.adapter),
+    own: { host: guarded(ownHost), homeDir: h.root },
+    portainer: {
+      client: () =>
+        new Proxy({} as ReturnType<NonNullable<NonNullable<RetargetServices["portainer"]>["client"]>>, {
+          get(_target, key) {
+            if (key === "then") return undefined;
+            return async () => {
+              if (key === "listEnvironments") return environments.ids.map((id) => ({ id }));
+              return reach(`its Portainer's ${String(key)}`);
+            };
+          },
+        }),
+      inspectCertificate: async () => PORTAINER_CERT,
+      wait: { now: () => 0, sleep: async () => undefined },
+    },
+    tcpConnect: async (host) => {
+      if (host === OLD_IPV4) reach("a connection to a port");
+      return true;
+    },
+  };
+
+  if (promoted) {
+    h.github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since: SINCE, db: "db" } }),
+    );
+  }
+  Object.assign(h.github, {
+    fileText: async (_owner: string, _repo: string, path: string, ref: string) =>
+      h.git(h.bare, "show", `${ref}:${path}`).catch(() => undefined),
+  });
+  /** Commits what this computer has, and merges it into `main` on GitHub. */
+  const merge = async () => {
+    await h.git(h.root, "add", "opscrew");
+    const status = await h.git(h.root, "status", "--porcelain", "--untracked-files=no");
+    if (status !== "") await h.git(h.root, "commit", "-q", "-m", "the app's deployment");
+    await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+  };
+
+  const lose: RetargetOptions = {
+    to: "digitalocean",
+    serverLost: "app",
+    ...(promoted ? {} : { empty: ["db"] }),
+  };
+  const move = (more: RetargetOptions = {}): Promise<RetargetResult> =>
+    runRetarget(h.deps, { services, ...more });
+  return {
+    ...h,
+    plan,
+    services,
+    net,
+    ownHost,
+    touched,
+    old,
+    ports,
+    webs,
+    keys,
+    environments,
+    asked,
+    merge,
+    /** The options that start this world's move. */
+    lose,
+    /** Runs `opscrew retarget` with this world's services. */
+    move,
+    /** Starts the move, and runs it again after each merge until it switched. */
+    async settle(start: RetargetOptions = lose): Promise<RetargetResult> {
+      let result = await move(start);
+      for (let run = 0; run < 3 && !result.done; run++) {
+        await merge();
+        result = await move();
+      }
+      return result;
+    },
+    requests: (kind: ApprovalRequest["kind"]) =>
+      h.handler.requests.filter((request) => request.kind === kind),
+  };
+}
+
+export type LostWorld = Awaited<ReturnType<typeof lostWorld>>;

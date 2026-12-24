@@ -714,7 +714,7 @@ export function register(program: Command, ctx: CliContext): void {
         "                                       or beside another of your OpsCrew apps on its server",
         "  opscrew retarget --to portainer      move into your Portainer (asks for it)",
         "  opscrew retarget --to github-pages   move a site to GitHub Pages",
-        "  opscrew retarget --to hetzner --server-lost app",
+        "  opscrew retarget --to <place> --server-lost app",
         "                                       the old server is gone: go on without it",
         "  opscrew retarget --finish            after the switch, remove the old side",
         "  opscrew retarget --abort             before the switch, undo the move",

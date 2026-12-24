@@ -21,6 +21,7 @@ import {
 import type { ApprovalRequest } from "@opscrew/contracts";
 import {
   canonicalJson,
+  exists,
   formatMoney,
   isUserFacingError,
   listText,
@@ -63,6 +64,7 @@ import { requireOwnServerRecord } from "../shared/own-server";
 import { serverWords } from "../shared/server-address";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
+import { oldSideTarget } from "./layouts";
 import { askOldSide, type LostAnswer } from "./lost-check";
 import { oldPrimaries } from "./old-primary";
 import { auditMove, type MoveSession, moveOf, remoteFor } from "./session";
@@ -256,7 +258,7 @@ async function askFor(
     deps,
     services,
     plan,
-    target: move?.from.target ?? plan.target,
+    target: move === undefined ? plan.target : oldSideTarget(move),
     address: move === undefined ? local.deployment : local.retarget?.from,
     own: move === undefined ? local.own : local.retarget?.fromOwn,
     portainer:
@@ -553,7 +555,7 @@ export async function approveLost(
 ): Promise<void> {
   const { deps, plan } = session;
   const { proof, empty, flags } = input;
-  const from = moveOf(session).from.target;
+  const from = oldSideTarget(moveOf(session));
   const { name } = plan.app;
   const old = sideWords(from, "old");
   const fresh = placeWords(plan.target);
@@ -635,7 +637,10 @@ export async function newSideExists(session: MoveSession): Promise<boolean> {
   const { step } = moveOf(session);
   if (isCloudProvider(plan.target.provider)) {
     if (session.servers.next !== undefined || !stepBefore(step, "created")) return true;
-    const resources = await engine.stateResources(tfstateFile(deps.paths), { env });
+    // An app without managed DNS or other servers has no infrastructure state yet.
+    const state = tfstateFile(deps.paths);
+    if (!(await exists(state))) return false;
+    const resources = await engine.stateResources(state, { env });
     return resources.some((address) => address.startsWith("module.server."));
   }
   if (plan.target.provider === "portainer") {
@@ -740,7 +745,7 @@ function stopScripts(app: string): { look: string; stop: string } {
  */
 async function offerStop(session: MoveSession): Promise<void> {
   const { deps, plan } = session;
-  const from = moveOf(session).from.target;
+  const from = oldSideTarget(moveOf(session));
   const byHand = () =>
     deps.reporter.warn(
       [
