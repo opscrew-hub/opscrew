@@ -41,6 +41,7 @@ import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
 import { skipReason } from "./__fixtures__/sh";
 import { restoreApprovalLine, snapshotScript } from "./snapshot-script";
+import { SNAPSHOT_FUNCTIONS } from "./snapshots";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the snapshots on Docker: ${reason}`);
@@ -866,6 +867,71 @@ describe.skipIf(reason !== undefined)("snapshot.sh on Docker", { timeout: 3_600_
       );
     });
   }
+
+  it("never drops a MySQL database without a dump to load: mysqldump's own exit code 3, an empty dump, a missing one (#571)", async () => {
+    const database = DATABASES.find((each) => each.kind === "mysql") as Database;
+    const plan = casePlan([{ kind: "mysql", name: "db" }]);
+    await withProject(
+      "mysql-exit3",
+      plan,
+      "db",
+      secretsOf("mysql"),
+      { image: IMAGES.busybox.ref, command: IDLE },
+      async (project) => {
+        const rows = () => project.sh(database.client, { Q: database.rows });
+        project.sh(database.client, { Q: database.seed });
+        const { id } = project.take();
+        project.sh(database.client, { Q: "INSERT INTO t VALUES (1000000, 'late')" });
+        const now = rows();
+        expect(now).toContain("late");
+        const restore = () => {
+          const line = restoreApprovalLine(id, undefined, Math.floor(Date.now() / 1000) + 600);
+          writeFileSync(join(project.dir, ".restore-snapshot"), `${line}\n`);
+          return project.snap(["restore", id]);
+        };
+
+        // The one-offs' mysqldump ends with 3; the running container stays as it is.
+        const file = join(project.dir, "compose.yaml");
+        const compose = readFileSync(file, "utf8");
+        writeFileSync(
+          join(project.dir, "mysqldump"),
+          "#!/bin/sh\necho 'mysqldump: a consistency check failed' >&2\nexit 3\n",
+          { mode: 0o755 },
+        );
+        const broken = parse(compose);
+        broken.services.db.volumes.push("./mysqldump:/usr/bin/mysqldump:ro");
+        writeFileSync(file, stringify(broken));
+        const taken = project.snap(["take", "manual"]);
+        expect(taken.status, taken.output).toBe(1);
+        expect(taken.output).toContain("The copy of db failed.");
+        const refused = restore();
+        expect(refused.status, refused.output).toBe(1);
+        expect(refused.output).toContain("so nothing was changed");
+        expect(rows()).toBe(now);
+        writeFileSync(file, compose);
+
+        // A dump that is there but empty would load as an empty database.
+        const dump = join(project.dir, ".snapshots", id, "db.sql");
+        expect(existsSync(dump)).toBe(true);
+        writeFileSync(dump, "");
+        const empty = restore();
+        expect(empty.status, empty.output).toBe(1);
+        expect(empty.output).toContain("put the data back as it was before the restore");
+        expect(rows()).toBe(now);
+
+        // The put-back of a snapshot without the file, as the restore and the rollback run it.
+        rmSync(dump);
+        const missing = spawnSync(
+          "sh",
+          ["-c", `${SNAPSHOT_FUNCTIONS}; snapshot_restore "$1" db`, "sh", id],
+          { cwd: project.dir, env: project.env, encoding: "utf8", timeout: 300_000 },
+        );
+        expect(missing.status, `${missing.stdout}${missing.stderr}`).toBe(1);
+        expect(rows()).toBe(now);
+        expect(project.log()).toContain("has no usable copy of db");
+      },
+    );
+  });
 
   it("copies the SQLite volume, two databases and an upload, while the app's user writes, then restores it exactly", async () => {
     const plan = DeployPlanSchema.parse({

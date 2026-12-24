@@ -1041,6 +1041,20 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
       ]);
     });
 
+    it("records a service's copy that ends with 3 as failed: only SQLite's means empty (#571)", () => {
+      const tools: Record<string, string> = { db: "pg_dump", queue: "valkey-cli" };
+      for (const prefix of ["snapshots", "snapshot"]) {
+        for (const [name, tool] of Object.entries(tools)) {
+          volume();
+          const copy = shFunction(script(scheduled.stack.services[`${prefix}-${name}`]), "take");
+          const result = run(`${tool}() { return 3; }\n${copy}\ntake /snapshots/slot.partial`);
+          expect(result.status, `${prefix}-${name}`).toBe(1);
+          expect(result.stderr).toContain(`the snapshot of ${name} failed`);
+          expect(readdirSync(join(root, "slot.partial"))).toEqual([`${name}.failed`]);
+        }
+      }
+    });
+
     it("writes about.json with each part's file and size, skipped or failed, and drops the markers", () => {
       volume();
       const slot = join(root, "20261106T120000Z.partial");

@@ -798,7 +798,7 @@ describe.skipIf(!SH_AVAILABLE)("a copy that ends with exit 3", () => {
     expect(s.world.ran.some((each) => (each.cmd[2] ?? "").includes("pg_restore"))).toBe(false);
   });
 
-  it("checks that a copy's file is there before anything is emptied or dropped", async () => {
+  it("checks that a copy's file is there, and holds something, before anything is emptied or dropped", async () => {
     const s = await stored();
     await s.restore(OLD);
     const scripts = s.world.ran
@@ -806,7 +806,7 @@ describe.skipIf(!SH_AVAILABLE)("a copy that ends with exit 3", () => {
       .filter((script) => script.includes(`/snapshots/${OLD}/`) && /-xpf|pg_restore/.test(script));
     expect(scripts).toHaveLength(3);
     for (const script of scripts) {
-      const guard = /\[ -f (\/snapshots\/\w+\/[a-z.]+) \] \|\| exit \d+/.exec(script);
+      const guard = /\[ -s (\/snapshots\/\w+\/[a-z.]+) \] \|\| exit \d+/.exec(script);
       expect(script.split(guard?.[1] ?? "none").length).toBeGreaterThan(2);
       expect(guard?.index).toBeLessThan(script.search(/-delete|DROP|pg_restore/));
     }

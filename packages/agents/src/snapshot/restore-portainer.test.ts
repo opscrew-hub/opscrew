@@ -324,7 +324,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore in the user's Portainer", () => 
     const [kafka] = ranWith(world, `/snapshots/${ID}/kafka.tar`);
     expect(kafka?.image).toBe(IMAGES.busybox.ref);
     expect(kafka?.cmd[2]).toBe(
-      `[ -f /snapshots/${ID}/kafka.tar ] || exit 5\nfind /var/lib/kafka/data /etc/kafka/secrets /mnt/shared/config -mindepth 1 -delete && tar -C / -xpf /snapshots/${ID}/kafka.tar var/lib/kafka/data etc/kafka/secrets mnt/shared/config`,
+      `[ -s /snapshots/${ID}/kafka.tar ] || exit 5\nfind /var/lib/kafka/data /etc/kafka/secrets /mnt/shared/config -mindepth 1 -delete && tar -C / -xpf /snapshots/${ID}/kafka.tar var/lib/kafka/data etc/kafka/secrets mnt/shared/config`,
     );
     expect(kafka?.mounts).toContainEqual({
       type: "volume",
@@ -379,7 +379,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore in the user's Portainer", () => 
     const [files] = ranWith(world, `/snapshots/${ID}/files.tar`);
     expect(files?.image).toBe(IMAGES.busybox.ref);
     expect(files?.cmd[2]).toBe(
-      `[ -f /snapshots/${ID}/files.tar ] || exit 5\nfind /data -mindepth 1 -delete && tar -C /data -xpf /snapshots/${ID}/files.tar`,
+      `[ -s /snapshots/${ID}/files.tar ] || exit 5\nfind /data -mindepth 1 -delete && tar -C /data -xpf /snapshots/${ID}/files.tar`,
     );
     expect(files?.mounts).toContainEqual({
       type: "volume",
