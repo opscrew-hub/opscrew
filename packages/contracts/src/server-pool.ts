@@ -39,8 +39,8 @@
  * - **DigitalOcean**
  *   - Credential: one token, of a team that has only the pool. No project id.
  *   - Mark: the id in a tag, and as a part of the server's name: the tags come after the server.
- *   - Comes with a server: an SSH key that follows from its name. DigitalOcean takes a key only once
- *     in a team, so a second create of the server stops there. Address and disk are part of the server.
+ *   - Comes with a server: an SSH key that follows from its name. A second create of the server finds
+ *     the key and stops there. Address and disk are part of the server.
  *   - Price: `GET /v2/sizes`. Billed by the second.
  *   - Gone: off the list.
  *
@@ -48,8 +48,7 @@
  * (point 13):
  *
  * - **UpCloud**: a sub-account's token would be held to the pool, but a sub-account may modify its
- *   own details, the rights and the password among them
- *   (https://developers.upcloud.com/1.3/3-accounts/).
+ *   own details, its rights among them (https://developers.upcloud.com/1.3/3-accounts/).
  * - **IONOS Cloud**: a sub-user's token would be held to one data centre, but any token can make
  *   more tokens of its user, which stay valid when the first one is deleted
  *   (https://docs.ionos.com/cloud/api-reference/security/authentication/tokens/create-new-tokens).

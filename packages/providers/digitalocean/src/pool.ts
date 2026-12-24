@@ -169,9 +169,9 @@ const MAX_NEEDLESS = 10;
  * `<app>-<environment>-<pool id>-<server>`: DigitalOcean puts the tags on a Droplet after it made it.
  *
  * - A Droplet's disk and its public address go with it.
- * - Names of Droplets aren't unique, but DigitalOcean takes an SSH key only once in a team. Each server
- *   has a key that follows from its name, added just before it, so whoever can't add the key makes no
- *   server. Nobody has the key's other half.
+ * - Names of Droplets aren't unique. So each server has an SSH key that follows from its name, added
+ *   just before it, and while the team has that key, no other create makes the server. Nobody has the
+ *   key's other half.
  * - The pool's own firewall lets nothing in. It holds for every Droplet with the pool's tag, costs
  *   nothing, and goes with the last server.
  */
@@ -328,29 +328,33 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     madeAt !== undefined && Date.parse(clock()) - Date.parse(madeAt) > NAME_HELD_MS;
 
   /**
-   * Adds the SSH key of a server's name, and returns its id. DigitalOcean takes a key only once, so of
-   * two creates of the same server, only one gets past this.
+   * Adds the SSH key of a server's name, and returns its id. A create that finds the key there stops: an
+   * earlier one may still bring the server. DigitalOcean's documentation doesn't say that it refuses a
+   * key the team has already, so the list is read first.
    */
   async function takeName(name: string): Promise<number> {
     const body = {
       name: `${fullName(name)} ${clock()} ${randomBytes(4).toString("hex")}`,
       public_key: publicKeyOfName(fullName(name)),
     };
-    try {
-      const schema = z.object({ ssh_key: keySchema });
-      return (await client.send("POST", SSH_KEYS, schema, { body })).data.ssh_key.id;
-    } catch (error) {
-      if (!(error instanceof PoolRequestError)) throw error;
-      const standing = await keyOf(name);
-      if (standing === undefined) throw error;
-      // Only the answer was lost.
-      if (standing.name === body.name) return standing.id;
-      if (isOld(standing)) {
-        await deleteKey(standing.id);
-        throw keyWithoutServer("DigitalOcean", name);
+    let standing = await keyOf(name);
+    if (standing === undefined) {
+      try {
+        const schema = z.object({ ssh_key: keySchema });
+        return (await client.send("POST", SSH_KEYS, schema, { body })).data.ssh_key.id;
+      } catch (error) {
+        if (!(error instanceof PoolRequestError)) throw error;
+        standing = await keyOf(name);
+        if (standing === undefined) throw error;
+        // Only the answer was lost.
+        if (standing.name === body.name) return standing.id;
       }
-      throw serverMayExist("DigitalOcean", name, standing);
     }
+    if (isOld(standing)) {
+      await deleteKey(standing.id);
+      throw keyWithoutServer("DigitalOcean", name);
+    }
+    throw serverMayExist("DigitalOcean", name, standing);
   }
 
   async function create(request: CreateServerRequest): Promise<CreatedServer> {

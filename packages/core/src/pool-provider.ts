@@ -362,8 +362,9 @@ export function publicKeyOfNobody(comment: string): string {
 }
 
 /**
- * The one SSH public key of a `name`, in OpenSSH's format: for a provider that takes each key only
- * once. It is a hash and was never made from a private key, so nobody has one that fits.
+ * The one SSH public key of a `name`, in OpenSSH's format, so that a provider's list of keys says
+ * whether that name was taken. It is a hash and was never made from a private key, so nobody has one
+ * that fits.
  */
 export function publicKeyOfName(name: string): string {
   return openSshLine(createHash("sha256").update(`opscrew pool ${name}`).digest(), name);
