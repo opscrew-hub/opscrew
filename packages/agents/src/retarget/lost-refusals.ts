@@ -221,7 +221,7 @@ function requirePromoted(plan: DeployPlan, flags: string): void {
     if (service.replica.server === APP_SERVER && !fenced) {
       throw refused(
         `The standby of ${service.name} was on the lost server. The database itself runs on ${serverWords(on)} and is not affected, but the plan still waits for that standby.`,
-        `Take \`replica\` out of ${service.name} in opscrew/plan.yaml, then run the same command again. Right after the move, run \`opscrew provision${flags}\`: the database on ${serverWords(on)} still keeps its log for that standby, without a limit, until it does. Then put \`replica\` back and run it again to make a new standby.`,
+        `Take \`replica\` out of ${service.name} in opscrew/plan.yaml, then run the same command again. Right after the move, run \`opscrew provision${flags}\`: the database on ${serverWords(on)} still keeps up to 10 GB of its log for that standby until it does. Then put \`replica\` back and run it again to make a new standby.`,
       );
     }
   }

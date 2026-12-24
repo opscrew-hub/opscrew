@@ -629,7 +629,9 @@ describe.skipIf(!git)("a standby on the lost server that was taken out of the pl
     w.github.variables.clear();
     await w.merge();
     const moved = await w.settle();
-    expect(moved.next.join("\n")).toContain("Run `opscrew provision` soon: db still keeps its log");
+    expect(moved.next.join("\n")).toContain(
+      "Run `opscrew provision` soon: db still keeps up to 10 GB of its log",
+    );
     expect((await finish(w)).next.join("\n")).toContain("Run `opscrew provision` soon");
     expect(w.touched).toEqual([]);
   });

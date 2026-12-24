@@ -962,7 +962,7 @@ export function slotLines(plan: DeployPlan, flags: string): string[] {
     .map((service) => service.name);
   if (names.length === 0) return [];
   return [
-    `Run \`opscrew provision${flags}\` soon: ${listText(names)} still ${names.length === 1 ? "keeps its" : "keep their"} log for the standby that was on the lost server, and that fills the disk in time. It drops what it keeps for it, after you approve. Then put \`replica\` back in opscrew/plan.yaml and run it again for a new standby.`,
+    `Run \`opscrew provision${flags}\` soon: ${listText(names)} still ${names.length === 1 ? "keeps up to 10 GB of its" : "keep up to 10 GB each of their"} log for the standby that was on the lost server. It drops that, after you approve. Then put \`replica\` back in opscrew/plan.yaml and run it again for a new standby.`,
   ];
 }
 

@@ -28,6 +28,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   DeployPlanSchema,
+  isCloudProvider,
   poolerName,
   postgresPooler,
   type ReplicaRecord,
@@ -108,8 +109,9 @@ import {
   refuseMailReplica,
 } from "./rebuild";
 
-/** The command that moves the app to another server, and its guide. */
-const RETARGET_COMMAND = "npx opscrew retarget";
+/** The command that sets the app up again once its own server is lost (105), and its guide. */
+const retargetCommand = (flags: string) =>
+  `npx opscrew retarget --to <target> --server-lost ${APP_SERVER}${flags}`;
 const RETARGET_GUIDE = "https://docs.opscrew.dev/retarget/";
 
 /** `plan` once `service`'s standby is its primary and the old primary is fenced (plan 20.). */
@@ -144,7 +146,8 @@ function promotedPlan(
 /**
  * What the promotion of `db` says while the app's zone moves to another Cloudflare account:
  * `opscrew provision` then publishes only the promotion, and needs the app's server for it, as the
- * move does; without that server (`appServerDown`) only the move's end lets the app go elsewhere.
+ * move does; without that server (`appServerDown`) the move ends without it, then the app goes
+ * elsewhere (105).
  * Nothing without a recorded move.
  */
 function cloudflareMoveNote(plan: DeployPlan, appServerDown: boolean, flags: string): string[] {
@@ -153,7 +156,7 @@ function cloudflareMoveNote(plan: DeployPlan, appServerDown: boolean, flags: str
   const run = `opscrew cloudflare move${plan.app.key === undefined ? "" : ` --app ${plan.app.key}`}`;
   return [
     appServerDown
-      ? `${move.zone} is moving to another Cloudflare account, and that move and \`opscrew retarget\` wait for each other. Before the zone's switch, run \`${run} --abort\` first, then \`opscrew retarget\`. Once the switch has begun, the move needs the app's own server to finish: get that server running again.`
+      ? `${move.zone} is moving to another Cloudflare account, and that move ends before the app gets a new server. If the app's own server is gone for good, run \`${run} --abort --server-lost ${APP_SERVER}\` before the zone's switch, or \`${run} --finish --server-lost ${APP_SERVER}\` once the switch has begun, then \`${retargetCommand(flags)}\`.`
       : `${move.zone} is moving to another Cloudflare account. Until that move ends, \`opscrew provision${flags}\` publishes only this promotion: its files, the deploy secrets it changes, then the deploys go on. The move's switch and its finish wait for that.`,
   ];
 }
@@ -415,8 +418,8 @@ export async function promoteReplica(
         ]
       : [lagLine(db, standbyReading, probe, oldWords)]),
     pause === undefined
-      ? `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until ${appServerDown ? `\`${RETARGET_COMMAND}\` moves the app` : "the next `npx opscrew provision` publishes the new files"}, and OpsCrew waits until no deploy runs.`
-      : `The app's deploys are paused already, since ${pause.since} for ${pauseOwner(pause)} (the repository variable ${DEPLOY_PAUSED_VARIABLE}), and stay so until \`npx opscrew provision\` finds every rewritten file published. OpsCrew waits until no deploy runs.`,
+      ? `The app's deploys are paused (the repository variable ${DEPLOY_PAUSED_VARIABLE}; a deploy started meanwhile skips its deploy job) until ${appServerDown ? `\`${retargetCommand(flags)}\` moves the app` : "the next `npx opscrew provision` publishes the new files"}, and OpsCrew waits until no deploy runs.`
+      : `The app's deploys are paused already, since ${pause.since} for ${pauseOwner(pause)} (the repository variable ${DEPLOY_PAUSED_VARIABLE}), and stay so until ${appServerDown ? `\`${retargetCommand(flags)}\` moves the app` : "`npx opscrew provision` finds every rewritten file published"}. OpsCrew waits until no deploy runs.`,
     ...(kept === undefined ? [] : [kept]),
     `Then the app is held on ${listText(held.map(serverWords))} until the end (${HOLD_FILE} in its folder${appServerDown ? "" : `, and ${STOPPED_MARKER} on the app's server`}), so no restore, start or stop and no autoscaler or crash-loop controller touches it meanwhile. A step that fails before ${db} is stopped ends the hold and the pause this run began; after that, only \`${again}\` ends them.`,
     ...(probe.reachable
@@ -452,7 +455,7 @@ export async function promoteReplica(
           ]),
     ]),
     appServerDown
-      ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}).`
+      ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${retargetCommand(flags)}\` (${RETARGET_GUIDE}).`
       : web === undefined
         ? `On the app's server: ${health}.`
         : `On the app's server: a health check of ${health}.`,
@@ -822,7 +825,7 @@ export async function promoteReplica(
   }
   if (appServerDown) {
     deps.reporter.warn(
-      `${db} runs on ${newWords} now. The app has no server: its own server, where ${db}'s old primary ran, is off. Move the app to a new server with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}); it gets ${db}'s address on ${newWords} there.`,
+      `${db} runs on ${newWords} now. The app has no server: its own server, where ${db}'s old primary ran, is off. Move the app to a new server with \`${retargetCommand(flags)}\` (${RETARGET_GUIDE}); it gets ${db}'s address on ${newWords} there.${isCloudProvider(plan.target.provider) ? " Delete the old server in its provider's console first: that command refuses while the provider still has it." : ""}`,
     );
     deps.reporter.info(
       `First commit the rewritten ${planFile(plan)} and merge it into the branch the deploys of ${key} read. They stay paused, so that deploys nothing, and the move ends the pause before its first deploy.`,
