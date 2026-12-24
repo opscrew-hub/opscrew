@@ -142,7 +142,10 @@ class Server {
       this.linkSnapshots();
     }
   }
-  /** A restart: the volume is locked and every container is stopped. */
+  /**
+   * A restart: the volume is locked and the containers on it wait for their unit. Docker starts
+   * those on the disk again itself, unless they were stopped (`restart: unless-stopped`).
+   */
   restart(): void {
     if (this.mounted) {
       rmSync(this.#at("state/volume"), { recursive: true, force: true });
@@ -151,7 +154,7 @@ class Server {
       rmSync(this.#at("state/mounted"));
     }
     rmSync(this.#at("state/unit"), { force: true });
-    if (this.containers !== "") {
+    if (this.containers.startsWith("crypt")) {
       this.write("state/containers", this.containers.replace("running", "stopped"));
     }
   }

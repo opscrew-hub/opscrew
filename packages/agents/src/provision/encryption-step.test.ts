@@ -286,17 +286,16 @@ describe("unencrypted data that hasn't been moved (#536)", () => {
         (error: unknown) => error as OpsCrewError,
       );
       expect(stopped?.code).toBe("PHASE_PRECONDITION");
-      expect(stopped?.message).toContain(`${PLAIN} (about 47.7 MB)`);
-      expect(stopped?.message).toContain(`${INSIDE} (about 38.1 MB)`);
+      expect(stopped?.message).toContain(`${PLAIN} (about 47.7 MB`);
+      expect(stopped?.message).toContain(`${INSIDE} (about 38.1 MB`);
       // The older data goes back into the app with the encrypted copy kept.
       expect(stopped?.hint).toContain("mv /e/data $d/");
       expect(stopped?.hint).toContain("mkdir $d");
       // Never a folder that is there already.
       expect(stopped?.hint).toContain("d=/e/before-move-$(date +%s)");
-      // Which one is newer, and a volume that stopped containers still use.
+      // Which one is newer.
       expect(stopped?.message).toContain("last written 2025-12-13 04:26 UTC");
       expect(stopped?.message).toContain("last written 2025-12-14 08:13 UTC");
-      expect(stopped?.hint).toContain("docker rm -f");
       expect(stopped?.hint).toContain("`opscrew provision`");
       // Or the encrypted copy stays the app's.
       expect(stopped?.hint).toContain("-rf /d/db");
@@ -354,7 +353,7 @@ describe("a move that was interrupted (#536)", () => {
     const s = await server(encrypted, {
       ...ENCRYPTED,
       inventory: {
-        in: `data\tdb\t${PLAIN}\t${INSIDE}\t4096\n`,
+        in: `data\tdb\t${PLAIN}\t${INSIDE}\t4096\nmarker\tin\tcopying\n`,
         out: `data\tdb\t${INSIDE}\t${PLAIN}\t4096\nstale\t${INSIDE}\tpartial\nmarker\tin\tcopying\n`,
       },
       marker: "in\tcopying",
