@@ -247,6 +247,7 @@ describe.skipIf(!findExecutable("git")).each([
 
       expect(await run(h, { dnsSwitched: true })).toMatchObject({ step: "switched", done: true });
       expect(h.hosts.host(n)).toMatchObject({ app: true, caddy: true, marker: undefined });
+      expect(h.audit.entries.map((entry) => entry.action)).toContain("remove the move's marker");
       push(h);
       expect(said).toEqual(["waiting", "waiting", "live"]);
     });

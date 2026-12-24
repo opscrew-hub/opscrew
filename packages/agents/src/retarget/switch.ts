@@ -660,7 +660,16 @@ async function settleSwitch(
       );
     }
   }
-  await moveSide(session, "new").markMove?.(session, undefined);
+  const side = moveSide(session, "new");
+  if (side.markMove !== undefined) {
+    await side.markMove(session, undefined);
+    await auditMove(session, {
+      kind: "remote-exec",
+      action: "remove the move's marker",
+      target: fresh,
+      decision: "approved",
+    });
+  }
   return site;
 }
 
