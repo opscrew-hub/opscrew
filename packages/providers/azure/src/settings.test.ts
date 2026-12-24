@@ -475,8 +475,9 @@ describe("the price of an app on Azure (#540)", () => {
 
   it("says of a size without a price that it isn't in the total, and guesses none (#558)", () => {
     for (const [services, flag, component, rest] of [
-      [["postgres"], "database.sku=GP_Standard_D2s_v9", "database", 0.5],
-      [["mysql"], "database.sku=GP_Standard_D2s_v9", "database", 0.5],
+      // The disk has a price of its own.
+      [["postgres"], "database.sku=GP_Standard_D2s_v9", "database", 3.68 + 0.5],
+      [["mysql"], "database.sku=GP_Standard_D2s_v9", "database", 3.68 + 0.5],
       [["redis"], "cache.sku=Balanced_B2", "cache", PRIVATE_ADDRESS],
       [[], "compute.sku=S1", "compute", 0],
     ] as const) {

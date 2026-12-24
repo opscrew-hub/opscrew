@@ -382,11 +382,26 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
       const azure = new FakeResourceManager();
       const sets = ["database.zoneRedundant=true", "database.storageGb=64"];
       const app = { compute: "app-service", engine, sets, at: await listen(azure) } as const;
-      const { deps, again, apply, parts, deletes } = await designed(app);
+      const { deps, engine: tofu, infra, again, apply, parts, deletes } = await designed(app);
       await apply((await again()).planSummary);
       const disk = async () => (await parts()).is?.settings["database.storageGb"];
       expect(await disk()).toBe(64);
       azure.ageDatabase(engine);
+
+      // Files that name the smaller disk, as those of 0.2.17 did, make the database anew.
+      const file = path.join(infra, "database.tf");
+      const text = await readFile(file, "utf8");
+      const naming = text.replace(/(ignore_changes = \[.*)\bstorage(?:_mb)?, /, "$1");
+      expect(naming).not.toBe(text);
+      await writeFile(file, naming);
+      const planFile = path.join(dir, `smaller-${engine}.tfplan`);
+      const earlier = await tofu.plan(infra, planFile, { env: azureEngineEnv(deps.env) });
+      expect(
+        earlier.changes.flatMap(({ type, action }) =>
+          type.endsWith("_flexible_server") ? [action] : [],
+        ),
+      ).toEqual(["replace"]);
+
       const { planSummary } = await again();
       expect(differences(planSummary.planJson)).toEqual([]);
       expect(planSummary.changes).toEqual([]);
