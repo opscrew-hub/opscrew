@@ -32,6 +32,7 @@ import {
 } from "../shared/pool-record";
 import { deployShell } from "../status/certificates";
 import { autoscaleConfirmPhrase } from "./autoscale";
+import { sharesOf } from "./own";
 import { deleteCreatedServersFromHere, forgetPool, readPoolHost } from "./pool-from-here";
 import type { ProvisionServices } from "./types";
 
@@ -94,7 +95,9 @@ export async function removeCreatedServers(
   const { plan, what, command, phase, services = {} } = input;
   const known =
     what === "everything" ? await wholePool(deps, plan) : await readPoolRecord(deps.paths);
-  if (known === undefined && !onOneServer(plan.target.provider)) return [];
+  // An app on another app's server can't have a pool, and its deploy key may be gone by now.
+  const never = !onOneServer(plan.target.provider) || sharesOf(plan) !== undefined;
+  if (known === undefined && never) return [];
   if (known !== undefined && what === "left" && !poolLeavesPlan(recordPlace(known), plan)) {
     return [];
   }

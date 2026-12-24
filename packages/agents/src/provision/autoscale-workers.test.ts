@@ -27,7 +27,7 @@ import {
   KEPT_START_SCRIPT,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { autoscaleDesignLines, checkPoolSize } from "../design/scaling";
 import { containerDifferences } from "../drift/host";
 import { evaluateAutoscaleDecision } from "../scaling";
@@ -55,6 +55,17 @@ import {
   requireDeployWorkflowSupportsAutoscale,
   workerMonthlyCostsOf,
 } from "./autoscale";
+
+/** The install refuses servers on demand until T10008. */
+const accepted = vi.hoisted(() => ({ onDemand: false }));
+vi.mock("@opscrew/controllers", async (original) => {
+  const real = await original<typeof import("@opscrew/controllers")>();
+  return {
+    ...real,
+    controllerInstallIssues: (...args: Parameters<typeof real.controllerInstallIssues>) =>
+      accepted.onDemand ? [] : real.controllerInstallIssues(...args),
+  };
+});
 
 const PUB_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCopyControlKey opscrew-copy-control:shop";
 const PUB_KEY_SHA = copyControlPublicKeySha256(PUB_KEY);
@@ -297,6 +308,7 @@ describe("installing it", () => {
       { ...testPlan(), cost: workersPlan().cost },
       { installed: true },
     );
+    accepted.onDemand = true;
     const { deps } = await install(plan, BOTH_NOTICES);
     expect(await readPoolRecord(deps.paths)).toEqual(POOL_RECORD);
     const pool = desiredPoolOf(plan);
@@ -307,6 +319,7 @@ describe("installing it", () => {
 
     const declined = await install(plan, BOTH_NOTICES, { decline: "autoscaling controller" });
     expect(await readPoolRecord(declined.deps.paths)).toBeUndefined();
+    accepted.onDemand = false;
     const kept = await install(workersPlan());
     expect(await readPoolRecord(kept.deps.paths)).toBeUndefined();
   });

@@ -632,3 +632,7 @@ plan has `scaling.autoscale.poolMode: on-demand`, which earlier versions accepte
 creating a server, change it to `kept` and name servers from `app.servers` in `statelessCopies`, or
 remove `scaling.autoscale`. Until then most commands stop and say so. `npx opscrew status` and
 `npx opscrew destroy` still work: they leave that setting out and tell you.
+
+If you ran `npx opscrew rotate controller-token` with version 0.2.17, it may have put a token on your
+server that nothing uses. After you change or remove that setting, the next `npx opscrew provision`
+shows its deletion for your approval. Delete the token at its provider too.

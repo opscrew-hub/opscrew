@@ -94,7 +94,7 @@ describe("the commands that would miss servers the plan doesn't have any more", 
     ).toMatchObject(refusal("it does not promote db", PROMOTE_COMMAND));
     expect(replica.log).toEqual([]);
 
-    const world = await snapshotWorld();
+    const world = await snapshotWorld(splitStagingPlan());
     await left(world.deps.paths);
     expect(
       await caught(restoreSnapshot(world.deps, "20261127T120000Z", { services: world.services })),

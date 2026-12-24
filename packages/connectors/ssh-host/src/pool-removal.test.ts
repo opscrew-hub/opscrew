@@ -31,6 +31,7 @@ import {
   DesiredAutoscaleSchema,
   type DesiredPool,
   DesiredPoolSchema,
+  HOST_PLAN_SCHEMA_VERSION,
   type HostPlan,
   type HostStep,
 } from "./types";
@@ -170,7 +171,7 @@ case "$last" in worker-status*) echo '{"running":0,"x":1}' ;; esac`,
 
   run(step: HostStep, which: "check" | "apply" | "verify" = "apply") {
     const fs = posix(join(this.root, "fs"));
-    const script = stepScripts(step)
+    const script = scriptsOf(step)
       [which].replace(
         /^PATH=/m,
         `R='${posix(this.root)}'; export R; PATH='${posix(join(this.root, "bin"))}':`,
@@ -181,6 +182,19 @@ case "$last" in worker-status*) echo '{"running":0,"x":1}' ;; esac`,
     return { status: res.status, stdout: res.stdout, stderr: res.stderr };
   }
 }
+
+/** The scripts of `step` alone in a plan. */
+const scriptsOf = (step: HostStep) =>
+  stepScripts(
+    {
+      schemaVersion: HOST_PLAN_SCHEMA_VERSION,
+      purpose: "setup",
+      app: "shop",
+      findings: [],
+      steps: [step],
+    },
+    step,
+  );
 
 const removal = (): HostStep => {
   const step = poolRemovalStep(facts(["shop"]), "shop");
@@ -226,7 +240,7 @@ describe("planPoolRemoval", () => {
     expect(poolUndoStep(facts(["shop"]))).toBeUndefined();
     const left = poolUndoStep(facts([]));
     expect(left?.params).toEqual({ remove: true, shared: true });
-    const scripts = stepScripts(left as HostStep);
+    const scripts = scriptsOf(left as HostStep);
     if (SH_AVAILABLE) {
       for (const text of [scripts.check, scripts.apply, scripts.verify]) {
         expect(shSyntax(text)).toEqual({ ok: true, stderr: "" });
@@ -236,10 +250,11 @@ describe("planPoolRemoval", () => {
 
   it("refuses a step it didn't make", () => {
     const step = removal();
-    for (const params of [
+    const wrong: NonNullable<HostStep["params"]>[] = [
       { remove: true, app: "shop" },
       { ...step.params, app: "../x" },
-    ]) {
+    ];
+    for (const params of wrong) {
       expect(() => poolRemovalStepScripts({ ...step, params })).toThrow();
     }
   });
@@ -247,7 +262,7 @@ describe("planPoolRemoval", () => {
 
 describe.runIf(SH_AVAILABLE)("the removal on app", () => {
   it("is plain sh", () => {
-    const { check, apply, verify } = stepScripts(removal());
+    const { check, apply, verify } = scriptsOf(removal());
     for (const text of [check, apply, verify]) {
       expect(shSyntax(text)).toEqual({ ok: true, stderr: "" });
     }
