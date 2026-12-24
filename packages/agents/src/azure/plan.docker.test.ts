@@ -1,14 +1,16 @@
 /**
  * What OpenTofu and Azure's own providers make of a first provision on Azure (issue #540), as far
  * as a plan goes: every kind of compute and of database is planned by the real engine and passes
- * OpsCrew's policies. The providers sign in to a server of this test, so nothing reaches Azure.
+ * OpsCrew's policies. Then what a plan made is applied to a fake of Azure, which fills in what
+ * Azure does, and the next plan has nothing to change. The providers sign in to a server of this
+ * test, so nothing reaches Azure.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1`, on Linux: it needs `openssl`, OpenTofu
  * (`OPSCREW_TOFU_BIN` or `tofu` on PATH) and the network, for the providers.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:https";
+import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +22,8 @@ import { readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { managedCloudProject, provisionWithValues } from "../testing/managed-cloud";
+import { FakeResourceManager } from "./__fixtures__/resource-manager";
+import { azureEngineEnv } from "./loader";
 
 const run = promisify(execFile);
 const RUN = process.env.OPSCREW_DOCKER_TESTS === "1" && process.platform === "linux";
@@ -121,40 +125,86 @@ const VARIANTS = [
   { compute: "vm-compose", engine: "mysql", sets: [] },
 ] as const;
 
-describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#540)", () => {
-  let dir = "";
-  let server: Server | undefined;
-  let env: Record<string, string | undefined> = {};
-  const unanswered: string[] = [];
+/** Every kind of compute with each database, the cache and the storage. */
+const KEPT = [
+  {
+    compute: "container-apps",
+    engine: "postgres",
+    sets: ["database.zoneRedundant=true", "database.extensions=vector,earthdistance"],
+  },
+  { compute: "container-apps", engine: "mysql", sets: [] },
+  { compute: "app-service", engine: "postgres", sets: [] },
+  { compute: "app-service", engine: "mysql", sets: ["database.zoneRedundant=true"] },
+  { compute: "vm-compose", engine: "postgres", sets: [] },
+  { compute: "vm-compose", engine: "mysql", sets: ["network.natGateway=true"] },
+] as const;
 
-  beforeAll(async () => {
-    dir = await mkdtemp(path.join(TMP, "opscrew-azure-plan-"));
-    const [key, cert, trusted] = ["key.pem", "cert.pem", "trusted.pem"].map((name) =>
-      path.join(dir, name),
-    ) as [string, string, string];
-    await run("openssl", [
-      ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost"],
-      ...["-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert],
-    ]);
-    // The registry of the providers is asked over TLS too.
-    const system = await readFile("/etc/ssl/certs/ca-certificates.crt", "utf8");
-    await writeFile(trusted, `${system}\n${await readFile(cert, "utf8")}`);
-    const tls = { key: await readFile(key), cert: await readFile(cert) };
+/** What a plan would change, value by value. */
+function differences(planJson: unknown): string[] {
+  const { resource_changes: changes = [] } = planJson as {
+    resource_changes?: {
+      address: string;
+      change: { actions: string[]; before: object | null; after: object | null };
+    }[];
+  };
+  return changes.flatMap(({ address, change: { actions, before, after } }) => {
+    if (actions.every((action) => action === "no-op" || action === "read")) return [];
+    const [had, gets] = [before ?? {}, after ?? {}] as Record<string, unknown>[];
+    const names = Object.keys({ ...had, ...gets }).filter(
+      (name) => JSON.stringify(had?.[name]) !== JSON.stringify(gets?.[name]),
+    );
+    return names.map(
+      (name) =>
+        `${actions.join("+")} ${address} ${name}: ${JSON.stringify(had?.[name])} -> ${JSON.stringify(gets?.[name])}`,
+    );
+  });
+}
+
+type Variables = Record<string, string | undefined>;
+
+describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)", () => {
+  let dir = "";
+  let tls = { key: "", cert: "" };
+  let env: Variables = {};
+  const unanswered: string[] = [];
+  const closing: (() => void)[] = [];
+
+  /** Azure at an address of this computer, and what the engine needs to ask it. */
+  const listen = async (resources?: FakeResourceManager): Promise<Variables> => {
     let origin = "";
-    server = createServer(tls, (request, response) => {
+    const server = createServer(tls, async (request, response) => {
       const url = new URL(request.url ?? "/", origin);
-      const answer = answerOf(url, origin);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const text = Buffer.concat(chunks).toString("utf8");
+      const known = answerOf(url, origin);
+      const body = resources === undefined || !text.startsWith("{") ? {} : JSON.parse(text);
+      const answer =
+        known === undefined
+          ? resources?.answer(request.method ?? "GET", url, body)
+          : { status: 200, body: known };
       if (answer === undefined) unanswered.push(`${request.method} ${url.pathname}`);
-      response.writeHead(answer === undefined ? 404 : 200, { "content-type": "application/json" });
-      response.end(JSON.stringify(answer ?? { error: { code: "NotFound", message: "no such" } }));
+      response.writeHead(answer?.status ?? 404, {
+        "content-type": "application/json",
+        // Nothing takes time here.
+        "x-go-azure-sdk-skip-polling-delay": "true",
+      });
+      response.end(
+        JSON.stringify(answer?.body ?? { error: { code: "NotFound", message: "no such" } }),
+      );
     });
-    await new Promise<void>((resolve) => server?.listen(0, "localhost", resolve));
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    closing.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
     const host = `localhost:${(server.address() as AddressInfo).port}`;
     origin = `https://${host}`;
-    env = {
+    if (resources !== undefined) resources.vault = `${origin}/vault/`;
+    return {
       PATH: process.env.PATH,
       HOME: dir,
-      SSL_CERT_FILE: trusted,
+      SSL_CERT_FILE: path.join(dir, "trusted.pem"),
       TF_PLUGIN_CACHE_DIR: process.env.TF_PLUGIN_CACHE_DIR ?? dir,
       AZURE_SUBSCRIPTION_ID: ID,
       AZURE_TENANT_ID: ID,
@@ -166,27 +216,44 @@ describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#
       ARM_RESOURCE_MANAGER_AUDIENCE: origin,
       ARM_DISABLE_INSTANCE_DISCOVERY: "true",
     };
+  };
+
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(TMP, "opscrew-azure-plan-"));
+    const [key, cert] = [path.join(dir, "key.pem"), path.join(dir, "cert.pem")];
+    await run("openssl", [
+      ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost"],
+      ...["-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert],
+    ]);
+    tls = { key: await readFile(key, "utf8"), cert: await readFile(cert, "utf8") };
+    // The registry of the providers is asked over TLS too.
+    const system = await readFile("/etc/ssl/certs/ca-certificates.crt", "utf8");
+    await writeFile(path.join(dir, "trusted.pem"), `${system}\n${tls.cert}`);
+    env = await listen();
   }, 60_000);
 
   afterAll(async () => {
-    server?.closeAllConnections();
-    server?.close();
+    for (const close of closing) close();
     if (dir !== "") await rm(dir, { recursive: true, force: true });
   });
 
-  /** What `opscrew provision --plan-only` makes of an app on `compute`. */
-  const planned = async (input: {
+  interface App {
     compute: string;
     engine: "postgres" | "mysql" | undefined;
     sets: readonly string[];
     name?: string;
     subscription?: string;
-  }) => {
-    const { compute, engine: database, sets, name, subscription = ID } = input;
+    /** Azure, when it isn't the one that has nothing. */
+    at?: Variables;
+  }
+
+  /** An app on `compute`, and what `opscrew provision --plan-only` makes of it. */
+  const designed = async (input: App) => {
+    const { compute, engine: database, sets, name, subscription = ID, at = env } = input;
     const { deps } = await managedCloudProject("azure", {
       deployed: false,
       setFlags: [`compute=${compute}`, ...sets],
-      env: { ...env, AZURE_SUBSCRIPTION_ID: subscription, APP_SECRET },
+      env: { ...at, AZURE_SUBSCRIPTION_ID: subscription, APP_SECRET },
       facts: {
         envVars: [secret("APP_SECRET"), secret("DATABASE_URL"), secret("REDIS_URL")],
         services: [
@@ -206,12 +273,11 @@ describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#
       redactor: deps.redactor,
     });
     const plan = await readArtifact("plan", deps.paths.files.plan);
-    return provisionWithValues("azure", deps, {
-      plan,
-      engine,
-      planOnly: true,
-    });
+    const again = () => provisionWithValues("azure", deps, { plan, engine, planOnly: true });
+    const infra = path.join(deps.paths.root, plan.infra.dir);
+    return { deps, engine, infra, again };
   };
+  const planned = async (input: App) => (await designed(input)).again();
   /** The names that the plan gives what Azure lets no two customers share. */
   const uniqueNames = ({ planSummary }: Awaited<ReturnType<typeof planned>>) => {
     const { planned_values: values } = planSummary.planJson as {
@@ -240,6 +306,32 @@ describe.skipIf(!RUN)("a first provision on Azure, planned by the real engine (#
       expect(unanswered).toEqual([]);
     },
     600_000,
+  );
+
+  it.concurrent.each(KEPT)(
+    "has nothing to change once $compute with $engine $sets is there and deployed",
+    async (variant) => {
+      const azure = new FakeResourceManager();
+      const { deps, engine, infra, again } = await designed({
+        ...variant,
+        at: await listen(azure),
+      });
+      const { planSummary: first } = await again();
+      const done = await engine.apply(
+        infra,
+        first.planFile,
+        { approvedPlanHash: first.planHash },
+        { env: azureEngineEnv(deps.env) },
+      );
+      expect(done.log.split("\n").filter((line) => /error|^\s*│/i.test(line))).toEqual([]);
+      expect(done.ok).toBe(true);
+      azure.deploy("shop.azurecr.io/shop-api:1");
+      const { planSummary: second } = await again();
+      expect(differences(second.planJson)).toEqual([]);
+      expect(second.changes).toEqual([]);
+      expect(unanswered).toEqual([]);
+    },
+    1_500_000,
   );
 
   it("gives the same app other names in another subscription (#540)", async () => {
