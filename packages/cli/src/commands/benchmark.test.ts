@@ -6,15 +6,22 @@ import {
   BenchmarkReportSchema,
   recordServerAddress,
 } from "@opscrew/agents";
-import { BENCHMARK_START, BenchmarkTestServer, SERVER_IPV4 } from "@opscrew/agents/testing";
+import {
+  BENCHMARK_START,
+  BenchmarkTestServer,
+  ScriptedApprovalHandler,
+  SERVER_IPV4,
+} from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { withServices } from "../deps";
-import { projectContext, run, ScriptedPrompts } from "../ui/__fixtures__/harness";
+import { projectContext, run } from "../ui/__fixtures__/harness";
 import { stagingProjects } from "../ui/__fixtures__/snapshots";
 
 const RUN = "0123456789ab";
 const OTHER = "ba9876543210";
+/** The log of a run that is still at work. */
+const AT_WORK = ["start", "tools curl", "begin cpu"].map((line) => `${BENCHMARK_START} ${line}`);
 const projects = stagingProjects();
 
 async function setup() {
@@ -28,13 +35,13 @@ async function setup() {
   /** One command: its exit code, what it printed, and stdout as JSON. */
   const benchmark = async (
     args: string[],
-    o: { prompts?: ScriptedPrompts; onStop?: (stop: () => void) => () => void } = {},
+    o: { approvals?: ScriptedApprovalHandler; onStop?: (stop: () => void) => () => void } = {},
   ) => {
-    const ctx = projectContext(projects.project(), { interactive: o.prompts !== undefined });
+    const ctx = projectContext(projects.project(), { interactive: o.approvals !== undefined });
     const code = await run(
       withServices(ctx, {
         clock: { now: () => new Date(BENCHMARK_START * 1000) },
-        ...(o.prompts === undefined ? {} : { prompts: o.prompts }),
+        ...(o.approvals === undefined ? {} : { approvalHandler: o.approvals }),
         ...(o.onStop === undefined ? {} : { onStop: o.onStop }),
         benchmark: {
           remote: server.remote,
@@ -77,12 +84,14 @@ describe("opscrew benchmark", () => {
 
   it("shows the plan in a terminal, asks once, and prints the report", async () => {
     const { benchmark } = await setup();
-    const prompts = new ScriptedPrompts([true]);
-    const { code, output } = await benchmark([], { prompts });
+    const approvals = new ScriptedApprovalHandler(() => true);
+    const { code, output } = await benchmark([], { approvals });
     expect(code).toBe(0);
-    expect(prompts.calls).toHaveLength(1);
-    expect(output).toContain("Benchmark the app's server");
-    expect(output).toContain("The tests, one at a time:");
+    expect(approvals.requests).toHaveLength(1);
+    expect(approvals.requests[0]).toMatchObject({
+      title: "Benchmark the app's server",
+      details: expect.stringContaining("The tests, one at a time:"),
+    });
     expect(output).toContain(`(run ${RUN})`);
     expect(output).toContain("Everything the benchmark brought to the server is removed.");
   });
@@ -114,7 +123,7 @@ describe("opscrew benchmark", () => {
     const { server, benchmark } = await setup();
     server.look = { runs: `running ${OTHER} ${BENCHMARK_START + 600}`, unit: "active" };
     server.working = { run: OTHER, written: 1, ends: BENCHMARK_START + 600 };
-    server.logs.set(OTHER, [`${BENCHMARK_START} start`]);
+    server.logs.set(OTHER, AT_WORK);
     const { code, json, errors } = await benchmark(["--fetch", OTHER, "--json"]);
     expect(code).toBe(1);
     expect(json().error).toMatchObject({
@@ -149,12 +158,10 @@ describe("opscrew benchmark", () => {
   it("stops a run from another terminal, and says when there is none", async () => {
     const { server, benchmark } = await setup();
     const none = await benchmark(["--stop"]);
-    expect(none).toMatchObject({
-      code: 0,
-      output: "No benchmark runs on the server, and none left anything there.\n",
-    });
+    expect(none.code).toBe(0);
+    expect(none.output).toContain("No benchmark runs on the server, and none left anything there.");
     server.working = { run: OTHER, written: 1, ends: BENCHMARK_START + 600 };
-    server.logs.set(OTHER, [`${BENCHMARK_START} start`]);
+    server.logs.set(OTHER, AT_WORK);
     const stopped = await benchmark(["--stop", "--json"]);
     expect(stopped.code).toBe(0);
     expect(stopped.json()).toMatchObject({

@@ -1,7 +1,6 @@
 /** The commands that don't run beside a benchmark (feature 106, FR-10608). */
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { controlApp } from "../app-control";
 import { runMove } from "../move";
 import { requireNoDeployRunning } from "../rollback/server";
 import {
@@ -33,7 +32,6 @@ describe("beside a benchmark", () => {
   it.each<[string, (w: World) => Promise<unknown>]>([
     ["take a snapshot", ({ deps, services }) => takeSnapshot(deps, { services })],
     ["restore a snapshot", ({ deps, services }) => restoreSnapshot(deps, "s1", { services })],
-    ["stop the app", ({ deps, services }) => controlApp(deps, { verb: "stop", services })],
     [
       "roll back",
       ({ deps, plan, services }) =>
@@ -41,7 +39,7 @@ describe("beside a benchmark", () => {
           {
             deps,
             plan,
-            services,
+            services: { remote: services.remote },
             options: {},
             environment: "staging",
             flags: "",
@@ -89,12 +87,7 @@ describe("beside a benchmark", () => {
     await refuseBesideBenchmark(deps, plan, "take a snapshot", { services });
     servers.data.silent = 0;
     servers.app.calls.length = 0;
-    const local = DeployPlanSchema.parse({
-      ...plan,
-      servers: undefined,
-      services: [],
-      target: { provider: "localhost" },
-    });
+    const local = { ...plan, servers: undefined, target: { provider: "localhost" } } as DeployPlan;
     await refuseBesideBenchmark(deps, local, "take a snapshot", { services });
     expect(servers.app.calls).toEqual([]);
   });

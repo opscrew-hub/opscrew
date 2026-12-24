@@ -66,7 +66,7 @@ const printJson = (ctx: CliContext, value: object): void =>
   ctx.stdout(`${JSON.stringify(value, null, 2)}\n`);
 
 /** Refuses flags that ask for two things at once, before anything runs. */
-function checkFlags(ctx: CliContext, flags: BenchmarkFlags, hashes: readonly string[]): void {
+function checkFlags(flags: BenchmarkFlags, hashes: readonly string[]): void {
   const modes = [
     ...(flags.check === true ? ["--check"] : []),
     ...(flags.planOnly === true ? ["--plan-only"] : []),
@@ -145,7 +145,7 @@ function printReport(ctx: CliContext, json: boolean, { report, details }: Benchm
 async function run(ctx: CliContext, flags: BenchmarkFlags): Promise<void> {
   const json = flags.json === true;
   const hashes = checkApproveFlags("benchmark", flags, "opscrew benchmark --plan-only");
-  checkFlags(ctx, flags, hashes);
+  checkFlags(flags, hashes);
   if (flags.internetTerms === true) {
     const { trafficMb, ...terms } = INTERNET_TERMS;
     if (json) {
