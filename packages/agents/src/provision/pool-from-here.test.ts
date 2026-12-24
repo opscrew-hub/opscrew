@@ -212,7 +212,10 @@ describe("deleteCreatedServersFromHere", () => {
     expect(error).toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(/reads the server db.*web-9 and job-9 may still exist/),
-      hint: expect.stringContaining("OPSCREW_CONTROLLER_HCLOUD_TOKEN"),
+      // Others may share the right project, and then this never ends by itself.
+      hint: expect.stringMatching(
+        /OPSCREW_CONTROLLER_HCLOUD_TOKEN.*project already.*id 0a1b2c3d4e5f\. Then delete \.opscrew\/pool\.json\.$/,
+      ),
     });
     expect(error.message).not.toContain(POOL_TOKEN);
     expect(w.handler.requests).toEqual([]);

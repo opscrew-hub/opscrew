@@ -137,18 +137,27 @@ export function poolQuestion(app: string): string {
   ].join("; ");
 }
 
-/** How the user ends it by hand when OpsCrew can't. */
-function byHand(
-  deps: Pick<PhaseDeps, "paths">,
-  { plan, record }: Pick<PoolFromHereInput, "plan" | "record">,
+/** How the user has OpsCrew forget a pool that is gone. */
+function forgetByHand(
+  { paths }: Pick<PhaseDeps, "paths">,
+  { plan }: Pick<PoolFromHereInput, "plan">,
 ): string {
   // Without the record, slots with keys in the plan would name the pool again.
   const fromPlan =
     plan.scaling?.pool === undefined
       ? ""
-      : ` and take scaling.pool out of ${toPosixRelative(deps.paths.root, deps.paths.files.plan)}`;
+      : ` and take scaling.pool out of ${toPosixRelative(paths.root, paths.files.plan)}`;
+  return `delete ${toPosixRelative(paths.root, poolRecordFile(paths))}${fromPlan}`;
+}
+
+/** How the user ends it by hand when OpsCrew can't. */
+function byHand(
+  deps: Pick<PhaseDeps, "paths">,
+  input: Pick<PoolFromHereInput, "plan" | "record">,
+): string {
+  const { record } = input;
   const { displayName, consoleUrl } = cloudProvider(record.provider);
-  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))}${fromPlan}.`;
+  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, ${forgetByHand(deps, input)}.`;
 }
 
 /**
@@ -416,7 +425,9 @@ export async function readPoolList(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The token lists none of ${app}'s servers on demand, and it isn't one for the pool's project alone: ${deps.redactor.redact(probed.reason)} So ${listText(all)} may still exist and cost money${poolCostText(record, all)}. Nothing was deleted.`,
-      { hint: `Set ${variables} to a token of the pool's project. ${again}` },
+      {
+        hint: `Set ${variables} to a token of the pool's project. ${again} If it is a token of that project already, nothing of the pool is left there, since all of it carries the id ${record.poolId}. Then ${forgetByHand(deps, input)}.`,
+      },
     );
   }
   if (resources.length > 0 && record.emptied === true) {
