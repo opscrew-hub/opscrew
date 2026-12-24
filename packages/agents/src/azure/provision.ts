@@ -69,6 +69,13 @@ import {
 import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { managedAddresses } from "../shared/managed-services";
 import {
+  deletedParts,
+  deployedParts,
+  makesDatabase,
+  partsOfTarget,
+  plannedChanges,
+} from "./deployed";
+import {
   type AzurePluginOptions,
   azureEngineEnv,
   loadAzurePlugin,
@@ -179,15 +186,16 @@ function safeRepoPath(root: string, rel: string): string {
 }
 
 /**
- * The target with the domain's binding on its hosting resource (`compute.config.customDomain`).
- * At the zone apex the managed certificate is validated over HTTP (`customDomainValidation`), as
- * Azure requires there; a subdomain's by its CNAME.
+ * The target with the domain's binding on its hosting resource (`compute.config.customDomain`), or
+ * without it for `bind` false. At the zone apex the managed certificate is validated over HTTP
+ * (`customDomainValidation`), as Azure requires there; a subdomain's by its CNAME.
  */
-export function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
+export function withBinding(target: AzureTarget, apex: boolean, bind = true): AzureTarget {
   const draft = structuredClone(target);
   const compute = draft.components.compute;
   if (compute !== undefined) {
-    compute.config.customDomain = true;
+    compute.config.customDomain = bind;
+    if (!bind) return draft;
     if (apex) compute.config.customDomainValidation = "HTTP";
   }
   return draft;
@@ -304,11 +312,19 @@ export async function runAzureProvision(
       : outputs;
   const vault = vaultOf(before);
   // While the app moves to another compute, the old one is still what it runs on.
-  const there = COMPUTES.filter(({ address }) => held.includes(address));
-  const runs = there.find((one) => one.computeKind !== target.compute) ?? there[0];
+  const computes = COMPUTES.filter(({ address }) => held.includes(address));
+  const runs = computes.find((one) => one.computeKind !== target.compute) ?? computes[0];
   /** A deploy only adds to the settings of a web app that stays, so none of the others get lost. */
   const adds =
     runs?.computeKind === "app-service" && target.compute === "app-service" && !earlierWebApp;
+  const gone = runs === undefined && Object.keys(before).length > 0 && !held.includes(SERVER);
+  const there = await deployedParts(deps, plan, target.compute);
+  /** The apply makes the app anew, so its domain still points at the old one, or at none. */
+  const moves =
+    gone ||
+    earlierWebApp ||
+    (runs !== undefined && runs.computeKind !== target.compute) ||
+    (there !== undefined && deletedParts(there, partsOfTarget(target)).has("compute"));
   const listed = new Set(plan.app.env.map(({ name }) => name));
   const { runningVariables: read } = vault;
   const running = await beforeChanges(deps, () =>
@@ -339,7 +355,7 @@ export async function runAzureProvision(
       outputs: withCache(before),
       ...(runs === undefined ? {} : { runs: { computeKind: runs.computeKind } }),
       running,
-      gone: runs === undefined && Object.keys(before).length > 0 && !held.includes(SERVER),
+      gone,
       unread: async () => earlierServer,
       ...(earlierServer ? { replaced: SERVER_SETTINGS } : {}),
       region: target.region,
@@ -388,10 +404,13 @@ export async function runAzureProvision(
   /** Where the domain points: `static_ip` for an A record, else `app_fqdn`. */
   const addressOf = (outputs: Record<string, unknown>) =>
     byAddress ? outputs.static_ip : outputs.app_fqdn;
+  const chosenBinding = target.components.compute?.config.customDomain === true;
+  // Azure makes the certificate only for a domain that points at the app: the first plan of an app
+  // that moves can't have it.
   let bound =
     bindable &&
-    (target.components.compute?.config.customDomain === true ||
-      (zone !== undefined && (await verifiedEarlier(zone, domain))));
+    !moves &&
+    (chosenBinding || (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
@@ -438,7 +457,7 @@ export async function runAzureProvision(
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
-    const rendered = bind ? withBinding(target, apex) : target;
+    const rendered = bind || chosenBinding ? withBinding(target, apex, bind) : target;
     const hclFiles = plugin.renderHcl({
       appName: plan.app.name,
       environment: deps.paths.environment,
@@ -502,6 +521,8 @@ export async function runAzureProvision(
     // The app's values are written only after an approved apply, so with one to write the plan is
     // asked and applied even when it changes nothing. The binding's round has none left to write.
     const earlier = await options.engine.output(infraDir, { env: deps.env });
+    // A new server has a first password that nobody knows, also where the app's stays the same.
+    if (!binding && makesDatabase(planSummary)) values.newDatabase?.();
     const nothing =
       planChangesNothing(planSummary) && (binding || !(await hasManagedValues(values, earlier)));
     if (options.planOnly === true || nothing) {
@@ -513,7 +534,10 @@ export async function runAzureProvision(
     }
 
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const lost = plannedChanges(planSummary)
+      .text.map((one) => ` ${one}`)
+      .join("");
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${lost}${databaseTlsText(target)}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,
@@ -625,6 +649,12 @@ export async function runAzureProvision(
       applyResult = last.applyResult ?? applyResult;
       bound = true;
     }
+  }
+
+  if (bindable && chosenBinding && !bound && !planOnly && zone === undefined) {
+    deps.reporter.warn(
+      `${domain} isn't bound to the app yet: the app has moved, and Azure binds a domain only once it points at the app. Change its records to those above, then run \`${again}\` again.`,
+    );
   }
 
   return {

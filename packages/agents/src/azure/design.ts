@@ -36,6 +36,13 @@ import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { type NewEnvironment, planApp, planEnvironment } from "../shared/managed-environment";
 import { managedAppServices } from "../shared/managed-services";
+import {
+  type AzureParts,
+  changesText,
+  deployedParts,
+  KEPT_SETTINGS,
+  partsOfTarget,
+} from "./deployed";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
 
 const PRESETS: readonly AzurePreset[] = ["lean", "balanced", "production-ha"];
@@ -147,60 +154,94 @@ function designedThen(now: AzureTarget | undefined): AzureTarget | undefined {
   return { ...now, compute: "container-apps", components };
 }
 
-/** What a database is made with, beside its engine: each preset has its own. */
-const DATABASE_SETTINGS = ["sku", "zoneRedundant", "backupRetentionDays"] as const;
+const pathOf = (flag: string) => (flag.split("=", 1)[0] ?? "").replace(".config.", ".");
 
 /**
- * The settings that the database of the `deployed` app has, where `target` has others that nobody
- * chose: `chosen` is what the user did, by `--set` or by another option (`presetGiven`). Its compute
- * stays by {@link applyCloudChoices}.
+ * The earlier plan with the compute that the app is deployed on (`there`): the plan may have another
+ * one since a design that no apply followed. An option the user chose then still counts when this
+ * design has the same one, `preset`.
  */
-function databaseAsDeployed(
-  deployed: AzureTarget,
-  target: AzureTarget,
-  chosen: readonly string[],
-  presetGiven: boolean,
-): { stays: string[]; now: string[] } {
-  const [had, has] = [deployed.components.database, target.components.database];
-  if (had === undefined || had.service !== has?.service) return { stays: [], now: [] };
-  if (presetGiven && deployed.preset !== target.preset) return { stays: [], now: [] };
-  const known = chosen.map((flag) => flag.split("=", 1)[0]?.replace(".config.", "."));
-  const names = DATABASE_SETTINGS.filter(
-    (name) =>
-      had.config[name] !== undefined &&
-      had.config[name] !== has.config[name] &&
-      !known.includes(`database.${name}`),
+function onItsCompute(
+  previous: DeployPlan | undefined,
+  there: AzureParts | undefined,
+  preset: AzurePreset,
+): DeployPlan | undefined {
+  if (previous?.target.provider !== "azure" || there?.compute === undefined) return previous;
+  const { target } = previous;
+  const { compute } = target.components;
+  if (compute === undefined) return previous;
+  const planned = partsOfTarget(target);
+  const moves = there.compute !== target.compute;
+  const sizes = Object.entries(there.settings).flatMap(([path, value]) =>
+    !path.startsWith("compute.") || (moves ? value === false : planned.settings[path] === value)
+      ? []
+      : [[path.slice("compute.".length), value]],
   );
-  const flags = ({ config }: typeof had) => names.map((name) => `database.${name}=${config[name]}`);
-  return { stays: flags(had), now: flags(has) };
+  if (!moves && sizes.length === 0) return previous;
+  const listed = target.choices ?? [];
+  const chosen = listed.some((flag) => ["compute", "compute.service"].includes(pathOf(flag)));
+  const again = moves && !chosen && target.preset === preset;
+  const config = { ...(moves ? {} : compute.config), ...Object.fromEntries(sizes) };
+  const components = {
+    ...target.components,
+    compute: { ...compute, service: there.compute, config },
+  };
+  const choices = again ? [`compute=${target.compute}`, ...listed] : listed;
+  return { ...previous, target: { ...target, compute: there.compute, components, choices } };
 }
 
-/** Whether the database's backups are kept in another region too, as the infrastructure has it. */
-function geoRedundant({ components }: AzureTarget): boolean {
-  const { geoRedundantBackup, zoneRedundant } = components.database?.config ?? {};
-  return typeof geoRedundantBackup === "boolean" ? geoRedundantBackup : zoneRedundant === true;
-}
+/** What a change of a setting that a deployed app keeps does, where that is more than the setting. */
+const CHANGES: Partial<Record<string, string>> = {
+  "database.sku": "Another size restarts the database.",
+  "database.geoRedundantBackup":
+    "With another `database.geoRedundantBackup`, the database is made anew without its data.",
+  "compute.zoneRedundant":
+    "With another `compute.zoneRedundant`, the app is made anew: it gets another address at Azure and is down until its next deploy.",
+};
 
-/** What another option than the deployed app's changes there: `target` instead of `earlier`. */
-function movedByOption(earlier: AzureTarget, target: AzureTarget): string | undefined {
-  if (earlier.preset === target.preset) return undefined;
-  const changes: string[] = [];
-  if (earlier.compute !== target.compute) {
-    changes.push(
-      `its compute goes from ${earlier.compute} to ${target.compute}, which gives it another address at Azure and takes it down until its next deploy`,
-    );
+/**
+ * `target` with the settings that the deployed app has (`there`), where nobody chose others: `chosen`
+ * is what `--set` did. Another option than the `earlier` design's is a choice too, and stays one until
+ * it is applied: `optionGiven` says that the user chose this design's.
+ */
+function withDeployedSizes(
+  target: AzureTarget,
+  input: {
+    there: AzureParts;
+    earlier: AzureTarget;
+    chosen: readonly string[];
+    optionGiven: boolean;
+    set: (target: AzureTarget, flag: string) => AzureTarget;
+  },
+): { target: AzureTarget; line?: string } {
+  const { there, earlier, chosen, optionGiven, set } = input;
+  const same = earlier.preset === target.preset;
+  if (optionGiven && !same) return { target };
+  const known = new Set(chosen.map(pathOf));
+  const designed = partsOfTarget(target);
+  const planned = partsOfTarget(earlier);
+  const differs = (now: AzureTarget, path: string) => {
+    const [is, gets] = [there.settings[path], partsOfTarget(now).settings[path]];
+    return is !== undefined && gets !== undefined && is !== gets;
+  };
+  let result = target;
+  const kept: string[] = [];
+  for (const path of KEPT_SETTINGS) {
+    const is = there.settings[path];
+    const pending = same && planned.settings[path] !== undefined && planned.settings[path] !== is;
+    if (known.has(path) || pending || !differs(result, path)) continue;
+    if (path.startsWith("database.") && there.database !== designed.database) continue;
+    result = set(result, `${path}=${is}`);
+    if (!differs(result, path)) kept.push(path);
   }
-  const [had, has] = [earlier.components.database, target.components.database];
-  if (had !== undefined && has !== undefined && had.config.sku !== has.config.sku) {
-    changes.push(`its database goes from ${had.config.sku} to ${has.config.sku} and restarts`);
-  }
-  if (had !== undefined && has !== undefined && geoRedundant(earlier) !== geoRedundant(target)) {
-    changes.push(
-      `its database is deleted and made anew without its data, as Azure turns geo-redundant backups on or off only for a new one (\`--set database.geoRedundantBackup=${geoRedundant(earlier)}\` leaves them as they are)`,
-    );
-  }
-  if (changes.length === 0) return undefined;
-  return `The app is deployed, and the option azure-${target.preset} changes it: ${changes.join("; ")}. The option azure-${earlier.preset} keeps it as it is.`;
+  if (kept.length === 0) return { target: result };
+  const flags = ({ settings }: AzureParts) =>
+    listText(kept.map((path) => `${path}=${settings[path]}`));
+  const line = [
+    `The app keeps what it is deployed with: ${flags(there)}. OpsCrew would choose ${flags(designed)} for it now: give one with \`--set\` to change it.`,
+    ...kept.flatMap((path) => CHANGES[path] ?? []),
+  ].join(" ");
+  return { target: result, line };
 }
 
 /** The app's workers and cron jobs, found or declared: nothing runs them on Azure. */
@@ -413,13 +454,17 @@ export async function runAzureDesign(
     extensions,
   );
   const presetGiven = options.optionId !== undefined || options.choose !== undefined;
+  const there =
+    earlier?.target.provider === "azure"
+      ? await deployedParts(deps, earlier, earlier.target.compute)
+      : undefined;
   const {
     overridden = named,
     choices,
     deployed: running,
     lines: kept,
   } = await applyCloudChoices(deps, {
-    previous: earlier,
+    previous: onItsCompute(earlier, there, chosenPreset),
     target: finalTarget,
     setFlags,
     presetGiven,
@@ -444,13 +489,22 @@ export async function runAzureDesign(
     );
   }
   const deployed = running?.provider === "azure" ? running : undefined;
-  if (deployed !== undefined) {
-    const { stays, now } = databaseAsDeployed(deployed, finalTarget, choices.choices, presetGiven);
-    if (stays.length > 0) {
-      finalTarget = AzureTargetSchema.parse(
-        plugin.applyOverrides({ target: finalTarget, setFlags: stays }).target,
-      );
-      const line = `The app's database stays as it is deployed, with ${listText(stays)}. OpsCrew would choose ${listText(now)} for it now: give that with \`--set\` to change it. The database restarts for another size.`;
+  /** What the app is deployed with: as the last plan has it where the state can't say. */
+  const had =
+    deployed === undefined || earlier?.target.provider !== "azure"
+      ? undefined
+      : { parts: there ?? partsOfTarget(earlier.target), planned: earlier.target };
+  if (had !== undefined) {
+    const { target, line } = withDeployedSizes(finalTarget, {
+      there: had.parts,
+      earlier: had.planned,
+      chosen: choices.choices,
+      optionGiven: presetGiven,
+      set: (now, flag) =>
+        AzureTargetSchema.parse(plugin.applyOverrides({ target: now, setFlags: [flag] }).target),
+    });
+    finalTarget = target;
+    if (line !== undefined) {
       lines.push(line);
       deps.reporter.info(line);
     }
@@ -467,9 +521,14 @@ export async function runAzureDesign(
   });
   finalTarget = tls.target;
   warnings.push(...tls.warnings);
-  const moved = deployed === undefined ? undefined : movedByOption(deployed, finalTarget);
+  const changes = had === undefined ? [] : changesText(had.parts, partsOfTarget(finalTarget));
+  if (changes.length > 0) {
+    warnings.push(
+      `The app is deployed, and this azure-${finalTarget.preset} design changes it. ${changes.join(" ")}`,
+    );
+  }
   const idle = idleProcesses(rawFacts, rawDeclared);
-  warnings.push(...[moved, idle].filter((one) => one !== undefined));
+  if (idle !== undefined) warnings.push(idle);
   const php = managedPhpNotes({
     cloud: "azure",
     compute: finalTarget.compute,

@@ -1,0 +1,577 @@
+/**
+ * What a design or a plan does to an app that is deployed on Azure (issue #540, the review of #558):
+ * whatever it deletes, makes anew or makes smaller is said before anyone approves it, whatever caused
+ * it. `opscrew design` compares the infrastructure's state with its own choice, and the approval
+ * takes it from the engine's plan.
+ */
+import path from "node:path";
+import type { PlanSummary } from "@opscrew/contracts";
+import { listText, readTextIfExists } from "@opscrew/core";
+import type { AzureComputeKind, AzureTarget, DeployPlan } from "@opscrew/plan-schema";
+import { z } from "zod";
+import type { PhaseDeps } from "../context";
+
+/** What an app on Azure is made of, as far as losing it means something. */
+export type AzurePart =
+  | "compute"
+  | "database"
+  | "cache"
+  | "storage"
+  | "edge"
+  | "vault"
+  | "registry"
+  | "logs";
+
+type Setting = string | number | boolean;
+
+export interface AzureParts {
+  readonly has: ReadonlySet<AzurePart>;
+  readonly compute?: AzureComputeKind;
+  /** The design's service: `flexible-postgres` or `flexible-mysql`. */
+  readonly database?: string;
+  /** The network the app is in, as `<resource group>/<network>`; empty for OpsCrew's own. */
+  readonly network?: string;
+  /** What Azure has, by the path that `opscrew design --set` takes. */
+  readonly settings: Readonly<Record<string, Setting>>;
+  /** Those with a name OpsCrew no longer gives, so its next plan makes them anew. */
+  readonly former: ReadonlySet<AzurePart>;
+}
+
+/** What a deployed app keeps of its sizes when nobody chose others, by the same paths. */
+export const KEPT_SETTINGS = [
+  "compute.minReplicas",
+  "compute.maxReplicas",
+  "compute.cpu",
+  "compute.memoryGb",
+  "compute.zoneRedundant",
+  "compute.sku",
+  "compute.vmSize",
+  "database.sku",
+  "database.zoneRedundant",
+  "database.backupRetentionDays",
+  "database.geoRedundantBackup",
+  "cache.sku",
+  "cache.highAvailability",
+  "storage.replication",
+  "observability.logsRetentionDays",
+] as const;
+
+interface Held {
+  readonly type: string;
+  readonly name: string;
+  readonly values: unknown;
+}
+
+const COMPUTE_TYPES: Readonly<Record<string, AzureComputeKind>> = {
+  azurerm_container_app: "container-apps",
+  azurerm_container_app_environment: "container-apps",
+  azurerm_linux_web_app: "app-service",
+  azurerm_linux_virtual_machine: "vm-compose",
+};
+
+const PART_TYPES: Readonly<Record<string, AzurePart>> = {
+  azurerm_postgresql_flexible_server: "database",
+  azurerm_postgresql_flexible_server_database: "database",
+  azurerm_mysql_flexible_server: "database",
+  azurerm_mysql_flexible_database: "database",
+  azurerm_managed_redis: "cache",
+  azurerm_storage_account: "storage",
+  azurerm_cdn_frontdoor_profile: "edge",
+  azurerm_cdn_frontdoor_endpoint: "edge",
+  azurerm_key_vault: "vault",
+  azurerm_container_registry: "registry",
+  azurerm_log_analytics_workspace: "logs",
+};
+
+function partOf({ type, name }: Pick<Held, "type" | "name">): AzurePart | undefined {
+  if (COMPUTE_TYPES[type] !== undefined) return "compute";
+  // The cache and its database.
+  if (type === "azapi_resource") return name.startsWith("cache") ? "cache" : undefined;
+  return PART_TYPES[type];
+}
+
+/** How OpsCrew names what Azure's customers can't share: with a part for the app's subscription. */
+const NAMES: Partial<Record<string, RegExp>> = {
+  azurerm_linux_web_app: /-[0-9a-f]{8}$/,
+  azurerm_postgresql_flexible_server: /-[0-9a-f]{8}-db$/,
+  azurerm_mysql_flexible_server: /-[0-9a-f]{8}-db$/,
+  azurerm_storage_account: /[0-9a-f]{8}$/,
+  azurerm_key_vault: /-[0-9a-f]{8}$/,
+};
+
+type Values = Readonly<Record<string, unknown>>;
+
+const valuesOf = (value: unknown): Values =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Values) : {};
+/** The first of a block, which the engine keeps as a list. */
+const first = (value: unknown): Values => valuesOf(Array.isArray(value) ? value[0] : undefined);
+
+/** The body of a resource of the `azapi` provider: the state has it with its type beside it. */
+function bodyOf(value: unknown): Values {
+  if (typeof value === "string") {
+    try {
+      return valuesOf(JSON.parse(value));
+    } catch {
+      return {};
+    }
+  }
+  const body = valuesOf(value);
+  return "type" in body && "value" in body ? bodyOf(body.value) : body;
+}
+
+const DATABASE = (values: Values) => ({
+  "database.sku": values.sku_name,
+  "database.zoneRedundant": first(values.high_availability).mode === "ZoneRedundant",
+  "database.backupRetentionDays": values.backup_retention_days,
+  "database.geoRedundantBackup": values.geo_redundant_backup_enabled,
+});
+
+/** What each kind of resource says of the design's settings. */
+const SETTINGS: Readonly<Record<string, (values: Values) => Record<string, unknown>>> = {
+  azurerm_container_app: (values) => {
+    const template = first(values.template);
+    const { cpu, memory } = first(template.container);
+    const size = typeof memory === "string" ? /^([\d.]+)Gi$/.exec(memory)?.[1] : undefined;
+    return {
+      "compute.minReplicas": template.min_replicas,
+      "compute.maxReplicas": template.max_replicas,
+      "compute.cpu": cpu,
+      "compute.memoryGb": size === undefined ? undefined : Number(size),
+    };
+  },
+  azurerm_container_app_environment: (values) => ({
+    "compute.zoneRedundant": values.zone_redundancy_enabled,
+  }),
+  azurerm_service_plan: (values) => ({ "compute.sku": values.sku_name }),
+  azurerm_linux_virtual_machine: (values) => ({ "compute.vmSize": values.size }),
+  azurerm_postgresql_flexible_server: (values) => ({
+    ...DATABASE(values),
+    "guardrails.privateDatabase":
+      typeof values.public_network_access_enabled === "boolean"
+        ? !values.public_network_access_enabled
+        : undefined,
+  }),
+  azurerm_mysql_flexible_server: (values) => ({
+    ...DATABASE(values),
+    "guardrails.privateDatabase":
+      typeof values.public_network_access === "string"
+        ? values.public_network_access !== "Enabled"
+        : undefined,
+  }),
+  azurerm_managed_redis: (values) => ({
+    "cache.sku": values.sku_name,
+    "cache.highAvailability": values.high_availability_enabled,
+  }),
+  azapi_resource: (values) => {
+    const body = bodyOf(values.body);
+    const { highAvailability } = valuesOf(body.properties);
+    return {
+      "cache.sku": valuesOf(body.sku).name,
+      "cache.highAvailability":
+        typeof highAvailability === "string" ? highAvailability === "Enabled" : undefined,
+    };
+  },
+  azurerm_storage_account: (values) => ({
+    "storage.replication": values.account_replication_type,
+  }),
+  azurerm_log_analytics_workspace: (values) => ({
+    "observability.logsRetentionDays": values.retention_in_days,
+  }),
+};
+
+/**
+ * What `resources` are. While an app moves to another compute than `to`, Azure can have both: the
+ * app still runs on the old one.
+ */
+function partsOf(resources: readonly Held[], to?: AzureComputeKind): AzureParts {
+  const kinds = new Set(resources.flatMap(({ type }) => COMPUTE_TYPES[type] ?? []));
+  const compute = [...kinds].find((kind) => kind !== to) ?? [...kinds][0];
+  const has = new Set<AzurePart>();
+  const former = new Set<AzurePart>();
+  const settings: Record<string, Setting> = {};
+  let database: string | undefined;
+  let subnet: Values | undefined;
+  let own = false;
+  for (const { type, name, values } of resources) {
+    const kind = COMPUTE_TYPES[type];
+    if (type === "azurerm_virtual_network") own = true;
+    if (type === "azurerm_subnet" && name === "app") subnet = valuesOf(values);
+    const part = partOf({ type, name });
+    if (kind !== undefined && kind !== compute) continue;
+    if (type === "azurerm_service_plan" && compute !== "app-service") continue;
+    if (type === "azurerm_postgresql_flexible_server") database = "flexible-postgres";
+    if (type === "azurerm_mysql_flexible_server") database = "flexible-mysql";
+    const known = valuesOf(values);
+    if (part !== undefined) {
+      has.add(part);
+      const named = NAMES[type];
+      const earlier = typeof known.name === "string" && named?.test(known.name) === false;
+      if (earlier || type === "azurerm_managed_redis") former.add(part);
+    }
+    if (type === "azapi_resource" && name !== "cache") continue;
+    for (const [path, value] of Object.entries(SETTINGS[type]?.(known) ?? {})) {
+      if (["string", "number", "boolean"].includes(typeof value)) settings[path] = value as Setting;
+    }
+  }
+  const at = [subnet?.resource_group_name, subnet?.virtual_network_name];
+  const network = own ? "" : at.every((one) => typeof one === "string") ? at.join("/") : undefined;
+  return {
+    has,
+    settings,
+    former,
+    ...(compute === undefined ? {} : { compute }),
+    ...(database === undefined ? {} : { database }),
+    ...(network === undefined ? {} : { network: network.toLowerCase() }),
+  };
+}
+
+/** What `target` makes at Azure, as its infrastructure files have it (`provider-azure`'s `hcl`). */
+export function partsOfTarget(target: AzureTarget): AzureParts {
+  const { compute, components, pins, guardrails, observability } = target;
+  const { database, cache, storage, edge, registry } = components;
+  const size = components.compute?.config ?? {};
+  const settings: Record<string, Setting> = {
+    "observability.logsRetentionDays": observability.logsRetentionDays,
+  };
+  if (compute === "container-apps") {
+    settings["compute.minReplicas"] = size.minReplicas ?? 0;
+    settings["compute.maxReplicas"] = size.maxReplicas ?? 3;
+    settings["compute.cpu"] = size.cpu ?? 0.5;
+    settings["compute.memoryGb"] = size.memoryGb ?? 1;
+    settings["compute.zoneRedundant"] = size.zoneRedundant === true;
+  } else if (compute === "app-service") {
+    settings["compute.sku"] = size.sku ?? "B1";
+  } else {
+    settings["compute.vmSize"] = size.vmSize ?? "Standard_B2ats_v2";
+  }
+  if (database !== undefined) {
+    const { config } = database;
+    const zoneRedundant = config.zoneRedundant === true;
+    const sku = String(config.sku ?? "B_Standard_B1ms");
+    const larger =
+      database.service === "flexible-mysql" ? "GP_Standard_D2ads_v5" : "GP_Standard_D2ds_v5";
+    // Azure has no standby in another zone for the small sizes.
+    settings["database.sku"] = zoneRedundant && sku.startsWith("B_") ? larger : sku;
+    settings["database.zoneRedundant"] = zoneRedundant;
+    settings["database.backupRetentionDays"] = config.backupRetentionDays ?? 7;
+    settings["database.geoRedundantBackup"] =
+      typeof config.geoRedundantBackup === "boolean" ? config.geoRedundantBackup : zoneRedundant;
+    settings["guardrails.privateDatabase"] = guardrails.privateDatabase;
+  }
+  if (cache !== undefined) {
+    settings["cache.sku"] = cache.config.sku ?? "Balanced_B0";
+    settings["cache.highAvailability"] = cache.config.highAvailability === true;
+  }
+  if (storage !== undefined) {
+    settings["storage.replication"] = storage.config.replication === "GRS" ? "GRS" : "LRS";
+  }
+  const [, , , , group = "", , , , name = ""] = (pins.existingVnetId ?? "").split("/");
+  return {
+    has: new Set<AzurePart>([
+      "compute",
+      "vault",
+      "logs",
+      ...(database === undefined ? [] : (["database"] as const)),
+      ...(cache === undefined ? [] : (["cache"] as const)),
+      ...(storage === undefined ? [] : (["storage"] as const)),
+      ...(edge?.service === "azure-front-door" ? (["edge"] as const) : []),
+      ...(registry === undefined ? [] : (["registry"] as const)),
+    ]),
+    compute,
+    ...(database === undefined ? {} : { database: database.service }),
+    network: pins.existingVnetId === undefined ? "" : `${group}/${name}`.toLowerCase(),
+    settings,
+    former: new Set(),
+  };
+}
+
+const StateSchema = z.looseObject({
+  resources: z.array(
+    z.looseObject({
+      mode: z.string().optional(),
+      type: z.string(),
+      name: z.string(),
+      instances: z.array(z.looseObject({ attributes: z.unknown() })).default(() => []),
+    }),
+  ),
+});
+
+/**
+ * What the infrastructure's state says is deployed: `plan`'s own values may be of a later design.
+ * `undefined` when it can't say (an encrypted state, or nothing of Azure's in it).
+ */
+export async function deployedParts(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "infra">,
+  to?: AzureComputeKind,
+): Promise<AzureParts | undefined> {
+  const file = path.join(deps.paths.root, plan.infra.dir, "terraform.tfstate");
+  const text = await readTextIfExists(file);
+  if (text === undefined) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const state = StateSchema.safeParse(json);
+  if (!state.success) return undefined;
+  const resources = state.data.resources
+    .filter(({ mode }) => mode !== "data")
+    .flatMap(({ type, name, instances }) =>
+      instances.map(({ attributes }) => ({ type, name, values: attributes })),
+    );
+  const parts = partsOf(resources, to);
+  return parts.has.size === 0 ? undefined : parts;
+}
+
+/** Whether `had` and `gets` both have the setting, with another value. */
+const differs = (had: AzureParts, gets: AzureParts, path: string): boolean =>
+  had.settings[path] !== undefined &&
+  gets.settings[path] !== undefined &&
+  had.settings[path] !== gets.settings[path];
+
+/** What Azure takes only for a new one of each. */
+const ONLY_NEW = {
+  compute: ["compute.zoneRedundant"],
+  database: ["database.geoRedundantBackup", "guardrails.privateDatabase"],
+} as const;
+
+/** Whether the app leaves the network it is in. */
+const leavesNetwork = (had: AzureParts, gets: AzureParts) =>
+  had.network !== undefined && gets.network !== undefined && had.network !== gets.network;
+
+/** What Azure deletes of `had`, with or without a new one in its place, so that it is as `gets`. */
+export function deletedParts(had: AzureParts, gets: AzureParts): ReadonlySet<AzurePart> {
+  const deleted = new Set(
+    [...had.has].filter((part) => !gets.has.has(part) || had.former.has(part)),
+  );
+  const moves = leavesNetwork(had, gets);
+  if (
+    had.compute !== undefined &&
+    (had.compute !== gets.compute ||
+      (had.compute === "container-apps" &&
+        (moves || ONLY_NEW.compute.some((path) => differs(had, gets, path)))))
+  ) {
+    deleted.add("compute");
+  }
+  if (
+    had.has.has("database") &&
+    (had.database !== gets.database ||
+      (moves && gets.settings["guardrails.privateDatabase"] !== false) ||
+      ONLY_NEW.database.some((path) => differs(had, gets, path)))
+  ) {
+    deleted.add("database");
+  }
+  return deleted;
+}
+
+const COMPUTE_NAMES: Readonly<Record<AzureComputeKind, string>> = {
+  "container-apps": "Container App",
+  "app-service": "web app",
+  "vm-compose": "server",
+};
+
+/** What each part loses, a sentence or more for each: nothing when nothing is lost. */
+export function changesText(
+  had: AzureParts,
+  gets: AzureParts,
+  deleted: ReadonlySet<AzurePart> = deletedParts(had, gets),
+): string[] {
+  const said: string[] = [];
+  const now = (path: string) => gets.settings[path];
+  /** The command that leaves the app with what it has of `paths`, where those are what changes it. */
+  const keeps = (paths: readonly string[], flags: readonly string[] = []) => {
+    const all = [
+      ...flags,
+      ...paths
+        .filter((path) => differs(had, gets, path))
+        .map((one) => `${one}=${had.settings[one]}`),
+    ];
+    return all.length === 0
+      ? ""
+      : ` (\`opscrew design ${all.map((one) => `--set ${one}`).join(" ")}\` keeps it)`;
+  };
+  const stays = (part: AzurePart) => had.has.has(part) && gets.has.has(part) && !deleted.has(part);
+  const smaller = (path: string) =>
+    differs(had, gets, path) &&
+    typeof had.settings[path] === "number" &&
+    Number(now(path)) < Number(had.settings[path]);
+  const lost = (path: string) => had.settings[path] === true && now(path) === false;
+  const network = !leavesNetwork(had, gets)
+    ? ""
+    : ` It leaves the network it is in${
+        had.network === ""
+          ? ": without `existingVnetId` under target.pins in opscrew/plan.yaml, it stays in its own"
+          : ` (${had.network}): with that one's ID, \`opscrew design --set pins.existingVnetId=<id>\` keeps it there`
+      }.`;
+
+  if (deleted.has("compute") && had.compute !== undefined) {
+    const { compute } = had;
+    const disk = compute === "vm-compose" ? ", with what the app wrote to its disk" : "";
+    if (gets.compute !== undefined && compute !== gets.compute) {
+      said.push(
+        `Its compute goes from ${compute} to ${gets.compute}${keeps([], [`compute=${compute}`])}: Azure deletes the ${COMPUTE_NAMES[compute]} that runs now${disk}, which gives the app another address at Azure and takes it down until its next deploy.`,
+      );
+    } else {
+      const zone = differs(had, gets, "compute.zoneRedundant")
+        ? " Azure turns zone redundancy on or off only for a new one."
+        : "";
+      said.push(
+        `Its ${COMPUTE_NAMES[compute]} is deleted${disk} and made anew${keeps(ONLY_NEW.compute)}, which ${compute === "vm-compose" ? "takes the app" : "gives the app another address at Azure and takes it"} down until its next deploy.${zone}${compute === "container-apps" ? network : ""}`,
+      );
+    }
+  } else if (had.compute === gets.compute) {
+    const sizes = Object.keys(had.settings).filter(
+      (path) =>
+        path.startsWith("compute.") &&
+        (smaller(path) || (typeof had.settings[path] === "string" && differs(had, gets, path))),
+    );
+    if (sizes.length > 0) {
+      const values = sizes.map((path) => `${path} ${now(path)} instead of ${had.settings[path]}`);
+      said.push(`The app runs with ${listText(values)}${keeps(sizes)}.`);
+    }
+  }
+
+  if (deleted.has("database")) {
+    const mysql = had.database === "flexible-mysql";
+    const inside = had.settings["guardrails.privateDatabase"] === false;
+    const why = [
+      ...(differs(had, gets, "database.geoRedundantBackup")
+        ? [" Azure turns geo-redundant backups on or off only for a new server."]
+        : []),
+      ...(differs(had, gets, "guardrails.privateDatabase")
+        ? [" Azure opens a server to the internet, or closes it, only for a new one."]
+        : []),
+    ].join("");
+    said.push(
+      `${
+        gets.has.has("database")
+          ? `Its database is deleted and made anew without its data${keeps(ONLY_NEW.database)}: an empty one takes its place.${why}${network}`
+          : "Its database is deleted with all its data."
+      } OpsCrew can't copy the data out on Azure yet. To keep it, copy it yourself first, with \`${mysql ? "mysqldump" : "pg_dump"}\`${inside ? "" : " from a machine in the app's network"}. The backups go with the server, also those of \`opscrew snapshot\`: Azure can often restore a deleted server for five days, and doesn't promise it.`,
+    );
+  } else if (stays("database")) {
+    if (differs(had, gets, "database.sku")) {
+      said.push(
+        `Its database goes from ${had.settings["database.sku"]} to ${now("database.sku")} and restarts${keeps(["database.sku"])}.`,
+      );
+    }
+    if (lost("database.zoneRedundant")) {
+      said.push(
+        `Its database loses its standby in another zone${keeps(["database.zoneRedundant"])}.`,
+      );
+    }
+    if (smaller("database.backupRetentionDays")) {
+      said.push(
+        `Its database's backups go back ${now("database.backupRetentionDays")} days instead of ${had.settings["database.backupRetentionDays"]}${keeps(["database.backupRetentionDays"])}.`,
+      );
+    }
+  }
+
+  if (deleted.has("cache")) {
+    said.push(
+      `Its cache is deleted with everything in it, such as queued jobs and sessions${gets.has.has("cache") ? ": an empty one takes its place" : ""}.`,
+    );
+  } else if (stays("cache")) {
+    if (differs(had, gets, "cache.sku")) {
+      said.push(
+        `Its cache goes from ${had.settings["cache.sku"]} to ${now("cache.sku")}${keeps(["cache.sku"])}. What is in it stays, and Azure refuses a size that is too small for that.`,
+      );
+    }
+    if (lost("cache.highAvailability")) {
+      said.push(
+        `Its cache loses its second copy, so a failure can empty it${keeps(["cache.highAvailability"])}.`,
+      );
+    }
+  }
+
+  if (deleted.has("storage")) {
+    said.push(
+      `Its storage account is deleted with all the files in it${gets.has.has("storage") ? ": an empty one takes its place" : ""}. OpsCrew can't copy them out on Azure yet: copy those you need yourself first, from a machine in the app's network.`,
+    );
+  } else if (
+    stays("storage") &&
+    had.settings["storage.replication"] === "GRS" &&
+    now("storage.replication") === "LRS"
+  ) {
+    said.push(
+      `The files in its storage lose their copy in another region${keeps(["storage.replication"])}.`,
+    );
+  }
+
+  if (deleted.has("edge")) {
+    const kept = gets.has.has("edge") ? "" : keeps([], ["edge.service=azure-front-door"]);
+    said.push(`Its Azure Front Door is deleted, with its address${kept}.`);
+  }
+  if (deleted.has("vault")) {
+    said.push(
+      "Its Key Vault is deleted and made anew: OpsCrew writes the app's values to the new one, and nothing else that you put in the old one. Azure keeps a deleted vault for some days, where you can still recover that.",
+    );
+  }
+  if (deleted.has("registry")) {
+    said.push(
+      "Its container registry is deleted with the images of the versions so far, so nothing can go back to one of them.",
+    );
+  }
+  if (deleted.has("logs")) {
+    said.push("Its Log Analytics workspace is deleted with the app's logs so far.");
+  } else if (smaller("observability.logsRetentionDays")) {
+    said.push(
+      `The app's logs are kept for ${now("observability.logsRetentionDays")} days instead of ${had.settings["observability.logsRetentionDays"]}${keeps(["observability.logsRetentionDays"])}, and Azure deletes the older ones.`,
+    );
+  }
+  return said;
+}
+
+const ChangeSchema = z.looseObject({
+  address: z.string().optional(),
+  type: z.string(),
+  name: z.string().optional(),
+  change: z.looseObject({ before: z.unknown(), after: z.unknown() }),
+});
+
+/** What `plan` deletes, makes anew or makes smaller, from the engine's own account of it. */
+export function plannedChanges(plan: Pick<PlanSummary, "changes" | "planJson">): {
+  deleted: ReadonlySet<AzurePart>;
+  text: string[];
+} {
+  const listed = z
+    .looseObject({ resource_changes: z.array(z.unknown()).default(() => []) })
+    .safeParse(plan.planJson);
+  const resources = (listed.data?.resource_changes ?? []).flatMap((one) => {
+    const { data } = ChangeSchema.safeParse(one);
+    if (data === undefined) return [];
+    const { address = "", type, name = address.split(".").at(-1) ?? "", change } = data;
+    const { before, after } = change;
+    return [{ address: address || `${type}.${name}`, type, name, before, after }];
+  });
+  const at = (side: "before" | "after", actions: readonly string[]) => [
+    ...resources
+      .filter((one) => one[side] !== undefined && one[side] !== null)
+      .map((one) => ({ type: one.type, name: one.name, values: one[side] })),
+    // Also one whose values the plan's JSON doesn't have.
+    ...plan.changes
+      .filter(
+        ({ address, action }) =>
+          actions.includes(action) && !resources.some((one) => one.address === address),
+      )
+      .map(({ type, name }) => ({ type, name, values: {} })),
+  ];
+  const gets = partsOf(at("after", ["create", "replace", "update"]));
+  const had = partsOf(at("before", ["delete", "replace", "update"]), gets.compute);
+  const deleted = new Set(
+    plan.changes.flatMap((one) =>
+      one.action === "delete" || one.action === "replace" ? (partOf(one) ?? []) : [],
+    ),
+  );
+  return { deleted, text: changesText(had, gets, deleted) };
+}
+
+/** Whether `plan` makes the database's server, for the first time or anew. */
+export const makesDatabase = ({ changes }: Pick<PlanSummary, "changes">): boolean =>
+  changes.some(
+    ({ type, action }) =>
+      /^azurerm_(?:postgresql|mysql)_flexible_server$/.test(type) &&
+      (action === "create" || action === "replace"),
+  );
