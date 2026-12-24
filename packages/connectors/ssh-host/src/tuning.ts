@@ -267,21 +267,21 @@ const RULE_LINES = `printf '%s\\n' ${RULES.map((rule) => `'${rule}'`).join(" ")}
 
 /** Prints the name of each line's setting that isn't one of ours, or whose value can't be. */
 const UNKNOWN_AWK = `
-function ok(key, value) {
-  if (length(value) > 32) return 0
-  return rule[key] == "least" ? value ~ /^[0-9]+$/ : value ~ /^[a-z0-9_]+$/
-}
-function say(name) { gsub(/[^A-Za-z0-9._-]/, "?", name); print (name == "" ? "?" : substr(name, 1, 64)) }
 $1 == "R" { rule[$2] = $3; next }
-$1 == "N" { say($2); next }
-$1 == "A" && NF > 1 { if (NF != 3 || !($2 in rule) || !ok($2, $3)) say($2); next }
-$1 == "S" && NF > 1 {
-  good = NF == 4 && ($2 in rule) && ok($2, $3); n = split($4, parts, ",")
-  for (i = 1; i <= n; i++) if (!ok($2, parts[i])) good = 0
-  if (!good) say($2)
-  next
+$1 != "N" && NF < 2 { next }
+{ good = 0; name = $2 }
+$1 == "A" || $1 == "S" {
+  n = $1 == "S" ? split($4, parts, ",") : 0; parts[++n] = $3
+  if ($2 in rule) {
+    good = NF == ($1 == "S" ? 4 : 3); form = rule[$2] == "least" ? "^[0-9]+$" : "^[a-z0-9_]+$"
+    for (i = 1; i <= n; i++) if (32 < length(parts[i]) || parts[i] !~ form) good = 0
+  }
 }
-$1 == "F" && NF > 1 && $2 !~ /^#/ { sub(/^F */, ""); sub(/[ =].*/, ""); if (!($0 in rule)) say($0) }`;
+$1 == "F" {
+  if ($2 ~ /^#/) next
+  sub(/^F */, ""); sub(/[ =].*/, ""); name = $0; good = name in rule
+}
+!good { gsub(/[^A-Za-z0-9._-]/, "?", name); print (name == "" ? "?" : substr(name, 1, 64)) }`;
 
 /** `unknown` names what this version doesn't know in OpsCrew's files; `safe` says which are read. */
 const UNKNOWN_FUNCTION = `safe() {
@@ -326,7 +326,7 @@ const OTHERS_FUNCTION = `others() {
           key = substr($0, 1, at - 1); value = substr($0, at + 1)
           sub(/[ \\t]+$/, "", key); gsub("/", ".", key); gsub(/^[ \\t]+|[ \\t\\r]+$/, "", value)
           if (!index(" ${HOST_TUNING_KEYS.join(" ")} ", " " key " ")) next
-          if (value !~ /^[A-Za-z0-9_.-]+$/ || length(value) > 64) value = "?"
+          if (value !~ /^[A-Za-z0-9_.-]+$/ || 64 < length(value)) value = "?"
           print when, key, value, file
         }' "$file"
     done
