@@ -743,8 +743,8 @@ function withoutHarmlessSession(key: string): string {
 }
 
 /**
- * Ordinary words that end in `PASS` (`TREPASS` is how Unturned writes it). Only a whole name part
- * counts: `lobbypass` is a password. Exported so the server agent's copy is tested against it.
+ * Ordinary words that end in `PASS` (`TREPASS` is how Project Zomboid writes it). Only a whole name
+ * part counts: `lobbypass` is a password. Exported so the server agent's copy is tested against it.
  */
 export const ORDINARY_GAME_CONFIG_PASS_WORDS: ReadonlySet<string> = new Set([
   ...["BYPASS", "COMPASS", "ENCOMPASS", "GYROCOMPASS", "ASTROCOMPASS", "TRESPASS", "TREPASS"],
