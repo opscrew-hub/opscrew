@@ -218,9 +218,8 @@ describe.skipIf(!GIT)("opscrew destroy", () => {
     }
     /** The arguments of the last command `text` prints that has an `--approve`. */
     const printed = (text: string) => {
-      const found = [
-        ...text.matchAll(/opscrew (destroy(?: --[a-z-]+(?: [a-z0-9-]+)?)* --approve [^\n`]*)/g),
-      ].at(-1)?.[1];
+      const command = /opscrew (destroy(?: --[a-z-]+(?: [a-z0-9-]+)?)* --approve [^\n`]*)/g;
+      const found = [...text.matchAll(command)].at(-1)?.[1];
       if (found === undefined) throw new Error(`no command in: ${text}`);
       return found.trim().replace(/\.$/, "").split(" ");
     };
