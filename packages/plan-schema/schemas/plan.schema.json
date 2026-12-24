@@ -1602,6 +1602,13 @@
                 "additionalProperties": false
               }
             },
+            "overrides": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "observability": {
               "default": {
                 "logsRetentionDays": 30,

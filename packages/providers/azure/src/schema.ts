@@ -99,6 +99,7 @@ export const StandaloneAzureTargetSchema = z
         }),
       )
       .default(() => []),
+    overrides: z.array(z.string().min(1)).optional(),
     observability: z
       .strictObject({
         logsRetentionDays: z.number().int().min(30).max(730).default(30),

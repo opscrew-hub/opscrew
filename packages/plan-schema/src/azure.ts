@@ -151,6 +151,11 @@ export const AzureTargetSchema = z
     })),
     /** Explicit exceptions required whenever any guardrail in `guardrails` is set to `false`. */
     exceptions: z.array(AzureGuardrailExceptionSchema).default(() => []),
+    /**
+     * What `opscrew design --set` gave, as `<setting>=<value>`: a later design gives it again. Take a
+     * line out to go back to OpsCrew's own choice.
+     */
+    overrides: z.array(z.string().min(1)).optional(),
     /** Observability layers and retention settings. */
     observability: AzureObservabilitySchema.default(() => ({
       logsRetentionDays: 30,

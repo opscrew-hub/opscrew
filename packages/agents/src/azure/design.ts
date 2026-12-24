@@ -129,6 +129,42 @@ function declaredExtensions(declared: DeclaredApp | undefined): string[] {
   );
 }
 
+/** The one name of the setting that `flag` gives: `a.config.b` is `a.b`. */
+function settingOf(flag: string): string {
+  const name = flag.split("=", 1)[0]?.trim().replace(".config.", ".") ?? "";
+  return name === "compute.service" ? "compute" : name;
+}
+
+/**
+ * What `--set` gave the app's earlier design. A plan from before OpsCrew wrote that down has it in
+ * its values: what differs from `plain`, OpsCrew's own design of that preset, as far as that doesn't
+ * depend on the user's answers.
+ */
+function earlierSettings(
+  previous: DeployPlan | undefined,
+  plain: (preset: AzurePreset) => AzureTarget | undefined,
+): string[] {
+  if (previous?.target.provider !== "azure") return [];
+  const { target } = previous;
+  if (target.overrides !== undefined) return target.overrides;
+  const own = plain(target.preset);
+  const differing = (prefix: string, now: object, before: object | undefined) =>
+    Object.entries(now)
+      .filter(([name, value]) => (before as Record<string, unknown> | undefined)?.[name] !== value)
+      .map(([name, value]) => `${prefix}.${name}=${String(value)}`);
+  return [
+    ...(target.compute === own?.compute ? [] : [`compute=${target.compute}`]),
+    ...(target.pins.region === undefined ? [] : [`region=${target.region}`]),
+    ...differing("pins", target.pins, own?.pins),
+    ...differing("observability", target.observability, own?.observability),
+    ...Object.entries(target.components).flatMap(([name, { config }]) =>
+      own?.components[name] === undefined
+        ? []
+        : differing(name, config, own.components[name].config),
+    ),
+  ];
+}
+
 export async function runAzureDesign(
   deps: PhaseDeps,
   options: RunAzureDesignOptions = {},
@@ -254,11 +290,55 @@ export async function runAzureDesign(
       : [];
   const cloudFlags =
     extensions.length === 0 ? rest : [`database.extensions=${extensions.join(",")}`, ...rest];
+  // Before both, what the earlier design was given: without it a server, a network or a range would
+  // go back to OpsCrew's own, and the next plan would take the app's infrastructure apart.
+  const again = new Set(cloudFlags.map(settingOf));
+  const kept: string[] = [];
+  const left = earlierSettings(previous, (preset) => designedByPreset.get(preset)?.target).filter(
+    (flag) => !again.has(settingOf(flag)),
+  );
+  // One can need another (a region and its pin), so what doesn't fit yet is tried after the rest.
+  for (let before = -1; left.length > 0 && before !== left.length; ) {
+    before = left.length;
+    for (const flag of left.splice(0)) {
+      try {
+        const { target } = plugin.applyOverrides({ target: finalTarget, setFlags: [flag] });
+        finalTarget = AzureTargetSchema.parse(target);
+        kept.push(flag);
+      } catch {
+        left.push(flag);
+      }
+    }
+  }
+  const planFile = toPosixRelative(deps.paths.root, deps.paths.files.plan);
+  const keptHint = `To change one, give it with --set. To go back to OpsCrew's own choice, take it out of target.overrides in ${planFile} and run opscrew design again.`;
+  if (kept.length > 0) {
+    lines.push(`Kept from the earlier design: ${kept.join(", ")}. ${keptHint}`);
+  }
+  if (left.length > 0) {
+    warnings.push(
+      `The earlier design had ${left.join(", ")}, which doesn't fit this one any more, so OpsCrew left it out. Look at the next plan with care before you approve it.`,
+    );
+  }
+  // A preset is chosen by its option, not kept.
+  const given = new Map(
+    rest
+      .filter((flag) => settingOf(flag) !== "preset")
+      .map((flag) => [settingOf(flag), flag.trim()]),
+  );
   if (cloudFlags.length > 0) {
-    const overridden = plugin.applyOverrides({
-      target: finalTarget,
-      setFlags: cloudFlags,
-    });
+    let overridden: ReturnType<typeof plugin.applyOverrides>;
+    try {
+      overridden = plugin.applyOverrides({ target: finalTarget, setFlags: cloudFlags });
+    } catch (error) {
+      if (kept.length === 0) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${message} This design also keeps ${kept.join(", ")} from the earlier one.`,
+        { hint: keptHint, cause: error },
+      );
+    }
     finalTarget = AzureTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
     warnings.push(...overridden.warnings);
@@ -273,6 +353,7 @@ export async function runAzureDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
+  finalTarget = { ...finalTarget, overrides: [...kept, ...given.values()] };
   const php = managedPhpNotes({
     cloud: "azure",
     compute: finalTarget.compute,
