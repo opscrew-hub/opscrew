@@ -615,22 +615,32 @@ export async function maintainApp(
       await step(server, "open the app", openLines(plan, server, { idle }));
     }
   } catch (error) {
-    // Nobody got in yet: what started goes back to how a closed app is.
-    for (const server of opening ? [] : servers) {
-      const { app: before } = factsOf(server.name);
+    // What started goes back to how a closed app is, but not on a server that is open already: once
+    // visitors were let in, `closed` has the server say so itself.
+    for (const server of servers) {
+      const { app: was } = factsOf(server.name);
       // An earlier run opened this server already: what ran there serves visitors.
-      const open = before.closed === undefined ? runningServices(server, before) : [];
+      const open = was.closed === undefined ? runningServices(server, was) : [];
       const again = (done.get(server.name) ?? []).filter((name) => !open.includes(name));
       // Its first step may have failed after it started some: they aren't the approved ones any more.
       touched.add(server.name);
-      await step(server, "stop what started", stopLines(again)).catch(() => []);
+      await step(
+        server,
+        "stop what started",
+        stopLines(again),
+        opening ? { closed: true } : {},
+      ).catch(() => []);
     }
+    const fronts = opening ? await frontsNow(plan, servers, shells) : undefined;
+    // Visitors reach a server without a proxy of its own through the app's server.
+    const shut = ({ name, front }: MaintenanceServer) =>
+      fronts?.open.includes(front === undefined ? APP_SERVER : name) !== true;
     throw await unfinished(deps, error, {
       command,
       opening: true,
       closed: true,
-      fronts: opening ? await frontsNow(plan, servers, shells) : undefined,
-      left: opening ? [] : await stillRunning(plan, servers, shells),
+      fronts,
+      left: await stillRunning(plan, servers.filter(shut), shells),
     });
   }
   const summary = `Opened the app ${app} in ${environment}: every web copy passed its health check before visitors got in.`;
@@ -907,7 +917,7 @@ async function unfinished(
   return new OpsCrewError(
     base.code,
     state.fronts !== undefined
-      ? `${base.message} ${openedSoFar(state.fronts)}`
+      ? `${base.message} ${openedSoFar(state.fronts)}${left}`
       : `${base.message} The app is still closed: visitors get its maintenance page.${left}`,
     {
       hint: state.opening
