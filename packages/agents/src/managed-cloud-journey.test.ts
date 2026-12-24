@@ -3,18 +3,19 @@
  * #540): its values, its database's password and address, a terminal closed halfway, and
  * `opscrew rotate`. Every cloud is a fake.
  */
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   ManagedCloudAppServices,
   ManagedCloudConnector,
   ManagedCloudProviderId,
 } from "@opscrew/contracts";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { type GcpTarget, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runAwsDestroy } from "./aws/operations";
 import { runAzureDestroy } from "./azure/operations";
 import { previewDesignOptions, runDesign } from "./design";
+import { databaseTlsText, withDatabaseTls } from "./design/database-tls";
 import { runGcpDestroy } from "./gcp/operations";
 import { rotateCloudAppSecrets } from "./rotate/cloud";
 import type { AppEnvironment } from "./shared/app-env";
@@ -27,7 +28,7 @@ import {
   provisionWithValues,
   writeManagedState,
 } from "./testing/managed-cloud";
-import { writeAppValues } from "./values/record";
+import { readAppValues, writeAppValues } from "./values/record";
 
 const APP_SERVICES: ManagedCloudAppServices = {
   database: { engine: "postgres" },
@@ -426,6 +427,41 @@ describe.each(["aws", "gcp"] as const)("TLS to the app's database on %s (#540)",
   });
 });
 
+describe("TLS to a MySQL database an earlier OpsCrew made on Google Cloud (#540)", () => {
+  it("is all it takes, and design says how a driver without it gets in", async () => {
+    const { deps, plan } = await project("gcp", {
+      facts: appFacts(["DB_HOST"], [["mysql", "ext-pdo_mysql"]]),
+      appServices: { database: { engine: "mysql" } },
+    });
+    if (plan.target.provider !== "gcp") throw new Error("not Google Cloud's plan");
+    const { database, ...others } = plan.target.components;
+    if (database === undefined) throw new Error("no database");
+    const { requireTls: _made, ...config } = database.config;
+    const target = {
+      ...plan.target,
+      components: { ...others, database: { ...database, config } },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, { ...plan, target });
+    await writeManagedState(deps, plan);
+    const before = deps.reporter.text().length;
+    await runDesign(deps, { optionId: "gcp-balanced" });
+    expect(deps.reporter.text().slice(before)).toMatch(
+      /takes only connections with TLS.*--set database\.requireTls=false.*no restart/s,
+    );
+  });
+
+  it("can't be left out for a database open to the internet", async () => {
+    const guardrails = { privateDatabase: false };
+    const components = { database: { service: "cloud-sql-mysql", config: { requireTls: false } } };
+    const target = { provider: "gcp", guardrails, components } as unknown as GcpTarget;
+    const input = { services: {}, facts: { services: [], languages: [], envVars: [] } };
+    expect(() => withDatabaseTls(target, { ...input, deployed: undefined })).toThrow(
+      /open to the internet takes only connections with TLS/,
+    );
+    expect(databaseTlsText(target)).toBe(" The database takes only connections with TLS.");
+  });
+});
+
 describe("a cache with TLS (#540)", () => {
   const said = async (reads: string[], languages?: "php"[]) => {
     const { deps } = await project("aws", {
@@ -467,6 +503,39 @@ describe("a Redis of the user's own (#540)", () => {
     },
   );
 
+  it("may be the plan's cache, on another computer than the one that connected it", async () => {
+    const { deps, store, provision } = await project("aws");
+    await writeManagedState(deps, await readArtifact("plan", deps.paths.files.plan));
+    store.values.set("REDIS_URL", "rediss://cache.internal:6380");
+    store.values.set("DATABASE_URL", "postgresql://opscrew@db.internal/app");
+    await provision();
+    for (const text of [approvalOf(deps), deps.reporter.text()]) {
+      expect(text).toMatch(/REDIS_URL stays as it is.*can't tell/s);
+      expect(text).toMatch(/DATABASE_URL stays as it is.*can't tell/s);
+      expect(text).not.toMatch(/remove target\.components|nothing uses/);
+    }
+  });
+
+  it("isn't the address of a cache of OpsCrew's that left the plan", async () => {
+    const { cache, ...others } = APP_SERVICES;
+    const appServices: {
+      -readonly [K in keyof ManagedCloudAppServices]: ManagedCloudAppServices[K];
+    } = { ...others, ...(cache === undefined ? {} : { cache }) };
+    const { deps, engine, store, provision } = await project("aws", { appServices });
+    await provision();
+    delete appServices.cache;
+    const { cache_host: _host, cache_port: _port, ...left } = engine.outputs;
+    engine.outputs = left;
+    await provision();
+    expect(deps.reporter.text()).toMatch(
+      /REDIS_URL still has the address of the cache OpsCrew made/,
+    );
+    if (cache !== undefined) appServices.cache = cache;
+    engine.outputs = { ...left, cache_host: "another-cache.internal", cache_port: 6380 };
+    await provision();
+    expect(store.values.get("REDIS_URL")).toBe("rediss://another-cache.internal:6380");
+  });
+
   it("goes when the user chooses the plan's cache", async () => {
     const { store, provision } = await project("aws", { setFlags: ["cache.connect=true"] });
     store.values.set("REDIS_URL", OWN);
@@ -502,6 +571,142 @@ describe("a Redis of the user's own (#540)", () => {
   });
 });
 
+/** A database of the user's own, whose app an OpsCrew that filled in no address deployed. */
+describe("a database of the user's own (#540)", () => {
+  const OWN = "postgresql://me@db.example.com/shop";
+  /** The outputs of an OpsCrew that connected the app to nothing. */
+  const { app_endpoint } = outputsOf("aws");
+  const generated = (deps: { paths: { projectHomeDir: string } }) =>
+    join(deps.paths.projectHomeDir, "generated_values.json");
+
+  it.each(["aws", "gcp"] as const)(
+    "stays on %s, also with the password of a server the app left",
+    async (id) => {
+      const { deps, engine, store, provision } = await project(id);
+      await writeManagedState(deps, await readArtifact("plan", deps.paths.files.plan));
+      const made = engine.outputs;
+      engine.outputs = { app_endpoint };
+      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+      await writeFile(generated(deps), JSON.stringify({ dbPassword: "of-the-server" }));
+      store.values.set("DATABASE_URL", OWN);
+      await provision();
+      expect(store.values.get("DATABASE_URL")).toBe(OWN);
+      expect(store.passwords).toEqual([]);
+      // It may be the one an earlier OpsCrew made, whose address the user gave the app.
+      expect(approvalOf(deps)).toMatch(/DATABASE_URL stays as it is.*database\.connect=true/s);
+      expect(approvalOf(deps)).not.toContain("remove target.components.database");
+      engine.outputs = made;
+      await provision();
+      expect(store.values.get("DATABASE_URL")).toBe(OWN);
+    },
+  );
+
+  it("goes when the user chooses the plan's", async () => {
+    const { store, provision } = await project("aws", { setFlags: ["database.connect=true"] });
+    store.values.set("DATABASE_URL", OWN);
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
+    expect(store.passwords).toHaveLength(1);
+  });
+
+  it("stays when the user gave it to an app that had OpsCrew's", async () => {
+    const { deps, store, provision } = await project("aws");
+    await provision();
+    store.values.set("DATABASE_URL", OWN);
+    const record = await readAppValues(deps);
+    const app = { ...record?.app, DATABASE_URL: OWN };
+    await writeAppValues(deps, { app: { env: [] } }, { app, build: {} });
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toBe(OWN);
+  });
+
+  it.each([
+    "postgres://me:a/b@db.example.com/shop",
+    "postgresql://me@/shop?host=/cloudsql/shop:europe-west1:db",
+    "postgresql://me@[2001:db8::7]/shop",
+    "Host=db.example.com;Username=me",
+  ])("is known by its address on a server: %s", async (address) => {
+    const { deps, provision } = await project("aws", { setFlags: ["compute=ec2-compose"] });
+    const app = { DATABASE_URL: address };
+    await writeAppValues(deps, { app: { env: [] } }, { app, build: {} });
+    const { appEnvironment } = (await provision()) as { appEnvironment?: AppEnvironment };
+    expect(appEnvironment?.values.app.DATABASE_URL).toBe(address);
+  });
+
+  /** An app on a Compute Engine server, whose settings OpsCrew 0.2.17 left to the user. */
+  async function onServer(env: Record<string, string> = {}, setFlags: string[] = []) {
+    const made = await project("gcp", {
+      setFlags: ["compute=compute-engine", ...setFlags],
+      env: { APP_SECRET, SUPPORT_EMAIL: "help@example.com", ...env },
+    });
+    await writeManagedState(made.deps, made.plan);
+    made.engine.resources = ['google_secret_manager_secret.app["APP_SECRET"]'];
+    return made;
+  }
+
+  it("isn't replaced on a Compute Engine server, whose settings OpsCrew can't read", async () => {
+    const { deps, engine, provision } = await onServer();
+    await expect(provision()).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /can't tell.*DATABASE_URL and REDIS_URL.*Nothing was changed/s,
+      ),
+      hint: expect.stringMatching(
+        /in this terminal.*--set database\.connect=true --set cache\.connect=true/s,
+      ),
+    });
+    expect(engine.planned).toEqual([]);
+    expect(approvalOf(deps)).toBe("");
+  });
+
+  it("stays on a Compute Engine server when the terminal names it", async () => {
+    const REDIS = "redis://queue.example.com:6379";
+    const { deps, engine, store, provision } = await onServer({
+      DATABASE_URL: OWN,
+      REDIS_URL: REDIS,
+    });
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toBe(OWN);
+    expect(store.values.get("REDIS_URL")).toBe(REDIS);
+    expect(approvalOf(deps)).toMatch(/DATABASE_URL stays/);
+    engine.resources = [];
+    const { DATABASE_URL: _url, REDIS_URL: _redis, ...env } = deps.env;
+    Object.assign(deps, { env });
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toBe(OWN);
+  });
+
+  it("gives way there when the user chooses the plan's", async () => {
+    const chosen = ["database.connect=true", "cache.connect=true"];
+    const { store, provision } = await onServer({}, chosen);
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
+  });
+
+  it("gets no new password from `opscrew rotate database`", async () => {
+    const { deps, engine, store, provision, plan } = await project("aws");
+    store.values.set("DATABASE_URL", OWN);
+    await provision();
+    await writeAppValues(deps, plan, { app: { DATABASE_URL: OWN }, build: {} });
+    await expect(
+      rotateCloudAppSecrets(deps, await readArtifact("plan", deps.paths.files.plan), ["database"], {
+        engine,
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/DATABASE_URL.*of your own.*Nothing was changed/s),
+    });
+    expect(store.values.get("DATABASE_URL")).toBe(OWN);
+  });
+
+  it("isn't expected in another environment, which gets its own", async () => {
+    const { deps, store, provision } = await project("aws", {
+      env: { APP_SECRET, SUPPORT_EMAIL: "help@example.com", DATABASE_URL: OWN },
+    });
+    await provision();
+    expect(store.values.get("DATABASE_URL")).toContain("@db.internal");
+    expect(approvalOf(deps)).toMatch(/writes [^.]*DATABASE_URL/);
+  });
+});
+
 /** What an earlier OpsCrew ran an app on, where a new design would pick another. */
 const EARLIER_COMPUTE = {
   aws: {
@@ -522,19 +727,21 @@ describe.each(["aws", "gcp"] as const)("the compute of an app deployed on %s (#5
   const { optionId, before, now, config } = EARLIER_COMPUTE[id];
 
   /** The app as an earlier OpsCrew deployed it: no list of choices, no cache. */
-  async function deployed() {
-    const facts = appFacts(["REDIS_URL"], [["redis", "ioredis", "REDIS_URL"]]);
+  async function deployed(options: { database?: true } = {}) {
+    const facts = options.database
+      ? appFacts(["DATABASE_URL"], [["postgres", "pg", "DATABASE_URL"]])
+      : appFacts(["REDIS_URL"], [["redis", "ioredis", "REDIS_URL"]]);
     const made = await project(id, { facts });
     const { deps, plan } = made;
     if (plan.target.provider !== id) throw new Error(`not a plan on ${id}`);
-    const { cache: _cache, database: _database, ...others } = plan.target.components;
+    const { cache: _cache, database, ...others } = plan.target.components;
     const compute = { service: before, why: "x", alternatives: [], monthlyCostUsd: 9, config };
     const target = {
       ...plan.target,
       preset: optionId.slice(id.length + 1),
       compute: before,
       choices: undefined,
-      components: { ...others, compute },
+      components: { ...others, compute, ...(options.database ? { database } : {}) },
     };
     const earlier = JSON.parse(JSON.stringify({ ...plan, target, designOption: optionId }));
     await writeArtifact("plan", deps.paths.files.plan, earlier);
@@ -559,12 +766,28 @@ describe.each(["aws", "gcp"] as const)("the compute of an app deployed on %s (#5
     const { deps } = await deployed();
     const moved = await runDesign(deps, { optionId, setFlags: [`compute=${now}`] });
     expect(moved.plan.target).toMatchObject({ compute: now });
+    expect(deps.reporter.text()).toMatch(
+      new RegExp(
+        `moves from ${before} to ${now}.*deletes the service that runs now, with its address`,
+      ),
+    );
   });
 
   it("changes with another option", async () => {
     const { deps } = await deployed();
     const moved = await runDesign(deps, { optionId: `${id}-production-ha` });
     expect(moved.plan.target).not.toMatchObject({ compute: before });
+    expect(deps.reporter.text()).toMatch(/deletes the service that runs now, with its address/);
+  });
+
+  it.runIf(id === "aws")("says what the way out of a refusal deletes", async () => {
+    const { deps } = await deployed({ database: true });
+    await expect(runDesign(deps, { optionId })).rejects.toMatchObject({
+      message: expect.stringContaining(`An app on ${before} can't reach the database`),
+      hint: expect.stringMatching(
+        /--set compute\.service=ec2-compose.*deletes the service that runs now, with its address/s,
+      ),
+    });
   });
 });
 
