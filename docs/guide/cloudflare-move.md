@@ -370,10 +370,17 @@ the move pauses them: the finish then stops until `npx opscrew provision` has pu
 and resumed them. A [rollback](rollback.md#deploys-pause-after-a-rollback) pauses them too: run
 `npx opscrew rollback --resume` before the finish. In your Portainer, where the finish starts no
 workflow, the rollback's pause can stay, and is still there afterwards. A credential's
-[rotation](credential-rotation.md), a restore of the whole server or PostgreSQL maintenance pauses them too,
-and none of them goes on during a move: preparing and switching refuse while one is unfinished, so
-end it first. If the zone switched with one unfinished, as OpsCrew 0.2.17 allowed, the finish says
-how to end it by hand. It handles one environment at a time:
+[rotation](credential-rotation.md), a restore of the whole server or PostgreSQL maintenance pauses them too:
+preparing, switching and the finish refuse while one is unfinished. A restore goes on during a move, so
+finish it with `npx opscrew restore --server <server>` and run the same step again. The other two don't,
+so end them before you move. If the zone switched with one of them unfinished, as OpsCrew 0.2.17
+allowed, the finish says how to end it by hand.
+
+A restore of the whole server during the finish puts the app back on the old account's bucket until its
+next deploy. Run the finish again, which deploys it on the new account's bucket once more; when the finish
+is done with that environment already, run its deploy workflow yourself.
+
+The finish handles one environment at a time:
 
 1. **The new origin certificate** is issued in the new account, for an app with origin protection.
 2. **The deploy secrets and settings that name the old account** take the new account's values, in

@@ -5,14 +5,20 @@
  * only goes forward after it, and the finish, which needs a deploy, stops before it changes
  * anything; both go on once provision has resumed the deploys.
  * A rotation's or PostgreSQL maintenance's pause ends only outside a move, so the move neither
- * begins nor switches under one.
+ * begins nor switches under one. A whole-server restore goes on during a move, so the move only
+ * waits for its end.
  */
 import { OpsCrewError } from "@opscrew/core";
 import { checkEnvironmentKey } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
-import { deployPauseOf, readableDeployPause, rotationWindowText } from "../shared/deploy-pause";
+import {
+  accessTokenPauseHash,
+  deployPauseOf,
+  readableDeployPause,
+  rotationWindowText,
+} from "../shared/deploy-pause";
 import {
   ABORT_COMMAND,
   appCommand,
@@ -54,22 +60,40 @@ export async function requireNoPromotion(
   throw begun ? new OpsCrewError("PHASE_PRECONDITION", message, { hint }) : refusal(message, hint);
 }
 
-/** What a rotation's or PostgreSQL maintenance's pause waits for, and the command that ends it. */
-async function maintenancePause(session: MoveSession, environment: MoveEnvironment) {
+/**
+ * What a rotation's or PostgreSQL maintenance's pause waits for, with the command that ends it;
+ * `restore` is a whole-server restore's command, which goes on during a move.
+ */
+async function maintenancePause(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<{ paused: string; restore?: string } | undefined> {
   const pause = await readableDeployPause(session.github, environment.plan);
   if (pause?.reason !== "rotation" && pause?.reason !== "postgres-rebuild") return undefined;
   const { root, app } = session.deps.paths;
   const flags = await commandFlags(root, environment.environment, app);
-  const window =
-    pause.reason === "rotation"
-      ? await rotationWindowText(
-          environmentDeps(session, environment),
-          flags,
-          pause.hash,
-          pause.restore,
-        )
-      : `PostgreSQL maintenance: \`opscrew provision${flags}\` ends it`;
-  return `The deploys of ${checkEnvironmentKey(environment.plan)} are paused since ${pause.since} for ${window}`;
+  let window: string;
+  if (pause.reason === "postgres-rebuild") {
+    window = `PostgreSQL maintenance: \`opscrew provision${flags}\` ends it`;
+  } else if (
+    pause.hash === accessTokenPauseHash(environment.environment, environment.plan.app.name)
+  ) {
+    window = `the Cloudflare Access token's rotation: \`opscrew rotate access-token${flags}\` ends it`;
+  } else {
+    const deps = environmentDeps(session, environment);
+    window = await rotationWindowText(deps, flags, pause.hash, pause.restore);
+  }
+  const paused = `The deploys of ${checkEnvironmentKey(environment.plan)} are paused since ${pause.since} for ${window}`;
+  if (pause.reason !== "rotation" || pause.restore === undefined) return { paused };
+  return { paused, restore: `opscrew restore --server ${pause.restore.server}${flags}` };
+}
+
+/** The refusal while a whole-server restore (`restore` its command) isn't finished. */
+function finishRestore(paused: string, restore: string, again: string): OpsCrewError {
+  return refusal(
+    `${paused}. The move goes on once the restore is finished.`,
+    `Finish it with \`${restore}\`, then run \`${again}\` again.`,
+  );
 }
 
 /** How to end that pause and go on; `recorded`: the move is, so it's called off first. */
@@ -82,15 +106,20 @@ async function endMaintenance(session: MoveSession, recorded: boolean): Promise<
 
 /**
  * Refuses the prepare, before any change, while a rotation, a whole-server restore or PostgreSQL
- * maintenance pauses the deploys of an environment still to prepare: none of them goes on during
- * the move, whose finish needs those deploys.
+ * maintenance pauses the deploys of an environment still to prepare: the finish needs those
+ * deploys, and only the restore goes on during the move.
  */
 export async function requireNoMaintenanceToPrepare(session: MoveSession): Promise<void> {
   const recorded = session.environments.some((one) => one.plan.cloudflareMove !== undefined);
   for (const environment of session.environments) {
     if (environment.plan.cloudflareMove?.step === "prepared") continue;
-    const paused = await maintenancePause(session, environment);
-    if (paused === undefined) continue;
+    const maintenance = await maintenancePause(session, environment);
+    if (maintenance === undefined) continue;
+    const { paused, restore } = maintenance;
+    if (restore !== undefined) {
+      const start = `${MOVE_COMMAND} --to ${session.accounts.b.accountId}`;
+      throw finishRestore(paused, restore, await appCommand(session, start));
+    }
     throw refusal(
       `${paused}. It can't go on during the move, whose finish needs those deploys, so ${session.zone} can't move now.`,
       await endMaintenance(session, recorded),
@@ -100,8 +129,8 @@ export async function requireNoMaintenanceToPrepare(session: MoveSession): Promi
 
 /**
  * Refuses the switch while an environment's deploys are paused for a database's promotion, or for
- * a rotation, a whole-server restore or PostgreSQL maintenance, which don't go on during the move;
- * unless the switch has `begun`, since the move can't be aborted then. A token that may not read
+ * a rotation, a whole-server restore or PostgreSQL maintenance, of which only the restore goes on
+ * during the move; unless the switch has `begun`, since the move can't be aborted then. A token that may not read
  * the pause counts as none, so the switch needs no new permission.
  */
 export async function requireNoPauseToSwitch(
@@ -114,8 +143,12 @@ export async function requireNoPauseToSwitch(
     const maintenance = await maintenancePause(session, one);
     if (maintenance !== undefined) {
       if (await begun()) return;
+      const { paused, restore } = maintenance;
+      if (restore !== undefined) {
+        throw finishRestore(paused, restore, await appCommand(session, SWITCH_COMMAND));
+      }
       throw refusal(
-        `${maintenance}. It can't go on during the move, and ${forward}`,
+        `${paused}. It can't go on during the move, and ${forward}`,
         await endMaintenance(session, true),
       );
     }

@@ -10,7 +10,7 @@
  */
 import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
-import { OpsCrewError, realSleep, toPosixRelative } from "@opscrew/core";
+import { canonicalJson, OpsCrewError, realSleep, sha256Hex, toPosixRelative } from "@opscrew/core";
 import {
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
@@ -434,7 +434,17 @@ export async function clearDeployPause(
  */
 function endDuringMove(deps: Pick<PhaseDeps, "paths">, run: string): string {
   const { root, files } = deps.paths;
-  return `Nothing ends it during a move to another Cloudflare account, which only goes forward after the switch, so end it by hand: take the cloudflareMove block out of ${toPosixRelative(root, files.plan)} and keep a copy of it, run ${run}, then put the block back exactly as it was`;
+  const file = toPosixRelative(root, files.plan);
+  return `Nothing ends it during a move to another Cloudflare account, which only goes forward after the switch, so end it by hand: take the cloudflareMove block out of ${file} and keep a copy of it, run ${run}, then put the block back exactly as it was. Until the block is back, run nothing else, above all no other \`opscrew provision\`, which would change the old account, and don't commit ${file}`;
+}
+
+/**
+ * The hash `opscrew rotate access-token` pauses the deploys of `environment` under (`app` its
+ * plan's app name): the same for every run of it, so a run after a failure goes on under its own
+ * pause, and anyone who reads the pause can tell it.
+ */
+export function accessTokenPauseHash(environment: string, app: string): string {
+  return sha256Hex(canonicalJson({ rotation: "access-token", environment, app }));
 }
 
 /**
@@ -462,10 +472,20 @@ async function pausedFor(
       ];
     case "rotation":
       if (pause.restore !== undefined) {
-        const restore = `\`opscrew restore --server ${pause.restore.server}${flags}\``;
+        // It goes on during a move too.
         return [
           "a whole-server restore",
-          moving ? endDuringMove(deps, `${restore} to its end`) : `Finish it with ${restore}`,
+          `Finish it with \`opscrew restore --server ${pause.restore.server}${flags}\``,
+        ];
+      }
+      if (pause.hash === accessTokenPauseHash(environment, plan.app.name)) {
+        // The prepare gave the deploy the new account's token beside the old one (`_NEW`), and the
+        // old account's goes with it. Before the switch the move refuses this pause itself.
+        return [
+          "the Cloudflare Access token's rotation",
+          moving
+            ? `The deploy has the new account's Access token already, so nothing is left to rotate: ${byHand} (in GitHub: Settings → Secrets and variables → Actions → Variables; delete the variable when it holds nothing else)`
+            : `Finish it with \`opscrew rotate access-token${flags}\``,
         ];
       }
       return [
