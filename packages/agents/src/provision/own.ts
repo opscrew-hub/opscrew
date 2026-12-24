@@ -955,7 +955,7 @@ export async function connectForProvision(
     phase: input.phase,
   });
   // Provision compares a second app with the first app's plan, from its folder or the facts.
-  const first = second.first ?? (await firstAppView(deps, second.ref, plan));
+  const first = second.first ?? (await firstAppView(deps, second.ref));
   return { session: second.session, facts: second.facts, first };
 }
 

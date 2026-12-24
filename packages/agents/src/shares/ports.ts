@@ -15,7 +15,12 @@ import {
   SharedPortSchema,
 } from "@opscrew/plan-schema";
 import { refusedBeforeChange } from "../previews/host";
-import { type OtherAppsDeps, type OtherAppsServices, otherAppsOnServer } from "./guard";
+import {
+  type OtherApps,
+  type OtherAppsDeps,
+  type OtherAppsServices,
+  otherAppsOnServer,
+} from "./guard";
 
 /**
  * The public ports of every active app among `records` (native games and Docker apps alike, plan.md
@@ -115,11 +120,17 @@ function portsWords(entries: readonly SharedPort[]): string {
 export async function firstAppSharedPorts(
   deps: OtherAppsDeps,
   plan: DeployPlan,
-  options: { services?: OtherAppsServices; designed?: DeployPlan; again?: string } = {},
+  options: {
+    services?: OtherAppsServices;
+    /** What the look at the server found, when it was made already. */
+    found?: OtherApps;
+    designed?: DeployPlan;
+    again?: string;
+  } = {},
 ): Promise<SharedPort[]> {
   const { designed = plan, again = "opscrew design" } = options;
   const before = isCloudTarget(plan.target) ? (plan.target.sharedPorts ?? []) : [];
-  const found = await otherAppsOnServer(deps, plan, options);
+  const found = options.found ?? (await otherAppsOnServer(deps, plan, options));
   if (!found.reached) {
     requirePortsApart(designed, [], before, again);
     deps.reporter.warn(

@@ -71,7 +71,6 @@ import {
   type HealthCheck,
   infraDirFor,
   isCloudProvider,
-  isCloudTarget,
   isHostingTarget,
   isManagedCloudTarget,
   isServerlessProvider,
@@ -204,11 +203,11 @@ import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-st
 import { releaseText, runningRelease } from "../shared/running-release";
 import { servesWeb } from "../shares/first-app";
 import type { OtherAppsServices } from "../shares/guard";
-import { firstAppSharedPorts } from "../shares/ports";
 import type { ServingThere } from "../shares/serving";
 import { vercelAdditions } from "./additions";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
+import { besideOtherApps } from "./beside";
 import {
   appBuildOf,
   type BuilderChoice,
@@ -290,6 +289,7 @@ import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./opt
 import {
   besidePortsText,
   buildOwnServerOption,
+  hasCloudflareDomain,
   hostServerNote,
   mayHavePublicIpv4,
   OWN_SERVER_PRICE_NOTE,
@@ -2655,6 +2655,15 @@ async function design(
   // A native game moves its ports apart from what holds them on a shared server, and on the
   // user's own server whose topology was read (094, US2).
   const gameHost = ownServer?.gameHost;
+  const beside =
+    shares === undefined
+      ? await besideOtherApps(deps, atHome, {
+          previous,
+          requirements,
+          flags,
+          ...(options.otherApps === undefined ? {} : { services: options.otherApps }),
+        })
+      : { plan: atHome, lines: [] };
   const shaped =
     shares !== undefined
       ? withGamePortOffset(
@@ -2668,13 +2677,7 @@ async function design(
         )
       : gameHost !== undefined && atHome.target.provider === "own"
         ? withGamePortOffset(atHome, { facts: gameHost }, `opscrew design${flags}`)
-        : await withSharedPorts(
-            deps,
-            atHome,
-            previous,
-            options.otherApps,
-            `opscrew design${flags}`,
-          );
+        : beside.plan;
   // The cost's times (031 US4): what is still planned keeps its start, what no longer is ends now.
   const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
@@ -3174,11 +3177,13 @@ async function design(
   const homeLines = (home?.lines ?? []).map(say);
   for (const line of homeLines) reporter.info(line);
   // A website next to an app with public ports: why it is served with DNS only (feature 108).
-  const beside = shares?.there;
-  const sharedSiteLines =
-    beside?.why === "ports" && servesWeb(plan)
-      ? [say(`This site is served with DNS only: ${besidePortsText(beside.app)}.`)]
-      : [];
+  const there = shares?.there;
+  const sharedSiteLines = [
+    ...(there?.why === "ports" && servesWeb(plan)
+      ? [`This site is served with DNS only: ${besidePortsText(there.app)}.`]
+      : []),
+    ...beside.lines,
+  ].map(say);
   for (const line of sharedSiteLines) reporter.info(line);
   const headroom = memoryHeadroom(serverMb, onAppMb + (sharedPreviews?.memoryMb ?? 0), edgeMb);
   if (!ownsServer && !noServer && mail === undefined && headroom.low) {
@@ -4245,30 +4250,6 @@ function requireOwnGameFits(plan: DeployPlan, server: OwnServerDesignInput): voi
   if (refusal !== undefined) {
     throw refusedBeforeChange("PHASE_PRECONDITION", refusal.message, refusal.hint);
   }
-}
-
-/**
- * `plan`, the first app's on a server OpsCrew created for it, with `target.sharedPorts`: the other
- * apps' public ports from their records there (spec FR-9426, `firstAppSharedPorts`, which keeps
- * the ports `previous` listed and says so when the server can't be looked at), left out when there
- * are none. On any other target, `plan` itself.
- * @throws OpsCrewError `PHASE_PRECONDITION` naming the app and the port when one is also `plan`'s
- * own, before anything is written; its hint says to run `again` then.
- */
-async function withSharedPorts(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  previous: DeployPlan | undefined,
-  services: OtherAppsServices | undefined,
-  again: string,
-): Promise<DeployPlan> {
-  if (previous === undefined || !isCloudTarget(plan.target)) return plan;
-  const sharedPorts = await firstAppSharedPorts(deps, previous, {
-    ...(services === undefined ? {} : { services }),
-    designed: plan,
-    again,
-  });
-  return sharedPorts.length === 0 ? plan : { ...plan, target: { ...plan.target, sharedPorts } };
 }
 
 /** The reach across games on one server (plan.md "Security model"), said as a warning. */

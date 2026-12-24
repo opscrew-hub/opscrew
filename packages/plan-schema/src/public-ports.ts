@@ -210,17 +210,19 @@ export type SharedWeb = z.output<typeof SharedWebSchema>;
 
 /**
  * `target.sharedWeb` is only for an app without a website: one that serves the web decides with its
- * own `dns.proxied` (spec 108 D1). Called from `DeployPlanObjectSchema`; a mail server refuses it
+ * own `dns.proxied` (spec 108 D1). A native game serves none, whatever `app.port` says. Called from `DeployPlanObjectSchema`; a mail server refuses it
  * in `checkMailServer`.
  */
 export function checkSharedWeb(
   plan: {
     readonly app: { readonly port?: number | undefined };
+    readonly gameServer?: { readonly runtime: string } | undefined;
     readonly target: { readonly provider: string; readonly sharedWeb?: SharedWeb | undefined };
   },
   ctx: z.RefinementCtx,
 ): void {
   if (plan.target.sharedWeb === undefined || webProcessOf(plan) === undefined) return;
+  if (plan.gameServer?.runtime === "linuxgsm") return;
   ctx.addIssue({
     code: "custom",
     path: ["target", "sharedWeb"],
