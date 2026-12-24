@@ -485,6 +485,41 @@ describe.skipIf(!RUN)("Azure's infrastructure, planned by the real engine (#540)
     expect(unanswered).toEqual([]);
   }, 1_500_000);
 
+  it("still says where the vault is when a move deleted the old compute and made no new one", async () => {
+    const azure = new FakeResourceManager();
+    const at = await listen(azure);
+    const app = { compute: "container-apps", engine: "postgres", sets: [], at } as const;
+    const { deps, engine, infra, again, apply } = await designed(app);
+    await apply((await again()).planSummary);
+    const env = azureEngineEnv(deps.env);
+    const held = () => engine.stateResources(path.join(infra, "terraform.tfstate"), { env });
+    const { key_vault_uri: vault } = await engine.output(infra, { env });
+    expect(vault).toMatch(/^https:/);
+    const { plan } = await runAzureDesign(deps, {
+      optionId: "azure-balanced",
+      setFlags: ["compute=app-service"],
+      preview: true,
+    });
+    const { planSummary } = await again(plan);
+    azure.refuses = "microsoft.web/sites";
+    const approval = { approvedPlanHash: planSummary.planHash, allowDestroy: true };
+    const { ok } = await engine.apply(infra, planSummary.planFile, approval, { env });
+    expect(ok).toBe(false);
+    const left = await held();
+    expect(left).toContain("azurerm_key_vault.app");
+    expect(left).not.toContain("azurerm_container_app.app");
+    expect(left).not.toContain("azurerm_linux_web_app.app");
+    expect(await engine.output(infra, { env })).toMatchObject({ key_vault_uri: vault });
+    // The next one makes what is missing, and deletes nothing.
+    azure.refuses = "";
+    const { planSummary: next } = await again(plan);
+    expect(next.changes.map(({ action }) => action)).not.toContain("delete");
+    expect(next.changes.map(({ address }) => address)).toContain("azurerm_linux_web_app.app");
+    await apply(next);
+    expect(await held()).toContain("azurerm_linux_web_app.app");
+    expect(unanswered).toEqual([]);
+  }, 1_500_000);
+
   it("refuses the standby that the engine would ask Azure for on a MySQL server that is there", async () => {
     const at = await listen(new FakeResourceManager());
     const app = { compute: "container-apps", engine: "mysql", sets: [], at } as const;

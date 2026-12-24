@@ -80,6 +80,8 @@ export class FakeResourceManager {
   readonly #roles = new Map<string, string>();
   /** What each Key Vault answers at: azurerm asks a new one until it does. */
   vault = "";
+  /** The type (`microsoft.x/type`) that Azure makes none of now. */
+  refuses = "";
 
   /** The one resource of `type` (`Microsoft.X/type`), as Azure has it. */
   one(type: string): Json {
@@ -109,6 +111,9 @@ export class FakeResourceManager {
     // azurerm takes only 202 for PostgreSQL, and asks then whether it is done.
     const status = low.includes("/microsoft.dbforpostgresql/flexibleservers/") ? 202 : 200;
     if (method === "PUT") {
+      if (kindOf(path).type === this.refuses) {
+        return { status: 400, body: { error: { code: "Refused", message: `no ${path}` } } };
+      }
       return { status, body: this.#put(path, body) };
     }
     if (method === "PATCH") {

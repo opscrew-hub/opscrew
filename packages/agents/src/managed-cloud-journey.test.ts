@@ -2667,6 +2667,82 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     "vm-compose": "azurerm_linux_virtual_machine.app",
   };
 
+  /** The app of `made` runs on `at`, whose variables are the vault's. Returns what moves it. */
+  async function onAzure(made: Awaited<ReturnType<typeof project>>, at: string) {
+    const { deps, plan, cloud, engine, store } = made;
+    /** The state after the app went to `compute`, or lost the one it had. */
+    const runsOn = async (compute?: string) => {
+      const address = compute === undefined ? undefined : AZURE_ADDRESSES[compute];
+      const held = ["azurerm_key_vault.app", ...(address === undefined ? [] : [address])];
+      const resources = held.map((one) => {
+        const [type = "", name = ""] = one.split(".");
+        return { mode: "managed", type, name, instances: [{ attributes: {} }] };
+      });
+      await writeManagedState(deps, plan, { resources });
+      engine.resources = held;
+    };
+    cloud.runningVariables = async () =>
+      [...store.values.keys()].map((name) => ({ name, state: "stored" as const }));
+    cloud.earlierSecrets = async () => [];
+    await runsOn(at);
+    return runsOn;
+  }
+
+  const AZURE_MOVES = Object.keys(AZURE_ADDRESSES).flatMap((from) =>
+    Object.keys(AZURE_ADDRESSES).flatMap((to) => (from === to ? [] : [[from, to] as const])),
+  );
+
+  it.each(
+    AZURE_MOVES.flatMap(([from, to]) =>
+      (["the outputs it had", "no outputs"] as const).map((left) => [from, to, left] as const),
+    ),
+  )(
+    "stays on Azure from %s to %s when the apply deletes the old one, makes no new one and leaves %s",
+    async (from, to, left) => {
+      for (const who of ["the store", "another computer", "this computer", "the next computer"]) {
+        const made = await project("azure", { setFlags: [`compute=${from}`] });
+        const { deps, engine, store, provision } = made;
+        await provision();
+        const runsOn = await onAzure(made, from);
+        const { APP_SECRET: _app, ...env } = deps.env;
+        Object.assign(deps, { env });
+        delete made.env.APP_SECRET;
+        const forgets = async () => {
+          for (const name of ["app_values.json", "generated_values.json"]) {
+            await rm(join(deps.paths.projectHomeDir, name), { force: true });
+          }
+        };
+        if (who === "another computer") {
+          store.values.set("AUTH_SECRET", "rotated-elsewhere");
+          store.values.set("APP_SECRET", "changed-elsewhere");
+        }
+        if (who === "the store") await forgets();
+        const [before, passwords] = [new Map(store.values), store.passwords.length];
+        await runDesign(deps, { setFlags: [`compute=${to}`] });
+        engine.pending = [
+          { address: "example.app", type: "example", name: "app", action: "update" },
+        ] as unknown as typeof engine.pending;
+        const { apply, outputs } = engine;
+        engine.apply = async () => {
+          await runsOn();
+          if (left === "no outputs") engine.outputs = {};
+          return { ok: false, outputs: {}, log: "the line dropped" };
+        };
+        await expect(provision()).rejects.toThrow(/the line dropped/);
+        if (who === "the next computer") await forgets();
+        engine.apply = async (...input) => {
+          await runsOn(to);
+          engine.outputs = outputs;
+          return apply(...input);
+        };
+        await provision();
+        await provision();
+        expect([who, ...store.values]).toEqual([who, ...before]);
+        expect(store.passwords).toHaveLength(passwords);
+      }
+    },
+  );
+
   it.each([
     ["gcp", "cloud-run", "compute-engine"],
     ["gcp", "compute-engine", "cloud-run"],
@@ -2682,18 +2758,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       const { deps, engine, store, provision } = made;
       await provision();
       if (id === "azure") {
-        const { cloud } = made;
-        /** The state has the app on `compute`, whose variables are the vault's. */
-        const runsOn = async (compute: string) => {
-          const [type = "", name = ""] = AZURE_ADDRESSES[compute]?.split(".") ?? [];
-          const app = { mode: "managed", type, name, instances: [{ attributes: {} }] };
-          await writeManagedState(deps, made.plan, { resources: [app] });
-          engine.resources = [`${type}.${name}`];
-        };
-        cloud.runningVariables = async () =>
-          [...store.values.keys()].map((name) => ({ name, state: "stored" as const }));
-        cloud.earlierSecrets = async () => [];
-        await runsOn(from);
+        const runsOn = await onAzure(made, from);
         const { apply } = engine;
         engine.apply = async (...input) => {
           await runsOn(to);
