@@ -1347,6 +1347,40 @@ describe("a provision that runs again changes no value (#540)", () => {
     expect(store.values.get("AUTH_SECRET")).toBe("of-another-computer");
   });
 
+  it.each(["ecs-fargate", "ec2-compose", "cloud-run"] as const)(
+    "names the value it makes for a variable that is new to the app: %s",
+    async (compute) => {
+      const id = compute === "cloud-run" ? "gcp" : "aws";
+      const { deps, engine, provision } = await project(id, {
+        setFlags: [`compute=${compute}`],
+        facts: appFacts(["APP_SECRET", "AUTH_SECRET"], []),
+        appServices: {},
+        env: { APP_SECRET },
+      });
+      const made = /OpsCrew makes AUTH_SECRET.*If the app already has one.*opscrew secrets restore/;
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      const { env } = plan.app;
+      const listed = env.filter(({ name }) => name !== "AUTH_SECRET");
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        app: { ...plan.app, env: listed },
+      });
+      await provision();
+      if (compute === "ec2-compose") engine.resources = ["aws_instance.app"];
+      const handler = deps.approvalHandler as ScriptedApprovalHandler;
+      expect(approvalOf(deps)).not.toContain("OpsCrew makes");
+      handler.requests.length = 0;
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      engine.pending = [
+        { address: "example.app", type: "example", name: "app", action: "update", destroys: false },
+      ] as unknown as typeof engine.pending;
+      await provision({ planOnly: true });
+      expect(deps.reporter.text()).toMatch(made);
+      await provision();
+      expect(approvalOf(deps)).toMatch(made);
+    },
+  );
+
   it("says after a cut what OpsCrew has kept of a service that is gone", async () => {
     const { cloud, engine, provision } = await app("ecs-fargate", "node", "the service");
     engine.apply = async () => ({ ok: false, outputs: {}, log: "the line dropped" });
@@ -2090,6 +2124,7 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     let host: Record<string, string> = {};
     let place: Place = at;
     let password = "";
+    let computer = "the first";
     let cut:
       | "the apply stops halfway"
       | "the terminal closes after the apply"
@@ -2275,6 +2310,20 @@ describe("a value the running app has, wherever its values move (#540)", () => {
           await rm(join(deps.paths.projectHomeDir, name), { force: true });
         }
       },
+      /** From here on it is computer `name`: each has its own values, and none to begin with. */
+      computer: async (name: string) => {
+        const home = deps.paths.projectHomeDir;
+        await mkdir(join(home, "computers"), { recursive: true });
+        for (const file of ["app_values.json", "generated_values.json"]) {
+          const aside = (who: string) => join(home, "computers", `${who}-${file}`);
+          const text = await readFile(join(home, file), "utf8").catch(() => undefined);
+          if (text !== undefined) await writeFile(aside(computer), text);
+          await rm(join(home, file), { force: true });
+          const its = await readFile(aside(name), "utf8").catch(() => undefined);
+          if (its !== undefined) await writeFile(join(home, file), its);
+        }
+        computer = name;
+      },
       /** `opscrew rotate` of everything on another computer, the database's password with it. */
       rotatedElsewhere: () => {
         app.put("AUTH_SECRET", "rotated-elsewhere");
@@ -2454,6 +2503,25 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       })),
     ),
   );
+  /**
+   * What the app reads after a cut: the store whose values are its own, SSM where an apply stopped
+   * before the bundle had them, its server, or nothing. `undefined` for a move that went through.
+   */
+  const readsAfter = (at: Place, step: Step, cut: Halfway | undefined) => {
+    const { to } = STEPS[step];
+    if (cut === undefined) return to === "host" ? "host" : "store";
+    const did = (one: Done) => cut.done.includes(one);
+    if (at !== "host") {
+      if (to !== "host") return to === "bundle" && did("bundle made") ? "unfinished" : "store";
+      return !did("service gone") ? "store" : did("new made") ? "host" : "nowhere";
+    }
+    if (to === "host")
+      return did("old gone") && !did("new made") && !cut.outputs ? "nowhere" : "host";
+    if (did("new made")) return to === "bundle" ? "unfinished" : "store";
+    if (!did("old gone") || cut.outputs) return "host";
+    if (did("definition made")) return to === "bundle" ? "unfinished" : "store";
+    return "nowhere";
+  };
   /** The app `at` one place, whose apply towards `step` stopped with `halfway`. */
   const stoppedAt = async (at: Place, step: Step, { done, outputs }: Halfway) => {
     const app = await appAt(at, { database: true });
@@ -2491,14 +2559,153 @@ describe("a value the running app has, wherever its values move (#540)", () => {
       app.engine.planned.length = 0;
       (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
       app.terminal({ APP_SECRET: before.APP_SECRET ?? "" });
-      const { message } = await stopOf(app.provision());
-      if (message === "it didn't stop") expect(app.running()).toEqual(before);
-      else {
-        expect(message).toContain("Nothing was changed");
-        expect(app.engine.planned).toEqual([]);
+      const reads = readsAfter(at, step, halfway);
+      if (reads === "host" || reads === "nowhere") {
+        const { message, hint } = await stops(app);
+        expect(message).toMatch(
+          reads === "host"
+            ? /The app has AUTH_SECRET on its EC2 server/
+            : /neither a service nor a server.*AUTH_SECRET/,
+        );
+        expect(hint).toContain("opscrew secrets restore");
+        return;
+      }
+      await app.provision();
+      expect(app.running()).toEqual(before);
+      const said = approvalOf(app.deps);
+      expect(said).not.toContain("OpsCrew makes");
+      if (reads === "unfinished") {
+        expect(said).toMatch(FROM_SSM);
+        expect(said).not.toContain("the app has now");
       }
     },
   );
+
+  const FROM_SSM = /The app gets [^.]*AUTH_SECRET[^.]* from SSM Parameter Store, .*older one/;
+  const MADE =
+    /OpsCrew makes [^.]*AUTH_SECRET[^.]*\. If the app already has one.*opscrew secrets restore/;
+  /** Without the database: a computer that lacks its password stops on a server anyway. */
+  const SECOND = [
+    ...PARTIAL.filter(({ done }) => !done.includes("database made")),
+    ...MOVES.map(([at, step]) => ({ at, step, done: undefined, outputs: true, left: "no cut" })),
+  ];
+
+  it.each(SECOND)(
+    "is never replaced without a word on a second computer that provisioned the app before, from $at to $step: $left",
+    async ({ at, step, done, outputs }) => {
+      const app = await appAt(at);
+      if (at !== "ssm") app.older(OLDER);
+      await app.computer("the second");
+      if (at === "host") {
+        // It gave the app only a value of the user's own, before the plan listed the other.
+        const plan = await readArtifact("plan", app.deps.paths.files.plan);
+        await writeAppValues(app.deps, plan, { app: { APP_SECRET }, build: {} });
+      } else await app.provision();
+      await app.computer("the first");
+      const before = app.running();
+      await app.design(step);
+      if (at === "host" && step === "EC2") app.replaces("server");
+      const cut = done === undefined ? undefined : { done, outputs };
+      app.cutAt(cut);
+      const { message } = await stopOf(app.provision());
+      expect(message === "it didn't stop").toBe(cut === undefined);
+      app.cutAt(undefined);
+
+      await app.computer("the second");
+      (app.deps.approvalHandler as ScriptedApprovalHandler).requests.length = 0;
+      app.terminal({ APP_SECRET });
+      await app.provision({ planOnly: true });
+      const planned = app.deps.reporter.text();
+      await app.provision();
+      const said = approvalOf(app.deps);
+      const reads = readsAfter(at, step, cut);
+      const same = app.running().AUTH_SECRET === before.AUTH_SECRET;
+      if (reads === "store") {
+        expect(app.running()).toEqual(before);
+        expect(said).not.toMatch(/OpsCrew makes|older one/);
+        return;
+      }
+      const line = reads === "host" ? MADE : /The app gets [^.]*AUTH_SECRET[^.]* from .*older one/;
+      expect([same, planned]).toEqual([reads !== "host" && same, expect.stringMatching(line)]);
+      expect(said).toMatch(line);
+      expect(said).not.toContain("the app has now");
+      for (const value of [...Object.values(before), ...Object.values(app.running())]) {
+        expect([planned, said].join()).not.toContain(value);
+      }
+    },
+  );
+
+  it("isn't what the app has now when SSM refused a newer one and another computer goes on", async () => {
+    const app = await appAt("host", { first: false });
+    app.terminal({ APP_SECRET: "a{{b}}c" });
+    await app.provision();
+    app.terminal({});
+    app.older(OLDER);
+    await app.design("the bundle");
+    app.cutAt({ done: ["old gone", "bundle made", "definition made", "new made"], outputs: true });
+    await expect(app.provision()).rejects.toThrow();
+    app.cutAt(undefined);
+    await app.otherComputer();
+    // Back to SSM, too, whose values are as old.
+    for (const step of ["SSM", "the bundle"] as const) {
+      await app.design(step);
+      await app.provision({ planOnly: true });
+      const said = app.deps.reporter.text();
+      expect(said).toMatch(FROM_SSM);
+      expect(said).not.toContain("the app has now");
+    }
+    await app.provision();
+    expect(approvalOf(app.deps)).toMatch(FROM_SSM);
+  });
+
+  it("stays this computer's on the way to EC2 while a part of the old service stands", async () => {
+    const done = ["service gone", "old gone", "bundle gone"] as const;
+    const { app, before } = await stoppedAt("bundle", "EC2", { done, outputs: true });
+    app.engine.resources = [...(app.engine.resources ?? []), "aws_iam_role.lambda_exec"];
+    await app.provision();
+    expect(app.running()).toEqual(before);
+    const said = approvalOf(app.deps);
+    expect(said).toMatch(/gets APP_SECRET and AUTH_SECRET from this computer's record/);
+    expect(said).toMatch(/SSM Parameter Store has (another|others)/);
+  });
+
+  it("is named where a store has another one than this computer's while the app runs nowhere", async () => {
+    const done = ["service gone", "old gone"] as const;
+    for (const step of ["EC2", "SSM"] as const) {
+      const { app, before } = await stoppedAt("ssm", "EC2", { done, outputs: true });
+      app.older({ AUTH_SECRET: "rotated-since" });
+      await app.design(step);
+      await app.provision();
+      expect(app.running()).toEqual(before);
+      const said = approvalOf(app.deps);
+      expect(said).toMatch(/gets AUTH_SECRET from this computer's record.*Store has another/);
+      expect(said).not.toMatch(/gets [^.]*APP_SECRET/);
+    }
+  });
+
+  it("is named where this computer's record has another one than the store the app leaves", async () => {
+    for (const [at, step] of FROM_STORES) {
+      const app = await appAt(at);
+      app.put("AUTH_SECRET", "rotated-elsewhere");
+      await app.design(step);
+      await app.provision();
+      expect(app.running()).toMatchObject({ APP_SECRET, AUTH_SECRET: "rotated-elsewhere" });
+      expect(approvalOf(app.deps)).toMatch(
+        /gets AUTH_SECRET from [^.]*, where the app reads it now\. This computer's record has another/,
+      );
+    }
+  });
+
+  it("is named where only this computer's record can say what the app's server has", async () => {
+    for (const step of ["SSM", "the bundle"] as const) {
+      const app = await appAt("host");
+      await app.design(step);
+      await app.provision();
+      expect(approvalOf(app.deps)).toMatch(
+        /gets APP_SECRET and AUTH_SECRET from this computer's record, .*older one/,
+      );
+    }
+  });
 
   it.each(
     (["ssm", "bundle", "host"] as const).flatMap((at) =>
@@ -2588,7 +2795,9 @@ describe("a value the running app has, wherever its values move (#540)", () => {
     app.older({ APP_SECRET: "only-in-ssm" });
     await app.provision();
     expect(app.running()).toEqual({ ...rest, APP_SECRET: "only-in-ssm" });
-    expect(approvalOf(app.deps)).toMatch(/record doesn't have APP_SECRET.*SSM Parameter Store/);
+    expect(approvalOf(app.deps)).toMatch(
+      /gets APP_SECRET from SSM Parameter Store, .*older one: this computer's record doesn't have it/,
+    );
   });
 
   it("stops where the record lacks it and the store can't be read", async () => {

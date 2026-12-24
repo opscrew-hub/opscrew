@@ -150,6 +150,19 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
     expect(settings()).toBe(before);
   });
 
+  it("names a value it makes in the approval of the deploy's settings, with no change of the infrastructure", async () => {
+    const { deps, provision, readPlan } = await project(host);
+    await provision();
+    const { AUTH_SECRET: _lost, ...app } = (await readAppValues(deps))?.app ?? {};
+    await writeAppValues(deps, await readPlan(), { app, build: {} });
+    const handler = deps.approvalHandler as ScriptedApprovalHandler;
+    handler.requests.length = 0;
+    await provision();
+    const [secrets, ...others] = handler.requests;
+    expect([secrets?.kind, others]).toEqual(["github-secrets", []]);
+    expect(secrets?.details).toMatch(/OpsCrew makes AUTH_SECRET.*opscrew secrets restore/);
+  });
+
   it("stops before the plan when a value is missing, naming it", async () => {
     const { engine, provision } = await project(host, { env: {} });
     await expect(provision()).rejects.toMatchObject({
