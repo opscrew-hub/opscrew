@@ -357,7 +357,7 @@ export async function provisionPages(
   };
   if (planOnly) {
     // The uptime Worker's plan is shown with its hash too, approved next to the others.
-    const uptimePlanHash = await provisionUptime(deps, input.uptime, {
+    const uptimeHashes = await provisionUptime(deps, input.uptime, {
       command,
       phase: "provision",
       planOnly: true,
@@ -365,7 +365,7 @@ export async function provisionPages(
     if (learned.zoneLearned) await writePlanIfChanged(deps, plan);
     return {
       ...hashes,
-      ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
+      ...uptimeHashes,
       applied: false,
       outputs: {},
     };

@@ -289,6 +289,8 @@ export async function syncEdgeOriginHeader(
     command: string;
     planOnly?: boolean;
     fetch?: FetchLike;
+    /** Told the hash of a plan that changes something, before it is shown. */
+    shown?: (hash: string) => Promise<void>;
   },
 ): Promise<{ plan: EdgeOriginHeaderPlan; applied: boolean }> {
   if (!usesSharedOriginHeader(plan)) {
@@ -330,6 +332,7 @@ export async function syncEdgeOriginHeader(
   if (planned.action === "noop") {
     return { plan: planned, applied: false };
   }
+  await input.shown?.(planned.hash);
   if (input.planOnly === true) {
     deps.reporter.info(
       `${planned.summary}\nPlan hash: ${planned.hash}\nIn a script, approve it with --approve ${planned.hash}.`,

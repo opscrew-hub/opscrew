@@ -81,6 +81,7 @@ import {
 import { generatedValuesFile } from "../shared/app-secrets";
 import { appServers, extraCloudServers, targetOf } from "../shared/servers";
 import { applyNetworkPlans, type NetworkServer } from "./network";
+import { follows } from "./plan-steps";
 import {
   keepMonitoringValues,
   type MonitoringValues,
@@ -92,7 +93,7 @@ import { type ServerHostPlansInput, serverForNetwork } from "./servers";
 /** What {@link monitoringHostPlans} needs: the servers as provision prepared them. */
 export type MonitoringHostPlansInput = Pick<
   ServerHostPlansInput,
-  "services" | "ownRun" | "extraOwn" | "planOnly" | "command" | "phase" | "app"
+  "services" | "ownRun" | "extraOwn" | "planOnly" | "command" | "phase" | "app" | "later"
 > & {
   /**
    * Only the plan with this hash is shown and applied, the others are left for a later run (a
@@ -203,7 +204,9 @@ export async function monitoringHostPlans(
   const kept = await monitoringValues(deps);
   if (monitoring === undefined && kept === undefined) return [];
   if (input.planOnly && !(await serversKnown(deps, plan, input))) {
-    deps.reporter.info(
+    follows(
+      deps,
+      input.later,
       "The monitoring's host plans follow once every server exists: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval.",
     );
     return [];

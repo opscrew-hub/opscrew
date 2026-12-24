@@ -200,6 +200,13 @@ describe("data-encryption secret canary (081, T8118, SC-8101)", () => {
         if (command.includes(UNLOCK_SCRIPT)) {
           return { exitCode: 0, stdout: "", stderr: "" };
         }
+        if (luksSlots.size === 0) {
+          return {
+            exitCode: 0,
+            stdout: "backing=file\nbackingPresent=no\nmounted=no\n",
+            stderr: "",
+          };
+        }
         return {
           exitCode: 0,
           stdout:

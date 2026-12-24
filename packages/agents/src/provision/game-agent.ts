@@ -36,6 +36,7 @@ import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/sec
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { deployShell } from "../status/certificates";
+import { follows } from "./plan-steps";
 import type { ProvisionServices } from "./types";
 
 /** Optional host adapter overrides for testing {@link applyCloudGameAgent}. */
@@ -131,6 +132,8 @@ export async function applyCloudGameAgent(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** With `planOnly`: why its plan can't be shown yet is kept here for the run's result. */
+    later?: string[];
     /** Pre-computed before file writes so deleting `gameServer` still removes the host manifest. */
     hadGameAgent?: boolean;
     host?: CloudGameAgentHost;
@@ -151,7 +154,9 @@ export async function applyCloudGameAgent(
   const remote = await deployShell(deps, plan, input.services);
   if (remote === undefined) {
     if (input.planOnly === true) {
-      deps.reporter.info(
+      follows(
+        deps,
+        input.later,
         `The server does not exist yet, so the root-owned game-server bounds host plan (${gameAgentHostBoundsPath(plan)}) will be shown and approved once the server is created.`,
       );
       return undefined;

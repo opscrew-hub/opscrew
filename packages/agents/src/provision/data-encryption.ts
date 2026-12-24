@@ -16,7 +16,7 @@
  *   keeping `OPSCREW_DATA_KEY` in the SOPS copy) when turning it off.
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
 import {
@@ -24,11 +24,15 @@ import {
   applyCryptMoveOut,
   CRYPT_DATA_KEY_RE,
   type CryptFacts,
+  type CryptMoveInventory,
   type CryptMoveItem,
   type CryptMovePlan,
+  cryptFilePath,
   cryptKeyId,
   dataCryptStepScripts,
   type HostFacts,
+  type HostPlan,
+  inspectCryptMoveInventory,
   inspectDataCrypt,
   planAddon,
   planCryptMoveIn,
@@ -36,12 +40,15 @@ import {
   planDataCrypt,
   renderHeaderScript,
   renderUnlockScript,
+  settleHostPlan,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
+  errorText,
   OpsCrewError,
   type ProjectPaths,
   type Redactor,
+  readTextIfExists,
   sha256Hex,
   sopsEncrypt,
   writeFileAtomic,
@@ -55,6 +62,7 @@ import {
 } from "@opscrew/secops";
 import type { CheckSettings } from "../check/settings";
 import type { PhaseDeps } from "../context";
+import { requireOneCopy, wayBack } from "../crypt/copies";
 import { lockedSentenceForPlan } from "../crypt/sentence";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { knownRecipients, sopsBinary } from "../secrets/store";
@@ -67,6 +75,7 @@ import {
 import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import { ensureSecretFile, readSecretFile, type SecretFile } from "../shared/secret-files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
+import { follows } from "./plan-steps";
 
 /** Secret name of the 32-byte base64 LUKS2 key in the SOPS copy and GitHub environment. */
 export const DATA_KEY_SECRET_NAME = DATA_KEY_ENV_VAR;
@@ -420,6 +429,38 @@ export async function writeEncryptedHeaderBackup(
   return { path: dest, sha256: sha256Hex(encrypted) };
 }
 
+/** Said when a `--plan-only` run shows the move: its hash leaves the sizes out. */
+const MOVE_SIZE_NOTE =
+  "The sizes are what is there now. The app can go on writing: the plan's hash doesn't depend on them.";
+
+/**
+ * Said before and after the move into the volume: core's `encryption` hold stops every deploy until
+ * the first one of the encrypted plan ends.
+ */
+const mergeFirst = (command: string) =>
+  `Merge the pull request that turns encryption on (\`${command}\` opens it) before you do anything else with the app. Until its deploy has finished, OpsCrew holds the app: a deploy of the version before it stops and changes nothing, since it would start the app without its data, and so do a restore, a credential rotation and automatic scaling. No snapshots are taken until then, the scheduled ones included. The app keeps running, and \`opscrew stop\`, \`start\` and \`restart\` work.`;
+
+/** Said when the move goes on where an interrupted one stopped. */
+const MOVE_GOES_ON_NOTE =
+  "An earlier move was interrupted. This one goes on from there: what is moved already stays where it is.";
+
+/** What the server's disk holds that a move into the volume brings in or clears away. */
+type PlainData = Pick<CryptMoveInventory, "items"> &
+  Partial<Omit<CryptMoveInventory, "items">> & { composeYaml: string; snapshotScript: string };
+
+/** Runs an approved move, with the way back to the older copy when it only finishes one. */
+async function runMove(move: Promise<void>, plan: CryptMovePlan, command: string): Promise<void> {
+  try {
+    await move;
+  } catch (error) {
+    const hint = wayBack(plan, command);
+    if (hint === undefined || !(error instanceof OpsCrewError) || error.hint !== undefined) {
+      throw error;
+    }
+    throw new OpsCrewError(error.code, error.message, { hint });
+  }
+}
+
 /** Input to {@link provisionDataEncryption}. */
 export interface ProvisionDataEncryptionInput {
   plan: DeployPlan;
@@ -441,17 +482,17 @@ export interface ProvisionDataEncryptionInput {
   renderedFiles?: Readonly<Record<string, string>> | undefined;
   /** Optional test seam overriding `refreshRecoveryCopy` sealed before formatting (Finding 7). */
   refreshRecovery?: (deps: PhaseDeps, plan: DeployPlan) => Promise<RefreshRecoveryResult>;
-  /** Move-in data items when enabling encryption on an already-deployed environment. */
-  moveIn?:
-    | {
-        items: readonly CryptMoveItem[];
-        snapshotsBytes?: number;
-        composeYaml: string;
-      }
-    | undefined;
+  /**
+   * The app's unencrypted data on the server's disk, when there is any, or what an interrupted
+   * move left there: it moves in once the volume is known to hold none. Every item holds data
+   * unless `filled` says which do.
+   */
+  moveIn?: PlainData | undefined;
   command: string;
   phase: PhaseName;
   planOnly?: boolean;
+  /** With `planOnly`: why the move's plan can't be shown yet is kept here for the run's result. */
+  later?: string[] | undefined;
   checkSettings?: CheckSettings | undefined;
   isPublic?: boolean;
   hasReviewers?: boolean;
@@ -474,16 +515,19 @@ export interface ProvisionDataEncryptionResult {
 
 /**
  * Provisions encryption at rest for an environment whose `plan.dataEncryption` is set:
- * 1. Ensures (or reuses) `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY`, registering both with
+ * 1. Inspects the server read-only with `cryptInspectScript`, and stops when it has the container
+ *    while this computer has no key for it: a new one would replace the right one on GitHub.
+ * 2. Ensures (or reuses) `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY`, registering both with
  *    the redactor.
- * 2. Inspects the server read-only with `cryptInspectScript`.
  * 3. Plans and applies the `data-crypt` host plan (supplying the key ONLY at apply time; requiring
  *    `<app>-swap` on own servers with accepted unencrypted swap), then age-encrypts the returned
  *    LUKS2 header backup to `.opscrew/crypt/<env>/header-<UTC>.img.age`.
  * 4. Plans and applies the `unlock-key` host plan.
  * 5. Writes both GitHub environment secrets (when `github` is provided).
- * 6. When `moveIn` is provided (enabling encryption on an already-deployed app), plans and applies
- *    the hash-approved move-in plan with `<app>-encrypt` typed confirmation.
+ * 6. When `moveIn` is provided (unencrypted data is on the server's disk), plans and applies the
+ *    hash-approved move-in plan with `<app>-encrypt` typed confirmation. A volume that holds data
+ *    too stops the run ({@link requireOneCopy}): before anything changes when it is open, else once
+ *    step 3 has opened it.
  */
 export async function provisionDataEncryption(
   deps: PhaseDeps,
@@ -494,12 +538,46 @@ export async function provisionDataEncryption(
     throw new Error("provisionDataEncryption requires plan.dataEncryption to be defined.");
   }
   const app = input.plan.app.name;
+  const facts = await inspectDataCrypt(input.remote, app, {
+    rootImage: IMAGES.caddy.ref,
+    // A run that stopped before it wrote the container's config left its file. A volume without
+    // one may be new and empty, so only the config tells that a container is on it.
+    ...(crypt.backing === "file"
+      ? { expected: { backing: "file" as const, target: cryptFilePath(app) } }
+      : {}),
+  });
+  if ((facts.backingPresent || facts.mounted) && (await readDataKey(deps)) === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The encrypted volume of ${app} is on the server, but its key (${DATA_KEY_SECRET_NAME}) isn't on this computer. A new key can't open it, so OpsCrew made none and changed nothing.`,
+      {
+        hint: `Bring the key back with \`opscrew secrets restore\`, or copy its file from the computer that ran \`opscrew provision\`, then run \`${input.command}\` again.`,
+      },
+    );
+  }
+  let { moveIn } = input;
+  const requireEmptyVolume = async () => {
+    if (moveIn === undefined) return;
+    requireOneCopy({
+      app,
+      command: input.command,
+      plain: {
+        items: moveIn.items,
+        snapshotsBytes: moveIn.snapshotsBytes ?? 0,
+        filled: moveIn.filled ?? moveIn.items.map(({ sourcePath }) => sourcePath),
+        stale: moveIn.stale ?? [],
+        newest: moveIn.newest ?? {},
+      },
+      inside: await inspectCryptMoveInventory(input.remote, app, "out", {
+        rootImage: IMAGES.caddy.ref,
+      }),
+    });
+  };
+  if (facts.mounted) await requireEmptyVolume();
   const dataKey = await ensureDataKey(deps, {
     ...(input.randomBytes === undefined ? {} : { randomBytes: input.randomBytes }),
   });
   const unlock = await ensureUnlockKey(deps);
-
-  const facts = await inspectDataCrypt(input.remote, app, { rootImage: IMAGES.caddy.ref });
 
   const dataCryptInput =
     crypt.backing === "volume"
@@ -529,15 +607,21 @@ export async function provisionDataEncryption(
           ...(crypt.unencryptedSwap === "accepted" ? { unencryptedSwap: "accepted" as const } : {}),
         };
 
-  const dataCryptPlan = planDataCrypt(facts, dataCryptInput);
+  // Its planners don't know what is in place: the steps' own checks do, so nobody approves again
+  // what changes nothing.
+  const settle = (hostPlan: HostPlan) =>
+    settleHostPlan(input.remote, hostPlan, { rootImage: IMAGES.caddy.ref });
+  const dataCryptPlan = await settle(planDataCrypt(facts, dataCryptInput));
   const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
-  const unlockPlan = planAddon("unlock-key", {
-    app,
-    runAs,
-    repository: input.repository,
-    ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
-    enable: { publicKey: unlock.publicKeyOpenSsh },
-  });
+  const unlockPlan = await settle(
+    planAddon("unlock-key", {
+      app,
+      runAs,
+      repository: input.repository,
+      ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
+      enable: { publicKey: unlock.publicKeyOpenSsh },
+    }),
+  );
 
   // Finding 9: evaluate SecOps policies with the in-memory data key before any remote mutation.
   const dataCryptScripts = dataCryptPlan.steps[0]
@@ -646,22 +730,47 @@ export async function provisionDataEncryption(
   });
 
   let moveInResult: ProvisionDataEncryptionResult["moveIn"];
-  if (input.moveIn !== undefined) {
+  if (moveIn !== undefined && input.planOnly === true && facts.backingPresent && !facts.mounted) {
+    follows(
+      deps,
+      input.later,
+      `The plan that moves the unencrypted data of ${app} into its encrypted volume follows once the volume is open: it is locked now, so OpsCrew can't see whether it holds data already. The run that applies the plans opens it, then asks for that approval separately.`,
+    );
+  } else if (moveIn !== undefined) {
+    if (!facts.mounted && input.planOnly !== true) {
+      // What an interrupted move left can only be told apart with both copies in sight.
+      if (moveIn.marker !== undefined || (moveIn.stale ?? []).length > 0) {
+        const now = await inspectCryptMoveInventory(input.remote, app, "in", {
+          rootImage: IMAGES.caddy.ref,
+        });
+        const { composeYaml, snapshotScript } = moveIn;
+        moveIn = { ...now, composeYaml, snapshotScript };
+      }
+      await requireEmptyVolume();
+    }
     const planned = planCryptMoveIn({
       app,
       backing: crypt.backing,
-      items: [...input.moveIn.items],
-      snapshotsBytes: input.moveIn.snapshotsBytes ?? 0,
-      composeYaml: input.moveIn.composeYaml,
+      items: [...moveIn.items],
+      snapshotsBytes: moveIn.snapshotsBytes ?? 0,
+      anonymous: [...(moveIn.anonymous ?? [])],
+      composeYaml: moveIn.composeYaml,
+      snapshotScript: moveIn.snapshotScript,
     });
+    const summary = [
+      planned.plan.summary,
+      mergeFirst(input.command),
+      ...(moveIn.marker === undefined ? [] : [MOVE_GOES_ON_NOTE]),
+      `Plan hash: ${planned.planHash}`,
+    ];
     if (input.planOnly === true) {
-      deps.reporter.info(planned.plan.summary);
+      deps.reporter.info([...summary, MOVE_SIZE_NOTE].join("\n"));
       moveInResult = { plan: planned.plan, planHash: planned.planHash, applied: false };
     } else {
       const approval = await deps.approvals.request({
         kind: "host-apply",
         title: `Move existing data of ${app} into the encrypted container`,
-        details: `${planned.plan.summary}\nPlan hash: ${planned.planHash}`,
+        details: summary.join("\n"),
         planHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
       });
@@ -669,16 +778,21 @@ export async function provisionDataEncryption(
         throw new PlanRefusedError({
           plan: "encryption move-in plan",
           ...(approval.reason ? { reason: approval.reason } : {}),
-          unchanged: "Existing data stayed where it was.",
-          hint: `Run \`${input.command} --approve ${planned.planHash} --confirm ${planned.plan.confirmPhrase}\` to move the data.`,
+          unchanged:
+            moveIn.marker === undefined
+              ? "What was to move stays unencrypted on the server's disk, and the app runs on as before."
+              : "What the interrupted move left stays as it is on the server.",
+          hint: `Run \`${input.command} --approve ${planned.planHash} --confirm ${planned.plan.confirmPhrase}\` to move the data, or \`${input.command}\` to be asked again. Until then OpsCrew opens no pull request that starts the app in the encrypted volume.`,
         });
       }
-      await applyCryptMoveIn(input.remote, planned.plan, {
+      const move = applyCryptMoveIn(input.remote, planned.plan, {
         approvedHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
-        composeYaml: input.moveIn.composeYaml,
+        composeYaml: moveIn.composeYaml,
+        snapshotScript: moveIn.snapshotScript,
         rootImage: IMAGES.caddy.ref,
       });
+      await runMove(move, planned.plan, input.command);
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
@@ -688,6 +802,9 @@ export async function provisionDataEncryption(
         decision: "approved",
         detail: `${app}: moved ${planned.plan.items.length} data item(s) into /srv/crypt/${app}`,
       });
+      deps.reporter.info(
+        `The data of ${app} is in its encrypted volume, and the app runs on it. ${mergeFirst(input.command)}`,
+      );
       moveInResult = { plan: planned.plan, planHash: planned.planHash, applied: true };
     }
   }
@@ -704,10 +821,9 @@ export async function provisionDataEncryption(
   };
 }
 
-/** Input to {@link removeDataEncryption} (turning encryption off on a deployed environment). */
-export interface RemoveDataEncryptionInput {
+/** Input to {@link removeUnlockAccess}. */
+export interface RemoveUnlockAccessInput {
   plan: DeployPlan;
-  previousBacking: "file" | "volume";
   remote: RemoteExec;
   apply: HostAdapterApi["apply"];
   repository: string;
@@ -715,12 +831,86 @@ export interface RemoveDataEncryptionInput {
   runAs?: "root" | "login";
   hostFacts?: HostFacts | undefined;
   github?: CryptGitHubSecretsApi | undefined;
-  items: readonly CryptMoveItem[];
-  snapshotsBytes?: number;
-  composeYaml: string;
   command: string;
   phase: PhaseName;
   planOnly?: boolean;
+}
+
+/** Whether this computer still keeps the environment's unlock SSH key, readable or not. */
+export async function keepsUnlockKey(deps: Pick<PhaseDeps, "paths">): Promise<boolean> {
+  return (await readTextIfExists(unlockKeyFile(deps.paths).file)) !== undefined;
+}
+
+/**
+ * Takes away what could open the encrypted data that is gone: the unlock key's line on the server,
+ * by its host plan, and both GitHub secrets. This computer's own unlock key goes last, once the
+ * other two are gone: while it is here, every later run with encryption off tries again.
+ */
+export async function removeUnlockAccess(
+  deps: PhaseDeps,
+  input: RemoveUnlockAccessInput,
+): Promise<{ unlockKeyRemoved: HostPlanOutcome; secretsDeleted: string[] }> {
+  const app = input.plan.app.name;
+  const server = input.serverKind === "own" ? "your server" : "the server";
+  const unlockPlan = await settleHostPlan(
+    input.remote,
+    planAddon("unlock-key", {
+      app,
+      runAs: input.runAs ?? (input.serverKind === "own" ? "root" : "login"),
+      repository: input.repository,
+      ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
+      disable: {},
+    }),
+    { rootImage: IMAGES.caddy.ref },
+  );
+  const unlockKeyRemoved = await approveAndApplyHostPlan(deps, {
+    plan: unlockPlan,
+    remote: input.remote,
+    apply: input.apply,
+    verifyLogin: async () => true,
+    title: `Remove scheduled unlock key for ${app} (${input.repository})`,
+    server,
+    planOf: server,
+    upToDate: `No unlock key for ${app} was installed; nothing on the server changes.`,
+    command: input.command,
+    phase: input.phase,
+    ...(input.planOnly === true ? { planOnly: true } : {}),
+    secrets: async () => ({}),
+    applying: `Removing the unlock key for ${app}`,
+  });
+  if (input.planOnly === true || input.github === undefined) {
+    return { unlockKeyRemoved, secretsDeleted: [] };
+  }
+  let secretsDeleted: string[];
+  try {
+    secretsDeleted = await deleteDataEncryptionSecrets(input.github, input.plan);
+  } catch (error) {
+    const { dataKey, unlockSshKey } = dataEncryptionSecretNames(input.plan);
+    deps.reporter.warn(
+      deps.redactor.redact(
+        `OpsCrew could not delete the GitHub secrets ${dataKey} and ${unlockSshKey}, which nothing needs any more: ${errorText(error).replace(/\.$/, "")}. The next \`${input.command}\` tries again.`,
+      ),
+    );
+    return { unlockKeyRemoved, secretsDeleted: [] };
+  }
+  const { file } = unlockKeyFile(deps.paths);
+  await unlink(file).catch((error: unknown) => {
+    if ((error as { code?: unknown } | null)?.code !== "ENOENT") throw error;
+  });
+  return { unlockKeyRemoved, secretsDeleted };
+}
+
+/** Input to {@link removeDataEncryption} (turning encryption off on a deployed environment). */
+export interface RemoveDataEncryptionInput extends RemoveUnlockAccessInput {
+  previousBacking: "file" | "volume";
+  items: readonly CryptMoveItem[];
+  snapshotsBytes?: number;
+  anonymous?: CryptMoveInventory["anonymous"];
+  composeYaml: string;
+  /** The plan's `snapshot.sh`; empty when it has none. */
+  snapshotScript: string;
+  /** An earlier move was interrupted, and this one goes on from there. */
+  interrupted?: boolean;
 }
 
 /** Result of {@link removeDataEncryption}. */
@@ -736,7 +926,8 @@ export interface RemoveDataEncryptionResult {
  * 1. Plans and applies the destroy-class move-out plan (`allowDestroy: true`, typed
  *    `<app>-encryption`), explaining that `OPSCREW_DATA_KEY` stays in the SOPS copy.
  * 2. Removes the `unlock-key` add-on line from the server.
- * 3. Deletes both GitHub environment secrets (`OPSCREW_DATA_KEY`, `OPSCREW_UNLOCK_SSH_KEY`).
+ * 3. Deletes both GitHub environment secrets (`OPSCREW_DATA_KEY`, `OPSCREW_UNLOCK_SSH_KEY`), then
+ *    this computer's unlock key ({@link removeUnlockAccess}, which later runs finish).
  * 4. Keeps `OPSCREW_DATA_KEY` locally / in the SOPS recovery copy so older backups remain readable.
  */
 export async function removeDataEncryption(
@@ -749,19 +940,22 @@ export async function removeDataEncryption(
     backing: input.previousBacking,
     items: [...input.items],
     snapshotsBytes: input.snapshotsBytes ?? 0,
+    anonymous: [...(input.anonymous ?? [])],
     composeYaml: input.composeYaml,
+    snapshotScript: input.snapshotScript,
   });
   const details = [
     planned.plan.summary,
+    ...(input.interrupted === true ? [MOVE_GOES_ON_NOTE] : []),
     DATA_ENCRYPTION_SOPS_KEPT_NOTE,
     `Plan hash: ${planned.planHash}`,
   ].join("\n");
 
   if (input.planOnly === true) {
-    deps.reporter.info(details);
+    deps.reporter.info(`${details}\n${MOVE_SIZE_NOTE}`);
     return {
       moveOut: { plan: planned.plan, planHash: planned.planHash, applied: false },
-      secretsDeleted: [],
+      ...(await removeUnlockAccess(deps, input)),
       sopsKeyKept: true,
     };
   }
@@ -785,13 +979,15 @@ export async function removeDataEncryption(
   }
   await deps.approvals.assertApprovedHostPlan(planned.planHash, { allowDestroy: true });
 
-  await applyCryptMoveOut(input.remote, planned.plan, {
+  const move = applyCryptMoveOut(input.remote, planned.plan, {
     approvedHash: planned.planHash,
     allowDestroy: true,
     confirmPhrase: planned.plan.confirmPhrase,
     composeYaml: input.composeYaml,
+    snapshotScript: input.snapshotScript,
     rootImage: IMAGES.caddy.ref,
   });
+  await runMove(move, planned.plan, input.command);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -802,36 +998,9 @@ export async function removeDataEncryption(
     detail: `${app}: moved data out of /srv/crypt/${app} and closed encrypted container`,
   });
 
-  const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
-  const unlockPlan = planAddon("unlock-key", {
-    app,
-    runAs,
-    repository: input.repository,
-    ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
-    disable: {},
-  });
-  const unlockKeyRemoved = await approveAndApplyHostPlan(deps, {
-    plan: unlockPlan,
-    remote: input.remote,
-    apply: input.apply,
-    verifyLogin: async () => true,
-    title: `Remove scheduled unlock key for ${app} (${input.repository})`,
-    server: input.serverKind === "own" ? "your server" : "the server",
-    planOf: input.serverKind === "own" ? "your server" : "the server",
-    upToDate: `No unlock key for ${app} was installed; nothing on the server changes.`,
-    command: input.command,
-    phase: input.phase,
-    secrets: async () => ({}),
-    applying: `Removing the unlock key for ${app}`,
-  });
-
-  const secretsDeleted =
-    input.github === undefined ? [] : await deleteDataEncryptionSecrets(input.github, input.plan);
-
   return {
     moveOut: { plan: planned.plan, planHash: planned.planHash, applied: true },
-    unlockKeyRemoved,
-    secretsDeleted,
+    ...(await removeUnlockAccess(deps, input)),
     sopsKeyKept: true,
   };
 }

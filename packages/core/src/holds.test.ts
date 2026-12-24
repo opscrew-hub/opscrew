@@ -9,11 +9,13 @@ import {
   type AppMarker,
   describeHold,
   HOLD_FILE,
+  HOLD_STOPS,
   holdLine,
   holdReasonCase,
   holdTest,
   moveWaitingTest,
   NOT_DEPLOYED_REASONS,
+  otherHoldTest,
   parseHold,
 } from "./holds";
 
@@ -67,6 +69,12 @@ describe("the markers' table", () => {
       "app-control",
     ]);
   });
+
+  it("lets the app start and stop while only its encryption waits for its deploy", () => {
+    const { encryption, ...others } = HOLD_STOPS;
+    expect(encryption).toEqual(["controllers", "copy-command", "deploys"]);
+    for (const stops of Object.values(others)) expect(stops).toEqual(APP_MARKERS.hold.stops);
+  });
 });
 
 describe("the rendered checks", () => {
@@ -90,6 +98,23 @@ describe("the rendered checks", () => {
   ])("makes a controller wait for %s", (_what, file, text) => {
     put(file, text);
     expect(sh(WAITS)).toBe(true);
+  });
+
+  it("tells the encryption's hold from every other", () => {
+    expect(sh(otherHoldTest())).toBe(false);
+    for (const [text, other] of [
+      ["", true],
+      ["promotion 1\n", true],
+      ["encryption", true],
+      ["encryption 2026-12-24T10:00:00Z\n", false],
+      ["encryption locked\n", false],
+    ] as const) {
+      put(HOLD_FILE, text);
+      expect(sh(otherHoldTest()), text).toBe(other);
+      expect(sh(otherHoldTest("$APP")), text).toBe(other);
+      // The controllers wait for that one too.
+      expect(sh(WAITS)).toBe(true);
+    }
   });
 
   it("goes on once a move copied the data", () => {
@@ -124,6 +149,7 @@ describe("who holds the app", () => {
     [`rotation ${HASH}\n`, { by: "rotation", id: HASH }],
     ["move m1", { by: "move", id: "m1" }],
     ["promotion 2026-12-23T10:00:00.000Z\n", { by: "promotion", id: "2026-12-23T10:00:00.000Z" }],
+    ["encryption 2026-12-24T10:00:00Z\n", { by: "encryption", id: "2026-12-24T10:00:00Z" }],
     ["promotion", { by: "unknown" }],
     ["promotion a b", { by: "unknown" }],
     ["promotion $(id)", { by: "unknown" }],
@@ -137,11 +163,20 @@ describe("who holds the app", () => {
   });
 
   it("says how each hold ends", () => {
-    for (const text of ["", `rotation ${HASH}`, "move m1", "promotion p1"]) {
+    for (const text of [
+      "",
+      `rotation ${HASH}`,
+      "move m1",
+      "promotion p1",
+      "encryption 1",
+      "encryption locked",
+    ]) {
       const said = describeHold(parseHold(text), " --env staging");
       expect(said.who).not.toBe("");
       expect(said.end).toMatch(/`opscrew [a-z ]+.* --env staging`/);
     }
+    expect(describeHold(parseHold("encryption 1")).end).toMatch(/^Merge the pull request/);
+    expect(describeHold(parseHold("encryption locked")).end).toContain("opscrew unlock");
     // No command of this version shows it, so none is named.
     expect(describeHold(parseHold("x")).end).toBe(
       "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",
@@ -157,13 +192,18 @@ describe("why a deploy put nothing live (#509)", () => {
     expect(Object.keys(NOT_DEPLOYED_REASONS).sort()).toEqual(stopping.sort());
   });
 
-  it.each(["", `rotation ${HASH}`, "move m1", "promotion p1", "somebody else", "move"])(
-    "says the holder's word in a script as the table does (%j)",
-    (text) => {
-      put(HOLD_FILE, text);
-      const script = `held="held $(cat ${HOLD_FILE})"; ${holdReasonCase("held", (word) => `echo ${word}`)}`;
-      const run = spawnSync("sh", ["-c", script], { cwd: join(root, "app"), encoding: "utf8" });
-      expect(run.stdout.trim()).toBe(NOT_DEPLOYED_REASONS.hold[parseHold(text).by]);
-    },
-  );
+  it.each([
+    "",
+    `rotation ${HASH}`,
+    "move m1",
+    "promotion p1",
+    "encryption 1",
+    "somebody else",
+    "move",
+  ])("says the holder's word in a script as the table does (%j)", (text) => {
+    put(HOLD_FILE, text);
+    const script = `held="held $(cat ${HOLD_FILE})"; ${holdReasonCase("held", (word) => `echo ${word}`)}`;
+    const run = spawnSync("sh", ["-c", script], { cwd: join(root, "app"), encoding: "utf8" });
+    expect(run.stdout.trim()).toBe(NOT_DEPLOYED_REASONS.hold[parseHold(text).by]);
+  });
 });

@@ -75,6 +75,16 @@ function removed(plan: DeployPlan): { db: string; record: ReplicaRecord; service
   });
 }
 
+/** The databases whose standby still has to be copied or whose removed standby still has its slot. */
+export function replicasLeft(plan: DeployPlan): string[] {
+  return [
+    ...replicatedServices(plan)
+      .filter((service) => plan.deployment.replicas?.[service.name] === undefined)
+      .map((service) => service.name),
+    ...removed(plan).map(({ db }) => db),
+  ];
+}
+
 /** The provider of the server `name` (`app` or an extra server). */
 function providerOf(plan: DeployPlan, name: string): string {
   if (name === APP_SERVER) return plan.target.provider;

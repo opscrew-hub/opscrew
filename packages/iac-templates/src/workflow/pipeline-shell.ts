@@ -17,6 +17,7 @@ import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
+import { composeTakeOver } from "./crypt-unlock";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import {
@@ -429,10 +430,12 @@ export function serverSteps(
   const upload = onServer
     ? [
         `mkdir -p ${shellQuote(targetDir)}`,
+        ...composeTakeOver(plan, targetDir, onLocal),
         `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${targetDir}/`)}`,
       ]
     : [
         onSsh(`mkdir -p ${targetDir}`),
+        ...composeTakeOver(plan, targetDir, onSsh),
         `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
       ];
   const pullTarget = onServer

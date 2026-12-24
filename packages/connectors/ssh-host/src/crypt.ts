@@ -383,7 +383,7 @@ export function planDataCrypt(facts: CryptFacts, input: DataCryptInput): HostPla
     ...(findings[0] !== undefined ? { blockedBy: findings[0].message } : {}),
     reason:
       findings[0]?.message ??
-      `Prepares ${p.target} (${p.backing}, ${p.sizeGb} GB, key ${p.keyId}) with LUKS2 (argon2id 64 MiB), makes ${p.mountPoint} immutable while empty, mounts nodev,nosuid, writes/verifies ${CRYPT_MARKER_FILE}, installs ${UNLOCK_SCRIPT}, ${HEADER_SCRIPT}, ${cryptUnitName(p.app)}, config and visudo-checked sudoers rule, links .snapshots, and returns a base64 header backup.${swapNote}`,
+      `Prepares ${p.target} (${p.backing}, ${p.sizeGb} GB, key ${p.keyId}) with LUKS2 (argon2id 64 MiB), makes ${p.mountPoint} immutable while empty, mounts nodev,nosuid, writes/verifies ${CRYPT_MARKER_FILE}, installs ${UNLOCK_SCRIPT}, ${HEADER_SCRIPT}, ${cryptUnitName(p.app)}, config and visudo-checked sudoers rule, links .snapshots (unless it holds snapshots, which the data's move brings in), and returns a base64 header backup.${swapNote}`,
     params: p as unknown as HostStep["params"],
   };
 
@@ -402,6 +402,11 @@ const FAIL_FN = `fail() { echo "opscrew: $1" >&2; exit "\${2:-1}"; }\n`;
 const SUDO_RS_FN = `is_sudo_rs() {
   case "$(visudo --version 2>/dev/null | head -n 1)" in visudo-rs*) return 0 ;; esac
   return 1
+}`;
+
+/** Whether folder `$1` holds a file, however deep: what a data move moves. */
+const HOLDS_FILES_FN = `holds_files() {
+  [ -n "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
 }`;
 
 /** Shell snippet checking whether swap device `$1` is safe (`/dev/zram*` or random-key dm-crypt). */
@@ -608,12 +613,18 @@ export function dataCryptStepScripts(step: HostStep): StepScripts {
 
   const verifyBody = `${SWAP_SAFE_FN}
 ${SUDO_RS_FN}
+${HOLDS_FILES_FN}
 file_sha() { sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1; }
 mountpoint -q "$MOUNT_POINT" || return 1
 [ -e "$MAPPER_DEV" ] || return 1
 [ -f "$MOUNT_POINT/${CRYPT_MARKER_FILE}" ] || return 1
 [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" | head -n 1)" = "$MARKER" ] || return 1
-[ -L "$SNAP_LINK" ] && [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || return 1
+# Snapshots taken before encryption stay a folder until the data's move brings them in.
+if [ -L "$SNAP_LINK" ]; then
+  [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || return 1
+else
+  holds_files "$SNAP_LINK" || return 1
+fi
 for _d in ${CRYPT_SUBDIRS.join(" ")}; do [ -d "$MOUNT_POINT/$_d" ] || return 1; done
 [ "$(file_sha "$UNLOCK_PATH")" = "$UNLOCK_SHA" ] || return 1
 [ "$(file_sha "$HEADER_PATH")" = "$HEADER_SHA" ] || return 1
@@ -631,18 +642,24 @@ if [ "$SERVER_KIND" = "created" ]; then
   done
   [ "$_bad_sw" -eq 0 ] || return 1
 fi
+# The planned size, then what is open against it: a grown file or volume is larger than its mapper.
 if [ "$BACKING" = "file" ]; then
   [ -f "$TARGET" ] || return 1
-  _fsize=$(stat -c %s "$TARGET" 2>/dev/null || echo 0)
-  [ "$_fsize" -ge "$SIZE_BYTES" ] || return 1
+  _bbytes=$(stat -c %s "$TARGET" 2>/dev/null || echo 0)
+  [ "$_bbytes" -ge "$SIZE_BYTES" ] || return 1
+else
+  _bbytes=$(lsblk -bdnro SIZE "$(readlink -f "$TARGET")" 2>/dev/null || true)
+  [ -n "$_bbytes" ] && [ $((SIZE_BYTES - _bbytes)) -le "$GIB" ] || return 1
 fi
 _mbytes=$(lsblk -bdnro SIZE "$MAPPER_DEV" 2>/dev/null || true)
 _fsbytes=$(dumpe2fs -h "$MAPPER_DEV" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 } /^Block size:/ { s = $2 } END { if (c > 0 && s > 0) printf "%.0f\\n", c * s }')
 [ -n "$_mbytes" ] && [ -n "$_fsbytes" ] || return 1
+[ $((_bbytes - _mbytes)) -le "$SLACK" ] || return 1
 [ $((_mbytes - _fsbytes)) -le "$SLACK" ]`;
 
   const applyBody = `${FAIL_FN}${SWAP_SAFE_FN}
 ${SUDO_RS_FN}
+${HOLDS_FILES_FN}
 # 1. Read the key once from stdin (never written to disk, argv, env or logs) and verify keyId.
 _KEY=''
 IFS= read -r _KEY || true
@@ -727,7 +744,6 @@ fi
 
 # 3. Backing preparation (file or volume) — never reformat (SC-8104).
 attached_loop=''
-grew_backing=no
 if [ "$BACKING" = "file" ]; then
   install -d -m 0700 "${CRYPT_FILE_DIR}"
   chmod 0700 "${CRYPT_FILE_DIR}"
@@ -757,7 +773,6 @@ if [ "$BACKING" = "file" ]; then
         fail "${CRYPT_FILE_DIR} has $_avail bytes free, not enough to grow $TARGET by $_delta bytes plus 2 GiB, so OpsCrew changed nothing."
       fi
       fallocate -l "$SIZE_BYTES" "$TARGET" || { _KEY=''; fail "fallocate failed while growing $TARGET."; }
-      grew_backing=yes
     elif [ $((_cur - SIZE_BYTES)) -gt "$GIB" ]; then
       _KEY=''
       fail "$TARGET is $_cur bytes, larger than the planned $SIZE_BYTES bytes (shrinking is refused), so OpsCrew changed nothing."
@@ -768,7 +783,8 @@ if [ "$BACKING" = "file" ]; then
   if [ -z "$dev" ]; then
     dev=$(losetup --find --show --nooverlap "$TARGET") || { _KEY=''; fail "losetup could not attach $TARGET."; }
     attached_loop="$dev"
-  elif [ "$grew_backing" = yes ]; then
+  else
+    # The file may have grown in this run, or in one that stopped before this line.
     losetup -c "$dev" || { _KEY=''; fail "losetup -c could not resize loop device $dev."; }
   fi
 else
@@ -856,7 +872,8 @@ esac
 
 if ! mountpoint -q "$MOUNT_POINT"; then
   install -d -m 0755 "$MOUNT_POINT"
-  [ -z "$(ls -A "$MOUNT_POINT")" ] || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "$MOUNT_POINT already holds files on the root disk, so OpsCrew changed nothing."; }
+  # The hold of the data's move is there too, for a deploy that finds the volume locked.
+  [ -z "$(find "$MOUNT_POINT" -mindepth 1 ! -path "$MOUNT_POINT/snapshots" ! -path "$MOUNT_POINT/snapshots/.held" ! -path "$MOUNT_POINT/snapshots/.held.new" | head -n 1)" ] || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "$MOUNT_POINT already holds files on the root disk, so OpsCrew changed nothing."; }
   chattr +i "$MOUNT_POINT" || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "OpsCrew could not make the empty folder $MOUNT_POINT immutable (chattr +i), so it did not mount the encrypted container. Check that the root file system supports file attributes (ext4 and xfs do), then run the command again."; }
   mount -o ${CRYPT_MOUNT_OPTIONS} "$MAPPER_DEV" "$MOUNT_POINT" || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "Could not mount $MAPPER_DEV at $MOUNT_POINT."; }
   mountpoint -q "$MOUNT_POINT" || { _KEY=''; [ "$opened_now" = no ] || cryptsetup close "$MAPPER" 2>/dev/null || true; cleanup_loop; fail "$MOUNT_POINT is not mounted after mount."; }
@@ -904,11 +921,11 @@ done
 if [ -L "$SNAP_LINK" ]; then
   [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || fail "$SNAP_LINK points to $(readlink "$SNAP_LINK"), not $MOUNT_POINT/snapshots."
 elif [ -d "$SNAP_LINK" ]; then
-  if [ -n "$(ls -A "$SNAP_LINK")" ]; then
-    fail "$SNAP_LINK already holds snapshots on the root disk; move existing data with the encryption move plan before linking."
+  # Snapshots from before encryption stay where they are: the data's move brings them in and links.
+  if ! holds_files "$SNAP_LINK"; then
+    find "$SNAP_LINK" -depth -type d -exec rmdir {} + || fail "$SNAP_LINK holds something that is neither a snapshot nor a folder, so OpsCrew left it as it is."
+    ln -s "$MOUNT_POINT/snapshots" "$SNAP_LINK"
   fi
-  rmdir "$SNAP_LINK"
-  ln -s "$MOUNT_POINT/snapshots" "$SNAP_LINK"
 elif [ ! -e "$SNAP_LINK" ]; then
   ln -s "$MOUNT_POINT/snapshots" "$SNAP_LINK"
 else
