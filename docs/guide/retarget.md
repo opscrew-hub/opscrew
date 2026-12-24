@@ -368,6 +368,10 @@ The extra servers stay where they are, with their data. The new app server joins
 [private network](private-network.md), and the old one leaves it at `--finish` (or the new one at
 `--abort`). The services on the app server move with their data.
 
+When you move from your own server to a cloud provider where the app already has an extra server,
+`--finish` shows you one more plan. It changes nothing in your cloud: it only records that the deploy
+key your servers share there is now kept with the new app server.
+
 [Self-hosted monitoring](monitoring.md) on the app server moves with its data, or starts empty
 (`--empty monitoring`). On a server of its own it stays, and the new app server sends to it.
 
@@ -610,11 +614,13 @@ again, and it asks only for what is left.
   `npx opscrew retarget --key-file <file>` again: it restores from the start. Add `--restore <id>` for
   another copy, or `--empty <part>` to go on without a part.
 - **The version:** an app that deploys from a branch starts with the branch's latest version, and one
-  that takes [promotions](environments.md) with the version that ran last.
+  that takes [promotions](environments.md) with the version that ran last. So does any app you move to
+  your Portainer. An app you had [rolled back](rollback.md) starts with the version it went back to.
   With the [crash-loop rollback](rollback.md#automatic-rollback-on-a-crash-loop) on, the lost server
-  may have gone back from that version by itself, and nobody can ask it any more. The approval of an
-  environment that takes promotions says so. To run another version, finish the move, then choose one
-  with `npx opscrew rollback --list` and `npx opscrew rollback --to <version>`.
+  may have gone back by itself from the version it ran last or was rolled back to, and nobody can ask
+  it any more. The approval says so whenever the app starts with such a version. To run another one,
+  finish the move, then choose it with `npx opscrew rollback --list` and
+  `npx opscrew rollback --to <version>`.
 
 ### Going on, finishing and aborting
 

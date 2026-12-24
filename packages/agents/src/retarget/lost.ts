@@ -583,11 +583,21 @@ export function rotationText(plan: DeployPlan, flags: string): string[] {
   ];
 }
 
+/**
+ * True when the new side starts a version on record ({@link lostVersion}). An app that follows a
+ * branch starts with what its deploy workflow builds, but not at a Portainer, for which nothing
+ * builds it, nor while a rollback holds it at a version.
+ */
+async function startsRecorded(session: MoveSession): Promise<boolean> {
+  const { plan } = session;
+  const builds = followsBranch(plan) && plan.target.provider !== "portainer";
+  return !builds || (await rolledBackTo(session)) !== undefined;
+}
+
 /** The version the new server starts with, for the approval. */
 async function versionLine(session: MoveSession): Promise<string> {
   const { plan, github } = session;
-  const latest = followsBranch(plan) && plan.target.provider !== "portainer";
-  if (latest && (await rolledBackTo(session)) === undefined) {
+  if (!(await startsRecorded(session))) {
     return `The app starts with the latest version of ${workflowBranch(plan, github.defaultBranch)}, which your deploy workflow builds.`;
   }
   const image = await lostImage(session, "so the new side has none to start.");
@@ -602,8 +612,8 @@ async function versionLine(session: MoveSession): Promise<string> {
 }
 
 /**
- * For an environment that takes only promotions: its server's crash-loop rollback may have gone
- * back from the version the move starts, which only that server recorded (#557).
+ * For a move that starts a version on record: the lost server's crash-loop rollback may have gone
+ * back from it, which only that server recorded (#557).
  */
 async function wentBackLines(
   session: MoveSession,
@@ -611,7 +621,8 @@ async function wentBackLines(
   flags: string,
 ): Promise<string[]> {
   const { deps, plan } = session;
-  if (followsBranch(plan) || !(await mayGoBack(deps.paths, { ...plan, target: from }))) return [];
+  if (!(await startsRecorded(session))) return [];
+  if (!(await mayGoBack(deps.paths, { ...plan, target: from }))) return [];
   return [
     `The lost server had the crash-loop rollback on, so it may have gone back from that version by itself, and nobody can ask it now. The move starts that version all the same. To run another one, finish the move first (\`${FINISH_COMMAND}${flags}\`). Then \`opscrew rollback --list${flags}\` shows the versions, and \`opscrew rollback --to <version>${flags}\` puts one of them live.`,
   ];
