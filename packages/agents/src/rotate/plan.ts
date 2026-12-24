@@ -22,6 +22,7 @@ import {
   createdCopies,
   type DeployPlan,
   hasRemoteAppCopies,
+  linuxGsmOf,
   type PlanService,
   poolerName,
   postgresPooler,
@@ -309,8 +310,9 @@ export function undoHash(hash: string): string {
 }
 
 /** What one step costs the running app, in a sentence. */
-function costText(step: ServiceStep): string {
+function costText(plan: DeployPlan, step: ServiceStep): string {
   const { title } = serviceSpec(step.service.kind);
+  if (linuxGsmOf(plan) !== undefined) return nativeCostText(step);
   const { mode, seconds = 0, recreate, closesConnections } = step.rotation;
   const pooled =
     postgresPooler(step.service) && step.rotation.secrets.includes(POSTGRES_RUNTIME_SECRET);
@@ -327,16 +329,41 @@ function costText(step: ServiceStep): string {
   }
 }
 
+/** {@link costText} for a native LinuxGSM game (093), whose login OpsCrew never writes into its config. */
+function nativeCostText(step: ServiceStep): string {
+  const { title } = serviceSpec(step.service.kind);
+  const { mode, seconds = 0, recreate, closesConnections } = step.rotation;
+  const pooled =
+    postgresPooler(step.service) && step.rotation.secrets.includes(POSTGRES_RUNTIME_SECRET);
+  const restarts = mode === "restart" || recreate;
+  const cost = [
+    ...(restarts
+      ? [
+          `${title} restarts with the new value (about ${seconds} seconds, answering no one meanwhile)`,
+        ]
+      : []),
+    ...(pooled
+      ? [
+          `its pooler ${poolerName(step.service)} is created again (about ${POOLER_SECONDS} seconds), which closes the game's connections through it`,
+        ]
+      : closesConnections === true
+        ? ["its open connections are closed"]
+        : []),
+  ];
+  return `${cost.length === 0 ? "" : `${cost.join("; ")}; `}the old value stops working, so the game can't open a new connection until you put the new one in its or its plugin's config and restart the game.`;
+}
+
 /** The lines naming each credential and what its change costs. */
 function credentialLines(plan: DeployPlan, input: RotationPlan): string[] {
   const steps = input.runs.flatMap((run) => run.steps);
+  const native = linuxGsmOf(plan) !== undefined;
   const where = (step: ServiceStep) =>
     hasExtraServers(plan) ? ` on ${serverWords(step.server)}` : "";
   const logins = steps.flatMap((step) => {
     if (step.device === undefined) return [];
     const { title } = serviceSpec(step.service.kind);
     return [
-      `${step.device}'s login to ${step.service.name} (${title})${where(step)}: seamless for the app: ${title} accepts the old and the new password until the app's switch, then only the new one, which OpsCrew shows once at the end.`,
+      `${step.device}'s login to ${step.service.name} (${title})${where(step)}: seamless for the ${native ? "game" : "app"}: ${title} accepts the old and the new password until ${native ? "the env files are in place" : "the app's switch"}, then only the new one, which OpsCrew shows once at the end.`,
     ];
   });
   return [
@@ -356,7 +383,7 @@ function credentialLines(plan: DeployPlan, input: RotationPlan): string[] {
           .filter((step) => step.standby !== true)
           .map(
             (step) =>
-              `${service.name} (${title})${where(step)}, its ${listText([...step.rotation.secrets])}: ${costText(step)}`,
+              `${service.name} (${title})${where(step)}, its ${listText([...step.rotation.secrets])}: ${costText(plan, step)}`,
           ),
         ...mine
           .filter((step) => step.standby === true)
@@ -417,6 +444,7 @@ export async function approveRotation(
   const copyRuns = copies
     .map((name) => extras.find((run) => run.server === name))
     .filter((run): run is ServerRun => run !== undefined);
+  const native = linuxGsmOf(plan) !== undefined;
   const steps =
     app === undefined
       ? ["No server runs them, so nothing else changes."]
@@ -444,7 +472,7 @@ export async function approveRotation(
               (run) =>
                 `On ${serverWords(run.server)} (rotate.sh begin): deploys held there, and ${servicesOf(run)} ${run.steps.length === 1 ? "gets its" : "get their"} new values and env files.`,
             ),
-            `On the app's server (rotate.sh): deploys held there${app.steps.length === 0 ? "" : `, ${servicesOf(app)} changed to the new values`}, the new env files, ${switchText(plan)}, then the old values dropped there.`,
+            `On the app's server (rotate.sh): deploys held there${app.steps.length === 0 ? "" : `, ${servicesOf(app)} changed to the new values`}, ${native ? "the new app.env for the game" : `the new env files, ${switchText(plan)}`}, then the old values dropped there.`,
             ...extras.map(
               (run) => `On ${serverWords(run.server)} (rotate.sh finish): the old values dropped.`,
             ),
@@ -457,6 +485,11 @@ export async function approveRotation(
     ...credentialLines(plan, input),
     ...appSecretLines(input.values.app),
     ...steps,
+    ...(app === undefined || !native
+      ? []
+      : [
+          "OpsCrew doesn't write a login into the game's or a plugin's config, and doesn't restart the game. Afterwards, copy the new values from app.env into that config and restart the game: until then it can't log in.",
+        ]),
     ...(app === undefined
       ? []
       : [
@@ -484,6 +517,7 @@ export async function approveRotation(
  */
 export async function approveUndo(
   deps: PhaseDeps,
+  plan: DeployPlan,
   input: RotationPlan,
   hash: string,
   again: string,
@@ -498,7 +532,7 @@ export async function approveUndo(
           "Deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) until the end, once no deploy runs.",
           ...input.runs.map(
             (run) =>
-              `On ${serverWords(run.server)} (rotate.sh --undo): the old env files back, ${run.server === APP_SERVER ? "each service's change undone and the app switched back to the old values" : "each service's change undone"}, where the rotation began there.`,
+              `On ${serverWords(run.server)} (rotate.sh --undo): the old env files back, ${run.server === APP_SERVER && linuxGsmOf(plan) === undefined ? "each service's change undone and the app switched back to the old values" : "each service's change undone"}, where the rotation began there.`,
           ),
           `${secretsText(input.secrets)} get the old values back.`,
           "Deploys resume, and the new values are forgotten on this computer.",

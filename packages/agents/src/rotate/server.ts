@@ -9,7 +9,14 @@
  * old values back (`--undo`). Nothing it prints, audits or asks holds a value or a server's address.
  */
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
-import { isUserFacingError, listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import {
+  describeHold,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  parseHold,
+  upperFirst,
+} from "@opscrew/core";
 import {
   appDir,
   CREATED_DIR,
@@ -20,12 +27,15 @@ import {
   DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   hasLogin,
+  hasRemoteServices,
+  hasSupportingServices,
   hasWorkerDbEnv,
   nativeRconVariable,
   processServices,
   RELEASE_DB_ENV,
   ROTATE_APPROVAL_FILE,
   ROTATE_DIR,
+  renderRotateCheck,
   rotateApprovalLine,
   rotateInput,
   serviceEnvSecret,
@@ -39,6 +49,7 @@ import {
   appCopyServers,
   type DeployPlan,
   hasRemoteAppCopies,
+  linuxGsmOf,
   onOneServer,
   type PlanService,
   poolServers,
@@ -379,6 +390,74 @@ async function requireCurrentStarts(
 }
 
 /**
+ * Refuses, before the first secret or password changes, a rotation that `rotate.sh` would refuse on
+ * any of its servers ({@link renderRotateCheck}): with several servers, one has its new values by
+ * the time the next one refuses. Read-only, one command per server.
+ */
+async function requireReadyServers(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  runs: readonly ServerRun[],
+  hosts: ReadonlyMap<string, RotateHost>,
+  { again, flags }: { again: string; flags: string },
+): Promise<void> {
+  const deploy = `Deploy the app (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`;
+  for (const run of runs) {
+    const host = hosts.get(run.server) as RotateHost;
+    deps.reporter.step(`Checking that ${host.words} is ready for the rotation`);
+    const check = renderRotateCheck(
+      plan,
+      run.steps.map((step) => step.step),
+      run.server,
+    ).join("\n");
+    const result = await host.run(check, { timeoutMs: READ_TIMEOUT_MS });
+    if (result.exitCode !== 0) {
+      throw hostFailure(deps, host, result, "check what the rotation needs", UNCHANGED);
+    }
+    const [line] = result.stdout.split("\n").filter((each) => each !== "");
+    if (line === undefined) continue;
+    const refuse = (text: string, hint: string) =>
+      new OpsCrewError("PHASE_PRECONDITION", `${text} ${UNCHANGED}`, { hint });
+    const [word, ...rest] = line.split(" ");
+    const what = rest.join(" ");
+    switch (word) {
+      case "unfinished":
+        throw refuse(
+          `An earlier rotation stopped on ${host.words} before it finished.`,
+          `Finish it by running its \`opscrew rotate\` again, or put its old values back with its \`--undo\`, then run \`${again}\`.`,
+        );
+      case "held": {
+        const { who, end } = describeHold(parseHold(what), flags);
+        throw refuse(
+          `On ${host.words}, ${who.charAt(0).toLowerCase()}${who.slice(1)} holds the app, so its credentials can't change now.`,
+          end,
+        );
+      }
+      case "busy":
+        throw refuse(
+          `A deploy, a rollback, a restore or a snapshot is running on ${host.words}, which holds the app's start lock.`,
+          `Wait until it has finished, then run \`${again}\` again.`,
+        );
+      case "missing":
+        throw refuse(
+          `${upperFirst(host.words)} has no ${what} in the app's folder (each deploy writes it), so OpsCrew can't change it there.`,
+          deploy,
+        );
+      case "no-image":
+        throw refuse(
+          `${upperFirst(host.words)} runs no version of the app yet (its .env there names no image), so OpsCrew can't start the app on the new values.`,
+          deploy,
+        );
+      default:
+        throw refuse(
+          `The deploy user can't write in the app's folder on ${host.words}.`,
+          `Give that folder back to the user deploy there, then run \`${again}\` again.`,
+        );
+    }
+  }
+}
+
+/**
  * The app's settings (`file` in its folder, or else the first of `others` that is there) on a server, as
  * the deploy wrote them; never shown.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server has none (no deploy finished there).
@@ -402,7 +481,10 @@ async function readAppEnv(
       "PHASE_PRECONDITION",
       `The app's server has no ${file} in the app's folder (each deploy writes it), so OpsCrew can't give the app its new values. Nothing was changed.`,
       {
-        hint: `Deploy the app (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`,
+        // A native game without a service has none to read, and no deploy writes one (093).
+        hint: !readsAppEnv(plan)
+          ? "This LinuxGSM game has no service whose login app.env holds, and OpsCrew writes nothing into the game's own config: change the value there."
+          : `Deploy the app (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`,
       },
     );
   }
@@ -410,6 +492,11 @@ async function readAppEnv(
     throw hostFailure(deps, host, result, `read the app's settings (${file})`, UNCHANGED);
   }
   return result.stdout;
+}
+
+/** False for a native LinuxGSM game whose host gets no `app.env`: no service, no companion (093). */
+function readsAppEnv(plan: DeployPlan): boolean {
+  return linuxGsmOf(plan) === undefined || hasSupportingServices(plan) || hasRemoteServices(plan);
 }
 
 /** The database env files beside `app.env` (047, 050), each with its deploy secret. */
@@ -566,7 +653,7 @@ function stopped(error: unknown, rotation: Rotation, stage: "secrets" | "servers
   const said = `The old and the new values stay on this computer until the rotation is done or undone, and the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until ${until} finishes.`;
   const fallback = "Fix what it names. ";
   const next = forward
-    ? `The app runs on the new values, so the rotation only goes forward: run \`${again}\` again to finish it.`
+    ? `${linuxGsmOf(rotation.plan) === undefined ? "The app runs on the new values" : "app.env on the game's server has the new values"}, so the rotation only goes forward: run \`${again}\` again to finish it.`
     : `Then run \`${again}\` again to go on from where it stopped, or \`${again} --undo\` to put the old values back.`;
   if (stage !== "secrets") return continued(error, { said, fallback, next });
   if (!isUserFacingError(error)) return error;
@@ -610,7 +697,9 @@ async function rotateOnServers(
         await runScript(rotation, run, "begin");
       }
       deps.reporter.step(
-        "Rotating on the app's server: the services, the env files, the app's switch",
+        linuxGsmOf(plan) === undefined
+          ? "Rotating on the app's server: the services, the env files, the app's switch"
+          : "Rotating on the app's server: the services and the env files",
       );
       await runScript(rotation, app, "rotate");
       await keepPendingRotation(deps, { ...rotation.pending, step: "switched" });
@@ -957,6 +1046,7 @@ async function runRotation(
     (s) => services.includes(s) || grants.some((grant) => grant.service.name === s.name),
   );
   const again = rotateCommand(named, flags);
+  const native = linuxGsmOf(plan) !== undefined;
   if (!onOneServer(plan.target.provider)) {
     throw new Error(`rotateServices rotates on servers, not on ${plan.target.provider}.`);
   }
@@ -995,7 +1085,7 @@ async function runRotation(
   if (options.undo === true && reused?.step === "switched") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The app's server finished the rotation of ${listText(named)}: the app runs on the new values and the old ones may be gone, so it can't be undone. Nothing was changed.`,
+      `The app's server finished the rotation of ${listText(named)}: ${native ? "app.env there has" : "the app runs on"} the new values and the old ones may be gone, so it can't be undone. Nothing was changed.`,
       { hint: `It only goes forward: run \`${again}\` to finish it.` },
     );
   }
@@ -1034,6 +1124,10 @@ async function runRotation(
   for (const run of runs) hosts.set(run.server, await rotateHost(deps, plan, run.server, options));
   if (options.undo !== true) {
     await requireCurrentStarts(deps, plan, runs, hosts, { again, flags, begun });
+  }
+  // One that began finds its own state and hold there, which its rotate.sh goes on from.
+  if (options.undo !== true && !begun && readsAppEnv(plan)) {
+    await requireReadyServers(deps, plan, runs, hosts, { again, flags });
   }
   const appEnv =
     runs.length === 0
@@ -1124,7 +1218,7 @@ async function runRotation(
   };
 
   if (options.undo === true) {
-    const undo = await approveUndo(deps, input, hash, again);
+    const undo = await approveUndo(deps, plan, input, hash, again);
     if (runs.length > 0) {
       const old = await appFilesWith("old");
       const oldCopies = await copyEnvFilesWith("old");
@@ -1139,7 +1233,7 @@ async function runRotation(
     }
     await dropPendingRotation(deps);
     deps.reporter.success(
-      `Put the old values of ${listText(named)} back in ${environment}: the app runs on them again, and the new ones are forgotten.`,
+      `Put the old values of ${listText(named)} back in ${environment}: ${native ? "app.env on the game's server has them again" : "the app runs on them again"}, and the new ones are forgotten.`,
     );
     return { hash: undo, copy: await refreshRecoveryCopy(deps, plan), values };
   }
@@ -1166,7 +1260,9 @@ async function runRotation(
   deps.reporter.success(
     runs.length === 0
       ? `Made new values for ${listText(named)} in ${environment} on this computer: ${named.length === 1 ? "it is" : "they are"} off and start with them.`
-      : `Rotated the credentials of ${listText(named)} in ${environment}: the app runs on the new values, and the old ones no longer work.${appSuccessNote(values.app)}`,
+      : native
+        ? `Rotated the credentials of ${listText(named)} in ${environment}: app.env on the game's server has the new values, and the old ones no longer work.${appSuccessNote(values.app)} Copy the new values into the game's or the plugin's config, then restart the game: it can't log in with the old ones.`
+        : `Rotated the credentials of ${listText(named)} in ${environment}: the app runs on the new values, and the old ones no longer work.${appSuccessNote(values.app)}`,
   );
   return { hash, copy: await refreshRecoveryCopy(deps, plan), values };
 }

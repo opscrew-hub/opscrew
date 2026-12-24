@@ -402,7 +402,7 @@ function remoteServicesLines(
     "",
     "The workflow deploys each of them with Docker Compose on its server, then checks that the game server reaches it.",
     `The game's login is in \`${appDir(plan)}/app.env\` on the game server, readable only by the deploy user. The game and any mod or plugin it loads connect with it; copy the values into their config.`,
-    `After \`${opscrew(plan, "rotate <name>", environments)}\`, the next deploy updates \`app.env\`. Update the game's config by hand with the new values.`,
+    `\`${opscrew(plan, "rotate <name>", environments)}\` writes the new values to \`app.env\` and stops the old ones: copy them into that config, then restart the game.`,
     "",
   ];
 }

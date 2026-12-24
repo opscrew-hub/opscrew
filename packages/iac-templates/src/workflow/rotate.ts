@@ -5,12 +5,14 @@ import {
   companionsOf,
   type DeployPlan,
   hasRemoteAppCopies,
+  linuxGsmOf,
   poolerName,
   postgresPooler,
 } from "@opscrew/plan-schema";
 import { POSTGRES_OWNER_SECRET, POSTGRES_RUNTIME_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
+import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { agentReload } from "./agent";
 import { CREATED_DIR, CREATED_SET, CREATED_SET_PREVIOUS, createdSetEnvFiles } from "./created";
@@ -96,7 +98,12 @@ export const CREATED_SET_KEPT = `${ROTATE_DIR}/created`;
 
 /** The plan as far as the names of its env files need it. */
 type EnvFilePlan = Pick<DeployPlan, "services"> &
-  Partial<Pick<DeployPlan, "app" | "processes" | "scaling">>;
+  Partial<Pick<DeployPlan, "app" | "processes" | "scaling" | "gameServer" | "companions">>;
+
+/** True for a native LinuxGSM game (093): no container of the app runs, so none is switched. */
+function isNative(plan: EnvFilePlan): boolean {
+  return linuxGsmOf(plan) !== undefined;
+}
 
 /** On the app's server, the env files of the copies on created servers (feature 100), if any. */
 function setEnvFiles(plan: EnvFilePlan, server: string): string[] {
@@ -166,11 +173,13 @@ export function rotateEnvFiles(
       plan.processes !== undefined &&
       processServices(plan as DeployPlan, server).length > 0);
   const release = app && steps.some((step) => step.secrets?.includes(POSTGRES_OWNER_SECRET));
+  // A native game's host with nothing in Compose gets only the login (093).
+  const loginOnly = app && isNative(plan) && !hasSupportingServices(plan as DeployPlan);
   return [
     ...new Set([
       ...(hasAppEnv ? [APP_ENV] : []),
       ...(release ? [RELEASE_DB_ENV.file] : []),
-      ...(hasWorkers && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
+      ...(hasWorkers && !loginOnly && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
       ...steps.map((s) => s.envFile),
       ...setEnvFiles(plan, server),
     ]),
@@ -326,12 +335,7 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
             ["rot_exit"],
           )
         : [];
-  const envCompanions =
-    server === APP_SERVER
-      ? companionsOf(plan)
-          .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
-          .map((companion) => companion.name)
-      : [];
+  const envCompanions = server === APP_SERVER ? companionsWithEnv(plan) : [];
   return [
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     "export APP_IMAGE",
@@ -347,10 +351,27 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
       ],
       scaledWorkers(plan, server).length > 0,
     ),
-    ...(envCompanions.length > 0
-      ? [`docker compose up -d --force-recreate --no-deps --wait ${envCompanions.join(" ")}`]
-      : []),
+    ...(envCompanions.length > 0 ? [recreateCompanions(envCompanions)] : []),
   ];
+}
+
+/** The companions that read some of the app's settings, by name. */
+function companionsWithEnv(plan: DeployPlan): string[] {
+  return companionsOf(plan)
+    .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
+    .map((companion) => companion.name);
+}
+
+function recreateCompanions(names: readonly string[]): string {
+  return `docker compose up -d --force-recreate --no-deps --wait ${names.join(" ")}`;
+}
+
+/**
+ * A native game's part of step 5 (093): its companions created again from the `app.env` in place.
+ * The game itself reads its login from its own config, which OpsCrew doesn't write.
+ */
+function nativeSwitch(plan: DeployPlan): string[] {
+  return [...writeCompanionEnvFilesScript(plan), recreateCompanions(companionsWithEnv(plan))];
 }
 
 /** The services in `steps` that a rotation creates again, in their order, once each. */
@@ -410,7 +431,7 @@ function indent(pad: string, lines: readonly string[]): string[] {
  *    with `recreate` created again, then the pooler of each PostgreSQL whose runtime login's
  *    password changes ({@link poolers});
  * 5. on the app's server, the app's switch with the image that runs ({@link appSwitch}), and its
- *    workers and cron;
+ *    workers and cron; for a native game only its companions ({@link nativeSwitch}), if any;
  * 6. per step, `finish`; the hold released (only this rotation's), the `.previous` files removed.
  * Each `begin` and `finish` command is a unit of its own, and the state ({@link STATE}) records the
  * last unit done, so running it again goes on after it, under this rotation's hold only. A failure
@@ -432,7 +453,11 @@ export function renderRotateScript(
 ): string[] {
   const app = server === APP_SERVER;
   const isCopy = !app && appCopyServers(plan).includes(server);
-  const hasApp = app || isCopy;
+  const native = isNative(plan);
+  /** The app's containers run here, on the image `.env` names. */
+  const hasApp = (app && !native) || isCopy;
+  /** Something here must start again on the new env files: the app, or a native game's companions. */
+  const switches = hasApp || (app && companionsWithEnv(plan).length > 0);
   const splitPhases = !app || hasRemoteAppCopies(plan);
   const hybrid = isCopy && steps.length > 0;
   const folder = appFolder(plan);
@@ -549,11 +574,13 @@ export function renderRotateScript(
   });
   /** The last unit of `begin` on a service-bearing extra server. */
   const envUnit = units.length;
-  if (hasApp) {
+  if (switches) {
     units.push({
       step: 5,
-      what: "switching the app to the new values",
-      lines: appSwitch(plan, "new", server),
+      what: hasApp
+        ? "switching the app to the new values"
+        : "starting the companions with the new values",
+      lines: hasApp ? appSwitch(plan, "new", server) : nativeSwitch(plan),
     });
   }
   const switchUnit = units.length;
@@ -703,12 +730,14 @@ export function renderRotateScript(
             lines: [recreate(pooled, true)],
           },
         ]),
-    ...(hasApp
+    ...(switches
       ? [
           {
-            what: "switching the app back to the old values",
+            what: hasApp
+              ? "switching the app back to the old values"
+              : "starting the companions with the old values",
             when: `[ "$rot_done" -ge ${switchUnit - 1} ]`,
-            lines: appSwitch(plan, "old", server),
+            lines: hasApp ? appSwitch(plan, "old", server) : nativeSwitch(plan),
           },
         ]
       : []),
@@ -753,7 +782,7 @@ export function renderRotateScript(
         ];
   /** The refusal without an env file, given its name and the command to run again. */
   const missing = said(
-    `${where.charAt(0).toUpperCase()}${where.slice(1)} has no %s in the app's folder (each deploy writes it), so the rotation changed nothing. Deploy the app, then run %s again.`,
+    `${upperFirst(where)} has no %s in the app's folder (each deploy writes it), so the rotation changed nothing. Deploy the app, then run %s again.`,
   );
   const usage = `Usage: sh rotate.sh ${runs.map(([run]) => run).join(" | ")}`;
   /** The test that the hold is this rotation's ({@link RESTORE_HELD} reads `rotation <hash>`). */
@@ -773,7 +802,7 @@ export function renderRotateScript(
     `rm -f ${STATE} ${files.map(previous).join(" ")}`,
     unhold,
     'rot_what=""',
-    `echo ${shellQuote(`OpsCrew rotated the credentials on ${where}: ${hasApp ? "the app runs on the new values, " : ""}the old values no longer work, and deploys are no longer held.`)}`,
+    `echo ${shellQuote(`OpsCrew rotated the credentials on ${where}: ${hasApp ? "the app runs on the new values, " : app ? `${APP_ENV} there has the new values for the game, ` : ""}the old values no longer work, and deploys are no longer held.`)}`,
   ];
   return [
     `# OpsCrew's credential rotation of ${plan.app.name} on ${where}, rendered for one rotation; opscrew rotate runs it.`,
@@ -784,7 +813,7 @@ export function renderRotateScript(
     "set -eu",
     "umask 077",
     `cd ${folder}`,
-    ...(app ? [EDGE_FUNCTION] : []),
+    ...(app && hasApp ? [EDGE_FUNCTION] : []),
     'rot_action=""',
     'rot_what=""',
     "rot_step=1",
@@ -1046,7 +1075,49 @@ export function renderRotateScript(
     `  ${unhold}`,
     `  rm -f ${files.map(previous).join(" ")} ${STATE}`,
     '  rot_what=""',
-    `  echo ${shellQuote(`OpsCrew put the old values back on ${where}: ${hasApp ? "the app runs on them again, and " : ""}deploys are no longer held.`)}`,
+    `  echo ${shellQuote(`OpsCrew put the old values back on ${where}: ${hasApp ? "the app runs on them again, and " : app ? `${APP_ENV} there has them again, and ` : ""}deploys are no longer held.`)}`,
     "fi",
   ];
+}
+
+/** The first line of {@link renderRotateCheck}: what the command is, for a reader of its log. */
+const ROTATE_CHECK = "# OpsCrew: what a rotation needs here";
+
+/**
+ * The read-only look at what a new rotation of `steps` needs on `server`, run in the app's folder on
+ * each of its servers before the first secret or password changes. One line per thing that would
+ * stop {@link renderRotateScript} there: `unfinished` (another rotation's state), `held <hold>`
+ * ({@link RESTORE_HELD}'s line), `busy` (the app's start lock is taken), `missing <file>`,
+ * `no-image` (the app runs there, and `.env` names none) and `readonly .`. Nothing when it is ready.
+ */
+export function renderRotateCheck(
+  plan: DeployPlan,
+  steps: readonly RotateStep[],
+  server: string = APP_SERVER,
+): string[] {
+  const hasApp =
+    (server === APP_SERVER && !isNative(plan)) || appCopyServers(plan).includes(server);
+  const files = [
+    ...rotateEnvFiles(plan, steps, server),
+    ...(setEnvFiles(plan, server).length === 0 ? [] : [`${CREATED_SET}/image`]),
+  ];
+  return [
+    ROTATE_CHECK,
+    `if [ -f ${STATE} ]; then echo unfinished; fi`,
+    `if [ -f ${RESTORE_HELD} ]; then echo "held $(head -n 1 ${RESTORE_HELD})"; fi`,
+    // Opened for reading only, so that the look makes no file.
+    `if [ -f ${START_LOCK} ] && ! ( exec 7< ${START_LOCK} && flock -n 7 ); then echo busy; fi`,
+    `for f in ${files.join(" ")}; do if [ ! -f "$f" ]; then echo "missing $f"; fi; done`,
+    ...(hasApp
+      ? [
+          "if [ -z \"$(sed -n 's/^APP_IMAGE=//p' .env 2> /dev/null || true)\" ]; then echo no-image; fi",
+        ]
+      : []),
+    'if [ ! -w . ]; then echo "readonly ."; fi',
+  ];
+}
+
+/** `text` with its first letter a capital. */
+function upperFirst(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
