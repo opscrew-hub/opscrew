@@ -18,7 +18,14 @@ const SH = spawnSync("sh", ["-c", "exit 0"]).status === 0;
 /** `script` under `sh`, with `systemctl` as a function that answers from the variables. */
 function run(
   script: string,
-  state: { active: string; tasks: string; update?: string; rc?: number; after?: string; due?: "yes" },
+  state: {
+    active: string;
+    tasks: string;
+    update?: string;
+    rc?: number;
+    after?: string;
+    due?: "yes";
+  },
 ) {
   const systemctl = [
     `tasks="${state.tasks}"`,
