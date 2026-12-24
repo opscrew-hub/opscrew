@@ -713,7 +713,7 @@ describe.skipIf(!SH_AVAILABLE)("the version the new server starts with", () => {
     await writeArtifact(
       "plan",
       environmentPaths(w.paths, "staging").files.plan,
-      inEnvironment(w.plan, "staging"),
+      inEnvironment({ ...w.plan, scaling: undefined }, "staging"),
     );
     w.github.registry.build(digest("a"), { runId: 501, commit: "1".repeat(40) });
     w.put(NEWEST);
