@@ -1,0 +1,305 @@
+/**
+ * What a plan on a managed cloud deletes with an app's data (issue #540): the approval and the
+ * design say it, and a database that takes the place of another gets its password. The clouds are
+ * fakes.
+ */
+import { rm } from "node:fs/promises";
+import type { ManagedCloudConnector, ResourceChange } from "@opscrew/contracts";
+import { readArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { runDesign } from "./design";
+import type { ScriptedApprovalHandler } from "./testing/deps";
+import {
+  type ManagedCloudProjectOptions,
+  managedCloudProject,
+  provisionWithValues,
+  writeManagedState,
+} from "./testing/managed-cloud";
+
+type Cloud = "aws" | "gcp";
+type Action = ResourceChange["action"];
+
+const DATABASE = { aws: "aws_db_instance.app", gcp: "google_sql_database_instance.app" } as const;
+const CACHE = {
+  aws: "aws_elasticache_replication_group.app",
+  gcp: "google_memorystore_instance.cache",
+} as const;
+const BUCKET = { aws: "aws_s3_bucket.uploads", gcp: "google_storage_bucket.app" } as const;
+const SERVER = { aws: "aws_instance.app", gcp: "google_compute_instance.app" } as const;
+const SERVICE = { aws: "aws_ecs_service.app", gcp: "google_cloud_run_v2_service.app" } as const;
+const NAMES = { aws: "AWS", gcp: "Google Cloud" } as const;
+
+const change = (address: string, action: Action): ResourceChange => {
+  const [type = "", name = ""] = address.split(".");
+  return { address, type, name, provider: "example", action };
+};
+
+/** A resource as the state on this computer has it. */
+const held = (address: string, attributes: Record<string, unknown> = {}) => {
+  const { type, name } = change(address, "create");
+  return { mode: "managed", type, name, provider: "example", instances: [{ attributes }] };
+};
+
+/** What the state has of a PostgreSQL database that OpsCrew made. */
+const POSTGRES = {
+  aws: held(DATABASE.aws, { engine: "postgres", storage_encrypted: true }),
+  gcp: held(DATABASE.gcp, { database_version: "POSTGRES_16" }),
+};
+
+const OUTPUTS = {
+  database_host: "db.internal",
+  database_port: 5432,
+  database_name: "app",
+  database_user: "opscrew",
+  database_instance: "shop-api-prod-db",
+  app_endpoint: "app.example.net",
+};
+
+/** An app that `opscrew provision` deployed, with its cloud's store and database. */
+async function deployed(id: Cloud, options: ManagedCloudProjectOptions = {}) {
+  const store = new Map<string, string>();
+  const passwords: string[] = [];
+  const failing = { password: false };
+  const last = (name: string) =>
+    (name.split("/").at(-1) ?? name).replace(/^opscrew_shop-api_prod_/, "");
+  const cloud: Partial<ManagedCloudConnector> = {
+    storedSecrets: async ({ names }) => names.filter((name) => store.has(name)),
+    setDatabasePassword: async ({ password }) => {
+      if (failing.password) throw new Error("the database is not ready");
+      passwords.push(password);
+    },
+    writeSecrets: async ({ secrets }) => {
+      for (const { name, value } of secrets) store.set(last(name), value);
+      return { written: secrets.map(({ name }) => name) };
+    },
+  };
+  const made = await managedCloudProject(id, {
+    deployed: false,
+    appServices: { database: { engine: "postgres" } },
+    outputs: OUTPUTS,
+    cloud,
+    env: { APP_SECRET: "the-users-own-value" },
+    ...options,
+  });
+  const { deps, engine } = made;
+  const provision = async (input: { planOnly?: boolean } = {}) => {
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const result = await provisionWithValues(id, deps, { plan, engine, ...input });
+    if (result.applied) engine.pending = [];
+    return result;
+  };
+  engine.pending = [change(DATABASE[id], "create")];
+  await provision();
+  await writeManagedState(deps, made.plan, { resources: [POSTGRES[id], held(SERVICE[id])] });
+  const { requests } = deps.approvalHandler as ScriptedApprovalHandler;
+  /** The last approval's text for the infrastructure. */
+  const approval = () => requests.filter(({ kind }) => kind === "iac-apply").at(-1)?.details ?? "";
+  return { ...made, store, passwords, failing, provision, approval };
+}
+
+describe.each(["aws", "gcp"] as const)("a database made anew on %s (#540)", (id) => {
+  it.each(["replace", "create"] as const)("gets its password (%s)", async (action) => {
+    const { engine, store, passwords, provision, approval } = await deployed(id);
+    expect(passwords).toHaveLength(1);
+    // Its name and address are the ones the app has already.
+    engine.pending = [change(DATABASE[id], action)];
+    await provision();
+    expect(passwords).toHaveLength(2);
+    expect(approval()).toContain("sets a password of its own for the database's user opscrew");
+    expect(store.get("DATABASE_URL")).toContain(`:${passwords[1]}@db.internal`);
+    // Once it is set, nothing is left to do.
+    engine.applied = 0;
+    await provision();
+    expect(passwords).toHaveLength(2);
+    expect(engine.applied).toBe(0);
+  });
+
+  it.each([
+    "the apply stops after it",
+    "the database refuses the password",
+  ])("gets its password in the next run when %s", async (cut) => {
+    const { engine, store, passwords, failing, provision } = await deployed(id);
+    engine.pending = [change(DATABASE[id], "replace")];
+    const { apply } = engine;
+    if (cut.startsWith("the apply")) {
+      engine.apply = async () => ({ ok: false, outputs: {}, log: "the line dropped" });
+    } else {
+      failing.password = true;
+    }
+    await expect(provision()).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    expect(passwords).toHaveLength(1);
+    // The new one is there: the next plan has nothing to change.
+    engine.apply = apply;
+    engine.pending = [];
+    failing.password = false;
+    await provision();
+    expect(passwords).toHaveLength(2);
+    expect(store.get("DATABASE_URL")).toContain(`:${passwords[1]}@db.internal`);
+  });
+
+  it("keeps its password when the plan only changes it", async () => {
+    const { engine, passwords, provision } = await deployed(id);
+    engine.pending = [change(DATABASE[id], "update")];
+    await provision();
+    expect(passwords).toHaveLength(1);
+  });
+
+  it("isn't made by a computer that doesn't have the app's password", async () => {
+    const { deps, engine, store, provision } = await deployed(id);
+    await rm(deps.paths.projectHomeDir, { recursive: true, force: true });
+    engine.applied = 0;
+    engine.pending = [change(DATABASE[id], "replace")];
+    const before = store.get("DATABASE_URL");
+    await expect(provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/makes the app's database anew.*Nothing was changed/s),
+      hint: expect.stringContaining("opscrew secrets restore"),
+    });
+    expect(engine.applied).toBe(0);
+    expect(store.get("DATABASE_URL")).toBe(before);
+  });
+});
+
+it("a database made anew for an app on an AWS server gets its password (#540)", async () => {
+  const { deps, plan, engine, passwords, provision } = await deployed("aws", {
+    setFlags: ["compute=ec2-compose"],
+    outputs: { ...OUTPUTS, instance_public_ip: "203.0.113.7" },
+  });
+  await writeManagedState(deps, plan, { resources: [POSTGRES.aws, held(SERVER.aws)] });
+  const before = passwords.length;
+  engine.pending = [change(DATABASE.aws, "replace")];
+  await provision();
+  expect(passwords).toHaveLength(before + 1);
+});
+
+describe.each(["aws", "gcp"] as const)("what a plan on %s deletes (#540)", (id) => {
+  /** What the approval says of `changes`, and what a plan alone does. */
+  async function said(changes: readonly ResourceChange[]) {
+    const { deps, engine, provision, approval } = await deployed(id);
+    engine.pending = [...changes];
+    const before = deps.reporter.text().length;
+    await provision({ planOnly: true });
+    const alone = deps.reporter.text().slice(before);
+    await provision();
+    return { alone, approval: approval() };
+  }
+
+  it.each([
+    [DATABASE[id], "the app's database with all its data"],
+    [CACHE[id], "the app's cache with everything in it"],
+    [SERVER[id], "the app's server with everything on its disk"],
+  ])("names %s, with its data", async (address, what) => {
+    const gone = await said([change(address, "delete")]);
+    for (const text of [gone.approval, gone.alone]) {
+      expect(text).toContain(what);
+      expect(text).not.toMatch(/makes (an empty|a new) one/);
+    }
+    const anew = await said([change(address, "replace")]);
+    for (const text of [anew.approval, anew.alone]) {
+      expect(text).toContain(what);
+      expect(text).toMatch(/makes (an empty|a new) one in its place/);
+    }
+  });
+
+  it("names the bucket, which the cloud keeps while it has files", async () => {
+    const { approval, alone } = await said([change(BUCKET[id], "delete")]);
+    for (const text of [approval, alone]) {
+      expect(text).toContain(`the app's bucket. ${NAMES[id]} refuses that while it has files in it`);
+    }
+  });
+
+  it("names each once, and one made under another name in the same plan", async () => {
+    const { approval } = await said([
+      change(DATABASE[id], "delete"),
+      change(`${DATABASE[id]}_new`, "create"),
+      change(CACHE[id], "delete"),
+    ]);
+    expect(approval.match(/all its data/g)).toHaveLength(1);
+    expect(approval).toMatch(/all its data, and makes an empty one in its place/);
+    expect(approval).toMatch(/everything in it, such as queued jobs and sessions\./);
+  });
+
+  it("says nothing while no data goes", async () => {
+    const { approval, alone } = await said([
+      change(DATABASE[id], "update"),
+      change("example_policy.app", "delete"),
+    ]);
+    for (const text of [approval, alone]) expect(text).not.toMatch(/deletes the app's/);
+  });
+});
+
+describe("a design that changes what is deployed (#540)", () => {
+  /** What `opscrew design` says of the data, run twice before any provision. */
+  async function twice(id: Cloud, setFlags: readonly string[], resources?: unknown[]) {
+    const { deps, plan } = await deployed(id);
+    if (resources !== undefined) await writeManagedState(deps, plan, { resources });
+    const run = async (flags?: readonly string[]) => {
+      const before = deps.reporter.text().length;
+      await runDesign(deps, flags === undefined ? {} : { setFlags: flags });
+      return { shown: deps.reporter.text().slice(before) };
+    };
+    return { first: await run(setFlags), second: await run(), run };
+  }
+
+  it("says each time that AWS deletes the database for one of another kind", async () => {
+    const { first, second, run } = await twice("aws", ["database.service=rds-mysql"]);
+    for (const { shown } of [first, second]) {
+      expect(shown).toMatch(
+        /PostgreSQL.*MySQL.*deletes the app's database with all its data, and makes an empty one/s,
+      );
+    }
+    // Back to what it has: nothing is lost any more.
+    const back = await run(["database.service=rds-postgres"]);
+    expect(back.shown).not.toContain("deletes the app's database");
+  });
+
+  it("says each time that AWS deletes one without encryption for one with it", async () => {
+    // Turned off in `opscrew/plan.yaml` by hand, which a design doesn't keep.
+    const plain = held(DATABASE.aws, { engine: "postgres", storage_encrypted: false });
+    const { first, second } = await twice("aws", [], [plain, held(SERVICE.aws)]);
+    for (const { shown } of [first, second]) {
+      expect(shown).toMatch(/only for a new one.*deletes the app's database with all its data/s);
+    }
+  });
+
+  it("says each time that Google Cloud can't make a database one of another kind", async () => {
+    const { first, second } = await twice("gcp", ["database.service=cloud-sql-mysql"]);
+    for (const { shown } of [first, second]) {
+      expect(shown).toMatch(/Google Cloud can't turn.*PostgreSQL.*MySQL/s);
+      expect(shown).not.toContain("deletes the app's database");
+    }
+  });
+
+  it.each(["aws", "gcp"] as const)("says each time what %s has that it no longer makes", async (id) => {
+    const { first, second } = await twice(
+      id,
+      [],
+      [POSTGRES[id], held(CACHE[id]), held(BUCKET[id]), held(SERVICE[id])],
+    );
+    for (const { shown } of [first, second]) {
+      expect(shown).toContain("deletes the app's cache with everything in it");
+      expect(shown).toContain("deletes the app's bucket");
+      expect(shown).not.toContain("the app's database with all its data");
+    }
+  });
+
+  it.each([
+    ["aws", "ecs-fargate", "ec2-compose"],
+    ["gcp", "cloud-run", "compute-engine"],
+  ] as const)("says each time that an app on %s moves from %s to %s", async (id, from, to) => {
+    const { first, second, run } = await twice(id, [`compute=${to}`]);
+    for (const { shown } of [first, second]) {
+      expect(shown).toContain(`The app moves from ${from} to ${to}`);
+    }
+    expect((await run([`compute=${from}`])).shown).not.toContain("The app moves from");
+  });
+
+  it("says that a server goes with its disk", async () => {
+    const { deps, plan } = await deployed("aws", { setFlags: ["compute=ec2-compose"] });
+    await writeManagedState(deps, plan, { resources: [POSTGRES.aws, held(SERVER.aws)] });
+    await runDesign(deps, { setFlags: ["compute=ecs-fargate"] });
+    expect(deps.reporter.text()).toMatch(
+      /moves from ec2-compose to ecs-fargate.*everything on its disk/,
+    );
+  });
+});
