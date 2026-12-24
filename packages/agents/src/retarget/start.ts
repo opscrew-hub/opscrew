@@ -90,6 +90,7 @@ import {
 import { dnssrvMove } from "./dnssrv";
 import { approveLost, type LostProof, requireLost, requireLostValues } from "./lost";
 import { recordedKeys } from "./lost-check";
+import { lostLeftovers } from "./lost-leftovers";
 import { lostParts, startCommand } from "./lost-refusals";
 import {
   forgetRestoreRecord,
@@ -1378,13 +1379,17 @@ export async function startMove(
     // Deploys paused for a promotion that the branch doesn't hold yet: the move can't deploy.
     await promotionToEnd(session, "Nothing was changed.");
     // Any other pause would stop the first deploy, once the new side is made. OpsCrew sets up a
-    // Portainer's stacks itself, and starts no workflow in the rest of that move either.
-    await requireNoOtherPause(deps, session.github, plan, {
-      branch: workflowBranch(plan, session.github.defaultBranch),
-      what: "the move",
-      workflow: fresh.kind !== "portainer",
-      next: `Then run \`${RUN_COMMAND}\` again.`,
-    });
+    // Portainer's stacks itself, and starts no workflow in the rest of that move either. What only
+    // a lost server could end, its move ends or refuses.
+    const leftovers = lost === undefined ? [] : await lostLeftovers(session, plan);
+    if (lost === undefined) {
+      await requireNoOtherPause(deps, session.github, plan, {
+        branch: workflowBranch(plan, session.github.defaultBranch),
+        what: "the move",
+        workflow: fresh.kind !== "portainer",
+        next: `Then run \`${RUN_COMMAND}\` again.`,
+      });
+    }
     let empty: string[];
     if (lost !== undefined) {
       empty = lost.data.empty;
@@ -1401,6 +1406,7 @@ export async function startMove(
         option: next.option,
         startFlags: options.startFlags,
         notes: [
+          ...leftovers,
           ...(bucket !== undefined && "stays" in bucket ? [bucket.stays] : []),
           ...(next.notes ?? []),
           ...buildChanges(plan, next),

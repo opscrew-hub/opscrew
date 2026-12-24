@@ -75,7 +75,8 @@ import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
 import { oldSideTarget, previousCloud } from "./layouts";
-import { isLostMove, lostImage, newSideExists, requireStillLost } from "./lost";
+import { isLostMove, lostImage, newSideExists, requireStillLost, rolledBackTo } from "./lost";
+import { endLostLeftovers } from "./lost-leftovers";
 import { beforeLostPlan, lostPlanCheck, requireServerCreated } from "./lost-plan";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PlanSession, planBounded, planThenApply } from "./plans";
@@ -448,7 +449,8 @@ async function runningImage(session: MoveSession, outcome: string): Promise<stri
  * The inputs of the new side's first deploy with the workflow: none for an environment that
  * follows a branch, which builds it. One that takes only promotions builds nothing, so it gets the
  * image the old side runs ({@link imageInputs}); none for a Portainer, whose stacks are applied
- * with that image. Read-only: the move asks it before it starts, creates or stores anything.
+ * with that image. A lost server's app that was rolled back starts with that version too, which its
+ * workflow deploys while the rollback's pause stays. Read-only: the move asks it before it starts, creates or stores anything.
  * `unchanged` ends its refusals.
  */
 export async function firstDeployInputs(
@@ -456,7 +458,10 @@ export async function firstDeployInputs(
   unchanged: string,
 ): Promise<Record<string, string>> {
   const { deps, plan, github } = session;
-  if (followsBranch(plan) || plan.target.provider === "portainer") return {};
+  if (plan.target.provider === "portainer") return {};
+  // A rolled-back app starts with the version it was rolled back to (105).
+  const pinned = isLostMove(session) && (await rolledBackTo(session)) !== undefined;
+  if (followsBranch(plan) && !pinned) return {};
   const environment = deps.paths.environment;
   const image = await runningImage(
     session,
@@ -470,6 +475,7 @@ export async function firstDeployInputs(
     {
       where: sideWords(moveOf(session).from.target, "old"),
       unchanged,
+      newMachine: pinned,
       hint: isLostMove(session)
         ? `Choose a new side with the processor of the lost server (${targetArch(moveOf(session).from.target)}), which the app's version is built for, and check that its image is still on GitHub. Then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`
         : `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
@@ -1193,6 +1199,9 @@ export async function deployStep(
     await saveMove(session, { ...moveOf(session), step: "renamed" });
     return { step: "renamed", done: false, next: [`Run \`${RUN_COMMAND}\` again.`] };
   }
+  // What an earlier command left when the server was lost: the new side exists now, and the deploy
+  // secrets below hold the values a rotation ends with.
+  if (isLostMove(session)) await endLostLeftovers(session);
   // The version it starts with, read before anything is stored: a promotion since the server was
   // created may have changed what the old side runs.
   const deployed = portainer || (await deployedInThisMove(session));

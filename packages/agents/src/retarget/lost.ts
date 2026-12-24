@@ -54,6 +54,7 @@ import {
   readServerAddresses,
 } from "../shared";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { readableDeployPause } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
 import { readValidJson } from "../shared/files";
 import { requireOwnServerRecord } from "../shared/own-server";
@@ -435,13 +436,16 @@ export async function requireLostValues(
 }
 
 /**
- * The version that ran on the lost server, whose containers can't be asked: the last promotion or
- * rollback this computer recorded, or the one its data's copy was made with (`copied`), whichever
+ * The version that ran on the lost server, whose containers can't be asked: the one a rollback
+ * holds the app at (`rollback`), which GitHub keeps with the deploys' pause; else the last promotion
+ * or rollback this computer recorded, or the one its data's copy was made with (`copy`), whichever
  * is newer. Another computer may have promoted since this one's record.
  */
 async function lostVersion(
   session: MoveSession,
-): Promise<{ digest: string; copied: boolean } | undefined> {
+): Promise<{ digest: string; by: "rollback" | "record" | "copy" } | undefined> {
+  const pinned = await rolledBackTo(session);
+  if (pinned !== undefined) return { digest: pinned, by: "rollback" };
   const promoted = await readPromotion(session.deps.paths);
   const copy = session.copyVersion ?? (await readRestoreRecord(session))?.copy;
   const copied = copy === undefined || copy.version === "" ? undefined : copy;
@@ -449,9 +453,17 @@ async function lostVersion(
     promoted !== undefined &&
     (copied === undefined || Date.parse(promoted.at) >= Date.parse(copied.taken))
   ) {
-    return { digest: promoted.digest, copied: false };
+    return { digest: promoted.digest, by: "record" };
   }
-  return copied === undefined ? undefined : { digest: copied.version, copied: true };
+  return copied === undefined ? undefined : { digest: copied.version, by: "copy" };
+}
+
+/** The digest `opscrew rollback` holds the app at while the deploys are paused for it. */
+export async function rolledBackTo(
+  session: Pick<MoveSession, "github" | "plan">,
+): Promise<string | undefined> {
+  const pause = await readableDeployPause(session.github, session.plan);
+  return pause?.reason === "rollback" ? pause.image : undefined;
 }
 
 /** The image that ran on the lost server ({@link lostVersion}). `outcome` ends the refusal. */
@@ -540,13 +552,19 @@ export function rotationText(plan: DeployPlan, flags: string): string[] {
 /** The version the new server starts with, for the approval. */
 async function versionLine(session: MoveSession): Promise<string> {
   const { plan, github } = session;
-  if (followsBranch(plan) && plan.target.provider !== "portainer") {
+  const latest = followsBranch(plan) && plan.target.provider !== "portainer";
+  if (latest && (await rolledBackTo(session)) === undefined) {
     return `The app starts with the latest version of ${workflowBranch(plan, github.defaultBranch)}, which your deploy workflow builds.`;
   }
   const image = await lostImage(session, "so the new side has none to start.");
-  return (await lostVersion(session))?.copied === true
-    ? `The app starts with the version that ran when its data's copy was made: ${image}.`
-    : `The app starts with the version that ran last by OpsCrew's record on this computer: ${image}.`;
+  switch ((await lostVersion(session))?.by) {
+    case "rollback":
+      return `The app starts with the version it was rolled back to: ${image}.`;
+    case "copy":
+      return `The app starts with the version that ran when its data's copy was made: ${image}.`;
+    default:
+      return `The app starts with the version that ran last by OpsCrew's record on this computer: ${image}.`;
+  }
 }
 
 /**
