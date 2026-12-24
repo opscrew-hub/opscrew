@@ -82,7 +82,7 @@ or off. Until then:
 
 - `npx opscrew status` says that a move was interrupted, and what it left on the server's disk;
 - a deploy starts the app only on a whole copy, and stops otherwise;
-- taking or restoring a snapshot stops first.
+- restoring a snapshot stops first, and so does taking one while encryption is on.
 
 #### If a PostgreSQL database was rebuilt into its own folder
 
