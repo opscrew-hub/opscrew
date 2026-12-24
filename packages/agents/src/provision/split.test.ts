@@ -55,6 +55,7 @@ import {
   FakeRunnerGitHub,
   fakeSharedCloudflare,
   freshFacts,
+  freshTuning,
   OWN_IPV4,
   OwnEngine,
   ownCloudflare,
@@ -1206,18 +1207,24 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
 
       // The game's own step goes to the game host, the removal to the user's server.
       const on = (host: string) => (host === SERVER_IPV4 ? s.hosts.adapter : own);
-      await runProvision(s.deps, {
-        services: {
-          ...s.services,
-          own: {
-            host: {
-              inspect: (remote) => on(remote.host).inspect(remote),
-              apply: (remote, hostPlan, options) =>
-                on(remote.host).apply(remote, hostPlan, options),
-            },
+      const services: ProvisionServices = {
+        ...s.services,
+        own: {
+          host: {
+            inspect: (remote) => on(remote.host).inspect(remote),
+            apply: (remote, hostPlan, options) => on(remote.host).apply(remote, hostPlan, options),
           },
         },
-      });
+      };
+      // Settings only a newer OpsCrew knows would be left behind: refused before any change (106).
+      const { facts } = own;
+      own.facts = { ...facts, tuning: { ...freshTuning(), unknown: ["net.core.busy_poll"] } };
+      await expect(runProvision(s.deps, { services })).rejects.toThrow(
+        /can't take server old out yet, so it changed nothing on it\..*net\.core\.busy_poll/,
+      );
+      expect(own.applies).toEqual([]);
+      own.facts = facts;
+      await runProvision(s.deps, { services });
 
       const removal = s.handler.requests.filter(
         (r) => r.kind === "host-apply" && r.title.includes("server old"),

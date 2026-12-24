@@ -32,6 +32,7 @@ import {
   FakeHostServer,
   FakeServers,
   fakeCloudflare,
+  freshTuning,
   HOST_KEY,
   OwnEngine,
   ownRunner,
@@ -410,6 +411,24 @@ describe.skipIf(!findExecutable("git"))("runDestroy with extra servers (US2 #6, 
     expect(after.deployment.destroyedAt).toBeDefined();
     // The user's own server keeps its login on this computer.
     expect((await readServerAddresses(s.deps.paths)).ownServers?.data?.host).toBe(DATA_HOST);
+  });
+
+  it("keeps what a newer version of OpsCrew set on an extra own server, and says how to put it back (106)", async () => {
+    const plan = deployedSplit("own", false);
+    const s = await setup(plan);
+    const host = ownDataServer(plan, s.deps.paths.projectId);
+    const tuning = { ...freshTuning(), unknown: ["net.core.busy_poll"] };
+    host.facts = { ...host.facts, tuning };
+    await runDestroy(s.deps, {
+      services: { ...s.services, remote: rootShell, own: { host, verifyLogin: async () => true } },
+      snapshot: false,
+      confirm: async () => true,
+    });
+    expect(host.applies.map((a) => a.plan.purpose)).toEqual(["setup", "teardown"]);
+    expect(host.facts.tuning).toEqual(tuning);
+    expect(s.deps.reporter.text()).toMatch(
+      /OpsCrew's setup stays on server data\..*net\.core\.busy_poll.*\/etc\/opscrew\/tuning\/state/,
+    );
   });
 
   it("changes nothing on an extra own server when the destroy plan is refused", async () => {

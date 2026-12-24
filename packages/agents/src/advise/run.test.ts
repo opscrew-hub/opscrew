@@ -595,6 +595,29 @@ describe("runAdvise: kernel settings (106)", () => {
     expect(asked.at(-1)).toBe("benchmark-image-drop");
   });
 
+  it.each([
+    [
+      "the look doesn't end in time",
+      "tuning.look",
+      "OpsCrew could not read the server's kernel counters.",
+    ],
+    ["the login can't become root", "privilege", "OpsCrew's login on the server can't become root"],
+  ])("says so when %s, not that the server is out of reach", async (_what, at, words) => {
+    const host: FakeHost = {
+      ...SHORT,
+      other: (command, input) => {
+        if (kernelScript({ command, input: input ?? "" }) !== at) return undefined;
+        if (at === "privilege") return "none\n";
+        throw new Error("timed out");
+      },
+    };
+    const s = await oneServer({ host });
+    const { notRead } = await runAdvise(s.deps, s.plan, s.options);
+    const line = notRead.find((one) => one.startsWith("the kernel settings and counters of"));
+    expect(line).toContain(words);
+    expect(line).not.toContain("could not reach");
+  });
+
   it("is not read where OpsCrew sets none", () => {
     const plan = portainerPlan({ deployed: true });
     expect(tunable(plan)).toBe(false);

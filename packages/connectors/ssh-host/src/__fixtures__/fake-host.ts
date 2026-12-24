@@ -73,7 +73,7 @@ import {
   TUNING_UNIT_PATH,
   tuningOutcome,
 } from "../tuning";
-import type { DesiredTuning } from "../tuning-settings";
+import { type DesiredTuning, isHostTuningKey } from "../tuning-settings";
 import {
   UPTIME_REPORT_CONFIG_DIR,
   UPTIME_REPORT_SCRIPT,
@@ -1604,6 +1604,12 @@ export class FakeHost implements RemoteExec {
       const rows = text.split("\n").filter(Boolean);
       if (path.startsWith(`${TUNING_DIR}/apps/`)) {
         lines.push(...rows.map((row) => `app ${path.slice(TUNING_DIR.length + 6)} ${row}`));
+        lines.push(
+          ...rows
+            .map((row) => row.split(" ")[0] ?? "")
+            .filter((key) => !isHostTuningKey(key))
+            .map((key) => `unknown ${key}`),
+        );
       } else if (path === `${TUNING_DIR}/state`) lines.push(...rows.map((row) => `state ${row}`));
       else if (path === TUNING_SYSCTL_FILE) lines.push(`file sysctl ${sha256(text)}`);
       else if (path === TUNING_MODULES_FILE) lines.push(`file modules ${sha256(text)}`);

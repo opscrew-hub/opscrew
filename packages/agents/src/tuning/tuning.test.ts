@@ -217,6 +217,75 @@ describe("drift and verify", () => {
   });
 });
 
+describe("what is on a server beside OpsCrew's own settings", () => {
+  async function tuned(over: Partial<TuningFacts>) {
+    const w = await world();
+    const plan = withTuned(withTuning(w.plan, [SWAPPINESS]));
+    await w.run(plan);
+    w.servers.servers[APP_HOST] = { ...(w.servers.servers[APP_HOST] as TuningFacts), ...over };
+    return { ...w, plan };
+  }
+
+  it("something of a newer version stops provision, and drift, verify and status name it", async () => {
+    const { deps, plan, servers, services, run, requests } = await tuned({
+      unknown: ["net.core.busy_poll"],
+    });
+    const before = structuredClone(servers.servers[APP_HOST]);
+    const asked = requests.length;
+    const more = withTuning(plan, [{ ...SWAPPINESS, value: 20 }]);
+    await expect(run(more)).rejects.toThrow(/net\.core\.busy_poll/);
+    await expect(run(withTuning(plan, undefined))).rejects.toThrow(/net\.core\.busy_poll/);
+    expect(servers.servers[APP_HOST]).toEqual(before);
+    expect(requests).toHaveLength(asked);
+
+    const named = expect.stringContaining("net.core.busy_poll");
+    expect(await tuningDrift(deps, plan, services, [])).toEqual([
+      expect.objectContaining({ detail: named, restoredByProvision: false }),
+    ]);
+    const [check] = await tuningChecks(deps, plan, { ...services, flag: "" });
+    expect(check).toMatchObject({
+      status: "warn",
+      message: named,
+      remediation: "Update OpsCrew, then run the command again.",
+    });
+    expect((await tuningStatusLines(deps, plan, services)).at(-1)).toMatch(
+      /^Server app: .*net\.core\.busy_poll.*Update OpsCrew/,
+    );
+  });
+
+  it("verify names a file of the owner's that OpsCrew's overrules, and one that overrules it", async () => {
+    const mine = { key: "vm.swappiness", value: "30", when: "earlier" as const };
+    const file = "/etc/sysctl.d/10-mine.conf";
+    const w = await tuned({ others: [{ ...mine, file }] });
+    const verify = async () => (await tuningChecks(w.deps, w.plan, { ...w.services, flag: "" }))[0];
+    expect(await verify()).toMatchObject({
+      status: "pass",
+      message: expect.stringContaining(file),
+    });
+    const facts = w.servers.servers[APP_HOST] as TuningFacts;
+    const last = "/etc/sysctl.d/99-mine.conf";
+    w.servers.servers[APP_HOST] = { ...facts, others: [{ ...mine, when: "later", file: last }] };
+    expect(await verify()).toMatchObject({
+      status: "warn",
+      message: expect.stringContaining(`${last} sets vm.swappiness to 30`),
+      remediation: expect.stringContaining("Take the line out of that file"),
+    });
+  });
+
+  it("the image a login becomes root in goes again when a look brought it", async () => {
+    const { deps, plan, servers, services, run } = await tuned({});
+    servers.imageMissing = true;
+    await tuningDrift(deps, plan, services, []);
+    expect(servers.imagesDropped).toBe(1);
+    await tuningChecks(deps, plan, { ...services, flag: "" });
+    expect(servers.imagesDropped).toBe(2);
+    await tuningStatusLines(deps, plan, services);
+    expect(servers.imagesDropped).toBe(3);
+    await run(plan, { planOnly: true });
+    expect(servers.imagesDropped).toBe(4);
+  });
+});
+
 describe("the plan around it", () => {
   const planOf = async (tuning: TuningEntry[]) => {
     const { plan }: SplitWorld = await splitWorld();
@@ -225,11 +294,13 @@ describe("the plan around it", () => {
   const container: TuningEntry = { ...SWAPPINESS, setting: "open-files", value: 4096 };
 
   it("status names each setting and its place", async () => {
+    const { deps } = await world();
     const plan = await planOf([SWAPPINESS, { ...container, service: "app" }]);
-    expect(tuningStatusLines(plan)).toEqual([
+    expect(await tuningStatusLines(deps, plan, null)).toEqual([
       "Tuning: vm.swappiness on server app: 10; open-files of app: 4096. `opscrew drift` compares it with the server.",
     ]);
-    expect(tuningStatusLines({})).toEqual([]);
+    const { tuning: _none, ...untuned } = plan;
+    expect(await tuningStatusLines(deps, untuned as DeployPlan, null)).toEqual([]);
   });
 
   it("a move leaves the old server's own settings there, and takes the containers' with it", async () => {

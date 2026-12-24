@@ -657,6 +657,17 @@ describe.skipIf(!findExecutable("git"))("abortRetarget", () => {
     expect((await readArtifact("plan", h.paths.files.plan)).tuning).toEqual(tuning);
   });
 
+  it("doesn't bring the new server's tuning to the old one (106)", async () => {
+    const h = await moveHarness();
+    crashAfter(h, "started");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const moving = await readArtifact("plan", h.paths.files.plan);
+    const added = { setting: "vm.swappiness", value: 10 } as const;
+    await writeArtifact("plan", h.paths.files.plan, { ...moving, tuning: [added] });
+    await abort(h);
+    expect((await readArtifact("plan", h.paths.files.plan)).tuning).toBeUndefined();
+  });
+
   it("lifts a new Hetzner server's protection before deleting it", async () => {
     const h = await moveHarness({ from: "digitalocean" });
     crashAfter(h, "created");

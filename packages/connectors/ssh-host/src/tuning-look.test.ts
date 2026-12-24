@@ -104,6 +104,11 @@ describe.skipIf(process.platform === "win32")("the look at the kernel's counters
       "Max open files            4                    4                    files\n",
     );
     for (const fd of [0, 1, 2]) h.write(`/proc/101/fd/${fd}`, "");
+    // Valkey turned huge pages off for itself, a Redis in the app's container didn't.
+    h.write("/proc/200/comm", "valkey-server\n");
+    h.write("/proc/200/status", "Name:\tvalkey-server\nTHP_enabled:\t0\n");
+    h.write("/proc/101/comm", "redis-server\n");
+    h.write("/proc/101/status", "Name:\tredis-server\nTHP_enabled:\t1\n");
     // The cache uses the app's network, the side container the server's.
     process_(200, "net:[100]", "pid:[200]");
     process_(300, "net:[1]", "pid:[300]");
@@ -140,7 +145,7 @@ describe.skipIf(process.platform === "win32")("the look at the kernel's counters
       `case "$1" in
   ps) printf '%s\\n' ${APP} ${CACHE} ${SIDE} ;;
   inspect) cat "$S/containers" ;;
-  top) if [ "$2" = ${APP} ]; then printf 'PID\\n100\\n101\\n102\\n'; else exit 1; fi ;;
+  top) if [ "$2" = ${APP} ]; then printf 'PID\\n100\\n101\\n102\\n'; elif [ "$2" = ${CACHE} ]; then printf 'PID\\n200\\n'; else exit 1; fi ;;
 esac`,
     );
     for (const app of ["shop", "blog"]) h.write(`/srv/apps/${app}/compose.yaml`, "");
@@ -173,8 +178,9 @@ esac`,
           counts: { udpReceive: 5, udpSend: 4, listenOverflows: 2, sent: 0, resent: 0 },
           limits,
           files: { used: 3, limit: 4 },
+          hugePages: true,
         },
-        { project: "shop", service: "cache", image: "redis:8", memoryBytes: 256 },
+        { project: "shop", service: "cache", image: "redis:8", memoryBytes: 256, hugePages: false },
         { image: "postgres:17", memoryBytes: 0 },
       ],
     });

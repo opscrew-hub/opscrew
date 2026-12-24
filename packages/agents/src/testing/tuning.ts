@@ -52,6 +52,7 @@ export function tunedFacts(facts: TuningFacts, plan: HostPlan): TuningFacts {
   }
   const hash = (text: string | null) => (text === null ? null : sha256Hex(text));
   return {
+    ...(facts.others === undefined ? {} : { others: facts.others }),
     live,
     apps: [
       ...(app === null ? [] : facts.apps.filter((entry) => entry.app !== app)),
@@ -80,6 +81,10 @@ function tuningOutput(facts: TuningFacts): string {
     ...facts.state.map(({ key, before, set }) => `state ${key} ${before} ${set.join(",")}`),
     ...files.map(([name, hash]) => `file ${name} ${hash}`),
     ...(facts.enabled ? ["enabled"] : []),
+    ...(facts.unknown ?? []).map((name) => `unknown ${name}`),
+    ...(facts.others ?? []).map(({ when, key, value, file }) =>
+      ["other", when, key, value, file].join(" "),
+    ),
     "done",
     "",
   ].join("\n");
@@ -134,11 +139,19 @@ export function tuningLookOutput(look: TuningLook): string {
   return [
     ...look.containers.flatMap((container, i) => {
       const id = String(i).repeat(12);
-      const { project = null, service = null, image, memoryBytes: memory, files } = container;
+      const {
+        project = null,
+        service = null,
+        image,
+        memoryBytes: memory,
+        files,
+        hugePages,
+      } = container;
       return [
         `container ${JSON.stringify({ id, pid: 100 + i, project, service, image, memory })}`,
         ...network(id, container),
         ...(files === undefined ? [] : [`files ${id} ${files.used} ${files.limit}`]),
+        ...(hugePages === undefined ? [] : [`thp ${id} ${hugePages ? 1 : 0}`]),
       ];
     }),
     ...network("host", look.host),
@@ -182,6 +195,10 @@ export function tuningAnswer(
 /** Servers by address, whose deploy login is root through Docker, as on one OpsCrew created. */
 export class FakeTunedServers {
   readonly applies: { host: string; plan: HostPlan }[] = [];
+  /** `true`: the image their login becomes root in isn't there before OpsCrew brings it. */
+  imageMissing = false;
+  /** How often that image was removed again. */
+  imagesDropped = 0;
   constructor(
     readonly servers: Record<string, TuningFacts>,
     /** Everything else the shell is asked. */
@@ -192,6 +209,11 @@ export class FakeTunedServers {
     host,
     run: async (command, options) => {
       const text = `${command}\n${options?.input ?? ""}`;
+      if (this.imageMissing && text.includes("# opscrew-host: benchmark-image")) {
+        const drop = text.includes("benchmark-image-drop");
+        if (drop) this.imagesDropped += 1;
+        return { exitCode: 0, stdout: drop ? "gone\n" : "missing\n", stderr: "" };
+      }
       const facts = this.servers[host];
       const stdout = facts === undefined ? undefined : tuningAnswer(text, { facts });
       if (stdout !== undefined) return { exitCode: 0, stdout, stderr: "" };

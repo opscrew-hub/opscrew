@@ -146,11 +146,12 @@ describe("tuningAdvice", () => {
   describe("transparent huge pages", () => {
     const plan = withRedis(base);
     const live = { "vm.overcommit_memory": "1" };
+    const old = { ...valkey, hugePages: true };
     it("madvise beside other programs, never when Redis is alone", () => {
-      const beside = advise({ plan, live, look: { containers: [container(), valkey] } });
+      const beside = advise({ plan, live, look: { containers: [container(), old] } });
       expect(beside.set).toEqual({ "transparent-hugepages": "madvise" });
       expect(texts(beside.proposals[0])).toContain("OpsCrew uses madvise where other programs");
-      const alone = advise({ plan, live, look: { containers: [valkey] } });
+      const alone = advise({ plan, live, look: { containers: [old] } });
       expect(alone.set).toEqual({ "transparent-hugepages": "never" });
       expect(alone.proposals[0]?.title).toBe(
         "Tune the app's server: transparent-hugepages from always to never",
@@ -158,22 +159,36 @@ describe("tuningAdvice", () => {
     });
     it("not without Redis, nor when they are off for most already", () => {
       expect(advise({ live })).toEqual(nothing);
-      expect(advise({ plan, live: { ...live, "transparent-hugepages": "never" } })).toEqual(
+      const look = { containers: [old] };
+      expect(advise({ plan, look, live: { ...live, "transparent-hugepages": "never" } })).toEqual(
         nothing,
       );
     });
+    it("not for a Redis or Valkey that turned them off itself, or that didn't say", () => {
+      for (const one of [{ ...valkey, hugePages: false }, valkey])
+        expect(advise({ plan, live, look: { containers: [one] } })).toEqual(nothing);
+      // Another app's Redis is that app's to speak for.
+      const theirs = { ...old, project: "blog" };
+      expect(advise({ plan, live, look: { containers: [valkey, theirs] } })).toEqual(nothing);
+    });
     it.each([
-      [
-        "in a container",
-        { containers: [valkey, container({ service: "docs", image: "mongo:8" })] },
-      ],
-      ["on the server itself", { containers: [valkey], outside: ["mongodb" as const] }],
+      ["mongo:7.0.14", { "transparent-hugepages": "madvise" }],
+      ["mongo:8.0", {}],
+      ["mongo:latest", {}],
+      ["registry.example.com:5000/mongo", {}],
+    ])("beside %s, by what that version wants", (image, set) => {
+      const docs = container({ service: "docs", image });
+      expect(advise({ plan, live, look: { containers: [old, docs] } }).set).toEqual(set);
+    });
+    it.each([
+      ["in a container", { containers: [old, container({ service: "docs", image: "mongo:8" })] }],
+      ["on the server itself", { containers: [old], outside: ["mongodb" as const] }],
     ])("not beside a MongoDB %s, and says why", (_where, look) => {
       const { proposals, notProposed } = advise({ plan, live, look });
       expect(proposals).toEqual([]);
       expect(notProposed).toEqual([
         expect.stringMatching(
-          /^transparent-hugepages on the app's server: cache wants them off .*MongoDB.* wants them on /,
+          /^transparent-hugepages on the app's server: cache wants them off .*MongoDB.* wants them on, /,
         ),
       ]);
     });
@@ -215,7 +230,9 @@ describe("tuningAdvice", () => {
 
   it("net.core.wmem_max: when UDP packets could not be sent, and only then", () => {
     const look = { host: { counts: quietNetwork({ udpSend: 2 }) } };
-    expect(advise({ look }).set).toEqual({ "net.core.wmem_max": 425_984 });
+    const { set, proposals } = advise({ look });
+    expect(set).toEqual({ "net.core.wmem_max": 425_984 });
+    expect(texts(proposals[0])).toContain("send buffer or the network card's queue was full");
     expect(advise({ look, live: { "net.core.wmem_max": "8388608" } }).proposals).toEqual([]);
   });
 
@@ -396,7 +413,7 @@ describe("tuningAdvice", () => {
     const live = { "vm.overcommit_memory": "1" };
 
     it("a service's need is proposed by the app that has the service", () => {
-      const look = { apps, containers: [container(), valkey] };
+      const look = { apps, containers: [container(), { ...valkey, hugePages: true }] };
       expect(advise({ plan: shop, look, live }).set).toEqual({
         "transparent-hugepages": "madvise",
       });
@@ -419,7 +436,7 @@ describe("tuningAdvice", () => {
     });
 
     it("two apps that want different values get none, and each is told of the other", () => {
-      const look = { apps, containers: [container(), valkey] };
+      const look = { apps, containers: [container(), { ...valkey, hugePages: true }] };
       const facts = {
         apps: [{ app: "blog", settings: { "transparent-hugepages": "never" } }],
       };
@@ -439,7 +456,7 @@ describe("tuningAdvice", () => {
         look: {
           apps,
           containers: [
-            valkey,
+            { ...valkey, hugePages: true },
             { ...postgres, ...theirs },
             container({ ...theirs, image: "mongo:8" }),
           ],
@@ -447,6 +464,17 @@ describe("tuningAdvice", () => {
       });
       expect(set).toEqual({});
       expect(notProposed).toHaveLength(2);
+    });
+
+    it("nothing of the server's while a newer version of OpsCrew set something there", () => {
+      const look = {
+        apps,
+        packetsDropped: 4,
+        containers: [container({ files: { used: 900, limit: 1024 } })],
+      };
+      const { set, notProposed } = advise({ look, facts: { unknown: ["net.core.busy_poll"] } });
+      expect(set).toEqual({ "app open-files": 2048 });
+      expect(notProposed).toEqual([expect.stringMatching(/busy_poll.*Update OpsCrew/)]);
     });
 
     it("a setting that another app has already is not proposed again", () => {

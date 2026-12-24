@@ -181,6 +181,30 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only on a created serv
     expect(servers.servers[SERVER_IPV4]).toEqual(freshTuning());
   });
 
+  it("writes down where tuning may be before it tunes, so a cut run is taken back later (106)", async () => {
+    const s = await deployed(
+      DeployPlanSchema.parse({ ...base, tuning: [{ setting: "vm.swappiness", value: 10 }] }),
+    );
+    const servers = new FakeTunedServers({ [SERVER_IPV4]: freshTuning() }, s.services.remote);
+    const planFile = s.deps.paths.files.plan;
+    let recorded: string[] | undefined;
+    const services: ProvisionServices = {
+      ...s.services,
+      remote: servers.remote,
+      own: {
+        host: boundHostAdapter({
+          inspect: s.services.own?.host?.inspect,
+          apply: async () => {
+            recorded = (await readArtifact("plan", planFile)).deployment.tuned;
+            throw new Error("cut off");
+          },
+        } as never),
+      },
+    };
+    await expect(runProvision(s.deps, { services })).rejects.toThrow("cut off");
+    expect(recorded).toEqual(["app"]);
+  });
+
   it("names the controller's plan as one that can't be made yet when another app is on the server", async () => {
     const plan = DeployPlanSchema.parse({
       ...base,
