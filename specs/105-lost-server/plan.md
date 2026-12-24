@@ -238,3 +238,22 @@ Deploys do fail because of it (1.2). **Fix:** `opscrew provision --server-lost <
 8. **A deploy doesn't skip a server that doesn't answer.** A lost extra server is taken out by a
    command the user approves (4.3). A deploy that skips it by itself could leave old code running on
    a server that comes back.
+
+From T10501's report (2026-12-24):
+
+9. **A refused connection or an unknown web answer is "can't tell",** and refuses. Someone else's
+   machine may have the old address by now, so the refusal names `--confirm-off app`, the flag
+   `db promote` has. With it, approval 1 says what answered and that the user says it isn't the old
+   server. It never helps when the recorded host key or the app itself answers.
+10. **An own server set up anew at the same address** is the usual end of a broken disk. Another host
+    key there means that the old one is gone, so the same address may be the target. If the move's
+    layouts can't take that, T10502 says why, and the refusal names a way that works.
+11. **The guard in `provision` (4.1) never sends the user in a circle.** For an app that `retarget`
+    refuses (encryption, a migrated PostgreSQL generation, a tunnel), `provision` goes on after the
+    typed name, says that its databases start empty, and names the restore.
+12. **An ordinary move whose old server dies** takes the same flag: `retarget --finish --server-lost
+    app` after the switch, `retarget --abort --server-lost app` before the data's copy. After the
+    copy the move goes on, since the new side has everything.
+13. **Leftovers of an earlier command** (a rotation, a rollback or a PostgreSQL maintenance that never
+    finished) must not need the lost server for ever. Each is either let go in approval 1, by name, or
+    refused with a way on that works without that server.
