@@ -21,11 +21,13 @@ import {
   sharesWebFromCloudflare,
   tunnelMode,
   usesTunnel,
+  webPortsOpenTo,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   gameServerAgentOf,
   ghcrImageFor,
+  isCloudTarget,
   isServerlessProvider,
   otherAppDirs,
   type Requirements,
@@ -39,6 +41,7 @@ import { readEnvironmentRequirements } from "../environments/requirements";
 import { previewLocalStack } from "../localhost/stack";
 import { previewServer } from "../previews/host";
 import { previewEnvironment } from "../previews/setup";
+import { planFile } from "../runners/words";
 import {
   diffRenderedFiles,
   ensureDeployKey,
@@ -56,6 +59,7 @@ import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platf
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { isWordPressSite } from "../shared/wordpress-site";
+import { letsIn } from "../shares/web-ports";
 import { type AgentGitHub, previewServerAgent } from "./agent";
 import { buildFilesContext } from "./build-files";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
@@ -68,7 +72,7 @@ import {
   readOriginTlsValues,
 } from "./origin-tls";
 import { readCloudflareRecord } from "./shared-cloudflare";
-import type { ProvisionServices } from "./types";
+import type { ProvisionServices, SavedPlan } from "./types";
 
 /** The environment's requirements (`readEnvironmentRequirements`); `undefined` without prod's. */
 export async function readRequirements(deps: PhaseDeps): Promise<Requirements | undefined> {
@@ -145,6 +149,50 @@ async function sharedWebRanges(
   }
   if (ranges.ipv4.length === 0 || ranges.ipv6.length === 0) throw unreadable();
   return ranges;
+}
+
+/** The web ports' sources in a saved plan's JSON: the root's variable, as both engines show it. */
+const SavedWebSourcesSchema = z.object({
+  variables: z.object({ http_allowed_cidrs: z.object({ value: z.array(z.string()) }) }),
+});
+
+/**
+ * Stops before the approved saved plan `saved` opens the web ports of the server OpsCrew created to
+ * others than `plan` asks now, as it was made before the plan was edited: the apply is recorded as
+ * `plan` asks (`withAppliedWebPorts`), and the look at the other apps' websites judged that too. An
+ * edge provider's ranges may have changed since, which makes no other plan: the saved ones only
+ * have to share one with those the provider has now (`edgeRanges`, or Cloudflare's).
+ * @throws OpsCrewError `PLAN_HASH_MISMATCH`, naming `--plan-only`.
+ */
+export async function requireSavedWebPorts(
+  deps: Pick<PhaseDeps, "fetch" | "version">,
+  input: {
+    saved: Pick<SavedPlan, "planHash" | "planJson">;
+    plan: DeployPlan;
+    cloudflare: CloudflareSetup | undefined;
+    edgeRanges?: readonly string[] | undefined;
+    command: string;
+  },
+): Promise<void> {
+  const { saved, plan, command } = input;
+  const sources = SavedWebSourcesSchema.safeParse(saved.planJson);
+  if (!isCloudTarget(plan.target) || !sources.success) return;
+  const { value } = sources.data.variables.http_allowed_cidrs;
+  const open = value.includes("0.0.0.0/0");
+  const openTo = webPortsOpenTo(plan);
+  if (open && openTo === "any") return;
+  if (!open && openTo !== "any") {
+    const cloudflare = input.cloudflare?.ipRanges ?? (await sharedWebRanges(deps, plan));
+    const now =
+      (openTo === "cloudflare" ? undefined : input.edgeRanges) ??
+      (cloudflare === undefined ? [] : [...cloudflare.ipv4, ...cloudflare.ipv6]);
+    if (value.some((range) => now.includes(range))) return;
+  }
+  throw new OpsCrewError(
+    "PLAN_HASH_MISMATCH",
+    `The saved plan with the hash ${saved.planHash} opens ports 80 and 443 of the server to others than ${planFile(plan)} asks now, which is ${letsIn(openTo)}. Nothing was changed.`,
+    { hint: `Run \`${command} --plan-only\` again, review the plan and approve the new hash.` },
+  );
 }
 
 /**

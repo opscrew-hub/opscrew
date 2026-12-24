@@ -393,6 +393,7 @@ import {
   type OwnRenderInput,
   readRequirements,
   recordedEdge,
+  requireSavedWebPorts,
 } from "./render";
 import { planReplicas, provisionReplicas, replicasLeft, withoutFilledCaps } from "./replica";
 import {
@@ -1263,6 +1264,20 @@ async function provisionFlow(
     ...(certificateHash === undefined ? [] : [certificateHash]),
   ]);
   const approveHash = saved.apply;
+  const approvedPlan =
+    approveHash === undefined
+      ? undefined
+      : await findSavedPlan(deps.paths.files.plansDir, approveHash);
+  if (approvedPlan !== undefined) {
+    const { edgeRanges } = thirdPartyEdge ?? {};
+    await requireSavedWebPorts(deps, {
+      saved: approvedPlan,
+      plan,
+      cloudflare,
+      edgeRanges,
+      command,
+    });
+  }
   // `--plan-only` commits nothing.
   const commits = !(options.planOnly && approveHash === undefined);
   // On another environment's server: that server, checked and inspected the same way.

@@ -39,6 +39,7 @@ import {
   deploymentFiles,
   deploymentRenderContext,
   recordedRenderContext,
+  requireSavedWebPorts,
   withCloudflareZone,
 } from "./render";
 
@@ -521,6 +522,43 @@ describe("Cloudflare's ranges for target.sharedWeb (feature 108, FR-10804)", () 
       expect((error as Error).message).toContain("OpsCrew could not read Cloudflare's IP ranges");
       expect((error as Error).message).toContain("Nothing was changed.");
     }
+  });
+
+  it("tell whether an approved saved plan opens the web ports as the plan asks now (review of #577, 22)", async () => {
+    const { deps, asked } = await depsWith(ok);
+    const OPEN = ["0.0.0.0/0", "::/0"];
+    const saved = (value?: string[]) => ({
+      planHash: "a".repeat(64),
+      planJson: value === undefined ? {} : { variables: { http_allowed_cidrs: { value } } },
+    });
+    const says = async (plan: DeployPlan, value?: string[], edgeRanges?: string[]) => {
+      const input = { saved: saved(value), plan, cloudflare: undefined, edgeRanges };
+      return requireSavedWebPorts(deps, { ...input, command: "opscrew provision" }).then(
+        () => "goes on",
+        (error: Error) => error.message,
+      );
+    };
+    const asks = (who: string) =>
+      `The saved plan with the hash ${"a".repeat(64)} opens ports 80 and 443 of the server to others than opscrew/plan.yaml asks now, which is ${who}. Nothing was changed.`;
+    const limited = botPlan({ sharedWeb: "cloudflare" });
+    expect(await says(botPlan(), OPEN)).toBe("goes on");
+    expect(await says(botPlan(), ["173.245.48.0/20"])).toBe(asks("everyone"));
+    expect(asked).toEqual([]);
+    expect(await says(limited, OPEN)).toBe(asks("only Cloudflare's addresses"));
+    // One range Cloudflare still has: its others may have changed since.
+    expect(await says(limited, ["173.245.48.0/20", "198.51.100.0/24"])).toBe("goes on");
+    expect(await says(limited, ["151.101.0.0/16"])).toBe(asks("only Cloudflare's addresses"));
+    const site = testPlan({ domain: "shop.example.com" });
+    const fastly = DeployPlanSchema.parse({
+      ...site,
+      dns: { ...site.dns, provider: "bunny", edge: "fastly" },
+    });
+    expect(await says(fastly, ["151.101.0.0/16"], ["151.101.0.0/16"])).toBe("goes on");
+    expect(await says(fastly, ["173.245.48.0/20"], ["151.101.0.0/16"])).toBe(
+      asks("only Fastly's addresses"),
+    );
+    // A root without such a server has no web ports to compare.
+    expect(await says(limited)).toBe("goes on");
   });
 
   it("aren't read for a render from this computer's records alone", async () => {
