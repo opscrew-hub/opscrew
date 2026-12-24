@@ -11,6 +11,7 @@ import {
   onOneServer,
   readArtifact,
 } from "@opscrew/plan-schema";
+import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hostingFolder } from "../hosting/provision-plans";
@@ -92,8 +93,9 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
 /**
  * Stops (`PHASE_PRECONDITION`, nothing changed) before `what` (`take a snapshot`) while a move runs
  * (to another target, `opscrew retarget`, or of a service between the app's servers) or a run of
- * the environment's deploy workflow is queued or in progress, naming it. This computer without the
- * local runner deploys only through `opscrew provision`, whose lock the script waits for.
+ * the environment's deploy workflow is queued or in progress, naming it, or a benchmark is at work
+ * on one of the app's servers. This computer without the local runner deploys only through
+ * `opscrew provision`, whose lock the script waits for.
  */
 export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Promise<void> {
   const { deps, plan, environment, flags, services } = run;
@@ -114,7 +116,13 @@ export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Pro
       },
     );
   }
-  if (!deploysOnTheirOwn(plan)) return;
+  if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what);
+  await refuseBesideBenchmark(deps, plan, what, { flags, services });
+}
+
+/** The part of {@link requireNoDeployOrMove} that asks GitHub. */
+async function requireNoDeploy(run: SnapshotRun, what: string): Promise<void> {
+  const { deps, plan, environment, services } = run;
   const { owner, repo } = await githubCoordinates(gitClient(deps));
   const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;
   if (!api) {

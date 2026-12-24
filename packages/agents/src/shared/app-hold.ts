@@ -5,7 +5,7 @@
  * meanwhile. Each write and removal takes the app's start lock there. The same operation run again
  * takes its own hold on, so running its command again always ends it.
  */
-import { STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
+import { runningBenchmark, STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
 import {
   describeHold,
   HOLD_FILE,
@@ -18,6 +18,7 @@ import {
 } from "@opscrew/core";
 import { appDir, shellQuote } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { benchmarkRunning, ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { failureDetail } from "../move/app-env";
 import type { MoveShell } from "../move/shells";
@@ -73,6 +74,14 @@ async function underLock(
   });
   const where = serverWords(shell.name);
   if (result.exitCode === 75) {
+    const benchmark = await runningBenchmark(shell.remote);
+    if (benchmark !== undefined) {
+      throw new ServerBusyError(
+        `${what.failed} on ${where}: a benchmark is at work there`,
+        benchmarkRunning(benchmark),
+        `Wait until it ends, or stop it with \`opscrew benchmark --stop\`, then run \`${what.again}\` again.`,
+      );
+    }
     throw new HeldByOtherError(
       "PHASE_PRECONDITION",
       `${what.failed} on ${where}: a deploy, a snapshot or the autoscaler is at work there`,
@@ -96,7 +105,8 @@ async function underLock(
  * the app also counts as stopped there from now on ({@link STOPPED_MARKER}), unless it does
  * already: every controller waits for that marker, those of earlier versions too, until a deploy
  * starts the app or {@link releaseHold} says it runs.
- * @throws HeldByOtherError when something else holds the app or has its lock, and OpsCrewError
+ * @throws HeldByOtherError when something else holds the app or has its lock, ServerBusyError when
+ * that is a benchmark, and OpsCrewError
  * `COMMAND_FAILED` when the server fails, or doesn't answer without `maySilent`.
  */
 export async function takeHold(

@@ -5,8 +5,14 @@ export {
   noServerToMeasure,
   readBenchmarkFacts,
 } from "./look";
-export { type RunningThere, refuseDuringBenchmark, ServerBusyError } from "./refusal";
 export {
+  RUNNING_KINDS,
+  type RunningThere,
+  refuseDuringBenchmark,
+  ServerBusyError,
+} from "./refusal";
+export {
+  BENCHMARK_FILE_VERSION,
   type BenchmarkFigure,
   type BenchmarkPlanFile,
   BenchmarkPlanFileSchema,
@@ -22,6 +28,7 @@ export {
   type BenchmarkResult,
   endBenchmark,
   fetchBenchmark,
+  INTERNET_TESTS_A_DAY,
   offerBenchmark,
   parseRunId,
   type RunBenchmarkServices,

@@ -18,7 +18,7 @@ import {
   stopBenchmark,
 } from "@opscrew/connector-ssh-host";
 import { describeHold, OpsCrewError, parseHold } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { refusedBeforeChange } from "../previews/host";
@@ -460,7 +460,8 @@ async function refusalOf(
 
 /**
  * The run this computer started and never read to its end, if there is one: followed to its end,
- * or its report fetched. `undefined` when there is none, or the server has nothing of it any more.
+ * or its report fetched. `undefined` when there is none, when `options` name another server or run
+ * id, or when the server has nothing of it any more.
  */
 export async function resumeBenchmark(
   deps: PhaseDeps,
@@ -468,7 +469,13 @@ export async function resumeBenchmark(
 ): Promise<BenchmarkResult | undefined> {
   const store = await readBenchmarkStore(deps.paths);
   const { pending } = store;
-  if (pending === undefined) return undefined;
+  if (
+    pending === undefined ||
+    pending.server !== (options.server ?? APP_SERVER) ||
+    (options.runId !== undefined && options.runId !== pending.runId)
+  ) {
+    return undefined;
+  }
   const server = await benchmarkServer(deps, pending.server, options.services);
   const first = await readBenchmark(server.remote, pending.runId, 1);
   if (first.state === "gone") {

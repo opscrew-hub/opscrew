@@ -6,12 +6,18 @@
 import { type RunningBenchmark, runningBenchmark } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { appServers, loginShell } from "../shared/servers";
+import { noServerToMeasure } from "./look";
+
+export const RUNNING_KINDS = ["benchmark", "hold", "app-command", "move"] as const;
 
 /** What is at work on a server, for scripts: {@link ServerBusyError}. */
 export interface RunningThere {
   /** `hold`: a restore, a rotation or a move that isn't finished; `app-command`: OpsCrew can't say which. */
-  what: "benchmark" | "hold" | "app-command" | "move";
+  what: (typeof RUNNING_KINDS)[number];
   /** The app it works on, for all but a benchmark. */
   app?: string;
   /** A benchmark's run id. */
@@ -31,7 +37,8 @@ export class ServerBusyError extends OpsCrewError {
   }
 }
 
-const runningOf = ({ run, ends }: RunningBenchmark): RunningThere => ({
+/** A benchmark at work, for {@link ServerBusyError}. */
+export const benchmarkRunning = ({ run, ends }: RunningBenchmark): RunningThere => ({
   what: "benchmark",
   runId: run,
   ...(ends === undefined ? {} : { endsAt: new Date(ends * 1000).toISOString() }),
@@ -55,7 +62,7 @@ export function besideBenchmark(
 ): ServerBusyError {
   return new ServerBusyError(
     `A benchmark is at work on the server, so OpsCrew does not ${what} now.${endText(running.ends, now)} ${NOTHING_CHANGED}`,
-    runningOf(running),
+    benchmarkRunning(running),
     `Wait until it ends, or stop it with \`opscrew benchmark --stop${flags}\`, then try again.`,
   );
 }
@@ -75,4 +82,24 @@ export async function refuseDuringBenchmark(
     const running = await runningBenchmark(remote);
     if (running !== undefined) throw besideBenchmark(running, what, options.now, options.flags);
   }
+}
+
+/**
+ * {@link refuseDuringBenchmark} for the servers of an app's plan, before a command changes them. A
+ * server OpsCrew has no login to from here is skipped: the command says that itself.
+ * @throws ServerBusyError while a benchmark is at work on one of them.
+ */
+export async function refuseBesideBenchmark(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  what: string,
+  options: { flags?: string; services?: { remote?: (host: string) => RemoteExec } } = {},
+): Promise<void> {
+  const servers: RemoteExec[] = [];
+  for (const name of appServers(plan)) {
+    if (noServerToMeasure(plan, name) !== undefined) continue;
+    const shell = await loginShell(deps, plan, name, options.services ?? {}).catch(() => undefined);
+    if (shell !== undefined) servers.push(shell.remote);
+  }
+  await refuseDuringBenchmark(servers, what, { now: deps.clock.now(), flags: options.flags });
 }

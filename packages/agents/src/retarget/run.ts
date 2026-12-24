@@ -10,6 +10,7 @@ import {
   readArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
@@ -274,6 +275,7 @@ export async function runRetarget(
         skip: options.skipOtherAppsCheck,
         services: services.otherApps,
       });
+      await refuseBesideBenchmark(deps, plan, "move the app", { flags, services });
     }
     const session =
       plan.retarget === undefined

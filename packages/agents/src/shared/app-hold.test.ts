@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHold, Redactor } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
+import { ServerBusyError } from "../benchmark/refusal";
 import type { MoveShell } from "../move/shells";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { testPlan } from "../testing";
@@ -26,14 +27,17 @@ const plan = testPlan();
 /** A server whose app's folder is a temporary one: the scripts run there under the real `sh`. */
 function server() {
   const dir = mkdtempSync(join(tmpdir(), "opscrew-app-hold-")).replace(/\\/g, "/");
-  const state = { busy: false, silent: false };
+  const state = { busy: false, silent: false, benchmark: "" };
   const shell = {
     name: "app",
     port: 22,
     remote: {
       host: "203.0.113.9",
-      run: async (_command: string, options?: { input?: string }) => {
+      run: async (command: string, options?: { input?: string }) => {
         if (state.silent) return { exitCode: 255, stdout: "", stderr: "ssh 203.0.113.9: timeout" };
+        if (command.includes("benchmark-running")) {
+          return { exitCode: 0, stdout: state.benchmark, stderr: "" };
+        }
         const script = [
           `flock() { ${state.busy ? "false" : "true"}; }`,
           `docker() { echo "$*" >> docker.log; case "$*" in *broken*) return 1 ;; esac; }`,
@@ -107,6 +111,24 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
       expect(s.read(".stopped")).toBeUndefined();
       expect(s.read("docker.log")).toBeUndefined();
     }
+  });
+
+  it("says so when a benchmark has the app's lock", async () => {
+    const s = server();
+    s.state.busy = true;
+    s.state.benchmark = "running 0123456789ab 1798113600\n";
+    const error = await takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(ServerBusyError);
+    expect((error as ServerBusyError).message).toBe(
+      "Could not hold the app on the app's server: a benchmark is at work there",
+    );
+    expect((error as ServerBusyError).running).toMatchObject({ runId: "0123456789ab" });
+    s.state.benchmark = "";
+    await expect(
+      takeHold(deps, s.shell, plan, promotion, { since: AT, flags: "" }),
+    ).rejects.toBeInstanceOf(HeldByOtherError);
   });
 
   it("marks the app as stopped, which a hold that ends leaves unless the app runs", async () => {
