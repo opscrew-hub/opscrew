@@ -7,7 +7,9 @@ import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
 import { sharedPartsSource } from "../environments/shared-parts";
-import { createTestPhaseDeps, ScriptedRunner, testPlan } from "../testing";
+import { recordServerAddress } from "../shared";
+import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
+import { createTestPhaseDeps, ScriptedRunner, SERVER_IPV4, testPlan } from "../testing";
 import { DIGEST, FakeComputer, localPlan, localProject } from "./__fixtures__/computer";
 import {
   githubRegistry,
@@ -248,6 +250,40 @@ describe("a localhost environment without the local runner (unchanged)", () => {
     expect(await resolve(localPlan({ environment: "dev" }))).toMatchObject({
       source: "local-build",
     });
+  });
+});
+
+describe("another environment whose crash-loop rollback took its release back (#557)", () => {
+  /** dev on this computer runs prod's image; prod's controller went back to `EARLIER`. */
+  const EARLIER = `sha256:${"e".repeat(64)}`;
+  async function crashed() {
+    const plan = localPlan({ environment: "dev", image: "registry" });
+    const computer = new FakeComputer();
+    const { deps } = await localProject(plan, computer, {
+      environment: "dev",
+      prod: withCrashLoop(testPlan({ userSecret: false })),
+    });
+    await recordServerAddress(environmentPaths(deps.paths, "prod"), { ipv4: SERVER_IPV4 });
+    const registry = computer.services().registry as LocalRegistry;
+    const labelled = computer.digests.get("opscrew-prod") as string;
+    const server = new CrashLoopServer(labelled);
+    const resolve = () =>
+      resolveLocalImage(deps, plan, async () => registry, { remote: server.remote });
+    return { deps, server, labelled, resolve };
+  }
+
+  it("runs the image that environment's server runs", async () => {
+    const { deps, server, labelled, resolve } = await crashed();
+    server.goBack(labelled, EARLIER);
+    expect(await resolve()).toMatchObject({ ref: `ghcr.io/acme/shop@${EARLIER}` });
+    expect(deps.reporter.text()).toContain("prod's crash-loop rollback went back from");
+  });
+
+  it("takes the labelled one when that server can't be read, and says so", async () => {
+    const { deps, server, labelled, resolve } = await crashed();
+    server.exitCode = 255;
+    expect(await resolve()).toMatchObject({ ref: `ghcr.io/acme/shop@${labelled}` });
+    expect(deps.reporter.text()).toContain("couldn't ask prod's server");
   });
 });
 

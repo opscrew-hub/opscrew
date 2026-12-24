@@ -27,6 +27,7 @@ import {
 import { promotionFile, readPromotion, writePromotion } from "../promote/record";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { recordServerAddress, updateServerAddresses } from "../shared";
+import { CrashLoopServer, withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
   createTestPhaseDeps,
@@ -1996,5 +1997,52 @@ describe.skipIf(!SH_AVAILABLE)("opscrew rollback and the database (US8)", () => 
     expect(world.handler.requests[0]?.details).toContain(KEEP_LINE);
     expect(world.deps.reporter.text()).toContain(unreachable);
     expect(world.folder.commands).toEqual([]);
+  });
+});
+
+describe("rollback after an automatic crash-loop rollback (#557)", () => {
+  /** Prod's three deploys: c is labelled, and the controller took it back to b. */
+  async function crashed() {
+    const plan = withCrashLoop(withoutSnapshots(prodPlan()));
+    const { world, a, b, c } = await prodWorld({ plan });
+    const server = new CrashLoopServer(c.digest);
+    server.goBack(c.digest, b.digest);
+    world.services.remote = server.remote;
+    return { world, server, a, b, c };
+  }
+  const marks = (result: Awaited<ReturnType<World["run"]>>) =>
+    result.kind === "list" ? result.versions.map((version) => version.marks) : undefined;
+
+  it("lists the release the server runs as running, not the label's", async () => {
+    const { world } = await crashed();
+    expect(marks(await world.run({ list: true }))).toEqual([[], ["running"], ["previous"]]);
+    expect(world.deps.reporter.text()).toContain("crash-loop rollback went back from");
+  });
+
+  it("goes to the release before the one that runs, and its approval names that one", async () => {
+    const { world, a, b } = await crashed();
+    await world.run();
+    const [request] = world.handler.requests;
+    expect(request?.details).toContain(`Now: ${short(b)}`);
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: a.digest });
+    expect((await readRollback(world.deps.paths))?.from.digest).toBe(b.digest);
+  });
+
+  it("goes by the label when the server can't be read, and says so", async () => {
+    const { world, server, b } = await crashed();
+    server.exitCode = 255;
+    expect(marks(await world.run({ list: true }))).toEqual([["running"], ["previous"], []]);
+    expect(world.deps.reporter.text()).toContain("couldn't ask prod's server");
+    await world.run();
+    expect(world.handler.requests[0]?.details).toContain("couldn't ask prod's server");
+    expect(world.github.dispatches[0]?.inputs).toMatchObject({ digest: b.digest });
+  });
+
+  it("asks no server without the controller", async () => {
+    const { world, c } = await prodWorld({ plan: withoutSnapshots(prodPlan()) });
+    const server = new CrashLoopServer(c.digest);
+    world.services.remote = server.remote;
+    await world.run({ list: true });
+    expect(server.commands).toEqual([]);
   });
 });
