@@ -66,6 +66,9 @@ export const INTERNET_TESTS_A_DAY = 4;
 const RETRIES = 8;
 const RETRY_WAIT_MS = 15_000;
 
+/** How often `--no-wait` asks whether the run is at work before it follows the run instead. */
+const CONFIRM_ATTEMPTS = 3;
+
 /** Stand-ins in tests; each defaults to the real one. */
 export interface RunBenchmarkServices extends BenchmarkServices {
   sleep?: (ms: number) => Promise<void>;
@@ -475,8 +478,15 @@ export async function launchBenchmark(
   return begin(deps, offer, options, async (root) => {
     let followed = await follow(deps, server, root, runId, plan, options, true);
     if (followed.working === true) {
-      const running = await runningBenchmark(server.remote);
-      if (running?.run === runId) {
+      const sleep = options.services?.sleep ?? wait;
+      let running = await runningBenchmark(server.remote);
+      // No answer looks the same as no run, so one lost connection doesn't decide it.
+      for (let asked = 1; running === undefined && asked < CONFIRM_ATTEMPTS; asked += 1) {
+        if (options.signal?.aborted === true) break;
+        await sleep(RETRY_WAIT_MS);
+        running = await runningBenchmark(server.remote);
+      }
+      if (running?.run === runId && options.signal?.aborted !== true) {
         const start = followed.events.find((event) => event.event === "start")?.at ?? 0;
         const time = (seconds: number) => new Date(seconds * 1000).toISOString();
         return {
@@ -489,7 +499,7 @@ export async function launchBenchmark(
           },
         };
       }
-      // Not confirmed, so it is followed to its end like any other.
+      // Not confirmed, so it is followed to its end like any other; after Ctrl+C this stops it.
       followed = await follow(deps, server, root, runId, plan, options);
     }
     return finish(deps, server, root, runId, followed, choice, options);
@@ -525,7 +535,9 @@ async function begin<T>(
   const store = await readBenchmarkStore(deps.paths);
   const { runId } = file;
   // `--no-wait` doesn't follow an earlier run first, so its record comes back when nothing starts.
-  const earlier = store.pending.filter((run) => run.server === server.name && run.runId !== runId);
+  // It may have this very id, when the same command is given again.
+  const earlier = store.pending.filter((run) => run.server === server.name);
+  const again = earlier.some((run) => run.runId === runId);
   // Kept before the start: a computer that goes away right after it finds the run again.
   await writeBenchmarkStore(deps.paths, {
     ...store,
@@ -572,8 +584,11 @@ async function begin<T>(
         dropRootImage: root.brought,
       });
     } catch (error) {
-      // A start that was cut off may have got further than its answer.
-      const removal = await root.stop({ run: runId, forget: runId }).catch(() => undefined);
+      // A start that was cut off may have got further than its answer. A report under this id may
+      // be the earlier run's, which nobody read yet.
+      const removal = await root
+        .stop({ run: runId, ...(again ? {} : { forget: runId }) })
+        .catch(() => undefined);
       if (removal?.clean === true) await forgetRun();
       throw error;
     }
@@ -681,7 +696,16 @@ export async function fetchBenchmark(
   const kept = (await readBenchmarkStore(deps.paths)).reports.find((one) => one.runId === runId);
   if (kept !== undefined) return { report: kept, details: [] };
   const server = await benchmarkServer(deps, options.server, options.services);
-  const first = await readBenchmark(server.remote, runId, 1);
+  let first = await readBenchmark(server.remote, runId, 1);
+  let running: Awaited<ReturnType<typeof runningBenchmark>>;
+  if (first.state === "working") {
+    running = await runningBenchmark(server.remote);
+    if (running === undefined) {
+      // The first reading ends at what is in the log already; only the next one tells a dead run.
+      const rest = await readBenchmark(server.remote, runId, first.next);
+      first = { ...rest, events: [...first.events, ...rest.events] };
+    }
+  }
   const flags = await flagsOf(deps, options.server);
   if (first.state === "gone") {
     throw refusedBeforeChange(
@@ -691,10 +715,9 @@ export async function fetchBenchmark(
     );
   }
   if (first.state === "working") {
-    const running = (await runningBenchmark(server.remote)) ?? { run: runId };
     throw new ServerBusyError(
-      `The benchmark ${runId} still runs, so there is no report yet.${endText(running.ends, deps.clock.now())}`,
-      benchmarkRunning(running),
+      `The benchmark ${runId} still runs, so there is no report yet.${endText(running?.ends, deps.clock.now())}`,
+      benchmarkRunning(running ?? { run: runId }),
       `Fetch it when it's through, or stop it with \`opscrew benchmark --stop ${runId}${flags}\`: what was measured until then is reported.`,
     );
   }
