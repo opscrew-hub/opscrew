@@ -13,10 +13,10 @@ import {
   createOnce,
   DeleteSteps,
   escapeRegExp,
+  fewText,
   inBatches,
   isPoolRefusal,
   keyWithoutServer,
-  listText,
   NAME_HELD_MS,
   OpsCrewError,
   OutsidePool,
@@ -38,7 +38,7 @@ import { DIGITALOCEAN_API_URL, readToken, SCOPE_HINT } from "./client";
 const [TOKEN_VAR = ""] = declaration.controllerToken.envVars;
 
 const FIX =
-  "Make a DigitalOcean team for this pool alone, and in it a token with custom scopes: create, read and delete for droplet, ssh_key, firewall and tag, and read for account, regions, sizes and image.";
+  "Make a DigitalOcean team for this pool alone, and in it a token with custom scopes: create, read and delete for droplet, ssh_key, firewall and tag, and read for account, actions, regions, sizes, image, snapshot and vpc.";
 const HINT = `${FIX} Then set ${TOKEN_VAR} to it.`;
 
 const PER_PAGE = 200;
@@ -101,9 +101,9 @@ const thingSchema = z
 type Thing = z.infer<typeof thingSchema>;
 
 /**
- * What the scopes of a pool's token show, and what the control panel may add to them. All of it may be
- * looked at, but nothing may be there besides the pool's own. By DigitalOcean's own description of its
- * API (read on 2026-12-24).
+ * What the scopes of a pool's token show, and what goes with Droplets. All of it may be looked at, but
+ * nothing may be there besides the pool's own. By DigitalOcean's own description of its API (read on
+ * 2026-12-24).
  */
 const KINDS: readonly {
   what: string;
@@ -126,8 +126,11 @@ const KINDS: readonly {
   { what: "VPC network", path: "/v2/vpcs", key: "vpcs" },
 ];
 
-/** What a pool's token has no use for. An answer means that it has too many scopes. */
-const NEEDLESS: readonly { what: string; path: string }[] = [
+/**
+ * What a pool's token has no use for. An answer means that it has too many scopes: DigitalOcean gives a
+ * scope that changes something only together with the one that reads it.
+ */
+const NEEDLESS: readonly { what: string; path: string; query?: Record<string, string> }[] = [
   { what: "billing", path: "/v2/customers/my/balance" },
   { what: "Spaces keys", path: "/v2/spaces/keys" },
   { what: "databases", path: "/v2/databases" },
@@ -142,7 +145,23 @@ const NEEDLESS: readonly { what: string; path: string }[] = [
   { what: "uptime checks", path: "/v2/uptime/checks" },
   { what: "NAT gateways", path: "/v2/vpc_nat_gateways" },
   { what: "VPC peerings", path: "/v2/vpc_peerings" },
+  { what: "projects", path: "/v2/projects" },
+  { what: "NFS shares", path: "/v2/nfs", query: { region: "nyc3" } },
+  { what: "MicroVMs", path: "/v2/microvms" },
+  { what: "sandboxes", path: "/v2/sandboxes" },
+  { what: "sandbox templates", path: "/v2/sandboxes/templates" },
+  { what: "sandbox workspaces", path: "/v2/sandboxes/workspaces" },
+  { what: "AI agent sessions", path: "/v2/harness-runtime/sessions" },
+  { what: "Action Gateway endpoints", path: "/v2/action-gateway/endpoints" },
+  { what: "AI model deployments", path: "/v2/dedicated-inferences" },
+  { what: "marketplace add-ons", path: "/v2/add-ons/saas" },
+  { what: "IP prefixes", path: "/v2/byoip_prefixes" },
+  { what: "partner network connections", path: "/v2/partner_network_connect/attachments" },
+  { what: "security products", path: "/v2/security/secrets" },
+  { what: "Insights dashboards", path: "/v2/insights/dashboards" },
 ];
+/** How many of them a reason names. */
+const MAX_NEEDLESS = 10;
 
 /**
  * The servers a controller creates and deletes at DigitalOcean, in a team of their own
@@ -477,8 +496,8 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
       }
     });
     const needless = (
-      await inBatches(NEEDLESS, 4, async ({ what, path }) =>
-        (await reads(client, path)) ? [what] : [],
+      await inBatches(NEEDLESS, 4, async ({ what, path, query }) =>
+        (await reads(client, path, query)) ? [what] : [],
       )
     ).flat();
 
@@ -495,7 +514,7 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     const reasons: string[] = [];
     if (needless.length > 0) {
       reasons.push(
-        `${TOKEN_VAR} has more scopes than a pool needs: it also reads ${listText(needless)}. ${FIX}`,
+        `${TOKEN_VAR} has more scopes than a pool needs: it also reads ${fewText(needless, MAX_NEEDLESS)}. ${FIX}`,
       );
     }
     const words = { token: TOKEN_VAR, app, environment, poolId, marks: "tags or names", fix: FIX };
@@ -524,9 +543,13 @@ export function digitaloceanServerPool(options: ServerPoolOptions): ServerPoolAp
     }
   }
   /** Whether a token gets an answer to `path`, rather than that it may not or that there is none. */
-  async function reads(one: PoolClient, path: string): Promise<boolean> {
+  async function reads(
+    one: PoolClient,
+    path: string,
+    query?: Record<string, string>,
+  ): Promise<boolean> {
     try {
-      await one.read(path, z.unknown());
+      await one.read(path, z.unknown(), query);
       return true;
     } catch (error) {
       if (isForbidden(error) || isGone(error)) return false;

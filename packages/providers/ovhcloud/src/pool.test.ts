@@ -219,6 +219,11 @@ class FakeOvhcloud {
   #one(method: string, project: string, path: string, id: string): Response {
     const item = this.list(path, project).find((one) => (one.name ?? one.id) === id);
     if (item === undefined) return refusal(404, "Client::NotFound::DoesNotExist");
+    if (method === "DELETE" && path === "sshKey") {
+      const others = this.list(path, project).filter((one) => one !== item);
+      this.lists.set(`${project}/${path}`, others);
+      return json(200, item);
+    }
     if (method === "DELETE") {
       if (item.resourceStatus === "DELETING") {
         return refusal(409, "Client::Conflict::ResourceAlreadyBeingDeleted");
@@ -796,7 +801,7 @@ describe("delete", () => {
     expect(changes()).toEqual([]);
   });
 
-  it("deletes the group with a server that is gone at once, whose key is still listed", async () => {
+  it("deletes the key and then the group of a last server that is gone at once", async () => {
     const ovh = new FakeOvhcloud();
     const { id } = ovh.addCopy("web-2");
     ovh.add("securityGroup", { targetSpec: { name: PREFIX }, resourceStatus: "READY" });
@@ -806,7 +811,6 @@ describe("delete", () => {
     };
     const { pool } = setup({ ovh, faults: { [`DELETE ${SERVERS}/${id}`]: [gone] } });
     expect(await pool.delete("web-2")).toEqual([]);
-    expect(ovh.names("sshKey")).toHaveLength(1);
     ovh.settle();
     expect(ovh.names("sshKey")).toEqual([]);
     expect(ovh.names("securityGroup")).toEqual([]);

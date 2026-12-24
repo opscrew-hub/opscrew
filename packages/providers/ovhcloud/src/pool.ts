@@ -199,7 +199,8 @@ const urnOf = (type: string, name: string) => `urn:v1:eu:resource:${type}:${name
  * - Names of servers aren't unique, but names of SSH keys are. Each server has a key of its name, made
  *   just before it, so whoever can't make the key makes no server. Nobody has the key's other half.
  * - The key's name also says whose a server is when someone renames the server.
- * - The pool's own security group lets nothing in. It costs nothing, and goes with the last server.
+ * - The pool's own security group lets nothing in. It costs nothing, and goes with the last server and
+ *   the last key.
  */
 export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
   const redactor = options.redactor ?? new Redactor();
@@ -505,27 +506,27 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     const left = await serversOf(name);
     const staying = left.some((server) => !isGoing(server));
     if (staying && steps.problem !== undefined) throw steps.problem;
-    if (!staying) await dropKey(name, standing.length + left.length > 0);
+    if (!staying) {
+      await quietly(async () => {
+        const key = await keyOf(name);
+        // With no server seen, a create may still bring one, so its key stays for a while.
+        const seen = standing.length + left.length > 0;
+        if (key !== undefined && (seen || isOld(key))) await deleteKey(name);
+      });
+    }
     if (left.length > 0) return described(left);
     await quietly(async () => {
+      // The pool's security group goes with its last server, and with the last key that may still bring
+      // one. It is free, so it may stay as well.
       if ((await servers()).length > 0) return;
-      // The pool's security group goes with its last server. It is free, so it may stay as well.
+      const keys = await listWhole(client, `${project}/${SSH_KEYS}`, keySchema);
+      if (keys.some((key) => copyOf(key) !== undefined)) return;
       for (const { id } of await groups()) {
         await client.send("DELETE", `${project}/${SECURITY_GROUPS}/${id}`, z.unknown());
       }
     });
     return [];
   }
-
-  /**
-   * Deletes the key of a server that is gone. When no server was `seen`, a create may still bring one,
-   * so its key stays for a while.
-   */
-  const dropKey = (name: string, seen: boolean) =>
-    quietly(async () => {
-      const key = await keyOf(name);
-      if (key !== undefined && (seen || isOld(key))) await deleteKey(name);
-    });
 
   /** What the pool's account lists at `path`; nothing when it has no right to it. */
   async function reached<T>(path: string, item: z.ZodType<T>): Promise<T[]> {
@@ -568,6 +569,7 @@ export function ovhcloudServerPool(options: ServerPoolOptions): ServerPoolApi {
     const ownClient = clientOf(own, OVHCLOUD_CREDENTIALS_HINT);
     const found = new OutsidePool();
 
+    // Its own list of projects too: OVHcloud doesn't say whether IAM's list has all of them.
     for (const { id, name } of await reached("/v2/publicCloud/project", thingSchema)) {
       if (id !== projectId) found.add({ what: "project", id, name });
     }
