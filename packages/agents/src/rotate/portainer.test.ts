@@ -483,10 +483,10 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
       const error = await failure(w.rotate(["db"]));
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toBe(
-        "An earlier restore left db partly changed in your Portainer, and no version may start on it, so OpsCrew does not rotate: the app would not start with the new values. Nothing was changed.",
+        "An earlier restore left db partly changed in your Portainer, and no version may start on it, so OpsCrew does not rotate or undo a rotation: the app would not start. Nothing was changed.",
       );
       expect(error.hint).toContain("opscrew restore 20261011T120000Z");
-      expect(error.hint).toContain("then rotate again");
+      expect(error.hint).toContain("then run the same command again");
       expect(w.docker.execs).toEqual([]);
       expect(w.portainer.mutations()).toHaveLength(mutations);
       expect(rotationRequests(w)).toEqual([]);
@@ -503,7 +503,9 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
         data: Buffer.from("part db 20261011T120000Z\n"),
       });
       const undo = await failure(w.rotate(["db"], { undo: true }));
-      expect(undo.message).toContain("so OpsCrew does not rotate");
+      expect(undo.message).toContain("so OpsCrew does not rotate or undo a rotation");
+      expect(undo.hint).toContain("then run the same command again");
+      expect(undo.hint).not.toContain("rotate again");
       files.delete(STOPPED);
       w.docker.answer = () => 0;
       expect(await w.rotate(["db"])).toMatchObject({ hash: expect.any(String) });

@@ -264,9 +264,18 @@ describe("controlApp on standalone Portainer (T7904, US4)", () => {
     from: number,
     verb: "stopStack" | "startStack",
     lost: Error,
-    o: { ends: number; reads: number; fails?: Error },
+    o: { ends: number; reads: number; fails?: Error; before?: PortainerStack["deploymentStatus"] },
   ) {
     const s = await setupPortainer(from);
+    if (o.before !== undefined) {
+      s.fake.setStack({
+        id: 7,
+        name: s.stackName,
+        endpointId: 3,
+        status: from,
+        deploymentStatus: o.before,
+      } as unknown as PortainerStack);
+    }
     const inner = s.fake.clientFactory();
     let reads: number | undefined;
     const client = {
@@ -343,6 +352,48 @@ describe("controlApp on standalone Portainer (T7904, US4)", () => {
   it("does not take an error from before the stop or start for its result", async () => {
     const done = await behindProxy(4, "startStack", gateway(504), { ends: 1, reads: 3 });
     expect(done.error).toBeUndefined();
+  });
+
+  it("tells a new error from the old one by its time, also when Portainer keeps one entry only", async () => {
+    const before = [{ status: 4, time: 0, message: "no space left" }];
+    const done = await behindProxy(4, "startStack", gateway(504), { ends: 4, reads: 3, before });
+    expect(done.error?.message).toContain('did not start: Portainer reports "no space left"');
+    expect(done.reads()).toBe(4);
+  });
+
+  it("takes any error for the start's own once a restart stopped the stack", async () => {
+    const s = await setupPortainer(4);
+    const inner = s.fake.clientFactory();
+    const failed = () =>
+      s.fake.setStack({
+        id: 7,
+        name: s.stackName,
+        endpointId: 3,
+        status: 4,
+        deploymentStatus: [{ status: 4, message: "no space left" }],
+      } as unknown as PortainerStack);
+    failed();
+    const client = {
+      ...inner,
+      startStack: async () => {
+        failed();
+        throw gateway(504);
+      },
+    } as unknown as PortainerClient;
+    let now = 0;
+    const run = controlApp(s.deps, {
+      verb: "restart",
+      services: {
+        portainer: { client: () => client },
+        github: s.github,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      },
+    });
+    await expect(run).rejects.toThrow('did not start: Portainer reports "no space left"');
+    expect(now).toBeLessThan(60_000);
   });
 
   it.each([401, 403, 500])(

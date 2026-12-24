@@ -10,6 +10,8 @@ import {
   updateServerAddresses,
 } from "../shared";
 import { NEW_IPV4, type PairHarness, PORTAINER, pairHarness } from "./__fixtures__/pairs";
+import { abortRetarget } from "./abort";
+import { moveOf, saveMove } from "./session";
 import { startMove } from "./start";
 import type { RetargetOptions } from "./types";
 import { maintenanceWindow } from "./window";
@@ -141,6 +143,91 @@ describe.skipIf(!findExecutable("git"))(
       const note = noted(h, [CACHE], { app: "running" });
       expect(await maintenanceWindow(h.session, { allowDowntime: true })).toBe("done");
       expect(note.reads).toBe(0);
+    });
+  },
+);
+
+describe.skipIf(!findExecutable("git"))(
+  "starting the old app again in Portainer on data a restore left partly changed (#571)",
+  () => {
+    const state = (h: PairHarness, service: string) =>
+      [...h.hosts.docker(PORTAINER).containers.values()].find(
+        (each) => each.labels["com.docker.compose.service"] === service,
+      )?.state;
+    const RESTORE = `\`opscrew restore ${SAVED} --only cache\``;
+
+    /** The window stopped the old app, and then a restore left its cache partly changed. */
+    async function stoppedByMove(lines: string[]) {
+      const h = await pairHarness("portainer", "hetzner", { cache: true, step: "deployed" });
+      await saveMove(h.session, {
+        ...moveOf(h.session),
+        oldAppStoppedAt: "2026-12-24T10:30:00.000Z",
+      });
+      const note = noted(h, lines);
+      for (const each of h.hosts.docker(PORTAINER).containers.values()) {
+        if (["db", "cache"].includes(each.labels["com.docker.compose.service"] ?? "")) {
+          each.state = "exited";
+        }
+      }
+      return { h, note };
+    }
+    const abort = (h: PairHarness) =>
+      abortRetarget(h.deps, { services: h.services, confirm: async () => true });
+
+    it("--abort starts the services only, undoes the move and names the restore", async () => {
+      const { h } = await stoppedByMove([CACHE]);
+      const result = await abort(h);
+      expect(result).toMatchObject({ step: "aborted", done: true });
+      expect([state(h, "db"), state(h, "cache"), state(h, "app")]).toEqual([
+        "running",
+        "running",
+        "exited",
+      ]);
+      expect(result.next[0]).toContain(RESTORE);
+      expect(result.next[0]).toContain("`opscrew restart`");
+      expect(h.reporter.text()).toContain(
+        "OpsCrew did not start the app in your Portainer again: An earlier restore left cache partly changed",
+      );
+      expect(h.reporter.text()).not.toContain("does not answer its health check");
+    });
+
+    it("--abort starts the app when its data is whole", async () => {
+      const { h } = await stoppedByMove([]);
+      const result = await abort(h);
+      expect(state(h, "app")).toBe("running");
+      expect(result.next.join(" ")).not.toContain("opscrew restore");
+    });
+
+    it("--abort starts no app while the list can't be read, and can run again", async () => {
+      const { h, note } = await stoppedByMove([CACHE]);
+      note.exitCode = 1;
+      const error = await caught(abort(h));
+      expect(error.message).toContain("could not start the app");
+      expect(state(h, "app")).toBe("exited");
+      expect(state(h, "db")).toBe("running");
+      note.exitCode = 0;
+      note.lines = [];
+      expect(await abort(h)).toMatchObject({ step: "aborted" });
+      expect(state(h, "app")).toBe("running");
+    });
+
+    it("a failed window starts the services only, and names --abort and the restore", async () => {
+      const h = await pairHarness("portainer", "own", { cache: true });
+      const note = noted(h, []);
+      h.hosts.fail = (ip, op) => {
+        if (ip !== NEW_IPV4 || op !== "health" || !askedForWindow(h)) return undefined;
+        note.lines = [CACHE];
+        return { exitCode: 1, stdout: "", stderr: "health failed" };
+      };
+      const error = await caught(maintenanceWindow(h.session, { allowDowntime: true }));
+      expect(error.message).toContain("The maintenance window failed");
+      expect(error.message).toContain("OpsCrew did not start the app in your Portainer again");
+      expect(error.message).not.toContain("runs again");
+      expect(error.hint).toMatch(/`opscrew retarget --abort`.*`opscrew restore .* --only cache`/);
+      expect(touched(h).oldServices).toEqual(["running", "running"]);
+      expect(state(h, "app")).toBe("exited");
+      // The next run, or the abort, looks again.
+      expect(h.session.plan.retarget?.oldAppStoppedAt).toBeDefined();
     });
   },
 );

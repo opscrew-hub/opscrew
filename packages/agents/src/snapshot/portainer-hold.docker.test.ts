@@ -335,7 +335,9 @@ describe.skipIf(SKIP !== undefined)("partly changed data in a real Portainer", (
       await until("the deploy's end", async () => ((await status()) === 4 ? true : undefined));
       const message = (await client.getStack(stackId))?.deploymentStatus.at(-1)?.message;
       expect(message).toContain(`service "snapshot" didn't complete successfully`);
-      expect(docker("logs", `${stack}-snapshot-1`)).toMatch(/run opscrew status/);
+      expect(docker("logs", `${stack}-snapshot-1`)).toMatch(
+        /a restore failed halfway .* Run opscrew status/,
+      );
       expect(appStates()).not.toContain("running");
       expect(states().db).toBe("running");
 

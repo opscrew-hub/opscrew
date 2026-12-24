@@ -738,6 +738,33 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w));
     });
 
+    it("writes its list again when the answer to the last write was lost (#571)", async () => {
+      const w = await world();
+      const start = w.docker.onStart;
+      let whole = false;
+      let left = 1;
+      w.docker.onStart = (each) => {
+        const script = each.cmd[2] ?? "";
+        whole ||= script.includes("'restored'");
+        if (whole && left > 0 && script.includes("mktemp")) {
+          left--;
+          // It wrote the file, so no part is listed there any more.
+          start?.(each);
+          return { exitCode: 1 };
+        }
+        if (script.includes(`< /snapshots/${SAVED}/db.dump`)) return { exitCode: 1 };
+        return start?.(each);
+      };
+      await failure(w.run({ database: "snapshot" }));
+      expect(left).toBe(0);
+      expect(
+        noteOf(w)
+          .split("\n")
+          .filter((line) => line === `part db ${SAVED}`),
+      ).toHaveLength(1);
+      expect(w.volume().get(".restored")?.data?.toString()).toBe(HELD + PARTIAL(w));
+    });
+
     it("refuses when a restore left data partly changed while the approval waited (#571)", async () => {
       let w: World | undefined;
       const other = "20261011T100000Z";

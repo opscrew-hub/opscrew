@@ -852,6 +852,27 @@ describe.skipIf(!SH_AVAILABLE)("a service whose partly changed files it can't re
     );
   });
 
+  it("names its container too in how to keep what the app wrote, which then works", async () => {
+    const s = await crashing();
+    const both =
+      "start the containers of the app and cache in Portainer, then run `opscrew restart`";
+    expect((await failure(s.control("restart"))).hint).toContain(both);
+    // The app alone is not enough: the service stays listed, and the refusal says what is missing.
+    Object.assign(s.of("app"), { state: "running", startedAt: "2026-10-13T00:00:00Z" });
+    expect((await failure(s.control("restart"))).hint).toContain(both);
+    await s.restore(FIRST, "cache");
+    expect(s.world.handler.requests.at(-1)?.details).toContain(`refuse this, ${both}`);
+  });
+
+  it("no longer holds the list once its container and the app's were started", async () => {
+    const s = await crashing();
+    for (const each of [s.of("app"), s.cache]) {
+      Object.assign(each, { state: "running", startedAt: "2026-10-13T00:00:00Z" });
+    }
+    expect((await s.control("restart")).changed).toBe(true);
+    expect(noted(s.world)).toEqual({});
+  });
+
   it("leaves it stopped and listed when that restore fails at another service", async () => {
     const s = await crashing();
     s.broken.add(`/snapshots/${OLD}/sqlite.tar`);

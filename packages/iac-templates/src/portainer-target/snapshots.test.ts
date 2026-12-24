@@ -988,10 +988,10 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
         const result = finalize(NO_VERSION_MARK, { OPSCREW_APP_IMAGE: image });
         expect(result.status, image).toBe(1);
         expect(result.stdout).toBe("");
-        expect(result.stderr).toContain(
-          `restored this stack's data for no version (a restore failed halfway), so no other version starts on it`,
+        // No rollback ran, and the command it names only says which restore puts the data back.
+        expect(result.stderr).toBe(
+          `OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run ${RESTORE} on your computer: it changes nothing and names the restore that puts the data back.\n`,
         );
-        expect(result.stderr).toContain(`run ${RESTORE} on the computer that ran it`);
       }
     });
 
