@@ -431,6 +431,12 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
   };
 
   /**
+   * Whether the server of a slot whose address or disk was deleted can still turn up: without an id, that
+   * was left by a create that failed, and the provider may not have answered for the server itself.
+   */
+  const lateServer = (slot: PoolSlotRecord) => slot.id === undefined;
+
+  /**
    * What a slot without a server is while no record of this start has it. One list isn't enough to say
    * that none is there when all of the pool goes, or while nothing says yet what `app` uses.
    */
@@ -606,8 +612,13 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     if (left && cleared) {
       // An address or a disk that a create or a delete left. No copy can be here.
       if (slot.fails > 0) result.still.push(`create:${name}`);
-      if (before?.state === "deleting") deletes.push(slot);
-      else mark(slot, "deleting");
+      if (before?.state === "deleting") {
+        deletes.push(slot);
+      } else {
+        // The id of a slot that was asked for is the run's, not a server's.
+        if (slot.state === "asked") slot.id = undefined;
+        mark(slot, "deleting");
+      }
       continue;
     }
     if (left && wanted === undefined) {
@@ -627,10 +638,11 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     }
     if (before !== undefined && HAS_SERVER.includes(before.state)) {
       // Only a server that this program deleted is gone at once: a list of another project is empty too.
-      const vanished = before.state !== "deleting" || unlisted === "unsure";
-      if (!vanished && !left) {
+      const deleted = before.state === "deleting" && unlisted !== "unsure";
+      if (deleted && !left) {
         result.notes.push({ action: "server-deleted", reason: `Deleted the server of ${name}.` });
       }
+      const vanished = !deleted || lateServer(before);
       slot.until = freeAgain(slot, vanished);
       slot.state = vanished ? "unsure" : "waiting";
       slot.since = now;
@@ -644,8 +656,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
     if (slot.state === "asked") {
       if (slot.fails > 0) result.still.push(`create:${name}`);
       const mine = slot.id === run;
-      const unseen =
-        now !== undefined && slot.since !== undefined && now - slot.since >= UNSEEN_SEC;
+      const within = wanted?.remove === true ? VANISHED_SEC : UNSEEN_SEC;
+      const unseen = now !== undefined && slot.since !== undefined && now - slot.since >= within;
       slot.since ??= now;
       if (wanted === undefined || !(mine || unseen)) continue;
       if (own !== undefined && asks) {
@@ -698,8 +710,8 @@ export async function runPoolRound(input: PoolRoundInput): Promise<PoolRoundResu
         continue;
       }
       result.notes.push({ action: "server-deleted", reason: `Deleted the server of ${name}.` });
-      slot.until = freeAgain(slot, false);
-      slot.state = "waiting";
+      slot.until = freeAgain(slot, lateServer(slot));
+      slot.state = lateServer(slot) ? "unsure" : "waiting";
       slot.since = now;
     } catch (error) {
       refuse(

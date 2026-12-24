@@ -49,6 +49,9 @@ interface Cloud {
   ips: { id: number; name: string; labels: Record<string, string>; assignee: number | null }[];
   /** Its answer to every request of that method, instead of doing it. */
   refuses: Record<string, { status: number; code: string; message: string }>;
+  /** Every create of a server gets no answer, and the server is there so many seconds later. */
+  late?: number;
+  coming: { at: number; made: Cloud["servers"][number] }[];
   /** Seconds from a create to a server that runs. */
   runsAfter: number;
   answersAfter: number;
@@ -78,7 +81,16 @@ const fresh = (root) => {
   mkdirSync(root + "/srv/apps/shop", { recursive: true });
   writeFileSync(root + "/state/images", "");
 };
+const arrive = (cloud, made) => {
+  const copy = made.labels["opscrew-copy"];
+  cloud.servers.push(made);
+  fresh(cloud.roots[copy]);
+  writeFileSync(S + "/up-from-" + copy, String(now() + cloud.answersAfter));
+  log("cloud: made " + copy);
+};
 function reply(cloud, method, path, body) {
+  for (const { at, made } of cloud.coming) if (now() >= at) arrive(cloud, made);
+  cloud.coming = cloud.coming.filter(({ at }) => now() < at);
   const no = cloud.refuses[method];
   if (no !== undefined) return [no.status, { error: { code: no.code, message: no.message } }];
   const [kind, id] = path.split("/");
@@ -93,12 +105,12 @@ function reply(cloud, method, path, body) {
       return [201, { primary_ip: address(cloud.ips.at(-1)) }];
     }
     const made = { id: cloud.ids, name: body.name, labels: body.labels, created: now() };
-    const copy = body.labels["opscrew-copy"];
-    cloud.servers.push(made);
+    if (cloud.late !== undefined) {
+      cloud.coming.push({ at: now() + cloud.late, made });
+      return [504, { error: { code: "timeout", message: "no answer in time" } }];
+    }
     for (const ip of cloud.ips) if (ip.id === body.public_net.ipv4) ip.assignee = made.id;
-    fresh(cloud.roots[copy]);
-    writeFileSync(S + "/up-from-" + copy, String(now() + cloud.answersAfter));
-    log("cloud: made " + copy);
+    arrive(cloud, made);
     return [201, { server: server(cloud, made) }];
   }
   if (kind === "servers") {
@@ -157,6 +169,7 @@ export class OnDemandApp {
       servers: [],
       ips: [],
       refuses: {},
+      coming: [],
       runsAfter: RUNS_AFTER_SEC,
       answersAfter: ANSWERS_AFTER_SEC,
       roots: Object.fromEntries(

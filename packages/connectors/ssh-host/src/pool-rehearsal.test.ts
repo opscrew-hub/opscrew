@@ -337,6 +337,23 @@ describe.runIf(SH_AVAILABLE)("the rehearsal on app", () => {
   );
 
   it(
+    "deletes a server that comes after its create got no answer and its address was deleted",
+    () => {
+      const { app, step } = web();
+      app.cloud = { ...app.cloud, late: 200 };
+      const calls = app.calls(() => {
+        const result = app.run(step);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("Nothing of it is left at your provider");
+      });
+      expect(calls).toEqual(["cloud: made web-9", "cloud: deleted web-9"]);
+      app.minutes(10);
+      expect(rest(app)).toEqual(NOTHING);
+    },
+    SLOW,
+  );
+
+  it(
     "names a server that can't be deleted, and app goes on until it is",
     () => {
       const { app, step } = web();
