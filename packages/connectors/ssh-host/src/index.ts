@@ -737,11 +737,13 @@ export {
   POOL_SLOTS_FILE,
   POOL_WANTED_FILE,
   poolControllerStep,
+  poolDropInPath,
   poolRecipePath,
   poolRecipeText,
   poolTimer,
   renderPoolScript,
 } from "./pool-controller";
+export { hasPoolProgram, planPoolRemoval } from "./pool-removal";
 export {
   ColdRestoreIdentitySchema,
   coldPostgresWriterCheck,

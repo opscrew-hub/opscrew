@@ -1,0 +1,356 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell, not JavaScript templates.
+/**
+ * Taking an app's servers on demand and their program away (feature 100, T10021; ADR 0042, amendment
+ * of 2026-12-23, points 6 and 15).
+ *
+ * The program that made the servers deletes them, since it has the credential and the provider's list.
+ * This step stops their copies, tells the program that the pool goes (`remove 1` in `pool.wanted`), runs
+ * it until the list is empty, and only then removes the credential and the program. When something is
+ * left it fails and removes nothing: the program goes on by itself, and the same step finishes later.
+ */
+import { OpsCrewError } from "@opscrew/core";
+import { z } from "zod";
+import { RESTORE_SCALED_FN, WEB_COPIES_AWK } from "./autoscale";
+import { ALERT_LINE, WORKERS_TABLE_AWK } from "./autoscale-workers";
+import { APPS_DIR } from "./constants";
+import { controllerRunFile } from "./controller-run";
+import { CRASH_LOOP_USER } from "./crash-loop";
+import type { AutoscaleFacts } from "./facts";
+import {
+  controllersDir,
+  POOL_CONTROLLER_PROGRAM,
+  POOL_CONTROLLER_SCRIPT,
+  POOL_FREE_FN,
+  POOL_LOCK_FILE,
+  POOL_NAMES_SED,
+  POOL_SERVICE_UNIT,
+  POOL_SLOTS_FILE,
+  POOL_TIMER_UNIT,
+  POOL_WANTED_FILE,
+  poolCredentialsDir,
+  poolDropInPath,
+  poolRecipePath,
+  poolTimer,
+} from "./pool-controller";
+import { buildScript } from "./shell";
+import type { StepScripts } from "./steps";
+import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep } from "./types";
+
+/** How long the step waits for the provider's list to be empty. */
+const EMPTY_WITHIN_SEC = 600;
+/** The longest it waits for a worker's copy to end its job. */
+const JOB_WITHIN_SEC = 600;
+
+const SHARED_FILES = [
+  POOL_CONTROLLER_SCRIPT,
+  POOL_CONTROLLER_PROGRAM,
+  POOL_SERVICE_UNIT,
+  POOL_TIMER_UNIT,
+];
+
+const PoolRemovalParamsSchema = z.strictObject({
+  remove: z.literal(true),
+  /** Absent for shared files that no app uses any more. */
+  app: AppNameSchema.optional(),
+  /** The script, the program and the units go too: no other app has a pool here. */
+  shared: z.boolean(),
+});
+
+/** Whether `app` has the program that makes and deletes servers on demand. */
+export function hasPoolProgram(facts: AutoscaleFacts | undefined, app: string): boolean {
+  return facts?.pool?.files[poolDropInPath(app)] !== undefined;
+}
+
+/** The step that takes `app`'s servers on demand away, or undefined when nothing of a pool is there. */
+export function poolRemovalStep(
+  facts: AutoscaleFacts | undefined,
+  app: string,
+): HostStep | undefined {
+  const pool = facts?.pool;
+  if (pool === undefined) return undefined;
+  const program = hasPoolProgram(facts, app) || pool.files[poolRecipePath(app)] !== undefined;
+  const token = pool.tokens?.includes(app) === true;
+  if (!program && !token && pool.timers[app] !== true) return undefined;
+  const drop = poolDropInPath(app);
+  const others = Object.keys(pool.files).some(
+    (path) => path !== drop && path.endsWith(".service.d/recipe.conf"),
+  );
+  const names = pool.recipes?.[app]?.slots ?? [];
+  return {
+    id: "pool",
+    title: program
+      ? `Delete ${app}'s servers on demand and remove the program that makes them`
+      : `Delete the credential of ${app}'s on-demand pool from app`,
+    scope: "app",
+    state: "change",
+    reason: program
+      ? `Stops the copies on the servers made on demand${names.length === 0 ? "" : ` (at most ${names.join(", ")})`}, has the program delete every server, address and disk of the pool at the provider, and waits until the provider's list is empty. Only then it removes the program, its timer and the pool's credential. If anything is left, they stay and the program goes on trying.`
+      : "An earlier version of OpsCrew put it there. No server was made with it, and nothing uses it.",
+    params: { remove: true, app, shared: program && !others },
+  };
+}
+
+/** The step that removes the shared files when no app has a pool; undefined when none is there. */
+export function poolUndoStep(facts: AutoscaleFacts | undefined): HostStep | undefined {
+  const paths = Object.keys(facts?.pool?.files ?? {});
+  if (paths.some((path) => !SHARED_FILES.includes(path)) || paths.length === 0) return undefined;
+  return {
+    id: "pool",
+    title: "Remove leftover files of the program for servers on demand",
+    scope: "shared",
+    state: "change",
+    reason: "No app on this server has servers on demand any more.",
+    params: { remove: true, shared: true },
+  };
+}
+
+/** The host plan of {@link poolRemovalStep}: a plan of its own, as nothing else may go before it. */
+export function planPoolRemoval(options: {
+  app: string;
+  facts: AutoscaleFacts | undefined;
+}): HostPlan | undefined {
+  const step = poolRemovalStep(options.facts, AppNameSchema.parse(options.app));
+  if (step === undefined) return undefined;
+  return {
+    schemaVersion: HOST_PLAN_SCHEMA_VERSION,
+    purpose: "setup",
+    app: options.app,
+    findings: [],
+    steps: [step],
+  };
+}
+
+const FAIL_FN = `fail() { echo "$1" >&2; exit "\${2:-1}"; }\n`;
+
+/**
+ * Takes the created copies out of the traffic and stops them, before their servers are deleted. A
+ * server that doesn't answer is said and stops nothing: it goes in any case.
+ */
+const STOP_CREATED_FN = `in_pool() { printf '%s\\n' "$POOL_NAMES" | grep -qxF "$1"; }
+as_deploy() {
+  if command -v runuser >/dev/null 2>&1 && id ${CRASH_LOOP_USER} >/dev/null 2>&1; then runuser -u ${CRASH_LOOP_USER} -- "$@"; else "$@"; fi
+}
+recipe_number() { # name
+  _rn=$(sed -n "s/^  \\"$1\\": \\([0-9][0-9]*\\),\\{0,1\\}$/\\1/p" "$recipe" | head -n 1)
+  echo "\${_rn:-0}"
+}
+leave_traffic() { # false when a deploy keeps the app's lock
+  _lt_file="$ctrl/active-copies" _lt_lock="$APPS_DIR/$APP/.start.lock" _lt_found=no
+  if [ ! -f "$_lt_file" ] || [ -L "$_lt_file" ] || [ -L "$_lt_lock" ]; then return 0; fi
+  while read -r _lt_s; do if in_pool "$_lt_s"; then _lt_found=yes; fi; done < "$_lt_file"
+  if [ "$_lt_found" = no ]; then return 0; fi
+  if [ ! -e "$_lt_lock" ]; then
+    : >> "$_lt_lock"
+    chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$_lt_lock"
+  fi
+  exec 9< "$_lt_lock"
+  if ! flock -w 240 9; then exec 9<&-; return 1; fi
+  _lt_kept=$(while read -r _lt_s; do if ! in_pool "$_lt_s"; then printf '%s\\n' "$_lt_s"; fi; done < "$_lt_file")
+  # Written in place: it stays the deploy user's.
+  printf '%s' "\${_lt_kept:+$_lt_kept
+}" > "$_lt_file"
+  if [ ! -f "$ctrl/start.sh" ] || [ -L "$ctrl/start.sh" ] || ! as_deploy env OPSCREW_CONTROLLER_LOCKED=1 sh "$ctrl/start.sh" upstreams >/dev/null 2>&1 9<&-; then
+    note "The web copies on servers made on demand couldn't be taken out of the traffic first, so a few requests may have failed when they stopped."
+  fi
+  exec 9<&-
+  _lt_wait=$(( $(recipe_number drainSeconds) + 2 * $(recipe_number healthCheckIntervalSeconds) ))
+  if [ "$_lt_wait" -gt 120 ]; then _lt_wait=120; fi
+  sleep "$_lt_wait"
+}
+not_stopped() { # what, server, exit code
+  note "$1 on $2 couldn't be stopped first: $(why_not "$3"). Its server is deleted all the same."
+}
+stop_created() {
+  _sc_longest=0 _sc_wait=''
+  for _sc_s in $(awk '${WEB_COPIES_AWK}' "$recipe" | cut -d ' ' -f 1); do
+    if ! has_server "$_sc_s"; then continue; fi
+    _sc_code=0
+    worker_command "$_sc_s" stop || _sc_code=$?
+    if [ "$_sc_code" != 0 ] && ! app_missing; then not_stopped "The web copy" "$_sc_s" "$_sc_code"; fi
+  done
+  for _sc_w in $(worker_names "$recipe"); do
+    if [ "$_sc_w" = invalid ]; then continue; fi
+    for _sc_s in $(worker_servers "$recipe" "$_sc_w"); do
+      if ! has_server "$_sc_s"; then continue; fi
+      _sc_code=0
+      worker_command "$_sc_s" "worker-stop $_sc_w" || _sc_code=$?
+      if [ "$_sc_code" = 0 ]; then
+        _sc_wait="$_sc_wait $_sc_w/$_sc_s"
+        _sc_grace=$(awk '${WORKERS_TABLE_AWK}' "$recipe" | TARGET="$_sc_w" awk '$1 == ENVIRON["TARGET"] { print $9; exit }')
+        if [ "\${_sc_grace:-0}" -gt "$_sc_longest" ]; then _sc_longest=$_sc_grace; fi
+      elif ! app_missing; then
+        not_stopped "The copy of worker $_sc_w" "$_sc_s" "$_sc_code"
+      fi
+    done
+  done
+  # A worker ends its job within its grace period.
+  if [ "$_sc_longest" -gt ${JOB_WITHIN_SEC} ]; then _sc_longest=${JOB_WITHIN_SEC}; fi
+  _sc_until=$(( $(date -u +%s) + _sc_longest + 30 ))
+  while [ -n "$_sc_wait" ]; do
+    _sc_left=''
+    for _sc_one in $_sc_wait; do
+      _sc_code=0
+      worker_command "\${_sc_one#*/}" "worker-status \${_sc_one%/*}" || _sc_code=$?
+      case "$_sc_code $WC_OUT" in "0 "*'"running":0,'*) ;; *) _sc_left="$_sc_left $_sc_one" ;; esac
+    done
+    _sc_wait=$_sc_left
+    if [ -z "$_sc_wait" ]; then break; fi
+    if [ "$(date -u +%s)" -ge "$_sc_until" ]; then
+      note "These workers' copies hadn't ended their jobs in time, and their servers are deleted all the same:$_sc_wait."
+      break
+    fi
+    sleep 5
+  done
+}
+`;
+
+/** The scripts of the `pool` step that removes it. */
+export function poolRemovalStepScripts(step: HostStep): StepScripts {
+  const parsed = PoolRemovalParamsSchema.safeParse(step.params);
+  if (!parsed.success) {
+    throw new OpsCrewError("INVALID_INPUT", 'The "pool" removal step is invalid.');
+  }
+  const { app, shared } = parsed.data;
+  const sharedParams = { SHARED: shared ? "yes" : "no", SHARED_FILES: SHARED_FILES.join(" ") };
+  if (app === undefined) return sharedFilesScripts(sharedParams);
+  const ctrl = controllersDir(app);
+  const params = {
+    ...sharedParams,
+    APP: app,
+    APPS_DIR,
+    TOKEN_DIR: poolCredentialsDir(app),
+    DROPIN_FILE: poolDropInPath(app),
+    POOL_RECIPE: poolRecipePath(app),
+    WANTED_FILE: `${ctrl}/${POOL_WANTED_FILE}`,
+    SLOTS_FILE: `${ctrl}/${POOL_SLOTS_FILE}`,
+    TIMER_NAME: poolTimer(app),
+    SERVICE_NAME: `opscrew-pool@${app}.service`,
+    SCALING_TIMER: `opscrew-autoscale@${app}.timer`,
+    SCALING_SERVICE: `opscrew-autoscale@${app}.service`,
+  };
+  return {
+    check: buildScript(
+      "pool.remove.check",
+      params,
+      `left=no
+if [ -e "$DROPIN_FILE" ] || [ -e "$POOL_RECIPE" ] || [ -e "$TOKEN_DIR" ]; then left=yes; fi
+if systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null || systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then left=yes; fi
+if [ "$SHARED" = yes ]; then for f in $SHARED_FILES; do if [ -e "$f" ]; then left=yes; fi; done; fi
+if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
+    ),
+    apply: buildScript(
+      "pool.remove.apply",
+      params,
+      `${FAIL_FN}${RESTORE_SCALED_FN}${POOL_FREE_FN}${STOP_CREATED_FN}use_recipe "$APP"
+[ ! -L "$ctrl" ] || fail "$ctrl must not be a symlink."
+timer_was=stopped
+if systemctl is-active --quiet "$SCALING_TIMER" 2>/dev/null; then timer_was=active; fi
+scale_again() { if [ "$timer_was" = active ]; then systemctl start "$SCALING_TIMER" 2>/dev/null || true; fi; }
+has_server() { # a slot that has, or may have, a server
+  awk -v name="$1" '$1 == name && $2 != "none" && $2 != "waiting" && $2 != "asked" { found = 1 } END { exit !found }' "$SLOTS_FILE" 2>/dev/null
+}
+if [ ! -e "$DROPIN_FILE" ]; then
+  # Without its program nothing here can look at the provider or delete anything.
+  if [ -e "$SLOTS_FILE" ] && ! pool_free "$SLOTS_FILE"; then
+    fail "The program for servers on demand isn't on app any more, but .controllers/${POOL_SLOTS_FILE} says that servers may exist. Nothing was removed. Put the pool back in the plan and run provision, then remove it again"
+  fi
+else
+  systemctl stop "$SCALING_TIMER" 2>/dev/null || true
+  # A run in progress would still ask for servers.
+  systemctl stop "$SCALING_SERVICE" 2>/dev/null || true
+  POOL_NAMES=$({ ${POOL_NAMES_SED} "$POOL_RECIPE" 2>/dev/null; sed -n 's/^\\([a-z][a-z0-9-]*\\) [a-z]* .*$/\\1/p' "$SLOTS_FILE" 2>/dev/null; } | sort -u)
+  if [ -f "$recipe" ] && [ ! -L "$recipe" ]; then
+    if ! leave_traffic; then
+      scale_again
+      fail "A deploy, a snapshot or another command is at work on app, so no server was deleted. Nothing was changed. Try again in a few minutes"
+    fi
+    if [ -f "$key" ] && [ ! -L "$key" ] && [ -f "$kh" ] && [ ! -L "$kh" ]; then stop_created; fi
+  fi
+  tmp=$(mktemp "$ctrl/.wanted.XXXXXX")
+  printf 'remove 1\\nend\\n' > "$tmp"
+  chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp"
+  chmod 0640 "$tmp"
+  mv -f "$tmp" "$WANTED_FILE"
+  empty=no
+  until=$(( $(date -u +%s) + ${EMPTY_WITHIN_SEC} ))
+  while :; do
+    # Only what this run writes says how it is now: without the provider's list the file stays as it was.
+    if [ -f "$SLOTS_FILE" ] && [ ! -L "$SLOTS_FILE" ]; then touch -t 197001020000 "$SLOTS_FILE"; fi
+    timeout 900 systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
+    written=$(stat -c %Y "$SLOTS_FILE" 2>/dev/null) || written=0
+    if [ "$written" -gt 1000000 ] && pool_free "$SLOTS_FILE"; then empty=yes; break; fi
+    if [ "$(date -u +%s)" -ge "$until" ]; then break; fi
+    sleep 10
+  done
+  if [ "$empty" = no ]; then
+    scale_again
+    left=$(awk 'NR > 1 && $0 != "end" && $2 != "none" && $2 != "waiting" { printf "%s%s", sep, $1; sep = ", " }' "$SLOTS_FILE" 2>/dev/null) || left=''
+    why=$(sed -n 's/^[0-9]* [^ ]* [^ ]* //p' "$ctrl/pool.trouble" 2>/dev/null | head -n 2 | tr '\\n' ' ') || why=''
+    if [ -z "$why" ]; then
+      why=$(grep '"controller":"pool"' "$ctrl/actions.log" 2>/dev/null | tail -n 1 | sed -n '/"alertOwner":true/s/^.*"reason":"\\(.*\\)","holder":.*$/\\1/p') || why=''
+    fi
+    fail "The servers on demand aren't all gone\${left:+: $left}. \${why:+$why }Their program and credential stay on app, and it goes on deleting them every minute"
+  fi
+fi
+systemctl disable --now --quiet "$TIMER_NAME" 2>/dev/null || true
+systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+docker rm -f "opscrew-pool-$APP" >/dev/null 2>&1 || true
+rm -rf "$(dirname "$DROPIN_FILE")" "$TOKEN_DIR"
+rm -f "$POOL_RECIPE" "$ctrl/${controllerRunFile("pool")}" "$ctrl/pool.alerted" "$ctrl/pool.trouble" "$ctrl/${POOL_LOCK_FILE}"
+# A paid hour that isn't over counts for a pool that comes back. \`remove 1\` stays, so that a scaling
+# controller that isn't replaced yet asks for nothing.
+if ! grep -q ' waiting ' "$SLOTS_FILE" 2>/dev/null; then rm -f "$SLOTS_FILE"; fi
+if [ "$SHARED" = yes ]; then rm -f $SHARED_FILES; fi
+systemctl daemon-reload 2>/dev/null || true
+# No later run would close its open alert.
+if [ -f "$ctrl/actions.log" ] && [ ! -L "$ctrl/actions.log" ]; then
+  last=$(tail -n 200 "$ctrl/actions.log" | grep '"controller":"pool"' | tail -n 1) || last=''
+  case "$last" in ${ALERT_LINE})
+    hash=$(printf '%s\\n' "$last" | sed -n 's/^.*"recipeHash":"\\([0-9a-f]*\\)".*$/\\1/p')
+    printf '{"time":"%s","controller":"pool","recipeHash":"%s","action":"resolved","reason":"The app has no servers on demand any more: every one is deleted.","holder":"host-plan","alertOwner":false}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hash" >> "$ctrl/actions.log" ;;
+  esac
+fi
+scale_again`,
+    ),
+    verify: buildScript(
+      "pool.remove.verify",
+      params,
+      `${FAIL_FN}for f in "$DROPIN_FILE" "$POOL_RECIPE" "$TOKEN_DIR"; do
+  [ ! -e "$f" ] || fail "$f still exists." 5
+done
+if systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then fail "$TIMER_NAME is still active." 5; fi
+if [ "$SHARED" = yes ]; then for f in $SHARED_FILES; do [ ! -e "$f" ] || fail "$f still exists." 5; done; fi`,
+    ),
+    doing: `deleting ${app}'s servers on demand`,
+    // The drain, the longest job, the wait for an empty list and one last run of the program.
+    timeoutMs: (240 + 120 + JOB_WITHIN_SEC + EMPTY_WITHIN_SEC + 900) * 1000,
+  };
+}
+
+function sharedFilesScripts(params: { SHARED: string; SHARED_FILES: string }): StepScripts {
+  return {
+    check: buildScript(
+      "pool.undo.check",
+      params,
+      `left=no
+for f in $SHARED_FILES; do if [ -e "$f" ]; then left=yes; fi; done
+if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
+    ),
+    apply: buildScript(
+      "pool.undo.apply",
+      params,
+      `${FAIL_FN}for d in /etc/systemd/system/opscrew-pool@*.service.d; do
+  [ ! -e "$d" ] || fail "An app on this server still has servers on demand ($d). Remove that app first."
+done
+rm -f $SHARED_FILES
+systemctl daemon-reload 2>/dev/null || true`,
+    ),
+    verify: buildScript(
+      "pool.undo.verify",
+      params,
+      `${FAIL_FN}for f in $SHARED_FILES; do [ ! -e "$f" ] || fail "$f still exists." 5; done`,
+    ),
+    doing: "removing the files of the program for servers on demand",
+    timeoutMs: 60_000,
+  };
+}
