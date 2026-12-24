@@ -232,6 +232,8 @@ describe.skipIf(!SH_AVAILABLE)("a snapshot by hand in the user's Portainer", () 
     expect(kafka.state).toBe("running");
     expect(world.volume().has(STOPPED)).toBe(false);
 
+    // The test clock stands still, so the next snapshot gets the same id.
+    world.volume().clear();
     kafka.state = "exited";
     await take(world);
     expect(kafka.state).toBe("exited");

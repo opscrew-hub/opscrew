@@ -233,7 +233,7 @@ describe.skipIf(!SH_AVAILABLE)("what OpsCrew stopped in the user's Portainer (#5
 
   it("starts a queue's Valkey that a failed put-back left stopped, which its copy needs running", async () => {
     const world = await portainerWorld(
-      stagingPlan([{ kind: "valkey", name: "cache", mode: "queue" }], {
+      stagingPlan([{ kind: "valkey", name: "cache", options: { mode: "queue" } }], {
         base: portainerPlan({ deployed: true }),
       }),
     );
