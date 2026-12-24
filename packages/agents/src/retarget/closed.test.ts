@@ -14,6 +14,9 @@ import { switchStep } from "./switch";
 import { maintenanceWindow } from "./window";
 
 const WINDOW = "Maintenance window";
+/** What a refused switch says once visitors are sent to the new side already. */
+const LED = "already point at";
+const LED_BY_HAND = "You confirmed that visitors go to";
 
 /** Approves everything; the app closes on the old side while the request titled `title` waits. */
 function closeDuring(h: Pick<MoveHarness, "handler" | "hosts">, title: string): void {
@@ -29,6 +32,17 @@ function closeOnceStopped(h: Pick<MoveHarness, "hosts">): void {
     if (host === OLD_IPV4 && op === "stop app") h.hosts.host(OLD_IPV4).closed = true;
     return undefined;
   };
+}
+
+/** The old server's next `count` answers to whether the app is closed there never come. */
+function missAnswers(h: Pick<MoveHarness, "hosts">, count: number): () => number {
+  let left = count;
+  h.hosts.fail = (host, op) => {
+    if (host !== OLD_IPV4 || op !== "closed?" || left === 0) return undefined;
+    left--;
+    return new Error("ssh: connection timed out");
+  };
+  return () => left;
 }
 
 /** What changed on the two servers since the last approval of `h`. */
@@ -131,6 +145,35 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
     expect(h.hosts.host(OLD_IPV4).app).toBe(true);
   });
 
+  it("starts nothing on the way back when it closes after that look", async () => {
+    const h = await pairHarness("hetzner", "digitalocean", { cache: true });
+    h.hosts.fail = (host, op) => {
+      if (host === OLD_IPV4 && op.startsWith("start db")) h.hosts.host(OLD_IPV4).closed = true;
+      return undefined;
+    };
+    h.handler.answer = (request) => {
+      if (request.title.startsWith(WINDOW)) {
+        h.hosts.docker(NEW_IPV4).fail("PUT", /\/archive/, 500, "no space left on device");
+      }
+      return true;
+    };
+    const error = await caught(maintenanceWindow(h.session, { allowDowntime: true }));
+    expect(error.message).toContain("still closed for maintenance");
+    expect(error.message).not.toContain("runs again");
+    expect(h.hosts.host(OLD_IPV4).app).toBe(false);
+    expect(moveOf(h.session).oldAppStoppedAt).toBeUndefined();
+  });
+
+  it("starts the app on the way back after two missed answers", async () => {
+    const h = await moveHarness();
+    crashAfter(h, "migrated");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const left = missAnswers(h, 2);
+    expect(await abort(h)).toMatchObject({ step: "aborted" });
+    expect(left()).toBe(0);
+    expect(h.hosts.host(OLD_IPV4).app).toBe(true);
+  });
+
   it.each(["migrated", "deployed"])(
     "an abort after %s finishes, leaves a closed app closed and says how it opens",
     async (step) => {
@@ -163,6 +206,7 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
       const error = await caught(run(h));
       expect(error.message).toContain("closed for maintenance");
       expect(error.message).not.toContain("runs again");
+      expect(error.message).not.toContain(LED);
       expect(error.message).not.toContain("may already point");
       expect(error.hint).toContain("opscrew maintenance off");
       expect(h.engine.dnsServer()?.ipv4).toBe(OLD_IPV4);
@@ -181,7 +225,27 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
       h.hosts.host(OLD_IPV4).closed = true;
       const error = await caught(run(h));
       expect(error.message).toContain("closed for maintenance");
+      expect(error.message).toContain(LED);
+      expect(error.message).toMatch(/`opscrew retarget` completes the switch.*--abort/);
+      expect(error.hint).toMatch(/opscrew maintenance off.*opscrew retarget.*--abort/);
       expect((await moveOnDisk(h))?.step).toBe("deployed");
+    });
+
+    it("asks again after a missed answer, so a closed app stays closed", async () => {
+      const h = await moveHarness({ postgres: false });
+      let left = () => 2;
+      h.handler.answer = (request) => {
+        if (request.title.includes("2 to update")) {
+          h.hosts.host(OLD_IPV4).closed = true;
+          left = missAnswers(h, 2);
+        }
+        return true;
+      };
+      const error = await caught(run(h));
+      expect(error.message).toContain("closed for maintenance");
+      expect(left()).toBe(0);
+      expect(h.engine.dnsServer()?.ipv4).toBe(OLD_IPV4);
+      expect(h.reporter.text()).not.toContain("did not say");
     });
 
     it("made by hand records nothing and starts no web server there", async () => {
@@ -189,6 +253,9 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
       closeDuring(h, "Switch ");
       const error = await caught(run(h));
       expect(error.message).toContain("closed for maintenance");
+      expect(error.message).toContain(LED_BY_HAND);
+      expect(error.message).toContain("point the records back at");
+      expect(error.hint).toMatch(/opscrew maintenance off.*opscrew retarget.*--abort/);
       expect((await moveOnDisk(h))?.step).toBe("deployed");
       expect(h.hosts.host(h.newServer.ipv4).caddy).toBe(false);
     });
@@ -238,7 +305,9 @@ describe.skipIf(!findExecutable("git"))("a move of an app that closes meanwhile 
         retarget: { ...moveOf(h.session), step: "migrated" },
       };
       h.hosts.host(OLD_IPV4).closed = true;
-      expect((await caught(switchStep(h.session, {}))).message).toContain("closed for maintenance");
+      const again = await caught(switchStep(h.session, {}));
+      expect(again.message).toContain("closed for maintenance");
+      expect(again.message).toContain(LED);
       expect(moveOf(h.session).step).toBe("deployed");
     });
   });

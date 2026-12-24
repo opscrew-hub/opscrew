@@ -161,7 +161,7 @@ describe("runMove", () => {
       expect.stringContaining(
         "docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
       ),
-      "docker compose up -d app",
+      "if [ -f .maintenance ]; then exit 79; fi && docker compose up -d app",
       expect.stringContaining("wget"),
       "cat /srv/apps/shop/app.env",
       "docker compose stop db",
@@ -867,6 +867,134 @@ describe("runMove", () => {
       expect(app.running.has("db")).toBe(true);
       expect(app.env).toBe(`${w.env.before}\n`);
       expect((await planOnDisk(w)).move?.step).toBe("deployed");
+    });
+  });
+
+  describe("an app that closes, or a server that doesn't say so, right before a start (107)", () => {
+    /** Runs `then` on the app's server after its first command that matches `when`. */
+    function after(w: Awaited<ReturnType<typeof moveWorld>>, when: RegExp, then: () => void) {
+      const { app } = w.servers;
+      const run = app.run.bind(app);
+      let armed = true;
+      app.run = async (command, options) => {
+        const result = await run(command, options);
+        if (armed && when.test(command)) {
+          armed = false;
+          then();
+        }
+        return result;
+      };
+    }
+    const failed = async (w: Awaited<ReturnType<typeof moveWorld>>) =>
+      (await runMove(w.deps, { plan: w.plan, services: w.services }).catch(
+        (e: unknown) => e,
+      )) as OpsCrewError;
+    const LOOK = /OPSCREW-CLOSED-PRESENT/;
+
+    it("goes back, closed, when it closes after the last look", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      after(w, /cat > \/srv\/apps\/shop\/app\.env/, () => {
+        app.closed = true;
+      });
+      const error = await failed(w);
+      expect(error.message).toContain("still closed for maintenance");
+      expect(error.message).not.toContain("does not go back");
+      expect(error.hint).toContain("opscrew maintenance off");
+      expect(app.running.has("app")).toBe(false);
+      expect(app.env).toBe(`${w.env.before}\n`);
+      expect((await planOnDisk(w)).move?.step).toBe("deployed");
+    });
+
+    it("stays closed when it closes while a failed window goes back", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      w.servers.data.fail = /pg_restore/;
+      after(w, /docker compose stop app/, () => {
+        let looks = 0;
+        const run = app.run.bind(app);
+        app.run = async (command, options) => {
+          const result = await run(command, options);
+          if (LOOK.test(command) && ++looks === 1) app.closed = true;
+          return result;
+        };
+      });
+      const error = await failed(w);
+      expect(error.message).toContain("still closed for maintenance");
+      expect(error.message).not.toContain("runs again");
+      expect(app.running.has("app")).toBe(false);
+    });
+
+    it("does not finish an interrupted window's switch, and says how it opens", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      app.env = w.env.after;
+      app.running.delete("app");
+      w.answers.onAsk = () =>
+        after(w, LOOK, () => {
+          app.closed = true;
+        });
+      const error = await failed(w);
+      expect(error.message).toContain("closed for maintenance");
+      expect(error.hint).toContain("opscrew maintenance off");
+      expect(app.running.has("app")).toBe(false);
+      expect(app.env).toBe(w.env.after);
+    });
+
+    it("does not start it on the old copy before a repeated window", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      app.running.delete("app");
+      after(w, /ps --status running/, () => {
+        app.closed = true;
+      });
+      expect(await failed(w)).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("closed for maintenance"),
+        hint: expect.stringContaining("opscrew maintenance off"),
+      });
+      expect(app.running.has("app")).toBe(false);
+      expect(w.handler.requests).toEqual([]);
+    });
+
+    it("begins no window when the server doesn't say whether it is closed", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      w.servers.app.fail = LOOK;
+      const error = await failed(w);
+      expect(error.message).toContain("did not say whether the app is closed for maintenance");
+      expect(error.message).toContain("Nothing was changed");
+      expect(w.handler.requests).toEqual([]);
+      expect(w.servers.app.running.has("app")).toBe(true);
+    });
+
+    it("fails the window when the server doesn't say so before the switch, and goes back", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      after(w, /docker compose stop app/, () => {
+        app.fail = LOOK;
+      });
+      const error = await failed(w);
+      expect(error.message).toContain("did not say whether the app is closed for maintenance");
+      expect(error.message).toContain("runs again on the old copy");
+      expect(app.running.has("app")).toBe(true);
+      expect(app.env).toBe(w.env.before);
+    });
+
+    it("asks again after a missed answer", async () => {
+      const w = await moveWorld({ step: "deployed" });
+      const { app } = w.servers;
+      const run = app.run.bind(app);
+      let missed = 0;
+      app.run = async (command, options) => {
+        if (LOOK.test(command) && missed < 2) {
+          missed++;
+          throw new Error("ssh: connection timed out");
+        }
+        return run(command, options);
+      };
+      const plan = await runMove(w.deps, { plan: w.plan, services: w.services });
+      expect(plan.move?.step).toBe("switched");
+      expect(missed).toBe(2);
     });
   });
 

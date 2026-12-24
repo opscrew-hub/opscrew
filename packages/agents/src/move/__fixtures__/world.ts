@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
-import { NodeCommandRunner } from "@opscrew/core";
+import { closedTest, NodeCommandRunner } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, type Move } from "@opscrew/plan-schema";
 import { selfHostedServices } from "../../design/sizing";
 import { allocateNetwork, type NetworkHostFacts } from "../../network";
@@ -120,6 +120,9 @@ export class FakeServer implements RemoteExec {
     }
     const started = match(/docker compose up -d (.+)$/);
     if (started !== undefined) {
+      if (this.closed && command.includes(closedTest())) {
+        return { exitCode: 79, stdout: "", stderr: "" };
+      }
       for (const name of started.split(" ")) this.running.add(name);
       return ok();
     }

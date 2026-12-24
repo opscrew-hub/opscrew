@@ -41,6 +41,7 @@ import type {
 import {
   ApprovalGate,
   CostLedger,
+  closedTest,
   MemoryApprovalStore,
   MemoryAuditLog,
   ProjectStateStore,
@@ -1384,6 +1385,9 @@ export class FakeHosts {
         h.app = false;
         return ok();
       case "start app":
+        if (h.closed === true && command.includes(closedTest())) {
+          return { exitCode: 79, stdout: "", stderr: "" };
+        }
         if (!command.includes("--no-deps")) {
           this.#compose(ip, "start", this.needs.get(ip) ?? []);
         }
