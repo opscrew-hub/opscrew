@@ -502,10 +502,15 @@ describe("Cloudflare's ranges for target.sharedWeb (feature 108, FR-10804)", () 
   it("stop the render when they can't be read, and never open the ports instead", async () => {
     const plan = botPlan({ sharedWeb: "cloudflare" });
     const empty = { ipv4_cidrs: [], ipv6_cidrs: [] };
+    const ok = (result: object) =>
+      Response.json({ success: true, errors: [], messages: [], result });
     for (const answer of [
       () =>
         Response.json({ success: false, errors: [], messages: [], result: null }, { status: 403 }),
-      () => Response.json({ success: true, errors: [], messages: [], result: empty }),
+      () => ok(empty),
+      // One family missing would leave its rule open or gone.
+      () => ok({ ...RANGES, ipv6_cidrs: [] }),
+      () => ok({ ...RANGES, ipv4_cidrs: [] }),
     ]) {
       const { deps } = await depsWith(answer);
       const error = await deploymentRenderContext(deps, inputFor(plan)).then(

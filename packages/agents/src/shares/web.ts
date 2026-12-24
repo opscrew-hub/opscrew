@@ -74,8 +74,8 @@ export function webSourcesFit(plan: DeployPlan, records: readonly AppRecord[]): 
 
 /**
  * The first app's `target.sharedWeb` for its design (spec FR-10804), from what its look at the
- * server `found`. When the server can't be looked at the value `before` had stays, and design says
- * so; so it does while a record there can't be read and no readable one decides.
+ * server `found`. When the server can't be looked at the value `before` had stays, or none is
+ * written, and design says which; it stays too while a record there can't be read and no readable one decides.
  */
 export function firstAppSharedWeb(
   deps: Pick<PhaseDeps, "reporter">,
@@ -85,11 +85,13 @@ export function firstAppSharedWeb(
   const last = isCloudTarget(before.target) ? before.target.sharedWeb : undefined;
   const keeps = `the plan keeps target.sharedWeb: ${last}, as before: ports 80 and 443 stay open to Cloudflare's addresses only`;
   if (!found.reached) {
-    if (last !== undefined) {
-      deps.reporter.warn(
-        `OpsCrew couldn't look at the server for the other apps' websites (${found.reason}), so ${keeps}. Run \`opscrew design\` again once the server can be reached.`,
-      );
-    }
+    const written =
+      last === undefined
+        ? "the plan has no target.sharedWeb: its firewall lets everyone reach ports 80 and 443, also past Cloudflare's proxy if a website there is behind it"
+        : keeps;
+    deps.reporter.warn(
+      `OpsCrew couldn't look at the server for the other apps' websites (${found.reason}), so ${written}. Run \`opscrew design\` again once the server can be reached.`,
+    );
     return last;
   }
   const { proxied, direct } = websitesOf(found.apps);

@@ -1157,6 +1157,8 @@ export function hostDifferences(
   app: {
     name: string;
     deployed: boolean;
+    /** Whether it has a website, which its web ports and web filter are described by. */
+    web: boolean;
     /** What OpsCrew renders now for the app folder ({@link expectedRuntimeFiles}); unset skips. */
     runtimeFiles?: ExpectedRuntimeFiles;
     /** The plan, to compare the app's containers with its components; unset skips them. */
@@ -1193,8 +1195,7 @@ export function hostDifferences(
     }
     const ufwSince = step.id === "ufw" ? ufwSinceSetup(facts, step) : [];
     if (step.state === "change") {
-      const web = app.plan === undefined || servesWeb(app.plan);
-      const details = stepDetails(facts, step, app.name, web, applied);
+      const details = stepDetails(facts, step, app.name, app.web, applied);
       // A default policy OpsCrew set (and the setup plan sets again) is told by ufwSince.
       const shown =
         details.length > 0 || ufwSince.length > 0
@@ -1331,6 +1332,8 @@ export async function ownHostDrift(
     {
       name: plan.app.name,
       deployed: plan.deployment.firstDeployAt !== undefined,
+      // mailcow's own web pages are no website OpsCrew serves.
+      web: plan.mailServer === undefined && servesWeb(plan),
       ...(runtimeFiles === undefined ? {} : { runtimeFiles, plan }),
     },
     setup,

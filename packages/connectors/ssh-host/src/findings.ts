@@ -69,8 +69,9 @@ export function damagedRecords(
  * feature 094), or an access mode other than theirs (the apps share the firewall, and each mode
  * needs its own stance: open, Cloudflare only, or closed; an app that serves no web and has no
  * public ports fits each of them and is skipped on both sides, {@link takesPartInServing}), or a
- * `home` other than theirs (at home or not, and over which address families). `games`: the apps with a native LinuxGSM game on the
- * server, whose record without `web` predates 094, so its finding says to provision it again.
+ * `home` other than theirs (at home or not, and over which address families). `games`: the apps
+ * with a native LinuxGSM game on the server, whose record without `web` predates 094, so its
+ * finding says to provision it again.
  */
 export function claimFindings(
   apps: HostFacts["apps"],

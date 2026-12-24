@@ -49,13 +49,23 @@ export function servingThere(
   return servingAmong(records, self);
 }
 
-/** {@link servingThere} from the records alone, a website's before an app's with public ports. */
+/**
+ * {@link servingThere} from the records alone, a website's before an app's with public ports. A
+ * record with no hostname that doesn't say whether its app has a website is an older OpsCrew's: a
+ * bot's, or a site's without a domain, beside which the host plan takes no other website and says
+ * what to do. So it is never named as a website here.
+ */
 export function servingAmong(
   records: readonly AppRecord[],
   self?: string,
 ): ServingThere | undefined {
   const found = records
     .filter((record) => record.app !== self)
-    .flatMap((record) => servingOfRecord(record) ?? []);
+    .flatMap((record): ServingThere[] => {
+      const there = servingOfRecord(record);
+      if (there === undefined) return [];
+      if (there.why === "ports" || record.hostnames.length > 0) return [there];
+      return (record.publicPorts?.length ?? 0) > 0 ? [{ ...there, why: "ports" }] : [];
+    });
   return found.find((there) => there.why === "web") ?? found[0];
 }

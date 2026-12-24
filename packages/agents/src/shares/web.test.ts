@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, secondAppRecord, testPlan } from "../testing";
 import { botPlan, gamePlan } from "./__fixtures__/first-apps";
 import type { OtherApps } from "./guard";
+import { servingAmong } from "./serving";
 import { firstAppSharedWeb, sharedWebOf, sharedWebProblem, webSourcesFit } from "./web";
 
 /** A website there, behind Cloudflare's proxy or with DNS only; a bot; and one with its data kept. */
@@ -22,6 +23,25 @@ function limited(plan: DeployPlan): DeployPlan {
   return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, sharedWeb: "cloudflare" } });
 }
 
+describe("how the websites there are served, from the records (108, FR-10802)", () => {
+  it("never takes an older OpsCrew's record of a bot for a website with DNS only", () => {
+    const { web: _web, ...old } = bot;
+    expect(servingAmong([old])).toBeUndefined();
+    expect(servingAmong([old, proxied])).toEqual({ proxied: true, app: "blog", why: "web" });
+    // With public ports it still decides, as what it is.
+    expect(servingAmong([{ ...old, publicPorts: ["3000/tcp"] }])).toEqual({
+      proxied: false,
+      app: "helper",
+      why: "ports",
+    });
+    // A site without a domain may have such a record: the firewall must not cut it off.
+    expect(sharedWebProblem(limited(botPlan()), [old])).toEqual({
+      kind: "stale",
+      apps: ["helper"],
+    });
+  });
+});
+
 describe("target.sharedWeb from the other apps' records (108, FR-10804)", () => {
   it("is cloudflare only while every website there is behind Cloudflare's proxy", () => {
     expect(sharedWebOf([proxied, bot, kept])).toBe("cloudflare");
@@ -37,7 +57,7 @@ describe("target.sharedWeb from the other apps' records (108, FR-10804)", () => 
       expect(sharedWebProblem(plan, [direct, bot])).toBeUndefined();
       expect(sharedWebProblem(limited(plan), [proxied])).toBeUndefined();
       expect(sharedWebProblem(limited(plan), [direct])).toEqual({ kind: "stale", apps: ["wiki"] });
-      // The last such site left: its plan still limits the web ports, and nothing breaks.
+      // The last such site left: its plan still limits the web ports, which cuts nobody off now.
       expect(sharedWebProblem(limited(plan), [bot, kept])).toBeUndefined();
     }
     expect(sharedWebProblem(testPlan(), [proxied])).toBeUndefined();
@@ -69,7 +89,12 @@ describe("target.sharedWeb from the other apps' records (108, FR-10804)", () => 
     expect(unseen.said).toContain(
       "(it could not be reached over SSH), so the plan keeps target.sharedWeb: cloudflare, as before",
     );
-    expect(await say(botPlan(), away)).toEqual({ value: undefined, said: "" });
+    // Without a last value none is written, and that isn't silent either.
+    const none = await say(botPlan(), away);
+    expect(none.value).toBeUndefined();
+    expect(none.said).toContain(
+      "(it could not be reached over SSH), so the plan has no target.sharedWeb: its firewall lets everyone reach ports 80 and 443",
+    );
 
     const damaged = await say(limited(botPlan()), unread([bot]));
     expect(damaged.value).toBe("cloudflare");

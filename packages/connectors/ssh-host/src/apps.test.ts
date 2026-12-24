@@ -615,6 +615,34 @@ describe("a bot beside a website on a server the user owns (108, FR-10808)", () 
     });
   });
 
+  it("only an app that uses the web ports keeps or closes them", async () => {
+    // Rules an older OpsCrew left beside apps that need none.
+    const leftBehind = (fake: FakeHost) => {
+      for (const rule of WEB) fake.ufwRules.push({ rule, comment: "opscrew-web" });
+    };
+    // Another bot's removal is not the last website's: it closes nothing.
+    const bots = new FakeHost();
+    await provision(bots, bot(bots));
+    await provision(
+      bots,
+      bot(bots, {
+        app: "helper",
+        projectId: "helper-1",
+        deploy: { user: "deploy", publicKey: BLOG_KEY },
+      }),
+    );
+    leftBehind(bots);
+    await removeApp(bots, "bot");
+    expect(webRules(bots)).toEqual(WEB);
+
+    // A site through a tunnel uses none of them, so a bot's provision closes them.
+    const tunnel = new FakeHost();
+    await provision(tunnel, tunnelled(tunnel), { secrets });
+    leftBehind(tunnel);
+    await provision(tunnel, bot(tunnel));
+    expect(webRules(tunnel)).toEqual([]);
+  });
+
   it("a bot with a public port keeps today's refusals", async () => {
     for (const [site, code] of [
       [proxied, "access-mode-conflict"],
