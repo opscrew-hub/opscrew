@@ -440,6 +440,18 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(game.log).toEqual(["stop", "start"]);
       expect(await world.servers.app?.read(HELD)).toBeUndefined();
 
+      // With an earlier restore's data still to go back, it doesn't start the game again.
+      const held = `restore\ngame\ndata:db=${SAVED}\n`;
+      await world.servers.app?.write(HELD, held);
+      game.log.length = 0;
+      game.fail.set("stop", { exitCode: 3, stdout: "", stderr: "opscrew: no.\n" });
+      const earlier = await failure(restore(world));
+      expect(earlier.message).toContain("OpsCrew did not start the game again: an earlier restore");
+      expect(earlier.hint).toContain(`opscrew restore ${SAVED} --allow-other-version`);
+      expect(earlier.hint).toContain("systemctl restart opscrew-gamesrv-");
+      expect(game.log).toEqual(["stop"]);
+      expect(await world.servers.app?.read(HELD)).toBe(held);
+
       const late = await nativeSnapshots();
       const started = new FakeGame(late);
       await storeDb(late);

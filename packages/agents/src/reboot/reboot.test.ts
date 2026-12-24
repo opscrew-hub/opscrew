@@ -88,6 +88,7 @@ function fakeServerApi(
 function fakeRemote(
   bootId: string | undefined,
   stopped?: { app: string; raw: string },
+  held?: () => string | undefined,
 ): (host: string) => RemoteExec {
   return (host) => ({
     host,
@@ -96,6 +97,8 @@ function fakeRemote(
         if (bootId === undefined) throw new Error("ssh: connect timed out");
         return { exitCode: 0, stdout: `${bootId}\n`, stderr: "" };
       }
+      const hold = command.includes(".snapshots/.held") ? held?.() : undefined;
+      if (hold !== undefined) return { exitCode: 0, stdout: `held ${hold}\n`, stderr: "" };
       if (stopped !== undefined && command === stoppedReadCommand(stopped.app)) {
         return { exitCode: 0, stdout: `${STOPPED_READ_PRESENT}\n${stopped.raw}\n`, stderr: "" };
       }
@@ -572,6 +575,34 @@ describe("rebootServer", () => {
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("deploy workflow is queued or in progress");
     expect(provider.events).toEqual(["find:shop-staging"]);
+  });
+
+  it("refuses while a restore holds the app, before and after the approval, and says how it ends", async () => {
+    const world = await keyedWorld(stagingPlan([]), { fetch: healthyFetch().fetch });
+    const provider = fakeServerApi();
+    let held: string | undefined = "restore\ndata:db=20261107T120000Z";
+    const reboot = () =>
+      rebootServer(world.deps, {
+        services: {
+          ...services(world, provider.api),
+          remote: fakeRemote(BOOT_A, undefined, () => held),
+        },
+      });
+    await expect(reboot()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("OpsCrew does not reboot the server"),
+      hint: expect.stringContaining("`opscrew restore 20261107T120000Z --env staging` (db)"),
+    });
+    expect(world.handler.requests).toEqual([]);
+    // Another's hold is no reason, and a restore that begins while the approval waits is.
+    held = undefined;
+    const assert = world.deps.approvals.assertApprovedRemoteExec.bind(world.deps.approvals);
+    world.deps.approvals.assertApprovedRemoteExec = async (hash) => {
+      held = "";
+      return assert(hash);
+    };
+    await expect(reboot()).rejects.toThrow("A restore holds the app");
+    expect(provider.events.filter((event) => event.startsWith("power"))).toEqual([]);
   });
 
   it("points at the provider's console when the app does not answer within 5 minutes", async () => {

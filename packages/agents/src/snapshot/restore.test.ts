@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeDocker } from "@opscrew/connector-docker/testing";
 import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
@@ -780,7 +780,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
       await again(world, ID, "cache");
       const text = world.deps.reporter.text();
       expect(text).toContain("An earlier restore didn't finish: db on server data");
-      expect(text).toContain("The hold doesn't say which services");
+      expect(text).toContain("The hold doesn't say which services that restore left unfinished");
       expect(text).toContain("`sh snapshot.sh resume` as the deploy user");
       expect(await resumed(world)).toBe(false);
       expect(await world.servers.app?.read(HELD)).toMatch(/^restore\ndata:db\+\d{8}T\d{6}Z\n$/);
@@ -792,6 +792,40 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
       await whole.servers.app?.write(HELD, "");
       await again(whole);
       expect(await resumed(whole)).toBe(true);
+    });
+
+    it("under a hold that names none, counts no copy taken since that hold", async () => {
+      const world = await split();
+      const app = world.servers.app as NonNullable<typeof world.servers.app>;
+      await app.write(HELD, "");
+      const began = new Date("2026-11-07T12:00:00Z");
+      utimesSync(join(app.dir, HELD), began, began);
+      // As a schedule takes one, of data that the failed restore may have left partly changed.
+      for (const [server, services] of [
+        ["data", [{ ...DB }]],
+        ["app", [{ name: "cache", kind: "valkey", file: "cache.rdb", size: 9 }]],
+      ] as const) {
+        await store(world, server, {
+          ...about([...services]),
+          ...{ id: SINCE, kind: "scheduled", taken: "2026-11-08T12:00:00Z" },
+        });
+      }
+      await again(world, SINCE);
+      const details = world.handler.requests.at(-1)?.details ?? "";
+      expect(details).toContain("from before 2026-11-07 12:00 UTC");
+      expect(details).toContain("only a snapshot from before it counts");
+      expect(await resumed(world)).toBe(false);
+      expect(await app.read(HELD)).toMatch(/^restore\n(\w+:\w+\+20261107T120000Z\n){2}$/);
+      await again(world);
+      expect(await resumed(world)).toBe(true);
+    });
+
+    it("names the other ways out when the named copy is gone", async () => {
+      const world = await stuck();
+      await failing(world, "data", ID, 1);
+      const { hint } = await failure(again(world));
+      expect(hint).toContain("a snapshot of the same service from before that one works too");
+      expect(hint).toContain("run `sh snapshot.sh resume` as the deploy user");
     });
 
     it("leaves what the hold said when a new one can't be taken", async () => {

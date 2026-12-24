@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   nativeGameCommand,
   nativeGameUnitScripts,
@@ -25,12 +28,16 @@ function run(
     `    "show -p ActiveState --value ${UNIT}") echo ${state.active} ;;`,
     `    "show -p TasksCurrent --value ${UNIT}") echo "$tasks" ;;`,
     `    "stop ${UNIT}" | "start ${UNIT}") return ${state.rc ?? 0} ;;`,
+    "    daemon-reload) echo reloaded ;;",
     `    "restart ${UNIT}") echo restarted; tasks="${state.after ?? state.tasks}" ;;`,
     '    *) echo "unexpected: $*" >&2; exit 9 ;;',
     "  esac",
     "}",
   ].join("\n");
-  const result = spawnSync("sh", ["-c", `${systemctl}\n${script}`], { encoding: "utf8" });
+  const folder = `${root}/etc/systemd/system`;
+  mkdirSync(folder, { recursive: true });
+  const local = script.replaceAll("/etc/systemd/system", folder);
+  const result = spawnSync("sh", ["-c", `${systemctl}\n${local}`], { encoding: "utf8" });
   return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -46,6 +53,10 @@ function login(answer: () => CommandResult) {
   };
   return { remote, calls };
 }
+
+const root = mkdtempSync(join(tmpdir(), "opscrew-game-unit-")).replaceAll("\\", "/");
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const GUARD = `${root}/etc/systemd/system/${UNIT}.d/opscrew-restore.conf`;
 
 describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
   const scripts = nativeGameUnitScripts("shop");
@@ -79,6 +90,32 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
     expect(started.exitCode, started.stderr).toBe(0);
     expect(started.stdout).toContain("restarted");
     expect(run(scripts.start, { active: "active", tasks: "9" }).stdout).not.toContain("restarted");
+  });
+
+  it("keeps the unit from starting while a restore holds the app, a reboot included, until OpsCrew starts it", () => {
+    expect(run(scripts.stop, { active: "inactive", tasks: "[not set]" }).stdout).toContain(
+      "reloaded",
+    );
+    const guard = readFileSync(GUARD, "utf8");
+    expect(guard).toContain("[Service]\nExecCondition=+/bin/sh -c '");
+    // The unit stays enabled or disabled, as its owner left it.
+    expect(scripts.stop + scripts.start).not.toMatch(/systemctl (enable|disable|mask)/);
+    const condition = /sh -c '(.*)'$/m.exec(guard)?.[1] ?? "";
+    expect(condition).toContain("/srv/apps/shop/.snapshots/.held");
+    // systemd reads `%` and `$` itself.
+    expect(condition).not.toMatch(/[%$]/);
+    const file = `${root}/held`;
+    const starts = () =>
+      spawnSync("sh", ["-c", condition.replace("/srv/apps/shop/.snapshots/.held", file)]).status;
+    expect(starts()).toBe(0);
+    writeFileSync(file, "restore\ngame\ndata:db=20261107T120000Z\n");
+    expect(starts()).toBe(1);
+    writeFileSync(file, `rotation ${"a".repeat(64)}\n`);
+    expect(starts()).toBe(0);
+
+    expect(run(scripts.start, { active: "active", tasks: "9" }).stdout).toContain("reloaded");
+    expect(existsSync(GUARD)).toBe(false);
+    expect(run(scripts.start, { active: "active", tasks: "9" }).stdout).not.toContain("reloaded");
   });
 
   it("goes through the way the login becomes root already", async () => {

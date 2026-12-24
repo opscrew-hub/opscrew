@@ -207,6 +207,19 @@ describe("who holds the app", () => {
     ).toThrow();
   });
 
+  it("names what a native game's copies need, its start, and an older copy", () => {
+    const hold = parseHold("restore\ngame\ndata:db=20261107T120000Z\n");
+    const { end } = describeHold(hold, "", { unit: "opscrew-gamesrv-shop.service" });
+    expect(end).toContain("`opscrew restore 20261107T120000Z --allow-other-version` (db)");
+    expect(end).toContain("a snapshot of the same service from before that one works too");
+    expect(end).toContain("start the game with `systemctl restart opscrew-gamesrv-shop.service`");
+    expect(describeHold(hold).end).toContain("--allow-other-version` (db)");
+    expect(describeHold({ by: "restore" }, "", { unit: "x" }).end).toContain(
+      "`opscrew restore <id> --allow-other-version`",
+    );
+    expect(describeHold({ by: "restore" }).end).not.toContain("--allow-other-version");
+  });
+
   it("says how each hold ends", () => {
     for (const text of [
       "",
