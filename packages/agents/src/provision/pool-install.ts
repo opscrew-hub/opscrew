@@ -13,6 +13,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { poolIdOf } from "../shared/pool-id";
+import { poolPlace, poolSetup } from "../shared/pool-place";
 import { poolCostText, poolLeavesPlan, poolRecordOf, readPoolRecord } from "../shared/pool-record";
 import {
   askPoolProgram,
@@ -73,11 +74,16 @@ export function missingPoolCredential(
   command: string,
 ): OpsCrewError {
   const names = (poolRecordOf(plan)?.servers ?? []).map((server) => server.name);
+  const setup = poolSetup(provider.id);
+  const make =
+    setup === undefined
+      ? `Make a new ${poolPlace(provider.id)} at ${provider.displayName} (${provider.consoleUrl}) for them alone, and in it a token that can create and delete servers.`
+      : `Open ${provider.displayName}'s console (${provider.consoleUrl}). ${setup}`;
   return new OpsCrewError(
     "CREDENTIALS_MISSING",
     `${plan.app.name}'s servers on demand (${listText(names)}) need a token of their own at ${provider.displayName}: the server app keeps it, and makes and deletes them with it. Nothing was changed.`,
     {
-      hint: `Make a new project at ${provider.displayName} (${provider.consoleUrl}) for them alone, and in it a token that can create and delete servers. Set ${listText(envVars)} to it and run \`${command}\` again. The token OpsCrew uses for your other servers can't be this one: whoever gets into app could use it on them.`,
+      hint: `${make} Set ${listText(envVars)} to ${envVars.length === 1 ? "it" : "them"} and run \`${command}\` again. The token OpsCrew uses for your other servers can't be this one: whoever gets into app could use it on them.`,
     },
   );
 }
@@ -154,8 +160,14 @@ export async function unlistedServersText(
   const record = await readPoolRecord(deps.paths);
   if (record === undefined || record.emptied === true) return undefined;
   const names = record.servers.map((server) => server.name);
-  const { displayName, consoleUrl } = access.provider;
-  return `This computer has ${listText(names)} on record from an earlier setup, and app doesn't have the program that deletes them. They may still run and cost money${poolCostText(record, names)}. ${displayName} lists none of them for this token, and it says the same to a token of another project. So look through your projects at ${displayName} (${consoleUrl}) for these names with ${plan.app.name} in front, or for the pool's id ${poolId}. If one is there, don't approve this: set ${listText(access.envVars)} to a token of its project and run \`${command}\` again. If the last run broke off while it installed the program, none was made yet, and you can go on.`;
+  const { id, displayName, consoleUrl } = access.provider;
+  const place = poolPlace(id);
+  return `This computer has ${listText(names)} on record from an earlier setup, and app doesn't have the program that deletes them. They may still run and cost money${poolCostText(record, names)}. ${displayName} lists none of them for this token, and it says the same to a token of another ${place}. So look through your ${place}s at ${displayName} (${consoleUrl}) for these names with ${plan.app.name} in front, or for the pool's id ${poolId}. If one is there, don't approve this: set ${listText(access.envVars)} to a token of its ${place} and run \`${command}\` again. If the last run broke off while it installed the program, none was made yet, and you can go on.`;
+}
+
+/** What to do when this run's token went to an `app` that has another computer's pool. */
+export function otherPoolTokenHint(plan: DeployPlan): string {
+  return `This run's token is on app already. If it isn't one for the ${poolPlace(plan.scaling?.pool?.provider)} of the pool there, set the right one and run \`opscrew rotate controller-token\` for this app and environment on the computer that set that pool up.`;
 }
 
 /** What the step says when no server of the try can be left. */
@@ -183,7 +195,7 @@ export function rehearsalError(
   const hint = [
     ...(forbidden
       ? [
-          `Unless ${displayName} names a limit of your account there, the token can only read: make one in the same project that can create and delete servers, and set ${listText(poolTokenVariables(at))} to it.`,
+          `Unless ${displayName} names a limit of your account there, the token can only read: make one in the same ${poolPlace(at.provider)} that can create and delete servers, and set ${listText(poolTokenVariables(at))} to it.`,
         ]
       : []),
     ...(none && !forbidden
@@ -194,7 +206,7 @@ export function rehearsalError(
     ...(none || NOTHING_LEFT.test(error.message)
       ? []
       : [
-          `A server it made may still be there: ${one}${cost}. The program on app deletes it by itself and tries that every minute. If app is off or it stays, open the pool's project at ${displayName} (${consoleUrl}) and delete the server and its address there.`,
+          `A server it made may still be there: ${one}${cost}. The program on app deletes it by itself and tries that every minute. If app is off or it stays, open the pool's ${poolPlace(at.provider)} at ${displayName} (${consoleUrl}) and delete the server and its address there.`,
         ]),
     `Scaling on demand stays off, and the app runs as before, until you run \`${command}\` again and a server passes the try.`,
   ].join(" ");

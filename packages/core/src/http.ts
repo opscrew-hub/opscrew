@@ -209,6 +209,8 @@ export interface JsonRequest<S extends z.ZodType> {
   headers?: Record<string, string>;
   /** Sent as JSON. */
   body?: unknown;
+  /** Sent as it is, as `text/plain`, instead of `body`. */
+  text?: string;
   /** The answer is validated against it. */
   schema: S;
   /** The error to throw for a failure. */
@@ -234,11 +236,16 @@ export async function requestJson<S extends z.ZodType>(
   const method = request.method ?? "GET";
   const idempotent = method === "GET";
   const headers: Record<string, string> = { Accept: "application/json", ...request.headers };
-  if (request.body !== undefined) headers["Content-Type"] = "application/json";
+  if (request.text !== undefined) headers["Content-Type"] = "text/plain";
+  else if (request.body !== undefined) headers["Content-Type"] = "application/json";
   const init: RequestInit = {
     method,
     headers,
-    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+    ...(request.text !== undefined
+      ? { body: request.text }
+      : request.body === undefined
+        ? {}
+        : { body: JSON.stringify(request.body) }),
   };
 
   let serverErrorRetries = 0;

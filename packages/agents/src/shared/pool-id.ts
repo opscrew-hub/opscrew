@@ -19,6 +19,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { poolPlace } from "./pool-place";
 import { type PoolRecord, poolRecordFile, readPoolRecord, writePoolRecord } from "./pool-record";
 
 /** An id that nothing at any provider carries yet. */
@@ -60,7 +61,7 @@ export function requireSamePoolId(
     "PHASE_PRECONDITION",
     `This computer's record and the server app have different ids for the pool of ${plan.app.name}'s servers on demand: ${here} here, and ${onApp} on app. Another computer has set the pool up again since. Nothing was changed.`,
     {
-      hint: `Continue on that other computer. To continue here, look in the pool's project at ${displayName} (${consoleUrl}) and delete the servers, addresses and disks that carry ${here}: nothing else does that any more, and they cost money. Once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))} and run \`${command}\` again: it takes the id from app.`,
+      hint: `Continue on that other computer. To continue here, look in the pool's ${poolPlace(record.provider)} at ${displayName} (${consoleUrl}) and delete the servers, addresses and disks that carry ${here}: nothing else does that any more, and they cost money. Once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))} and run \`${command}\` again: it takes the id from app.`,
     },
   );
 }

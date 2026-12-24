@@ -9,7 +9,8 @@ describe("poolProjectDrift", () => {
   });
 
   it("notes a project that holds only the pool, and one it could not read", () => {
-    expect(poolProjectDrift({ status: "ok" }, " --env dev").notes).toEqual([
+    const ok = { status: "ok", place: "project" } as const;
+    expect(poolProjectDrift(ok, " --env dev").notes).toEqual([
       "The pool's project holds nothing outside this app's pool. `opscrew status --env dev` says how many of its servers run.",
     ]);
     expect(poolProjectDrift({ status: "skipped", reason: "The token is not set." }, "")).toEqual({
@@ -22,7 +23,7 @@ describe("poolProjectDrift", () => {
 
   it("says what else the provider named in the project, and what to do", () => {
     const detail = 'The token can reach resources outside the pool: server "other" (id 0).';
-    const { difference } = poolProjectDrift({ status: "failed", detail }, "");
+    const { difference } = poolProjectDrift({ status: "failed", detail, place: "project" }, "");
     expect(difference).toMatchObject({ area: "autoscale-pool", restoredByProvision: false });
     expect(difference?.detail).toBe(
       'The token can reach resources outside the pool: server "other" (id 0). Remove the foreign resource(s) from the pool project or rotate the token with `opscrew rotate controller-token`.',

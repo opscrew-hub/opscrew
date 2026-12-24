@@ -489,6 +489,11 @@ describe("autoscale controller recipe, plan, and hash binding", () => {
     const pool = autoscaleCredentialDisclosure(true);
     expect(pool).not.toContain("no cloud");
     expect(pool).toMatch(/token of the pool's own project.*only root can read.*docker group/);
+    // What holds the pool alone, as its provider calls it.
+    expect(autoscaleCredentialDisclosure(true, "project")).toBe(pool);
+    expect(autoscaleCredentialDisclosure(true, "data centre")).toBe(
+      pool.replace("the pool's own project", "the pool's own data centre"),
+    );
     expect(autoscaleCredentialDisclosure(false)).toBe(AUTOSCALE_CREDENTIAL_DISCLOSURE);
   });
 

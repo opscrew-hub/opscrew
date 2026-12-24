@@ -111,7 +111,7 @@ const tokenErrorSchema = z.looseObject({
 });
 
 /** OVHcloud's error answer (go-ovh `ovh/error.go`: `class`, `message`, `details`). */
-const errorBodySchema = z.looseObject({
+export const errorBodySchema = z.looseObject({
   class: z.string().optional(),
   message: z.string().optional(),
   details: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -140,6 +140,131 @@ export interface OvhcloudClientOptions {
   timeoutMs?: number;
 }
 
+const userAgent = (version = CONNECTOR_VERSION) => `opscrew/${version}`;
+
+/** The client decides itself what is sent again (see {@link OvhcloudClient}). */
+const NO_RETRY = {
+  serverErrors: 0,
+  serverErrorDelayMs: () => 0,
+  rateLimits: 0,
+  rateLimitDelayMs: () => 0,
+};
+
+/** What signing in with a service account needs. */
+export interface OvhcloudSessionOptions
+  extends Pick<OvhcloudClientOptions, "redactor" | "fetch" | "version" | "now" | "timeoutMs"> {
+  credentials: Pick<OvhcloudCredentials, "clientId" | "clientSecret">;
+  /** What to do when OVHcloud refuses the service account. */
+  hint: string;
+}
+
+/** A service account's access token, kept until it expires. */
+export class OvhcloudSession {
+  readonly #options: OvhcloudSessionOptions;
+  readonly #redactor: ProviderRedactor;
+  readonly #http: JsonClient;
+  #token: { value: string; expiresAt: number } | undefined;
+
+  constructor(options: OvhcloudSessionOptions) {
+    this.#options = options;
+    this.#redactor = options.redactor;
+    this.#http = jsonClient(options, { timeoutMs: REQUEST_TIMEOUT_MS, retry: NO_RETRY });
+  }
+
+  /** Forgets a token that OVHcloud refused, so that the next request gets a new one. */
+  forget(): void {
+    this.#token = undefined;
+  }
+
+  /** The cached access token, or a new one when there is none or it has expired. */
+  async token(): Promise<string> {
+    if (this.#token !== undefined && this.#http.now() < this.#token.expiresAt) {
+      return this.#token.value;
+    }
+    this.#token = undefined;
+    const answer = await this.#signIn();
+    this.#redactor.addLiteral(answer.access_token, "OVHcloud access token");
+    this.#token = {
+      value: answer.access_token,
+      expiresAt: this.#http.now() + answer.expires_in * 1000 - TOKEN_MARGIN_MS,
+    };
+    return this.#token.value;
+  }
+
+  /** The OAuth2 client-credentials grant, as OVHcloud's service-account guide sends it. */
+  async #signIn(): Promise<z.infer<typeof tokenSchema>> {
+    const { credentials, hint, version } = this.#options;
+    const form = new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: credentials.clientId,
+      client_secret: credentials.clientSecret,
+      scope: "all",
+    });
+    const signal = AbortSignal.timeout(this.#http.timeoutMs);
+    const host = new URL(OVHCLOUD_TOKEN_URL).host;
+    let response: Response;
+    let text: string;
+    try {
+      response = await this.#http.fetch(OVHCLOUD_TOKEN_URL, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": userAgent(version),
+        },
+        body: form.toString(),
+        signal,
+      });
+      text = await response.text();
+    } catch {
+      throw signal.aborted
+        ? this.#failure(
+            "PROVIDER_ERROR",
+            `OVHcloud's sign-in (${host}) did not answer within ${durationText(this.#http.timeoutMs)}.`,
+            "Try again in a few minutes.",
+          )
+        : this.#failure(
+            "PROVIDER_ERROR",
+            `Could not reach OVHcloud's sign-in (${host}).`,
+            CONNECTION_HINT,
+          );
+    }
+    const json = parseJson(text);
+    if (!response.ok) {
+      const body = tokenErrorSchema.safeParse(json);
+      const detail =
+        (body.success && (body.data.error_description || body.data.error)) ||
+        response.statusText ||
+        `HTTP ${response.status}`;
+      if (response.status === 400 || response.status === 401) {
+        throw this.#failure(
+          "CREDENTIALS_INVALID",
+          `OVHcloud refused the service account: ${detail}`,
+          hint,
+        );
+      }
+      throw this.#failure(
+        "PROVIDER_ERROR",
+        `OVHcloud's sign-in failed (HTTP ${response.status}): ${detail}`,
+        statusHint(response.status, "GET"),
+      );
+    }
+    const parsed = tokenSchema.safeParse(json);
+    if (!parsed.success) {
+      throw this.#failure(
+        "PROVIDER_ERROR",
+        "OVHcloud's sign-in answered without an access token.",
+        changedApiHint("OVHcloud"),
+      );
+    }
+    return parsed.data;
+  }
+
+  #failure(code: ErrorCode, message: string, hint?: string): OpsCrewError {
+    return redacted(this.#redactor, code, message, hint);
+  }
+}
+
 /** Thrown inside a request whose token OVHcloud refused, so that it is renewed and sent again. */
 const TOKEN_REFUSED = new Error("OVHcloud refused the access token.");
 
@@ -165,22 +290,14 @@ export class OvhcloudClient {
   readonly #redactor: ProviderRedactor;
   readonly #userAgent: string;
   readonly #http: JsonClient;
-  #token: { value: string; expiresAt: number } | undefined;
+  readonly #session: OvhcloudSession;
 
   constructor(options: OvhcloudClientOptions) {
     this.#credentials = options.credentials;
     this.#redactor = options.redactor;
-    this.#userAgent = `opscrew/${options.version ?? CONNECTOR_VERSION}`;
-    this.#http = jsonClient(options, {
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      // The client decides itself what is sent again (see the class's comment).
-      retry: {
-        serverErrors: 0,
-        serverErrorDelayMs: () => 0,
-        rateLimits: 0,
-        rateLimitDelayMs: () => 0,
-      },
-    });
+    this.#userAgent = userAgent(options.version);
+    this.#http = jsonClient(options, { timeoutMs: REQUEST_TIMEOUT_MS, retry: NO_RETRY });
+    this.#session = new OvhcloudSession({ ...options, hint: OVHCLOUD_CREDENTIALS_HINT });
   }
 
   /** The Public Cloud project's path: `/v1/cloud/project/{id}` or `/v2/publicCloud/project/{id}`. */
@@ -222,7 +339,7 @@ export class OvhcloudClient {
     let renewed = false;
     let waited = false;
     for (;;) {
-      const token = await this.#accessToken();
+      const token = await this.#session.token();
       try {
         return await requestJson(this.#http, {
           url: `${OVHCLOUD_API_URL}${path}`,
@@ -235,7 +352,7 @@ export class OvhcloudClient {
             if (failure.kind === "status") {
               const { status, headers } = failure.response;
               // A 401 means OVHcloud did nothing; the token is renewed for the next request.
-              if (status === 401) this.#token = undefined;
+              if (status === 401) this.#session.forget();
               if (status === 401 && method !== "POST" && !renewed) return TOKEN_REFUSED;
               if (status === 429 && method === "GET" && !waited) {
                 return new RetryAfter(this.#retryAfterMs(headers.get("Retry-After")));
@@ -266,90 +383,6 @@ export class OvhcloudClient {
     return Number.isFinite(wait)
       ? Math.min(Math.max(wait, 0), MAX_RATE_LIMIT_WAIT_MS)
       : RATE_LIMIT_WAIT_MS;
-  }
-
-  /** The cached access token, or a new one when there is none or it has expired. */
-  async #accessToken(): Promise<string> {
-    if (this.#token !== undefined && this.#http.now() < this.#token.expiresAt) {
-      return this.#token.value;
-    }
-    this.#token = undefined;
-    const answer = await this.#signIn();
-    this.#redactor.addLiteral(answer.access_token, "OVHcloud access token");
-    this.#token = {
-      value: answer.access_token,
-      expiresAt: this.#http.now() + answer.expires_in * 1000 - TOKEN_MARGIN_MS,
-    };
-    return this.#token.value;
-  }
-
-  /** The OAuth2 client-credentials grant, as OVHcloud's service-account guide sends it. */
-  async #signIn(): Promise<z.infer<typeof tokenSchema>> {
-    const { clientId, clientSecret } = this.#credentials;
-    const form = new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: clientId,
-      client_secret: clientSecret,
-      scope: "all",
-    });
-    const signal = AbortSignal.timeout(this.#http.timeoutMs);
-    const host = new URL(OVHCLOUD_TOKEN_URL).host;
-    let response: Response;
-    let text: string;
-    try {
-      response = await this.#http.fetch(OVHCLOUD_TOKEN_URL, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": this.#userAgent,
-        },
-        body: form.toString(),
-        signal,
-      });
-      text = await response.text();
-    } catch {
-      throw signal.aborted
-        ? this.#failure(
-            "PROVIDER_ERROR",
-            `OVHcloud's sign-in (${host}) did not answer within ${durationText(this.#http.timeoutMs)}.`,
-            "Try again in a few minutes.",
-          )
-        : this.#failure(
-            "PROVIDER_ERROR",
-            `Could not reach OVHcloud's sign-in (${host}).`,
-            CONNECTION_HINT,
-          );
-    }
-    const json = parseJson(text);
-    if (!response.ok) {
-      const body = tokenErrorSchema.safeParse(json);
-      const detail =
-        (body.success && (body.data.error_description || body.data.error)) ||
-        response.statusText ||
-        `HTTP ${response.status}`;
-      if (response.status === 400 || response.status === 401) {
-        throw this.#failure(
-          "CREDENTIALS_INVALID",
-          `OVHcloud refused the service account: ${detail}`,
-          OVHCLOUD_CREDENTIALS_HINT,
-        );
-      }
-      throw this.#failure(
-        "PROVIDER_ERROR",
-        `OVHcloud's sign-in failed (HTTP ${response.status}): ${detail}`,
-        statusHint(response.status, "GET"),
-      );
-    }
-    const parsed = tokenSchema.safeParse(json);
-    if (!parsed.success) {
-      throw this.#failure(
-        "PROVIDER_ERROR",
-        "OVHcloud's sign-in answered without an access token.",
-        changedApiHint("OVHcloud"),
-      );
-    }
-    return parsed.data;
   }
 
   async #error(failure: RequestFailure, method: Method, path: string): Promise<OpsCrewError> {
@@ -453,12 +486,21 @@ export class OvhcloudClient {
     }
   }
 
-  /** An `OpsCrewError` with its message and hint passed through the redactor. */
   #failure(code: ErrorCode, message: string, hint?: string): OpsCrewError {
-    return new OpsCrewError(code, this.#redactor.redact(message), {
-      ...(hint !== undefined && { hint: this.#redactor.redact(hint) }),
-    });
+    return redacted(this.#redactor, code, message, hint);
   }
+}
+
+/** An `OpsCrewError` with its message and hint passed through `redactor`. */
+function redacted(
+  redactor: ProviderRedactor,
+  code: ErrorCode,
+  message: string,
+  hint?: string,
+): OpsCrewError {
+  return new OpsCrewError(code, redactor.redact(message), {
+    ...(hint !== undefined && { hint: redactor.redact(hint) }),
+  });
 }
 
 /** An error of a request OVHcloud answered with an error `status` (a 404 when a thing is gone). */
