@@ -796,6 +796,16 @@ describe("inspection", () => {
     const arm = new FakeHost({ arch: "arm64" });
     expect(await inspectHost(arm)).toMatchObject({ arch: "arm64", machine: "aarch64", avx: false });
   });
+
+  it("reads the running kernel, with the version Ubuntu's 7.0 kernels come from (for MongoDB)", async () => {
+    const h = new FakeHost();
+    expect((await inspectHost(h)).kernel).toEqual({ release: "6.8.0-90-generic" });
+    h.kernel = ["7.0.0-31-generic", "#31-Ubuntu SMP", "Ubuntu 7.0.0-31.31-generic 7.0.14"];
+    expect((await inspectHost(h)).kernel).toEqual({
+      release: "7.0.0-31-generic",
+      upstream: "7.0.14",
+    });
+  });
 });
 
 describe("planHost input", () => {

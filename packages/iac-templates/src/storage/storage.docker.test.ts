@@ -494,7 +494,7 @@ describe.skipIf(reason !== undefined)("the storage edge on Docker (OPSCREW_DOCKE
           .filter((line) => line.startsWith("{"))
           .map((line) => JSON.parse(line));
       } finally {
-        docker(["rm", "-f", recorder]);
+        docker(["rm", "-f", "-v", recorder]);
         edge.compose(["up", "-d", "--wait", "--wait-timeout", "600"]);
       }
       // Recorded: `uri /verify` keeps the link's own query on the request to the verifier, which

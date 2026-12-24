@@ -234,7 +234,7 @@ describe.skipIf(reason !== undefined).each(["caddy", "nginx"] as const)(
     }, 300_000);
 
     afterAll(() => {
-      spawnSync("docker", ["rm", "-f", id]);
+      spawnSync("docker", ["rm", "-f", "-v", id]);
       spawnSync("docker", ["network", "rm", id]);
       if (work) rmSync(work, { recursive: true, force: true });
     });

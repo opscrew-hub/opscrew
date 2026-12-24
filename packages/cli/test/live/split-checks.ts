@@ -757,7 +757,7 @@ export class DeviceComputer {
   async remove(): Promise<string[]> {
     const problems: string[] = [];
     if (!this.built) return problems;
-    const removed = await this.docker(["rm", "-f", this.container]);
+    const removed = await this.docker(["rm", "-f", "-v", this.container]);
     if (removed.exitCode !== 0 && !/No such container/i.test(removed.stderr)) {
       problems.push(`Docker kept the device container ${this.container}`);
     }

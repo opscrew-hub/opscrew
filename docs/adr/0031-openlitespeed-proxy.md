@@ -33,6 +33,7 @@ spike found that OpenLiteSpeed gives most of it, with gaps:
   rollback included, since OpenLiteSpeed doesn't resolve a backend's name again.
 - **D4. The page cache stays off;** an app opts its pages in with `X-LiteSpeed-Cache-Control`. Each
   app's cache has its own `storagePath`, and a deploy or rollback empties it by removing its files.
+  OpenLiteSpeed's old workers can still give out a page they hold in memory for about a second.
 - **D5. Unknown hostnames get a 403** from a catch-all vhost behind a placeholder certificate
   (`default.invalid`), on HTTP and HTTPS.
 - **D6. TLS and headers per vhost:** `sslProtocol 24`, `enableECDHE 1` and the ciphers repeated in

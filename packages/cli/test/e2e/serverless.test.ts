@@ -431,7 +431,7 @@ describe.skipIf(SKIP !== undefined)("the server-less Docker pass", () => {
 
     afterAll(async () => {
       for (const machine of machines) {
-        await docker(["rm", "-f", machine.name], `removing ${machine.name}`).catch(() => {});
+        await docker(["rm", "-f", "-v", machine.name], `removing ${machine.name}`).catch(() => {});
       }
     }, TWO_MINUTES);
 
@@ -550,7 +550,7 @@ describe.skipIf(SKIP !== undefined)("the server-less Docker pass", () => {
           throw error;
         } finally {
           texts.set("wrangler dev's output", await logs());
-          await docker(["rm", "-f", serve], "removing wrangler dev's container");
+          await docker(["rm", "-f", "-v", serve], "removing wrangler dev's container");
         }
 
         if (testCase.fallback === "ssr") {
