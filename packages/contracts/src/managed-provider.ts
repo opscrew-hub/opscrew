@@ -402,6 +402,14 @@ export interface ManagedCloudProviderDefinition {
    * without one of them: the user gives the app its address. Optional.
    */
   readonly appServices?: (input: { readonly target: unknown }) => ManagedCloudAppServices;
+  /**
+   * What the infrastructure files of `target` have for each setting, by the path that `--set` takes:
+   * the provider's own value where the target gives none, and the one it needs where the cloud can't
+   * have the target's. Pure. Optional.
+   */
+  readonly madeWith?: (input: {
+    readonly target: unknown;
+  }) => Readonly<Record<string, string | number | boolean>>;
   /** Pure vendored OpenTofu/Terraform HCL renderer. */
   readonly renderHcl?: (input: {
     readonly appName: string;

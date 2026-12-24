@@ -30,6 +30,15 @@ import {
 } from "../connector";
 import { azurePostgresExtensions } from "../extensions";
 import { azureDatabaseTls, hasOwnRegistry } from "../services";
+import {
+  azureCacheSize,
+  azureContainerAppSize,
+  azureDatabaseSize,
+  azureServicePlanSku,
+  azureStorageReplication,
+  azureVmSize,
+  checkAzureDatabaseDisk,
+} from "../sizes";
 
 export const AZURE_PROVIDER_VERSION = "~> 5.0";
 
@@ -705,7 +714,7 @@ function renderComputeTf(ctx: RenderAzureHclContext): string {
   const computeCfg = ctx.target.components.compute?.config ?? {};
 
   if (ctx.target.compute === "app-service") {
-    const sku = typeof computeCfg.sku === "string" ? computeCfg.sku : "B1";
+    const sku = azureServicePlanSku(computeCfg);
     return `resource "azurerm_service_plan" "app" {
   name                = ${hclString(`asp-${name}`)}
   location            = azurerm_resource_group.app.location
@@ -788,7 +797,7 @@ locals {
   }
 
   if (ctx.target.compute === "vm-compose") {
-    const size = typeof computeCfg.vmSize === "string" ? computeCfg.vmSize : "Standard_B2ats_v2";
+    const size = azureVmSize(computeCfg);
     return `# The server's name at Azure, which its certificate needs: unique in the region, so the subscription
 # is part of it.
 resource "azurerm_public_ip" "app" {
@@ -865,11 +874,8 @@ locals {
   }
 
   // Default: Azure Container Apps Consumption (with workload_profile for VNet delegation compatibility)
-  const minReplicas = typeof computeCfg.minReplicas === "number" ? computeCfg.minReplicas : 0;
-  const maxReplicas = typeof computeCfg.maxReplicas === "number" ? computeCfg.maxReplicas : 3;
-  const cpu = typeof computeCfg.cpu === "number" ? computeCfg.cpu : 0.5;
-  const memoryGb = typeof computeCfg.memoryGb === "number" ? computeCfg.memoryGb : 1;
-  const zoneRedundant = computeCfg.zoneRedundant === true;
+  const { minReplicas, maxReplicas, cpu, memoryGb, zoneRedundant } =
+    azureContainerAppSize(computeCfg);
   const envBlocks = [
     // The sample's port: each deploy replaces the environment.
     ["ASPNETCORE_HTTP_PORTS", String(ctx.containerPort ?? DEFAULT_PORT)] as const,
@@ -998,17 +1004,14 @@ function renderDatabaseTf(ctx: RenderAzureHclContext): string | undefined {
   const extensions = azurePostgresExtensions(ctx.target);
   const requireTls = azureDatabaseTls(ctx.target);
   const publicAccess = ctx.target.guardrails.privateDatabase === false;
-  const zoneRedundant = db.config.zoneRedundant === true;
-  const geoRedundant =
-    db.config.geoRedundantBackup === true ||
-    (db.config.geoRedundantBackup !== false && zoneRedundant);
-  let sku = typeof db.config.sku === "string" ? db.config.sku : "B_Standard_B1ms";
-  // Azure does not support ZoneRedundant HA on Burstable (`B_*`) SKUs; auto-upgrade to GP tier.
-  if (zoneRedundant && sku.startsWith("B_")) {
-    sku = mysql ? "GP_Standard_D2ads_v5" : "GP_Standard_D2ds_v5";
-  }
-  const retention =
-    typeof db.config.backupRetentionDays === "number" ? db.config.backupRetentionDays : 7;
+  checkAzureDatabaseDisk(ctx.target);
+  const {
+    sku,
+    zoneRedundant,
+    geoRedundantBackup: geoRedundant,
+    backupRetentionDays: retention,
+    storageGb,
+  } = azureDatabaseSize(db.service, db.config);
 
   const publicNetwork = mysql
     ? `public_network_access             = "${publicAccess ? "Enabled" : "Disabled"}"`
@@ -1055,16 +1058,23 @@ ${privateNetAttrs}
   }
 
   storage {
-    size_gb = 32
+    size_gb = ${storageGb}
   }
 ${
   zoneRedundant
     ? `
   high_availability {
     mode = "ZoneRedundant"
-  }`
+  }
+`
     : ""
-}${privateDeps}}
+}
+  # These are Azure's and yours once the server is there: its disk grows by itself, and a smaller one
+  # or an older version would make the server anew, without its data.
+  lifecycle {
+    ignore_changes = [maintenance_window, storage, version]
+  }
+${privateDeps}}
 
 resource "azurerm_mysql_flexible_server_active_directory_administrator" "runtime" {
   server_id   = azurerm_mysql_flexible_server.app.id
@@ -1102,7 +1112,7 @@ resource "azurerm_mysql_flexible_server_configuration" "tls" {
   location                          = azurerm_resource_group.app.location
   version                           = "16"
   sku_name                          = ${hclString(sku)}
-  storage_mb                        = 32768
+  storage_mb                        = ${storageGb * 1024}
 ${login}
 ${privateNetAttrs}
   backup_retention_days             = ${retention}
@@ -1122,9 +1132,11 @@ ${
 `
     : ""
 }
-  # Azure picks the zone, and refuses to take a server out of it again.
+  # These are Azure's and yours once the server is there. A smaller disk or an older version would
+  # make the server anew, without its data. Azure picks the zone, swaps it with the standby's when
+  # that takes over, and refuses to take a server out of it.
   lifecycle {
-    ignore_changes = [${zoneRedundant ? "zone, high_availability[0].standby_availability_zone" : "zone"}]
+    ignore_changes = [auto_grow_enabled, maintenance_window, storage_mb, version, zone${zoneRedundant ? ", high_availability[0].standby_availability_zone" : ""}]
   }
 ${privateDeps}}
 
@@ -1175,8 +1187,7 @@ resource "azurerm_postgresql_flexible_server_configuration" "tls" {
 function renderCacheTf(ctx: RenderAzureHclContext): string | undefined {
   const cache = ctx.target.components.cache;
   if (cache === undefined) return undefined;
-  const sku = typeof cache.config.sku === "string" ? cache.config.sku : "Balanced_B0";
-  const ha = cache.config.highAvailability === true;
+  const { sku, highAvailability: ha } = azureCacheSize(cache.config);
   const name = `amr-${ctx.appName}-${ctx.environment}`.slice(0, 50).replace(/-+$/, "");
   return `# Azure Managed Redis, reached only through its private endpoint. OpsCrew reads its access key after
 # the apply: it is in neither the plan nor the state.
@@ -1267,7 +1278,7 @@ resource "azurerm_private_dns_a_record" "${of}" {
 function renderStorageTf(ctx: RenderAzureHclContext): string | undefined {
   const storage = ctx.target.components.storage;
   if (storage === undefined) return undefined;
-  const repl = storage.config.replication === "GRS" ? "GRS" : "LRS";
+  const repl = azureStorageReplication(storage.config);
   const publicAccess = ctx.target.guardrails.privateStorage === false;
 
   return `resource "azurerm_storage_account" "app" {

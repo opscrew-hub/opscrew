@@ -11,6 +11,7 @@ import { applyAzureOverrides, parseAzureSetFlag } from "./overrides";
 import { AZURE_REGIONS } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
 import { azureAppServices } from "./services";
+import { azureMadeWith } from "./sizes";
 import { renderAzureDeployWorkflow } from "./workflow";
 
 const CONTRACT_VERSION = 1 as const;
@@ -133,6 +134,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
     };
   },
   appServices: ({ target }) => azureAppServices(StandaloneAzureTargetSchema.parse(target)),
+  madeWith: ({ target }) => azureMadeWith(StandaloneAzureTargetSchema.parse(target)),
   renderHcl: (input) => {
     const parts = input.githubRepo.trim().split("/");
     const owner = parts[0]?.trim();

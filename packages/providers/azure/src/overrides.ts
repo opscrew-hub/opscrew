@@ -10,6 +10,7 @@ import { azurePostgresExtensions } from "./extensions";
 import { azureComponentUsd, estimateAzureMonthlyCost, roundUsd } from "./pricing";
 import { StandaloneAzureTargetSchema } from "./schema";
 import { azureDatabaseTls } from "./services";
+import { checkAzureDatabaseDisk } from "./sizes";
 
 export interface AzureOverrideEntry {
   readonly path: string;
@@ -185,6 +186,7 @@ export function applyAzureOverrides(
 
   azurePostgresExtensions(parsed.data);
   azureDatabaseTls(parsed.data);
+  checkAzureDatabaseDisk(parsed.data);
 
   const after = estimateAzureMonthlyCost(parsed.data);
   return {
