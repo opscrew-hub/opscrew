@@ -342,6 +342,59 @@ describe("collectDeclarations", () => {
       });
     });
 
+    describe("a pool's credential (100)", () => {
+      const TOKEN = {
+        envVars: ["OPSCREW_CONTROLLER_FIXTURE_TOKEN"],
+        place: "data centre",
+        setup: "Make a data centre for them alone. Give its token no other right.",
+      };
+      const withToken = (controllerToken: Json) =>
+        copyFixture({ declaration: (d) => ({ ...d, controllerToken }) });
+      const PLACE = "controllerToken.place must be a short lower-case name";
+      const SETUP = "controllerToken.setup must be one or two plain sentences";
+
+      it.each([
+        ["with an empty place", { ...TOKEN, place: "" }, PLACE],
+        ["with a place in capitals", { ...TOKEN, place: "Team" }, PLACE],
+        ["with a sentence as the place", { ...TOKEN, place: "a team. Make one" }, PLACE],
+        ["with a place of two lines", { ...TOKEN, place: "data\ncentre" }, PLACE],
+        ["with a place of many words", { ...TOKEN, place: "team of its very own" }, PLACE],
+        ["with a place that needs an", { ...TOKEN, place: "account" }, PLACE],
+        ["with a control character in setup", { ...TOKEN, setup: "Make\u001b[2J one." }, SETUP],
+        ["with a setup of two lines", { ...TOKEN, setup: "Make one.\nUse it." }, SETUP],
+        ["with a link in setup", { ...TOKEN, setup: "Make one at https://example.com." }, SETUP],
+        ["with a bare link in setup", { ...TOKEN, setup: "Make one at example.com now." }, SETUP],
+        ["with three sentences in setup", { ...TOKEN, setup: "One. Two. Three." }, SETUP],
+        ["with half a sentence in setup", { ...TOKEN, setup: "Make one" }, SETUP],
+        ["with an unknown field", { ...TOKEN, page: "docs" }, "unknown field page"],
+      ])("%s", (_what, token, problem) => {
+        const message = refusal([withToken(token)]);
+        expect(message).toContain(problem);
+        expect(message).toContain("Fix:");
+      });
+
+      it.each(["team", "sub-account", "data centre"])("is read with the place %s", (place) => {
+        const [declaration] = collectDeclarations([withToken({ ...TOKEN, place })]);
+        expect(declaration?.controllerToken).toEqual({ ...TOKEN, place });
+      });
+
+      it("has its texts in a list of their own, which the declarations' readers don't bundle", async () => {
+        const { envVars, ...texts } = TOKEN;
+        const declarations = collectDeclarations([withToken(TOKEN)]);
+        const list = await loadContractsList("pool-token", renderContractsList(declarations));
+        expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual([
+          { ...declarations[0], controllerToken: { envVars } },
+        ]);
+        expect(list.CLOUD_PROVIDER_POOL_TEXTS).toEqual({ fixturecloud: texts });
+
+        const bare = collectDeclarations([withToken({ envVars })]);
+        expect(bare[0]?.controllerToken).toEqual({ envVars });
+        const without = await loadContractsList("bare-pool-token", renderContractsList(bare));
+        expect(without.CLOUD_PROVIDER_DECLARATIONS).toEqual(bare);
+        expect(without.CLOUD_PROVIDER_POOL_TEXTS).toEqual({});
+      });
+    });
+
     describe("outgoing mail (103)", () => {
       const MAIL = {
         port25: "on-request",
@@ -500,6 +553,7 @@ async function loadContractsList(name: string, text: string) {
     CLOUD_PROVIDER_IDS: readonly string[];
     CLOUD_PROVIDER_DECLARATIONS: readonly BuiltDeclaration[];
     CLOUD_PROVIDER_OUTGOING_MAIL: Readonly<Record<string, unknown>>;
+    CLOUD_PROVIDER_POOL_TEXTS: Readonly<Record<string, unknown>>;
   };
 }
 

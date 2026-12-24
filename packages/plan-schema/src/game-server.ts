@@ -521,6 +521,8 @@ export const GAME_CONFIG_FORMATS = [
   "sii",
   "toml",
   "lua",
+  "unturned",
+  "miniyaml",
 ] as const;
 
 export type GameConfigFormat = (typeof GAME_CONFIG_FORMATS)[number];
@@ -543,6 +545,8 @@ export const GAME_CONFIG_FORMAT_EXTENSIONS: Readonly<Record<GameConfigFormat, re
     sii: [".sii", ".cfg"],
     toml: [".toml"],
     lua: [".lua", ".cfg"],
+    unturned: [".txt"],
+    miniyaml: [".yaml"],
   };
 
 /**
@@ -570,11 +574,17 @@ export const GAME_CONFIG_BOOLEAN_TEXT_ISSUE =
   "is not for json, toml and lua files, which have their own true and false; remove text";
 
 /** The formats whose names a game, or its engine, matches without regard to letter case. */
-const CASELESS_FORMATS: ReadonlySet<GameConfigFormat> = new Set(["ini", "cvars", "armacfg", "sii"]);
+const CASELESS_FORMATS: ReadonlySet<GameConfigFormat> = new Set([
+  "ini",
+  "cvars",
+  "armacfg",
+  "sii",
+  "unturned",
+]);
 
 /**
  * A pointer's tokens as the overlap checks compare them: in lower case for `ini`, `cvars`,
- * `armacfg` and `sii`, whose names match without regard to case. Read by the plan's schema and
+ * `armacfg`, `sii` and `unturned`, whose names match without regard to case. Read by the plan's schema and
  * SecOps.
  */
 export function comparedGameConfigTokens(
@@ -586,14 +596,16 @@ export function comparedGameConfigTokens(
 
 /**
  * The typed grants' limits (spec FR-8903, FR-8904, FR-8908; research.md R9). They keep the bounds
- * manifest under about 48 KiB and the largest read reply about 31 KiB, under both agents' 64 KiB
+ * manifest under about 48 KiB and the largest read reply about 31 KiB (its fields are capped per request), under both agents' 64 KiB
  * limits. Read by the plan's schema here; the agents get the checked grants in the manifest.
  */
 export const GAME_CONFIG_LIMITS = {
   /** Typed files per plan. */
   typedFiles: 8,
   /** Fields per typed file. */
-  fieldsPerFile: 50,
+  fieldsPerFile: 200,
+  /** Fields one patch sets or one read names (FR-8923, FR-8985); a read without names answers as many. */
+  fieldsPerRequest: 50,
   /** Characters (printable ASCII, so also bytes) per pointer. */
   pointerLength: 256,
   /** Tokens per pointer into nested members, elements or blocks. */
@@ -730,6 +742,15 @@ function withoutHarmlessSession(key: string): string {
   return rest === "" || rest.endsWith("/") || rest.endsWith(".") ? rest : key;
 }
 
+/**
+ * Ordinary words that end in `PASS` (`TREPASS` is how Project Zomboid writes it). Only a whole name
+ * part counts: `lobbypass` is a password. Exported so the server agent's copy is tested against it.
+ */
+export const ORDINARY_GAME_CONFIG_PASS_WORDS: ReadonlySet<string> = new Set([
+  ...["BYPASS", "COMPASS", "ENCOMPASS", "GYROCOMPASS", "ASTROCOMPASS", "TRESPASS", "TREPASS"],
+  ...["OVERPASS", "UNDERPASS", "SURPASS"],
+]);
+
 /** The words {@link isSecretGameConfigKey} reads, exported so the server agent's copy is tested against them. */
 export const SECRET_GAME_CONFIG_KEY_TOKENS: ReadonlySet<string> = SECRET_KEY_TOKENS;
 /** The substrings {@link isSecretGameConfigKey} reads, exported for the same parity test. */
@@ -739,7 +760,8 @@ export const SECRET_GAME_CONFIG_KEY_SUBSTRINGS: readonly string[] = SECRET_KEY_S
  * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`,
  * `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`,
  * `CERT`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`, or any name part ending in `PASS` or `PW`).
- * The names of {@link HARMLESS_SESSION_NAMES} are not.
+ * The names of {@link HARMLESS_SESSION_NAMES} are not, nor are the name parts of
+ * {@link ORDINARY_GAME_CONFIG_PASS_WORDS}, as in `Bypass_Buildable_Placement`.
  */
 export function isSecretGameConfigKey(key: string): boolean {
   return holdsSecretWord(withoutHarmlessSession(key));
@@ -749,24 +771,34 @@ function holdsSecretWord(name: string): boolean {
   const lower = name.toLowerCase();
   if (SECRET_KEY_SUBSTRINGS.some((sub) => lower.includes(sub))) return true;
   return keyTokens(name).some(
-    (token) => SECRET_KEY_TOKENS.has(token) || token.endsWith("PASS") || token.endsWith("PW"),
+    (token) =>
+      SECRET_KEY_TOKENS.has(token) ||
+      (token.endsWith("PASS") && !ORDINARY_GAME_CONFIG_PASS_WORDS.has(token)) ||
+      token.endsWith("PW"),
   );
 }
 
+/** The same for a control's parameter, which is no setting of a game, so `bypass` counts too. */
+export function isSecretGameControlParam(name: string): boolean {
+  return isSecretGameConfigKey(name) || keyTokens(name).some((token) => token.endsWith("PASS"));
+}
+
 /**
- * The same for the name of an `ini` section, which may also end in `GameSession` after a game's own
- * name (spec FR-8966), as `/Script/Mordhau.MordhauGameSession` does. What is before it is still
- * checked, and so is every key in the section.
+ * The same for the name of an `ini` section, which may also end in `GameSession` or `SaveSession`
+ * after a game's own name (spec FR-8966), as `/Script/Mordhau.MordhauGameSession` does. What is
+ * before it is still checked, and so is every key in the section.
  */
 function isSecretGameConfigSection(section: string): boolean {
-  return section.endsWith("GameSession")
-    ? holdsSecretWord(section.slice(0, -"GameSession".length))
+  const own = /(?:Game|Save)Session$/;
+  return own.test(section)
+    ? holdsSecretWord(section.replace(own, ""))
     : isSecretGameConfigKey(section);
 }
 
 /**
- * Name parts that keep a typed field `read` (spec FR-8906): network endpoints, code, locations and
- * content loaded. A name check backing up the owner's review of the plan, not a boundary.
+ * Name parts that keep a typed field `read` (spec FR-8906): network endpoints, code, locations,
+ * content loaded, and whom the server trusts or connects to. A name part's singular counts too. A
+ * name check backing up the owner's review of the plan, not a boundary.
  */
 const READ_ONLY_NAME_PARTS = new Set([
   "PORT",
@@ -793,6 +825,22 @@ const READ_ONLY_NAME_PARTS = new Set([
   "PLUGIN",
   "PLUGINS",
   "WORKSHOP",
+  ...[
+    "EXE",
+    "EXES",
+    "EXECUTABLE",
+    "DLL",
+    "LIBRARY",
+    "ADDON",
+    "MODULE",
+    "ARG",
+    "ARGS",
+    "ARGV",
+    "FILENAME",
+  ],
+  // The variables of Quake's file system: where it reads from, and the mod it loads (`fs_game`).
+  "FS",
+  ...["PROXY", "DATABASE", "CONNECTIONSTRING"],
 ]);
 
 /**
@@ -801,7 +849,10 @@ const READ_ONLY_NAME_PARTS = new Set([
  */
 const READ_ONLY_NAME_ENDINGS = [
   ...["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD", "FILE"],
+  ...["EXE", "DLL", "ARGS", "FILENAME", "SCRIPT"],
 ];
+
+const DIGITS = /^[0-9]+$/;
 
 /** Common game words the endings would catch, which stay editable (`crossplaySupport`). */
 const EDITABLE_NAME_PARTS = new Set([
@@ -816,7 +867,27 @@ const EDITABLE_NAME_PARTS = new Set([
   "SPORT",
   "AIRPORT",
   "NADIR",
+  ...["PASSPORT", "SEAPORT", "SPACEPORT", "HELIPORT", "SKYPORT", "HOVERPORT", "CARPORT"],
+  ...["DEPORT", "RAPPORT", "HEADDRESS", "FOOTPATH", "EMPATH", "SOCIOPATH", "PSYCHOPATH"],
+  ...["HURL", "FURL", "UNFURL", "DEFILE"],
+  ...["TRANSCRIPT", "MANUSCRIPT", "SUBSCRIPT", "SUPERSCRIPT", "POSTSCRIPT", "CONSCRIPT"],
+  ...["PRESCRIPT", "NONDESCRIPT"],
 ]);
+/** The same for the end of a longer part (`talkingghosts`), where nothing else ends like them. */
+const EDITABLE_NAME_ENDINGS = ["PROFILE", "GHOST", "SUPPORT", "TELEPORT", "TRANSPORT", "VIEWPORT"];
+
+/**
+ * A name that says who the admins or moderators are: `admin` as its last word, or before a word for a
+ * list. In the middle of a sentence (`only_admins_can_pause`) it is a setting like another.
+ */
+const ADMINS =
+  /(ADMIN|MODERATOR)S?(?: ?(?:STEAM|USER|PLAYER))?(?:$| ?(?:LIST|IDS?|UIDS?|GUIDS?|NAMES|USERS|PLAYERS|GROUPS|ACCOUNTS|FILES?)(?: |$))/;
+/** What a server is started with, in one word or several: `launchOptions`, `JAVA_OPTS`. */
+const START_OPTIONS = /(LAUNCH|JAVA|JVM|STARTUP) ?(?:OPTIONS?|OPTS?)(?: |$)/;
+const wordsOf = (name: string): string =>
+  readOnlyNameParts(name)
+    .filter((part) => !DIGITS.test(part))
+    .join(" ");
 
 /**
  * Settings of an `armacfg` file that hold code the server runs, in lower case: Arma 3's and DayZ's
@@ -831,11 +902,13 @@ const ARMACFG_CODE = new Set([
 
 /**
  * `key`'s name parts for the read-only check: split at punctuation, camelCase and between letters
- * and digits (`QueryPort2` is QUERY, PORT, 2), with `IPv4`, `IPv6` and other `IPv` parts read as IP.
+ * and digits (`QueryPort2` is QUERY, PORT, 2), with `IPv4`, `IPv6` and other `IPv` parts read as IP, and
+ * `IPs` as one word.
  */
 function readOnlyNameParts(key: string): string[] {
   return key
     .replace(/IPv/g, "Ipv")
+    .replace(/(?<=[A-Z]{2})s(?![a-z])/g, "S")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
@@ -845,36 +918,59 @@ function readOnlyNameParts(key: string): string[] {
     .map((part) => (part.startsWith("IPV") ? "IP" : part));
 }
 
-/** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
-function readOnlyNamePart(key: string): string | undefined {
-  return readOnlyNameParts(key).find(
-    (part) =>
-      READ_ONLY_NAME_PARTS.has(part) ||
-      (!EDITABLE_NAME_PARTS.has(part) &&
-        !part.endsWith("PROFILE") &&
-        READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end))),
+function isReadOnlyPart(part: string): boolean {
+  return (
+    READ_ONLY_NAME_PARTS.has(part) ||
+    (!EDITABLE_NAME_PARTS.has(part) &&
+      !EDITABLE_NAME_ENDINGS.some((end) => part.endsWith(end)) &&
+      READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end)))
   );
 }
 
-const DIGITS = /^[0-9]+$/;
+/** A name part without the ending of a plural: `PATHS`, `ADDRESSES` and `DIRECTORIES` too. */
+const singular = (part: string): string =>
+  part.replace(/IES$/, "Y").replace(/(?<=SS|X)ES$|(?<!S)S$/, "");
+
+/** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
+function readOnlyNamePart(key: string): string | undefined {
+  const parts = readOnlyNameParts(key);
+  const found = parts.map((part) => [part, singular(part)].find(isReadOnlyPart)).find(Boolean);
+  if (found !== undefined) return found;
+  const words = wordsOf(key);
+  const [, who] = ADMINS.exec(words) ?? [];
+  if (who !== undefined) return who;
+  const [, start] = START_OPTIONS.exec(words) ?? [];
+  if (start !== undefined) return `${start} OPTIONS`;
+  const pair = parts.some(
+    (part, at) => part === "CONNECTION" && singular(parts[at + 1] ?? "") === "STRING",
+  );
+  return pair ? "CONNECTION STRING" : undefined;
+}
+
+const READ_ONLY_REASON =
+  "marks a port, address, command, code, file location, mod, admin, moderator or database that owners may not change";
 
 /**
- * For a field named with digits only (`/ports/1`), which says nothing itself: the nearest name above
- * it that isn't, and the part of it that keeps the field read-only. That name is a collection's, so
- * its plural counts as the singular, and one of admins counts too: who is one is not a setting.
+ * The name above a field that keeps it read-only whatever its own name is, and the part that does:
+ * the nearest one that isn't digits for a field named with digits only (`/ports/1`), which says
+ * nothing itself, or a list of admins or moderators (`/admins/bob`), as who is one is not a setting.
  */
 function readOnlyCollection(
   tokens: readonly string[],
 ): { readonly name: string; readonly part: string } | undefined {
+  const above = tokens.slice(0, -1);
+  // A block of one admin (`/admin/level`) isn't a list of them.
+  const admins = above.find((token) => {
+    const words = wordsOf(token);
+    return ADMINS.test(words) && !/(?:ADMIN|MODERATOR)$/.test(words);
+  });
+  if (admins !== undefined) {
+    return { name: admins, part: ADMINS.exec(wordsOf(admins))?.[1] ?? "ADMIN" };
+  }
   if (!DIGITS.test(tokens[tokens.length - 1] ?? "")) return undefined;
-  const name = tokens.findLast((token) => !DIGITS.test(token));
-  if (name === undefined) return undefined;
-  const single = name.replace(/(?<=ss)es(?![a-z])|s(?![a-z])|S(?![A-Za-z])/g, "");
-  const part =
-    readOnlyNamePart(name) ??
-    readOnlyNamePart(single) ??
-    readOnlyNameParts(single).find((one) => one === "ADMIN");
-  return part === undefined ? undefined : { name, part };
+  const name = above.findLast((token) => !DIGITS.test(token));
+  const part = name === undefined ? undefined : readOnlyNamePart(name);
+  return name === undefined || part === undefined ? undefined : { name, part };
 }
 
 /** Whether owners may only read a typed field, or also change it (spec FR-8903). */
@@ -1074,8 +1170,10 @@ function pointerDepthIssue(
     case "lua":
     case "armacfg":
     case "xml":
+    case "unturned":
+    case "miniyaml":
       return tokens.length > GAME_CONFIG_LIMITS.pointerTokens
-        ? `names ${tokens.length} nested ${format === "json" ? "members" : "names"}, over the ${GAME_CONFIG_LIMITS.pointerTokens} ${format === "armacfg" ? "an" : "a"} ${format} pointer may name; drop this field`
+        ? `names ${tokens.length} nested ${format === "json" ? "members" : "names"}, over the ${GAME_CONFIG_LIMITS.pointerTokens} ${/^[au]/.test(format) ? "an" : "a"} ${format} pointer may name; drop this field`
         : undefined;
     case "ini":
       return tokens.length > 3
@@ -1175,7 +1273,15 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
       return nameIssue(tokens, IDENTIFIER, format, "letters, digits and _");
     case "sii":
       return nameIssue(tokens, SII_NAME, format, "letters, digits, _ and .");
+    case "miniyaml":
+      return nameIssue(
+        tokens,
+        /^[^\s:#](?:[^:#]*[^\s:#])?$/,
+        format,
+        "no :, no # and no space at an end",
+      );
     case "toml":
+    case "unturned":
       return undefined;
   }
 }
@@ -1186,7 +1292,7 @@ function pointerNameIssue(tokens: readonly string[], format: GameConfigFormat): 
  * and the agents rely on it.
  * - every pointer: at most 256 characters of printable ASCII, without `"` or `\`, starting with
  *   `/`, with valid escapes and no empty token;
- * - its depth: `json`, `yaml`, `toml`, `lua`, `armacfg` and `xml` 1 to 8 tokens; `ini` `/<key>`,
+ * - its depth: `json`, `yaml`, `toml`, `lua`, `armacfg`, `xml`, `unturned` and `miniyaml` 1 to 8 tokens; `ini` `/<key>`,
  *   `/<section>/<key>` or, for one member of a packed value, `/<section>/<key>/<member>`; `sii`
  *   `/<class>/<name>` or `/<name>`; `properties`, `keyvalue` and `cvars` exactly one name;
  * - its names: ones a file of the format can hold as one value, so no array element, no Unreal list
@@ -1224,7 +1330,7 @@ export function gameConfigPointerIssue(
   if (access !== "read-write") return undefined;
   const collection = readOnlyCollection(tokens);
   if (collection !== undefined) {
-    return `is one of "${collection.name}", whose ${collection.part} marks a port, address, command, file location, mod or admin that owners may not change; set access: read, or drop this field`;
+    return `is one of "${collection.name}", whose ${collection.part} ${READ_ONLY_REASON}; set access: read, or drop this field`;
   }
   for (const name of ownNames(tokens, format)) {
     if (
@@ -1235,7 +1341,7 @@ export function gameConfigPointerIssue(
     }
     const part = readOnlyNamePart(name);
     if (part !== undefined) {
-      return `names "${name}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
+      return `names "${name}", whose ${part} ${READ_ONLY_REASON}; set access: read, or drop this field`;
     }
   }
   return undefined;
@@ -1782,7 +1888,7 @@ export const GameServerTypedConfigSchema = z
     /** How the agents parse and patch the file. */
     format: z.enum(GAME_CONFIG_FORMATS, { error: formatError(GAME_CONFIG_FORMATS) }),
     /**
-     * The granted fields: 1 to 50, no two the same or one inside another. Read by both agents'
+     * The granted fields: 1 to 200, no two the same or one inside another. Read by both agents'
      * config adapters, which read and patch only these.
      */
     fields: z
@@ -1790,7 +1896,7 @@ export const GameServerTypedConfigSchema = z
       .min(1, "must list at least one field")
       .max(
         GAME_CONFIG_LIMITS.fieldsPerFile,
-        "may list at most 50 fields in one file; grant fewer fields",
+        "may list at most 200 fields in one file; grant fewer fields",
       ),
     /**
      * True for a file the game writes back while it runs or as it stops (ARK's
@@ -2744,7 +2850,7 @@ export const GameControlSchema = z
             "must be a name such as durationSeconds: a lowercase letter, then up to 31 letters and digits",
           )
           .refine(
-            (name) => !isSecretGameConfigKey(name),
+            (name) => !isSecretGameControlParam(name),
             "looks like a secret or credential, and a control never takes one; rename the parameter",
           ),
         GameControlParamSchema,

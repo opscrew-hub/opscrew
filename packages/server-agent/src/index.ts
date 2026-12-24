@@ -2,6 +2,15 @@
  * `@opscrew/server-agent`: OpsCrew's read-only agent on the server, which streams logs and status
  * to the dashboard (ADR 0036).
  */
+
+export {
+  type ConfigRefusal as GameConfigRefusal,
+  type GameConfigField as ListedGameConfigField,
+  isConfigRefusal as isGameConfigRefusal,
+  MAX_CONFIG_BYTES,
+} from "./game-config/adapter";
+export { ADAPTERS as GAME_CONFIG_ADAPTERS } from "./game-config/edit";
+export { type ListedValue, listGameConfig } from "./game-config/list";
 export { GAME_CONTROL_HANDLERS } from "./game-controls/handlers";
 export type { A2sInfo } from "./game-query/a2s";
 export {

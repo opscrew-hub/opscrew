@@ -32,6 +32,7 @@ import {
   type RefusalCode,
 } from "./adapter";
 import { armacfgAdapter, luaAdapter, siiAdapter, tomlAdapter } from "./assignments";
+import { miniyamlAdapter, unturnedAdapter } from "./blocks";
 import { cvarsAdapter } from "./cvars";
 import { iniAdapter } from "./ini";
 import { jsonAdapter } from "./json";
@@ -113,6 +114,10 @@ export interface GameConfigFiles {
   lstat(root: ConfigRoot, path: string): Promise<ConfigFileStat | undefined>;
   /** The names in a folder. */
   list(root: ConfigRoot, folder: string): Promise<string[]>;
+  /** The metadata of a folder; throws a path escape when it is, or is behind, a link. */
+  folder(root: ConfigRoot, folder: string): Promise<ConfigFileStat>;
+  /** Gives a file a second name within its root; throws `EEXIST` when anything is at `to`. */
+  link(root: ConfigRoot, from: string, to: string): Promise<void>;
   /** Renames within one root, replacing what is at `to`. */
   rename(root: ConfigRoot, from: string, to: string): Promise<void>;
   /** Removes a file; a missing one is no error. */
@@ -329,6 +334,12 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
     async list(root, folder) {
       return fsp.readdir(await realFolder(root, folder));
     },
+    async folder(root, folder) {
+      return statOf(await fsp.lstat(await realFolder(root, folder)));
+    },
+    async link(root, from, to) {
+      await fsp.link(await entry(root, from), await entry(root, to));
+    },
     async rename(root, from, to) {
       await fsp.rename(await entry(root, from), await entry(root, to));
     },
@@ -399,6 +410,8 @@ export interface GameConfigReadReply {
   readonly revision: string;
   readonly requireStopped: boolean;
   readonly running: boolean;
+  /** Only `true`: the file isn't there, and a patch against this revision creates it. */
+  readonly fileMissing?: true;
   /** Only `true`: a line of the file runs another file, which can override these values. */
   readonly runsOtherFiles?: true;
   readonly fields: readonly GameConfigReadField[];
@@ -439,7 +452,7 @@ export interface GameConfigAudit {
   /** Only `home`, for a file there. */
   readonly root?: "home";
   readonly adapter?: string;
-  /** A patch's granted pointers, or the pointers a rollback changed; none for a read. */
+  /** A patch's or a read's named and granted pointers, or the ones a rollback changed. */
   readonly pointers?: readonly string[];
   readonly outcome: "ok" | "refused";
   readonly code?: RefusalCode;
@@ -465,19 +478,22 @@ export function isTypedConfigRequest(request: unknown): boolean {
 
 const OPS: readonly GameConfigOp[] = ["read", "patch", "rollback"];
 const KEYS: Record<GameConfigOp, readonly string[]> = {
-  read: ["requestId", "action", "op", "file", "root"],
+  read: ["requestId", "action", "op", "file", "root", "pointers"],
   patch: ["requestId", "action", "op", "file", "root", "revision", "set"],
   rollback: ["requestId", "action", "op", "file", "root", "revision"],
 };
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-/** The most fields one patch may set (spec FR-8923). */
-const MAX_PATCH_FIELDS = 50;
+/**
+ * The most fields one patch may set and one read may answer for (spec FR-8923, FR-8985). The agents
+ * and the plan's schema hold the same number (`GAME_CONFIG_LIMITS.fieldsPerRequest`).
+ */
+const MAX_REQUEST_FIELDS = 50;
 
 /** The folder a granted file's path starts from. */
 type EntryRoot = "data" | "home";
 
 type Request = { readonly file: string; readonly root: EntryRoot } & (
-  | { readonly op: "read" }
+  | { readonly op: "read"; readonly pointers?: readonly string[] }
   | {
       readonly op: "patch";
       readonly revision: string;
@@ -499,6 +515,17 @@ function headOf(raw: unknown): { requestId?: string; op?: GameConfigOp } {
   };
 }
 
+/** A read's named fields: 1 to 50 different pointers. */
+function isPointerList(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_REQUEST_FIELDS &&
+    value.every((pointer) => typeof pointer === "string") &&
+    new Set(value).size === value.length
+  );
+}
+
 /** The request, checked for its shape (spec FR-8921), or a `bad-request` refusal. */
 function parseRequest(raw: unknown): Request {
   if (!isRecord(raw)) throw new Refused("bad-request");
@@ -514,11 +541,15 @@ function parseRequest(raw: unknown): Request {
     (root === "data" || root === "home") &&
     (op === "read" || typeof revision === "string");
   if (!wellFormed) throw new Refused("bad-request");
-  if (op === "read") return { op, file, root };
+  if (op === "read") {
+    if (raw.pointers === undefined) return { op, file, root };
+    if (!isPointerList(raw.pointers)) throw new Refused("bad-request");
+    return { op, file, root, pointers: raw.pointers };
+  }
   if (op === "rollback") return { op, file, root, revision: revision as string };
   if (!isRecord(set)) throw new Refused("bad-request");
   const entries = Object.entries(set);
-  if (entries.length === 0 || entries.length > MAX_PATCH_FIELDS) throw new Refused("bad-request");
+  if (entries.length === 0 || entries.length > MAX_REQUEST_FIELDS) throw new Refused("bad-request");
   return { op, file, root, revision: revision as string, set: new Map(entries) };
 }
 
@@ -556,13 +587,17 @@ const MESSAGES: Record<RefusalCode, string> = {
   "stale-revision":
     "The file changed since you read it, or the agent restarted. Read it again, then repeat the change.",
   "bad-request":
-    "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
+    "The request isn't a typed config request: op must be read, patch or rollback with a file (and root: home for a file in the game user's home folder), a read may name 1 to 50 different fields in pointers, a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
   "missing-file":
     "The file doesn't exist. Start the game once so it writes its config, then try again.",
+  "missing-folder":
+    "The file doesn't exist, and the agent can't create it: its folder isn't there, or belongs to another user. Start the game once so it makes the folder, or make the folder belong to the user the agent writes as, then try again.",
   "path-escape":
     "The file's path leaves the folder it starts in or passes through a link, so the agent leaves it alone. Make every folder on the way a real folder, then try again.",
   "not-regular-file":
     "The file isn't a plain file with a single link (it is a link, a folder, a pipe, or has another hard link), so the agent leaves it alone. Make it a plain file, then try again.",
+  "too-many-fields":
+    "The plan grants more than 50 fields of this file, too many for one reply. Name up to 50 of them in pointers, then read again.",
   "owner-mismatch":
     "The agent may not read or write this file as its owner. Make the file belong to the user the agent writes as, then try again.",
   "too-large":
@@ -621,7 +656,7 @@ const NOT_REGULAR = new Set(["ELOOP", "EISDIR", "ENXIO"]);
 // ---------------------------------------------------------------------------------------------
 
 /** The adapters, by format (plan.md D3 and D9 to D12). */
-const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
+export const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
   json: jsonAdapter,
   ini: iniAdapter,
   properties: propertiesAdapter,
@@ -633,6 +668,8 @@ const ADAPTERS: Record<GameConfigFormat, GameConfigAdapter<ParsedConfig>> = {
   sii: siiAdapter,
   toml: tomlAdapter,
   lua: luaAdapter,
+  unturned: unturnedAdapter,
+  miniyaml: miniyamlAdapter,
 };
 
 export interface GameConfigEditorOptions {
@@ -665,6 +702,11 @@ interface OpenedFile {
   readonly stat: ConfigFileStat;
 }
 
+/** A granted file that isn't there, and the mode a new one gets: its folder's, without execute. */
+interface MissingFile {
+  readonly mode: number;
+}
+
 /**
  * One file's recovery copy and record, in the recovery folder. The name comes from its root too
  * (plan.md D13), so the same path in the data and in the home folder never shares them.
@@ -693,6 +735,7 @@ const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => Buffer.from(a).equals(Buffer.from(b));
 const TEMP_SUFFIX = /^\.tmp-[0-9a-f]{16}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+const NO_BYTES = new Uint8Array();
 
 /** The adapter's read of `pointer`; adapters read exactly the fields asked for. */
 function readOf(reads: readonly FieldRead[], pointer: string): FieldRead {
@@ -712,6 +755,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
 
   const revisionOf = (bytes: Uint8Array): string =>
     `r1.${createHmac("sha256", revisionKey).update(bytes).digest("hex")}`;
+  /** The revision of no file: one that no file's bytes give, as they would have to hold a digest. */
+  const noFile = revisionOf(createHmac("sha256", revisionKey).update("no file").digest());
 
   /** Opens, checks and reads a file; `missing` is the refusal when it isn't there. */
   async function readFile(root: ConfigRoot, path: string, missing: RefusalCode) {
@@ -727,13 +772,38 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     }
     return closing(handle, async (): Promise<OpenedFile> => {
       await handle.verify();
-      const stat = await handle.stat();
+      let stat = await handle.stat();
+      if (stat.nlink === 2 && root !== "recovery") {
+        // The temp name of a new file, when the agent stopped before it removed that.
+        await removeLeftovers(root, folderOf(path), [baseOf(path)]);
+        stat = await handle.stat();
+      }
       if (stat.kind !== "file" || stat.nlink !== 1) throw new Refused("not-regular-file");
       if (stat.size > MAX_CONFIG_BYTES) throw new Refused("too-large");
       const bytes = await handle.read();
       if (bytes.length > MAX_CONFIG_BYTES) throw new Refused("too-large");
       return { bytes, stat };
     });
+  }
+
+  /** The entry's file, or what is known of one that isn't there but could be created (FR-8988). */
+  async function currentOf(
+    entry: GameConfigEntry,
+    adapter: GameConfigAdapter<ParsedConfig>,
+  ): Promise<OpenedFile | MissingFile> {
+    const root = rootOf(entry);
+    try {
+      return await readFile(root, entry.path, "missing-file");
+    } catch (error) {
+      const missing = error instanceof Refused && error.code === "missing-file";
+      if (!missing || adapter.create === undefined) throw error;
+    }
+    const folder = await files.folder(root, folderOf(entry.path)).catch((error: unknown) => {
+      if (errorCode(error) === "path-escape") throw error;
+      return undefined;
+    });
+    if (folder?.kind !== "folder" || folder.uid !== files.uid) throw new Refused("missing-folder");
+    return { mode: (folder.mode & 0o666) | 0o600 };
   }
 
   /** The `owner-mismatch` refusal for a file the agent may not open, naming its owner. */
@@ -805,13 +875,35 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
   }
 
   /**
-   * Replaces the file with `bytes` (research.md R6). A patch passes the recovery copy and record
-   * to keep; a rollback passes `"drop"`, which removes them once the file is in place.
+   * After the created file at `path` was moved to `temp` to be removed: when the game wrote it since
+   * the last check, gives it its name back, over no file the game has made there meanwhile.
+   */
+  async function checkMoved(root: EntryRoot, path: string, temp: string, before: OpenedFile) {
+    const moved = await readFile(root, temp, "changed-during-write").catch(() => undefined);
+    if (moved !== undefined && sameBytes(moved.bytes, before.bytes)) return;
+    try {
+      await files.link(root, temp, path);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") {
+        throw new Refused(
+          "write-failed",
+          undefined,
+          `The game wrote ${path} while the agent undid its change, and the agent couldn't put the file back: it is now ${temp} in the same folder. Give it its old name by hand before the next change, which would remove it.`,
+        );
+      }
+    }
+    throw new Refused("changed-during-write");
+  }
+
+  /**
+   * Replaces the file with `bytes` (research.md R6), or creates one that isn't there, never over
+   * another (plan.md D18); without `bytes` it removes the file. A patch passes the recovery copy and
+   * record to keep; a rollback passes `"drop"`, which removes them once the file is in place.
    */
   async function replace(
     { root: from, path }: { root: EntryRoot; path: string },
-    current: OpenedFile,
-    bytes: Uint8Array,
+    current: OpenedFile | MissingFile,
+    bytes: Uint8Array | undefined,
     recovery: { copy: Uint8Array; record: Uint8Array } | "drop",
   ): Promise<void> {
     const folder = folderOf(path);
@@ -833,10 +925,13 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       await removeLeftovers(from, folder, [baseOf(path)]);
       await removeLeftovers("recovery", "", [names.copy, names.record]);
       const fileTemp = tempOf("file", from, path);
-      await writeNew(from, fileTemp, bytes, current.stat.mode & 0o777, {
-        file: path,
-        stat: current.stat,
-      });
+      if (!("stat" in current)) await writeNew(from, fileTemp, bytes ?? NO_BYTES, current.mode);
+      else if (bytes !== undefined) {
+        await writeNew(from, fileTemp, bytes, current.stat.mode & 0o777, {
+          file: path,
+          stat: current.stat,
+        });
+      }
       if (recovery !== "drop") {
         await writeNew("recovery", tempOf("copy", "recovery", names.copy), recovery.copy, 0o600);
         await writeNew(
@@ -846,19 +941,37 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
           0o600,
         );
       }
-      const latest = await files.lstat(from, path);
-      const { dev, ino, size, ctimeMs } = current.stat;
-      if (
-        latest === undefined ||
-        latest.dev !== dev ||
-        latest.ino !== ino ||
-        latest.size !== size ||
-        latest.ctimeMs !== ctimeMs
-      ) {
-        throw new Refused("changed-during-write");
+      if ("stat" in current) {
+        const latest = await files.lstat(from, path);
+        const { dev, ino, size, ctimeMs } = current.stat;
+        if (
+          latest === undefined ||
+          latest.dev !== dev ||
+          latest.ino !== ino ||
+          latest.size !== size ||
+          latest.ctimeMs !== ctimeMs
+        ) {
+          throw new Refused("changed-during-write");
+        }
+        if (bytes !== undefined) await renameTemp("file", path);
+        else {
+          await files.rename(from, path, fileTemp);
+          await checkMoved(from, path, fileTemp, current).catch((error: unknown) => {
+            // Only here is the game's file still under its other name, which is not for removing.
+            if (error instanceof Refused && error.code === "write-failed") temps.delete("file");
+            throw error;
+          });
+        }
+      } else {
+        await files.link(from, fileTemp, path).catch((error: unknown) => {
+          throw errorCode(error) === "EEXIST" ? new Refused("stale-revision") : error;
+        });
       }
-      await renameTemp("file", path);
       renamed = true;
+      if (temps.has("file")) {
+        await files.remove(from, fileTemp);
+        temps.delete("file");
+      }
       await files.syncFolder(from, folder);
       if (recovery === "drop") {
         await files.remove("recovery", names.record);
@@ -874,6 +987,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       if (error instanceof Refused || errorCode(error) === "path-escape") throw refusalOf(error);
       throw new Refused("write-failed");
     }
+    if (bytes === undefined) return;
     // Read back: a game that wrote the file right after the rename keeps its bytes.
     const back = await readFile(from, path, "changed-after-write").catch(() => undefined);
     if (back === undefined || !sameBytes(back.bytes, bytes))
@@ -886,16 +1000,35 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     return doc;
   }
 
+  /** The adapter's reads of `doc`; without one, the file is missing and so is every field. */
+  const readsOf = (
+    adapter: GameConfigAdapter<ParsedConfig>,
+    doc: ParsedConfig | undefined,
+    fields: readonly GameConfigField[],
+  ): FieldRead[] =>
+    doc === undefined
+      ? fields.map(({ pointer }) => ({ pointer, state: "missing" }))
+      : adapter.read(doc, fields);
+
   async function read(
     entry: GameConfigEntry,
     adapter: GameConfigAdapter<ParsedConfig>,
+    pointers: readonly string[] | undefined,
     requestId: string | undefined,
     state: GameConfigState,
   ): Promise<GameConfigReadReply> {
-    const current = await readFile(rootOf(entry), entry.path, "missing-file");
-    const doc = parseDoc(adapter, current.bytes);
-    const reads = adapter.read(doc, entry.fields);
-    const fields = entry.fields.map((field): GameConfigReadField => {
+    if (pointers === undefined && entry.fields.length > MAX_REQUEST_FIELDS) {
+      throw new Refused("too-many-fields");
+    }
+    const asked = (pointers ?? entry.fields.map((field) => field.pointer)).map((pointer) => {
+      const field = entry.fields.find((granted) => granted.pointer === pointer);
+      if (field === undefined) throw new Refused("not-granted");
+      return field;
+    });
+    const current = await currentOf(entry, adapter);
+    const doc = "stat" in current ? parseDoc(adapter, current.bytes) : undefined;
+    const reads = readsOf(adapter, doc, asked);
+    const fields = asked.map((field): GameConfigReadField => {
       const checked = checkRead(field, readOf(reads, field.pointer), checks);
       const { pointer, type, access } = field;
       return checked.state === "set"
@@ -910,10 +1043,13 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       ...rootNote(rootOf(entry)),
       format: entry.format,
       adapter: `${adapter.id}@${adapter.version}`,
-      revision: revisionOf(current.bytes),
+      revision: "stat" in current ? revisionOf(current.bytes) : noFile,
       requireStopped: entry.requireStopped === true,
       running: state.running,
-      ...(adapter.runsOtherFiles?.(doc) === true ? { runsOtherFiles: true } : {}),
+      ...(doc === undefined ? { fileMissing: true } : {}),
+      ...(doc !== undefined && adapter.runsOtherFiles?.(doc) === true
+        ? { runsOtherFiles: true }
+        : {}),
       fields,
     };
   }
@@ -945,10 +1081,12 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     }
     startChange(entry, state);
     try {
-      const current = await readFile(rootOf(entry), entry.path, "missing-file");
-      if (revisionOf(current.bytes) !== request.revision) throw new Refused("stale-revision");
-      const doc = parseDoc(adapter, current.bytes);
-      const reads = adapter.read(doc, entry.fields);
+      const current = await currentOf(entry, adapter);
+      const before = "stat" in current ? current.bytes : undefined;
+      const revision = before === undefined ? noFile : revisionOf(before);
+      if (revision !== request.revision) throw new Refused("stale-revision");
+      const doc = before === undefined ? undefined : parseDoc(adapter, before);
+      const reads = readsOf(adapter, doc, entry.fields);
       const changes = new Map<string, FieldValue>();
       for (const [pointer, value] of request.set) {
         const read = readOf(reads, pointer);
@@ -969,13 +1107,18 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
           restartRequired: false,
         };
       }
-      const next = adapter.patch(doc, changes, entry.fields);
+      const next =
+        doc === undefined
+          ? adapter.create?.(changes, entry.fields)
+          : adapter.patch(doc, changes, entry.fields);
+      if (next === undefined) throw new Refused("missing-file");
       if (isConfigRefusal(next)) throw new Refused(next.code, next.line);
       const record = {
         version: 1,
         file: entry.path,
         ...rootNote(rootOf(entry)),
-        oldSha256: sha256(current.bytes),
+        ...(before === undefined ? { created: true } : {}),
+        oldSha256: sha256(before ?? NO_BYTES),
         newSha256: sha256(next),
         time: now().toISOString(),
         requestId,
@@ -983,7 +1126,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       };
       const recordBytes = new TextEncoder().encode(`${JSON.stringify(record)}\n`);
       await replace({ root: rootOf(entry), path: entry.path }, current, next, {
-        copy: current.bytes,
+        copy: before ?? NO_BYTES,
         record: recordBytes,
       });
       return {
@@ -1003,7 +1146,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
   function parseRecord(
     bytes: Uint8Array,
     entry: GameConfigEntry,
-  ): { oldSha256: string; newSha256: string } {
+  ): { created: boolean; oldSha256: string; newSha256: string } {
     let record: unknown;
     try {
       record = JSON.parse(new TextDecoder().decode(bytes));
@@ -1021,7 +1164,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     ) {
       throw new Refused("no-recovery");
     }
-    return { oldSha256: record.oldSha256, newSha256: record.newSha256 };
+    const { oldSha256, newSha256 } = record;
+    return { created: record.created === true, oldSha256, newSha256 };
   }
 
   async function rollback(
@@ -1045,10 +1189,10 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       if (sha256(current.bytes) !== record.newSha256) throw new Refused("no-recovery");
       const copy = await readFile("recovery", names.copy, "no-recovery");
       if (sha256(copy.bytes) !== record.oldSha256) throw new Refused("no-recovery");
-      const restored = adapter.parse(copy.bytes);
-      if (isConfigRefusal(restored)) throw new Refused("no-recovery");
+      const restored = record.created ? undefined : adapter.parse(copy.bytes);
+      if (restored !== undefined && isConfigRefusal(restored)) throw new Refused("no-recovery");
       const before = adapter.read(parseDoc(adapter, current.bytes), entry.fields);
-      const after = adapter.read(restored, entry.fields);
+      const after = readsOf(adapter, restored, entry.fields);
       const changed = entry.fields
         .map((field) => field.pointer)
         .filter(
@@ -1056,12 +1200,13 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
             JSON.stringify(readOf(before, pointer)) !== JSON.stringify(readOf(after, pointer)),
         );
       audit.pointers = changed;
-      await replace({ root: rootOf(entry), path: entry.path }, current, copy.bytes, "drop");
+      const back = record.created ? undefined : copy.bytes;
+      await replace({ root: rootOf(entry), path: entry.path }, current, back, "drop");
       return {
         ok: true,
         requestId,
         op: "rollback",
-        revision: revisionOf(copy.bytes),
+        revision: back === undefined ? noFile : revisionOf(back),
         changed,
         restartRequired: state.running && changed.length > 0,
       };
@@ -1082,9 +1227,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const base = { requestId, action: "config-edit" as const, op };
       try {
         const request = parseRequest(raw);
-        if (request.op === "patch") {
-          audit.pointers = [...request.set.keys()];
-        }
+        if (request.op === "patch") audit.pointers = [...request.set.keys()];
+        else if (request.op === "read") audit.pointers = request.pointers;
         const entry = entries.find(
           (candidate) => candidate.path === request.file && rootOf(candidate) === request.root,
         );
@@ -1104,7 +1248,8 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
         if (adapter === undefined) throw new Refused("unsupported-format");
         audit.adapter = `${adapter.id}@${adapter.version}`;
         let reply: GameConfigReadReply | GameConfigChangeReply;
-        if (request.op === "read") reply = await read(entry, adapter, requestId, state);
+        if (request.op === "read")
+          reply = await read(entry, adapter, request.pointers, requestId, state);
         else if (request.op === "patch")
           reply = await patch(entry, adapter, request, requestId, state);
         else reply = await rollback(entry, adapter, request, requestId, state, audit);

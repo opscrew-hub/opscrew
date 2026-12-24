@@ -232,31 +232,49 @@ export class ScalewayClient {
   async listProductServers(
     zone: string,
   ): Promise<Record<string, ScalewayProductServerSpec> | undefined> {
-    const path = `/instance/v1/zones/${encodeURIComponent(zone)}/products/servers`;
-    const response = await this.send("GET", path, undefined, { ignoreNotFoundOrBadZone: true });
-    if (response.status === 400 || response.status === 404) return undefined;
-    const data = await this.parseResponseJson(
-      "GET",
-      path,
-      response,
+    return this.productPages(
+      `/instance/v1/zones/${encodeURIComponent(zone)}/products/servers`,
       ScalewayProductsServersResponseSchema,
     );
-    return data.servers;
   }
 
   /** Public server availability in `zone`; returns undefined for an unknown zone (HTTP 400/404). */
   async listProductAvailability(zone: string): Promise<Record<string, string> | undefined> {
-    const path = `/instance/v1/zones/${encodeURIComponent(zone)}/products/servers/availability`;
-    const response = await this.send("GET", path, undefined, { ignoreNotFoundOrBadZone: true });
-    if (response.status === 400 || response.status === 404) return undefined;
-    const data = await this.parseResponseJson(
-      "GET",
-      path,
-      response,
+    const servers = await this.productPages(
+      `/instance/v1/zones/${encodeURIComponent(zone)}/products/servers/availability`,
       ScalewayAvailabilityResponseSchema,
     );
-    return Object.fromEntries(
-      Object.entries(data.servers).map(([type, entry]) => [type, entry.availability]),
+    return (
+      servers &&
+      Object.fromEntries(Object.entries(servers).map(([type, entry]) => [type, entry.availability]))
+    );
+  }
+
+  /** Every page of a public list by server type; undefined for an unknown zone (HTTP 400/404). */
+  private async productPages<T>(
+    path: string,
+    schema: z.ZodType<{ servers: Record<string, T> }>,
+  ): Promise<Record<string, T> | undefined> {
+    const out: Record<string, T> = {};
+    const perPage = 100;
+    for (let page = 1; page <= this.maxPages; page += 1) {
+      const pagePath = `${path}?per_page=${perPage}&page=${page}`;
+      const response = await this.send("GET", pagePath, undefined, {
+        ignoreNotFoundOrBadZone: true,
+      });
+      if (response.status === 400 || response.status === 404) return undefined;
+      const { servers } = await this.parseResponseJson("GET", pagePath, response, schema);
+      Object.assign(out, servers);
+      const count = Object.keys(servers).length;
+      const total = response.headers.get("x-total-count");
+      const done =
+        count === 0 ||
+        (total === null ? count < perPage : Object.keys(out).length >= Number(total));
+      if (done) return out;
+    }
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `Scaleway pagination reached the limit of ${this.maxPages} pages for GET ${path}; refusing to return an incomplete list of server types.`,
     );
   }
 

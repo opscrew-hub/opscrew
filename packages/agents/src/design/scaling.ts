@@ -24,6 +24,7 @@ import {
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import type { MemoryLimit } from "../shared/memory";
+import { poolPlace } from "../shared/pool-place";
 import { convertedNote, convertMoney, roundCents } from "./cost";
 import { estimateHop, type ServerPlace } from "./delay";
 import { loginsVersion } from "./postgres-logins";
@@ -382,7 +383,10 @@ export function autoscaleDesignLines(
   if (policy === undefined && workers.length === 0) return [];
   return [
     ...(policy?.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
-    autoscaleCredentialDisclosure(plan.scaling?.pool !== undefined),
+    autoscaleCredentialDisclosure(
+      plan.scaling?.pool !== undefined,
+      poolPlace(plan.scaling?.pool?.provider),
+    ),
     ...workers.map(
       ({ worker, minCopies, maxCopies, backlog }) =>
         `Worker ${worker} runs ${minCopies} to ${maxCopies} copies by its backlog in ${backlog.unit}: one more above ${backlog.scaleOutAbove}, one fewer below ${backlog.scaleInBelow}.${minCopies === 0 ? ` With none running, its jobs wait until the next reading, about every ${AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC} seconds, starts one.` : ""}`,

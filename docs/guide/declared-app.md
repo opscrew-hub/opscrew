@@ -260,6 +260,8 @@ game:
         - { pointer: /game/name, type: string, maxLength: 64 }
 ```
 
+- `opscrew game settings` finds a game's files and settings and writes these entries for you (see
+  [Finding a game's settings](game-server-agent.md#finding-a-games-settings-opscrew-game-settings)).
 - The list replaces the one in the plan at each design, so a file or field you remove here loses
   its grant. The agent's other settings stay as they are in the plan.
 - Listing files also allows `config-edit`. If the plan has no agent, or one that is turned off,

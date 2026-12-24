@@ -25,6 +25,7 @@ import {
   isConfigRefusal,
   MAX_CONFIG_ITEMS,
   type ParsedConfig,
+  patchOfEmpty,
 } from "./adapter";
 import {
   type Line,
@@ -272,6 +273,7 @@ export const propertiesAdapter: GameConfigAdapter<PropertiesDoc> = {
   id: "properties",
   version: 1,
   parse: parseProperties,
+  create: (set, fields) => patchOfEmpty(propertiesAdapter, set, fields),
   read: readProperties,
   patch: patchProperties,
 };

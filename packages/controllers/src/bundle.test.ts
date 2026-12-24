@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { CLOUD_PROVIDER_POOL_TEXTS } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { TOKEN_PATTERNS } from "@opscrew/core/redact";
 import { tempDir } from "@opscrew/core/testing";
@@ -52,6 +53,12 @@ describe("the controller decision bundle", () => {
     ].map((match) => match[1]);
     expect([...new Set(specifiers)].sort()).toEqual(["node:path", "node:process"]);
     expect(CONTROLLER_DECISION_SCRIPT).not.toMatch(/Dynamic require of/);
+  });
+
+  it("has none of the texts on a pool's place, so another wording leaves it as it is", () => {
+    const texts = Object.values(CLOUD_PROVIDER_POOL_TEXTS).flatMap((t) => t?.setup ?? []);
+    expect(texts).not.toEqual([]);
+    for (const text of texts) expect(CONTROLLER_DECISION_SCRIPT).not.toContain(text);
   });
 
   it("stays under 1 MiB", () => {

@@ -257,7 +257,7 @@ The other tokens:
 | `ghcr` | `OPSCREW_GHCR_READ_TOKEN` |
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
-| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` |
+| `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` at DigitalOcean; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway; `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` at OVHcloud |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
 is on the server, which OpsCrew replaces through the server's host plan, approved by its hash (see
@@ -266,7 +266,7 @@ is on the server, which OpsCrew replaces through the server's host plan, approve
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the
 app's server, readable by root only, and is replaced the same way. The new token must be for the same
-project as the old one. OpsCrew checks that it reaches nothing but these servers; whether it can also
+project (at DigitalOcean, the same team) as the old one. OpsCrew checks that it reaches nothing but these servers; whether it can also
 create one shows only when the load asks for the next. Each app and environment has its own token: see
 [Two environments, two tokens](scaling.md#two-environments-two-tokens).
 

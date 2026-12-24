@@ -1,5 +1,5 @@
 import type { ComputeCatalog, ComputeOffer, ProviderExtras } from "@opscrew/contracts";
-import type { ScalewayCatalogProduct, ScalewayClient } from "./client";
+import type { ScalewayCatalogProduct, ScalewayClient, ScalewayProductServerSpec } from "./client";
 import {
   HOURS_A_MONTH,
   IPV4_HOURLY,
@@ -25,6 +25,44 @@ function retailAmountEur(product: ScalewayCatalogProduct): number | undefined {
   if (rp?.currency_code !== "EUR") return undefined;
   const amount = rp.units + rp.nanos / 1_000_000_000;
   return amount > 0 ? amount : undefined;
+}
+
+/** What Scaleway's public catalogue charges for an hour in one zone, in EUR before VAT. */
+export interface ScalewayZoneRates {
+  /** By commercial type, without its disk and its address. */
+  compute: Map<string, number>;
+  /** A gigabyte of local disk. */
+  diskGb?: number;
+  /** A public IPv4 address. */
+  ipv4?: number;
+  /** A gigabyte of a local disk's snapshot. */
+  snapshotGb?: number;
+}
+
+/** Reads the rates of `zone` from the products the catalogue has for it. */
+export function zoneRates(
+  products: readonly ScalewayCatalogProduct[],
+  zone: string,
+): ScalewayZoneRates {
+  const rates: ScalewayZoneRates = { compute: new Map() };
+  for (const product of products) {
+    if (product.status !== "general_availability") continue;
+    const amount = retailAmountEur(product);
+    if (amount === undefined) continue;
+    if (product.sku === `/instance/volume/l_ssd/${zone}`) rates.diskGb = amount;
+    else if (product.sku === `/network/ipam/ipv4/${zone}`) rates.ipv4 = amount;
+    else if (product.sku === `/instance/snapshot/l_ssd/${zone}`) rates.snapshotGb = amount;
+    else if (product.unit_of_measure?.unit === "hour") {
+      const offerId = product.properties?.instance?.offer_id;
+      if (offerId) rates.compute.set(offerId, amount);
+    }
+  }
+  return rates;
+}
+
+/** The local disk that a server of this type may have, in GB; 0 when it has none. */
+export function localDiskGb(spec: ScalewayProductServerSpec | undefined): number {
+  return Math.round((spec?.volumes_constraint?.max_size ?? 0) / 1_000_000_000);
 }
 
 /**
@@ -55,37 +93,21 @@ export class ScalewayCatalog implements ComputeCatalog {
     ]);
     if (!specs || !availability) return [];
 
-    const hourlyByOffer = new Map<string, number>();
-    let liveLocalVolumePerGbHour: number | undefined;
-    for (const product of catalogProducts) {
-      if (product.status !== "general_availability") continue;
-      const amount = retailAmountEur(product);
-      if (amount === undefined) continue;
-      if (product.sku === `/instance/volume/l_ssd/${zone}`) {
-        liveLocalVolumePerGbHour = amount;
-        continue;
-      }
-      if (product.unit_of_measure?.unit !== "hour") continue;
-      const offerId = product.properties?.instance?.offer_id;
-      if (!offerId) continue;
-      hourlyByOffer.set(offerId, amount);
-    }
-
-    const localVolumePerGbHour = liveLocalVolumePerGbHour ?? LOCAL_VOLUME_PER_GB_HOUR.amount;
-    const source: ComputeOffer["source"] =
-      liveLocalVolumePerGbHour !== undefined ? "live" : "static";
-    const offerAsOf = liveLocalVolumePerGbHour !== undefined ? asOf : STATIC_PRICES_AS_OF;
+    const rates = zoneRates(catalogProducts, zone);
+    const localVolumePerGbHour = rates.diskGb ?? LOCAL_VOLUME_PER_GB_HOUR.amount;
+    const source: ComputeOffer["source"] = rates.diskGb !== undefined ? "live" : "static";
+    const offerAsOf = rates.diskGb !== undefined ? asOf : STATIC_PRICES_AS_OF;
 
     const offers: ComputeOffer[] = [];
     for (const [typeId, spec] of Object.entries(specs)) {
       if (!isIncludedType(typeId)) continue;
       if (spec.arch !== "x86_64" || (spec.gpu ?? 0) > 0) continue;
-      const computeHourly = hourlyByOffer.get(typeId);
+      const computeHourly = rates.compute.get(typeId);
       if (computeHourly === undefined) continue;
 
       const memoryGb = Math.round((spec.ram / 1_073_741_824) * 10) / 10;
       if (memoryGb < 1) continue;
-      const diskGb = Math.round((spec.volumes_constraint?.max_size ?? 0) / 1_000_000_000);
+      const diskGb = localDiskGb(spec);
       if (diskGb <= 0) continue;
 
       const rate = scalewayServerRateEur(computeHourly, diskGb, localVolumePerGbHour);
@@ -132,17 +154,9 @@ export class ScalewayCatalog implements ComputeCatalog {
     let snapshotHour = SNAPSHOT_PER_GB_HOUR.amount;
 
     try {
-      const products = await this.client.listPublicCatalogProducts(location);
-      for (const product of products) {
-        if (product.status !== "general_availability") continue;
-        const amount = retailAmountEur(product);
-        if (amount === undefined) continue;
-        if (product.sku === `/network/ipam/ipv4/${location}`) {
-          ipv4Hourly = amount;
-        } else if (product.sku === `/instance/snapshot/l_ssd/${location}`) {
-          snapshotHour = amount;
-        }
-      }
+      const rates = zoneRates(await this.client.listPublicCatalogProducts(location), location);
+      ipv4Hourly = rates.ipv4 ?? ipv4Hourly;
+      snapshotHour = rates.snapshotGb ?? snapshotHour;
     } catch {
       // Fall back to dated published rates if the public catalog extras lookup fails.
     }

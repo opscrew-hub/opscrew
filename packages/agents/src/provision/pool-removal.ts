@@ -54,6 +54,7 @@ import {
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
 import { requireSamePoolId } from "../shared/pool-id";
+import { poolPlace } from "../shared/pool-place";
 import {
   leftPool,
   type PoolRecord,
@@ -320,7 +321,7 @@ async function planRemoval(deps: PhaseDeps, input: PoolRemovalInput): Promise<Re
         `Whether another computer gave ${plan.app.name} servers on demand, which may still cost money (the server app couldn't be asked)`,
       );
       deps.reporter.warn(
-        `OpsCrew couldn't ask the server app of ${plan.app.name} whether another computer gave it servers on demand, and this computer has no record of any. If it had some, they may still exist and cost money: look at the pool's project in its provider's console.`,
+        `OpsCrew couldn't ask the server app of ${plan.app.name} whether another computer gave it servers on demand, and this computer has no record of any. If it had some, they may still exist and cost money: look at the pool's ${poolPlace(plan.scaling?.pool?.provider)} in its provider's console.`,
       );
     }
     return undefined;
@@ -453,7 +454,7 @@ async function planOnApp(
         `Which servers on demand ${app} has, which may still cost money (what the server app has of them couldn't be read)`,
       );
       deps.reporter.warn(
-        `The server app of ${app} has the program for servers on demand, but OpsCrew couldn't read which servers it makes, so it left them as they are. They may still exist and cost money: look at the pool's project in its provider's console, then run \`${command}\` again.`,
+        `The server app of ${app} has the program for servers on demand, but OpsCrew couldn't read which servers it makes, so it left them as they are. They may still exist and cost money: look at the pool's ${poolPlace(plan.scaling?.pool?.provider)} in its provider's console, then run \`${command}\` again.`,
       );
       return undefined;
     }

@@ -153,11 +153,21 @@ export function digitaloceanTable(location = "fra1") {
   return pricesOf(new StaticDigitalOceanCatalog(), location, "static");
 }
 
-/** Contabo's prices in `location` from its dated static table (it has no price API). */
-export function contaboTable(location = "EU") {
+/** A provider's prices in `location` from its dated static table, read without a token. */
+function staticTable(provider: CloudProvider, location: string) {
   const offline = () => Promise.reject(new Error("The tests read no network."));
   const deps = { env: {}, fetch: offline, redactor: new Redactor(), version: "0.0.0-test" };
-  return pricesOf(vpsConnector("contabo", deps).catalog(), location, "static");
+  return pricesOf(vpsConnector(provider, deps).catalog(), location, "static");
+}
+
+/** Contabo's prices in `location` (it has no price API). */
+export function contaboTable(location = "EU") {
+  return staticTable("contabo", location);
+}
+
+/** Linode's prices in `location`: a provider billed by the hour that has no servers on demand. */
+export function linodeTable(location = "eu-central") {
+  return staticTable("linode", location);
 }
 
 /** The server's address, which no proposal may show. */
