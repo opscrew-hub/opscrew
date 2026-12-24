@@ -6,7 +6,7 @@
  */
 import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -28,11 +28,15 @@ import { exportFacts } from "./facts";
 import { joinPhase } from "./join";
 import { joinRequest } from "./request";
 
-/** Every file under `folder`, by its path: what a change there would show in. */
+/**
+ * Every file under `folder`, by its path: what a change there would show in. The host plans its own
+ * commands saved (the join's) are left out.
+ */
 async function filesOf(folder: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   for (const entry of await readdir(folder, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
+    if (basename(entry.parentPath) === "plans") continue;
     const path = join(entry.parentPath, entry.name);
     files[path] = await readFile(path, "utf8");
   }

@@ -300,9 +300,8 @@ describe("runVerify on a server the user owns", () => {
     await recordOwnServer(deps.paths, {
       host: OWN_IPV4,
       port: 22,
-      user: "opscrew",
+      user: "deploy",
       agent: true,
-      reachable: true,
       shares: { root, environment: "prod" },
     });
     await recordServerAddress(deps.paths, { ipv4: OWN_IPV4 });
