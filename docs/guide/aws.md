@@ -601,7 +601,13 @@ Secrets Manager secret when the apply deletes it, and each value in the old stor
 list, which stays behind. When AWS doesn't show OpsCrew the old store's values, or the new store doesn't take
 one, `provision` stops before it plans anything. `rotate` waits until that `provision` is through. AWS keeps a
 deleted secret for 30 days and takes no new one of the same name until then, so an app that left Secrets
-Manager can't go back sooner.
+Manager can't go back sooner. After a change between the two stores, deploy right after the apply: until that
+deploy, a copy of the app that AWS starts anew can't read its values. The approval says so too.
+
+When an apply stops after it deleted the old service or server and before it made the new one, the next
+`provision` takes the values from this computer's record, since a store may have older ones. Only what the
+record lacks comes from the store, and the approval names it. On a computer without the record, `provision`
+stops: bring the record with `npx opscrew secrets restore`.
 
 Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
 compute receives them in its own way:

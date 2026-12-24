@@ -166,6 +166,8 @@ export interface LeftPlace {
   after: string;
   /** Only this computer's record can say what it has. */
   server?: true;
+  /** The app runs nowhere: `values` are only those the record lacks, and may be older ones. */
+  fills?: true;
 }
 
 export interface GatherManagedValues {
@@ -383,6 +385,26 @@ async function valuesFileNames(deps: PhaseDeps): Promise<ReadonlySet<string>> {
 }
 
 /**
+ * The plan's variables of the store that this computer has no value for: neither its record, nor
+ * the terminal, nor a script's values file.
+ */
+export async function lackingVariables(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+): Promise<ReturnType<typeof storeVariables>> {
+  const { app = {} } = (await readAppValues(deps)) ?? {};
+  const { env = {} } = (await generatedValues(deps)) ?? {};
+  const file = await valuesFileNames(deps);
+  return storeVariables(plan).filter(
+    ({ name, secret }) =>
+      app[name] === undefined &&
+      env[name] === undefined &&
+      !file.has(name) &&
+      !(secret && deps.env[name]),
+  );
+}
+
+/**
  * Stops a computer without a record that would make up a value the running app has another of.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming each; nothing changed.
  */
@@ -504,7 +526,7 @@ export async function gatherManagedValues(
       names.some((name) => running.includes(name)) || (await input.unread?.(names)) === true,
     outputs: input.outputs ?? {},
     again: input.again,
-    restorable: input.host === true,
+    restorable: input.host === true || input.unreadable !== undefined,
   });
   const own = owned.map((one) =>
     one.names.some((name) => input.running?.replaced.includes(name) && !deps.env[name])
@@ -913,11 +935,18 @@ function withPassword(
 /** What the approval says of a store, or a server, that the app's values leave. */
 function leftPlaceText(
   plan: Pick<DeployPlan, "app">,
-  { values, from, to, after, server }: LeftPlace,
+  { values, from, to, after, server, fills }: LeftPlace,
   { moved, again }: { moved: readonly string[]; again: string },
 ): string[] {
   // A first provision that stopped halfway, say.
   if (values.length === 0 && server === undefined) return [];
+  if (fills === true) {
+    if (moved.length === 0) return [];
+    const it = moved.length === 1 ? "it" : "them";
+    return [
+      `This computer's record doesn't have ${listText(moved)}, so the app gets ${it} from ${from}, which may have an older one. To give the app another, set ${it} in this terminal and run \`${again}\` again.`,
+    ];
+  }
   const listed = new Set(["PORT", ...plan.app.env.map(({ name }) => name)]);
   const others = values.map(({ name }) => name).filter((name) => !listed.has(name));
   const it = others.length === 1 ? "it" : "them";
