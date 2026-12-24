@@ -161,6 +161,7 @@ import {
   WEB_FILTER_PORTS,
 } from "./parse";
 import { PLATFORM_RUNNER_KINDS } from "./platform-runner";
+import { poolRehearsalStep } from "./pool-rehearsal";
 import { poolUndoStep } from "./pool-removal";
 import { PINNED_IMAGE_RE } from "./privilege";
 import {
@@ -329,6 +330,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "dns-updater",
   "crash-loop",
   "pool",
+  "pool-rehearsal",
   "autoscale",
   "drills",
   "data-volume",
@@ -2659,9 +2661,12 @@ export function planHost(
       : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
-    d.autoscaleApart === true || d.autoscale === undefined
-      ? undefined
-      : poolStepOf(ctx.facts.autoscale, d.app, d.autoscale),
+    ...(d.autoscaleApart === true || d.autoscale === undefined
+      ? []
+      : [
+          poolStepOf(ctx.facts.autoscale, d.app, d.autoscale),
+          poolRehearsalStep(ctx.facts.autoscale, d.app, d.autoscale),
+        ]),
     d.autoscaleApart === true
       ? undefined
       : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale, d.planCopies),

@@ -14,12 +14,14 @@ import type { HostPlanOutcome, TypedApproval } from "../shared/host-plan";
 import { privateReach } from "../shared/server-address";
 import { extraCloudServers } from "../shared/servers";
 import { keysFor, knownHostsName } from "../shared/wait";
+import { deployShell } from "../status/certificates";
 import { applyAutoscaleController, controlledCopies } from "./autoscale";
 import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
 import { applyLoadBalancerPrivateFilters, type LoadBalancerStage } from "./load-balancer";
 import { type ExtraOwnServerRun, extraOwnReach } from "./own";
 import { follows, planStep, type Unplanned } from "./plan-steps";
+import { preparePool } from "./pool-install";
 import type { ServerReach } from "./secrets";
 import type { ServerHostPlansInput } from "./servers";
 import type { ProvisionResult } from "./types";
@@ -156,6 +158,15 @@ export async function planAfterInfrastructure(
   const scales =
     plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined;
   if (serverPending) {
+    // The credential for servers on demand and its project, which wait for no server.
+    await step("The servers on demand", () =>
+      preparePool(deps, {
+        plan,
+        command,
+        remote: () => deployShell(deps, plan, services),
+        pool: services.serverPool,
+      }),
+    );
     if (scales) afterServer("The autoscaling controller's host plans follow");
   } else {
     add(

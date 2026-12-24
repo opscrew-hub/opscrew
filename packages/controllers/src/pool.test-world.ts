@@ -33,6 +33,7 @@ export const RECIPE: PoolRecipe = {
   controller: "pool",
   app: "shop",
   environment: "prod",
+  poolId: "0a1b2c3d4e5f",
   provider: "hetzner",
   location: "nbg1",
   startedHours: true,

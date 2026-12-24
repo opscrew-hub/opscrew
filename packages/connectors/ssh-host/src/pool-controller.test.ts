@@ -15,8 +15,9 @@ import { newPoolSlots, POOL_SCRIPT, POOL_SHA256 } from "@opscrew/controllers";
 import { BOOT } from "@opscrew/controllers/testing";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
+import { OnDemandApp, POOL_ID } from "./__fixtures__/on-demand-app";
 import { AUTOSCALE_INSPECT_SNIPPET, parseAutoscaleFacts, planAutoscale } from "./autoscale";
 import { autoscalePoolTokenFile } from "./autoscale-pool";
 import { createdBootId } from "./created-boot";
@@ -46,6 +47,7 @@ import { type DesiredPool, DesiredPoolSchema } from "./types";
 const NODE_IMAGE = `node:24-alpine@sha256:${"1".repeat(64)}`;
 
 const POOL: DesiredPool = DesiredPoolSchema.parse({
+  poolId: "0a1b2c3d4e5f",
   provider: "hetzner",
   location: "nbg1",
   startedHours: true,
@@ -578,6 +580,9 @@ describe("the step that installs it", () => {
     expect(hostPlanHash(plan(POOL))).not.toBe(
       hostPlanHash(plan({ ...POOL, slots: [dearer, ...rest] })),
     );
+    expect(hostPlanHash(plan(POOL))).not.toBe(
+      hostPlanHash(plan({ ...POOL, poolId: "ffffffffffff" })),
+    );
     expect(step.params).toMatchObject({
       recipe: RECIPE,
       recipeSha256: sha256Hex(RECIPE),
@@ -586,6 +591,23 @@ describe("the step that installs it", () => {
     });
     expect(step.title).toContain("at most 2");
     expect(step.reason).toContain("0.0136 EUR an hour");
+    expect(RECIPE).toContain('\n  "poolId": "0a1b2c3d4e5f",\n');
+    expect(step.reason).toMatch(/own id is 0a1b2c3d4e5f: every server.*deletes nothing without it/);
+  });
+
+  it.runIf(SH_AVAILABLE)("never gives the pool on app another id", () => {
+    const app = new OnDemandApp({ "web-9": "app" });
+    onTestFinished(() => app.dispose());
+    const before = app.file("pool.json");
+    const other = { ...app.desired.pool, poolId: "ffffffffffff" };
+    const result = app.run(poolControllerStep(undefined, { ...options, desired: other }));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(
+      new RegExp(
+        `has the id ${POOL_ID}, and this plan has ffffffffffff.*the program there stays as it is`,
+      ),
+    );
+    expect(app.file("pool.json")).toBe(before);
   });
 
   it("is in place only when every file is the approved one and the timer runs", () => {
@@ -602,6 +624,14 @@ describe("the step that installs it", () => {
     const file = mine.pool?.files[poolRecipePath("shop")];
     if (file !== undefined) file.owner = "deploy";
     expect(poolControllerStep(mine, options).state).toBe("change");
+  });
+
+  it("takes back a removal that began, when the pool is in the plan again", () => {
+    const going = facts("pool-timer shop\npool-going shop");
+    expect(poolControllerStep(going, options).state).toBe("change");
+    expect(poolControllerStep(facts("pool-timer shop\npool-going blog"), options).state).toBe(
+      "in-place",
+    );
   });
 
   it("makes a key for each server on app, once, and new ones for those that are given up", () => {

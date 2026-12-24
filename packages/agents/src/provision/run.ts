@@ -351,6 +351,7 @@ import { plannedImports } from "./plan-json";
 import { planAfterInfrastructure } from "./plan-only";
 import { follows, planStep, type Unplanned } from "./plan-steps";
 import { poolDeletionFile } from "./pool-from-here";
+import { preparePool } from "./pool-install";
 import {
   deletePoolOfLostServer,
   type PoolRemovalInput,
@@ -1113,6 +1114,17 @@ async function provisionFlow(
   // Nor can servers on demand that left the plan go while a rotation needs their copies' settings: said
   // now, not after half of the run.
   if (options.planOnly !== true) await requireNoRotationNeedsPool(deps, leftPoolRemoval(plan));
+  // Those of the plan need a credential of their own, which reaches nothing else (100, T10008): asked
+  // for before anything is changed. `--plan-only` asks in a step of its own.
+  const pool =
+    options.planOnly === true
+      ? undefined
+      : await preparePool(deps, {
+          plan,
+          command,
+          remote: () => deployShell(deps, plan, services),
+          pool: services.serverPool,
+        });
   // The app's bucket at a provider: R2 needs the plan's Cloudflare account, and a Hetzner or
   // Spaces bucket is created with the user's key, so it is needed now (R2's comes after its bucket;
   // a bucket in Contabo's storage has the key Contabo made with it, read at 4b).
@@ -2849,11 +2861,14 @@ async function provisionFlow(
   // 7d-2. Bounded autoscaling controller (ADR 0042 Follow-up PR 6, v1 kept pool): runs after
   // extra servers are ready and joined to WireGuard so copy-control SSH keys and known_hosts pin
   // over the private network.
+  const scalingNext: string[] = [];
   const autoscaleHosts = await applyAutoscaleController(deps, {
     plan,
     services,
     phase,
     command,
+    pool,
+    next: scalingNext,
     hadAutoscale,
     serverReach,
     link: {
@@ -3186,6 +3201,7 @@ async function provisionFlow(
   for (const line of await secondAppPortsStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
   // And the one that limits the web ports to Cloudflare for its website (108, FR-10805).
   for (const line of await secondAppWebStep(deps, plan, ownRun?.first)) deps.reporter.info(line);
+  for (const line of scalingNext) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan

@@ -30,7 +30,7 @@ import { createTestPhaseDeps, testPlan } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
 import { createdCopiesLine, requireNoCreatedCopies } from "./created-copies";
 
-/** What a command reads from the plan's file: the schema refuses copies on demand until T10008. */
+/** What a command reads from the plan's file, for plans whose network the schema would ask for. */
 const read = vi.hoisted(() => ({ change: undefined as ((plan: never) => unknown) | undefined }));
 vi.mock("@opscrew/plan-schema", async (original) => {
   const real = await original<typeof import("@opscrew/plan-schema")>();

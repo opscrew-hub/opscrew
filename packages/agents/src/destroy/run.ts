@@ -129,6 +129,7 @@ import {
   declaredExtraProtectedServers,
   declaredExtraProtectionVars,
   earlierSnapshotsLines,
+  extraDataLoss,
   extraOwnServers,
   extraProtectionVars,
   extraServersRemaining,
@@ -898,7 +899,11 @@ async function destroyDeployment(
   if (cloudflarePlan !== undefined) deps.reporter.info(cloudflarePlan);
   const onDemand = await createdServersLine(deps, plan);
   if (onDemand !== undefined) deps.reporter.info(onDemand);
-  const warning = dataWarning(plan, serverInState);
+  // With `--delete-data`, the data on the user's own extra servers goes too (its server named).
+  const ownLoss = options.deleteData === true ? extraDataLoss(plan) : undefined;
+  const warning =
+    [dataWarning(plan, serverInState), ownLoss].filter((text) => text !== undefined).join(" ") ||
+    undefined;
   if (warning) deps.reporter.warn(warning);
   // Said here too, so a script (which sees no approval's details) learns where the copies stay.
   const copies = offsiteCopiesStay(plan).trim();

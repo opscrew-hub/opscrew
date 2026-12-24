@@ -36,6 +36,7 @@ import { readPoolRecord } from "../shared/pool-record";
 import { CONTROLLERS_MARK, parseControllersOutput } from "../status/controllers";
 import { controllerStatusLines } from "../status/controllers-report";
 import { createProject, createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
+import { POOL_ID } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import {
   applyAutoscaleController,
@@ -781,7 +782,11 @@ describe("the most copies on demand can cost (100, T10017)", () => {
 });
 
 /** What the pool's servers start with; its text is `created-servers.test.ts`'s. */
-const POOL = { copyPublicKey: PUB_KEY, endpoints: { app: "203.0.113.10", "w-2": "203.0.113.11" } };
+const POOL = {
+  poolId: POOL_ID,
+  copyPublicKey: PUB_KEY,
+  endpoints: { app: "203.0.113.10", "w-2": "203.0.113.11" },
+};
 
 describe("the servers on demand in what the install writes (100, T10019)", () => {
   const { network, servers, cost } = workersPlan();
@@ -792,6 +797,7 @@ describe("the servers on demand in what the install writes (100, T10019)", () =>
 
   it("are the plan's own, at its prices, with how the provider bills", () => {
     expect(desiredPoolOf(plan, POOL)).toMatchObject({
+      poolId: POOL_ID,
       provider: "hetzner",
       location: "nbg1",
       startedHours: true,

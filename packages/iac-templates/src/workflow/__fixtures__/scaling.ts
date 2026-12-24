@@ -115,8 +115,7 @@ export function scalingPlan(o: { scaled?: boolean; canary?: boolean; web?: strin
 
 /**
  * {@link scalingPlan} with a pool: web copies on created servers web-8 and web-9, the worker
- * `mailer` on job-8. w-2, and web-2 with `keptWeb`, are kept servers that don't scale. The schema refuses `on-demand` until
- * T10008, so it is added to the parsed plan.
+ * `mailer` on job-8. w-2, and web-2 with `keptWeb`, are kept servers that don't scale.
  */
 export function poolPlan(
   o: { canary?: boolean; keptWeb?: boolean; webPool?: boolean; workerPool?: boolean } = {},

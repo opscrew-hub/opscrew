@@ -208,6 +208,7 @@ export {
 } from "./runtime/healthcheck";
 export {
   hasRemoteServices,
+  hasSupportingServices,
   linuxGsmProcessCommand,
   linuxGsmService,
   NATIVE_GAME_LOOPBACK,
@@ -294,6 +295,7 @@ export {
   ROTATE_DIR,
   ROTATE_LOG,
   type RotateStep,
+  renderRotateCheck,
   renderRotateScript,
   rotateApprovalLine,
   rotateInput,
@@ -338,5 +340,6 @@ export {
   RELEASE_RECORD,
   RESTORE_HELD,
   ROTATION_HOLDER,
+  START_LOCK,
   STOPPED_MARKER,
 } from "./workflow/switch";

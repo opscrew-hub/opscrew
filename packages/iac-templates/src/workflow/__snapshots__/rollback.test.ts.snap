@@ -504,7 +504,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }
@@ -2037,7 +2037,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
             docker compose stop app
           }
@@ -3627,7 +3627,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
           }
           snapshot_cmd_hold() {
             if snapshot_rotation_held 'OpsCrew changed nothing: '; then return 1; fi
-            (umask 077 && mkdir -p .snapshots && : > .snapshots/.held)
+            if [ ! -f .snapshots/.held ]; then (umask 077 && mkdir -p .snapshots && : > .snapshots/.held); fi
             if [ -n "$(docker compose ps -q app)" ]; then
               for service in worker beat cron; do
                 if [ -n "$(docker compose ps -q "$service")" ]; then echo "$service"; fi

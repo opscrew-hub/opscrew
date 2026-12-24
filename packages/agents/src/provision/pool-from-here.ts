@@ -4,8 +4,8 @@
  * point 16).
  *
  * It goes through the program's own contract with the provider (`ServerPoolApi`): the provider's list
- * says what is the pool's, and only its empty list says that all of it is gone. Until then this
- * computer's record stays (`shared/pool-record`).
+ * says what carries the pool's own id, and only its empty list says that all of it is gone. Until then
+ * this computer's record stays (`shared/pool-record`).
  */
 import { rm } from "node:fs/promises";
 import { join, posix } from "node:path";
@@ -39,6 +39,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError } from "../shared";
+import { newPoolId } from "../shared/pool-id";
 import {
   clearPoolRecord,
   type PoolRecord,
@@ -94,7 +95,7 @@ export function poolMore(answer: string): PoolMore {
 
 export interface PoolFromHereInput {
   plan: DeployPlan;
-  /** The pool whose servers go: this computer's record. */
+  /** The pool whose servers go: this computer's record, or without one the plan's, which has no id. */
   record: PoolRecord;
   /** The command that goes on after a stop, with its flags. */
   command: string;
@@ -136,18 +137,27 @@ export function poolQuestion(app: string): string {
   ].join("; ");
 }
 
-/** How the user ends it by hand when OpsCrew can't. */
-function byHand(
-  deps: Pick<PhaseDeps, "paths">,
-  { plan, record }: Pick<PoolFromHereInput, "plan" | "record">,
+/** How the user has OpsCrew forget a pool that is gone. */
+function forgetByHand(
+  { paths }: Pick<PhaseDeps, "paths">,
+  { plan }: Pick<PoolFromHereInput, "plan">,
 ): string {
   // Without the record, slots with keys in the plan would name the pool again.
   const fromPlan =
     plan.scaling?.pool === undefined
       ? ""
-      : ` and take scaling.pool out of ${toPosixRelative(deps.paths.root, deps.paths.files.plan)}`;
+      : ` and take scaling.pool out of ${toPosixRelative(paths.root, paths.files.plan)}`;
+  return `delete ${toPosixRelative(paths.root, poolRecordFile(paths))}${fromPlan}`;
+}
+
+/** How the user ends it by hand when OpsCrew can't. */
+function byHand(
+  deps: Pick<PhaseDeps, "paths">,
+  input: Pick<PoolFromHereInput, "plan" | "record">,
+): string {
+  const { record } = input;
   const { displayName, consoleUrl } = cloudProvider(record.provider);
-  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, delete ${toPosixRelative(deps.paths.root, poolRecordFile(deps.paths))}${fromPlan}.`;
+  return `If you can't, open the pool's project at ${displayName} (${consoleUrl}), delete the servers ${listText(record.servers.map((server) => server.name))} with their addresses and disks, and, once none is left, ${forgetByHand(deps, input)}.`;
 }
 
 /**
@@ -248,7 +258,8 @@ export interface PoolDeletion {
   confirmPhrase: string;
 }
 
-function resourceText(resource: PoolResource): string {
+/** One resource of a pool as a message names it. */
+export function resourceText(resource: PoolResource): string {
   const { kind, name, id } = resource;
   return resource.kind === "server"
     ? `server ${name} (${resource.serverType}, ${resource.location}, id ${id})`
@@ -319,8 +330,11 @@ async function openPool(
   const { envVars, provider } = access;
   const variables = listText(envVars);
   const again = `If ${provider.displayName} refuses the token, create one for the pool's project at ${provider.consoleUrl} and set ${variables} to it. Then run \`${input.command}\` again: it goes on with what is left.`;
+  // Nothing carries a new id: without the pool's own, only an empty project says that nothing is left.
+  const poolId = input.record.poolId ?? newPoolId();
   if (input.services?.serverPool !== undefined) {
-    return { pool: input.services.serverPool, access, provider: provider.displayName, again };
+    const pool = input.services.serverPool(poolId);
+    return { pool, access, provider: provider.displayName, again };
   }
   if (access.credential === undefined) {
     throw new OpsCrewError(
@@ -331,7 +345,8 @@ async function openPool(
       },
     );
   }
-  return { pool: access.open(access.credential), access, provider: provider.displayName, again };
+  const pool = access.open(access.credential, poolId);
+  return { pool, access, provider: provider.displayName, again };
 }
 
 /** Forgets the pool: nothing of it is left, and nothing makes any of it again. */
@@ -380,7 +395,7 @@ export async function readPoolList(
   let probed: PoolProbeResult = { ok: true };
   try {
     ({ resources } = await pool.list());
-    // What it lists has the pool's labels. An empty list says nothing about whose project it is.
+    // What it lists carries the pool's id. An empty list says nothing about whose project it is.
     if (resources.length === 0) probed = await probePool(deps, access, pool);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
@@ -397,11 +412,22 @@ export async function readPoolList(
     target: record.provider,
     decision: "allow",
   });
+  if (!probed.ok && record.poolId === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer doesn't know the id of ${app}'s pool of servers on demand, so OpsCrew can't tell which servers at ${provider} are its own. ${deps.redactor.redact(probed.reason)} Servers it made cost money until they are deleted. Nothing was deleted.`,
+      {
+        hint: `Run \`${command}\` on the computer that set the pool up: its record has the id. ${byHand(deps, input)} Make sure first that they are ${app}'s: another app with the same name and environment would have the same names there.`,
+      },
+    );
+  }
   if (!probed.ok) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The token lists none of ${app}'s servers on demand, and it isn't one for the pool's project alone: ${deps.redactor.redact(probed.reason)} So ${listText(all)} may still exist and cost money${poolCostText(record, all)}. Nothing was deleted.`,
-      { hint: `Set ${variables} to a token of the pool's project. ${again}` },
+      {
+        hint: `Set ${variables} to a token of the pool's project. ${again} If it is a token of that project already, nothing of the pool is left there, since all of it carries the id ${record.poolId}. Then ${forgetByHand(deps, input)}.`,
+      },
     );
   }
   if (resources.length > 0 && record.emptied === true) {

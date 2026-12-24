@@ -1,3 +1,4 @@
+import { PoolIdSchema } from "@opscrew/controllers";
 import { z } from "zod";
 import {
   ALLOY_DESTINATIONS,
@@ -480,12 +481,27 @@ export const AutoscaleFactsSchema = z.object({
       tokens: z.array(AppNameSchema).optional(),
       /** The apps with settings for the copies on such servers, with or without the program. */
       sets: z.array(AppNameSchema).optional(),
+      /** The apps with a release for those copies: none before the first deploy with a pool. */
+      releases: z.array(AppNameSchema).optional(),
+      /** By app, the provider and the location where an install made, tried and deleted a server. */
+      rehearsed: z.record(z.string(), z.string()).optional(),
+      /** The apps whose pool a removal began to take away. */
+      going: z.array(AppNameSchema).optional(),
+      /** By app, what the program's last list had of the pool; no id where only an address or a disk is there. */
+      listed: z
+        .record(z.string(), z.array(z.object({ name: z.string(), id: z.string().optional() })))
+        .optional(),
       keys: z.record(z.string(), z.record(z.string(), z.string())).optional(),
-      /** Where each app's installed recipe has its servers, and their names. */
+      /** Each app's installed recipe: the pool's own id, where its servers are, and their names. */
       recipes: z
         .record(
           z.string(),
-          z.object({ provider: z.string(), location: z.string(), slots: z.array(z.string()) }),
+          z.object({
+            poolId: PoolIdSchema,
+            provider: z.string(),
+            location: z.string(),
+            slots: z.array(z.string()),
+          }),
         )
         .optional(),
     })

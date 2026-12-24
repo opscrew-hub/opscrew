@@ -21,12 +21,12 @@ export const SH_AVAILABLE = spawnSync("sh", ["-c", "exit 0"]).status === 0;
  * them from the plan): copied (10 bytes) unless `--skip` names it or it is stop-only without
  * `--stop`. After the id, as the off-server copy's upload, it prints `offsite.stderr` on stderr
  * and, with `offsite.copied`, marks the snapshot `offsite.done`. `restore` needs its one-time approval, which it keeps as `approval.<id>` and removes,
- * names its copy from just before (`saved 20261107T120000Z`, unless `restore.nosaved`), then says
+ * names its copy from just before (`saved 20261107T120000Z`, or `saved.id`'s id, unless `restore.nosaved`), then says
  * what it did: `restore-<id>.exit` with `restore-<id>.stderr` makes the restore of that id fail,
  * `restore.exit` with `restore.stderr` every restore. On the app's server (no file `extra`), a
  * restore that ends without `hold`'s marker (`.snapshots/.held`) starts the app, which it logs as
- * `app started`, as the real script lets the requests through then. `hold` leaves the marker and
- * `resume` removes it; they fail with `hold.exit` and `resume.exit`. `drill` (the script has
+ * `app started`, as the real script lets the requests through then. `hold` leaves the marker, empty
+ * whatever it said, as versions before 0.2.18 do, and `resume` removes it; they fail with `hold.exit` and `resume.exit`. `drill` (the script has
  * `snapshot_cmd_drill`) needs its one-time approval, which it keeps as `approval.drill` and removes,
  * keeps its stdin as `drill.in`, prints `drill.out` (a healthy record of its id by default) and
  * exits `drill.exit`; `drill --remove` prints `drill-removal removed`.
@@ -43,12 +43,13 @@ case "$1" in
   restore)
     if [ ! -f .restore-snapshot ]; then echo "A restore needs its one-time approval on this server." >&2; exit 1; fi
     cp .restore-snapshot "approval.$2"; rm -f .restore-snapshot
-    if [ ! -f restore.nosaved ]; then echo "saved 20261107T120000Z"; fi
+    saved=20261107T120000Z; if [ -f saved.id ]; then saved="$(cat saved.id)"; fi
+    if [ ! -f restore.nosaved ]; then echo "saved $saved"; fi
     f="restore-$2"; [ -f "$f.exit" ] || f=restore
     code=0; if [ -f "$f.exit" ]; then code="$(cat "$f.exit")"; fi
     if [ "$code" != 5 ] && [ ! -f extra ] && [ ! -f .snapshots/.held ]; then echo "app started" >> calls.log; fi
     if [ "$code" != 0 ]; then cat "$f.stderr" >&2; exit "$code"; fi
-    echo "OpsCrew restored the snapshot $2. The data from just before the restore is the snapshot 20261107T120000Z." >&2 ;;
+    echo "OpsCrew restored the snapshot $2. The data from just before the restore is the snapshot $saved." >&2 ;;
   drill)
     if [ ! -f .drill-snapshot ]; then echo "A drill needs its one-time approval here." >&2; exit 1; fi
     cp .drill-snapshot approval.drill; rm -f .drill-snapshot

@@ -56,7 +56,7 @@ describe("opscrew status and the server's address", () => {
     );
   });
 
-  it("still shows a plan with web copies on demand, and says what to use instead (100)", async () => {
+  it("still shows a plan with web copies on demand and no pool, and says what to add (100)", async () => {
     await provisioned();
     const { plan } = resolveProjectPaths(dir, { env: {} }).files;
     await writeFile(
@@ -65,7 +65,7 @@ describe("opscrew status and the server's address", () => {
     );
     const ctx = createTestContext({ cwd: dir });
     expect(await main(argv("status"), ctx)).toBe(0);
-    expect(ctx.errors).toMatch(/can't be "on-demand" yet.*Use "kept".*goes on without it/);
+    expect(ctx.errors).toMatch(/scaling\.pool is required.*name the provider.*goes on without it/);
     expect(ctx.output).toContain("\nImage signing: off (the default).");
     const ip = createTestContext({ cwd: dir });
     expect(await main(argv("status", "--ip"), ip)).toBe(0);

@@ -84,7 +84,7 @@ describe("designPool", () => {
     expect(lines[2]).toMatch(/The most the app can cost is .*23\.40.*10\.00.*13\.40.*744 hours/);
   });
 
-  it("makes a pool the plan's schema accepts, but for the refusals T10008 removes", async () => {
+  it("makes a pool the plan's schema accepts", async () => {
     const network = { ...NETWORK, members: NETWORK.members.slice(0, 1) };
     const { pool } = await design({}, { network });
     const plan = withCreatedCopies(testPlan());
@@ -93,9 +93,7 @@ describe("designPool", () => {
       network,
       scaling: { ...plan.scaling, pool },
     });
-    const left = (parsed.error?.issues ?? []).map((issue) => issue.message);
-    expect(left).toHaveLength(2);
-    for (const message of left) expect(message).toMatch(/^can't be "on-demand" (yet|for workers)/);
+    expect(parsed.error?.issues ?? []).toEqual([]);
   });
 
   it("keeps the user's type and the slots with their keys, and prices anew", async () => {

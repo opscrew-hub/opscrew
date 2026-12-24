@@ -46,7 +46,8 @@ function catchArtifactError(fn: () => unknown): ArtifactError {
   throw new Error("expected an ArtifactError");
 }
 
-describe("readDeployedPlan: a plan with web copies on demand (100, T10016)", () => {
+describe("readDeployedPlan: copies on demand without a pool (100, T10016)", () => {
+  // An earlier version accepted these and never installed them.
   const onDemand = (app: string) => `scaling:
   autoscale:
     app: ${app}
@@ -70,18 +71,48 @@ describe("readDeployedPlan: a plan with web copies on demand (100, T10016)", () 
   it("leaves scaling.autoscale out and says so, where every other read refuses the plan", async () => {
     const file = await write(onDemand);
     await expect(readArtifact("plan", file)).rejects.toThrow(
-      /scaling\.autoscale\.poolMode: can't be "on-demand" yet.*Use "kept"/,
+      /scaling\.pool: is required with poolMode: "on-demand".*run opscrew design/,
     );
     const { plan, notice } = await readDeployedPlan(file);
     expect(plan).toEqual(parseArtifact("plan", await fixture("plan.yaml"), "plan.yaml"));
-    expect(notice).toContain('scaling.autoscale.poolMode can\'t be "on-demand" yet');
+    expect(notice).toContain('scaling.pool is required with poolMode: "on-demand"');
     expect(notice).toContain("goes on without it");
   });
 
-  it("leaves the pool of those copies out too", async () => {
+  it("never leaves out copies that have a pool: their servers may run and cost money", async () => {
+    // Sizes and slots are missing, which design adds.
     const pool = "  pool: { provider: hetzner, location: nbg1, sizes: [], slots: [] }\n";
-    const { plan } = await readDeployedPlan(await write((app) => `${onDemand(app)}${pool}`));
-    expect(plan.scaling).toBeUndefined();
+    const file = await write((app) => `${onDemand(app)}${pool}`);
+    await expect(readDeployedPlan(file)).rejects.toThrow(
+      /scaling\.pool\.sizes: has no server type/,
+    );
+  });
+
+  it("leaves out workers on demand without a pool, and keeps a kept policy beside them", async () => {
+    const workers = `  workerAutoscale:
+    poolMode: on-demand
+    monthlyBudgetCap: { amount: 40, currency: EUR }
+    workers:
+      - worker: mailer
+        copies: [job-2]
+        maxCopies: 2
+        backlog: { command: node backlog.js, unit: jobs, scaleOutAbove: 100, scaleInBelow: 5 }
+        monthlyShare: { amount: 20, currency: EUR }
+`;
+    const withWorker = (text: string) =>
+      text.replace(
+        "  workers: []\n",
+        "  workers: [{ name: mailer, command: node mailer.js, source: user }]\n",
+      );
+    const alone = await write((app) => `${onDemand(app)}${workers}`, withWorker);
+    expect((await readDeployedPlan(alone)).plan.scaling).toBeUndefined();
+    const kept = await write(
+      () => `scaling:\n  loadBalancer: { kind: edge }\n${workers}`,
+      withWorker,
+    );
+    expect((await readDeployedPlan(kept)).plan.scaling).toEqual({
+      loadBalancer: { kind: "edge", policy: "round_robin" },
+    });
   });
 
   it("keeps the other scaling settings", async () => {
