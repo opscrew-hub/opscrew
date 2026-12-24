@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { createProject, createTestPhaseDeps, testPlan } from "../testing";
-import { grantGameSettings, isGameSettingsGrantRefusal } from "./grant";
+import { type GameSettingsGrant, grantGameSettings, isGameSettingsGrantRefusal } from "./grant";
 import { type GameSettingsList, isGameSettingsIssue, listGameSettings } from "./list";
 
 const PATH = "config/server.json";
@@ -23,7 +23,7 @@ function settings(path = PATH, text = TEXT): GameSettingsList {
 
 const NATIVE = {
   runtime: "linuxgsm",
-  linuxgsm: { serverScript: "valheimserver", portOffset: 0 },
+  linuxgsm: { serverScript: "valheimserver" },
 };
 const FILE = {
   path: "a.json",
@@ -67,7 +67,7 @@ describe("grantGameSettings", () => {
       ],
       kept: [],
     });
-    expect((result as { next: string[] }).next.join(" ")).toMatch(
+    expect((result as GameSettingsGrant).next.join(" ")).toMatch(
       /opscrew design --env staging`.*opscrew provision --env staging`/,
     );
     expect(await game()).toMatchObject({
@@ -166,7 +166,7 @@ game:
     const { deps, text } = await project({ runtime: "docker", agent });
     const result = await grantGameSettings(deps, { path: PATH, list: settings(), allow: "all" });
     expect(result).toMatchObject({ file: "opscrew/plan.yaml" });
-    expect((result as { next: string[] }).next.join(" ")).not.toContain("opscrew design");
+    expect((result as GameSettingsGrant).next.join(" ")).not.toContain("opscrew design");
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(plan.gameServer?.agent).toMatchObject({
       allowedActions: ["status", "config-edit"],

@@ -21,7 +21,7 @@ import {
   readArtifact,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
-import { type Document, isMap, isSeq, parseDocument } from "yaml";
+import { type Document, isMap, isSeq, type Node, parseDocument, YAMLSeq } from "yaml";
 import type { PhaseDeps } from "../context";
 import type { GameSetting, GameSettingsList } from "./list";
 
@@ -63,17 +63,21 @@ const notGranted = (message: string): GameSettingsGrantRefusal => ({
 });
 
 /** `fields` as YAML shows them best: one line per field. */
-function flowNode(doc: Document, value: unknown) {
-  const node = doc.createNode(value);
+function flowNode(doc: Document, value: unknown): Node {
+  const node: Node = doc.createNode(value);
   if (isMap(node)) node.flow = true;
   return node;
 }
 
 /** The entry for a file, its fields one to a line. */
-function entryNode(doc: Document, entry: Record<string, unknown>, fields: readonly GameSetting[]) {
-  const node = doc.createNode({ ...entry, fields: [] });
-  const list = doc.createNode([]);
-  for (const field of fields) if (isSeq(list)) list.add(flowNode(doc, field));
+function entryNode(
+  doc: Document,
+  entry: Record<string, unknown>,
+  fields: readonly GameSetting[],
+): Node {
+  const node: Node = doc.createNode(entry);
+  const list = new YAMLSeq<Node>();
+  for (const field of fields) list.add(flowNode(doc, field));
   if (isMap(node)) node.set("fields", list);
   return node;
 }
@@ -89,11 +93,10 @@ function addToDocument(
 ): void {
   if (!isSeq(doc.getIn(at, true))) {
     // The grants the plan has go in too: the declared list takes the place of the plan's.
-    const list = doc.createNode([]);
+    const list = new YAMLSeq<Node>();
     for (const one of before) {
       const { fields: own, ...rest } = one as { fields?: readonly GameSetting[] };
-      if (isSeq(list))
-        list.add(own === undefined ? doc.createNode(one) : entryNode(doc, rest, own));
+      list.add(own === undefined ? doc.createNode(one) : entryNode(doc, rest, own));
     }
     doc.setIn(at, list);
   }

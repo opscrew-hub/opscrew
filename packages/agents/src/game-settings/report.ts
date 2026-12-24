@@ -94,16 +94,17 @@ export async function gameSettings(
     ...shared,
   });
   if ("code" in list) return { version, error: list };
-  let granted: GameSettingsGrant | GameSettingsGrantRefusal | undefined;
+  let granted: GameSettingsGrant | undefined;
   if (allow !== undefined) {
-    granted = await grantGameSettings(deps, {
+    const result = await grantGameSettings(deps, {
       path,
       root,
       list,
       allow,
       ...(flag === undefined ? {} : { flag }),
     });
-    if ("code" in granted) return { version, error: granted };
+    if ("code" in result) return { version, error: result };
+    granted = result;
   }
   return {
     version,

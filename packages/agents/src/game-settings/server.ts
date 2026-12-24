@@ -6,15 +6,10 @@
  * game and its agent stay as they are, and nothing of the file but its settings' names, types and
  * access leaves this module.
  */
-import {
-  linuxGsmHomeDir,
-  linuxGsmUser,
-  probePrivilege,
-  shellQuote,
-} from "@opscrew/connector-ssh-host";
+import { linuxGsmHomeDir, linuxGsmUser, probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { errorText } from "@opscrew/core";
-import { APPS_DIR, GAME_AGENT_DATA_PREFIX, IMAGES } from "@opscrew/iac-templates";
+import { APPS_DIR, GAME_AGENT_DATA_PREFIX, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,

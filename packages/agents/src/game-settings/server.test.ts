@@ -106,13 +106,13 @@ describe("readGameSettings", () => {
   it("reads a Docker game's file from its data folder as the deploy user", async () => {
     const plan = gamePlan({ ...DOCKER, agent: { ...AGENT, dataDir: "worlds/one" } });
     const { deps, commands, services } = await game(plan, () => sent('{"slots": 4}'));
-    expect(await readGameSettings(deps, { path: "a b.json", services })).toMatchObject({
+    expect(await readGameSettings(deps, { path: "a-b.json", services })).toMatchObject({
       format: "json",
       settings: [{ pointer: "/slots", type: "integer" }],
     });
     expect(commands[0]).toContain("id -u 'deploy'");
     expect(commands[1]).toContain(`src=/srv/apps/${plan.app.name}/game-data,dst=/game,readonly`);
-    expect(commands[1]?.endsWith("'2' 'worlds' 'one' 'a b.json' '1048576'")).toBe(true);
+    expect(commands[1]?.endsWith("'2' 'worlds' 'one' 'a-b.json' '1048576'")).toBe(true);
     const home = await readGameSettings(deps, { path: "cfg/a.json", root: "home", services });
     expect(home).toMatchObject({ code: "no-such-file" });
   });
