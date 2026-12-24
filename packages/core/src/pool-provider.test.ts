@@ -4,12 +4,14 @@ import { z } from "zod";
 import { OpsCrewError } from "./errors";
 import {
   createOnce,
+  DeleteSteps,
   inBatches,
   isPoolRefusal,
   OutsidePool,
   PoolClient,
   type PoolClientOptions,
   PoolRequestError,
+  publicKeyOfNobody,
   requireAsked,
 } from "./pool-provider";
 import { Redactor } from "./redact";
@@ -100,6 +102,13 @@ describe("PoolClient", () => {
     expect(sent[0]?.headers.get("x-token")).toBe(SECRET);
     expect(sent[0]?.headers.get("content-type")).toBe("application/json");
     expect(sent[0]?.headers.get("user-agent")).toBe("opscrew/1.2.3");
+  });
+
+  it("sends a request's own headers with the credential", async () => {
+    const { client, sent } = clientOf([json(200, { id: 1 })]);
+    await client.send("GET", "/servers", thing, { headers: { "X-Cursor": "abc" } });
+    expect(sent[0]?.headers.get("x-cursor")).toBe("abc");
+    expect(sent[0]?.headers.get("x-token")).toBe(SECRET);
   });
 
   it("sends plain text as it is", async () => {
@@ -208,6 +217,47 @@ describe("createOnce", () => {
       slept: [5000, 5000, 5000],
       left: 1,
     });
+  });
+});
+
+describe("DeleteSteps", () => {
+  const refusal = (status: number, apiCode?: string) =>
+    new PoolRequestError("PROVIDER_ERROR", `refused ${status}`, { status, apiCode });
+  const run = async (...errors: Error[]) => {
+    const steps = new DeleteSteps(["busy"]);
+    for (const error of errors) {
+      await steps.run(async () => {
+        throw error;
+      });
+    }
+    return steps.problem;
+  };
+
+  it("goes on after each step, and keeps what waiting won't change", async () => {
+    const lost = new PoolRequestError("PROVIDER_ERROR", "lost");
+    const denied = refusal(403, "denied");
+    expect(await run()).toBeUndefined();
+    // Gone already, or not yet possible: the next delete goes on.
+    expect(await run(refusal(404), refusal(409, "busy"))).toBeUndefined();
+    expect(await run(refusal(409, "other"))).toMatchObject({ status: 409 });
+    expect(await run(lost)).toBe(lost);
+    expect(await run(lost, denied, refusal(400))).toBe(denied);
+  });
+
+  it("stops at an error that isn't the provider's answer", async () => {
+    await expect(run(new TypeError("a bug"))).rejects.toThrow("a bug");
+  });
+});
+
+describe("publicKeyOfNobody", () => {
+  it("is another OpenSSH public key each time", () => {
+    const [type, key = "", comment] = publicKeyOfNobody("shop-web-2").split(" ");
+    expect([type, comment]).toEqual(["ssh-ed25519", "shop-web-2"]);
+    const blob = Buffer.from(key, "base64");
+    // A length, the type, a length, and 32 bytes of the key.
+    expect(blob).toHaveLength(4 + 11 + 4 + 32);
+    expect(blob.subarray(4, 15).toString()).toBe("ssh-ed25519");
+    expect(publicKeyOfNobody("shop-web-2").split(" ")[1]).not.toBe(key);
   });
 });
 
