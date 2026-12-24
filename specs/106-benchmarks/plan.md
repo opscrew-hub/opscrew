@@ -8,8 +8,9 @@
    is ordinary desired state in `opscrew/plan.yaml`, applied by the host plan OpsCrew already has. So the
    safety model doesn't change: both are approved by hash, and no standing approval is added.
 2. **Tools run in throwaway containers** where Docker is there (R2):
-   - `pgbench` and `mysqlslap` from the app's own database image, `redis-benchmark` or
-     `valkey-benchmark` from its cache image. T10602 confirms that each image has its tool;
+   - `pgbench`, `mysqlslap` or `mariadb-slap` from the app's own database image; for MongoDB a short
+     timed script in its image's `mongosh`; `redis-benchmark` or `valkey-benchmark` from its cache image,
+     and Valkey's against Dragonfly, which speaks the same protocol. T10602 confirms that each image has its tool;
    - `sysbench`, `fio` and `rt-tests` (`cyclictest`) from Debian's packages, installed inside a
      `debian` slim container pinned by digest in `pins.ts`;
    - memory with `sysbench memory` (in order and `rnd`) and TLS with `openssl speed`, in that same
