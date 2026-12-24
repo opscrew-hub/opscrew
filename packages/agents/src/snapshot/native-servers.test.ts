@@ -120,15 +120,19 @@ async function nativeSnapshots(
 }
 
 /** The same game with `db` beside it on the game host, which then has `snapshot.sh`. */
-async function oneHost(): Promise<SnapshotWorld> {
+async function oneHost(
+  change: (plan: DeployPlan) => DeployPlan = (plan) => plan,
+): Promise<SnapshotWorld> {
   const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
   const { servers: _servers, network: _network, ...rest } = plan;
   const world = await snapshotWorld(
     inEnvironment(
-      DeployPlanSchema.parse({
-        ...rest,
-        services: plan.services.map(({ server: _server, ...service }) => service),
-      }),
+      DeployPlanSchema.parse(
+        change({
+          ...rest,
+          services: plan.services.map(({ server: _server, ...service }) => service),
+        }),
+      ),
       "staging",
     ),
   );
@@ -137,13 +141,18 @@ async function oneHost(): Promise<SnapshotWorld> {
 }
 
 /** Stores a snapshot of `db` on server data, which records no version: a game has none. */
-async function storeDb(world: SnapshotWorld, server = "data", id = ID): Promise<void> {
+async function storeDb(
+  world: SnapshotWorld,
+  server = "data",
+  id = ID,
+  image: string = IMAGES.postgres.ref,
+): Promise<void> {
   const about = {
     id,
     kind: "manual",
     taken: "2026-11-06T19:00:00Z",
     version: "",
-    services: DUMP_PARTS,
+    services: DUMP_PARTS.map((part) => ({ ...part, image })),
   };
   await world.servers[server]?.write(`.snapshots/${id}/about.json`, `${JSON.stringify(about)}\n`);
 }
@@ -202,7 +211,9 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(restored.services).toEqual([{ name: "db", server: "data" }]);
       expect(await data?.calls()).toContain(`restore ${ID}`);
       // A restore's hold, which the deploy workflow stops on, gone afterwards.
-      expect(heldDuring).toEqual(["restore\n"]);
+      expect(heldDuring).toEqual([
+        expect.stringMatching(/^restore\ngame\ndata:db@\d{8}T\d{6}Z\n$/),
+      ]);
       expect(await world.servers.app?.read(HELD)).toBeUndefined();
       expect(await world.servers.app?.read("app.env")).toBe("# the game's login\n");
     });
@@ -210,8 +221,8 @@ describe.skipIf(!SH_AVAILABLE)(
     const restore = (world: SnapshotWorld, id = ID) =>
       restoreSnapshot(world.deps, id, { services: world.services, allowOtherVersion: true });
     const layouts = [
-      ["on another server", nativeSnapshots, "data"],
-      ["on the game host", oneHost, "app"],
+      ["on another server", () => nativeSnapshots(), "data"],
+      ["on the game host", () => oneHost(), "app"],
     ] as const;
 
     it.each(layouts)(
@@ -247,7 +258,7 @@ describe.skipIf(!SH_AVAILABLE)(
       expect(world.handler.requests.at(-1)?.details).toContain("OpsCrew leaves it stopped");
       const said = world.deps.reporter.text();
       expect(said).toContain("The game is still stopped: start it on its server with `docker run");
-      expect(said).toContain(`systemctl start opscrew-gamesrv-${world.plan.app.name}.service`);
+      expect(said).toContain(`systemctl restart opscrew-gamesrv-${world.plan.app.name}.service`);
     });
 
     it("starts the game again when the restore failed and the data was put back", async () => {
@@ -276,7 +287,19 @@ describe.skipIf(!SH_AVAILABLE)(
         expect(error.hint).toContain(`opscrew restore ${SAVED} --allow-other-version`);
         expect(error.hint).toContain("starts the game");
         expect(game.log).toEqual(["stop", `restore on ${server} (game inactive)`]);
-        expect(await world.servers.app?.read(HELD)).toBe("restore\n");
+        const held = `restore\ngame\n${server}:db=${SAVED}\n`;
+        expect(await world.servers.app?.read(HELD)).toBe(held);
+
+        // A restore that fails before it changes anything, and one that puts its own copy back.
+        await world.servers[server]?.write("saved.id", "20261108T120000Z");
+        await world.servers[server]?.write("restore.exit", "1");
+        const second = await failure(restore(world));
+        expect(second.hint).toContain("An earlier restore didn't finish: db");
+        expect(second.hint).toContain(`opscrew restore ${SAVED} --allow-other-version`);
+        expect(second.hint).toContain("the game stays stopped and deploys stay held");
+        expect(game.log).not.toContain("start");
+        expect(await world.servers.app?.read(HELD)).toBe(held);
+        game.log.splice(2);
 
         // The command it names puts the data back and starts the game that ran.
         await storeDb(world, server, SAVED);
@@ -289,6 +312,82 @@ describe.skipIf(!SH_AVAILABLE)(
         expect(await world.servers.app?.read(HELD)).toBeUndefined();
       },
     );
+
+    it("keeps the game stopped after a restore of another service", async () => {
+      const world = await nativeSnapshots((plan) =>
+        DeployPlanSchema.parse({
+          ...plan,
+          services: plan.services.flatMap((service) => [service, { ...service, name: "stats" }]),
+        }),
+      );
+      const game = new FakeGame(world);
+      game.unit = "inactive";
+      const about = {
+        id: ID,
+        kind: "manual",
+        taken: "2026-11-06T19:00:00Z",
+        version: "",
+        services: ["db", "stats"].map((name) => ({
+          ...DUMP_PARTS[0],
+          name,
+          file: `${name}.dump`,
+        })),
+      };
+      await world.servers.data?.write(`.snapshots/${ID}/about.json`, `${JSON.stringify(about)}\n`);
+      const held = `restore\ngame\ndata:db=${SAVED}\n`;
+      await world.servers.app?.write(HELD, held);
+      const only = (name: string) =>
+        restoreSnapshot(world.deps, ID, {
+          services: world.services,
+          allowOtherVersion: true,
+          only: name,
+        });
+      await only("stats");
+      expect(world.handler.requests.at(-1)?.details).toContain("and stays stopped");
+      expect(world.deps.reporter.text()).toContain("the game stays stopped and deploys stay held");
+      expect(world.deps.reporter.text()).not.toContain("start it on its server");
+      expect(game.log).toEqual(["restore on data (game inactive)"]);
+      expect(await world.servers.app?.read(HELD)).toBe(held);
+      await only("db");
+      expect(game.log.at(-1)).toBe("start");
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+    });
+
+    it("refuses a restore onto a replacement server while the game runs there", async () => {
+      const world = await oneHost((plan) => ({
+        ...plan,
+        services: plan.services.map((service) => ({
+          ...service,
+          version: "17",
+          options: { ...service.options, logins: "separate", extensions: ["vector"] },
+        })),
+        deployment: {
+          ...plan.deployment,
+          placement: { db: "app" },
+          postgresDataGenerations: { db: "a".repeat(64) },
+        },
+      }));
+      const game = new FakeGame(world);
+      await storeDb(world, "app", ID, IMAGES.pgvector.ref);
+      const app = world.servers.app;
+      if (app === undefined) throw new Error("no game host");
+      app.answer = (command) =>
+        command.includes("machine-id") && command.includes("echo present")
+          ? ok(`absent ${"d".repeat(64)} ${"e".repeat(64)} ${"c".repeat(64)}`)
+          : undefined;
+      const error = await failure(
+        restoreSnapshot(world.deps, ID, {
+          services: world.services,
+          allowOtherVersion: true,
+          only: "db",
+        }),
+      );
+      expect(error.message).toContain("The game runs on the replacement server");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toContain("systemctl stop opscrew-gamesrv-");
+      expect(world.handler.requests).toEqual([]);
+      expect(game.log).toEqual([]);
+    });
 
     it.each([
       ["none", "root"],
@@ -363,7 +462,7 @@ describe.skipIf(!SH_AVAILABLE)(
       const error = await failure(restore(world));
       expect(error.message).toContain(`OpsCrew restored the snapshot ${ID}`);
       expect(error.message).toContain("The game did not start again");
-      expect(error.hint).toContain("systemctl start opscrew-gamesrv-");
+      expect(error.hint).toContain("systemctl restart opscrew-gamesrv-");
       expect(await world.servers.app?.read(HELD)).toBeUndefined();
     });
 
@@ -372,12 +471,13 @@ describe.skipIf(!SH_AVAILABLE)(
       const game = new FakeGame(world);
       game.unit = "inactive";
       await storeDb(world);
-      await world.servers.app?.write(HELD, "restore\n");
+      const held = `restore\ngame\ndata:db=${SAVED}\n`;
+      await world.servers.app?.write(HELD, held);
       await world.servers.app?.write("lock.held", "");
       const error = await failure(restore(world));
       expect(error.message).toContain("A deploy or another change of the app is running there.");
       expect(game.log).toEqual([]);
-      expect(await world.servers.app?.read(HELD)).toBe("restore\n");
+      expect(await world.servers.app?.read(HELD)).toBe(held);
     });
 
     it("never removes a hold that another change took meanwhile", async () => {
@@ -385,6 +485,7 @@ describe.skipIf(!SH_AVAILABLE)(
       const game = new FakeGame(world);
       await storeDb(world);
       const rotation = `rotation ${"a".repeat(64)}\n`;
+      let taken = false;
       const connect = world.services.remote;
       world.services.remote = (host) => {
         const shell = connect?.(host);
@@ -393,12 +494,17 @@ describe.skipIf(!SH_AVAILABLE)(
           host,
           run: async (command, options) => {
             const result = await shell.run(command, options);
-            if (game.log.at(-1) === "start") await world.servers.app?.write(HELD, rotation);
+            // Once, right before the restore ends its own hold.
+            if (game.log.at(-1) === "start" && !taken) {
+              taken = true;
+              await world.servers.app?.write(HELD, rotation);
+            }
             return result;
           },
         };
       };
       await restore(world);
+      expect(taken).toBe(true);
       expect(await world.servers.app?.read(HELD)).toBe(rotation);
     });
 

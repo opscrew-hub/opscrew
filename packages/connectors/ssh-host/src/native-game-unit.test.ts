@@ -15,15 +15,17 @@ const SH = spawnSync("sh", ["-c", "exit 0"]).status === 0;
 /** `script` under `sh`, with `systemctl` as a function that answers from the variables. */
 function run(
   script: string,
-  state: { active: string; tasks: string; update?: string; rc?: number },
+  state: { active: string; tasks: string; update?: string; rc?: number; after?: string },
 ) {
   const systemctl = [
+    `tasks="${state.tasks}"`,
     "systemctl() {",
     `  case "$*" in`,
     `    "show -p ActiveState --value opscrew-game-update-shop.service") echo ${state.update ?? "inactive"} ;;`,
     `    "show -p ActiveState --value ${UNIT}") echo ${state.active} ;;`,
-    `    "show -p TasksCurrent --value ${UNIT}") echo "${state.tasks}" ;;`,
+    `    "show -p TasksCurrent --value ${UNIT}") echo "$tasks" ;;`,
     `    "stop ${UNIT}" | "start ${UNIT}") return ${state.rc ?? 0} ;;`,
+    `    "restart ${UNIT}") echo restarted; tasks="${state.after ?? state.tasks}" ;;`,
     '    *) echo "unexpected: $*" >&2; exit 9 ;;',
     "  esac",
     "}",
@@ -72,6 +74,13 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
     );
   });
 
+  it("starts a game that ended by itself, whose unit systemd still calls active", () => {
+    const started = run(scripts.start, { active: "active", tasks: "0", after: "9" });
+    expect(started.exitCode, started.stderr).toBe(0);
+    expect(started.stdout).toContain("restarted");
+    expect(run(scripts.start, { active: "active", tasks: "9" }).stdout).not.toContain("restarted");
+  });
+
   it("goes through the way the login becomes root already", async () => {
     const { remote, calls } = login(() => ({ exitCode: 0, stdout: "", stderr: "" }));
     await setNativeGame(remote, "shop", "stop", { privilege: "docker", rootImage: IMAGE });
@@ -98,7 +107,7 @@ describe.skipIf(!SH)("a native game's unit around a restore (093)", () => {
       `sudo systemctl stop ${UNIT}`,
     );
     expect(nativeGameCommand("shop", "start", { privilege: "docker", rootImage: IMAGE })).toBe(
-      `docker run --rm --privileged --pid=host --net=host --ipc=host --uts=host ${IMAGE} nsenter -t 1 -m -u -i -n -p -- systemctl start ${UNIT}`,
+      `docker run --rm --privileged --pid=host --net=host --ipc=host --uts=host ${IMAGE} nsenter -t 1 -m -u -i -n -p -- systemctl restart ${UNIT}`,
     );
   });
 });

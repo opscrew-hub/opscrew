@@ -303,6 +303,7 @@ describe("input validation before any remote command (T7901)", () => {
     ["held ", "restore"],
     ["held promotion 2026-12-23T10:00:00.000Z ", "promotion 2026-12-23T10:00:00.000Z"],
     ["held move m1", "move m1"],
+    ["held restore data:db=20261107T120000Z ", "restore data:db=20261107T120000Z"],
     ["held somebody else", "unknown"],
     ["none", undefined],
   ])("reads who holds the app from %j", (line, held) => {

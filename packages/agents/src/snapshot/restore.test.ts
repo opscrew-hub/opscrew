@@ -645,6 +645,164 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     expect(await app.read(RESTORE_APPROVAL_FILE)).toBeUndefined();
   });
 
+  describe("after a restore that left data partly changed (093)", () => {
+    const HELD = ".snapshots/.held";
+    /** The copy the second restore takes just before, of data that may be partly changed. */
+    const SINCE = "20261108T120000Z";
+    const again = (world: SnapshotWorld, id = ID, only?: string) =>
+      restoreSnapshot(world.deps, id, {
+        services: world.services,
+        ...(only === undefined ? {} : { only }),
+      });
+    /** `resume` or a hold's end: what starts the app. */
+    const resumed = async (world: SnapshotWorld) =>
+      ((await world.servers.app?.calls()) ?? []).includes("resume");
+    const DB_BACK = `on server data, \`opscrew restore ${SAVED}\` (db)`;
+
+    /** The first restore's put-back of `db` failed on `data`; the next restores work there. */
+    async function stuck() {
+      const world = await split();
+      await failing(world, "data", ID, RESTORE_STUCK);
+      await failure(again(world));
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+      await world.servers.data?.write(`restore-${ID}.exit`, "0\n");
+      await world.servers.data?.write("saved.id", `${SINCE}\n`);
+      await world.servers.app?.write("saved.id", `${SINCE}\n`);
+      const cache = [{ name: "cache", kind: "valkey", file: "cache.rdb", size: 9 }];
+      for (const [id, taken] of [
+        [SAVED, "2026-11-07T12:00:05Z"],
+        [SINCE, "2026-11-08T12:00:05Z"],
+      ] as const) {
+        const more = { id, kind: "manual", taken };
+        await store(world, "data", { ...about([{ ...DB }]), ...more });
+        await store(world, "app", { ...about(cache), ...more });
+      }
+      return world;
+    }
+
+    it("keeps the app stopped when the next restore fails before it changes anything", async () => {
+      const world = await stuck();
+      await failing(world, "data", ID, 1);
+      const failed = await failure(again(world));
+      expect(failed.message).toContain(`the restore of ${ID} failed`);
+      expect(failed.hint).toContain("An earlier restore didn't finish: db on server data");
+      expect(failed.hint).toContain("the app stays stopped until it is back");
+      expect(failed.hint).toContain(DB_BACK);
+      expect(await resumed(world)).toBe(false);
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+    });
+
+    it("keeps it stopped when the next restore puts its own copy back, or can't", async () => {
+      const world = await stuck();
+      await failing(world, "app", ID, 1);
+      const back = await failure(again(world));
+      expect((await restores(world, "data")).at(-1)).toBe(`restore ${SINCE}`);
+      expect(back.hint).toContain(DB_BACK);
+      expect(back.hint).not.toContain(SINCE);
+      expect(await resumed(world)).toBe(false);
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+
+      await failing(world, "app", ID, RESTORE_STUCK);
+      const both = await failure(again(world));
+      expect(both.hint).toContain(DB_BACK);
+      expect(both.hint).toContain(`on the app's server, \`opscrew restore ${SINCE}\` (cache)`);
+      expect(await resumed(world)).toBe(false);
+      expect(await world.servers.app?.read(HELD)).toBe(
+        `restore\ndata:db=${SAVED}\napp:cache=${SINCE}\n`,
+      );
+    });
+
+    it("keeps it stopped after a restore of another service, saying so before and after", async () => {
+      const world = await stuck();
+      await again(world, ID, "cache");
+      const said = `An earlier restore didn't finish: db on server data may still be partly changed, and this restore doesn't put it back`;
+      expect(world.handler.requests.at(-1)?.details).toContain(said);
+      expect(world.deps.reporter.text()).toContain(said);
+      expect(world.deps.reporter.text()).toContain(DB_BACK);
+      expect(await resumed(world)).toBe(false);
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+    });
+
+    it("keeps it stopped after a copy taken since is put back, and starts it after the named one", async () => {
+      const world = await stuck();
+      await again(world, SINCE, "db");
+      expect(world.deps.reporter.text()).toContain(DB_BACK);
+      expect(await resumed(world)).toBe(false);
+      await again(world, SAVED, "db");
+      expect(await resumed(world)).toBe(true);
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+    });
+
+    it("starts it after an older snapshot of that service is put back", async () => {
+      const world = await stuck();
+      await again(world, ID, "db");
+      expect(world.handler.requests.at(-1)?.details).not.toContain("An earlier restore");
+      expect(await resumed(world)).toBe(true);
+    });
+
+    it("names the services from before the first change, should OpsCrew be cut off, and finds their copy", async () => {
+      const world = await split();
+      const data = world.servers.data as NonNullable<typeof world.servers.data>;
+      let during: string | undefined;
+      const remote = world.services.remote;
+      world.services.remote = (host) => {
+        const shell = remote?.(host);
+        if (shell === undefined) throw new Error(`no fake server at ${host}`);
+        return {
+          host,
+          run: async (command, options) => {
+            if (host === DATA_IPV4 && command.includes("'restore'")) {
+              during = await world.servers.app?.read(HELD);
+            }
+            return shell.run(command, options);
+          },
+        };
+      };
+      await again(world);
+      expect(during).toMatch(/^restore\napp:cache@\d{8}T\d{6}Z\ndata:db@\d{8}T\d{6}Z\n$/);
+
+      // As a cut leaves it: its copy is the first by hand since.
+      await world.servers.app?.write(HELD, "restore\ndata:db@20261107T115959Z\n");
+      await store(world, "data", {
+        ...about([{ ...DB }]),
+        ...{ id: SAVED, kind: "manual", taken: "2026-11-07T12:00:05Z" },
+      });
+      await data.write("restore.exit", "1\n");
+      await data.write("restore.stderr", "no\n");
+      const failed = await failure(again(world));
+      expect(failed.hint).toContain(DB_BACK);
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+    });
+
+    it("counts every service as unfinished under a hold that names none, and names the way out", async () => {
+      const world = await split();
+      await world.servers.app?.write(HELD, "");
+      await again(world, ID, "cache");
+      const text = world.deps.reporter.text();
+      expect(text).toContain("An earlier restore didn't finish: db on server data");
+      expect(text).toContain("The hold doesn't say which services");
+      expect(text).toContain("`sh snapshot.sh resume` as the deploy user");
+      expect(await resumed(world)).toBe(false);
+      expect(await world.servers.app?.read(HELD)).toMatch(/^restore\ndata:db\+\d{8}T\d{6}Z\n$/);
+      await again(world);
+      expect(await resumed(world)).toBe(true);
+      expect(await world.servers.app?.read(HELD)).toBeUndefined();
+
+      const whole = await split();
+      await whole.servers.app?.write(HELD, "");
+      await again(whole);
+      expect(await resumed(whole)).toBe(true);
+    });
+
+    it("leaves what the hold said when a new one can't be taken", async () => {
+      const world = await stuck();
+      await world.servers.app?.write("hold.exit", "1\n");
+      await failure(again(world));
+      expect(await resumed(world)).toBe(false);
+      expect(await world.servers.app?.read(HELD)).toBe(`restore\ndata:db=${SAVED}\n`);
+    });
+  });
+
   it("restores a pre-release snapshot by its digest on an extra server alone, the app held around it (D18)", async () => {
     const world = await snapshotWorld(splitStagingPlan());
     await store(world, "data", about([{ ...DB }], { id: RUNNING, kind: "release" }));
