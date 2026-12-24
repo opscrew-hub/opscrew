@@ -15,6 +15,8 @@ import {
   serviceOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { knownReport } from "../benchmark/known";
+import type { BenchmarkReport } from "../benchmark/report";
 import { refusedBeforeChange } from "../previews/host";
 import { deepDomainProblem } from "../shared/deep-domain";
 import type { MemoryLimit } from "../shared/memory";
@@ -27,6 +29,7 @@ import { MAIL_SERVER_BACKUPS_NOTE } from "./mail-server";
 import { requirePostgisArch } from "./postgres-extensions";
 import { type PreviewHost, previewMemoryText } from "./previews";
 import {
+  benchmarkText,
   containersText,
   OWN_SERVER_MEMORY_TOLERANCE,
   ownServerFreeDiskGb,
@@ -432,6 +435,8 @@ export interface OwnServerOptionInput {
   shares?: SharedServerOption;
   /** Extra free disk in GB required on the server (e.g. file-backed `dataEncryption`: `sizeGb + 2`). */
   extraDiskGb?: number;
+  /** The user's own server: its reports of `opscrew benchmark`, oldest first, and today. */
+  benchmarks?: { reports: readonly BenchmarkReport[]; at: Date };
 }
 
 export interface OwnServerDesign {
@@ -626,9 +631,21 @@ export function ownServerOption(
               input.previewHost,
             ),
       ];
+  const measured =
+    created !== undefined ||
+    shares !== undefined ||
+    host !== undefined ||
+    input.benchmarks === undefined
+      ? undefined
+      : knownReport(
+          input.benchmarks.reports,
+          { cores: server.vcpus, memoryMb: server.memoryGb * 1024 },
+          input.benchmarks.at,
+        );
   const summary = [
     `${where} (${details}) ${runningText(sizing)}.${served}`,
     ...memoryLine,
+    ...(measured === undefined ? [] : [benchmarkText(measured)]),
     ...(created !== undefined
       ? [created.ordered?.priceNote ?? CREATED_SERVER_PRICE_NOTE, ownBackupsNote(sizing.components)]
       : shares !== undefined

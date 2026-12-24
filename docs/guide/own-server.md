@@ -411,6 +411,8 @@ confirmed.
 - `npx opscrew secure` checks the server's hardening and probes it from outside; `--deep` adds
   [Lynis, ssh-audit and testssl.sh](deeper-checks.md).
 - `npx opscrew verify` checks the live site.
+- `npx opscrew benchmark` [measures what the server can do](benchmark.md), also before the first
+  provision: the interview offers it.
 
 ## Backups
 

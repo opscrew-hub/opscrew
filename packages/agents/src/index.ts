@@ -6,6 +6,8 @@ export * from "./app-control";
 export * from "./apps";
 export * from "./aws";
 export * from "./azure";
+// `opscrew benchmark` (106).
+export * from "./benchmark";
 export * from "./check";
 export * from "./cloudflare-move";
 export * from "./context";

@@ -66,6 +66,7 @@ export const RESULT_FIELDS = {
   cloudflarePlanDeletes: null,
   applied: null,
   hostApplied: null,
+  newServer: null,
   mailServer: null,
   previewsApplied: null,
   stackFollowsOriginTls: null,

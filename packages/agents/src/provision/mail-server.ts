@@ -735,10 +735,11 @@ export async function provisionMailServer(
     !applied.applied &&
     plan.deployment.lastApplyAt === undefined &&
     Object.keys(applied.outputs).length > 0;
-  const firstRecord = plan.deployment.lastApplyAt === undefined && (applied.applied || unrecorded);
+  const firstApply = plan.deployment.lastApplyAt === undefined;
+  const firstRecord = firstApply && (applied.applied || unrecorded);
+  const created = applied.applied && createsServer(applied.plan?.changes ?? [], profile);
   const setupFee =
-    isCloudTarget(plan.target) &&
-    ((applied.applied && createsServer(applied.plan?.changes ?? [], profile)) || firstRecord)
+    isCloudTarget(plan.target) && (created || firstRecord)
       ? await setupFeeOf(
           deps,
           plan.target,
@@ -909,6 +910,7 @@ export async function provisionMailServer(
   return {
     ...(applied.planHash !== undefined ? { planHash: applied.planHash } : {}),
     ...(hostHash !== undefined ? { hostPlanHash: hostHash, hostApplied } : {}),
+    ...(created || (firstApply && hostApplied) ? { newServer: true } : {}),
     serverHostPlanHashes: [...firewallHashes, ...(mailcow === undefined ? [] : [mailcow.hash])],
     ...(dns?.planHash !== undefined ? { mailDnsPlanHash: dns.planHash } : {}),
     ...backupsHash,

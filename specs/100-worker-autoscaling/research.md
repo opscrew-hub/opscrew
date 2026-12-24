@@ -259,3 +259,38 @@ from a search excerpt of the official page, not a full read. "Repo 035 research"
 - UpCloud: token from a sub-account. IONOS: a non-admin with Edit only. Linode: rights on a self-created server.
 - ADR 0042 D5's probe wording ("every server ... it can list is the pool's own") holds for all, but add the negative
   `GET` above, and a check that the credential is not an admin/root/owner user (IONOS, Vultr, Linode, UpCloud).
+
+## T10012: what building the other providers showed (2026-12-24)
+
+This replaces the verdicts above where they differ. Nothing was run at a real provider.
+
+- **Scaleway: built.** An API key with `InstancesFullAccess` on one project. Mark: the tag
+  `opscrew-pool-id:<id>`. Servers are made stopped, the list is read again, extras go, then one starts.
+  Own security group with inbound drop. Prices from the public catalogue, started hours. Sources:
+  `scaleway/docs-content` (billing FAQ, instances, IAM, VPC DNS) and the recorded answers in
+  `scaleway-cli` and `terraform-provider-scaleway`.
+- **OVHcloud: built.** A service account with a policy on one project and five actions:
+  `publicCloudProject:apiovh:get`, `instance/*`, `reference/*`, `securityGroup/*`, `sshKey/*`. A wider
+  `apiovh:*` holds `user/create`, `user/token/create` and `user/s3Credentials/create`, so a stolen account
+  could outlive its removal; the probe refuses any right beyond the five. Servers have no tags, so the pool
+  id is in every name. SSH key names are unique in a project, which makes the key a lock. Sources:
+  https://eu.api.ovh.com/v1/cloud.json, /v2/iam.json, /v2/publicCloud.json; docs.ovhcloud.com on IAM
+  policies and service accounts.
+- **DigitalOcean: built.** A token with custom scopes in a team of the pool's own. Mark: a tag, and the id
+  in the name, because tags arrive after the Droplet. A team takes an SSH key only once, which rules out a
+  second server for a name. One firewall by tag with nothing inbound. Sources: its OpenAPI file, the pages
+  on scopes, teams, firewalls and prices. No page says outright that a token is bound to one team, so the
+  probe requires a Droplet in another team.
+- **UpCloud: out.** "A subaccount can only query and modify its own details", which include
+  `server_access` and `password` (https://developers.upcloud.com/1.3/3-accounts/), so a stolen token could
+  widen itself, and a probe can't find out without changing the account. Workspaces are in open beta, "not
+  yet recommended for production environments"
+  (https://upcloud.com/docs/changelog/2026-06-24-workspaces-open-beta/). To look at again: whether a
+  sub-account's token is refused a `PUT` of those fields (free to try).
+- **IONOS: out.** Any token can make more tokens, up to 100 per user and one year by default
+  (https://docs.ionos.com/cloud/api-reference/security/authentication/tokens/create-new-tokens); they
+  survive the first one's deletion. Point 13 refuses a credential that can make credentials.
+- **DNS** works at all three with 169.254.0.0/16 blocked: their resolvers aren't link-local.
+- **Not confirmed from documentation:** Scaleway's answer to a list without a project for a key of one
+  project; whether OVHcloud's five actions are enough for every call; whether DigitalOcean takes a key
+  derived from a hash. The live tests settle these.

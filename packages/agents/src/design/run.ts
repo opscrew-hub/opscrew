@@ -52,6 +52,7 @@ import {
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   type CloudDeployTarget,
   type CloudProvider,
   CloudProviderSchema,
@@ -119,6 +120,7 @@ import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
 import { runAwsDesign } from "../aws";
 import { runAzureDesign } from "../azure";
+import { readBenchmarkStore } from "../benchmark/store";
 import { type CheckRepositoryApi, checkDesignText, readCheckRepository } from "../check/design";
 import {
   repositoryCheckSettings,
@@ -989,6 +991,9 @@ async function priceOwnServer(
           web: await webPortsBeside(deps, proxied ? "cloudflare" : "dns-only", first),
         };
   const sizedFacts = noWeb === undefined ? facts : { ...facts, appKind: "worker" as const };
+  const reports = (await readBenchmarkStore(deps.paths)).reports.filter(
+    (report) => report.server === APP_SERVER,
+  );
   const own = await buildOwnServerOption({
     facts: sizedFacts,
     requirements,
@@ -1007,6 +1012,7 @@ async function priceOwnServer(
           shares: sharedServerOption(first, input?.apps ?? [], site),
         }),
     ...(extraDiskGb === undefined || extraDiskGb <= 0 ? {} : { extraDiskGb }),
+    ...(reports.length === 0 ? {} : { benchmarks: { reports, at: deps.clock.now() } }),
   });
   for (const warning of own.warnings) warn(warning);
   const { option } = own;

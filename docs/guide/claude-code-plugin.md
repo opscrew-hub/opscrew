@@ -89,6 +89,8 @@ Every target works from the chat: a cloud server, [a server you already have](ow
 - **`opscrew_advise`** gives [advise's proposals](advise.md) on size, cost and upkeep, read-only.
   Applying one stays in your terminal: `npx opscrew advise --apply <id>`, then
   `npx opscrew provision`.
+- **`opscrew_benchmark`** [measures what the server can do](benchmark.md): you approve its plan in a
+  dialog, and it removes everything it brought.
 - **`opscrew_logs`** reads the app's latest lines, read-only and masked: at most 500 lines and
   64 KiB, and it never follows. For more, or `--follow`, run `npx opscrew logs` in your terminal.
 - **`opscrew_addon_status`, `opscrew_addon_enable` and `opscrew_addon_disable`** show, turn on and
