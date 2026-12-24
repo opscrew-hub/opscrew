@@ -5,6 +5,7 @@
  * placement), what each step costs the running app, and the hash its approval is bound to.
  */
 import { isDeepStrictEqual } from "node:util";
+import { CREATED_GIVEN_UP_TEXT } from "@opscrew/connector-ssh-host";
 import { canonicalJson, listText, sha256Hex, toPosixRelative } from "@opscrew/core";
 import {
   POSTGRES_RUNTIME_SECRET,
@@ -379,7 +380,7 @@ function secretsText(secrets: readonly SecretPlace[]): string {
 
 /** What becomes of the copies on the servers `created` on demand, which only the app's server reaches. */
 function createdText(created: readonly string[]): string {
-  return `On the servers created on demand (${listText(created)}), through the app's server: each copy there started again with the new env files, one after the other. One that can't be reached doesn't stop the rotation: it gets no requests, and the app's server deletes it once it was silent for 3 minutes.`;
+  return `On the servers created on demand (${listText(created)}), through the app's server: each copy there started again with the new env files, one after the other. One that can't be reached doesn't stop the rotation: it gets no requests, and the app's server deletes it ${CREATED_GIVEN_UP_TEXT}.`;
 }
 
 /** The app's switch in words, by its deploy strategy. */

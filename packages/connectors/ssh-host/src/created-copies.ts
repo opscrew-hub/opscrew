@@ -49,13 +49,22 @@ export const CREATED_ROUND_SEC = 600;
 const COPY_SEC = 600;
 /** A copy on another release whose server is silent this long is given up (point 6). */
 const SILENT_SEC = 180;
+/** The same when nobody could tell that the network of `app` itself works, as every other one is silent too. */
+const ALONE_SEC = 1800;
 /**
  * A handshake older than this says nothing: WireGuard makes one about every two minutes while it is
  * used. Never more than {@link SILENT_SEC}.
  */
 const FRESH_SEC = 180;
+/** How long `stop-all` waits for another run that is at a server's copy. */
+const STOP_WAIT_SEC = 60;
 /** A front proxy that couldn't be told is tried again after this long: it may ask for certificates. */
 const RETRY_SEC = 300;
+
+/** When `app` gives a silent server up, as the end of a sentence for the user. */
+export const CREATED_GIVEN_UP_TEXT = `once it was silent for ${SILENT_SEC / 60} minutes, or for ${ALONE_SEC / 60} when no other server answers either`;
+/** What `stop-all` says of a copy that hasn't stopped yet, after its service and its server's name. */
+export const CREATED_ENDING_TEXT = "still finishes what it was doing";
 
 /** What `start` ends with while the copy's image or files aren't on its server yet. */
 export const CREATED_NOT_PREPARED_EXIT = 3;
@@ -82,8 +91,9 @@ export function createdSlotsText(slots: readonly CreatedSlot[]): string {
  * - `stopped`: no copy runs there. `ending`: a worker finishes its last job.
  * - `out`: it runs something else and couldn't be brought up to date, so it gets no traffic or jobs.
  * - `busy`: something else is at work there. `silent`: it doesn't answer.
- * - `gone`: the controller gives it up: silent for {@link SILENT_SEC} without the current release,
- *   or stopped and made by an earlier first-boot file.
+ * - `gone`: the controller gives it up: silent for {@link SILENT_SEC} without the current release (for
+ *   {@link ALONE_SEC} when nobody could tell that `app`'s own network works), or stopped and made by an
+ *   earlier first-boot file.
  */
 export type CreatedVerdict =
   | "current"
@@ -98,25 +108,32 @@ export type CreatedVerdict =
 /** What the deploy uploads in place of the server's name and address (`CREATED_SERVER_*` in iac-templates). */
 const FILL_IN = { name: "@@OPSCREW_SERVER@@", address: "@@OPSCREW_ADDRESS@@" } as const;
 
+/** What {@link TUNNEL_AWK} exits with when nobody could tell. */
+const ALONE_EXIT = 3;
 /**
- * Exits 0 when `app`'s private network works, so that a server which doesn't answer is at fault
- * itself: another server made a handshake less than {@link FRESH_SEC} ago, or there is no other and
- * the interface is up. As a server is given up only after {@link SILENT_SEC}, such a handshake is
- * always one from after it went silent. Input: root's {@link TUNNEL_DIR} file; `slots` names the
- * addresses of the servers the pool may have, `there` those of the ones it has.
+ * Whether `app`'s private network works, so that a server which doesn't answer is at fault itself:
+ * - 0: another server or a computer of the user's made a handshake less than {@link FRESH_SEC} ago, or
+ *   there is no other server and the interface is up. As a server is given up only after
+ *   {@link SILENT_SEC}, such a handshake is always one from after it went silent.
+ * - {@link ALONE_EXIT}: the interface is up, and the only others are created servers that are silent too.
+ *   They may all have died, so each is given up after {@link ALONE_SEC}.
+ * - 1: it doesn't, or nothing says so: it is down, or a kept server's link has no fresh handshake.
+ * Input: root's {@link TUNNEL_DIR} file; `slots` names the addresses of the servers the pool may have,
+ * `there` those of the ones it has.
  */
 const TUNNEL_AWK = `
   function has(list, one) { return index(" " list " ", " " one " ") > 0 }
   NR == 1 { if ($1 != "tunnel" || $2 != 1 || $4 != "up" || now - $3 > ${FRESH_SEC} || $3 > now) bad = 1; next }
   $0 == "end" { whole = 1; next }
-  $1 == self { next }
-  has(slots, $1) { if (has(there, $1) && $2 + 0 > newest) newest = $2 + 0; next }
-  { kept = 1; if ($2 + 0 > newest) newest = $2 + 0 }
+  $1 == self || (has(slots, $1) && !has(there, $1)) { next }
+  $3 == "kept" { kept = 1 }
+  $2 + 0 > newest { newest = $2 + 0 }
   END {
-    if (bad || !whole) exit 1
+    if (bad || !whole || newest > now) exit 1
+    if (newest > 0 && now - newest < ${FRESH_SEC}) exit 0
+    if (kept) exit 1
     n = split(there, one, " ")
-    for (i = 1; i <= n; i++) if (one[i] != self) kept = 1
-    exit (!kept || (newest <= now && now - newest < ${FRESH_SEC})) ? 0 : 1
+    for (i = 1; i <= n; i++) if (one[i] != self) exit ${ALONE_EXIT}
   }
 `;
 
@@ -143,17 +160,19 @@ TUNNEL_FILE="\${OPSCREW_TUNNEL_DIR:-${TUNNEL_DIR}}/$APP"
 case "$APP" in "" | -* | *[!a-z0-9-]*) echo "created-copies: invalid app" >&2; exit 2 ;; esac
 
 # Root's part: when the interface is up, each peer's address there and its last handshake. No key.
+# Only a link between kept servers has a keepalive here: its handshakes never get old while it works.
 if [ "$VERB" = tunnel ]; then
   case "\${3:-}" in "" | -* | *[!A-Za-z0-9_-]*) echo "created-copies: invalid interface" >&2; exit 2 ;; esac
   umask 022
   mkdir -p "\${TUNNEL_FILE%/*}"
   _t_up=down _t_peers=""
-  if [ "$(cat "\${OPSCREW_NET_DIR:-/sys/class/net}/$3/operstate" 2>/dev/null)" != down ] && _t_ips=$(wg show "$3" allowed-ips 2>/dev/null) && _t_times=$(wg show "$3" latest-handshakes 2>/dev/null); then
+  if [ "$(cat "\${OPSCREW_NET_DIR:-/sys/class/net}/$3/operstate" 2>/dev/null)" != down ] && _t_ips=$(wg show "$3" allowed-ips 2>/dev/null) && _t_kept=$(wg show "$3" persistent-keepalive 2>/dev/null) && _t_times=$(wg show "$3" latest-handshakes 2>/dev/null); then
     _t_up=up
-    _t_peers=$(printf 'ips\\n%s\\ntimes\\n%s\\n' "$_t_ips" "$_t_times" | awk '
-      $0 == "ips" || $0 == "times" { part = $0; next }
+    _t_peers=$(printf 'ips\\n%s\\nkept\\n%s\\ntimes\\n%s\\n' "$_t_ips" "$_t_kept" "$_t_times" | awk '
+      $0 == "ips" || $0 == "kept" || $0 == "times" { part = $0; next }
       part == "ips" && NF > 1 { sub(/\\/.*$/, "", $2); ip[$1] = $2 }
-      part == "times" && ($1 in ip) && $2 ~ /^[0-9]+$/ { print ip[$1] " " $2 }')
+      part == "kept" && $2 ~ /^[0-9]+$/ { kept[$1] = 1 }
+      part == "times" && ($1 in ip) && $2 ~ /^[0-9]+$/ { print ip[$1] " " $2 " " (($1 in kept) ? "kept" : "-") }')
   fi
   printf '%s\\n' "tunnel 1 $(date -u +%s) $_t_up
 \${_t_peers:+$_t_peers
@@ -273,17 +292,18 @@ $_a
 EOL
   case "$_a_1 $_a_2 $RUNS$_a_rest" in "created 1 running" | "created 1 ending" | "created 1 stopped") ;; *) return 1 ;; esac
 }
-# What was last known of the server with this id: the first-boot file, the stamp, and since when it is silent.
+# What was last known of the server with this id: the first-boot file, the stamp, and, while it is
+# silent, the last time that nothing said the network here works, and the last time that anything could.
 seen() {
-  S_BOOT=- S_STAMP=- S_SINCE=-
+  S_BOOT=- S_STAMP=- S_SINCE=- S_ALONE=-
   if [ -f "$SEEN_DIR/$NAME" ]; then
-    IFS=' ' read -r _se_id _se_boot _se_stamp _se_since < "$SEEN_DIR/$NAME" || true
-    if [ "\${_se_id:-}" = "$ID" ]; then S_BOOT=\${_se_boot:--} S_STAMP=\${_se_stamp:--} S_SINCE=\${_se_since:--}; fi
+    IFS=' ' read -r _se_id _se_boot _se_stamp _se_since _se_alone < "$SEEN_DIR/$NAME" || true
+    if [ "\${_se_id:-}" = "$ID" ]; then S_BOOT=\${_se_boot:--} S_STAMP=\${_se_stamp:--} S_SINCE=\${_se_since:--} S_ALONE=\${_se_alone:--}; fi
   fi
 }
-note() { # first-boot file, stamp, silent since; two runs may be at it
+note() { # first-boot file, stamp, and the two times of a silent one; two runs may be at it
   _no=$(mktemp "$SEEN_DIR/.$NAME.XXXXXX")
-  printf '%s %s %s %s\\n' "$ID" "$1" "$2" "$3" > "$_no"
+  printf '%s %s %s %s\\n' "$ID" "$1" "$2" "$3\${4:+ $4}" > "$_no"
   mv -f "$_no" "$SEEN_DIR/$NAME"
 }
 
@@ -336,6 +356,8 @@ use() {
 
 /** What becomes of a server: looked at, brought, taken out of use, or given up. */
 const VERDICTS = `
+# The controller's own files say so while the pool is taken away.
+removing() { case "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" in "remove 1" | "remove 1 "*) return 0 ;; *) return 1 ;; esac; }
 lock_app() { exec 9>"$APP_DIR/.start.lock"; if ! flock -w 120 9; then exec 9>&-; return 1; fi; }
 # pool.wanted with the lines in $1, in one piece. Under the app's lock.
 write_wanted() {
@@ -353,6 +375,7 @@ end" | awk 'NF' > "$_ww"
 # 2 for a server that goes, and with 1 when it can't tell.
 claim() {
   lock_app || return 1
+  if removing; then exec 9>&-; return 2; fi
   _cl_word=used
   if _cl=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
     _cl_word=$(printf '%s\\n' "$_cl" | awk -v name="$NAME" '$1 == name { print $2 }')
@@ -415,23 +438,31 @@ take_out() {
   exec 9>&-
   return "$_to_code"
 }
-put_in() { # names; they serve again
+put_in() { # names; they serve again, but for those whose servers were let go meanwhile
   lock_app || return 1
+  _pi_names=$1
+  if removing; then
+    _pi_names=""
+  elif _pi_words=$(awk -v boot="$APP_BOOT" '${WANTED_AWK}' "$WANTED_FILE" 2>/dev/null); then
+    _pi_names=$(printf '%s\\n' "$_pi_words" | awk -v names=" $1 " 'NF && $2 != "failed" && index(names, " " $1 " ") { print $1 }')
+  fi
+  if [ -z "$_pi_names" ]; then exec 9>&-; return 0; fi
   _pi_was=$(cat "$ACTIVE_FILE" 2>/dev/null) || _pi_was=""
-  printf '%s\\n' "$_pi_was" $1 | awk '!seen[$0]++' | write_active
+  printf '%s\\n' "$_pi_was" $_pi_names | awk '!seen[$0]++' | write_active
   _pi_code=0
   if ! tell_front; then _pi_code=1; printf '%s\\n' "$_pi_was" | write_active; fi
   exec 9>&-
   return "$_pi_code"
 }
 
-tunnel_works() {
+tunnel_works() { # as the exit codes of the awk say
   [ -f "$TUNNEL_FILE" ] || return 1
   awk -v now="$(clock)" -v self="$ADDRESS" -v slots="$SLOT_ADDRESSES" -v there="$THERE" '${TUNNEL_AWK}' "$TUNNEL_FILE"
 }
 # The row's server doesn't answer. One that was last on what it should run, and made by today's
 # first-boot file, is silent and stays: its copy may well serve. Another one is mute: it gets no
-# traffic, and once it has been so for ${SILENT_SEC} seconds while the network here works, it is gone.
+# traffic, and once it has been so for ${SILENT_SEC} seconds while the network here works, it is gone. When
+# nobody can tell that, because every other created server is silent too, it is gone after ${ALONE_SEC}.
 judge_silent() {
   seen
   if [ -n "$WANT" ] && [ "$S_STAMP" = "$WANT" ] && [ "$S_BOOT" = "$SLOT_BOOT" ]; then
@@ -440,14 +471,15 @@ judge_silent() {
     return 0
   fi
   V=mute
-  _js_now=$(clock)
+  _js_now=$(clock) _js_code=0
+  tunnel_works || _js_code=$?
+  # A first look, and a clock that was set back, count from now.
   case "$S_SINCE" in "" | *[!0-9]*) S_SINCE=$_js_now ;; esac
-  if [ "$S_SINCE" -gt "$_js_now" ] || ! tunnel_works; then
-    S_SINCE=$_js_now
-  elif [ $((_js_now - S_SINCE)) -ge ${SILENT_SEC} ]; then
-    V=gone
-  fi
-  note "$S_BOOT" "$S_STAMP" "$S_SINCE"
+  case "$S_ALONE" in "" | *[!0-9]*) S_ALONE=$_js_now ;; esac
+  if [ "$_js_code" != 0 ] || [ "$S_SINCE" -gt "$_js_now" ]; then S_SINCE=$_js_now; fi
+  if [ "$_js_code" != ${ALONE_EXIT} ] || [ "$S_ALONE" -gt "$_js_now" ]; then S_ALONE=$_js_now; fi
+  if [ $((_js_now - S_SINCE)) -ge ${SILENT_SEC} ] || [ $((_js_now - S_ALONE)) -ge ${ALONE_SEC} ]; then V=gone; fi
+  note "$S_BOOT" "$S_STAMP" "$S_SINCE" "$S_ALONE"
 }
 
 # Whether the row's server may have a copy. One the controller saw stopped, or never used, has none.
@@ -494,7 +526,11 @@ time_over() {
 }
 lock_copy() { # one at a time for each server; the controller doesn't wait
   exec 7>"$CTRL_DIR/.created-$NAME.lock"
-  if [ "$VERB" = bring-all ]; then flock -w "$(left)" 7; else flock -n 7; fi
+  case "$VERB" in
+    bring-all) flock -w "$(left)" 7 ;;
+    stop-all) flock -w ${STOP_WAIT_SEC} 7 ;;
+    *) flock -n 7 ;;
+  esac
 }
 # The row's copy runs something else: brings it up to date in place, or says why not.
 bring_one() {
@@ -577,17 +613,23 @@ stop_all() {
     row "$_sa_row"
     if [ -z "$NAME" ] || ! in_use || [ "$SERVICE" != "\${ONLY:-$SERVICE}" ]; then continue; fi
     WANT="" IMAGE="" WHY=""
-    if about; then
-      note "$BOOT" "$STAMP" -
+    # A copy that is brought along is between two containers, which looks like a stopped one.
+    if ! lock_copy; then
+      if [ "$VERB" = stop-all ]; then V=running; else V=busy; fi
+    elif about; then
+      if [ "$LISTED" = yes ]; then note "$BOOT" "$STAMP" -; fi
       if [ "$RUNS" = running ]; then
         if [ "$SERVICE" = app ]; then _sa_stop=stop; else _sa_stop="worker-stop $SERVICE"; fi
         server 120 "$_sa_stop" < /dev/null >/dev/null || true
         about || RUNS=running
       fi
       V=$RUNS
+    elif [ "$LISTED" = no ]; then
+      V=unlisted
     else
       judge_silent
     fi
+    exec 7>&-
     case "$V" in stopped) _sa_free="$_sa_free$NAME " ;; gone) _sa_failed="$_sa_failed$NAME $ID " ;; esac
     keep_row
   done <<EOL
@@ -667,7 +709,7 @@ report() {
       silent) echo "warning: The server $NAME doesn't answer. It was on this release when it last did." ;;
       mute | gone)
         if [ "$SERVICE" = app ]; then _re_off="It gets no requests."; else _re_off="It may take jobs until then."; fi
-        echo "warning: The server $NAME doesn't answer, and it isn't on this release. app deletes it once it was silent for ${SILENT_SEC / 60} minutes. $_re_off\${WHY:+ $WHY}" ;;
+        echo "warning: The server $NAME doesn't answer, and it isn't on this release. app deletes it ${CREATED_GIVEN_UP_TEXT}. $_re_off\${WHY:+ $WHY}" ;;
       *) continue ;;
     esac
     _re=1
@@ -677,12 +719,22 @@ EOL
   return "$_re"
 }
 
-# The controller's own files say so while the pool is taken away.
-if [ "$(head -n 1 "$WANTED_FILE" 2>/dev/null)" = "remove 1" ] && [ "$VERB" != stop-all ]; then exit 0; fi
+# While the pool is taken away no copy starts, and only what runs is stopped.
+if removing; then
+  case "$VERB" in stop-all) ;; start) exit ${COPY_CONTROL_BUSY_EXIT} ;; *) exit 0 ;; esac
+fi
+LISTED=yes
 if ! ROWS=$(rows); then
-  if [ "$VERB" = round ]; then rm -f "\${ROUND_FILE:?}"; exit 0; fi
-  echo "warning: What app knows of its created servers (.controllers/${POOL_SLOTS_FILE}) is missing or damaged, so none was looked at. opscrew-pool@$APP writes it again within a minute."
-  exit 1
+  RECORD="What app knows of its created servers (.controllers/${POOL_SLOTS_FILE}) is missing or damaged"
+  case "$VERB" in
+    round) rm -f "\${ROUND_FILE:?}"; exit 0 ;;
+    # Each one that may exist is asked, under an id that no server has.
+    stop-all)
+      LISTED=no
+      rm -f "\${HOSTS_DIR:?}"/unlisted-*
+      ROWS=$(awk 'NF == 4 { print $0 " ready unlisted-" $1 " ?" }' "$TABLE") ;;
+    *) echo "warning: $RECORD, so none was looked at. opscrew-pool@$APP writes it again within a minute."; exit 1 ;;
+  esac
 fi
 SLOT_ADDRESSES=$(printf '%s\\n' "$ROWS" | awk '{ printf "%s ", $2 }')
 THERE=$(printf '%s\\n' "$ROWS" | awk '$5 == "ready" || $5 == "spare" { printf "%s ", $2 }')
@@ -739,14 +791,23 @@ case "$VERB" in
       take_out "$(awk -v only="$ONLY" 'NF == 4 && (only == "" || $3 == only) { printf "%s ", $1 }' "$TABLE")" || echo "warning: The front proxy couldn't be told to leave the created copies out, so a request may still have gone to one while it stopped."
     fi
     stop_all
+    _so_end="app looks again every minute, and lets its server go once it stopped."
+    _so_off="app deletes it ${CREATED_GIVEN_UP_TEXT}."
+    # The pool's removal, which deletes them right after this.
+    if [ "\${OPSCREW_POOL_GOES:-}" = 1 ]; then
+      _so_end="Its server is deleted all the same."
+      _so_off="It is deleted all the same."
+    fi
     printf '%s' "$LOOKED" | while IFS= read -r _so_row; do
       row "$_so_row"
       case "$V" in
-        stopped) ;;
-        ending | running) echo "warning: $SERVICE on $NAME still finishes what it was doing. app looks again every minute, and lets its server go once it stopped." ;;
-        *) echo "warning: The server $NAME doesn't answer, so it isn't known to have stopped. app deletes it once it was silent for ${SILENT_SEC / 60} minutes." ;;
+        stopped | unlisted) ;;
+        ending | running) echo "warning: $SERVICE on $NAME ${CREATED_ENDING_TEXT}. $_so_end" ;;
+        *) echo "warning: The server $NAME doesn't answer, so it isn't known to have stopped. $_so_off" ;;
       esac
     done
+    _so_none=$(printf '%s' "$LOOKED" | awk '$8 == "unlisted" { printf "%s%s", sep, $1; sep = ", " }')
+    if [ -n "$_so_none" ]; then echo "warning: $RECORD, so each one that may exist was asked to stop. These didn't answer: $_so_none. They may not exist."; fi
     exit 0
     ;;
 

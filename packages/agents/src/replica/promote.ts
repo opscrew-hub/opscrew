@@ -12,7 +12,12 @@
  * own and brings each copy to them. When `app` itself is gone nothing can, so those servers are taken
  * off the app's private network instead. Neither ever stops a promotion.
  */
-import { dropNetworkPeers, readAppControl, STOPPED_MARKER } from "@opscrew/connector-ssh-host";
+import {
+  CREATED_GIVEN_UP_TEXT,
+  dropNetworkPeers,
+  readAppControl,
+  STOPPED_MARKER,
+} from "@opscrew/connector-ssh-host";
 import {
   canonicalJson,
   durationText,
@@ -504,7 +509,7 @@ export async function promoteReplica(
       ? [
           `The copies on servers created on demand (${listText(created)}) follow the app's server. There, as deploy: ${changedNames(createdFiles)} get ${db}'s address too, and so do the files the last deploy uploaded (${listText(createdFiles.map(({ uploaded }) => uploaded))}). Then it brings each copy that runs to them, up to 15 minutes in all, and a web copy gets no requests until it has them:`,
           `  ${bringCommand(plan, "promotion")}`,
-          "One that can't be reached doesn't stop the promotion: it gets no requests, and the app's server deletes it once it was silent for 3 minutes.",
+          `One that can't be reached doesn't stop the promotion: it gets no requests, and the app's server deletes it ${CREATED_GIVEN_UP_TEXT}.`,
         ]
       : []),
     ...(appServerDown && created.length > 0
