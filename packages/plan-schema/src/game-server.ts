@@ -946,6 +946,23 @@ export function gameServerPathIssue(rawPath: string): string | undefined {
   return undefined;
 }
 
+/** The folder a native game's agent paths start in, which they must not name again. */
+const NATIVE_GAME_ROOT = "serverfiles";
+
+/**
+ * Why `rawPath`, a path a declared native game's agent reads from its `serverfiles` folder, names
+ * that folder again, with the path to write instead; or `undefined` when it doesn't. Only for
+ * `opscrew/declared.yaml`: a plan.yaml that holds such a path still loads.
+ */
+export function nativeGameRootIssue(rawPath: string): string | undefined {
+  const segments = rawPath.split("/");
+  if (segments[0] !== NATIVE_GAME_ROOT) return undefined;
+  const inside = segments.slice(segments.findIndex((segment) => segment !== NATIVE_GAME_ROOT));
+  return segments.every((segment) => segment === NATIVE_GAME_ROOT)
+    ? `names the ${NATIVE_GAME_ROOT} folder, where a native game's paths already start; name the folder or file inside it`
+    : `starts with ${NATIVE_GAME_ROOT}/, but a native game's paths already start in its ${NATIVE_GAME_ROOT} folder; write "${inside.join("/")}" instead`;
+}
+
 /**
  * Validates `dataDir`: must satisfy {@link gameServerPathIssue} AND never start with a reserved
  * OpsCrew runtime folder name (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`,
@@ -1783,12 +1800,13 @@ function pointerKey(pointer: string): string {
 /**
  * Refuses a `writableConfigs` grant on a field or key a `linuxgsm.ports` target writes (spec
  * FR-9409): the agent never changes a port. Both paths are relative to `serverfiles`. For the
- * plan's `gameServer` and the declared app's `game`; paths start there.
+ * plan's `gameServer` and the declared app's `game`; issue paths start there, with the list at `at`.
  */
 export function checkLinuxGsmPortGrants(
   linuxgsm: { readonly ports?: readonly LinuxGsmPort[] | undefined } | undefined,
   writableConfigs: readonly GameServerWritableConfig[] | undefined,
   ctx: z.core.$RefinementCtx,
+  at: readonly string[] = ["agent", "writableConfigs"],
 ): void {
   const targets = fileTargetsOf(linuxgsm?.ports ?? []);
   if (targets.length === 0) return;
@@ -1798,7 +1816,7 @@ export function checkLinuxGsmPortGrants(
     const refuse = (path: (string | number)[], name: string, port: string, what: string) =>
       ctx.addIssue({
         code: "custom",
-        path: ["agent", "writableConfigs", index, ...path],
+        path: [...at, index, ...path],
         message: `names ${name} of ${grant.path}, which linuxgsm.ports' ${port} port writes, and the agent never changes a port; remove this ${what}`,
       });
     if ("fields" in grant) {
@@ -2385,6 +2403,48 @@ export function checkGameControlRequires(
   }
 }
 
+/**
+ * The rules of a whole `writableConfigs` list: no file twice, at most 8 typed files, and JSON under
+ * 40 KiB once it has a typed one. `at` is the list's path. For the agent's list and the declared
+ * app's `game.writableConfigs`.
+ */
+export function checkGameWritableConfigs(
+  writableConfigs: readonly GameServerWritableConfig[] | undefined,
+  ctx: z.core.$RefinementCtx,
+  at: readonly string[],
+): void {
+  if (writableConfigs === undefined) return;
+  const seen = new Set<string>();
+  for (const [index, entry] of writableConfigs.entries()) {
+    const normalized = normalizeGameRelativePath(entry.path);
+    if (seen.has(normalized)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...at, index, "path"],
+        message: `repeats "${entry.path}" in writableConfigs; combine its ${"fields" in entry ? "fields" : "allowedKeys"} into a single entry`,
+      });
+    }
+    seen.add(normalized);
+  }
+  // Only with a typed entry, so every plan that parsed before still parses the same.
+  const typed = writableConfigs.filter((entry) => "fields" in entry).length;
+  if (typed > GAME_CONFIG_LIMITS.typedFiles) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...at],
+      message: `has ${typed} typed files, over the ${GAME_CONFIG_LIMITS.typedFiles} a plan may grant; drop some, or move their fields into fewer files`,
+    });
+  }
+  const bytes = typed === 0 ? 0 : new TextEncoder().encode(JSON.stringify(writableConfigs)).length;
+  if (bytes >= GAME_CONFIG_LIMITS.writableConfigsJsonBytes) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...at],
+      message: `takes ${bytes} bytes as JSON, reaching the 40 KiB (${GAME_CONFIG_LIMITS.writableConfigsJsonBytes} bytes) the bounds manifest allows; grant fewer fields, or shorter pointers and enums`,
+    });
+  }
+}
+
 /** Bounded game-server action agent configuration (`plan.gameServer.agent`, ADR 0043). */
 export const GameServerAgentSchema = z
   .strictObject({
@@ -2562,38 +2622,7 @@ export const GameServerAgentSchema = z
         });
       }
     }
-    if (agent.writableConfigs !== undefined) {
-      const seen = new Set<string>();
-      for (const [index, entry] of agent.writableConfigs.entries()) {
-        const normalized = normalizeGameRelativePath(entry.path);
-        if (seen.has(normalized)) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["writableConfigs", index, "path"],
-            message: `repeats "${entry.path}" in writableConfigs; combine its ${"fields" in entry ? "fields" : "allowedKeys"} into a single entry`,
-          });
-        }
-        seen.add(normalized);
-      }
-      // Only with a typed entry, so every plan that parsed before still parses the same.
-      const typed = agent.writableConfigs.filter((entry) => "fields" in entry).length;
-      if (typed > GAME_CONFIG_LIMITS.typedFiles) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["writableConfigs"],
-          message: `has ${typed} typed files, over the ${GAME_CONFIG_LIMITS.typedFiles} a plan may grant; drop some, or move their fields into fewer files`,
-        });
-      }
-      const bytes =
-        typed === 0 ? 0 : new TextEncoder().encode(JSON.stringify(agent.writableConfigs)).length;
-      if (bytes >= GAME_CONFIG_LIMITS.writableConfigsJsonBytes) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["writableConfigs"],
-          message: `takes ${bytes} bytes as JSON, reaching the 40 KiB (${GAME_CONFIG_LIMITS.writableConfigsJsonBytes} bytes) the bounds manifest allows; grant fewer fields, or shorter pointers and enums`,
-        });
-      }
-    }
+    checkGameWritableConfigs(agent.writableConfigs, ctx, ["writableConfigs"]);
     if (agent.backupLimits !== undefined) {
       if (
         agent.worldDir !== undefined &&
