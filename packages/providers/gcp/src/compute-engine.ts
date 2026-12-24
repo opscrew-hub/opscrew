@@ -51,7 +51,7 @@ volumes:
  * What a deploy runs on the server as root: `python3 - <image> <project> <secrets>`, where
  * `<secrets>` is a JSON object of each variable and its secret's id. Nothing it prints holds a value.
  */
-export const DEPLOY_PROGRAM = `import base64, json, os, subprocess, sys, time, urllib.error, urllib.request
+export const DEPLOY_PROGRAM = `import base64, json, os, re, socket, subprocess, sys, time, urllib.error, urllib.request
 
 HOME = "/opt/opscrew"
 METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/"
@@ -89,6 +89,21 @@ def answer(*command):
     return done.stdout.strip() if done.returncode in (0, 3) else None
 
 
+def compose(file, *command):
+    return ["docker", "compose", "-f", HOME + "/compose.yml", "-f", HOME + "/" + file, *command]
+
+
+def answers(container, port):
+    # As Cloud Run does: a version counts once something in it listens on its port.
+    form = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
+    address = (answer("docker", "inspect", "-f", form, container) or "").split()
+    try:
+        socket.create_connection((address[0], port), timeout=5).close()
+        return True
+    except (IndexError, OSError):
+        return False
+
+
 # The server's first start installs Docker and starts a sample app; it must be over.
 for attempt in range(120):
     starting = answer("systemctl", "is-active", "google-startup-scripts.service") == "activating"
@@ -112,14 +127,29 @@ for name, secret in secrets.items():
 # At each start of the server this service would run the sample app again. Docker starts the app.
 run("systemctl", "disable", "google-startup-scripts.service")
 os.makedirs(HOME, exist_ok=True)
-write("compose.yml", metadata("attributes/${COMPOSE_KEY}"))
+services = metadata("attributes/${COMPOSE_KEY}")
+port = int(re.search(r'PORT: "(\\d+)"', services).group(1))
+write("compose.yml", services)
 caddy = write("Caddyfile", metadata("attributes/${CADDY_KEY}"))
-write("app.json", json.dumps({"services": {"app": {"image": image, "environment": environment}}}))
+write("next.json", json.dumps({"services": {"app": {"image": image, "environment": environment}}}))
 run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", "https://" + image.split("/")[0], input=token.encode())
-compose = ["docker", "compose", "-f", HOME + "/compose.yml", "-f", HOME + "/app.json"]
-run(*compose, "pull", "app")
-run(*compose, "up", "-d", "--remove-orphans")
+run(*compose("next.json", "pull", "app"))
+run(*compose("next.json", "up", "-d", "--remove-orphans"))
 if caddy:
-    run(*compose, "restart", "caddy")
+    run(*compose("next.json", "restart", "caddy"))
+container = answer(*compose("next.json", "ps", "-aq", "app")) or ""
+for attempt in range(48):
+    if answers(container, port):
+        break
+    time.sleep(5)
+else:
+    with open(os.open(HOME + "/failed.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        subprocess.run(["docker", "logs", "--tail", "200", container], stdin=subprocess.DEVNULL, stdout=file, stderr=file)
+    again = "No version ran before it."
+    if os.path.exists(HOME + "/app.json"):
+        run(*compose("app.json", "up", "-d", "--remove-orphans"))
+        again = "The version before it runs again."
+    sys.exit(f"The new version didn't answer on port {port} within 4 minutes. {again} What it logged is on the server, in {HOME}/failed.log.")
+os.replace(HOME + "/next.json", HOME + "/app.json")
 run("docker", "image", "prune", "-af")
 `;
