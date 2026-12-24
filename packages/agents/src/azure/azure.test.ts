@@ -339,6 +339,20 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(saved).toContain("app-service");
   });
 
+  it("isn't offered to an app that only works in the background, which nothing could ask", async () => {
+    const { deps } = await createTestDeps();
+    await expect(
+      runAzureDesign(deps, {
+        optionId: "azure-lean",
+        facts: { ...sampleFacts(), appKind: "worker" },
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("not offered for this app"),
+    });
+  });
+
   it("takes PostgreSQL's extensions from the declared file, and says that is all it takes (#540)", async () => {
     const { deps } = await createTestDeps();
     const declared = (extensions: string[], enabled = true) =>
