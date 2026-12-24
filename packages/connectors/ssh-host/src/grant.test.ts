@@ -107,12 +107,12 @@ describe("the grant step's statements (research R6a)", { timeout: 120_000 }, () 
     }
     // As root, with the current password the container keeps in its own file (a rotation makes
     // its env's stale) or, in a container started before there was one, its env's, through an
-    // option file on a pipe (rootPasswordLogins below runs both).
+    // option file on a here-string (rootPasswordLogins below runs both).
     expect(grantEngine(grant({ kind: "mysql" })).rootClient).toBe(
-      `mysql --defaults-extra-file=<(printf '[client]\\nuser=root\\npassword=%s\\n' "$(cat /tmp/opscrew-root-password 2>/dev/null || printf %s "$MYSQL_ROOT_PASSWORD")") -N -B`,
+      `mysql --defaults-extra-file=/dev/fd/3 -N -B 3<<< $'[client]\\nuser=root\\npassword='"$(cat /tmp/opscrew-root-password 2>/dev/null || printf %s "$MYSQL_ROOT_PASSWORD")"`,
     );
     expect(grantEngine(grant({ kind: "mariadb" })).rootClient).toBe(
-      `mariadb --defaults-extra-file=<(printf '[client]\\nuser=root\\npassword=%s\\n' "$(cat /tmp/opscrew-root-password 2>/dev/null || printf %s "$MARIADB_ROOT_PASSWORD")") -N -B`,
+      `mariadb --defaults-extra-file=/dev/fd/3 -N -B 3<<< $'[client]\\nuser=root\\npassword='"$(cat /tmp/opscrew-root-password 2>/dev/null || printf %s "$MARIADB_ROOT_PASSWORD")"`,
     );
 
     const mongo = grantEngine(grant({ kind: "mongodb" }));
@@ -277,7 +277,7 @@ exit 0`;
       expect(h.run(scripts.apply, `${pw}\n`).status).toBe(0);
       // The root password's file is read in the container: its bash fills it in.
       expect(h.calls()[0]).toBe(
-        `docker compose -p shop exec -T db bash -c mysql --defaults-extra-file=<(printf '[client]\\nuser=root\\npassword=%s\\n' "$(cat /tmp/opscrew-root-password 2>/dev/null || printf %s "$MYSQL_ROOT_PASSWORD")") -N -B`,
+        `docker compose -p shop exec -T db bash -c mysql --defaults-extra-file=/dev/fd/3 -N -B 3<<< $'[client]\\nuser=root\\npassword='"$(cat /tmp/opscrew-root-password 2>/dev/null || printf %s "$MYSQL_ROOT_PASSWORD")"`,
       );
       expect(sent(h).at(-1)).toContain(`ALTER USER 'laptop'@'%' IDENTIFIED BY '${pw}';`);
       expect(sent(h).at(-1)).toContain("GRANT ALL PRIVILEGES ON app.* TO 'laptop'@'%';");
@@ -526,10 +526,7 @@ describe("the administrator's password in the container", () => {
           ["mariadb", "MARIADB_ROOT_PASSWORD"],
         ] as const) {
           const client = grantEngine(grant({ kind })).rootClient ?? "";
-          const word =
-            /password=%s\\n' ("\$\(cat \/tmp\/opscrew-root-password .*\)")\) -N -B$/.exec(
-              client,
-            )?.[1];
+          const word = /password='("\$\(cat \/tmp\/opscrew-root-password .*\)")$/.exec(client)?.[1];
           expect(word, kind).toBeDefined();
           // The shell of a container with the file, then of one without it.
           const read = (path: string) =>

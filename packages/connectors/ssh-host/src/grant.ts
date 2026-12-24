@@ -181,8 +181,9 @@ function mysql(kind: "mysql" | "mariadb", login: string, access: DeviceAccess): 
   return {
     title: kind === "mysql" ? "MySQL" : "MariaDB",
     client: 'bash -c "$ROOT_CLIENT"',
-    // Root's current password goes from inside the container into an option file on a pipe.
-    rootClient: `${binary} --defaults-extra-file=<(printf '[client]\\nuser=root\\npassword=%s\\n' ${rootPassword(kind === "mysql" ? "MYSQL_ROOT_PASSWORD" : "MARIADB_ROOT_PASSWORD")}) -N -B`,
+    // Root's current password goes from inside the container into an option file that is bash's
+    // here-string: the process of a `<(…)` would stay there, as these servers collect none (#547).
+    rootClient: `${binary} --defaults-extra-file=/dev/fd/3 -N -B 3<<< $'[client]\\nuser=root\\npassword='${rootPassword(kind === "mysql" ? "MYSQL_ROOT_PASSWORD" : "MARIADB_ROOT_PASSWORD")}`,
     prelude: "",
     state: `SELECT 'opscrew-read'; SELECT CONCAT('opscrew-login=', IFNULL(CONCAT(${privileges}), 'none')) FROM mysql.user u LEFT JOIN mysql.db d ON d.User = u.User AND d.Host = u.Host AND d.Db = 'app' WHERE u.User = '${login}' AND u.Host = '%';`,
     want: MYSQL_PRIVILEGES.map((name) =>
