@@ -1129,17 +1129,6 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     expect(await readAppValues(deps)).toBeUndefined();
   });
 
-  it("are named when the app moves to EC2 with Compose, which has no store", async () => {
-    const set = { DATABASE_URL: OWN, PAGE_SIZE: "50" };
-    const { engine, provision, env } = await from0217("ecs-fargate", set, {
-      setFlags: ["compute=ec2-compose"],
-    });
-    expect((await stopOf(provision())).message).toMatch(/can't tell.*DATABASE_URL/s);
-    Object.assign(env, { DATABASE_URL: OWN, REDIS_URL: "redis://queue.example.com" });
-    expect((await stopOf(provision())).message).toMatch(/PAGE_SIZE has no value/);
-    expect(engine.planned).toEqual([]);
-  });
-
   const ON_HOST = {
     facts: appFacts(["AUTH_SECRET"], [["postgres", "pg"]]),
     appServices: { database: { engine: "postgres" as const } },
@@ -1147,14 +1136,25 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     setFlags: ["compute=ec2-compose"],
   };
 
-  it("aren't replaced by a generated one without a word on EC2 with Compose", async () => {
-    const { deps, provision } = await from0217(
-      "ecs-fargate",
-      { AUTH_SECRET: "signed-by-hand" },
-      ON_HOST,
-    );
-    await provision();
-    expect(approvalOf(deps)).toMatch(/AUTH_SECRET has another value on the app's ECS service/);
+  it("move to EC2 with Compose, whose deploy gives the app its settings", async () => {
+    const set = {
+      AUTH_SECRET: "signed-by-hand",
+      DATABASE_URL: OWN,
+      PAGE_SIZE: "50",
+      REDIS_URL: "redis://queue.example.com",
+    };
+    const { deps, provision, said } = await from0217("ecs-fargate", set, {
+      env: { APP_SECRET, SUPPORT_EMAIL: "help@example.com" },
+      setFlags: ["compute=ec2-compose"],
+    });
+    const { appEnvironment } = (await provision()) as { appEnvironment?: AppEnvironment };
+    expect(appEnvironment?.values.app).toMatchObject(set);
+    expect(appEnvironment?.names).toEqual(expect.arrayContaining(Object.keys(set)));
+    for (const [name, value] of Object.entries(set)) {
+      expect(appEnvironment?.appEnv).toContain(`${name}=`);
+      if (name !== "PAGE_SIZE") expect(said()).not.toContain(value);
+    }
+    expect(approvalOf(deps)).toMatch(/DATABASE_URL stays as it is/);
   });
 
   it("stay what the record alone has on EC2 with Compose", async () => {
@@ -1163,6 +1163,197 @@ describe("variables set outside OpsCrew on an app of 0.2.17 (#540)", () => {
     await writeAppValues(deps, { app: { env: [] } }, { app, build: {} });
     const { appEnvironment } = (await provision()) as { appEnvironment?: AppEnvironment };
     expect(appEnvironment?.values.app).toMatchObject(app);
+  });
+});
+
+/**
+ * `provision` again and again, for every kind of value a plan lists: OpsCrew's generated ones, the
+ * user's secret and plain ones, addresses, a framework's own settings. `from` says where the app
+ * has them before OpsCrew writes any.
+ */
+describe("a provision that runs again changes no value (#540)", () => {
+  const variable = (name: string) => ({
+    name,
+    files: ["src/app.ts"],
+    ...(name === "PAGE_SIZE" ? { hasDefault: true } : {}),
+    clientExposed: false,
+    secretLikely: !["PAGE_SIZE", "SUPPORT_EMAIL", "APP_ENV", "LOG_CHANNEL"].includes(name),
+  });
+  const LARAVEL_NAMES = ["APP_ENV", "APP_KEY", "APP_URL", "CACHE_STORE", "DB_CONNECTION"]
+    .concat(["DB_DATABASE", "DB_HOST", "DB_PASSWORD", "DB_PORT", "DB_USERNAME", "LOG_CHANNEL"])
+    .concat(["REDIS_HOST", "REDIS_PASSWORD", "REDIS_PORT", "SESSION_DRIVER", "STRIPE_SECRET"]);
+  const NODE_NAMES = ["APP_SECRET", "APP_URL", "AUTH_SECRET", "DATABASE_URL", "PAGE_SIZE"].concat([
+    "REDIS_URL",
+    "SUPPORT_EMAIL",
+  ]);
+  const APPS = {
+    node: { envVars: NODE_NAMES.map(variable), services: FACTS.services ?? [] },
+    laravel: {
+      envVars: LARAVEL_NAMES.map(variable),
+      services: (FACTS.services ?? []).map(({ variable: _name, ...service }) => service),
+      languages: ["php" as const],
+      frameworks: [{ name: "laravel", path: "." }],
+    },
+  };
+  const ADDRESSES: Record<string, string> = {
+    DATABASE_URL: "postgresql://me@db.example.com/shop",
+    REDIS_URL: "redis://queue.example.com",
+    DB_HOST: "db.example.com",
+    REDIS_HOST: "queue.example.com",
+    DB_PORT: "5432",
+    REDIS_PORT: "6379",
+    DB_CONNECTION: "pgsql",
+  };
+  /** Plain ones, which a script's values file gives. */
+  const CHOSEN = { CACHE_STORE: "redis", DB_CONNECTION: "pgsql", SESSION_DRIVER: "redis" };
+  const GIVEN = { APP_SECRET, SUPPORT_EMAIL: "help@example.com", STRIPE_SECRET: "of-the-user" };
+
+  /** The app on `runs`, whose variables have a value of their own at `from`. */
+  async function app(
+    runs: "ecs-fargate" | "cloud-run",
+    kind: keyof typeof APPS,
+    from: "opscrew" | "the service" | "the store",
+  ) {
+    const set: Record<string, string> = {};
+    const made = await from0217(runs, set, {
+      facts: APPS[kind],
+      env: from === "opscrew" ? GIVEN : {},
+    });
+    const { deps, store } = made;
+    await runDesign(deps, {});
+    if (from === "opscrew") {
+      const lines = Object.entries({ SUPPORT_EMAIL: GIVEN.SUPPORT_EMAIL, ...CHOSEN });
+      const text = lines.map((one) => one.join("=")).join("\n");
+      await writeFile(join(deps.paths.root, "values.env"), text);
+    }
+    const { env } = (await readArtifact("plan", deps.paths.files.plan)).app;
+    const own = Object.fromEntries(
+      env.map(({ name }) => [name, ADDRESSES[name] ?? `${name.toLowerCase()}-by-hand`]),
+    );
+    if (from === "the service") Object.assign(set, own);
+    if (from === "the store") for (const one of Object.entries(own)) store.values.set(...one);
+    /** What must stay: the values that aren't OpsCrew's to fill, and the user's own services. */
+    const stays =
+      from === "opscrew"
+        ? {}
+        : Object.fromEntries(
+            env
+              .filter(
+                ({ name, source }) =>
+                  source !== "derived" ||
+                  /^(DATABASE_URL|REDIS_URL|DB_HOST|REDIS_HOST)$/.test(name),
+              )
+              .map(({ name }) => [name, own[name]]),
+          );
+    return { ...made, set, stays };
+  }
+
+  const clear = (set: Record<string, string>) => {
+    for (const name of Object.keys(set)) delete set[name];
+  };
+
+  it.each(
+    (["ecs-fargate", "cloud-run"] as const).flatMap((runs) =>
+      (["node", "laravel"] as const).flatMap((kind) =>
+        (["opscrew", "the service", "the store"] as const).flatMap((from) =>
+          (["nothing", "a refused store write", "a failed apply"] as const).map(
+            (cut) => [runs, kind, from, cut] as const,
+          ),
+        ),
+      ),
+    ),
+  )("on %s: a %s app's values from %s, after %s", async (runs, kind, from, cut) => {
+    const { deps, cloud, engine, store, set, stays, provision } = await app(runs, kind, from);
+    const { apply } = engine;
+    if (cut !== "nothing") {
+      // What was set on the service goes with the apply, whatever happens next.
+      engine.apply = async (...input) => {
+        clear(set);
+        return cut === "a failed apply"
+          ? { ok: false, outputs: {}, log: "the line dropped" }
+          : apply(...input);
+      };
+      if (cut === "a refused store write") store.fail("write");
+      await expect(provision()).rejects.toThrow();
+      engine.apply = apply;
+      store.fail(undefined);
+    }
+    await provision();
+    expect(Object.fromEntries(store.values)).toMatchObject(stays);
+    const first = new Map(store.values);
+    const record = await readAppValues(deps);
+    const passwords = store.passwords.length;
+    for (const run of ["second", "third", "after the next deploy"]) {
+      if (run === "after the next deploy") clear(set);
+      cloud.calls.length = 0;
+      await provision();
+      expect([run, ...store.values]).toEqual([run, ...first]);
+      expect(cloud.calls.map(({ method }) => method)).not.toContain("writeSecrets");
+      expect((await readAppValues(deps))?.app).toEqual(record?.app);
+      expect(store.passwords).toHaveLength(passwords);
+    }
+  });
+
+  it.each([
+    ["ecs-fargate", "node", "AUTH_SECRET"],
+    ["ecs-fargate", "laravel", "APP_KEY"],
+    ["cloud-run", "node", "AUTH_SECRET"],
+  ] as const)("on %s: a %s app's %s that was rotated stays", async (runs, kind, name) => {
+    const { deps, engine, store, stays, provision } = await app(runs, kind, "the service");
+    await provision();
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    await rotateCloudAppSecrets(deps, plan, [`app:${name}`], { engine });
+    const rotated = store.values.get(name);
+    expect(rotated).not.toBe(stays[name]);
+    for (const _run of ["second", "third"]) {
+      await provision();
+      expect(store.values.get(name)).toBe(rotated);
+    }
+  });
+
+  it.each(["ecs-fargate", "cloud-run"] as const)(
+    "on %s: what the service has wins over this computer's while the store has none",
+    async (runs) => {
+      const { deps, store, set, provision } = await app(runs, "node", "the service");
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      const older = { APP_SECRET: "an-older-one", AUTH_SECRET: "an-older-one" };
+      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+      await writeAppValues(deps, plan, { app: older, build: {} });
+      await writeFile(
+        join(deps.paths.projectHomeDir, "generated_values.json"),
+        JSON.stringify({ env: { AUTH_SECRET: older.AUTH_SECRET } }),
+      );
+      const { APP_SECRET: users, AUTH_SECRET: generated } = { ...set };
+      store.fail("write");
+      await expect(provision()).rejects.toThrow();
+      store.fail(undefined);
+      clear(set);
+      for (const _run of ["second", "third"]) {
+        await provision();
+        expect(store.values.get("APP_SECRET")).toBe(users);
+        expect(store.values.get("AUTH_SECRET")).toBe(generated);
+      }
+    },
+  );
+
+  it("doesn't write a value that only a plan generated over the one another computer stored", async () => {
+    const { store, provision } = await app("ecs-fargate", "node", "opscrew");
+    await provision({ planOnly: true });
+    store.values.set("AUTH_SECRET", "of-another-computer");
+    await provision();
+    await provision();
+    expect(store.values.get("AUTH_SECRET")).toBe("of-another-computer");
+  });
+
+  it("says after a cut what OpsCrew has kept of a service that is gone", async () => {
+    const { cloud, engine, provision } = await app("ecs-fargate", "node", "the service");
+    engine.apply = async () => ({ ok: false, outputs: {}, log: "the line dropped" });
+    await expect(provision()).rejects.toThrow();
+    cloud.runningVariables = async () => undefined;
+    const { hint } = await stopOf(provision());
+    expect(hint).toMatch(/OpsCrew has kept[^.]*AUTH_SECRET/);
+    expect(hint).not.toMatch(/has no value for[^:]*AUTH_SECRET/);
+    expect(hint).toContain("state rm aws_ecs_service.app");
   });
 });
 

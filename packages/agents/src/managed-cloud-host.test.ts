@@ -3,7 +3,7 @@
  * (issue #540): its settings go with its deploy, as a server's do, so provision sets the database's
  * password and gives the deploy workflow their addresses. The cloud and GitHub are fakes.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ManagedCloudConnector } from "@opscrew/contracts";
 import { DEPLOY_SECRETS } from "@opscrew/iac-templates";
@@ -274,14 +274,18 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
     });
   });
 
-  describe("that has no database there and comes from ECS", () => {
+  describe.each([
+    ["no database there", {}],
+    ["its database there", { database: { engine: "postgres" as const } }],
+  ])("that has %s and comes from ECS", (_title, appServices) => {
+    const before = { instance_public_ip: HOST };
     const SET = { AUTH_SECRET: "signed-by-hand", SENTRY_DSN: "set-by-hand" };
     /** The app on ECS, with `SET` put there outside OpsCrew. */
     const moving = async () => {
       const made = await project(host, {
         facts: { envVars: Object.keys(SET).map(variable), services: [] },
-        appServices: {},
-        outputs: { instance_public_ip: HOST },
+        appServices,
+        outputs: {},
         env: {},
       });
       const { deps, cloud, engine } = made;
@@ -297,6 +301,7 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
       const { apply } = engine;
       const deletes = (run: typeof apply): typeof apply => {
         return async (...input) => {
+          engine.outputs = appServices.database === undefined ? before : OUTPUTS;
           engine.resources = [];
           cloud.earlierSecrets = async () => [];
           return run(...input);
@@ -337,19 +342,20 @@ describe.each(HOSTS)("an app on a server of $id's with its database there (#540)
       expect(settings()).toContain(`SENTRY_DSN=${SET.SENTRY_DSN}`);
     });
 
-    it("names one for which this computer generated another", async () => {
-      const { deps, settings, provision, said } = await moving();
-      await mkdir(deps.paths.projectHomeDir, { recursive: true });
+    it("takes what the service has over this computer's older values", async () => {
+      const { deps, settings, provision, readPlan } = await moving();
+      const older = { AUTH_SECRET: "an-older-one", SENTRY_DSN: "an-older-one" };
+      await writeAppValues(deps, await readPlan(), { app: older, build: {} });
       await writeFile(
         join(deps.paths.projectHomeDir, "generated_values.json"),
-        JSON.stringify({ env: { AUTH_SECRET: "made-by-opscrew" } }),
+        JSON.stringify({ env: { AUTH_SECRET: older.AUTH_SECRET } }),
       );
-      await provision();
-      expect(settings()).toContain("AUTH_SECRET=made-by-opscrew");
-      expect(settings()).toContain(`SENTRY_DSN=${SET.SENTRY_DSN}`);
-      expect(said()).toMatch(/AUTH_SECRET has another value on the app's ECS service/);
-      expect(said()).toContain("OPSCREW_APP_ENV_FILE");
-      expect(said()).not.toMatch(/by-hand|made-by-opscrew/);
+      for (const _run of ["first", "second", "third"]) {
+        await provision();
+        for (const [name, value] of Object.entries(SET)) {
+          expect(settings()).toContain(`${name}=${value}`);
+        }
+      }
     });
 
     it("keeps nothing on this computer before the approval", async () => {
