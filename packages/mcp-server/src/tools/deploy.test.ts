@@ -506,7 +506,10 @@ describe.skipIf(!findExecutable("git"))(
         const h = await connect({
           plan,
           engine: new FakeEngine({ changes }),
-          elicit: () => ({ action: "accept", content: { confirmation } }),
+          elicit: (params) =>
+            "confirmation" in params.requestedSchema.properties
+              ? { action: "accept", content: { confirmation } }
+              : approveAll(params),
         });
         await writeStagingPlan(h.root, plan);
         return h;
